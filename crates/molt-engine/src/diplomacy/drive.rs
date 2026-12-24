@@ -496,7 +496,10 @@ impl State {
             seats.iter().filter_map(row).map(|r| r.member.to_string()).collect()
         };
         let failed = p.failed.and_then(|(why, seats)| Some(KeyRunFailure { why: fault(why)?, seats: names(&seats) }));
-        Some(KeyRunView { gen: p.gen, joined: names(&p.joined), attested: names(&p.attested), failed, stuck: p.stuck })
+        let of = |v: &serde_json::Value| v.get("op").and_then(serde_json::Value::as_str) == Some("key_set") && v.get("gen") == Some(&p.gen.into());
+        let open = self.proposals.iter().filter(|(_, v)| v.surface == Surface::Diplomacy && v.state == ProposalState::Proposed && of(&v.payload));
+        let vote = open.map(|(id, _)| *id).min();
+        Some(KeyRunView { gen: p.gen, joined: names(&p.joined), attested: names(&p.attested), vote, failed, stuck: p.stuck })
     }
 
     /// [`molt_core::Command::DiplomacyKeyRestart`]. A share goes only where no

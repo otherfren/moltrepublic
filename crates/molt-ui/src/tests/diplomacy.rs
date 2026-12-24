@@ -63,7 +63,7 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         new_fingerprints: Vec::new(),
         knows_old_key: false,
         our_fingerprint: None,
-        limit: LIMIT_DEFAULT,
+        limit: Some(LIMIT_DEFAULT),
         limit_ours: None,
         limit_theirs: None,
         relays: vec!["wss://relay.example".to_string()],
@@ -418,6 +418,15 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
 }
 
 #[test]
+fn an_ended_contact_shows_no_limit() {
+    let mut c = contact(PEER, "Harbour", ContactState::EndedByPartner);
+    c.limit = None;
+    let mut st = state(facts(vec![c], vec![], vec![]));
+    st.chosen = PEER.into();
+    assert_eq!(st.chosen().expect("chosen").limit, "");
+}
+
+#[test]
 fn a_partners_words_say_when_characters_are_not_shown() {
     for (desc, want) in [("we tr\u{200b}ade", true), ("we trade\r\n", false)] {
         let (mut c, mut d) = (contact(PEER, "Harbour", ContactState::Active), draft("d", "Tower"));
@@ -477,7 +486,7 @@ pub(super) fn making(run: KeyRunView) -> Facts {
 pub(super) fn run(joined: &[&str], attested: &[&str], failed: Option<(KeyRunFault, &[&str])>, stuck: bool) -> KeyRunView {
     let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect();
     let failed = failed.map(|(why, seats)| KeyRunFailure { why, seats: names(seats) });
-    KeyRunView { gen: 1, joined: names(joined), attested: names(attested), failed, stuck }
+    KeyRunView { gen: 1, joined: names(joined), attested: names(attested), vote: None, failed, stuck }
 }
 
 #[test]

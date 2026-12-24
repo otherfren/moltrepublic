@@ -547,6 +547,27 @@ fn a_link_from_an_outage_is_not_left_to_the_next_summary() {
 }
 
 /// A seat that lost its share no longer counts, whatever it said before.
+/// The finished key needs a vote of its own; the run names it.
+#[test]
+fn a_finished_run_names_its_vote() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let run = |a: &mut Dao| serde_json::to_value(a.view().key_run).expect("json");
+    a.decide(json!({ "op": "key_init", "gen": 2, "reason": "planned" }));
+    assert_eq!(run(&mut a)["vote"], Value::Null);
+    a.d.pass(400);
+    a.d.pass(400);
+    let of = |st: &State| st.proposals.iter().find(|(_, p)| p.payload["op"] == "key_set" && p.payload["gen"] == 2).map(|(id, p)| (*id, p.payload.clone()));
+    let (id, set) = of(a.seat()).expect("put up");
+    let now = run(&mut a);
+    assert_eq!((&now["vote"], now["attested"].as_array().map(Vec::len)), (&json!(id), Some(3)), "{now}");
+    a.d.commit(id, set);
+    a.d.all(finalize);
+    a.pass(60);
+    assert_eq!(run(&mut a), Value::Null);
+}
+
 #[test]
 fn members_see_who_can_sign() {
     use molt_core::diplomacy::KeyShares;

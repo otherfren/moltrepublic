@@ -147,8 +147,9 @@ pub struct ContactView {
     /// As [`DraftView::our_fingerprint`], only until both are connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub our_fingerprint: Option<String>,
-    /// Bytes per message both DAOs agreed on.
-    pub limit: u32,
+    /// Bytes per message both DAOs agreed on; none once either ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
     /// What ours voted for, while it is not agreed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_ours: Option<u32>,
@@ -265,6 +266,9 @@ pub struct KeyRunView {
     pub joined: Vec<String>,
     /// Seats that signed for their share.
     pub attested: Vec<String>,
+    /// The open vote on the finished key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vote: Option<u64>,
     /// Why the last attempt ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<KeyRunFailure>,
@@ -460,7 +464,7 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
-            new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
+            new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {

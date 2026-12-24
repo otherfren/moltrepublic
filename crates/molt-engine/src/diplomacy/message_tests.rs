@@ -420,6 +420,44 @@ fn a_second_reply_is_told_apart() {
     assert!(!answered(&mut b) && !other(&mut b, &one));
 }
 
+/// What was answered stays so when the connection ends.
+#[test]
+fn an_answer_outlives_the_connection() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "One");
+    talk(&mut a, &mut b, 2);
+    let theirs = rows_of(&b, 0, Folder::Inbox).remove(0).id;
+    let reply = put_up(&mut b, "Yes.", Some(&theirs));
+    b.decide(reply);
+    talk(&mut a, &mut b, 3);
+    let answered = |b: &mut Dao| rows_of(b, 0, Folder::Inbox).remove(0).answered && read(b, &theirs).answered;
+    assert!(answered(&mut b));
+    let to = peer(&mut b);
+    b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    b.pass(60);
+    assert!(answered(&mut b), "separated");
+}
+
+/// A row says that there is more to read.
+#[test]
+fn a_shortened_text_ends_in_an_ellipsis() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    for (text, cut) in [("x".repeat(120), false), ("y".repeat(121), true)] {
+        let id = say(&mut a, &text);
+        talk(&mut a, &mut b, 2);
+        let ours = rows_of(&a, 0, Folder::Outbox).into_iter().find(|r| r.id == id).expect("sent").text.expect("text").0;
+        let theirs = rows_of(&b, 0, Folder::Inbox).into_iter().find_map(|r| r.external?.text.filter(|t| t.0.starts_with(&text[..1])));
+        assert_eq!(theirs.expect("text").0, ours);
+        assert_eq!((ours.chars().count(), ours.ends_with('…'), ours == text), (120, cut, !cut));
+    }
+}
+
 /// A pause holds messages up; switching off ends them.
 #[test]
 fn the_switch_holds_messages_up_or_ends_them() {

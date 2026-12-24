@@ -768,7 +768,7 @@ impl DiplomacyUi {
             read_out: read_out(&l, self.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_ref()), c),
             notes,
             relays: plain(&c.relays.join("\n")),
-            limit: size(c.limit),
+            limit: c.limit.map(size).unwrap_or_default(),
             no_relay: false,
             can_write: self.can_write(&c.peer),
             can_verify: self.is_on() && c.state == ContactState::VerifyAgain,

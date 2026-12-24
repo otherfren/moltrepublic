@@ -262,7 +262,7 @@ released like a message (1.4).
   above 1600 (40 of 40).
 - **Making it.** A vote opens the run. Every seat joins, checks its share, stores
   it and signs for it; a record with the signatures of all seats goes on the
-  chain. The seats need not all be online at the same moment, but each has to
+  chain by a second vote. The seats need not all be online at the same moment, but each has to
   take part. A failed attempt says why and is followed by another; when none
   follows, a new vote starts over.
 - **First use:** only when the record's block is final.
@@ -311,6 +311,8 @@ released like a message (1.4).
    and description are only shown, marked as external.
 5. **Active** once both DAOs have voted and heard of each other's decision.
 
+- **After an end** the partner is listed again once it comes by a link newer than
+  the connection. An older key of it never is.
 - Names have 1 to 64 bytes and no invisible characters, descriptions up to 512
   bytes.
 - **Relays.** A contact names 1 to 4 relays of the partner's card that at least

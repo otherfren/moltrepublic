@@ -35,7 +35,7 @@ pub(super) struct Group {
     pub(super) contacts: Vec<(u64, Contact)>,
     pub(super) ended: Vec<Ended>,
     pub(super) messages: Vec<Decided>,
-    /// Our replies that stand, by the message they answer: partner and id.
+    /// Our decided replies, by the message they answer: partner and id.
     replies: BTreeMap<String, Vec<(String, String)>>,
     /// Every DAO key of ours that the chain still names.
     pub(super) own_keys: BTreeSet<String>,
@@ -78,10 +78,6 @@ impl Group {
         live.chain(self.ended.iter().map(Party::Ended))
     }
 
-    pub(super) fn live(&self, pk: &str) -> Option<&Contact> {
-        self.contacts.iter().map(|(_, c)| c).find(|c| c.pk == pk)
-    }
-
     /// The connection `peer`.
     pub(super) fn peer(&self, peer: &str) -> Option<Party<'_>> {
         self.parties().find(|p| p.contact().peer == peer)
@@ -91,10 +87,10 @@ impl Group {
         self.limits.iter().find(|(_, l)| l.peer == peer)
     }
 
-    /// Whether a decided reply to message `to` of the connection `peer`
-    /// stands, `but` left out.
-    pub(super) fn is_answered(&self, peer: &str, to: &str, but: Option<&str>) -> bool {
-        self.replies.get(to).is_some_and(|all| all.iter().any(|(p, id)| p == peer && but != Some(id.as_str())))
+    /// Our decided replies to message `to` of the connection `peer`.
+    pub(super) fn replies_to<'a>(&'a self, peer: &'a str, to: &str) -> impl Iterator<Item = &'a Decided> {
+        let all = self.replies.get(to).into_iter().flatten().filter(move |(p, _)| p == peer);
+        all.filter_map(|(_, id)| self.message(id))
     }
 
     pub(super) fn message(&self, id: &str) -> Option<&Decided> {
@@ -153,7 +149,7 @@ impl State {
         for m in &mut g.messages {
             m.cancelled |= cancels.contains(&m.message.id) || ends.contains_key(&m.message.peer);
         }
-        for m in g.messages.iter().filter(|m| !m.cancelled).map(|m| &m.message) {
+        for m in g.messages.iter().map(|m| &m.message) {
             if let Some(to) = &m.reply_to {
                 g.replies.entry(to.clone()).or_default().push((m.peer.clone(), m.id.clone()));
             }

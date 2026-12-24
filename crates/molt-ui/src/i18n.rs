@@ -132,6 +132,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::NoChange => "keine Änderung".into(),
         D::NotActive => "der Partner hat noch nicht zugestimmt".into(),
         D::EndedByPartner => "vom Partner beendet".into(),
+        D::EndFirst => "der Partner hat diese Verbindung beendet: erst hier beenden, dann den Link öffnen".into(),
         D::Relink => "der Partner kennt unseren neuen Schlüssel nicht: diese Verbindung beenden, dann neu verbinden".into(),
         D::NoContent => "der Text ist noch nicht hier".into(),
         D::Undelivered => "zu viele unzugestellte Nachrichten".into(),

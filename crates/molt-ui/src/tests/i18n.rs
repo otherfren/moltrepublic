@@ -333,6 +333,7 @@ fn diplomacy_refusals_render_in_german() {
         D::NoChange,
         D::NotActive,
         D::EndedByPartner,
+        D::EndFirst,
         D::Relink,
         D::NoContent,
         D::Undelivered,

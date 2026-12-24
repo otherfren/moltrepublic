@@ -5,13 +5,13 @@
 
 use std::collections::BTreeSet;
 
-use molt_core::diplomacy::{ModeValue, Said};
+use molt_core::diplomacy::{Contact, ModeValue, Said};
 use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{ProposalState, Surface};
 use molt_net::dip_frames::Hash;
 
-use super::book::{arrivals, Diplomacy};
-use super::contact::{came_by, cards, Signed};
+use super::book::{arrivals, invite, Diplomacy};
+use super::contact::{came_by, card_time, cards, first_confirm, rev_of, Signed};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -20,11 +20,30 @@ impl State {
     /// The DAOs that came by a link and are no contacts.
     pub(super) fn dip_drafts(&self, o: &Open<Diplomacy>) -> Vec<(String, Signed)> {
         let (g, ix) = (self.dip_group(), o.shelf.index());
-        // the card of one we ended stays until it knows
-        let linked = |pk: &str| ix.links.iter().chain(&ix.taken).any(|r| came_by(o, pk, &hex::encode(r)));
-        let ours = |pk: &str| g.contacts.iter().any(|(_, c)| self.dip_cards(o, c, pk));
-        let known = |pk: &str| ours(pk) || g.live(pk).is_some() || g.ended.iter().any(|e| e.contact.pk == pk) && !linked(pk);
+        let anew = |c: &Contact, pk: &str| {
+            let since = self.dip_met(o, c);
+            let after = |r: &&Hash| o.shelf.root(r).and_then(invite).is_some_and(|i| i.at > since);
+            ix.links.iter().chain(&ix.taken).filter(after).any(|r| came_by(o, pk, &hex::encode(r)))
+        };
+        // the cards of one we ended stay until it knows, those of its older keys too
+        let over = |c: &Contact, pk: &str| self.dip_cards(o, c, pk) && (self.dip_priors(o, c).contains(pk) || !anew(c, pk));
+        let known = |pk: &str| g.contacts.iter().any(|(_, c)| self.dip_cards(o, c, pk)) || g.ended.iter().any(|e| over(&e.contact, pk));
         cards(o).filter(|(pk, _)| !known(pk)).collect()
+    }
+
+    /// When we first spoke to `c`, else its vote: the link it came by is older.
+    fn dip_met(&self, o: &Open<Diplomacy>, c: &Contact) -> u64 {
+        let spoke = first_confirm(o, &c.nonce, None).and_then(|s| {
+            let here = o.shelf.root(&hash_of(&s.reference()))?.life.since;
+            // a store that was lost got it late
+            Some(here.min(card_time(rev_of(s).saturating_add(1))))
+        });
+        let voted = || {
+            let of = |p: &serde_json::Value| p.get("nonce").and_then(serde_json::Value::as_str) == Some(&c.nonce);
+            let ids = self.chain.diplomacy.group.iter().filter(|(_, p)| of(p)).map(|(id, _)| id);
+            ids.filter_map(|id| self.wake.proposed_at.get(id)).min().copied()
+        };
+        spoke.or_else(voted).unwrap_or(0)
     }
 
     /// The entries that stand for `news`.

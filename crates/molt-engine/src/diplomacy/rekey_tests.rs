@@ -173,9 +173,9 @@ fn a_limit_holds_once_both_voted_for_it() {
     vote_limit(&mut a, 2_000);
     talk(&mut a, &mut b, 2);
     let c = contact(&mut b);
-    assert_eq!((c.limit, c.limit_ours, c.limit_theirs), (LIMIT_DEFAULT, None, Some(2_000)));
+    assert_eq!((c.limit, c.limit_ours, c.limit_theirs), (Some(LIMIT_DEFAULT), None, Some(2_000)));
     let c = contact(&mut a);
-    assert_eq!((c.limit, c.limit_ours, c.limit_theirs), (LIMIT_DEFAULT, Some(2_000), None));
+    assert_eq!((c.limit, c.limit_ours, c.limit_theirs), (Some(LIMIT_DEFAULT), Some(2_000), None));
     say(&mut b, &"x".repeat(3_000));
     talk(&mut a, &mut b, 2);
     assert_eq!(rows_of(&a, 0, Folder::Inbox).len(), 1, "not agreed yet");
@@ -184,7 +184,7 @@ fn a_limit_holds_once_both_voted_for_it() {
     talk(&mut a, &mut b, 2);
     for d in [&mut a, &mut b] {
         let c = contact(d);
-        assert_eq!((c.limit, c.limit_ours, c.limit_theirs), (2_000, None, None));
+        assert_eq!((c.limit, c.limit_ours, c.limit_theirs), (Some(2_000), None, None));
         let to = peer(d);
         let long = d.seat().cmd_diplomacy_message(to.clone(), Some(ExtText("x".repeat(2_001))), None, None);
         assert_eq!(refusal(long), DiplomacyRefusal::OverLimit(2_000));
@@ -486,6 +486,120 @@ fn a_partner_not_heard_yet_gets_the_new_key() {
     }
 }
 
+fn hellos(d: &mut Dao) -> usize {
+    let is = |w: &WakeAction| matches!(w, WakeAction::Partner { news: PartnerNews::Hello, .. });
+    d.seat().partner_news().iter().filter(|(_, w)| is(w)).count()
+}
+
+fn end(d: &mut Dao) {
+    let to = peer(d);
+    // the cards of the votes the desk's blocks decided
+    d.d.all(|st| st.proposals.clear());
+    d.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    d.pass(60);
+}
+
+/// An end lists nothing, whatever keys the partner had. Its next link does.
+#[test]
+fn an_ended_partner_is_no_draft_until_its_next_link() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 2);
+    verify(&mut a);
+    talk(&mut a, &mut b, 4);
+    assert_eq!((a.view().drafts.len(), hellos(&mut a)), (0, 0), "connected");
+    end(&mut a);
+    assert_eq!((a.view().drafts.len(), hellos(&mut a)), (0, 0), "ended");
+    talk(&mut a, &mut b, 3);
+    assert_eq!((a.view().drafts, hellos(&mut a)), (vec![], 0), "told");
+
+    let link = a.link();
+    end(&mut b);
+    let draft = b.import(&link);
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(120);
+    a.hear(&mut b);
+    let drafts = a.view().drafts;
+    assert_eq!((drafts.len(), hellos(&mut a)), (1, 1), "by the new link");
+    assert_eq!(Some(&drafts[0].fingerprint), b.view().own_fingerprint.as_ref());
+    let vote = a.propose(&drafts[0]);
+    a.decide(vote);
+    talk(&mut a, &mut b, 3);
+    assert_eq!((a.view().drafts, hellos(&mut a)), (vec![], 0), "connected anew");
+    delivers(&mut a, &mut b, "anew");
+}
+
+/// The way on is said, not only that the key is taken.
+#[test]
+fn a_link_of_a_partner_that_ended_says_what_to_do() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let import = |a: &mut Dao, b: &mut Dao| refusal(b.seat().cmd_diplomacy_link_import(&a.link())).to_string();
+    assert_eq!(import(&mut a, &mut b), "key already in use");
+    end(&mut a);
+    talk(&mut a, &mut b, 3);
+    let why = import(&mut a, &mut b);
+    assert!(why.contains("end it here first"), "{why}");
+    end(&mut b);
+    b.import(&a.link());
+}
+
+/// The link of a contact that never answered is still open when we end it.
+#[test]
+fn an_unanswered_contact_we_end_is_no_draft_again() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for signed in [true, false] {
+        let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+        let draft = b.import(&a.link());
+        assert_eq!(b.view().drafts.len(), 1);
+        let vote = b.propose(&draft);
+        // the block of the vote itself
+        let id = *b.seat().proposals.iter().find(|(_, p)| p.payload == vote).expect("put up").0;
+        // the log stamps with the clock of the machine
+        let now = b.d.now;
+        b.seat().wake.proposed_at.insert(id, now);
+        b.d.commit(id, vote);
+        if signed {
+            b.d.all(finalize);
+            b.pass(120);
+        }
+        end(&mut b);
+        assert_eq!(b.view().drafts, vec![], "signed: {signed}");
+        (a.d.now, b.d.now) = (now + 1_000, now + 1_000);
+        b.import(&a.link());
+        assert_eq!(b.view().drafts.len(), 1, "signed: {signed}");
+    }
+}
+
+/// An ended contact shows no limit and no number of ours.
+#[test]
+fn an_ended_contact_has_no_limit() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    vote_limit(&mut b, 2_000);
+    renew(&mut a, 2);
+    talk(&mut a, &mut b, 2);
+    let shown = |d: &mut Dao| {
+        let c = serde_json::to_value(contact(d)).expect("json");
+        let left = ["limit", "limit_ours", "limit_theirs", "our_fingerprint", "knows_old_key"].into_iter();
+        left.filter(|k| c.get(*k).is_some()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut a), ["limit", "limit_theirs", "knows_old_key"], "control");
+    end(&mut a);
+    talk(&mut a, &mut b, 4);
+    assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Separated, ContactState::EndedByPartner));
+    assert_eq!((shown(&mut a), shown(&mut b)), (vec![], vec![]));
+}
+
 /// A partner that answers the old key too late.
 #[test]
 fn an_unanswered_contact_ends_visibly() {
@@ -546,7 +660,7 @@ fn a_key_before_says_nothing_after_its_time() {
         hand_on(&mut a, &s, forge(&old, &s), None);
     }
     let c = contact(&mut a);
-    assert_eq!((c.state, c.limit, c.limit_theirs), (ContactState::Active, LIMIT_DEFAULT, None));
+    assert_eq!((c.state, c.limit, c.limit_theirs), (ContactState::Active, Some(LIMIT_DEFAULT), None));
     renew(&mut b, 3);
     talk(&mut a, &mut b, 4);
     assert_eq!(contact(&mut a).state, ContactState::VerifyAgain, "the third key is told");
@@ -584,7 +698,7 @@ fn a_key_before_says_nothing_while_no_confirm_is_signed() {
         hand_on(&mut a, &s, forge(&old, &s), None);
         let c = contact(&mut a);
         assert_ne!(c.state, ContactState::EndedByPartner);
-        assert_eq!((c.limit, c.limit_theirs), (LIMIT_DEFAULT, None));
+        assert_eq!((c.limit, c.limit_theirs), (Some(LIMIT_DEFAULT), None));
     }
     a.d.now += DAY;
     b.d.now += DAY;
@@ -665,12 +779,12 @@ fn a_limit_of_the_current_key_beats_an_older_one() {
     let s = says(&mut a, &key_hex(&old), Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 });
     mail(&mut a, &s, forge(&old, &s), None, "");
     a.pass(60);
-    assert_eq!(contact(&mut a).limit, 1_024, "it is heard");
+    assert_eq!(contact(&mut a).limit, Some(1_024), "it is heard");
     vote_limit(&mut b, 3_000_000);
     talk(&mut a, &mut b, 3);
     vote_limit(&mut a, 3_000_000);
     talk(&mut a, &mut b, 3);
-    assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (3_000_000, 3_000_000));
+    assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (Some(3_000_000), Some(3_000_000)));
 }
 
 /// Whoever has the partner's key can tell of false ones beside the true one.
@@ -790,13 +904,13 @@ fn a_past_nobody_shares_lifts_no_limit() {
         vote_limit(&mut a, bytes);
         talk(&mut a, &mut b, 3);
     }
-    assert_eq!(contact(&mut a).limit, 2_000);
+    assert_eq!(contact(&mut a).limit, Some(2_000));
     let theirs = shares_of(&b);
     let s = says(&mut a, &key_hex(&theirs), Said::Limit { rev: 9, bytes: 7_777, was: LIMIT_DEFAULT, saw: 9 });
     mail(&mut a, &s, forge(&theirs, &s), None, "");
     a.pass(60);
     let c = contact(&mut a);
-    assert_eq!((c.limit, c.limit_theirs), (2_000, Some(7_777)));
+    assert_eq!((c.limit, c.limit_theirs), (Some(2_000), Some(7_777)));
 }
 
 /// A partner that keeps to no agreement.
@@ -811,7 +925,7 @@ fn a_partner_alone_lifts_no_limit() {
     let s = says(&mut a, &from, Said::Limit { rev: 1, bytes: 1_025, was: 50_000_000, saw: 0 });
     mail(&mut a, &s, forge(&theirs, &s), None, "");
     a.pass(60);
-    assert_eq!(contact(&mut a).limit, 1_025, "it may take less");
+    assert_eq!(contact(&mut a).limit, Some(1_025), "it may take less");
 
     let (mut a, mut b) = connected();
     talk(&mut a, &mut b, 2);
@@ -821,7 +935,7 @@ fn a_partner_alone_lifts_no_limit() {
     vote_limit(&mut b, 2_000);
     vote_limit(&mut a, 2_000);
     talk(&mut a, &mut b, 3);
-    assert_eq!(contact(&mut a).limit, 2_000);
+    assert_eq!(contact(&mut a).limit, Some(2_000));
     let send = |a: &mut Dao, id: &str, len: usize| {
         let text = "x".repeat(len);
         let content = content_digest(Some(&ExtText(text.clone())), None, &[]);
@@ -890,7 +1004,7 @@ fn limit_over_a_pause(steps: usize) {
     vote_limit(&mut b, 2_000);
     talk(&mut a, &mut b, 4);
     let limits = (a.view().contacts[0].limit, b.view().contacts[0].limit);
-    assert_eq!(limits, (2_000, 2_000));
+    assert_eq!(limits, (Some(2_000), Some(2_000)));
 }
 
 /// While it is not agreed.
@@ -907,7 +1021,7 @@ fn a_limit_can_be_voted_on_again() {
     talk(&mut a, &mut b, 2);
     vote_limit(&mut b, 2_000);
     talk(&mut a, &mut b, 2);
-    assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (2_000, 2_000));
+    assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (Some(2_000), Some(2_000)));
     assert!(a.seat().cmd_diplomacy_limit(to, 2_000).is_err());
 }
 

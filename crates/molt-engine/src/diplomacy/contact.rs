@@ -1054,9 +1054,7 @@ impl State {
                 let [ours, theirs] = o.map_or([None, None], |o| self.dip_terms(o, &c));
                 let limit = agreed_limit(ours, theirs);
                 let our_fingerprint = o.and_then(|o| self.dip_compared(o, &c));
-                let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| *b != limit);
-                ContactView {
-                state: if separation_of(group, &c.peer).is_some() {
+                let state = if separation_of(group, &c.peer).is_some() {
                     ContactState::Separated
                 } else if self.dip_gate(id) != Gate::Due {
                     ContactState::Settling
@@ -1070,12 +1068,16 @@ impl State {
                     ContactState::Active
                 } else {
                     ContactState::WaitingPartner
-                },
+                };
+                let live = !matches!(state, ContactState::Separated | ContactState::EndedByPartner);
+                let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| live && *b != limit);
+                ContactView {
+                state,
                 fingerprint: fingerprint(&c.pk),
                 new_fingerprints: new.iter().map(|k| fingerprint(k)).collect(),
-                knows_old_key: our_fingerprint.is_none() && key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
-                our_fingerprint,
-                limit,
+                knows_old_key: live && our_fingerprint.is_none() && key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
+                our_fingerprint: our_fingerprint.filter(|_| live),
+                limit: live.then_some(limit),
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
                 external: o.and_then(|o| self.dip_card_of(o, &c, now)).map(|c| outside(&c.card)),
@@ -1138,8 +1140,9 @@ impl State {
         let o = self.dip_store()?;
         // a contact voted on needs a new one if false arrivals hid its first
         let cut_off = |c: &Contact| c.pk == s.from() && token_to(o, &c.pk).is_none() && self.dip_link(o, c).peer_nonce.is_none();
-        if self.dip_contacts().iter().any(|(_, c)| self.dip_cards(o, c, s.from()) && !cut_off(c)) {
-            return Err(refused(DiplomacyRefusal::Void(VoidReason::KeyTaken)));
+        if let Some((_, c)) = self.dip_contacts().iter().find(|(_, c)| self.dip_cards(o, c, s.from()) && !cut_off(c)) {
+            let over = self.dip_ended_by_partner(o, c);
+            return Err(refused(if over { DiplomacyRefusal::EndFirst } else { DiplomacyRefusal::Void(VoidReason::KeyTaken) }));
         }
         let i = self.dip_invite(token, Some(card.digest.clone()), now)?;
         let root = invite_root(&i.token);

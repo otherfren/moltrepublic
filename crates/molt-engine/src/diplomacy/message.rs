@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::book::{arrived, content, content_hash, inbound, inbound_hash, Diplomacy};
 use super::contact::{is_delivered, not_put, refused, Gate};
-use super::group::Party;
+use super::group::{Decided, Party};
 use super::waits::wait;
 use crate::consulate::client::{parts, Parts};
 use crate::ext_store::consulate::preview;
@@ -160,6 +160,13 @@ impl State {
         o.shelf.root(&root).and_then(content).filter(|c| c.peer == peer && c.id == row).map(|c| c.id.clone())
     }
 
+    /// Whether a reply of ours to message `to` of `peer` stands, `but` left out:
+    /// not taken back, or delivered before that.
+    fn dip_answered(&self, o: &Open<Diplomacy>, peer: &str, to: &str, but: Option<&str>) -> bool {
+        let stands = |d: &Decided| but != Some(d.message.id.as_str()) && (!d.cancelled || is_delivered(o, &d.message.id));
+        self.dip_group().replies_to(peer, to).any(stands)
+    }
+
     /// The row of message `id` on the connection `conn`.
     fn dip_row_of(o: &Open<Diplomacy>, conn: &str, id: &str) -> Option<String> {
         let theirs = o.shelf.index().message(conn, id).map(hex::encode);
@@ -180,7 +187,7 @@ impl State {
             at: arrived(e),
             by: None,
             reply_to: reply_to.as_ref().and_then(|r| Self::dip_row_of(o, t.said.conn()?, r)),
-            answered: g.is_answered(&party.contact().peer, id, None),
+            answered: self.dip_answered(o, &party.contact().peer, id, None),
             other_reply: false,
             unconfirmed_since: None,
             waits: Vec::new(),
@@ -231,8 +238,8 @@ impl State {
             at: c.at,
             by: Some(c.by.clone()),
             reply_to: c.reply_to.as_ref().and_then(|r| Self::dip_row_of(o, &self.dip_conn(o, party.contact())?, r)),
-            answered: g.is_answered(&c.peer, &c.id, None),
-            other_reply: c.reply_to.as_ref().is_some_and(|to| g.is_answered(&c.peer, to, Some(&c.id))),
+            answered: self.dip_answered(o, &c.peer, &c.id, None),
+            other_reply: c.reply_to.as_ref().is_some_and(|to| self.dip_answered(o, &c.peer, to, Some(&c.id))),
             unconfirmed_since: since,
             waits,
             text,
