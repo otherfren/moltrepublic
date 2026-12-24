@@ -108,16 +108,14 @@ struct Nothing {}
 /// The call `name` stands for; `None`: no such tool.
 fn ask_of(name: &str, args: &str) -> Option<Result<ExternalAsk, ExternalError>> {
     let id = |to: fn(ExtText) -> ExternalAsk| {
-        serde_json::from_str::<Named>(args).map(|n| to(n.id)).map_err(|e| rest::unread(&e))
+        rest::read::<Named>(args.as_bytes(), &[("id", rest::Takes::Text)]).map(|n| to(n.id))
     };
     Some(match name {
         "request_submit" => rest::submission(args.as_bytes()),
         "request_cancel" => id(|id| ExternalAsk::Cancel { id }),
         "request_status" => id(|id| ExternalAsk::Status { id }),
         "request_result" => id(|id| ExternalAsk::Result { id }),
-        "queue_list" => {
-            serde_json::from_str::<Nothing>(args).map(|_| ExternalAsk::Queue).map_err(|e| rest::unread(&e))
-        }
+        "queue_list" => rest::read::<Nothing>(args.as_bytes(), &[]).map(|_| ExternalAsk::Queue),
         "message_read" => id(|id| ExternalAsk::Message { id }),
         "queue_confirm" => id(|id| ExternalAsk::Confirm { id }),
         _ => return None,
@@ -137,7 +135,7 @@ fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": {
               "idempotency_key": { "type": "string", "description": "your own name for it, 1 to 128 printable ASCII characters" },
               "text": { "type": "string", "description": "the text part; text and json together at most 65536 bytes, one of them is required" },
-              "json": { "description": "the JSON part, any value" },
+              "json": { "description": "the JSON part, any value; null counts as absent" },
               "about": { "type": "string", "description": "the id of the message it answers" } },
             "required": ["idempotency_key"], "additionalProperties": false } },
         one("request_cancel", "Withdraw a request.", request),

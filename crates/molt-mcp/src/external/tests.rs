@@ -811,8 +811,53 @@ fn only_a_missing_address_is_done_without() {
     }
 }
 
+/// The refusal names the field and shows nothing of its value; broken syntax
+/// names the place.
 #[tokio::test]
-async fn null_is_a_json_part() {
+async fn a_refusal_names_the_field() {
+    let (at, seen) = up().await;
+    let long = format!(r#"{{"\u00e9\n{}":"MARK","idempotency_key":"a"}}"#, "x".repeat(200));
+    let cut = format!("unknown field: ??{}", "x".repeat(30));
+    let submit = "request_submit";
+    for (tool, args, want) in [
+        (submit, r#"{"text":"a"}"#, "missing field: idempotency_key"),
+        (submit, r#"{"idempotency_key":"a","text":"a","txt":"MARK"}"#, "unknown field: txt"),
+        (submit, &long, &cut),
+        (submit, r#"{"idempotency_key":71077345,"text":"a"}"#, "idempotency_key: must be a string"),
+        (submit, r#"{"idempotency_key":null,"text":"a"}"#, "idempotency_key: must be a string"),
+        (submit, r#"{"idempotency_key":"a","text":["MARK"]}"#, "text: must be a string"),
+        (submit, r#"{"idempotency_key":"a","text":"a","about":{"MARK":1}}"#, "about: must be a string"),
+        (submit, r#"{"idempotency_key":"a","text":"a","text":"MARK"}"#, "field given twice: text"),
+        (submit, "[1]", "not a JSON object"),
+        (submit, r#"{"text":}"#, "malformed at line 1 column 9"),
+        (submit, r#"{"txt":1,"text":}"#, "malformed at line 1 column 17"),
+        ("request_status", "{}", "missing field: id"),
+        ("queue_confirm", r#"{"id":7}"#, "id: must be a string"),
+        ("message_read", r#"{"id":"a","ID":"MARK"}"#, "unknown field: ID"),
+        ("queue_list", r#"{"page":1}"#, "unknown field: page"),
+    ] {
+        let mut told = Vec::new();
+        if tool == submit {
+            let g = send(at, "POST", "/v1/requests", args).await;
+            assert_eq!(g.status, 400, "{args}");
+            told.push(g.body);
+        }
+        // broken syntax breaks the envelope around it too
+        if !want.starts_with("malformed") {
+            let rpc = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#);
+            let g = send(at, "POST", "/mcp", &rpc).await;
+            assert_eq!(g.body["result"]["isError"], true, "{args}: {}", g.body);
+            told.push(serde_json::from_str(g.body["result"]["content"][0]["text"].as_str().expect("text")).expect("json"));
+        }
+        for t in told {
+            assert_eq!(t, json!({ "error": "bad_request", "message": want }), "{args}");
+        }
+    }
+    assert!(seen.asks().is_empty());
+}
+
+#[tokio::test]
+async fn a_json_null_is_nothing_sent() {
     let (at, seen) = up().await;
     let body = json!({ "idempotency_key": "one", "text": "hello", "json": null });
     assert_eq!(send(at, "POST", "/v1/requests", &body.to_string()).await.status, 201);
@@ -820,7 +865,7 @@ async fn null_is_a_json_part() {
     let asks = seen.asks();
     assert_eq!(asks.len(), 2);
     for ask in asks {
-        assert!(matches!(&ask, ExternalAsk::Submit { json: Some(j), .. } if j.0 == "null"), "{ask:?}");
+        assert!(matches!(&ask, ExternalAsk::Submit { json: None, .. }), "{ask:?}");
     }
 }
 

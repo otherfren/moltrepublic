@@ -2,9 +2,12 @@
 
 //! The routes and the one body of the REST door.
 
+use std::fmt;
+
 use http::Method;
 use molt_core::consulate::client::{ExternalAsk, ExternalError};
 use molt_core::ext_store::ExtText;
+use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
@@ -35,20 +38,17 @@ struct Submission<'a> {
     #[serde(default)]
     text: Option<ExtText>,
     /// As written: parsed here, a name given twice or a digit too many would
-    /// be lost before the engine can refuse it. `null` is a value too.
-    #[serde(default, borrow, deserialize_with = "written")]
+    /// be lost before the engine can refuse it.
+    #[serde(default, borrow)]
     json: Option<&'a RawValue>,
     #[serde(default)]
     about: Option<ExtText>,
 }
 
-fn written<'de: 'a, 'a, D: Deserializer<'de>>(d: D) -> Result<Option<&'a RawValue>, D::Error> {
-    <&RawValue>::deserialize(d).map(Some)
-}
-
-/// Reads a submission. The refusal quotes nothing of it.
+/// Reads a submission.
 pub(super) fn submission(bytes: &[u8]) -> Result<ExternalAsk, ExternalError> {
-    let s: Submission = serde_json::from_slice(bytes).map_err(|e| unread(&e))?;
+    let fields = [("idempotency_key", Takes::Text), ("text", Takes::MaybeText), ("json", Takes::Any), ("about", Takes::MaybeText)];
+    let s: Submission = read(bytes, &fields)?;
     Ok(ExternalAsk::Submit {
         idempotency_key: s.idempotency_key,
         text: s.text,
@@ -57,7 +57,73 @@ pub(super) fn submission(bytes: &[u8]) -> Result<ExternalAsk, ExternalError> {
     })
 }
 
-/// Where the reading stopped.
-pub(super) fn unread(e: &serde_json::Error) -> ExternalError {
-    ExternalError::malformed(&format!("malformed at line {} column {}", e.line(), e.column()))
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Takes {
+    /// Required.
+    Text,
+    MaybeText,
+    Any,
+}
+
+type Fields = [(&'static str, Takes)];
+
+/// Reads what `fields` describe. The refusal shows no value.
+pub(super) fn read<'a, T: Deserialize<'a>>(bytes: &'a [u8], fields: &Fields) -> Result<T, ExternalError> {
+    serde_json::from_slice(bytes).map_err(|e| ExternalError::malformed(&why(bytes, fields, &e)))
+}
+
+/// An unknown field's name is the client's: this much of it is shown.
+const NAME_SHOWN: usize = 32;
+
+/// serde's own text quotes values, so the field is looked up again.
+fn why(bytes: &[u8], fields: &Fields, e: &serde_json::Error) -> String {
+    let place = |e: &serde_json::Error| format!("malformed at line {} column {}", e.line(), e.column());
+    if !e.is_data() {
+        return place(e);
+    }
+    let given = match serde_json::from_slice::<Given>(bytes) {
+        Ok(Given(all)) => all,
+        Err(e) if e.is_data() => return "not a JSON object".to_string(),
+        Err(e) => return place(&e),
+    };
+    for (i, (name, value)) in given.iter().enumerate() {
+        let Some((known, takes)) = fields.iter().find(|(f, _)| f == name) else {
+            let shown: String = name.chars().take(NAME_SHOWN).map(|c| if matches!(c, ' '..='~') { c } else { '?' }).collect();
+            return format!("unknown field: {shown}");
+        };
+        if given.iter().take(i).any(|(before, _)| before == name) {
+            return format!("field given twice: {known}");
+        }
+        let fits = value.starts_with('"') || *takes == Takes::Any || (*takes == Takes::MaybeText && *value == "null");
+        if !fits {
+            return format!("{known}: must be a string");
+        }
+    }
+    let lacks = fields.iter().find(|(f, takes)| *takes == Takes::Text && !given.iter().any(|(name, _)| f == name));
+    lacks.map_or_else(|| place(e), |(f, _)| format!("missing field: {f}"))
+}
+
+/// An object's fields in their order, one given twice included.
+struct Given<'a>(Vec<(String, &'a str)>);
+
+impl<'de> Deserialize<'de> for Given<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct All;
+        impl<'de> Visitor<'de> for All {
+            type Value = Given<'de>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut all = Vec::new();
+                while let Some((name, value)) = map.next_entry::<String, &RawValue>()? {
+                    all.push((name, value.get()));
+                }
+                Ok(Given(all))
+            }
+        }
+        d.deserialize_map(All)
+    }
 }
