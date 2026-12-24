@@ -16,7 +16,7 @@ const DAY: u64 = 86_400;
 
 impl World {
     /// Another client's key; requests are made under it from now on.
-    fn next_client(&mut self) -> ConsulateKey {
+    pub(super) fn next_client(&mut self) -> ConsulateKey {
         let key = ConsulateKey::draw().expect("random");
         self.commit(key_set(&key));
         self.run(3);

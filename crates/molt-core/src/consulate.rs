@@ -570,6 +570,13 @@ pub fn is_revoked(list: &[(u64, Value)], key: &str) -> bool {
     list.iter().any(|(_, p)| text(p, "op") == "key_revoke" && text(p, "key") == key)
 }
 
+/// Whether there ever was an API key: neither an active one nor a revocation
+/// leaves the group.
+#[must_use]
+pub fn had_key(list: &[(u64, Value)]) -> bool {
+    list.iter().any(|(_, p)| matches!(text(p, "op"), "key_set" | "key_revoke"))
+}
+
 /// What the DAO's own votes closed a request with: its key was revoked, or an
 /// `off` followed the mode rev `epoch` it was accepted under.
 #[must_use]

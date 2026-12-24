@@ -103,6 +103,8 @@ impl State {
             check_status::NOT_SET_UP
         } else if !self.check_ready() {
             check_status::NO_PORT
+        } else if self.count_unsaved() {
+            check_status::COUNT_UNSAVED
         } else if budget.is_unreadable(now) {
             check_status::COUNT_UNREADABLE
         } else if !budget.admits(now, 0, DAILY_MAX) {
@@ -190,22 +192,23 @@ impl State {
         self.check.file.kept.text(id).map_or(0, |t| t.tried)
     }
 
-    /// The open requests without a verdict. The clients take turns, the one
-    /// after the last served first; of each the fewest failures first, then
-    /// the oldest.
-    pub(super) fn check_queue(&self) -> Vec<Hash> {
+    /// The open requests without a verdict, and since when.
+    pub(super) fn check_waiting(&self) -> BTreeMap<Hash, u64> {
         if !self.session.settings.consulate_check {
-            return Vec::new();
+            return BTreeMap::new();
         }
-        let Some(o) = self.ext.open.as_ref() else { return Vec::new() };
+        let open = self.ext_requests_open().into_iter().map(|r| (hash_of(&r.id), r.since));
+        open.filter(|(id, _)| !self.judged(id) && !self.check.file.is_changing(id)).collect()
+    }
+
+    /// `texts` in the order they go out: the clients take turns, the one after
+    /// the last served first; of each the fewest failures first, then the
+    /// oldest.
+    fn check_turns(&self, texts: impl Iterator<Item = (Hash, u64)>) -> Vec<Hash> {
         let mut of: BTreeMap<&str, Vec<(u8, u64, Hash)>> = BTreeMap::new();
-        for r in self.ext_requests_open() {
-            let id = hash_of(&r.id);
-            if self.judged(&id) || self.check.file.is_changing(&id) {
-                continue;
-            }
-            if let Some(e) = o.shelf.root(&id) {
-                of.entry(e.group.as_str()).or_default().push((self.tried(&id), r.since, id));
+        for (id, since) in texts {
+            if let Some(key) = self.check_key_of(&id) {
+                of.entry(key).or_default().push((self.tried(&id), since, id));
             }
         }
         let mut out: Vec<(usize, bool, &str, Hash)> = Vec::new();
@@ -222,11 +225,11 @@ impl State {
     /// one rests, after [`TRIES`] failures it waits for a member, a run without
     /// a word holds all of them up, and the day has its cap.
     pub(super) fn check_due(&self, now: u64) -> Vec<Hash> {
-        if self.check.runner.pauses(now) || !self.wake.check_budget.admits(now, 0, DAILY_MAX) {
+        if self.check.runner.pauses(now) || self.count_unsaved() || !self.wake.check_budget.admits(now, 0, DAILY_MAX) {
             return Vec::new();
         }
-        let mut due = self.check_queue();
-        due.retain(|id| !self.check.served.contains_key(id) && self.tried(id) < TRIES && self.check.rest.get(id).map_or(true, |at| now >= *at));
+        let mut due = self.check_waiting();
+        due.retain(|id, _| !self.check.served.contains_key(id) && self.tried(id) < TRIES && self.check.rest.get(id).map_or(true, |at| now >= *at));
         // beside others, no client gets more than its share of the day
         let group = &self.chain.consulate.group;
         let clients = group.iter().filter_map(|(_, p)| match p.get("op")?.as_str()? {
@@ -234,12 +237,25 @@ impl State {
             _ => None,
         });
         if clients.collect::<BTreeSet<_>>().len() > 1 {
-            due.retain(|id| {
+            due.retain(|id, _| {
                 let share = self.check_key_of(id).and_then(|k| self.wake.check_shares.get(k));
                 share.map_or(true, |b| b.admits(now, 0, BUDGET_SHARE))
             });
         }
-        due
+        // what is out or rests takes no turn
+        self.check_turns(due.into_iter())
+    }
+
+    /// The day's count is not on the disk: a restart would not know it.
+    fn count_unsaved(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.handle.board_wakes_unwritten())
+    }
+
+    /// Writes it again until it is.
+    pub(super) fn retry_count(&self) {
+        if self.count_unsaved() {
+            self.save_fired();
+        }
     }
 
     /// The client behind text `id`.
@@ -258,7 +274,7 @@ impl State {
     }
 
     /// The checker did not ask for a text: `ids` failed, and none was tried.
-    pub(super) fn check_mute(&mut self, ids: &BTreeSet<Hash>) {
+    pub(super) fn check_mute<'a>(&mut self, ids: impl Iterator<Item = &'a Hash>) {
         for id in ids {
             if self.check.file.kept.text(id).map_or(true, |t| !t.failed) {
                 self.check.file.edit_text(id, |t| t.failed = true);
@@ -275,10 +291,10 @@ impl State {
         if over.is_empty() {
             return;
         }
-        let waiting: BTreeSet<Hash> = self.check_queue().into_iter().collect();
+        let waiting = self.check_waiting();
         for id in over {
             self.check.served.remove(&id);
-            if waiting.contains(&id) {
+            if waiting.contains_key(&id) {
                 self.check_failed(id, now);
             }
         }
@@ -413,6 +429,10 @@ impl State {
         }
         if self.judged(&hash) {
             return Err(MoltError::Check(JUDGED));
+        }
+        // its last try is over: a member was asked
+        if self.tried(&hash) >= TRIES {
+            return Err(MoltError::Check(NOT_WAITING));
         }
         // a block since the last beat may have closed it
         if !self.session.settings.consulate_check || !self.ext_ready_for_client(self.presence_now()) || !self.ext_request_open(id) {

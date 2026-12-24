@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pre-check of client text (`docs/13_client_text_precheck.md`): what a
+//! The pre-check of client text (`docs_archive/consulate/client_text_precheck.md`): what a
 //! checker is handed, what it may answer, and how a text stands.
 
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,8 @@ pub mod check_status {
     pub const DAILY_CAP: &str = "daily_cap";
     /// The day's count did not read: nothing more until the next UTC day.
     pub const COUNT_UNREADABLE: &str = "count_unreadable";
+    /// The day's count cannot be written: nothing more until it can.
+    pub const COUNT_UNSAVED: &str = "count_unsaved";
     /// The command ran and asked for no text.
     pub const SILENT: &str = "silent";
 }

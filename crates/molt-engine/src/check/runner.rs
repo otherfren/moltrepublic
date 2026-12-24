@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use molt_core::check::{check_digest, CheckItem, CheckResult};
+use molt_core::consulate::had_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
@@ -33,6 +34,8 @@ pub(crate) const SHARES: &str = "client_check_by:";
 /// [`PAUSE_MAX_SECS`] while the checker does not even ask for a text.
 const PAUSE_SECS: u64 = 60;
 const PAUSE_MAX_SECS: u64 = 3_600;
+/// Between two test runs.
+const TEST_SECS: u64 = 60;
 
 /// The run under way.
 struct Run {
@@ -76,6 +79,7 @@ pub(crate) struct Runner {
     run: Option<Run>,
     /// The command a member wants tried next.
     test: Option<String>,
+    tested_at: Option<u64>,
     /// Runs in a row that asked for no text, and when the next may begin.
     mute: u32,
     not_before: u64,
@@ -194,7 +198,7 @@ impl Drop for Runner {
 }
 
 impl State {
-    /// [`molt_core::Command::TestCheck`]: the next run, whatever waits.
+    /// [`molt_core::Command::TestCheck`]: a run once no text is due.
     pub(crate) fn cmd_test_check(&mut self, command: Option<String>) -> Result<Reply, MoltError> {
         let s = &self.session.settings;
         let command = command.unwrap_or_else(|| s.consulate_check_command.clone()).trim().to_string();
@@ -227,6 +231,7 @@ impl State {
         }
         self.check_settle(false);
         self.check_unanswered(now);
+        self.retry_count();
         self.check_history();
         self.note_shares(now);
         self.check_switched();
@@ -245,7 +250,7 @@ impl State {
     fn check_history(&mut self) {
         let had = &self.check.file.kept;
         let opened = had.opened || self.consulate_enabled();
-        let keyed = had.keyed || !self.chain.consulate.group.is_empty();
+        let keyed = had.keyed || had_key(&self.chain.consulate.group);
         if (opened, keyed) != (had.opened, had.keyed) {
             self.check.file.edit(|k| (k.opened, k.keyed) = (opened, keyed));
         }
@@ -263,10 +268,10 @@ impl State {
             self.emit_session(crate::SessionScope::Full);
             return;
         }
-        let waiting: BTreeSet<Hash> = self.check_queue().into_iter().collect();
+        let waiting = self.check_waiting();
         let mute = !run.asked;
         if mute {
-            self.check_mute(&waiting);
+            self.check_mute(waiting.keys());
         }
         let mut failed = 0_u32;
         for id in run.served {
@@ -275,7 +280,7 @@ impl State {
                 continue;
             }
             self.check_settled(&id);
-            if waiting.contains(&id) {
+            if waiting.contains_key(&id) {
                 self.check_failed(id, now);
                 failed += 1;
             }
@@ -298,15 +303,18 @@ impl State {
         if busy {
             return;
         }
-        let test = self.check.runner.test.take();
+        let waiting = if self.check_ready() { self.check_due(now).len() } else { 0 };
+        let r = &mut self.check.runner;
+        let may_test = waiting == 0 && r.tested_at.map_or(true, |at| now.abs_diff(at) >= TEST_SECS);
+        let test = if may_test { r.test.take() } else { None };
         let testing = test.is_some();
         let cmd = if let Some(cmd) = test {
             tracing::info!("check=test");
+            r.tested_at = Some(now);
             self.session.check_test = "started".to_string();
             self.emit_session(crate::SessionScope::Full);
             cmd
         } else {
-            let waiting = if self.check_ready() { self.check_due(now).len() } else { 0 };
             if waiting == 0 {
                 return;
             }

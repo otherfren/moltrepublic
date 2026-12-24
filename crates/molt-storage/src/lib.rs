@@ -4222,6 +4222,7 @@ pub struct StorageHandle {
     tx: mpsc::SyncSender<WriterMsg>,
     failed: Arc<AtomicBool>,
     log_unreadable: Arc<AtomicBool>,
+    wakes_unwritten: Arc<AtomicBool>,
     seam: Arc<WriterSeam>,
     /// Serializes every read-modify-write of `transport.state` across the
     /// handle's clones (the group runtime's tasks each hold one): the state
@@ -4475,6 +4476,11 @@ impl StorageHandle {
     /// was queued.
     pub fn save_board_wakes(&self, keys: Vec<String>) -> bool {
         self.try_queue(WriterMsg::SaveBoardWakes(keys), "board wakes save")
+    }
+
+    /// Whether the last save the writer got to is not on the disk.
+    pub fn board_wakes_unwritten(&self) -> bool {
+        self.wakes_unwritten.load(Ordering::SeqCst)
     }
 
     /// Persist the board draft (fire-and-forget like the wakes).
@@ -5010,6 +5016,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
+    let wakes_unwritten = Arc::new(AtomicBool::new(false));
+    let wakes_flag = wakes_unwritten.clone();
     let log_unreadable = Arc::new(AtomicBool::new(false));
     let unreadable_flag = log_unreadable.clone();
     let seam = Arc::new(WriterSeam::default());
@@ -5275,7 +5283,9 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         }
                     }
                     Ok(WriterMsg::SaveBoardWakes(keys)) => {
-                        if let Err(e) = ws.write_board_wakes(&keys) {
+                        let written = ws.write_board_wakes(&keys);
+                        wakes_flag.store(written.is_err(), Ordering::SeqCst);
+                        if let Err(e) = written {
                             fail(&failed_flag, "board_wakes.json write", &e);
                         }
                     }
@@ -5613,7 +5623,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, log_unreadable, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
+    StorageHandle { tx, failed, log_unreadable, wakes_unwritten, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
 }
 
 // ---------------------------------------------------------------------------
@@ -7661,7 +7671,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log_unreadable: Arc::default(), seam: Arc::default(), transport_gate: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log_unreadable: Arc::default(), wakes_unwritten: Arc::default(), seam: Arc::default(), transport_gate: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 

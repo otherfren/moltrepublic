@@ -95,7 +95,7 @@ impl Change {
     fn apply(&self, kept: &mut Kept) {
         let text = kept.texts.entry(hex::encode(self.id)).or_default();
         *text = match &self.to {
-            To::Word { judged, owed } => Text { judged: Some(judged.clone()), owed: *owed, told: text.told, ..Text::default() },
+            To::Word { judged, owed } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, ..Text::default() },
             To::Again => Text { told: text.told, ..Text::default() },
         };
     }

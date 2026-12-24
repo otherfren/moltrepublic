@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
+use molt_core::consulate::had_key;
 use molt_core::{ChannelRef, MessageId, ProposalId, ProposalRecord, Surface, UiSnapshot};
 use molt_net::ext_frames::Hash;
 
@@ -137,7 +138,7 @@ impl State {
             return true;
         }
         let retired = || self.retired.contains(&id) && !self.chain_behind();
-        !self.check.file.kept.keyed && self.chain.consulate.group.is_empty() && (self.applied_at(id) == AppliedAt::BelowAnchor || retired())
+        !self.check.file.kept.keyed && !had_key(&self.chain.consulate.group) && (self.applied_at(id) == AppliedAt::BelowAnchor || retired())
     }
 
     /// Whether `p` is a vote on a message that follows up a withheld text, or

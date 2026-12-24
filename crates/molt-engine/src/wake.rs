@@ -130,7 +130,12 @@ impl WakeState {
 
     /// An `external` wake waits already, runs, or rests after a failed start.
     pub(crate) fn holds_external(&self, now: u64) -> bool {
-        self.pending.contains(EXTERNAL_REASON) || self.running.load(Ordering::SeqCst) || now < self.external_failed.1
+        self.pending.contains(EXTERNAL_REASON) || self.is_busy() || now < self.external_failed.1
+    }
+
+    /// One runs, or how it ended was not looked at yet.
+    fn is_busy(&self) -> bool {
+        self.running.load(Ordering::SeqCst) || self.ended.lock().map_or(true, |e| e.is_some())
     }
 
     /// [`Self::adopt_fired`]; a file that does not read counts as a day used
@@ -190,7 +195,7 @@ impl State {
     /// Fire the pending reasons when no wake runs and the interval passed
     /// (a test wake does not wait for the interval).
     fn wake_pump(&mut self) {
-        if self.wake.pending.is_empty() || self.wake.running.load(Ordering::SeqCst) {
+        if self.wake.pending.is_empty() || self.wake.is_busy() {
             return;
         }
         let now = self.presence_now();
@@ -456,7 +461,7 @@ impl State {
         }
         crate::session::validate_wake_command(tested)?;
         self.wake.test_command = command;
-        let waiting = self.wake.running.load(Ordering::SeqCst);
+        let waiting = self.wake.is_busy();
         self.session.wake_test = if waiting { "waiting" } else { "started" }.to_string();
         self.session.wake_test_check.clear();
         self.session.wake_test_stderr.clear();

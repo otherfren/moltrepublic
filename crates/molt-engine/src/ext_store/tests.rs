@@ -32,6 +32,7 @@ mod check_disk;
 mod check_fair;
 mod check_files;
 mod check_life;
+mod check_turns;
 mod life;
 mod messages;
 mod repair;
