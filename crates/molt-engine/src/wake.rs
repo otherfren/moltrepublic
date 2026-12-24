@@ -18,6 +18,7 @@ use molt_core::wake::{
 };
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
 
+use crate::check::runner::BUDGET;
 use crate::State;
 
 /// Bytes of a test wake's stderr kept while it runs.
@@ -79,6 +80,8 @@ pub(crate) struct WakeState {
     pub(crate) fired: BTreeSet<String>,
     /// What `external` used up; saved beside `fired`.
     pub(crate) budget: external::Budget,
+    /// The day's runs of the checker; the same.
+    pub(crate) check_budget: external::Budget,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
     pub(crate) log: Vec<String>,
@@ -96,13 +99,15 @@ impl WakeState {
         self.pokes.clear();
         self.fired.clear();
         self.budget = external::Budget::default();
+        self.check_budget = external::Budget::default();
         self.lines.clear();
     }
 
     /// The fired keys read at open.
     pub(crate) fn adopt_fired(&mut self, keys: Vec<String>) {
         self.fired = keys.into_iter().collect();
-        self.budget = external::Budget::take_from(&mut self.fired);
+        self.budget = external::Budget::take_from(&mut self.fired, external::KEY);
+        self.check_budget = external::Budget::take_from(&mut self.fired, BUDGET);
     }
 
     #[cfg(test)]
@@ -293,11 +298,10 @@ impl State {
         }
     }
 
-    fn save_fired(&self) {
+    pub(crate) fn save_fired(&self) {
         if let Some(active) = self.active.as_ref() {
-            active
-                .handle
-                .save_board_wakes(self.wake.fired.iter().cloned().chain(self.wake.budget.key()).collect());
+            let budgets = [self.wake.budget.key(external::KEY), self.wake.check_budget.key(BUDGET)];
+            active.handle.save_board_wakes(self.wake.fired.iter().cloned().chain(budgets.into_iter().flatten()).collect());
         }
     }
 
@@ -439,7 +443,8 @@ impl State {
         let spawned = std::thread::Builder::new()
             .name("molt-wake".to_string())
             .spawn(move || {
-                let end = run_wake(&cmd, vals, timeout, test);
+                let env = WAKE_ENV.iter().copied().zip(vals).collect();
+                let end = run_wake(&cmd, env, timeout, test);
                 if let Ok(mut slot) = ended.lock() {
                     *slot = Some(end);
                 }
@@ -465,7 +470,7 @@ fn result_line(end: &WakeEnd) -> String {
 
 /// Run one wake to its end or its timeout. A test wake is checked first
 /// and hands back its stderr tail; a real one runs with stderr closed.
-fn run_wake(cmd: &str, vals: [String; WAKE_ENV.len()], timeout: Duration, test: bool) -> WakeEnd {
+fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool) -> WakeEnd {
     if test {
         if let Err(check) = check::check_command(cmd, &check::CheckEnv::of_process()) {
             return WakeEnd { outcome: "check failed".to_string(), check, stderr: String::new() };
@@ -477,7 +482,7 @@ fn run_wake(cmd: &str, vals: [String; WAKE_ENV.len()], timeout: Duration, test: 
     let mut child = match std::process::Command::new("sh")
         .arg("-c")
         .arg(line)
-        .envs(WAKE_ENV.iter().zip(vals))
+        .envs(env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(stderr)
@@ -507,6 +512,12 @@ fn run_wake(cmd: &str, vals: [String; WAKE_ENV.len()], timeout: Duration, test: 
     };
     let stderr = tail.map(Tail::take).unwrap_or_default();
     WakeEnd { outcome, check: String::new(), stderr }
+}
+
+/// Runs `cmd` with nothing added to its environment and its output closed;
+/// how it ended.
+pub(crate) fn run_silent(cmd: &str, timeout: Duration) -> String {
+    run_wake(cmd, Vec::new(), timeout, false).outcome
 }
 
 /// The last bytes of a child's stderr, read beside it.

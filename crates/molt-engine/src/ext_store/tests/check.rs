@@ -427,3 +427,198 @@ fn v0_2_0_reads_an_index_with_a_verdict_and_keeps_the_request() {
     let without = serde_json::to_value(Life::default()).expect("json");
     assert!(without.get("check").is_none(), "a store without one is written as before");
 }
+
+// --- the runner ----------------------------------------------------------------
+
+impl World {
+    /// Beats of the runner until nothing more begins at this moment; the runs
+    /// begun.
+    fn checks(&mut self, name: &str) -> usize {
+        let now = self.now;
+        let st = self.st(name);
+        st.presence.clock_override = Some(now);
+        let before = st.check.runner.runs;
+        for _ in 0..4 {
+            st.check_tick();
+            st.check.runner.await_idle();
+        }
+        st.check_tick();
+        st.check.runner.runs - before
+    }
+}
+
+#[test]
+fn a_text_runs_the_checker_and_a_failure_pauses_longer_each_time() {
+    let mut w = World::new(&ABC);
+    let id = w.marked("a", 1);
+    w.run(3);
+    assert_eq!(w.checks("a"), 0, "nothing set up");
+    w.set_up("a");
+    // it ends well and says nothing
+    assert_eq!(w.checks("a"), 1);
+    assert_eq!(w.state_of("a", &id), CheckState::Failed);
+    assert!(w.rows("a", Caller::Seat, &id).remove(0).withheld);
+    for pause in [60, 120, 240, 480, 960, 1_920, 3_600, 3_600] {
+        w.now += pause - 1;
+        assert_eq!(w.checks("a"), 0, "{pause}");
+        w.now += 1;
+        assert_eq!(w.checks("a"), 1, "{pause}");
+    }
+    // a word ends it
+    w.now += 200;
+    let item = w.next("a").expect("still served");
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    w.now += 10_000;
+    assert_eq!(w.checks("a"), 0, "nothing waits");
+    let second = w.marked("a", 2);
+    w.run(3);
+    assert_eq!(w.checks("a"), 1, "at once: the pause went with the word");
+    // a changed command is tried at once
+    w.st("a").note_check_settings();
+    w.st("a").session.settings.consulate_check_command = "false".to_string();
+    w.st("a").note_check_settings();
+    assert_eq!(w.checks("a"), 1);
+    w.release("a", Caller::Window, &second).expect("a failed one can be released");
+    w.now += 10_000;
+    assert_eq!(w.checks("a"), 0);
+}
+
+#[test]
+fn no_run_while_switched_off_or_without_a_key() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    w.st("a").session.settings.consulate_check = false;
+    assert_eq!(w.checks("a"), 0);
+    w.st("a").session.settings.consulate_check = true;
+    w.st("a").session.settings.mcp_token = "k".repeat(32);
+    assert_eq!(w.checks("a"), 0, "the key is another group's too");
+}
+
+#[test]
+fn one_run_at_a_time_and_each_text_once_per_run() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.st("a").session.settings.consulate_check_command = "sleep 0.4".to_string();
+    let (one, two) = (w.marked("a", 1), w.marked("a", 2));
+    w.run(3);
+    w.st("a").check_tick();
+    let first = w.next("a").expect("one").id;
+    w.now += 1_000;
+    w.st("a").presence.clock_override = Some(T0 + 1_000);
+    w.st("a").check_tick();
+    w.st("a").check_tick();
+    assert_eq!(w.st("a").check.runner.runs, 1);
+    let item = w.next("a").expect("the other");
+    assert_ne!(item.id, first);
+    assert_eq!(w.next("a"), None, "each once, however long it takes");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    w.st("a").check.runner.await_idle();
+    w.st("a").check_tick();
+    // the run was of use: only the one it left open waits
+    assert_eq!(w.state_of("a", &first), CheckState::Failed);
+    assert_eq!(w.state_of("a", if first == one { &two } else { &one }), CheckState::Rejected);
+    assert_eq!(w.st("a").check.runner.runs, 1, "its own pause holds");
+    // the next text does not wait for it and goes out before it
+    let third = w.marked("a", 3);
+    w.run(3);
+    w.st("a").check_tick();
+    assert_eq!(w.st("a").check.runner.runs, 2);
+    assert_eq!(w.next("a").map(|i| i.id), Some(third));
+    assert_eq!(w.next("a").map(|i| i.id), Some(first));
+    w.st("a").check.runner.await_idle();
+}
+
+/// A flood of new texts does not keep a broken checker running.
+#[test]
+fn a_run_without_a_word_holds_the_next_text_up_too() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    assert_eq!(w.checks("a"), 1);
+    w.marked("a", 2);
+    w.run(3);
+    assert_eq!(w.checks("a"), 0);
+    w.now += 60;
+    assert_eq!(w.checks("a"), 1);
+}
+
+/// The day's count is its own, and on the disk.
+#[test]
+fn the_daily_cap_holds_over_a_restart_and_spares_the_wake() {
+    let mut w = World::new(&ABC);
+    w.arm("a", &["external"]);
+    w.st("a").session.settings.consulate_check = true;
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    assert_eq!(w.checks("a"), 1);
+    assert_eq!(w.st("a").wake.budget, Default::default(), "no wake was spent");
+    let now = w.now;
+    let st = w.st("a");
+    for _ in 1..crate::check::runner::DAILY_MAX {
+        st.wake.check_budget = st.wake.check_budget.spend(now);
+    }
+    let keys: Vec<String> = st.wake.check_budget.key(crate::check::runner::BUDGET).into_iter().collect();
+    st.wake.reset_workspace();
+    st.wake.adopt_fired(keys);
+    assert!(st.wake.fired.is_empty(), "no time conditional's key");
+    w.now += 7_200;
+    assert_eq!(w.checks("a"), 0, "used up");
+    w.now += 86_400;
+    assert_eq!(w.checks("a"), 1, "a new day");
+}
+
+/// A run that began for another workspace says nothing about this one.
+#[test]
+fn a_run_left_behind_fails_nothing() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.st("a").session.settings.consulate_check_command = "sleep 0.2".to_string();
+    let id = w.marked("a", 1);
+    w.run(3);
+    w.st("a").check_tick();
+    w.st("a").check.reset_workspace();
+    w.st("a").check.runner.await_idle();
+    w.st("a").check_tick();
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    assert_eq!(w.st("a").check.runner.runs, 2, "and the next one begins");
+    w.st("a").check.runner.await_idle();
+}
+
+/// The agent is woken for what it may read, and for nothing before.
+#[test]
+fn the_agent_wakes_after_ok() {
+    let mut w = World::new(&ABC);
+    w.arm("a", &["external", "vote_pending"]);
+    w.st("a").session.settings.consulate_check = true;
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(6);
+    assert!(w.wakes("a").is_empty() && w.st("a").read_actions().is_empty());
+    let vote = w.answered(&id);
+    w.propose("b", &vote);
+    assert!(w.wakes("a").is_empty() && w.st("a").read_actions().is_empty(), "nor for a vote on it");
+    let item = w.next("a").expect("one");
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert_eq!(w.wakes("a"), ["external"]);
+    assert_eq!(w.st("a").read_actions().len(), 1);
+
+    let bad = w.marked("a", 2);
+    w.run(6);
+    let item = w.next("a").expect("two");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    assert!(w.wakes("a").is_empty());
+    w.release("a", Caller::Window, &bad).expect("released");
+    assert_eq!(w.wakes("a"), ["external"], "a member let it through");
+
+    w.marked("a", 3);
+    w.run(6);
+    assert!(w.wakes("a").is_empty());
+    w.st("a").note_check_settings();
+    w.st("a").session.settings.consulate_check = false;
+    w.st("a").note_check_settings();
+    assert_eq!(w.wakes("a"), ["external"], "switched off");
+}

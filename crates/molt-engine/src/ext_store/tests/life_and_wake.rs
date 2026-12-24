@@ -52,8 +52,10 @@ fn holds(st: &State, id: MessageId) -> bool {
 
 impl World {
     /// `name` runs a wake command for `on`, with no rest.
-    fn arm(&mut self, name: &str, on: &[&str]) {
+    pub(super) fn arm(&mut self, name: &str, on: &[&str]) {
         let st = self.st(name);
+        // the wake alone; with the check on: tests/check.rs
+        st.session.settings.consulate_check = false;
         st.session.active_workspace = "w-store".to_string();
         let s = &mut st.session.settings;
         s.poke_wake_command = "true".to_string();
@@ -62,7 +64,7 @@ impl World {
     }
 
     /// The wakes `name` fired since the last look.
-    fn wakes(&mut self, name: &str) -> Vec<String> {
+    pub(super) fn wakes(&mut self, name: &str) -> Vec<String> {
         let st = self.st(name);
         for _ in 0..3 {
             crate::wake::await_idle(st);
@@ -73,7 +75,7 @@ impl World {
     }
 
     /// A card of `from` reaches the others.
-    fn propose(&mut self, from: &str, payload: &Value) -> u64 {
+    pub(super) fn propose(&mut self, from: &str, payload: &Value) -> u64 {
         self.next += 1;
         let id = self.next;
         for s in self.seats.iter_mut().filter(|s| s.up && s.name != from) {
@@ -85,7 +87,7 @@ impl World {
     }
 
     /// An answer to `id` stored by `a`; its vote's payload.
-    fn answered(&mut self, id: &str) -> Value {
+    pub(super) fn answered(&mut self, id: &str) -> Value {
         let c = self.content(id, "a", 1, "an answer");
         let version = c.version.clone();
         self.st("a").ext_put_local(vec![ExtRecord::Content(c)]).expect("kept");
@@ -381,7 +383,7 @@ fn the_daily_budget_holds() {
         if n == 1 {
             // the count is on the disk, not only here
             let st = w.st("b");
-            let keys: Vec<String> = st.wake.fired.iter().cloned().chain(st.wake.budget.key()).collect();
+            let keys: Vec<String> = st.wake.fired.iter().cloned().chain(st.wake.budget.key("external:")).collect();
             st.wake.reset_workspace();
             assert_eq!(st.wake.budget, Default::default());
             st.wake.adopt_fired(keys);

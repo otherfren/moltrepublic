@@ -1049,6 +1049,7 @@ impl State {
         self.recovery.mesh_extension_at.clear();
         self.presence.poke_at.clear();
         self.wake.reset_workspace();
+        self.check.reset_workspace();
         self.board_draft.clear();
         self.board_marks.clear();
         self.own_mark_n = 0;

@@ -1903,6 +1903,7 @@ impl State {
         self.chain_heal_tick();
         self.sign_held_approvals();
         self.wake_tick();
+        self.check_tick();
         self.wallet_run_tick(now);
         self.effects_tick();
         Ok(Reply::Ack)

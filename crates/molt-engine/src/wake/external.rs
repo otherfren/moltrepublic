@@ -13,48 +13,48 @@ use serde_json::Value;
 
 use crate::State;
 
-/// The key that carries the budget among the fired ones.
-const KEY: &str = "external:";
+/// The key that carries the budget of `external` among the fired ones.
+pub(super) const KEY: &str = "external:";
 const DAY: u64 = 86_400;
 /// A longer list helps nobody; the lists have the rest.
 const PARTNER_ROWS: usize = 50;
 
-/// What `external` has used up.
+/// What a kind of run has used up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Budget {
-    /// The last wake (unix seconds; 0 = none).
+    /// The last one (unix seconds; 0 = none).
     last: u64,
-    /// Wakes on that UTC day.
+    /// So many on that UTC day.
     count: u64,
 }
 
 impl Budget {
     /// Takes the budget out of the saved keys.
-    pub(super) fn take_from(keys: &mut BTreeSet<String>) -> Self {
+    pub(super) fn take_from(keys: &mut BTreeSet<String>, name: &str) -> Self {
         let read = |k: &String| {
-            let (last, count) = k.strip_prefix(KEY)?.split_once(':')?;
+            let (last, count) = k.strip_prefix(name)?.split_once(':')?;
             Some(Self { last: last.parse().ok()?, count: count.parse().ok()? })
         };
         let found = keys.iter().filter_map(read).max_by_key(|b| (b.last, b.count)).unwrap_or_default();
-        keys.retain(|k| !k.starts_with(KEY));
+        keys.retain(|k| !k.starts_with(name));
         found
     }
 
-    pub(crate) fn key(self) -> Option<String> {
-        (self.last > 0).then(|| format!("{KEY}{}:{}", self.last, self.count))
+    pub(crate) fn key(self, name: &str) -> Option<String> {
+        (self.last > 0).then(|| format!("{name}{}:{}", self.last, self.count))
     }
 
     fn used(self, now: u64) -> u64 {
         if self.last / DAY == now / DAY { self.count } else { 0 }
     }
 
-    fn admits(self, now: u64, rest: u64, max: u64) -> bool {
+    pub(crate) fn admits(self, now: u64, rest: u64, max: u64) -> bool {
         // a clock set back does not hold the wake for longer than the day
         let rested = self.last == 0 || self.last > now || now - self.last >= rest;
         rested && self.used(now) < max
     }
 
-    fn spend(self, now: u64) -> Self {
+    pub(crate) fn spend(self, now: u64) -> Self {
         Self { last: now, count: self.used(now) + 1 }
     }
 }
@@ -72,7 +72,7 @@ impl State {
             is_external_vote(p.surface, &p.payload)
                 && self.waits_on(id, p, &self.member())
                 && (p.surface == Surface::Diplomacy && self.diplomacy_moot(&p.payload).is_none()
-                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r)))
+                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r) && self.check_passed(r)))
         })
     }
 
@@ -88,7 +88,7 @@ impl State {
             .filter_map(|p| p.payload.get("request").and_then(Value::as_str))
             .collect();
         let mut open = self.ext_requests_open();
-        open.retain(|r| r.cancel || !voted.contains(r.id.as_str()));
+        open.retain(|r| (r.cancel || !voted.contains(r.id.as_str())) && self.check_passed(&r.id));
         open.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         let mut out: Vec<WakeAction> = open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect();
         out.extend(self.partner_news().into_iter().take(PARTNER_ROWS).map(|(_, a)| a));
@@ -109,10 +109,11 @@ impl State {
         !external || (self.wants_external() && self.external_vote_waits(id))
     }
 
-    /// The store has new requests or withdrawals: wake if one is still open.
+    /// The store has new requests or withdrawals, or one passed the check: wake
+    /// if one is still open and may be read.
     pub(crate) fn external_news(&mut self, news: &BTreeSet<Hash>) {
         let open = self.ext_requests_open();
-        if open.iter().any(|r| news.iter().any(|h| hex::encode(h) == r.id)) {
+        if open.iter().any(|r| news.iter().any(|h| hex::encode(h) == r.id) && self.check_passed(&r.id)) {
             // no member is behind it: `MOLT_WAKE_BY` stays as it is
             self.wake_trigger(EXTERNAL_REASON, "");
         }

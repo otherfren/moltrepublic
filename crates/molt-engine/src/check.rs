@@ -3,6 +3,7 @@
 //! The pre-check of client text (`docs/13_client_text_precheck.md`): who
 //! asks, and what is kept from them.
 
+pub(crate) mod runner;
 pub(crate) mod verdict;
 
 use std::collections::HashMap;
@@ -81,6 +82,12 @@ impl State {
             id = hash_of(m.about.as_ref()?);
         }
         Some(CheckState::NotChecked)
+    }
+
+    /// Whether a text the agent may read stands behind `request`: only then
+    /// it is woken.
+    pub(crate) fn check_passed(&self, request: &str) -> bool {
+        self.check_of(&hash_of(request)).map_or(true, CheckState::passes)
     }
 
     /// Whether the running command must leave out the client text behind

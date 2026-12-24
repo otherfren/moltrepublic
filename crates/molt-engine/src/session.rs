@@ -3179,6 +3179,7 @@ fn validate_settings(s: &SessionSettings) -> Result<(), MoltError> {
         ));
     }
     validate_wake_command(&s.poke_wake_command)?;
+    validate_command("consulate.check_command", &s.consulate_check_command)?;
     validate_wake_settings(s)?;
     validate_fonts(s.font_app, s.font_nav, s.font_editor)?;
     validate_wallet_settings(s)?;
@@ -3239,17 +3240,17 @@ fn validate_wake_settings(s: &SessionSettings) -> Result<(), MoltError> {
     Ok(())
 }
 
-/// The wake command is run through `sh -c`: one line, bounded, no NUL.
 pub(crate) fn validate_wake_command(command: &str) -> Result<(), MoltError> {
+    validate_command("wake command", command)
+}
+
+/// A command is run through `sh -c`: one line, bounded, no NUL.
+fn validate_command(what: &str, command: &str) -> Result<(), MoltError> {
     if command.len() > 4096 {
-        return Err(MoltError::Settings(
-            "wake command: too long (max 4096)".to_string(),
-        ));
+        return Err(MoltError::Settings(format!("{what}: too long (max 4096)")));
     }
     if command.contains('\n') || command.contains('\0') {
-        return Err(MoltError::Settings(
-            "wake command: one line, no NUL".to_string(),
-        ));
+        return Err(MoltError::Settings(format!("{what}: one line, no NUL")));
     }
     Ok(())
 }

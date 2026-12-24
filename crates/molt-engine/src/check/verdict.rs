@@ -3,13 +3,14 @@
 //! What waits for the checker, and its word on it. The queue is every open
 //! request without a verdict, so nothing else needs to be kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::check::{check_digest, CheckItem, CheckResult, CheckState};
 use molt_core::ext_store::{Book, ExtRecord};
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 
+use super::runner::Runner;
 use super::Caller;
 use crate::ext_store::consulate::{request_of, Entry, Judged, Word};
 use crate::ext_store::shelf::hash_of;
@@ -31,10 +32,20 @@ const NOT_RELEASABLE: &str = "only a rejected or failed text is released";
 pub(crate) struct Checks {
     /// When each text last went out.
     served: BTreeMap<Hash, u64>,
-    /// Runs that ended without a word on a text.
-    pub(super) failed: BTreeMap<Hash, u32>,
+    /// How many runs ended without a word on a text, and when it is due again.
+    pub(super) failed: BTreeMap<Hash, (u32, u64)>,
+    pub(crate) runner: Runner,
     /// Key, command and switch as last seen.
     seen: Option<(String, String, bool)>,
+}
+
+impl Checks {
+    /// Forgets what belongs to the workspace.
+    pub(crate) fn reset_workspace(&mut self) {
+        self.served.clear();
+        self.failed.clear();
+        self.runner.reset_workspace();
+    }
 }
 
 impl State {
@@ -59,6 +70,16 @@ impl State {
             if moved {
                 tracing::warn!(what, by = ?self.caller, on = now.2, "check=settings_changed");
             }
+        }
+        if old == now {
+            return;
+        }
+        // a new command is tried at once
+        self.check.runner.retry_now();
+        self.check.failed.values_mut().for_each(|f| f.1 = 0);
+        if old.2 && !now.2 {
+            let open = self.ext_requests_open().iter().map(|r| hash_of(&r.id)).collect();
+            self.external_news(&open);
         }
     }
 
@@ -85,7 +106,7 @@ impl State {
         for r in self.ext_requests_open() {
             let id = hash_of(&r.id);
             if o.shelf.root(&id).is_some_and(|e| e.life.check.is_none()) {
-                out.push((self.check.failed.get(&id).copied().unwrap_or(0), r.since, id));
+                out.push((self.check.failed.get(&id).map_or(0, |f| f.0), r.since, id));
             }
         }
         out.sort_unstable();
@@ -112,13 +133,14 @@ impl State {
         let now = self.presence_now();
         self.check.served.retain(|_, at| now.saturating_sub(*at) < SERVE_AGAIN_SECS);
         for id in self.check_queue() {
-            if self.check.served.contains_key(&id) {
+            if self.check.runner.gave(&id).unwrap_or_else(|| self.check.served.contains_key(&id)) {
                 continue;
             }
             let item = self.ext.open.as_ref().and_then(|o| self.check_item(o, &id));
             // its file may not be readable now: the next one
             if let Some(item) = item {
                 self.check.served.insert(id, now);
+                self.check.runner.note_served(id);
                 return Ok(Reply::CheckItem { item: Some(Box::new(item)) });
             }
         }
@@ -146,6 +168,10 @@ impl State {
         kept.ok_or(MoltError::Check(UNKNOWN))?;
         self.check.served.remove(&id);
         self.check.failed.remove(&id);
+        self.check.runner.note_judged();
+        if word != Word::Rejected {
+            self.external_news(&BTreeSet::from([id]));
+        }
         Ok(Reply::Ack)
     }
 

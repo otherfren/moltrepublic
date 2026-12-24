@@ -138,9 +138,13 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
         assert!(closed["result"].is_null(), "no key, no checker: {closed}");
     }
 
-    let patch = json!({ "mcp_check_token": CHECK, "consulate_check_command": "true" });
+    let ran = tmp.path().join("ran");
+    let patch = json!({ "mcp_check_token": CHECK, "consulate_check_command": format!("env > {}", ran.display()) });
     let set = call(at, Via::Http, SEAT, "patch_settings", patch).await;
     assert_eq!(set["result"]["isError"], false, "{set}");
+    eventually("a run", || async { std::fs::read_to_string(&ran).is_ok_and(|env| !env.is_empty()) }).await;
+    let env = std::fs::read_to_string(&ran).expect("the run's environment");
+    assert!(!env.contains("zebra") && !env.contains(CHECK) && !env.contains(&id) && !env.contains("MOLT_WAKE"));
     for via in [Via::Line, Via::Http] {
         assert_eq!(names(at, via, CHECK).await, ["check_next", "check_submit"]);
         let hello = rpc(at, via, CHECK, "initialize", json!({ "token": CHECK })).await;
