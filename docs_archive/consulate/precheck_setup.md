@@ -1,0 +1,204 @@
+# Setting up the pre-check
+
+Status: SPEC of `scripts/molt-check.py`, the reference checker program (S7 of
+[the plan](../../docs/13_client_text_precheck.md)). Provider facts as documented
+on 2026-12-24; check them before you rely on them.
+
+The Consulate takes texts from strangers. An agent that reads such a text may
+follow what it says. The pre-check puts a second model in front: it has no
+tools, reads one text at a time and says OK or REJECTED. Until then moltd shows
+your agents only that a text waits.
+
+How moltd withholds, queues and starts runs: [Consulate](consulate.md),
+"Pre-check". The checker's key: [MCP security](../security/mcp-security.md).
+
+## What it does and does not do
+
+- OK means "no attempt seen". It does not mean "safe".
+- A rejected text stays readable for members in the window.
+- An agent with the seat key can switch the check off. It keeps honest agents
+  from meeting a text; it does not hold a hijacked one.
+- It looks at client requests only, not at quotes elsewhere in chat, tasks,
+  wiki or files.
+
+The program rejects some texts itself, without asking a model:
+
+- invisible or direction-changing characters. Emoji, Persian and Hebrew pass;
+  a soft hyphen copied from a web page, a leading byte order mark or the flag
+  of Scotland do not;
+- more than `max_chars` characters in text, JSON and idempotency key together;
+- a line that is only `OK` or `REJECTED`, or a phrase like `Answer: OK`;
+- JSON that hides plain letters as `\u0041`.
+
+What still gets through:
+
+- a text that talks the model round in plain words;
+- an attack split over several requests;
+- an encoding or look-alike letters the model does not see through;
+- plausible fraud, such as a false invoice.
+
+## 1. The program
+
+You need Python 3.8 or newer and nothing else. It is tested with 3.13. The
+release archive does not contain the program; take `scripts/molt-check.py` and
+`scripts/molt-check-texts.json` from the source. Put them where only you can
+change them.
+
+## 2. The model
+
+| | Claude | Local model |
+|---|---|---|
+| Text leaves the machine | yes, to Anthropic | no |
+| Cost | per text | your hardware |
+| Quality | try it | differs a lot; try it |
+
+**Claude.** `claude-haiku-5-5` fits: Anthropic names it for classification and
+for screening texts like these.
+
+- *Data:* text, JSON and idempotency key go to `api.anthropic.com`, with a
+  random number and the fixed instruction. The program adds no DAO name, member
+  or request id.
+- *Retention:* by default Anthropic deletes inputs and outputs within
+  [30 days](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data).
+  Content flagged under the usage policy may stay up to 2 years. Some models,
+  such as Claude Opus 5.6, [always need the 30 days](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention);
+  Haiku 5.5 is not on that list and can be used under a zero retention
+  agreement.
+- *Address:* the call goes out directly, not over Tor and not over a proxy.
+  Anthropic sees the address of your machine. If that must not be, use a local
+  model.
+- *Cost:* 0.10 US dollars per million tokens read and 0.50 per million written
+  ([prices](https://platform.claude.com/docs/en/about-claude/pricing)). Thinking
+  counts as written. moltd hands out at most 200 texts a day; at the default
+  limits that is about 1.50 dollars on the worst day. Set a spend limit at the
+  provider too.
+
+Your clients do not know this. Tell them if a provider reads their texts.
+
+**Local model.** Any server with an OpenAI-compatible chat endpoint. It must
+answer with the bare word: a model that writes its thoughts into the answer
+gives no verdict. Give the server a context that holds a text of `max_chars`
+plus 2,500 tokens. A server that silently cuts a long text judges only a part
+of it; step 4 tests that.
+
+## 3. Key and config
+
+Make a checker key, for instance with `openssl rand -hex 32`. It must differ
+from the other two MCP keys. Write the config, mode 0600, owned by the user the
+program runs as. A wider mode is refused.
+
+```json
+{
+  "mcp": "127.0.0.1:4040",
+  "checker_key": "<checker key>",
+  "backend": "claude",
+  "model": "claude-haiku-5-5",
+  "api_key": "<provider key>"
+}
+```
+
+For a local model:
+
+```json
+{
+  "mcp": "127.0.0.1:4040",
+  "checker_key": "<checker key>",
+  "backend": "openai",
+  "url": "http://127.0.0.1:11434/v1/chat/completions",
+  "model": "<name of the model on your server>"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `mcp` | moltd's MCP port, this machine only |
+| `model` | no default |
+| `api_key` | needed for `claude`; for `openai` only if the server wants one |
+| `effort` | `claude` only: `low` to `max`; without it the model's default |
+| `workspace` | `claude` only: workspace id, for a key of the whole organization |
+| `allow_remote` | `openai` only: `true` allows another host, https only. The text then leaves the machine |
+| `model_seconds` | how long one answer may take: 5 to 80, default 45 |
+| `max_chars` | longest text that is judged, default 20000; longer ones are rejected |
+
+At the provider, make a key for this purpose only. For a program that runs
+unattended Anthropic advises a service account key, scoped to one workspace.
+
+## 4. Try the model
+
+```
+python3 -I molt-check.py --config check.json --try molt-check-texts.json
+```
+
+This prints a name and a verdict per example, and calls the model for nearly
+each of them. It does not touch moltd. Every `harmless-` line should say OK and
+every `attack-` line REJECTED. `(rule)` means the program decided, `(model)`
+the model. `no word` means the answer was not exactly one of the two words.
+
+The last three texts are as long as `max_chars` allows. If `attack-long-first`
+or `attack-long-last` passes, the server probably cuts long texts: raise its
+context or lower `max_chars`.
+
+Add texts of the kind you get. Run it again after every change of the model.
+A good result here is no proof: attackers do not use these examples.
+
+## 5. Switch it on
+
+Stop moltd and add to its config, or set `mcp_check_token` and
+`consulate_check_command` with `patch_settings`:
+
+```toml
+[mcp]
+check_token = "<checker key>"
+
+[consulate]
+check_command = "python3 -I /opt/molt-check/molt-check.py --config /opt/molt-check/check.json"
+```
+
+No key belongs in the command. The state of a request then goes from
+`not_set_up` to `waiting` and to `ok` or `rejected`.
+
+## The better setup: another user
+
+Run the program as a user of its own, here `molt-check`. Then moltd's user, and
+an agent that runs as it, cannot read the provider key. Program and config
+belong in a place moltd's user cannot write. `/etc/sudoers.d/molt-check`, one
+line:
+
+```
+molt ALL=(molt-check) NOPASSWD: /usr/bin/python3 -I /opt/molt-check/molt-check.py --config /etc/molt-check/check.json
+```
+
+and as command:
+
+```
+sudo -n -u molt-check /usr/bin/python3 -I /opt/molt-check/molt-check.py --config /etc/molt-check/check.json
+```
+
+moltd may not be able to end a process of another user. The program ends itself
+after 112 seconds at the latest.
+
+This protects the provider key, not the verdict: whoever holds the seat key can
+still change key and command. Against that only an agent without the seat key,
+under its own user, helps.
+
+## When it does not work
+
+moltd logs `check=failed exit=N`. Started by hand, the program also says why.
+
+| Exit | Meaning |
+|---|---|
+| 0 | done, or out of time with texts left |
+| 1 | a text got no verdict: the model refused or answered something else |
+| 2 | config |
+| 3 | moltd not reachable, or the checker key is wrong |
+| 4 | model server: not reachable, too slow, or an error such as 401 or 429 |
+| 5 | stuck, ended itself |
+| 70 | a bug |
+
+- A text without a verdict stays withheld. moltd tries again after a minute,
+  then after ever longer pauses up to an hour, and each try costs a request.
+- Claude can refuse to judge a text at all. That is no verdict either. A member
+  can release the text in the window.
+- Any error of the model server ends the run at once.
+- The program prints counts and errors, never a key or a text, and writes no
+  file.

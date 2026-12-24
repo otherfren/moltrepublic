@@ -2,8 +2,8 @@
 
 Status: PLAN, decided 2026-12-24. S1-S6 are built (specs:
 [Consulate](../docs_archive/consulate/consulate.md), "Pre-check", and
-[MCP security](../docs_archive/security/mcp-security.md), "The checker's key");
-S7 and S8 are open.
+[MCP security](../docs_archive/security/mcp-security.md), "The checker's key"),
+S7 too ([setup](../docs_archive/consulate/precheck_setup.md)); S8 is open.
 
 A sandboxed model without tools judges the text of an external client before an
 agent sees it, and answers OK or rejected. moltd calls no model itself.

@@ -153,7 +153,8 @@ never reads one back, and a read-only client never sees a secret at all.
 ## The checker's key
 
 A THIRD key, `[mcp].check_token`, is for the model that judges a client's text
-(`docs_archive/consulate/consulate.md`, "Pre-check"). It carries `check_next` and
+(`docs_archive/consulate/consulate.md`, "Pre-check"; its setup:
+`docs_archive/consulate/precheck_setup.md`). It carries `check_next` and
 `check_submit` and nothing else; neither the seat key nor the read-only key nor
 stdio lists or calls them.
 

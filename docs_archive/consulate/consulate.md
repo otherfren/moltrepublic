@@ -485,8 +485,9 @@ clients.
 
 A model without tools judges a client's text before an agent sees it
 (`engine/check.rs`, `engine/check/`, `mcp/check.rs`). On by default
-(`[consulate] check`), also after an update. The checker program and the
-guides are open: [the plan](../../docs/13_client_text_precheck.md).
+(`[consulate] check`), also after an update. The reference checker program is
+`scripts/molt-check.py`: [setup](precheck_setup.md). The wake guide is open:
+[the plan](../../docs/13_client_text_precheck.md).
 
 - **Withheld** from every MCP key until it passed: text, JSON and idempotency
   key, the drafts and answers on it, messages that follow it up, and the
