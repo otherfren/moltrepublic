@@ -10,6 +10,8 @@ use molt_core::{McpGroup, McpLogEntry};
 
 /// Seat-key lines kept.
 pub const SEAT_LINES: usize = 100;
+/// Lines of the checker's key kept.
+pub const CHECKER_LINES: usize = 100;
 /// Read-only-key lines kept.
 pub const READ_LINES: usize = 1000;
 /// The longest answer, and the longest arguments, kept per line.
@@ -21,13 +23,14 @@ pub const TOOL_CHARS: usize = 64;
 /// The longest short form kept, in characters.
 pub const SHORT_CHARS: usize = 120;
 
-/// Two rings, one per key group, so seat traffic cannot push the read-only
+/// One ring per key group, so seat traffic cannot push the read-only
 /// lines out.
 #[derive(Debug, Default)]
 pub struct McpLog {
     seq: u64,
     read: VecDeque<McpLogEntry>,
     seat: VecDeque<McpLogEntry>,
+    checker: VecDeque<McpLogEntry>,
     kept: usize,
 }
 
@@ -68,6 +71,8 @@ pub struct Read {
     pub oldest_read: u64,
     /// The oldest line the seat group keeps (0 = none).
     pub oldest_seat: u64,
+    /// The oldest line the checker's group keeps (0 = none).
+    pub oldest_checker: u64,
 }
 
 impl McpLog {
@@ -84,6 +89,7 @@ impl McpLog {
         let (ring, cap) = match e.group {
             McpGroup::Read => (&mut self.read, READ_LINES),
             McpGroup::Seat => (&mut self.seat, SEAT_LINES),
+            McpGroup::Checker => (&mut self.checker, CHECKER_LINES),
         };
         ring.push_back(e);
         if ring.len() > cap {
@@ -96,6 +102,7 @@ impl McpLog {
                 .read
                 .iter_mut()
                 .chain(self.seat.iter_mut())
+                .chain(self.checker.iter_mut())
                 .filter(|e| body_len(e) > 0)
                 .min_by_key(|e| e.seq);
             let Some(e) = oldest else { break };
@@ -113,6 +120,7 @@ impl McpLog {
             .read
             .iter()
             .chain(self.seat.iter())
+            .chain(self.checker.iter())
             .filter(wanted)
             .filter(|e| e.seq > since && (before == 0 || e.seq < before))
             .collect();
@@ -123,6 +131,7 @@ impl McpLog {
             self.read
                 .iter()
                 .chain(self.seat.iter())
+                .chain(self.checker.iter())
                 .filter(wanted)
                 .filter(|e| e.seq <= since && e.answer.is_none() && e.args.is_empty())
                 .map(|e| e.seq)
@@ -133,6 +142,7 @@ impl McpLog {
             dropped,
             oldest_read: self.read.front().map_or(0, |e| e.seq),
             oldest_seat: self.seat.front().map_or(0, |e| e.seq),
+            oldest_checker: self.checker.front().map_or(0, |e| e.seq),
         }
     }
 
@@ -177,6 +187,11 @@ mod tests {
         }
         assert_eq!(log.entries(Some(McpGroup::Seat), None, usize::MAX).len(), SEAT_LINES);
         assert_eq!(log.entries(Some(McpGroup::Read), None, usize::MAX).len(), 1, "seat traffic pushed a read line out");
+        for _ in 0..CHECKER_LINES + 10 {
+            log.record(line(McpGroup::Checker, "check_next", 1));
+        }
+        assert_eq!(log.entries(Some(McpGroup::Checker), None, usize::MAX).len(), CHECKER_LINES);
+        assert_eq!(log.entries(Some(McpGroup::Seat), None, usize::MAX).len(), SEAT_LINES, "the checker pushed a seat line out");
         for _ in 0..READ_LINES + 10 {
             log.record(line(McpGroup::Read, "wiki_search", 1));
         }

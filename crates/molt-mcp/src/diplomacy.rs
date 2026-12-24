@@ -254,7 +254,7 @@ mod tests {
             assert_eq!(t.scope, Scope::Seat, "{}", t.name);
             let args = json!({ "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "value": "off", "reason": "first", "confirm": true, "peer": "a", "bytes": 5_000, "text": "a", "id": "a", "history": "keep", "folder": "inbox" });
             let called = dispatch_tool(&h, t.name, &args, Scope::Read).await;
-            assert!(matches!(called, Called::Refused), "{} reached the read key", t.name);
+            assert!(matches!(called, Called::Refused(_)), "{} reached the read key", t.name);
         }
     }
 

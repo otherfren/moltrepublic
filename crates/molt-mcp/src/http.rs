@@ -20,7 +20,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use molt_engine::WalletHandle;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-    Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    Implementation, InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
     ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
@@ -33,7 +33,7 @@ use tower_service::Service;
 
 use crate::log_throttle::LogThrottle;
 use crate::{
-    current_keys, dispatch_tool, supported_versions, tool_defs, Called, Credentials, Scope, READ_ONLY_REFUSAL,
+    current_keys, dispatch_tool, supported_versions, tool_defs, Called, Credentials, Scope,
     INSTRUCTIONS, MAX_RPC_LINE,
 };
 
@@ -185,6 +185,18 @@ impl ServerHandler for Seat {
         info
     }
 
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        let scope = scope_of(&ctx)?;
+        ctx.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        info.instructions = Some(scope.instructions().to_string());
+        Ok(info)
+    }
+
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -209,7 +221,7 @@ impl ServerHandler for Seat {
             .unwrap_or_else(|| json!({}));
         let result = match dispatch_tool(&self.handle, name, &args, scope).await {
             // a protocol error, not a tool result: the line loop's contract
-            Called::Refused => return Err(McpError::new(ErrorCode(-32001), READ_ONLY_REFUSAL, None)),
+            Called::Refused(why) => return Err(McpError::new(ErrorCode(-32001), why, None)),
             Called::Done(Ok(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Called::Done(Err(msg)) => CallToolResult::error(vec![ContentBlock::text(msg)]),
         };

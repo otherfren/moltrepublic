@@ -532,6 +532,12 @@ impl State {
         }
         rename_wake_reasons(&mut merged);
         validate_settings(&merged)?;
+        let stored = &self.session.settings;
+        let of = |key: &str, new: &str, old: &str| if names.contains(key) { new.to_string() } else { old.to_string() };
+        check_key_is_its_own(
+            &of("mcp_check_token", &merged.mcp_check_token, &stored.mcp_check_token),
+            &[of("mcp_token", &merged.mcp_token, &stored.mcp_token), of("mcp_read_token", &merged.mcp_read_token, &stored.mcp_read_token)],
+        )?;
         let daemon_moved = daemon_moved(&self.session.settings, &merged);
         // the wholesale save below keeps the STORED daemon: this is its door
         let stored = &mut self.session.settings;
@@ -604,6 +610,7 @@ impl State {
         }
         rename_wake_reasons(&mut settings);
         validate_settings(&settings)?;
+        check_key_is_its_own(&settings.mcp_check_token, &[settings.mcp_token.clone(), settings.mcp_read_token.clone()])?;
         self.invalidate_backup_listing_on_target_change(&settings);
         self.invalidate_tor_test_on_anonymity_change(&settings);
         self.session.settings = settings;
@@ -1203,8 +1210,9 @@ impl State {
     pub(crate) fn publish_mcp_keys(&self) {
         let s = &self.session.settings;
         let mut keys = self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if keys.0 != s.mcp_token || keys.1 != s.mcp_read_token {
-            *keys = (s.mcp_token.clone(), s.mcp_read_token.clone());
+        let check = self.check_key();
+        if keys.seat != s.mcp_token || keys.read != s.mcp_read_token || keys.check != check {
+            *keys = crate::McpKeys { seat: s.mcp_token.clone(), read: s.mcp_read_token.clone(), check: check.to_string() };
         }
     }
 
@@ -3119,6 +3127,14 @@ fn rename_wake_reasons(s: &mut SessionSettings) {
     s.wake_on = renamed;
 }
 
+/// One key for two groups would hand the checker's texts to the other.
+fn check_key_is_its_own(check: &str, others: &[String]) -> Result<(), MoltError> {
+    if !check.is_empty() && others.iter().any(|k| k == check) {
+        return Err(MoltError::Settings("mcp.check_token: same as another key".to_string()));
+    }
+    Ok(())
+}
+
 fn validate_settings(s: &SessionSettings) -> Result<(), MoltError> {
     // "nym" is gone from the vocabulary on purpose: the mixnet was never
     // implemented, the dialer refuses every connection under it, and the
@@ -3474,6 +3490,30 @@ mod patch_tests {
         .await
         .expect("revoke");
         assert_eq!(settings(&w).await.mcp_read_token, "");
+    }
+
+    /// The checker's key is no other key, whichever of them is set last;
+    /// one a file made equal admits nobody as the checker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_checkers_key_is_its_own() {
+        let w = node();
+        let set = |p: serde_json::Value| w.execute(Command::PatchSettings { patch: p });
+        set(serde_json::json!({ "mcp_token": "seat", "mcp_read_token": "read", "mcp_check_token": "check" })).await.expect("three keys");
+        assert_eq!(w.mcp_keys().check, "check");
+        for (key, same) in [("mcp_check_token", "seat"), ("mcp_check_token", "read"), ("mcp_token", "check"), ("mcp_read_token", "check")] {
+            let err = set(serde_json::json!({ key: same })).await.expect_err("one key for two").to_string();
+            assert_eq!(err, "settings: mcp.check_token: same as another key");
+        }
+        let posture = molt_core::NodePosture { mcp_check_token: Some("seat".into()), ..molt_core::NodePosture::of(&settings(&w).await) };
+        w.execute(Command::SetNodePosture { posture }).await.expect_err("nor here");
+        let keys = w.mcp_keys();
+        assert_eq!((keys.seat.as_str(), keys.read.as_str(), keys.check.as_str()), ("seat", "read", "check"));
+
+        let mut file = settings(&w).await.clone();
+        file.mcp_check_token = "read".into();
+        w.execute(Command::ReloadSettings { settings: file, language: "en".into(), theme: "dark".into() }).await.expect("a file is read");
+        assert_eq!(w.mcp_keys().check, "");
+        assert_eq!(w.mcp_keys().read, "read");
     }
 
     /// **The host posture is on the settings surface** (ADR-0007): a patch

@@ -33,13 +33,33 @@ pub(crate) struct Checks {
     served: BTreeMap<Hash, u64>,
     /// Runs that ended without a word on a text.
     pub(super) failed: BTreeMap<Hash, u32>,
+    /// Key, command and switch as last seen.
+    seen: Option<(String, String, bool)>,
 }
 
 impl State {
+    /// The checker's key; none if a file gave it another group's.
+    pub(crate) fn check_key(&self) -> &str {
+        let s = &self.session.settings;
+        let key = s.mcp_check_token.as_str();
+        if key == s.mcp_token || key == s.mcp_read_token { "" } else { key }
+    }
+
     /// A checker's key and its command are there.
     pub(crate) fn check_ready(&self) -> bool {
+        !self.check_key().is_empty() && !self.session.settings.consulate_check_command.trim().is_empty()
+    }
+
+    /// Logs who changed what of the check, without a value.
+    pub(crate) fn note_check_settings(&mut self) {
         let s = &self.session.settings;
-        !s.mcp_check_token.is_empty() && !s.consulate_check_command.trim().is_empty()
+        let now = (s.mcp_check_token.clone(), s.consulate_check_command.clone(), s.consulate_check);
+        let Some(old) = self.check.seen.replace(now.clone()) else { return };
+        for (what, moved) in [("key", old.0 != now.0), ("command", old.1 != now.1), ("switch", old.2 != now.2)] {
+            if moved {
+                tracing::warn!(what, by = ?self.caller, on = now.2, "check=settings_changed");
+            }
+        }
     }
 
     pub(super) fn check_of_request(&self, id: &Hash, e: &Entry) -> CheckState {

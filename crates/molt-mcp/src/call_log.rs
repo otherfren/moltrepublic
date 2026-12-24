@@ -45,6 +45,7 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("approve", "note"),
     ("decline", "note"),
     ("withdraw", "note"),
+    ("check_submit", "result"),
 ];
 
 /// `(reply, field)`: the answer field never reaches the log; the `"*"`
@@ -60,6 +61,9 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("consulate_item", "json"),
     ("consulate_item", "versions"),
     ("ui_state", "chat_last"),
+    ("check_item", "text"),
+    ("check_item", "json"),
+    ("check_item", "idempotency_key"),
 ];
 
 /// A chat post into a request's thread or a card's, which may quote a client.
@@ -360,6 +364,12 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
     let quotes = may_quote(tool, &args);
     let def = crate::tools().into_iter().find(|t| t.name == tool);
     let parsed = def.as_ref().is_some_and(|d| (d.build)(&args).is_ok());
+    let mine = parsed && def.as_ref().is_some_and(|d| d.scope == scope);
+    // names too: whoever steers the checker may write a text into them
+    let tool = if scope == Scope::Checker && def.is_none() { OMITTED } else { tool };
+    if let (Scope::Checker, Value::Object(o)) = (scope, &mut args) {
+        o.retain(|k, _| mine && ["store", "id", "digest", "result"].contains(&k.as_str()));
+    }
     match (&ended, def) {
         (Ended::Done(_), Some(d)) if parsed => redact_args(tool, &mut args, &(d.schema)(), true, &mut found),
         _ => keys_only(&mut args, &mut found),
@@ -396,6 +406,7 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
         group: match scope {
             Scope::Read => McpGroup::Read,
             Scope::Seat => McpGroup::Seat,
+            Scope::Checker => McpGroup::Checker,
         },
         tool: printable(&capped(&scrub(tool.to_string(), &found), TOOL_CHARS)),
         short: scrub(short_of(tool, &args), &found),

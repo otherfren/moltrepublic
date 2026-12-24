@@ -33,6 +33,7 @@ pub(crate) struct Fresh {
     dropped: Vec<u64>,
     oldest_read: u64,
     oldest_seat: u64,
+    oldest_checker: u64,
 }
 
 fn clock(at_ms: u64, with_date: bool) -> String {
@@ -54,6 +55,7 @@ fn group_word(l: &Lexicon, g: McpGroup) -> &'static str {
     match g {
         McpGroup::Read => l.ml_read,
         McpGroup::Seat => l.ml_seat,
+        McpGroup::Checker => l.ml_checker,
     }
 }
 
@@ -115,6 +117,7 @@ fn shown<'a>(ui: &AppWindow, kept: &'a [McpLogEntry]) -> Vec<&'a McpLogEntry> {
         .filter(|e| match group.as_str() {
             "read" => e.group == McpGroup::Read,
             "seat" => e.group == McpGroup::Seat,
+            "checker" => e.group == McpGroup::Checker,
             _ => true,
         })
         .filter(|e| tool.is_empty() || e.tool.contains(&tool))
@@ -206,8 +209,8 @@ fn render(ui: &AppWindow, lines: &mut Lines) {
 /// The lines after the view's newest one.
 pub(crate) async fn read(w: &molt_engine::WalletHandle, since: u64) -> Option<Fresh> {
     match w.execute(Command::ReadMcpLog { group: None, tool: None, limit: 0, since_seq: since, before_seq: 0 }).await {
-        Ok(Reply::McpLog { entries, dropped, oldest_read, oldest_seat }) => {
-            Some(Fresh { entries, dropped, oldest_read, oldest_seat })
+        Ok(Reply::McpLog { entries, dropped, oldest_read, oldest_seat, oldest_checker }) => {
+            Some(Fresh { entries, dropped, oldest_read, oldest_seat, oldest_checker })
         }
         _ => None,
     }
@@ -234,6 +237,7 @@ pub(crate) fn land(ui: &AppWindow, kept: &Kept, fresh: Fresh) {
     let oldest = |g: McpGroup| match g {
         McpGroup::Read => fresh.oldest_read,
         McpGroup::Seat => fresh.oldest_seat,
+        McpGroup::Checker => fresh.oldest_checker,
     };
     newer.retain(|e| oldest(e.group) != 0 && e.seq >= oldest(e.group));
     k.entries = newer;

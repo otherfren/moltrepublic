@@ -1145,6 +1145,7 @@ lexicon! {
     ml_all: "All", "Alle";
     ml_read: "read-only", "nur lesen";
     ml_seat: "seat", "Sitz";
+    ml_checker: "checker", "Prüfer";
     ml_filter: "Filter by tool", "Nach Tool filtern";
     ml_ok: "ok", "ok";
     ml_error: "error", "Fehler";

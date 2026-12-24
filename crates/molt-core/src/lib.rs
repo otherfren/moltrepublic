@@ -8746,6 +8746,9 @@ pub enum Reply {
         /// [`Self::McpLog::oldest_read`] for the seat group.
         #[serde(default)]
         oldest_seat: u64,
+        /// The oldest line the checker's group keeps (0 = none).
+        #[serde(default)]
+        oldest_checker: u64,
     },
     /// The documents near one ([`Command::WikiNeighbors`]).
     WikiNeighbors {
@@ -9480,6 +9483,8 @@ pub enum McpGroup {
     Read,
     /// The seat key (and stdio).
     Seat,
+    /// The key of the checker of client text.
+    Checker,
 }
 
 /// How a logged MCP call ended.

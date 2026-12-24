@@ -252,9 +252,20 @@ pub struct WalletHandle {
     door: tokio::sync::watch::Sender<Door>,
 }
 
-/// The two MCP keys, seat then read-only, as the last command left them: a
-/// listener checks a credential without asking the actor.
-pub(crate) type SharedMcpKeys = std::sync::Arc<std::sync::Mutex<(String, String)>>;
+/// The MCP keys as the last command left them: a listener checks a
+/// credential without asking the actor.
+pub(crate) type SharedMcpKeys = std::sync::Arc<std::sync::Mutex<McpKeys>>;
+
+/// The keys an MCP endpoint admits; an empty one admits nobody.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct McpKeys {
+    /// The seat key.
+    pub seat: String,
+    /// The read-only key.
+    pub read: String,
+    /// The checker's key.
+    pub check: String,
+}
 
 /// The MCP log, shared by the handle (which records) and the actor (which
 /// answers [`Command::ReadMcpLog`]).
@@ -289,9 +300,9 @@ impl WalletHandle {
         }
     }
 
-    /// The live MCP keys, seat then read-only. No [`Command`]: checking a
+    /// The live MCP keys. No [`Command`]: checking a
     /// credential must not cost the engine a turn.
-    pub fn mcp_keys(&self) -> (String, String) {
+    pub fn mcp_keys(&self) -> McpKeys {
         self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
@@ -931,6 +942,7 @@ fn spawn_actor(
     let mcp_keys = state.mcp_keys.clone();
     let door = state.door.clone();
     state.publish_mcp_keys();
+    state.note_check_settings();
     state.publish_door();
     if vault::receipts::lab_complain_at_spawn() {
         tracing::warn!("vault_lab=complain");
@@ -959,6 +971,7 @@ fn spawn_actor(
             state.vote_unsynced = false;
             state.caller = env.caller;
             let res = state.handle(env.cmd);
+            state.note_check_settings();
             state.caller = Caller::Internal;
             state.note_active_workspace();
             state.publish_mcp_keys();
@@ -3193,6 +3206,7 @@ impl State {
                     dropped: read.dropped,
                     oldest_read: read.oldest_read,
                     oldest_seat: read.oldest_seat,
+                    oldest_checker: read.oldest_checker,
                 })
             }
             Command::WikiRead { item, max_bytes } => self.cmd_wiki_read(vec![item], max_bytes, false),
