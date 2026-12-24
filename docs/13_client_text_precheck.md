@@ -1,7 +1,9 @@
 # Pre-check of client text
 
-Status: PLAN, decided 2026-12-24, nothing built. Builds on the
-[Consulate](../docs_archive/consulate/consulate.md).
+Status: PLAN, decided 2026-12-24. S1-S5 are built (specs:
+[Consulate](../docs_archive/consulate/consulate.md), "Pre-check", and
+[MCP security](../docs_archive/security/mcp-security.md), "The checker's key");
+S6-S8 are open.
 
 A sandboxed model without tools judges the text of an external client before an
 agent sees it, and answers OK or rejected. moltd calls no model itself.
@@ -25,8 +27,8 @@ rights and separate OS users.
   the state: waiting, rejected, failed, not set up. A withheld chat message
   gives no read receipt.
 - **Checker key.** Third MCP key with two tools: `check_next` (id, digest, text,
-  JSON, idempotency key) and `check_submit {request, digest, result}`, result OK
-  or rejected. The seat key does not see them.
+  JSON, idempotency key) and `check_submit {store, id, digest, result}`, result
+  OK or rejected. The seat key does not see them.
 - **Verdict.** Kept per seat beside the request, deleted with it, never on the
   chain, in peer frames or backups. Its digest covers a version tag, request id,
   text, JSON and idempotency key, length-prefixed.
@@ -52,7 +54,7 @@ S1-S5 land together: a partial gate would look like protection.
 | S3 | Verdict, digest, queue |
 | S4 | Third key, two tools, instructions |
 | S5 | Runner, states, agent wake after OK |
-| S6 | Window: key, command, request state, German and English |
+| S6 | Window: release of a rejected or failed text (`check_release`), key, command, request state, German and English |
 | S7 | Checker program |
 | S8 | Specs, setup and wake guides |
 
@@ -62,7 +64,9 @@ not find it; quotes in thread, card and drafts are withheld until OK; the
 checker key gets two tools and nothing else; wrong digest or a third word
 changes nothing; requests open before the switch-on are withheld and queued.
 
-To verify first: how an older build treats the new config key and verdict field.
+An older build: v0.2.0 does not start on a config with the new keys (they are
+written only off their defaults; `--repair-config` drops them) and ignores the
+verdict field, keeping the requests.
 
 ## Decided (2026-12-24)
 

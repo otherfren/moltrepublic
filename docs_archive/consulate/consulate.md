@@ -469,6 +469,8 @@ clients.
   absent `wake_on` means the four older reasons (`default_wake_on`).
 - `vote_pending` (`maybe_wake_pending`, `crates/molt-engine/src/chat.rs:1115`)
   must skip external items for seats without `external`.
+- While the pre-check is on, a request and the votes on it count only once its
+  text passed.
 
 ### External content
 
@@ -478,6 +480,31 @@ clients.
 - Voters see the full answer and its files; unopened attachments are flagged.
 - Files: SVG is never decoded, images are bounded, other types show name, size
   and hash. No automatic fetching or opening.
+
+### Pre-check
+
+A model without tools judges a client's text before an agent sees it
+(`engine/check.rs`, `engine/check/`, `mcp/check.rs`). On by default
+(`[consulate] check`), also after an update. The window side, the checker
+program and the guides are open: [the plan](../../docs/13_client_text_precheck.md).
+
+- **Withheld** from every MCP key until it passed: text, JSON and idempotency
+  key, the drafts and answers on it, messages that follow it up, and the
+  messages in its thread and its cards' chats, which give no read receipt.
+  `search` does not look into it. One function decides (`State::check_of`), by
+  caller; what belongs to a request not held here is withheld too.
+- **States:** `not_set_up` (no key or command), `waiting`, `failed` (a run ended
+  without a word), `rejected`, `ok`, `released`, `not_checked` (closed before it
+  was checked).
+- **Verdict:** kept per seat beside the request (`Life.check`), for the digest
+  `molt-check-digest-v1` over store, id, text, JSON and idempotency key. Never
+  in a block, a peer frame or an export; v0.2.0 ignores it and drops it when it
+  writes, so the text is checked again.
+- **Release:** a member lets a rejected or failed text through in the window, on
+  this seat only, logged. No later verdict replaces it.
+- **Runner:** `[consulate] check_command` runs while a text waits: one run at a
+  time, 120 s, 200 a UTC day, a pause of 60 s after a failure that doubles to
+  an hour. Its environment gets nothing added, its output is closed.
 
 ### Member view
 

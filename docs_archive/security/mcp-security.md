@@ -150,6 +150,22 @@ never reads one back, and a read-only client never sees a secret at all.
 * The scope is **host-local**. The republic knows no roles and no rights; the
   human narrows their own tool (see the machine boundary below).
 
+## The checker's key
+
+A THIRD key, `[mcp].check_token`, is for the model that judges a client's text
+(`docs_archive/consulate/consulate.md`, "Pre-check"). It carries `check_next` and
+`check_submit` and nothing else; neither the seat key nor the read-only key nor
+stdio lists or calls them.
+
+* Write-only and off while empty, like the read-only key. It must differ from
+  both other keys; a file that sets it equal leaves it off.
+* The engine learns who asks (`molt_engine::Caller`) and withholds the text
+  itself; a caller nobody named is withheld from.
+* Changes of key, command and switch are logged (`check=settings_changed`),
+  without a value.
+* **No boundary against the seat key**, which sets key, command and switch
+  itself. It keeps an honest agent from meeting an unchecked text.
+
 ## A line handshake, end to end
 
 The older transport, for a client without an HTTP stack. Newline-delimited
@@ -259,18 +275,21 @@ allowed:
 * **Every `net_*` channel** is the node's own transport, ritual or export
   task speaking to its engine. A tool would let a client forge a peer, a
   ritual member, a relay verdict or an export success.
+* **`check_release`** is a member's word against the checker's: an agent that
+  could release a text could read what is kept from it. The engine refuses
+  every caller but the window.
 * **`set_wake_command`** stays the GUI's direct door only because the value
   itself is on the settings surface (`poke_wake_command` in
   `patch_settings` / `save_settings`) — a second door, not a boundary.
 * **The read-only key** (`[mcp].read_token`) admits the wiki and file READ
   tools and nothing else, and every reply it gets is stripped of `seed`,
-  `mcp_token`, `mcp_read_token`, `s3_secret_key`, `wallet_daemon_login` and
-  any `wallet` snapshot: the read key never sees the purse (the `wallet_*`
+  `mcp_token`, `mcp_read_token`, `mcp_check_token`, `s3_secret_key`,
+  `wallet_daemon_login` and any `wallet` snapshot: the read key never sees the purse (the `wallet_*`
   tools and `read_state` are seat scope).
-* **The four stored secrets** (the three above plus the purse daemon's
+* **The five stored secrets** (the four above plus the purse daemon's
   `wallet_daemon_login`) stay write-only in `read_session`: reading one
   back serves no autonomous action. `patch_settings` sets them blind
-  (`set_node_posture` the first three); a wholesale `save_settings` (whose
+  (`set_node_posture` the first four); a wholesale `save_settings` (whose
   payload cannot carry them) keeps the stored values.
 * **The purse's daemon** (`[wallet]`) has one door, `patch_settings`: a
   wholesale save keeps it, a new URL starts unconfirmed, and naming
@@ -449,6 +468,10 @@ to happen where the current values are, which is the engine; the frontend
 cannot tell "omitted" from "set to the default" (H5, fixed 2026-08-07).
 
 **Deliberate exceptions** — GUI affordances with no MCP tool, and why:
+
+* **Unchecked client text.** The same commands answer the window in full and
+  an MCP client without the text until the check passed it; releasing a
+  rejected or failed one is the window's (`check_release`, above).
 
 * **Quit** (the window's quit confirm). Ends the local *process*, not shared
   republic state. A network-reachable shutdown verb would let any tokened
