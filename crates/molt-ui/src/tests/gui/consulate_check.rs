@@ -367,6 +367,35 @@ fn only_a_click_marks_a_withheld_discussion_read() {
     assert_eq!(read(), (0, true), "a member's");
 }
 
+/// Nor need they choose it once more when they come back to it.
+#[test]
+fn a_member_who_opens_the_chat_looks_at_what_is_in_it() {
+    let o = super::discussion::Opened::new(discussed_request);
+    let ctx = Ctx {
+        rt: o.rt.handle().clone(),
+        wallet: o.w.clone(),
+        weak: o.ui.as_weak(),
+        last_settings: o.last.clone(),
+        chat_ui: o.chat_ui.clone(),
+    };
+    crate::actions::workspace::wire(&o.ui, &ctx);
+    let seen = || o.chat_ui.lock().expect("state").on_screen(true);
+    let act = |surface: &str| {
+        let args = serde_json::json!({ "surface": surface, "view": "today" });
+        crate::mirror::perform_ui_action(&o.ui, &molt_core::UiAction { verb: "select_view".to_string(), args });
+    };
+    act("chat");
+    assert!(!seen());
+    o.ui.invoke_select_surface("memory".into());
+    assert!(!seen());
+    o.ui.invoke_select_surface("chat".into());
+    assert!(seen());
+    o.chat_ui.lock().expect("state").on_screen(false);
+    assert!(!seen());
+    o.ui.invoke_select_view("chat".into(), "today".into());
+    assert!(seen());
+}
+
 /// It was a member who chose the channel, and an agent who came back to it.
 #[test]
 fn a_channel_chosen_earlier_is_not_looked_at_again() {
@@ -390,14 +419,19 @@ fn a_toast_says_whether_it_is_a_fixed_text_and_goes_with_its_workspace() {
         let s = crate::mirror::build_ui_snapshot(&o.ui);
         (s.toast.clone(), s.toast_plain)
     };
+    let show = || {
+        let Ok(Reply::Session(sv)) = o.rt.block_on(o.w.execute(Command::ReadSession)) else { panic!("a session") };
+        crate::mirror::apply_session(&o.ui, &sv, true, &o.chat_ui);
+    };
+    show();
     let copied = o.ui.global::<Strings>().get_toast_copied();
     o.ui.invoke_show_toast(copied.clone());
     assert_eq!(toast(), (copied.to_string(), true));
     o.ui.invoke_show_toast("Saved: notes (1).pdf".into());
     assert_eq!(toast(), ("Saved: notes (1).pdf".to_string(), false));
-    o.mirror();
+    show();
     assert!(!toast().0.is_empty());
     o.rt.block_on(o.w.execute(Command::CloseWorkspace)).expect("closed");
-    o.mirror();
+    show();
     assert_eq!(toast().0, "");
 }

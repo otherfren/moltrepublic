@@ -827,7 +827,7 @@ pub(crate) struct ChatUiState {
     pub(crate) workspace: String,
     /// The channel the chat pane shows; compose files new messages here.
     pub(crate) selected: ChannelRef,
-    /// A person chose it, and it has not left the screen since.
+    /// A person chose it or came to the chat, and has not left since.
     looked_at: bool,
     /// The chat was on screen at the last push.
     shown: bool,
@@ -939,6 +939,11 @@ impl ChatUiState {
     pub(crate) fn select(&mut self, channel: ChannelRef) {
         self.selected = channel;
         self.generation += 1;
+        self.looked_at = true;
+    }
+
+    /// A person opened the chat with this channel in it.
+    pub(crate) fn come_to(&mut self) {
         self.looked_at = true;
     }
 

@@ -516,7 +516,8 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.
 - **Read marks:** the window marks a withheld discussion as read only where a
-  member chose it; one a `ui_action` opened stays unread and gives no receipt.
+  member chose it or came to the chat; one a `ui_action` opened stays unread and
+  gives no receipt.
 - **States:** `not_set_up` (no key, command, seat key or bound MCP port),
   `waiting`, `failed` (no word came; it outlives a restart and the end of the
   request), `rejected`, `ok`, `released`, `not_checked` (closed before it was

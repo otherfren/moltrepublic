@@ -20,6 +20,15 @@ pub(crate) fn close_done(ui: &AppWindow, outcome: Result<Reply, molt_core::MoltE
     }
 }
 
+/// A person who opens the chat looks at the channel in it.
+fn note_visit(cx: &Ctx, surface: Surface) {
+    if surface == Surface::Chat && !crate::mirror::is_acting() {
+        if let Ok(mut st) = cx.chat_ui.lock() {
+            st.come_to();
+        }
+    }
+}
+
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
@@ -211,6 +220,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             let Some(surface) = Surface::parse(&key) else {
                 return;
             };
+            note_visit(&cx, surface);
             cx.issue(Command::SelectSurface { surface });
         });
     }
@@ -221,6 +231,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             let Some(surface) = Surface::parse(&key) else {
                 return;
             };
+            note_visit(&cx, surface);
             cx.issue(
                 Command::SelectView {
                     surface,
