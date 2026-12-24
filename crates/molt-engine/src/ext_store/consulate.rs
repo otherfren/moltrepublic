@@ -173,9 +173,13 @@ pub(super) fn seats_cost(message: bool, seats: usize, name: u64) -> u64 {
     (mark_cost(name) + intake) * len64(seats)
 }
 
-/// The start of the text, else of the JSON, for the lists.
+/// The start of the text, else of the JSON, for the lists; `…` ends one that
+/// was cut.
 pub(crate) fn preview(text: Option<ExtText>, json: Option<ExtText>) -> (Option<ExtText>, Option<ExtText>) {
-    let cut = |t: ExtText| ExtText(t.0.chars().take(PREVIEW_CHARS).collect());
+    let cut = |t: ExtText| match t.0.chars().nth(PREVIEW_CHARS) {
+        Some(_) => ExtText(t.0.chars().take(PREVIEW_CHARS - 1).chain(['…']).collect()),
+        None => t,
+    };
     match text {
         Some(t) => (Some(cut(t)), None),
         None => (None, json.map(cut)),
