@@ -227,6 +227,44 @@ fn false_marks_make_no_seat_repeat_itself() {
     assert!(n <= control + 5, "{control} -> {n}");
 }
 
+/// What the four honest of seven seats try on each of four days, while the
+/// others renew marks of a high count.
+fn tries_a_day() -> Vec<usize> {
+    let mut a = dao(7, 4);
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = card["id"].as_str().expect("id").to_string();
+    a.decide(card);
+    a.pass_by(120, 20, 2);
+    let root = hex::encode(a.seat().dip.ext.open.as_ref().expect("open").shelf.index().own_message(&id).expect("signed"));
+    let mut days = vec![0; 4];
+    for n in &mut days {
+        for tick in 0..288 {
+            if tick % 48 == 0 {
+                let now = a.d.now;
+                for by in ["e", "f", "g"] {
+                    let rec = mark(&mut a, &root, by, (1 << 60) + now, Sent { k: u32::MAX, at: now + 3_500 });
+                    to_all(&mut a, by, &rec);
+                }
+            }
+            a.d.now += 300;
+            a.d.beat();
+            for (st, _) in &mut a.d.seats[..4] {
+                *n += st.dip.post.out.replace(Vec::new()).expect("kept").iter().filter(|x| kind(x) == MESSAGE).count();
+            }
+        }
+    }
+    days
+}
+
+#[test]
+fn marks_of_others_put_an_attempt_off_a_day_at_most() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let days = tries_a_day();
+    assert!(days.iter().all(|n| (3..=5).contains(n)), "{days:?}");
+}
+
 /// `on` is applied, not final. A real cut took the votes before it.
 fn mode_after_a_cut(void: Option<u32>) -> ModeValue {
     let mut a = Dao::new("Ada");
