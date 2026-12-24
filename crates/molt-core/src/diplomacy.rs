@@ -46,7 +46,7 @@ pub const DIPLOMACY_CAP: &str = "molt-diplomacy-v1";
 /// Until set, no seat announces the capability, proposes or signs the
 /// enabling vote, or follows a chain that holds it. Set once key, contact,
 /// messages, agents and window work end to end, in a commit of its own.
-pub const DIPLOMACY_READY: bool = false;
+pub const DIPLOMACY_READY: bool = true;
 
 /// The longest DAO name, bytes.
 pub const NAME_MAX: usize = 64;

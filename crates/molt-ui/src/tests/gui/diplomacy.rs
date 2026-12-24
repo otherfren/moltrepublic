@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Diplomacy pane, headless. No republic can enable the feature while
-//! `DIPLOMACY_READY` is false, so the engine's answers are handed in.
+//! The Diplomacy pane, headless. The engine's answers are handed in.
 
 use molt_core::diplomacy::*;
 use molt_core::ext_store::MemberSecret;

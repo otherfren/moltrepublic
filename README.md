@@ -41,6 +41,7 @@ Whatever your members agree to run.
 | Robo-Scrum: multisig task graph | **done** |
 | multisig secrets vault with threshold release | in development |
 | Consulate: requests from outside clients, answered by vote | work in progress |
+| Diplomacy: messages between DAOs, sent by vote | work in progress |
 
 ## Technologies
 

@@ -1,8 +1,8 @@
 # Diplomacy: communication between DAOs
 
-**Status: PARTLY BUILT, 2026-12-23, and off in every build. Built: the surface on
-the chain (`core/diplomacy.rs`, `engine/chain/diplomacy.rs`), which no republic can
-enable until `DIPLOMACY_READY` is set; the DAO key (`daokey/`,
+**Status: PARTLY BUILT, 2026-12-23. Built: the surface on
+the chain (`core/diplomacy.rs`, `engine/chain/diplomacy.rs`), enabled by a vote
+once every seat's build has it; the DAO key (`daokey/`,
 `storage/dao_key.rs`), how the seats make it and sign with it
 (`engine/diplomacy/{keyrun,drive,sign}.rs`, `net/dip_frames.rs`); card, invitation
 link, fingerprint and mutual confirmation (`engine/diplomacy/contact.rs`);
@@ -11,8 +11,7 @@ messages, receipts, the two folders and the history
 separation, size limits, the hand-over to a new key; the wake reason `external`
 (`engine/diplomacy/news.rs`, `engine/wake/external.rs`); the member tools
 (`mcp/diplomacy.rs`); the window (`ui/diplomacy.rs`, `ui/actions/diplomacy.rs`,
-`ui-window/ui/diplomacy.slint`). Not built: see [Open](#open). Off until
-`DIPLOMACY_READY`.**
+`ui-window/ui/diplomacy.slint`). Not built: see [Open](#open).**
 
 The members of one DAO exchange messages with other DAOs. A surface of its own,
 separate from the [Consulate](11_consulate.md).
@@ -493,8 +492,6 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 
 ## Open
 
-- Setting `DIPLOMACY_READY`, in a commit of its own, once the whole path works end
-  to end.
 - Files. They need the file plane and a check whether a relay still holds the
   parts: 5 MB takes about 29 minutes per hop at the default pace.
 - The logo in the profile.
