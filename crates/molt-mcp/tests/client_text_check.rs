@@ -306,6 +306,17 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let of = Of { id: id.clone(), thread: thread.clone(), checksum: share.checksum.clone(), vote: vote["id"].as_u64().expect("a vote") };
     sweep(&a, at, &of, false).await;
     assert!(!dump(at).await.contains("zebra"));
+    // a page or its check tells no more of the file than of an invented one
+    let unknown = "9".repeat(64);
+    let dry = |hex: String| async move {
+        let edits = json!([{ "op": "create", "path": "notes/notes.md", "content": format!("# a\n\n[it](upload:{hex})\n") }]);
+        call(at, Via::Http, SEAT, "wiki_edit", json!({ "dry_run": true, "edits": edits })).await.to_string().replace(&hex, "")
+    };
+    assert_eq!(dry(share.checksum.clone()).await, dry(unknown.clone()).await);
+    for key in [SEAT, READ] {
+        let page = said(&call(at, Via::Http, key, "wiki_get", json!({ "path": "notes.md" })).await).to_string();
+        assert!(page.contains("\"unknown\"") && !page.contains("\"temporary\""), "{page}");
+    }
     let get = |share: String| async move { call(at, Via::Http, SEAT, "download_file", json!({ "id": share })).await.to_string() };
     let none = "9".repeat(32);
     assert_eq!(get(share.id.to_string()).await.replace(&share.id.to_string(), ""), get(none.clone()).await.replace(&none, ""));
@@ -373,6 +384,7 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let chat = call(at, Via::Line, SEAT, "read_state", json!({ "surface": "chat", "channel": thread })).await;
     assert!(chat.to_string().contains("zebra-marker text"), "{chat}");
     sweep(&a, at, &of, true).await;
+    assert_ne!(dry(share.checksum.clone()).await, dry(unknown).await);
     let copied = call(at, Via::Http, SEAT, "files_export", export).await;
     assert_eq!(copied["result"]["isError"], false, "{copied}");
     eventually("the copy", || async { copies.join("zebra-marker.pdf").is_file() }).await;
@@ -498,9 +510,18 @@ async fn two_republics_on_one_node_keep_their_verdicts_apart() {
     assert_eq!((id, check.as_str()), (&one, "waiting"));
     // its reservation ended with the workspace
     let item = next(&one).await;
-    let done = call(at, Via::Http, CHECK, "check_submit", submit(&item, "OK")).await;
+    // straight to the other one while the word is on its way to the disk
+    molt_engine::__slow_verdicts(1_500);
+    let since = std::time::Instant::now();
+    let left = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        a.execute(Command::OpenWorkspace { id: ws2.clone() }).await.expect("opened");
+    };
+    let (done, ()) = tokio::join!(call(at, Via::Http, CHECK, "check_submit", submit(&item, "OK")), left);
+    molt_engine::__slow_verdicts(0);
     assert_eq!(done["result"]["isError"], false, "{done}");
-    switch(&ws2).await;
+    assert!(since.elapsed().as_millis() >= 1_500, "the write was under way");
+    eventually("the store", || async { !rows().await.is_empty() }).await;
     assert_eq!(rows().await, word(&two, "rejected"));
     switch(&ws1).await;
     assert_eq!(rows().await, word(&one, "ok"));

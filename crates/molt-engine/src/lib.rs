@@ -182,6 +182,12 @@ pub fn __set_piece_want_after(d: std::time::Duration) {
     transfer::set_piece_want_after(d);
 }
 
+/// Test seam: every write of a verdict takes this long.
+#[doc(hidden)]
+pub fn __slow_verdicts(ms: u64) {
+    molt_storage::ext_files::__slow_checks(ms);
+}
+
 /// Test seam: how often a parked download asks again (default 10 min).
 #[doc(hidden)]
 pub fn __set_want_repeat(d: std::time::Duration) {
@@ -3024,13 +3030,13 @@ impl State {
             Command::NetFileShareFailed {
                 name,
                 reason,
-                channel,
+                channel: _,
                 generation,
             } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
                 }
-                self.cmd_net_file_share_failed(name, reason, channel)
+                self.cmd_net_file_share_failed(name, reason)
             }
             Command::NetFileRequestReady { id, ct, generation } => {
                 if !self.net_scope_current(generation) {

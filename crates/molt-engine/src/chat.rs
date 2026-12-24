@@ -25,6 +25,7 @@ use molt_core::{Command,
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::check::shares::SHARE_FAILED;
 use crate::{now_secs, State};
 
 /// Minimum seconds between REACTED pokes per sender: inside the window a
@@ -420,7 +421,7 @@ impl State {
     ) -> Result<Reply, MoltError> {
         // the story may have closed or left while the hash ran
         if let Err(e) = self.refuse_reserved_topic(&channel) {
-            self.cmd_net_file_share_failed(name, e.to_string(), channel)?;
+            self.cmd_net_file_share_failed(name, e.to_string())?;
             return Err(e);
         }
         let from = self.member();
@@ -455,12 +456,10 @@ impl State {
         &mut self,
         name: String,
         reason: String,
-        channel: ChannelRef,
     ) -> Result<Reply, MoltError> {
         // no name: the log goes to every caller
         tracing::warn!(%reason, "sharing a file failed");
-        self.check.share_failed = Some((name.clone(), channel));
-        self.session.notice = format!("share-failed:{name}:{reason}");
+        self.session.notice = format!("{SHARE_FAILED}:{name}:{reason}");
         self.note_mirror_holds_changed(crate::now_secs());
         self.emit_session(molt_core::SessionScope::Full);
         Ok(Reply::Ack)
@@ -538,7 +537,7 @@ impl State {
         } else {
             "relay"
         };
-        tracing::info!(%id, size = target.size, pieces = target.pieces, via, "download start");
+        tracing::info!(%id, via, "download start");
         self.begin_download(id, target.size);
         if let Some(source) = mirrored {
             crate::transfer::spawn_mirror_assembly(source, id, target, dest, self.net_scope, cmd_tx);
@@ -901,11 +900,17 @@ impl State {
         if snap.surface != molt_core::Surface::Chat {
             return;
         }
+        // the window reads the whole log at every beat; what only a person may
+        // see is receipted when one looked
+        let unseen = |id: &MessageId| {
+            self.caller == crate::Caller::Window && self.chat_by_id(id).is_ok_and(|(_, m)| self.channel_kept_from_agents(&m.channel))
+        };
         let ids: Vec<MessageId> = snap
             .applied
             .iter()
             .filter_map(|m| m.get("id").and_then(serde_json::Value::as_str))
             .filter_map(|s| s.parse().ok())
+            .filter(|id| !unseen(id))
             .collect();
         if !ids.is_empty() {
             let _ = self.cmd_mark_read(ids);

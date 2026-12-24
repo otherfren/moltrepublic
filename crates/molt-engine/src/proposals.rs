@@ -2770,18 +2770,14 @@ impl State {
         if refs.is_empty() {
             return Vec::new();
         }
-        let rows = self.uploads_view();
+        let rows = self.uploads_shown();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut out = Vec::new();
         for r in refs {
             if !seen.insert(r.hex.clone()) {
                 continue;
             }
-            let (mut name, state) = self.upload_ref_state(&rows, &r.hex);
-            // the page tells how its reference stands, not whose file it is
-            if self.names_withheld(&name) {
-                name.clear();
-            }
+            let (name, state) = self.upload_ref_state(&rows, &r.hex);
             out.push(molt_core::WikiFileRef {
                 hex: r.hex,
                 name,
@@ -3674,7 +3670,7 @@ impl State {
         if seen.is_empty() {
             return Ok(out);
         }
-        let rows = self.uploads_view();
+        let rows = self.uploads_shown();
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         for (hex, paths) in seen {
             let (list, total) = match self.upload_ref_state(&rows, &hex).1 {
@@ -3911,7 +3907,7 @@ impl State {
         if hexes.is_empty() {
             return Vec::new();
         }
-        let rows = self.uploads_view();
+        let rows = self.uploads_shown();
         hexes
             .into_iter()
             .filter_map(|hex| {
@@ -5241,7 +5237,7 @@ impl State {
     /// workspaces); presence is the REAL last-seen stamp, aged live at
     /// read time (a send-failure pin wins) — prose is rendered UI-side.
     pub(crate) fn members_view(&self) -> Vec<MemberView> {
-        let uploads = self.uploads_view();
+        let uploads = self.uploads_shown();
         let now = self.presence_now();
         let splits = self.relay_splits();
         let dialable = self.dialable_group_relays();

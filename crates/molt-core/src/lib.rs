@@ -8470,6 +8470,9 @@ pub struct UiSnapshot {
     /// The topmost toast, if any.
     #[serde(default)]
     pub toast: String,
+    /// It is one of the window's fixed texts: it names no file and no vote.
+    #[serde(default)]
+    pub toast_plain: bool,
     /// Vault rows the pane's models hold (deposits + grants).
     #[serde(default)]
     pub vault_rows: u32,

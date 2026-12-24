@@ -105,7 +105,7 @@ impl State {
     }
 
     /// The live projection of a cut's state, before the blocks above it.
-    pub(super) fn consulate_seed(&self) -> ConsulateLive {
+    pub(crate) fn consulate_seed(&self) -> ConsulateLive {
         let blob = self.chain.checkpoint_blob.as_ref();
         let group = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Consulate));
         ConsulateLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), ..ConsulateLive::default() }

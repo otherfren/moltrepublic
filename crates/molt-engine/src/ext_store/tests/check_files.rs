@@ -4,7 +4,7 @@
 //! bytes, the votes on it and every line that names it.
 
 use molt_core::check::{CheckItem, CheckResult};
-use molt_core::{ChannelRef, ChatMessage, Command, EventEnvelope, FileMeta, MessageId, ProposalFilter, Reply};
+use molt_core::{ChannelRef, ChatMessage, Command, EventEnvelope, FileMeta, MessageId, ProposalFilter, ProposalId, Reply};
 
 use super::check::{body, thread, OTHERS};
 use super::*;
@@ -15,6 +15,13 @@ const NAME: &str = "zebra-marker.pdf";
 
 fn sum(n: u8) -> String {
     format!("{n:02x}").repeat(32)
+}
+
+fn kept(id: &MessageId, n: u8, name: &str, shared_ts: u64) -> Value {
+    json!({
+        "op": "persist", "id": id.to_string(), "by": "b", "name": name, "kind": "PDF", "size": 3,
+        "checksum": sum(n), "shared_ts": shared_ts, "key_b64": "", "pieces": 0, "root": "",
+    })
 }
 
 impl World {
@@ -39,11 +46,12 @@ impl World {
 
     /// The republic keeps it.
     fn persist(&mut self, id: &MessageId, n: u8, name: &str) {
+        self.persist_at(id, n, name, crate::now_secs());
+    }
+
+    fn persist_at(&mut self, id: &MessageId, n: u8, name: &str, shared_ts: u64) {
         self.next += 1;
-        let payload = json!({
-            "op": "persist", "id": id.to_string(), "by": "b", "name": name, "kind": "PDF", "size": 3,
-            "checksum": sum(n), "shared_ts": crate::now_secs(), "key_b64": "", "pieces": 0, "root": "",
-        });
+        let payload = kept(id, n, name, shared_ts);
         let block = self.b.commit(ChainChange::Applied { proposal_id: self.next, surface: Surface::Files, payload }, &ABC[..2]);
         for s in &mut self.seats {
             s.st.receive_block(block.clone());
@@ -172,31 +180,141 @@ fn a_persisted_file_of_unknown_origin_is_withheld_where_clients_were_let_in() {
     w.persist(&id, 7, NAME);
     assert!(w.reads(Caller::Window).contains(NAME));
     assert!(!w.reads(Caller::Seat).contains(NAME));
+    // whatever its sharer's clock said
+    w.persist_at(&MessageId([8; 16]), 8, "old-marker.pdf", 1_000);
+    assert!(!w.reads(Caller::Seat).contains("old-marker"));
     w.st("a").session.settings.consulate_check = false;
     assert!(w.reads(Caller::Seat).contains(NAME));
 }
 
-/// The name of a file that could not be shared.
+/// Kept before the first API key: no client can be quoted in it.
 #[test]
-fn a_failed_share_is_not_named() {
+fn a_file_kept_before_the_first_key_is_shown() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
+    let (mut st, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &ABC);
+    let keep = |id: u64, n: u8, name: &str| ChainChange::Applied { proposal_id: id, surface: Surface::Files, payload: kept(&MessageId([n; 16]), n, name, 1_000) };
+    let key = ConsulateKey::draw().expect("random");
+    for change in [
+        keep(1, 1, "early.pdf"),
+        ChainChange::Applied { proposal_id: 2, surface: Surface::Organization, payload: json!({ "op": "set_features", "value": CONSULATE_FEATURE }) },
+        keep(3, 2, "between.pdf"),
+        applied(4, key_set(&key)),
+        keep(5, 3, "late.pdf"),
+    ] {
+        st.receive_block(b.commit(change, &ABC[..2]));
+    }
+    for caller in OTHERS {
+        let got = body(st.ask(caller, Command::ReadUploads));
+        assert!(got.contains("early.pdf") && got.contains("between.pdf") && !got.contains("late.pdf"), "{caller:?} {got}");
+    }
+    assert!(body(st.ask(Caller::Window, Command::ReadUploads)).contains("late.pdf"));
+}
+
+/// An update finds many old files whose origin nobody noted.
+#[test]
+fn a_reply_folds_the_files_once_however_many_there_are() {
+    let mut w = World::new(&ABC);
+    let folds = |w: &mut World| {
+        let before = crate::files_state::FOLDS.with(std::cell::Cell::get);
+        w.reads(Caller::Seat);
+        crate::files_state::FOLDS.with(std::cell::Cell::get) - before
+    };
+    w.persist(&MessageId([1; 16]), 1, NAME);
+    let one = folds(&mut w);
+    for n in 2..30 {
+        w.persist(&MessageId([n; 16]), n, NAME);
+    }
+    assert_eq!(folds(&mut w), one);
+}
+
+/// What is said about keeping or deleting the file goes with it.
+#[test]
+fn the_discussion_of_a_vote_on_a_withheld_file_is_withheld() {
+    let mut w = World::new(&ABC);
+    let (item, share) = w.one_file();
+    let free = w.file(2, ChannelRef::Group, "free.pdf");
+    let mut said = Vec::new();
+    for (n, (op, id)) in (10u8..).zip([("persist", share), ("delete", share), ("persist", free)]) {
+        let card = 80 + u64::from(n);
+        let payload = json!({ "op": op, "id": id.to_string() });
+        w.st("a").proposals.insert(card, ProposalRecord::new(Surface::Files, payload, "b".into()));
+        said.push(w.say(n, ChannelRef::Patch { id: ProposalId(card) }, &format!("words {n}")));
+    }
+    let chat = |w: &mut World, caller| body(w.st("a").ask(caller, super::check::chat(None)));
+    for caller in OTHERS {
+        let got = chat(&mut w, caller);
+        assert!(!got.contains("words 10") && !got.contains("words 11") && got.contains("words 12"), "{caller:?} {got}");
+    }
+    assert!(chat(&mut w, Caller::Window).contains("words 10"));
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert!(chat(&mut w, Caller::Seat).contains("words 10"));
+}
+
+/// Votes on files shared in each other's discussions, as only a peer that
+/// makes up ids can have them.
+#[test]
+fn a_ring_of_votes_and_files_is_withheld() {
+    let mut w = World::new(&ABC);
+    for (n, card) in [(1u8, 91u64), (2, 90)] {
+        let payload = json!({ "op": "persist", "id": MessageId([n; 16]).to_string() });
+        w.st("a").proposals.insert(if card == 91 { 90 } else { 91 }, ProposalRecord::new(Surface::Files, payload, "b".into()));
+        w.file(n, ChannelRef::Patch { id: ProposalId(card) }, NAME);
+    }
+    w.now += 61;
+    w.check_beat("a");
+    assert!(!w.reads(Caller::Seat).contains(NAME));
+    assert!(w.reads(Caller::Window).contains(NAME));
+}
+
+/// Nor does a page or its check tell a withheld file from one nobody has.
+#[test]
+fn the_wiki_knows_a_withheld_file_as_little_as_an_invented_one() {
     let mut w = World::new(&ABC);
     let (item, _) = w.one_file();
-    let failed = Command::NetFileShareFailed {
-        name: "other-marker.pdf".to_string(),
-        reason: "no such file".to_string(),
-        channel: thread(&item.id),
-        generation: None,
+    let dry = |w: &mut World, caller, n: u8| {
+        let content = format!("# a\n\n[it](upload:{})\n", sum(n));
+        let edits = vec![molt_core::WikiEdit::Create { path: "a/b.md".to_string(), content }];
+        let cmd = Command::WikiEdit { edits, dry_run: true, allow_warnings: Default::default(), supersedes: None, repair_links: false };
+        body(w.st("a").ask(caller, cmd)).replace(&sum(n), "")
     };
-    w.st("a").ask(Caller::Internal, failed).expect("noted");
+    assert_ne!(dry(&mut w, Caller::Window, 1), dry(&mut w, Caller::Window, 9));
+    for caller in OTHERS {
+        assert_eq!(dry(&mut w, caller, 1), dry(&mut w, caller, 9), "{caller:?}");
+        assert!(dry(&mut w, caller, 1).contains("unresolved"));
+    }
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert_ne!(dry(&mut w, Caller::Seat, 1), dry(&mut w, Caller::Seat, 9));
+}
+
+/// The name of a file that could not be shared, and whatever the window's
+/// toast names, go to nobody else, and to nobody once the workspace is left.
+#[test]
+fn a_notice_and_a_toast_name_no_file_to_an_agent() {
+    let mut w = World::new(&ABC);
+    let failed = |channel| Command::NetFileShareFailed { name: "other-marker.pdf".to_string(), reason: "no such file".to_string(), channel, generation: None };
     let notice = |w: &mut World, caller| body(w.st("a").ask(caller, Command::ReadSession));
-    assert!(notice(&mut w, Caller::Window).contains("other-marker"));
+    let toast = |w: &mut World, caller| {
+        let Ok(Reply::UiState { snapshot: Some(s) }) = w.st("a").ask(caller, Command::ReadUiState) else { panic!("a window") };
+        s.toast
+    };
+    w.st("a").ask(Caller::Internal, failed(ChannelRef::Group)).expect("noted");
+    // the window gives a second file of that name another one
+    w.st("a").ui_state = Some(molt_core::UiSnapshot { toast: "saved zebra-marker (1).pdf".to_string(), ..Default::default() });
+    assert!(notice(&mut w, Caller::Window).contains("other-marker") && toast(&mut w, Caller::Window).contains("(1)"));
     for caller in OTHERS {
         let got = notice(&mut w, caller);
         assert!(!got.contains("other-marker") && got.contains("share-failed"), "{caller:?}");
+        assert_eq!(toast(&mut w, caller), "", "{caller:?}");
     }
-    w.st("a").ui_state = Some(molt_core::UiSnapshot { toast: format!("saved {NAME}"), ..Default::default() });
-    assert_eq!(w.st("a").ui_state_shown().expect("a window").toast, "");
-    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
-    assert!(notice(&mut w, Caller::Seat).contains("other-marker"));
-    assert!(w.st("a").ui_state_shown().expect("a window").toast.contains(NAME));
+    let fixed = molt_core::UiSnapshot { toast: "Copied".to_string(), toast_plain: true, ..Default::default() };
+    let named = w.st("a").ui_state.replace(fixed);
+    assert_eq!(toast(&mut w, Caller::Seat), "Copied");
+    w.st("a").ui_state = named;
+    w.st("a").reset_workspace_state();
+    for caller in [Caller::Window, Caller::Seat] {
+        assert!(!notice(&mut w, caller).contains("share-failed"));
+        assert_eq!(toast(&mut w, caller), "");
+    }
 }

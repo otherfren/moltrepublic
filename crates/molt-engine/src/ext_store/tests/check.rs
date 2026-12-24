@@ -144,6 +144,9 @@ fn what_is_said_of_a_withheld_request_is_withheld() {
     assert!(receipted(w.st("a"), free));
     let seen = body(w.st("a").ask(Caller::Window, chat(None)));
     assert!(seen.matches(MARK).count() == 2 && !seen.contains("withheld"), "{seen}");
+    // the window reads the whole log at every beat: that is no member's look
+    assert!(!said.iter().any(|m| receipted(w.st("a"), *m)));
+    w.st("a").ask(Caller::Window, Command::MarkRead { ids: said.to_vec() }).expect("acks");
     assert!(said.iter().all(|m| receipted(w.st("a"), *m)));
 }
 

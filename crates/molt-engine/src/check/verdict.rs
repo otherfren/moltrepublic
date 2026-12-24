@@ -10,7 +10,7 @@ use molt_core::check::{check_digest, check_status, CheckItem, CheckResult, Check
 use molt_core::consulate::is_revoked;
 use molt_core::ext_store::{Book, ExtRecord};
 use molt_core::wake::EXTERNAL_REASON;
-use molt_core::{ChannelRef, MoltError, Reply};
+use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 
 use super::kept::{Judged, Keeper, Text, To, Word};
@@ -55,8 +55,6 @@ pub(crate) struct Checks {
     pub(super) held_votes: BTreeSet<u64>,
     /// When the shares' origins were last noted.
     pub(super) shares_at: u64,
-    /// The file whose sharing failed last, and where it was to go.
-    pub(crate) share_failed: Option<(String, ChannelRef)>,
     /// The workspace is closing: nobody is woken.
     pub(super) closing: bool,
 }
@@ -70,7 +68,6 @@ impl Checks {
         self.held_votes.clear();
         self.file = Keeper::default();
         self.shares_at = 0;
-        self.share_failed = None;
         self.runner.reset_workspace();
     }
 }

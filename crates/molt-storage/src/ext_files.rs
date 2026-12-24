@@ -12,7 +12,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use molt_core::ext_store::{Book, RECORD_MAX};
 use molt_core::{put_bytes, put_count};
@@ -45,6 +47,14 @@ const FRAME_EXTRA: usize = FRAME_HEADER_LEN + NONCE_LEN + 16;
 pub const INDEX_CAP: u64 = 32 * 1024 * 1024;
 /// The largest keys file.
 pub const KEYS_CAP: u64 = 64 * 1024;
+static SLOW_CHECKS_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Test seam: every write of a checks file takes this long.
+#[doc(hidden)]
+pub fn __slow_checks(ms: u64) {
+    SLOW_CHECKS_MS.store(ms, Ordering::Relaxed);
+}
+
 /// The largest checks file.
 pub const CHECKS_CAP: u64 = 8 * 1024 * 1024;
 #[allow(clippy::as_conversions)] // usize -> u64 in const context is lossless
@@ -300,6 +310,7 @@ impl OpenedWorkspace {
     /// none: a restart reads the new one.
     pub fn write_ext_checks(&self, book: Book, plain: &[u8]) -> Result<(), StorageError> {
         let rel = rel(book, CHECKS_FILE);
+        std::thread::sleep(Duration::from_millis(SLOW_CHECKS_MS.load(Ordering::Relaxed)));
         self.write_ext(&rel, "store checks", CHECKS_SEGMENT, CHECKS_CAP, plain).or_else(|e| {
             if self.read_ext_checks(book).is_ok_and(|now| now.as_deref() == Some(plain)) {
                 tracing::warn!(file = %rel, error = %e, "store_file=unsynced");

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pre-check of client text (`docs/13_client_text_precheck.md`): who
+//! The pre-check of client text (`docs_archive/consulate/client_text_precheck.md`): who
 //! asks, and what is kept from them.
 
 pub(crate) mod kept;
@@ -102,14 +102,24 @@ impl State {
     }
 
     /// The first half of the id of the request or message `channel` talks
-    /// about: its thread, or the discussion of a card on it.
+    /// about: its thread, or the discussion of a card on it or on a file
+    /// shared there.
     fn talks_of(&self, channel: &ChannelRef) -> About {
+        self.talks_from(channel, &shares::Early::default(), 0)
+    }
+
+    fn talks_from(&self, channel: &ChannelRef, early: &shares::Early, depth: usize) -> About {
         let half = |hex: Option<&str>| hex.and_then(half_of).map_or(About::Unknown, About::Root);
         match channel {
             ChannelRef::Group => About::Nothing,
             // an ordinary name where the Consulate never was
             ChannelRef::Topic { .. } if self.never_opened() => About::Nothing,
             ChannelRef::Topic { name } => request_of_topic(name).map_or(About::Nothing, |h| half(Some(h))),
+            ChannelRef::Patch { id: ProposalId(id) } if self.files_vote(*id).is_some() => {
+                let share = self.files_vote(*id).and_then(|p| p.get("id")?.as_str()?.parse::<MessageId>().ok());
+                // a peer can make a ring of votes and files
+                share.filter(|_| depth < ABOUT_DEPTH).map_or(About::Unknown, |s| self.share_talks_of(&s, early, depth + 1))
+            }
             ChannelRef::Patch { id: ProposalId(id) } => match self.proposals.get(id) {
                 Some(p) if p.surface != Surface::Consulate => About::Nothing,
                 Some(p) => root_of(&p.payload).map_or(About::Nothing, |r| half(r.get(..32))),
@@ -121,6 +131,14 @@ impl State {
                     None => About::Unknown,
                 },
             },
+        }
+    }
+
+    /// The vote on a file that card `id` is, open or decided.
+    fn files_vote(&self, id: u64) -> Option<&serde_json::Value> {
+        match self.proposals.get(&id) {
+            Some(p) => Some(&p.payload).filter(|_| p.surface == Surface::Files),
+            None => self.chain.applied.get(&Surface::Files)?.iter().find(|(pid, _)| *pid == Some(id)).map(|(_, p)| p),
         }
     }
 
@@ -150,16 +168,22 @@ impl State {
 
     /// [`State::withholds`] for what is said in `channel`.
     pub(crate) fn withholds_channel(&self, channel: &ChannelRef) -> bool {
-        if self.caller == Caller::Window || !self.session.settings.consulate_check {
-            return false;
-        }
-        match self.talks_of(channel) {
+        self.caller != Caller::Window && self.channel_kept_from_agents(channel)
+    }
+
+    /// Whether what is said in `channel` goes to the window alone.
+    pub(crate) fn channel_kept_from_agents(&self, channel: &ChannelRef) -> bool {
+        self.session.settings.consulate_check && self.is_kept_from_agents(&self.talks_of(channel))
+    }
+
+    fn is_kept_from_agents(&self, about: &About) -> bool {
+        match about {
             About::Nothing => false,
             About::Unknown => true,
             About::Root(half) => {
                 let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
-                let root = shelf.and_then(|s| s.id_under(&half));
-                root.map_or(true, |id| self.withholds(&id))
+                let root = shelf.and_then(|s| s.id_under(half));
+                root.map_or(true, |id| self.check_of(&id).is_some_and(|c| !c.passes()))
             }
         }
     }
@@ -175,8 +199,7 @@ impl State {
         if self.caller == Caller::Window || !self.session.settings.consulate_check {
             return Some(s);
         }
-        // the window's toasts name files
-        if self.names_withheld(&s.toast) {
+        if !s.toast_plain && self.may_name_withheld() {
             s.toast.clear();
         }
         let ids = std::mem::take(&mut s.chat_last_ids);

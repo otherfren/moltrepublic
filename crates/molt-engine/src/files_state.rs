@@ -213,8 +213,16 @@ fn validate_series_material(v: &Value) -> Result<(), MoltError> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The folds made so far.
+    pub(crate) static FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The Files fold: last op per id wins.
 fn fold_files<'a>(entries: impl Iterator<Item = &'a Value>) -> FilesState {
+    #[cfg(test)]
+    FOLDS.with(|n| n.set(n.get() + 1));
     let mut out = FilesState::new();
     for v in entries {
         let Some(id) = parse_id(v) else {

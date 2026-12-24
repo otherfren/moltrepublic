@@ -297,7 +297,7 @@ impl State {
                 return;
             }
             FileCap::Limit(cap) if size > cap => {
-                tracing::warn!(%id, size, "not serving a share beyond the file cap");
+                tracing::warn!(%id, "not serving a share beyond the file cap");
                 return;
             }
             FileCap::Limit(cap) => Some(cap),

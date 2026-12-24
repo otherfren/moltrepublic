@@ -16,6 +16,7 @@ use molt_core::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::check::shares::SHARE_FAILED;
 use crate::{now_secs, ReplicaState, State};
 
 /// Write a snapshot every N events (plus one on clean close). Snapshots are
@@ -1042,8 +1043,11 @@ impl State {
         self.net_scope += 1;
         self.recovery.tickets.clear();
         // F1: the link's ticket dies here, and the link is a bearer secret
-        if self.session.notice.starts_with("recovery-link:") {
+        if self.session.notice.starts_with("recovery-link:") || self.session.notice.starts_with(SHARE_FAILED) {
             self.session.notice.clear();
+        }
+        if let Some(s) = &mut self.ui_state {
+            s.toast.clear();
         }
         self.recovery.mesh_window.clear();
         self.recovery.mesh_extension_at.clear();
