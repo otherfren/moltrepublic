@@ -398,6 +398,7 @@ mod tests {
             ("consulate_send", json!({ "key": "a", "text": mark, "json": mark })),
             ("chat_send", json!({ "body": mark, "channel": thread })),
             ("chat_send", json!({ "body": mark, "channel": { "kind": "patch", "id": 1 } })),
+            ("ui_action", json!({ "verb": "chat_send", "args": { "body": mark } })),
             ("approve", json!({ "proposal_id": 1, "note": mark })),
             ("decline", json!({ "proposal_id": 1, "note": mark })),
             ("withdraw", json!({ "proposal_id": 1, "note": mark })),

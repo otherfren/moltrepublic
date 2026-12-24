@@ -362,6 +362,11 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
     let mut found = Vec::new();
     let mut args = args.clone();
     let quotes = may_quote(tool, &args);
+    // posts into whichever chat the window shows
+    if let (true, Some(body)) = (tool == "ui_action", args.pointer_mut("/args/body")) {
+        collect_strings(body, &mut found);
+        *body = Value::String(REDACTED.to_string());
+    }
     let def = crate::tools().into_iter().find(|t| t.name == tool);
     let parsed = def.as_ref().is_some_and(|d| (d.build)(&args).is_ok());
     let mine = parsed && def.as_ref().is_some_and(|d| d.scope == scope);

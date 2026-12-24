@@ -2688,7 +2688,7 @@ export component AppWindow inherits Window {
     in-out property <int> ml-selected: 0;
     in property <string> ml-detail;
     in-out property <bool> ml-formatted: false;
-    // "" = both groups, "read", "seat"
+    // "" = all groups, "read", "seat", "checker"
     in-out property <string> ml-group: "";
     in-out property <string> ml-tool: "";
     // 0 = the newest lines
@@ -8371,7 +8371,7 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Rectangle { horizontal-stretch: 1; }
-                                for g in [{ key: "", label: Strings.ml-all }, { key: "read", label: Strings.ml-read }, { key: "seat", label: Strings.ml-seat }]: AppButton {
+                                for g in [{ key: "", label: Strings.ml-all }, { key: "read", label: Strings.ml-read }, { key: "seat", label: Strings.ml-seat }, { key: "checker", label: Strings.ml-checker }]: AppButton {
                                     height: 26px * Theme.ui-scale;
                                     pad: 10px * Theme.ui-scale;
                                     primary: root.ml-group == g.key;

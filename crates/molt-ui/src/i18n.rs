@@ -280,6 +280,15 @@ pub(crate) fn refusal_de(t: &str) -> String {
     strict_order_de(t).to_string()
 }
 
+/// The engine's refusals of `check_release`, the one door the window has.
+fn check_refusal_de(t: &str) -> &str {
+    match t {
+        "no such text here" => "dieser Text ist hier nicht vorhanden",
+        "only a rejected or failed text is released" => "nur ein abgelehnter oder nicht geprüfter Text lässt sich freigeben",
+        t => t,
+    }
+}
+
 pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
     use molt_core::MoltError as E;
     if lang != 1 {
@@ -305,6 +314,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
         E::Wallet(r) => format!("Kasse: {}", localize_wallet_refusal(lang, r)),
         E::Consulate(r) => format!("Konsulat: {}", consulate_refusal_de(r)),
         E::Diplomacy(r) => format!("Diplomatie: {}", diplomacy_refusal_de(r)),
+        E::Check(t) => format!("Vorprüfung: {}", check_refusal_de(t)),
         E::FeatureDisabled(k) => format!("{k}: nicht aktiviert"),
         E::AgentSearchOff => "Agenten-Suche ist aus: [wiki] agent_search".to_string(),
         E::AlreadyTerminal(id, st) => format!("Vorschlag #{} ist bereits {st:?}", id.0),

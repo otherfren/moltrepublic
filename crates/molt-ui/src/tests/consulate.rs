@@ -37,6 +37,8 @@ pub(super) fn item_row(n: u32, state: ItemState, tile: Tile) -> ItemRow {
         about: None,
         by: None,
         preview: None,
+        check: None,
+        withheld: false,
         external: Some(External {
             untrusted: true,
             via_key: KEY[..4].to_string(),
