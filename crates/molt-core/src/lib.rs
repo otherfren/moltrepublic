@@ -6718,6 +6718,26 @@ pub enum Command {
         /// Its id.
         id: String,
     },
+    /// The checker's next text ([`check`]); it goes out once per run.
+    CheckNext,
+    /// The checker's word on a text.
+    CheckSubmit {
+        /// The store of [`check::CheckItem`].
+        store: ext_store::Book,
+        /// Its id there.
+        id: String,
+        /// The digest that came with it.
+        digest: String,
+        /// The word.
+        result: check::CheckResult,
+    },
+    /// A member lets a rejected or failed text through, on this seat only.
+    CheckRelease {
+        /// The store it sits in.
+        store: ext_store::Book,
+        /// Its id there.
+        id: String,
+    },
     /// The discussion of a request or message (`Reply::TaskChat`). The first
     /// `Chat` to it creates it.
     ConsulateThread {
@@ -8491,6 +8511,13 @@ pub enum Reply {
     ConsulateList(Box<consulate::view::ListView>),
     /// One of them ([`Command::ConsulateRead`]).
     ConsulateItem(Box<consulate::view::ItemView>),
+    /// A text to check, nothing more once none is left
+    /// ([`Command::CheckNext`]).
+    CheckItem {
+        /// The text.
+        #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+        item: Option<Box<check::CheckItem>>,
+    },
     /// What a client's call gave ([`Command::ConsulateExternal`]).
     ConsulateExternal {
         /// Its body, or why it failed.
@@ -11330,6 +11357,9 @@ pub enum SessionScope {
 /// Errors returned to an operator.
 #[derive(Debug, thiserror::Error)]
 pub enum MoltError {
+    /// The pre-check of client text refused ([`check`]).
+    #[error("check: {0}")]
+    Check(&'static str),
     /// The named proposal does not exist.
     #[error("unknown proposal {0}")]
     UnknownProposal(ProposalId),

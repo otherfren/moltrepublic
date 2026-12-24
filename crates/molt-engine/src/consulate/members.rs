@@ -243,7 +243,7 @@ impl State {
     }
 
     /// A stored record with its text.
-    fn full_record(&self, o: &Open, hash: &Hash) -> Option<ExtRecord> {
+    pub(crate) fn full_record(&self, o: &Open, hash: &Hash) -> Option<ExtRecord> {
         ExtRecord::from_bytes(&self.ext_bytes(o, hash)?).ok()
     }
 

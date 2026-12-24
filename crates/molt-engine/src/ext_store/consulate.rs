@@ -193,6 +193,25 @@ pub(crate) struct Waited {
     pub(crate) secs: u64,
 }
 
+/// How a client's text was judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Word {
+    Ok,
+    Rejected,
+    /// Let through by this seat's member.
+    Released,
+}
+
+/// A verdict and the content it is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Judged {
+    /// [`molt_core::check::check_digest`].
+    pub(crate) digest: String,
+    pub(crate) word: Word,
+    pub(crate) at: u64,
+}
+
 /// What this seat knows of a request beside its records.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct Life {
@@ -221,6 +240,9 @@ pub(crate) struct Life {
     /// One that had left was displaced.
     pub(crate) revised: bool,
     pub(crate) waited: Option<Waited>,
+    /// What the check said of the client's text; this seat's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) check: Option<Judged>,
 }
 
 impl Life {
@@ -230,7 +252,8 @@ impl Life {
         Self {
             since: 9_999_999_999, caught: false, missed: false, late: Some(false), closed: Some(Closed { kind: ClosedKind::Withdrawn, at: 9_999_999_999 }),
             decided: Some(u64::MAX), version: Some(id.clone()), acked: false, released, let_out: false, revised: false,
-            waited: Some(Waited { block: id, secs: u64::MAX }),
+            waited: Some(Waited { block: id.clone(), secs: u64::MAX }),
+            check: Some(Judged { digest: id, word: Word::Rejected, at: 9_999_999_999 }),
         }
     }
 
@@ -240,7 +263,7 @@ impl Life {
     }
 
     /// Open, and not waiting to be closed for having come so.
-    fn is_open(&self, now: u64) -> bool {
+    pub(crate) fn is_open(&self, now: u64) -> bool {
         self.closed.is_none() && (self.late != Some(true) || now >= self.since.saturating_add(LATE_SECS))
     }
 }
@@ -254,7 +277,7 @@ pub(crate) struct OpenRequest {
 }
 
 impl RootLife for Life {
-    const LONGEST: u64 = 457;
+    const LONGEST: u64 = 577;
 
     /// Open and undecided. One that came closed only waits for the others'
     /// marks.

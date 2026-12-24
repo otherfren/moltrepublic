@@ -3,6 +3,8 @@
 //! The pre-check of client text (`docs/13_client_text_precheck.md`): who
 //! asks, and what is kept from them.
 
+pub(crate) mod verdict;
+
 use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
@@ -73,7 +75,7 @@ impl State {
             // nothing says it was checked
             let Some(e) = shelf.and_then(|s| s.root(&id)) else { break };
             if request_of(e).is_some() {
-                return Some(CheckState::NotSetUp);
+                return Some(self.check_of_request(&id, e));
             }
             let Some(m) = messages(e).next() else { break };
             id = hash_of(m.about.as_ref()?);

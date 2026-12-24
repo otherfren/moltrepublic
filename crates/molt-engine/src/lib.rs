@@ -2411,6 +2411,8 @@ pub(crate) struct State {
     /// The operator a running [`Command::AsOperator`] names on the chat
     /// message it posts.
     pub(crate) chat_operator: Option<molt_core::ChatOperator>,
+    /// The check of client text.
+    pub(crate) check: check::verdict::Checks,
     /// Who gave the running command.
     pub(crate) caller: Caller,
 }
@@ -2674,6 +2676,7 @@ impl State {
             active_since: (String::new(), String::new()),
             deferred_reply: None,
             chat_operator: None,
+            check: check::verdict::Checks::default(),
             caller: Caller::Internal,
         }
     }
@@ -3437,6 +3440,9 @@ impl State {
             Command::NetDipSent { peer, root, k, ok, scope } => self.cmd_net_dip_sent(&peer, &root, k, ok, scope),
             Command::ConsulateList { query } => self.cmd_consulate_list(&query),
             Command::ConsulateRead { id } => self.cmd_consulate_read(&id),
+            Command::CheckNext => self.cmd_check_next(),
+            Command::CheckSubmit { store, id, digest, result } => self.cmd_check_submit(store, &id, &digest, result),
+            Command::CheckRelease { store, id } => self.cmd_check_release(store, &id),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
             Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
             Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),

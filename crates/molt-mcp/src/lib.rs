@@ -3801,7 +3801,13 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 115] = [
+        const INTERNAL: [&str; 118] = [
+            // a member's word against the checker's: an agent that could
+            // release a text could read what it must not (the engine
+            // refuses every caller but the window)
+            "check_release",
+            "check_next",
+            "check_submit",
             // a client's call, the external listener's door: with it a
             // member could act as a client
             "consulate_external",
@@ -4509,13 +4515,13 @@ pub(crate) mod tests {
     /// wholesale save carries every posture key (required, so an absent
     /// `anonymity` cannot read as "Tor off"), the patch reaches them one
     /// at a time, and `set_node_posture` is the one-call form. Only the
-    /// three secrets stay write-only.
+    /// secrets stay write-only.
     #[test]
     fn the_settings_tools_carry_the_host_posture() {
         let readable: Vec<&str> = molt_core::NODE_POSTURE_KEYS
             .iter()
             .copied()
-            .filter(|k| !["mcp_token", "mcp_read_token", "s3_secret_key"].contains(k))
+            .filter(|k| !["mcp_token", "mcp_read_token", "mcp_check_token", "s3_secret_key"].contains(k))
             .collect();
         for tool in ["save_settings", "patch_settings"] {
             let schema = (tool_named(tool).schema)();
@@ -4534,7 +4540,7 @@ pub(crate) mod tests {
         for key in &readable {
             assert!(required.contains(&(*key).to_string()), "save_settings defaults `{key}`");
         }
-        for secret in ["mcp_token", "mcp_read_token", "s3_secret_key"] {
+        for secret in ["mcp_token", "mcp_read_token", "mcp_check_token", "s3_secret_key"] {
             assert!(
                 !save["properties"].as_object().expect("props").contains_key(secret),
                 "`{secret}` never reads back, so a wholesale save cannot carry it"
@@ -5356,6 +5362,7 @@ pub(crate) mod tests {
             tor_port: d.tor_port,
             mcp_token: Some(t.to_string()),
             mcp_read_token: None,
+            mcp_check_token: None,
             s3_secret_key: None,
         };
         h.execute(Command::SetNodePosture { posture: posture("first") })

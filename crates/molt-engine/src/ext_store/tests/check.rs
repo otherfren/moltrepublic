@@ -2,10 +2,11 @@
 
 //! What an agent is shown of a client's text before and after the check.
 
-use molt_core::check::CheckState;
+use molt_core::check::{CheckItem, CheckResult, CheckState};
 use molt_core::consulate::view::{ItemRow, ListQuery};
 use molt_core::{ChannelRef, ChatMessage, Command, EventEnvelope, MessageId, ProposalId, Reply, UiSnapshot};
 
+use super::super::consulate::{Judged, Word};
 use super::*;
 use crate::Caller;
 
@@ -216,4 +217,213 @@ fn the_windows_last_lines_go_by_their_messages() {
     let unnamed = UiSnapshot { chat_last_ids: Vec::new(), ..snapshot };
     w.st("a").ask(Caller::Window, Command::UiPublish { snapshot: unnamed }).expect("acks");
     assert!(!body(w.st("a").ask(Caller::Seat, Command::ReadUiState)).contains(MARK));
+}
+
+// --- the verdict ---------------------------------------------------------------
+
+impl World {
+    /// `name` has a checker.
+    pub(super) fn set_up(&mut self, name: &str) {
+        let s = &mut self.st(name).session.settings;
+        s.mcp_check_token = "k".repeat(32);
+        s.consulate_check_command = "true".to_string();
+    }
+
+    /// Time passes with a beat every ten seconds.
+    pub(super) fn pass_secs(&mut self, secs: u64) {
+        for _ in 0..secs / 10 {
+            self.now += 9;
+            self.run(1);
+        }
+    }
+
+    pub(super) fn next(&mut self, name: &str) -> Option<CheckItem> {
+        match self.st(name).ask(Caller::Checker, Command::CheckNext).expect("a reply") {
+            Reply::CheckItem { item } => item.map(|i| *i),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub(super) fn submit_word(&mut self, name: &str, i: &CheckItem, result: CheckResult) -> Result<Reply, molt_core::MoltError> {
+        let cmd = Command::CheckSubmit { store: i.store, id: i.id.clone(), digest: i.digest.clone(), result };
+        self.st(name).ask(Caller::Checker, cmd)
+    }
+
+    pub(super) fn state_of(&mut self, name: &str, id: &str) -> CheckState {
+        self.rows(name, Caller::Seat, id).remove(0).check.expect("a state")
+    }
+
+    pub(super) fn release(&mut self, name: &str, caller: Caller, id: &str) -> Result<Reply, molt_core::MoltError> {
+        self.st(name).ask(caller, Command::CheckRelease { store: Book::Consulate, id: id.to_string() })
+    }
+}
+
+#[test]
+fn the_checker_gets_each_text_and_its_word_opens_it() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let first = w.marked("a", 1);
+    w.run(3);
+    let second = w.marked("a", 2);
+    w.run(3);
+    w.say(1, thread(&first), MARK);
+    assert_eq!(w.state_of("a", &first), CheckState::Waiting);
+    let one = w.next("a").expect("the oldest");
+    assert_eq!((one.store, one.id.as_str()), (Book::Consulate, first.as_str()));
+    assert_eq!(one.text.as_ref().map(|t| t.0.as_str()), Some("zebra-marker text 1"));
+    assert_eq!(one.json.as_ref().map(|t| t.0.as_str()), Some("{\"a\":\"zebra-marker json\"}"));
+    assert_eq!(one.idempotency_key.as_ref().map(|t| t.0.as_str()), Some("zebra-marker-1"));
+    let two = w.next("a").expect("the other");
+    assert_eq!(two.id, second);
+    assert_eq!(w.next("a"), None, "each goes out once");
+    w.submit_word("a", &one, CheckResult::Ok).expect("taken");
+    w.submit_word("a", &two, CheckResult::Rejected).expect("taken");
+    assert_eq!((w.state_of("a", &first), w.state_of("a", &second)), (CheckState::Ok, CheckState::Rejected));
+    let read = |id: &str| Command::ConsulateRead { id: id.to_string() };
+    for caller in OTHERS {
+        assert_eq!(body(w.st("a").ask(caller, read(&first))).matches(MARK).count(), 3, "{caller:?}");
+        assert!(!body(w.st("a").ask(caller, read(&second))).contains(MARK), "{caller:?}");
+        assert!(body(w.st("a").ask(caller, chat(None))).contains(MARK), "what was said of the first");
+        assert_eq!(w.rows("a", caller, MARK).len(), 1);
+    }
+    // this seat's word alone
+    assert!(w.rows("b", Caller::Seat, &first).remove(0).withheld);
+    w.pass_secs(300);
+    assert_eq!(w.next("a"), None, "none is left");
+}
+
+#[test]
+fn a_word_counts_for_the_content_it_was_given_on() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let (one, two) = (w.marked("a", 1), w.marked("a", 2));
+    w.run(3);
+    let (x, y) = (w.next("a").expect("one"), w.next("a").expect("two"));
+    let mixed = CheckItem { digest: y.digest.clone(), ..x.clone() };
+    let nowhere = CheckItem { id: "f".repeat(64), ..x.clone() };
+    let elsewhere = CheckItem { store: Book::Diplomacy, ..x.clone() };
+    let upper = CheckItem { id: x.id.to_uppercase(), ..x.clone() };
+    let empty = CheckItem { digest: String::new(), ..x.clone() };
+    for bad in [mixed, nowhere, elsewhere, upper, empty] {
+        assert!(w.submit_word("a", &bad, CheckResult::Ok).is_err());
+    }
+    for id in [&one, &two] {
+        assert_eq!(w.state_of("a", id), CheckState::Waiting);
+    }
+    w.submit_word("a", &x, CheckResult::Rejected).expect("taken");
+    assert!(w.submit_word("a", &x, CheckResult::Ok).is_err(), "said already");
+    assert_eq!(w.state_of("a", &x.id), CheckState::Rejected);
+}
+
+#[test]
+fn only_the_checker_checks_and_only_the_window_releases() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    let item = w.next("a").expect("one");
+    for caller in [Caller::Internal, Caller::Window, Caller::Seat, Caller::Read] {
+        let submit = Command::CheckSubmit { store: item.store, id: id.clone(), digest: item.digest.clone(), result: CheckResult::Ok };
+        for cmd in [Command::CheckNext, submit] {
+            let got = body(w.st("a").ask(caller, cmd));
+            assert!(got.contains("only the checker's key") && !got.contains(MARK), "{caller:?} {got}");
+        }
+    }
+    assert!(w.release("a", Caller::Window, &id).is_err(), "it still waits");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    for caller in OTHERS {
+        assert!(w.release("a", caller, &id).is_err(), "{caller:?}");
+    }
+    assert_eq!(w.state_of("a", &id), CheckState::Rejected);
+    w.release("a", Caller::Window, &id).expect("released");
+    assert_eq!(w.state_of("a", &id), CheckState::Released);
+    assert!(body(w.st("a").ask(Caller::Seat, Command::ConsulateRead { id: id.clone() })).contains(MARK));
+    assert!(w.submit_word("a", &item, CheckResult::Rejected).is_err(), "the member's word stands");
+    assert_eq!(w.state_of("a", &id), CheckState::Released);
+    assert!(w.release("a", Caller::Window, &id).is_err(), "nothing left to release");
+    assert!(w.rows("b", Caller::Seat, &id).remove(0).withheld, "on this seat only");
+}
+
+/// The queue needs no state of its own; a verdict outlives a restart and
+/// goes with its request.
+#[test]
+fn verdict_and_queue_survive_a_restart_and_go_with_the_request() {
+    let mut w = World::new(&ABC);
+    let (one, two) = (w.marked("a", 1), w.marked("a", 2));
+    w.run(3);
+    w.set_up("a");
+    let x = w.next("a").expect("it was there before the check was set up");
+    w.submit_word("a", &x, CheckResult::Ok).expect("taken");
+    w.run(3);
+    w.restart("a");
+    w.run(3);
+    let left = if x.id == one { &two } else { &one };
+    assert_eq!((w.state_of("a", &x.id), w.state_of("a", left)), (CheckState::Ok, CheckState::Waiting));
+    w.pass_secs(200);
+    assert_eq!(w.next("a").map(|i| i.id).as_ref(), Some(left));
+    // a lost store fills up from the others, who know of no verdict
+    w.lose_store("a");
+    w.run(130);
+    assert_eq!(w.state_of("a", &x.id), CheckState::Waiting);
+    for id in [&one, &two] {
+        let payload = json!({ "op": "discard", "request": id, "key": w.key.id() });
+        w.commit(payload);
+    }
+    w.run(3);
+    assert_eq!(w.next("a"), None, "closed ones wait for nothing");
+    assert_eq!(w.state_of("a", left), CheckState::NotChecked);
+    assert!(w.release("a", Caller::Window, left).is_err());
+    w.finalize();
+    w.pass_secs(400);
+    w.skip(RETENTION + 10);
+    w.run(10);
+    assert!(w.rows("a", Caller::Window, "").is_empty(), "deleted");
+}
+
+#[test]
+fn no_frame_and_no_block_carries_a_verdict() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    let x = w.next("a").expect("one");
+    w.submit_word("a", &x, CheckResult::Ok).expect("taken");
+    w.run(SUMMARY_SECS + 100);
+    w.lose_store("b");
+    w.run(130);
+    assert!(w.life("b", &x.id).expect("held").check.is_none());
+    assert!(w.same_rows(), "it moves no digest the seats compare");
+    let has = |bytes: &[u8]| [x.digest.as_bytes(), &hex::decode(&x.digest).expect("hex")[..]].iter().any(|d| bytes.windows(d.len()).any(|b| b == *d));
+    assert!(!w.log.iter().any(|(_, f)| has(f)));
+    assert!(!has(serde_json::to_string(&w.b.blocks).expect("json").as_bytes()));
+}
+
+/// The index as v0.2.0 reads and writes it (its `Life`, copied).
+#[test]
+fn v0_2_0_reads_an_index_with_a_verdict_and_keeps_the_request() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Life020 {
+        since: u64,
+        caught: bool,
+        missed: bool,
+        late: Option<bool>,
+        closed: Option<Closed>,
+        decided: Option<u64>,
+        version: Option<String>,
+        acked: bool,
+        released: Vec<String>,
+        let_out: bool,
+        revised: bool,
+        waited: Option<Value>,
+    }
+    let judged = Judged { digest: "a".repeat(64), word: Word::Ok, at: 1 };
+    let mut new = Life::default();
+    (new.since, new.check) = (7, Some(judged));
+    let old: Life020 = serde_json::from_str(&serde_json::to_string(&new).expect("json")).expect("v0.2.0 reads it");
+    let mut back: Life = serde_json::from_str(&serde_json::to_string(&old).expect("json")).expect("and this build what it wrote");
+    assert!(back.check.is_none());
+    back.check.clone_from(&new.check);
+    assert_eq!(back, new, "only the verdict is gone");
+    let without = serde_json::to_value(Life::default()).expect("json");
+    assert!(without.get("check").is_none(), "a store without one is written as before");
 }
