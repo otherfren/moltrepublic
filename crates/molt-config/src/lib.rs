@@ -1451,7 +1451,8 @@ fn render_consulate(s: &Settings) -> String {
     let doc = "# The door for external clients of the republic, on this machine only.\n\
                # rest, mcp = what it serves; both off = no port.\n\
                # bind = the loopback that must be there; the other one is served too.\n\
-               # check = agents read a client's text only once check_command let it pass.\n";
+               # check = agents read a client's text only once check_command let it pass.\n\
+               # check_command gets at most 200 texts a UTC day; it needs [mcp] token and check_token.\n";
     if s.consulate_is_default() {
         return format!(
             "{doc}# [consulate]\n# rest = false\n# mcp = false\n# bind = \"127.0.0.1\"\n# port = 4050\n# check = true\n# check_command = \"\"\n"

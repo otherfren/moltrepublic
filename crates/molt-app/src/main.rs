@@ -703,8 +703,9 @@ fn repair_config(path: &Path) -> anyhow::Result<()> {
     // and the old world-readable file would live on as the backup
     write_private(&backup, &text)
         .with_context(|| format!("writing backup {} (path not reachable?)", backup.display()))?;
-    write_private(path, &render(&settings))
-        .with_context(|| format!("writing {}", path.display()))?;
+    // `render` alone leaves out the further keys
+    let repaired = molt_config::update(&render(&settings), &settings).with_context(|| "cannot write the repaired config")?;
+    write_private(path, &repaired).with_context(|| format!("writing {}", path.display()))?;
 
     if was_valid {
         println!(
@@ -1258,6 +1259,25 @@ mod tests {
         repair_config(&path).expect("repair");
         let text = std::fs::read_to_string(&path).expect("read back");
         parse(&text).expect("a valid config").mcp.token
+    }
+
+    /// Every key a client runs with is still there after a repair, and none
+    /// is made up.
+    #[test]
+    fn a_repair_keeps_the_further_keys() {
+        let keys = |original: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, original).expect("write");
+            repair_config(&path).expect("repair");
+            let mcp = parse(&std::fs::read_to_string(&path).expect("read back")).expect("a valid config").mcp;
+            (mcp.token, mcp.read_token, mcp.check_token)
+        };
+        let all = "[mcp]\ntoken = \"a\"\nread_token = \"b\"\ncheck_token = \"c\"\n";
+        let want = ("a".to_string(), "b".to_string(), "c".to_string());
+        assert_eq!(keys(all), want);
+        assert_eq!(keys(&format!("{all}port = \"x\"\n")), want, "a broken one too");
+        assert_eq!(keys("[mcp]\ntoken = \"a\"\n"), ("a".to_string(), String::new(), String::new()));
     }
 
     /// A broken config refuses to start; its repair must not start it with
