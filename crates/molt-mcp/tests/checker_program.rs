@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 
 use common::{consulate, door, eventually, http};
-use molt_core::Command;
+use molt_core::{Command, Reply};
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -107,4 +107,13 @@ async fn the_reference_checker_judges_what_waits() {
     for (id, want) in ids.iter().zip(["ok", "rejected", "rejected"]) {
         eventually(want, || async { row(mcp, id).await["check"] == want }).await;
     }
+
+    // the sample passes the program's own reading too
+    a.execute(Command::TestCheck { command: None }).await.expect("test");
+    eventually("the test ends", || async {
+        let Ok(Reply::Session(s)) = a.execute(Command::ReadSession).await else { return false };
+        assert!(["waiting", "started", "OK"].contains(&s.check_test.as_str()), "{}", s.check_test);
+        s.check_test == "OK"
+    })
+    .await;
 }

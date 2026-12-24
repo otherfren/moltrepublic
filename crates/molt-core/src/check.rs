@@ -112,7 +112,10 @@ pub mod check_status {
 
 /// `check_submit` refuses for good: the text has its word.
 pub const JUDGED: &str = "already judged";
-/// Likewise: it is closed or withdrawn, or the check is off.
+/// Another word on it is on its way to the disk.
+pub const BEING_SAVED: &str = "being saved, try again";
+/// For good: it is closed or withdrawn, the check is off, or it failed so often
+/// that only a member has it checked again.
 pub const NOT_WAITING: &str = "this text waits for no check";
 
 /// The code of refusal `error`, as displayed; `None`: something failed.
@@ -120,6 +123,7 @@ pub const NOT_WAITING: &str = "this text waits for no check";
 pub fn refusal_code(error: &str) -> Option<&'static str> {
     match error.strip_prefix("check: ")? {
         JUDGED => Some("already_judged"),
+        BEING_SAVED => Some("being_saved"),
         NOT_WAITING => Some("not_waiting"),
         _ => None,
     }
@@ -168,9 +172,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_final_refusal_has_a_code() {
+    fn a_refusal_nobody_need_repeat_has_a_code() {
         let code = |why| refusal_code(&crate::MoltError::Check(why).to_string());
-        assert_eq!((code(JUDGED), code(NOT_WAITING), code("not saved, try again")), (Some("already_judged"), Some("not_waiting"), None));
+        assert_eq!([JUDGED, BEING_SAVED, NOT_WAITING].map(code), [Some("already_judged"), Some("being_saved"), Some("not_waiting")]);
+        assert_eq!(code("not saved, try again"), None);
     }
 
     #[test]

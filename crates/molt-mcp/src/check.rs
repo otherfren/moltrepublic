@@ -42,7 +42,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "check_submit",
             command: "check_submit",
             scope: Scope::Checker,
-            description: "The result of a check. OK: the DAO's agents may read the text. REJECTED: only members in the window. Counts once, for the content of `digest`. A refusal for good has `structuredContent.code`: `already_judged` or `not_waiting` (closed, withdrawn, check off).",
+            description: "The result of a check. OK: the DAO's agents may read the text. REJECTED: only members in the window. Counts once, for the content of `digest`. A refusal not to repeat has `structuredContent.code`: `already_judged`, `being_saved` or `not_waiting` (closed, withdrawn, check off, failed three times).",
             schema: || json!({
                 "type": "object",
                 "properties": {

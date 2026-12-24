@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use molt_core::check::BEING_SAVED;
 use molt_core::ext_store::Book;
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
@@ -17,7 +18,6 @@ use super::shares::Origins;
 use crate::State;
 
 const NOT_KEPT: &str = "not saved, try again";
-const BEING_KEPT: &str = "being saved, try again";
 
 /// How a client's text was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +180,7 @@ impl State {
     /// Hands `to` to the writer; the caller hears once it is on the disk.
     pub(super) fn check_change(&mut self, id: Hash, to: To) -> Result<Reply, MoltError> {
         if self.check.file.is_changing(&id) {
-            return Err(MoltError::Check(BEING_KEPT));
+            return Err(MoltError::Check(BEING_SAVED));
         }
         if self.active.is_none() {
             return Err(MoltError::Check(NOT_KEPT));

@@ -213,8 +213,8 @@ moltd logs `check=failed exit=N`. Started by hand, the program also says why.
   REJECTED.
 - Any error of the model server ends the run at once. So do three texts in a row
   without a verdict that moltd took.
-- By hand it prints `without_word`, texts the model gave no verdict on, and
-  `not_taken`, verdicts moltd refused. A text withdrawn or judged meanwhile
-  counts there too.
+- By hand it prints `without_word`, texts the model gave no verdict on;
+  `settled`, texts withdrawn or judged meanwhile, which is no fault; and
+  `not_taken`, verdicts moltd refused for another reason.
 - The program prints counts and errors, never a key or a text, and writes no
   file.

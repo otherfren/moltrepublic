@@ -164,8 +164,10 @@ stdio lists or calls them.
   between gets `unauthorized: key revoked`. This holds for all three keys. The
   checker's counts for the workspace open when it was shown; its line session
   ends with that workspace.
-* A `check_submit` refused for good says so in `structuredContent.code`:
-  `already_judged` or `not_waiting`. Any other refusal has no code.
+* A `check_submit` the checker need not repeat says so in
+  `structuredContent.code`: `already_judged`, `being_saved` (another word is on
+  its way to the disk) or `not_waiting` (closed, withdrawn, check off, or failed
+  three times). Any other refusal has no code.
 * The MCP log keeps of the checker's calls the tool, the time and the outcome:
   the digest or a length would confirm a guess at a withheld text. Names of
   shared files are left out of every entry.

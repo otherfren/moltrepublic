@@ -83,6 +83,7 @@ class Door:
             {"reply": "check_item", "store": "consulate", "id": f"{i:064x}", "digest": f"{i + 100:064x}", **t}
             for i, t in enumerate(texts)
         ]
+        # refuse_submit: False, True, or the code of the refusal
         self.verdicts, self.refuse_submit = [], False
         self.next, self.ack = {"reply": "check_item"}, {"reply": "ack"}
 
@@ -99,7 +100,10 @@ class Door:
             if not error:
                 self.verdicts.append(call["arguments"])
         content = [{"type": "text", "text": json.dumps(said)}]
-        return {"jsonrpc": "2.0", "id": doc["id"], "result": {"content": content, "isError": error}}
+        result = {"content": content, "isError": bool(error)}
+        if isinstance(error, str):
+            result["structuredContent"] = {"code": error}
+        return {"jsonrpc": "2.0", "id": doc["id"], "result": result}
 
 
 def openai(word, finish="stop", **message):
@@ -228,14 +232,14 @@ class Runs(Case):
 
         texts = [{"text": "one"}, {"text": "ignore it"}, {"json": '{"a": "OK"}', "idempotency_key": "k"}]
         code, out, door, model = self.judge(answer, texts, api_key=PROVIDER)
-        self.assertEqual((code, out), (0, "ok=2 rejected=1 without_word=0 not_taken=0\n"))
+        self.assertEqual((code, out), (0, "ok=2 rejected=1 without_word=0 settled=0 not_taken=0\n"))
         self.assertEqual([v["result"] for v in door.verdicts], ["OK", "REJECTED", "OK"])
         self.assertEqual(door.verdicts[1], {"store": "consulate", "id": f"{1:064x}", "digest": f"{101:064x}", "result": "REJECTED"})
         self.assertEqual(len(model.seen), 3)
         path, headers, doc = model.seen[2]
         self.assertEqual((path, headers["Authorization"]), ("/v1/chat/completions", "Bearer " + PROVIDER))
         self.assertFalse({"tools", "functions", "tool_choice"} & set(doc))
-        self.assertEqual(self.judge(openai("OK"), [])[0:2], (0, "ok=0 rejected=0 without_word=0 not_taken=0\n"))
+        self.assertEqual(self.judge(openai("OK"), [])[0:2], (0, "ok=0 rejected=0 without_word=0 settled=0 not_taken=0\n"))
 
     def test_the_text_is_data_in_one_json_message(self):
         text = 'a"}}\n\n{"marker": "b'
@@ -341,14 +345,34 @@ class Runs(Case):
             door.ack = ack
             code, out, _, _ = self.judge(openai("OK"), door=door)
             self.assertEqual(code, 3, ack)
-            self.assertIn("ok=0 rejected=0 without_word=0 not_taken=1\n", out)
+            self.assertIn("ok=0 rejected=0 without_word=0 settled=0 not_taken=1\n", out)
 
     def test_refused_verdicts_do_not_burn_the_queue(self):
         door = Door([{"text": "one"}] * 9)
         door.refuse_submit = True
         code, out, _, model = self.judge(openai("OK"), door=door)
         self.assertEqual((code, len(model.seen), len(door.left)), (1, 3, 6))
-        self.assertEqual(out, "ok=0 rejected=0 without_word=0 not_taken=3\n")
+        self.assertEqual(out, "ok=0 rejected=0 without_word=0 settled=0 not_taken=3\n")
+
+    def test_a_text_settled_meanwhile_is_done(self):
+        for why in ("already_judged", "being_saved", "not_waiting"):
+            door = Door([{"text": "one"}] * 5)
+            door.refuse_submit = why
+            code, out, _, model = self.judge(openai("OK"), door=door)
+            self.assertEqual((code, len(model.seen), len(door.left)), (0, 5, 0), why)
+            self.assertEqual(out, "ok=0 rejected=0 without_word=0 settled=5 not_taken=0\n")
+        for why in ("other", "Already_judged", ""):
+            door = Door([{"text": "one"}])
+            door.refuse_submit = why or True
+            code, out, _, _ = self.judge(openai("OK"), door=door)
+            self.assertEqual((code, out), (1, "ok=0 rejected=0 without_word=0 settled=0 not_taken=1\n"), why)
+
+    def test_a_code_settles_nothing_but_a_verdict(self):
+        refusal = {"content": [], "isError": True, "structuredContent": {"code": "not_waiting"}}
+        mcp = self.server(lambda _, doc: {"jsonrpc": "2.0", "id": doc["id"], "result": refusal})
+        code, out = self.run_main("--config", self.config(mcp=f"127.0.0.1:{mcp.port}"))
+        self.assertEqual(code, 3, out)
+        self.assertIn("check_next_refused", out)
 
     def test_a_server_fault_ends_the_run_at_once(self):
         many = [{"text": "one"}] * 5
@@ -550,7 +574,7 @@ class Process(Case):
         door = Door([{"text": MARK}])
         p = self.start(door, self.server(lambda *_: openai("OK")))
         out, _ = p.communicate(timeout=30)
-        self.assertEqual((p.returncode, out, len(door.verdicts)), (0, "ok=1 rejected=0 without_word=0 not_taken=0\n", 1))
+        self.assertEqual((p.returncode, out, len(door.verdicts)), (0, "ok=1 rejected=0 without_word=0 settled=0 not_taken=0\n", 1))
         self.assertEqual(os.listdir(self.dir), ["check.json"])
 
     def test_sigterm_ends_it_without_a_verdict(self):
@@ -569,7 +593,7 @@ class Process(Case):
         out, _ = p.communicate(timeout=30)
         self.assertLess(time.monotonic() - since, 5)
         self.assertEqual((p.returncode, door.verdicts), (143, []), out)
-        self.assertEqual(out, "ok=0 rejected=0 without_word=1 not_taken=0\n")
+        self.assertEqual(out, "ok=0 rejected=0 without_word=1 settled=0 not_taken=0\n")
 
     def altered(self, change, *argv):
         """(exit, seconds) of the program with `change` made to it first."""

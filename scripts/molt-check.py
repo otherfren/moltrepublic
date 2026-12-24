@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 RUN_SECS = 105
 STUCK_SECS = 112
 MCP_SECS = 10
-# so many texts in a row without a verdict that moltd took
+# so many texts in a row that stay open
 FRUITLESS_MAX = 3
 REPLY_MAX = 4 * 1024 * 1024
 CONFIG_MAX = 64 * 1024
@@ -52,6 +52,8 @@ TEXTS_MAX = 1024 * 1024
 WORDS = ("OK", "REJECTED")
 PARTS = ("text", "json", "idempotency_key")
 STORES = ("consulate", "diplomacy")
+# moltd's codes for a verdict nobody waits for any more
+SETTLED = ("already_judged", "being_saved", "not_waiting")
 
 CLAUDE_HOST = "api.anthropic.com"
 CLAUDE_VERSION = "2026-10-21"
@@ -291,7 +293,8 @@ def at(doc, *path):
 
 
 def tool(cfg, name, args, kind):
-    """The `kind` of reply a checker's tool gave, None if it refused."""
+    """(the `kind` of reply a checker's tool gave, None), or (None, moltd's
+    code) if it refused."""
     number = secrets.randbelow(2**31)
     doc = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {"name": name, "arguments": args}}
     headers = {
@@ -308,19 +311,18 @@ def tool(cfg, name, args, kind):
         raise odd
     failed = at(got, "result", "isError")
     if failed is True:
-        # no code says why, so "already judged" is not told apart
-        return None
+        return None, at(got, "result", "structuredContent", "code")
     text = at(content, 0, "text")
     if failed is not False or len(content) != 1 or at(content, 0, "type") != "text" or not isinstance(text, str):
         raise odd
     said = parsed(text.encode("utf-8", "replace"))
     if at(said, "reply") != kind:
         raise odd
-    return said
+    return said, None
 
 
 def next_text(cfg):
-    item = tool(cfg, "check_next", {}, "check_item")
+    item, _ = tool(cfg, "check_next", {}, "check_item")
     if item is None:
         raise Fault(3, "error=moltd reason=check_next_refused")
     if set(item) == {"reply"}:
@@ -532,7 +534,7 @@ def judge(cfg, item):
 
 def work(cfg):
     began = time.monotonic()
-    done = dict.fromkeys(("ok", "rejected", "without_word", "not_taken"), 0)
+    done = dict.fromkeys(("ok", "rejected", "without_word", "settled", "not_taken"), 0)
     fruitless = 0
     try:
         while fruitless < FRUITLESS_MAX and time.monotonic() - began + cfg["model_seconds"] + 2 * MCP_SECS <= RUN_SECS:
@@ -547,13 +549,13 @@ def work(cfg):
             done["without_word"] -= 1
             done["not_taken"] += 1
             verdict = {**{k: item[k] for k in ("store", "id", "digest")}, "result": word}
-            ack = tool(cfg, "check_submit", verdict, "ack")
-            if ack is None:
+            ack, why = tool(cfg, "check_submit", verdict, "ack")
+            if ack is None and why not in SETTLED:
                 continue
-            if set(ack) != {"reply"}:
+            if ack is not None and set(ack) != {"reply"}:
                 raise Fault(3, "error=moltd reason=odd_reply")
             done["not_taken"] -= 1
-            done[word.lower()] += 1
+            done["settled" if ack is None else word.lower()] += 1
             fruitless = 0
     finally:
         print(*(f"{k}={n}" for k, n in done.items()), flush=True)
