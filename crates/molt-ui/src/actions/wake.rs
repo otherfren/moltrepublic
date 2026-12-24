@@ -111,6 +111,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         // the text in the field, saved or not
         let cx = ctx.clone();
         ui.on_wake_test(move |draft| cx.issue(Command::TestWake { command: Some(draft.to_string()) }));
+        let cx = ctx.clone();
+        ui.on_check_test(move |draft| cx.issue(Command::TestCheck { command: Some(draft.to_string()) }));
     }
     {
         let cx = ctx.clone();

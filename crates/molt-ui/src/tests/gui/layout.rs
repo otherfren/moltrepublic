@@ -977,7 +977,7 @@ fn the_mcp_tab_carries_its_own_read_only_key() {
     assert!(shown("Read-only token"), "…and the read key sits with it");
 
     let revoke = || {
-        i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::read-revoke")
+        i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "OptionalKey::revoke-btn")
             .next()
             .expect("the revoke button renders")
     };

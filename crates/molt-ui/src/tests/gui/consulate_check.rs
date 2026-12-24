@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The check of client texts in the window: its settings, how a text stands,
+//! and the member's word, which no MCP key can give.
+
+use molt_core::check::CheckState;
+use molt_core::consulate::view::{Direction, ItemState, Tile};
+
+use super::super::consulate::{id, item_row, list};
+use super::consulate::{land, only_list, screen, with_item};
+use super::wake::wake_node;
+use super::*;
+use crate::settings::{apply_settings_fields, check_warning, read_settings_draft, save_draft, settings_draft_differs};
+use crate::Consulate;
+
+type Handle = i_slint_backend_testing::ElementHandle;
+
+fn texts(ui: &AppWindow) -> Vec<String> {
+    let all = Handle::find_by_element_type_name(ui, "Text").filter(|t| t.size().height > 0.0);
+    all.filter_map(|t| t.accessible_label()).map(|l| l.to_string()).collect()
+}
+
+fn button(ui: &AppWindow, label: &str) -> Option<Handle> {
+    Handle::find_by_element_id(ui, "AppButton::abtn-label").find(|e| e.accessible_label().is_some_and(|l| l == label))
+}
+
+/// The pane with one request that stands so.
+fn stands(lang: i32, check: Option<CheckState>, stopped: bool) -> (AppWindow, Shown) {
+    let (ui, shown) = screen("requests", lang);
+    let mut row = item_row(1, ItemState::Waiting, Tile::Waiting);
+    (row.check, row.check_stopped) = (check, stopped);
+    land(&ui, only_list(list(vec![row.clone()], 0, 1)));
+    ui.global::<Consulate>().invoke_select(id(1).into());
+    land(&ui, with_item(list(vec![row.clone()], 0, 1), row));
+    (ui, shown)
+}
+
+#[test]
+fn a_request_says_how_it_stands_and_what_agents_see() {
+    let cases = [
+        (None, false, "", false),
+        (Some(CheckState::Ok), false, "Check: OK", false),
+        (Some(CheckState::Released), false, "Released by this seat", false),
+        (Some(CheckState::Waiting), false, "Check: waiting", false),
+        (Some(CheckState::NotSetUp), false, "Check: not set up", false),
+        (Some(CheckState::NotChecked), false, "Not checked", false),
+        (Some(CheckState::Rejected), false, "Check: rejected", true),
+        (Some(CheckState::Failed), false, "Check: failed", true),
+        (Some(CheckState::Failed), true, "Check: failed three times", true),
+    ];
+    for (check, stopped, word, asks) in cases {
+        let (ui, _shown) = stands(0, check, stopped);
+        let got = texts(&ui);
+        let hidden = check.is_some_and(|c| !c.passes());
+        let line = if hidden { format!("{word} - agents do not see it") } else { word.to_string() };
+        assert!(word.is_empty() || got.contains(&line), "{check:?}: {got:?}");
+        assert_eq!(got.iter().any(|t| t == "Hidden from agents"), hidden, "{check:?}");
+        for label in ["Check again", "Release"] {
+            assert_eq!(button(&ui, label).is_some(), asks, "{check:?} {label}");
+        }
+    }
+    let (ui, _shown) = stands(1, Some(CheckState::Rejected), false);
+    assert!(texts(&ui).contains(&"Prüfung: abgelehnt - Agenten sehen ihn nicht".to_string()));
+    assert!(button(&ui, "Freigeben").is_some() && button(&ui, "Erneut prüfen").is_some());
+}
+
+/// A message of the DAO about such a request is no client's text itself.
+#[test]
+fn only_a_clients_text_is_released() {
+    let (ui, _shown) = screen("requests", 0);
+    let mut row = item_row(1, ItemState::Waiting, Tile::Waiting);
+    (row.check, row.direction) = (Some(CheckState::Rejected), Direction::Out);
+    land(&ui, only_list(list(vec![row.clone()], 0, 1)));
+    ui.global::<Consulate>().invoke_select(id(1).into());
+    land(&ui, with_item(list(vec![row.clone()], 0, 1), row));
+    assert!(button(&ui, "Release").is_none());
+    ui.global::<Consulate>().invoke_ask_release();
+    assert_eq!(ui.global::<Consulate>().get_release_ask(), "");
+}
+
+#[test]
+fn a_release_is_confirmed_and_says_whom_it_holds_for() {
+    let (ui, _shown) = stands(0, Some(CheckState::Rejected), false);
+    let g = ui.global::<Consulate>();
+    let done = Rc::new(std::cell::Cell::new(0));
+    let seen = done.clone();
+    g.on_confirm_release(move || seen.set(seen.get() + 1));
+    click(&ui, &button(&ui, "Release").expect("the button"));
+    assert_eq!((g.get_release_ask().as_str(), done.get()), (id(1).as_str(), 0), "asked first");
+    assert!(texts(&ui).iter().any(|t| t.contains("this seat's agent only")));
+    press(&ui, slint::platform::Key::Escape);
+    assert_eq!((g.get_release_ask().as_str(), done.get()), ("", 0), "Escape is no");
+    g.invoke_ask_release();
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(done.get(), 1);
+}
+
+/// Whatever a key asks of the window, with the dialog closed or open.
+#[test]
+fn no_ui_action_releases_a_text_or_has_it_checked_again() {
+    assert_eq!(
+        molt_core::UI_ACTION_VERBS,
+        ["select_view", "select_channel", "open_workspace", "close_workspace", "chat_send"],
+        "a new verb: can it reach the release?"
+    );
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = wake_node(tmp.path(), &rt);
+    let (ui, _shown) = stands(0, Some(CheckState::Rejected), false);
+    let ctx = Ctx { weak: ui.as_weak(), ..node.ctx(&rt) };
+    crate::actions::chat::wire(&ui, &ctx);
+    crate::actions::workspace::wire(&ui, &ctx);
+    let g = ui.global::<Consulate>();
+    let said = Rc::new(std::cell::Cell::new(0));
+    let (a, b) = (said.clone(), said.clone());
+    g.on_confirm_release(move || a.set(a.get() + 1));
+    g.on_check_again(move || b.set(b.get() + 1));
+    let args = serde_json::json!({
+        "surface": "consulate", "view": "requests", "channel": "group", "id": id(1), "body": "Release",
+        "store": "consulate", "label": "Release", "key": "Return",
+    });
+    let invented = ["click", "press", "key", "select", "check_release", "check_again", "ask_release", "confirm_release", "confirm", "release"];
+    for open in ["", id(1).as_str()] {
+        for verb in molt_core::UI_ACTION_VERBS.into_iter().chain(invented) {
+            g.set_release_ask(open.into());
+            crate::mirror::perform_ui_action(&ui, &molt_core::UiAction { verb: verb.to_string(), args: args.clone() });
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+            assert_eq!(said.get(), 0, "{verb}");
+            assert!(g.get_release_ask() == open || g.get_release_ask() == "", "{verb} opens no dialog");
+        }
+    }
+    // and the engine takes neither from anybody but the window
+    for cmd in [
+        Command::CheckRelease { store: molt_core::ext_store::Book::Consulate, id: id(1) },
+        Command::CheckAgain { store: molt_core::ext_store::Book::Consulate, id: id(1) },
+    ] {
+        for caller in [molt_engine::Caller::Seat, molt_engine::Caller::Read, molt_engine::Caller::Checker, molt_engine::Caller::Internal] {
+            let refused = rt.block_on(node.w.for_caller(caller).execute(cmd.clone())).expect_err("refused");
+            assert!(refused.to_string().contains("in the window"), "{caller:?}: {refused}");
+        }
+    }
+}
+
+fn settings_tab(tab: i32) -> (AppWindow, Shown) {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    ui.set_screen(AppScreen::Settings);
+    apply_strings(&ui, 0);
+    ui.window().set_size(slint::PhysicalSize::new(1600, 1400));
+    ui.set_set_tab(tab);
+    let shown = show_headless(&ui);
+    (ui, shown)
+}
+
+#[test]
+fn the_checkers_key_stands_beside_the_others() {
+    let (ui, _shown) = settings_tab(6);
+    assert!(!texts(&ui).contains(&"Checker key".to_string()), "it waits for the Consulate");
+    ui.global::<Consulate>().set_offered(true);
+    assert!(texts(&ui).contains(&"Checker key".to_string()));
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let (a, b, c) = (said.clone(), said.clone(), said.clone());
+    ui.on_rotate_check_token(move || a.borrow_mut().push("mint".to_string()));
+    ui.on_revoke_check_token(move || b.borrow_mut().push("revoke".to_string()));
+    ui.on_copy_text(move |t| c.borrow_mut().push(t.to_string()));
+    let last = |label: &str| Handle::find_by_element_id(&ui, "AppButton::abtn-label").filter(|e| e.accessible_label().is_some_and(|l| l == label)).last().expect("a button");
+    click(&ui, &last("Issue"));
+    click(&ui, &last("Revoke"));
+    assert_eq!(*said.borrow(), ["mint"], "nothing to revoke yet");
+    ui.set_cfg_mcp_check_token("0ddba11f".into());
+    assert!(!texts(&ui).iter().any(|t| t.contains("0ddba11f")), "masked");
+    for label in ["Rotate", "Revoke", "Copy"] {
+        click(&ui, &last(label));
+    }
+    assert_eq!(*said.borrow(), ["mint", "mint", "revoke", "0ddba11f"]);
+}
+
+#[test]
+fn the_agent_tab_says_what_the_check_is_and_what_is_missing() {
+    let (ui, _shown) = settings_tab(9);
+    assert!(!texts(&ui).contains(&"Check command".to_string()));
+    ui.global::<Consulate>().set_offered(true);
+    let all = texts(&ui).join("\n");
+    for part in ["until the check says OK", "its own key and no tools", "never the agent itself", "no guarantee", "messages of other DAOs"] {
+        assert!(all.contains(part), "{part}");
+    }
+    let mut sv = SessionView { check_status: "not_set_up".to_string(), check_test: "OK".to_string(), ..SessionView::default() };
+    let chat_ui = Arc::new(Mutex::new(ChatUiState::default()));
+    apply_session(&ui, &sv, true, &chat_ui);
+    ui.set_screen(AppScreen::Settings);
+    ui.global::<Consulate>().set_offered(true);
+    let all = texts(&ui).join("\n");
+    assert!(all.contains("Not set up: agents see no client text") && all.contains("Last test: OK"), "{all}");
+    sv.check_status = "ready".to_string();
+    apply_session(&ui, &sv, true, &chat_ui);
+    ui.set_screen(AppScreen::Settings);
+    assert!(!texts(&ui).join("\n").contains("Not set up"));
+    for status in ["not_set_up", "no_port", "daily_cap", "count_unreadable", "silent"] {
+        assert!(!check_warning(0, status).is_empty() && check_warning(0, status) != check_warning(1, status), "{status}");
+    }
+    let got = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = got.clone();
+    ui.on_check_test(move |c| seen.borrow_mut().push(c.to_string()));
+    click(&ui, &button(&ui, "Test check").expect("the test"));
+    assert!(got.borrow().is_empty(), "no command");
+    ui.set_cfg_consulate_check_command("/srv/check.sh".into());
+    click(&ui, &button(&ui, "Test check").expect("the test"));
+    assert_eq!(*got.borrow(), ["/srv/check.sh"]);
+}
+
+/// The switch, the command and the key reach the engine with one save.
+#[test]
+fn a_save_carries_the_check() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = wake_node(tmp.path(), &rt);
+    let settings = || match rt.block_on(node.w.execute(Command::ReadSession)) {
+        Ok(Reply::Session(s)) => s.settings,
+        other => panic!("a session: {other:?}"),
+    };
+    let stored = settings();
+    assert!(stored.consulate_check, "on by default");
+    let ui = &node.ui;
+    apply_settings_fields(ui, &stored);
+    assert!(!settings_draft_differs(&stored, ui));
+    ui.set_cfg_consulate_check(false);
+    ui.set_cfg_consulate_check_command("/srv/check.sh".into());
+    ui.set_cfg_mcp_check_token("a-key-of-its-own".into());
+    assert!(settings_draft_differs(&stored, ui));
+    rt.block_on(save_draft(&node.w, String::new(), read_settings_draft(ui, &stored))).expect("saved");
+    let now = settings();
+    assert_eq!(
+        (now.consulate_check, now.consulate_check_command.as_str(), now.mcp_check_token.as_str()),
+        (false, "/srv/check.sh", "a-key-of-its-own")
+    );
+}

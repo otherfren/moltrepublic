@@ -242,6 +242,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         // §4.7). Same mint, same failure posture as the seat key.
         let cx = ctx.clone();
         ui.on_rotate_read_token(move || rotate(&cx, AppWindow::set_cfg_mcp_read_token));
+        let cx = ctx.clone();
+        ui.on_rotate_check_token(move || rotate(&cx, AppWindow::set_cfg_mcp_check_token));
     }
 
     {
@@ -311,6 +313,14 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 return;
             };
             ui.set_cfg_mcp_read_token(String::new().into());
+            save_now(&ui, &cx);
+        });
+        let cx = ctx.clone();
+        ui.on_revoke_check_token(move || {
+            let Some(ui) = cx.weak.upgrade() else {
+                return;
+            };
+            ui.set_cfg_mcp_check_token(String::new().into());
             save_now(&ui, &cx);
         });
     }

@@ -280,12 +280,16 @@ pub(crate) fn refusal_de(t: &str) -> String {
     strict_order_de(t).to_string()
 }
 
-/// The engine's refusals of `check_release`, the one door the window has.
+/// The engine's refusals of what the window asks of the check.
 fn check_refusal_de(t: &str) -> &str {
     match t {
         "not saved, try again" => "nicht gespeichert, noch einmal versuchen",
         "no such text here" => "dieser Text ist hier nicht vorhanden",
-        "only a rejected or failed text is released" => "nur ein abgelehnter oder nicht geprüfter Text lässt sich freigeben",
+        "being saved, try again" => "wird gerade gespeichert, noch einmal versuchen",
+        "only a rejected or failed text is released or checked again" => {
+            "nur ein abgelehnter oder fehlgeschlagener Text lässt sich freigeben oder erneut prüfen"
+        }
+        "this text waits for no check" => "dieser Text wartet auf keine Prüfung",
         t => t,
     }
 }
@@ -1152,6 +1156,8 @@ lexicon! {
     set_revoke: "Revoke", "Entziehen";
     set_token_note: "Sent by clients as the token (Bearer or initialize). A rotation applies at once.", "Von Clients als Token gesendet (Bearer oder initialize). Eine Rotation gilt sofort.";
     set_read_token_note: "Reads only the wiki and the shared files. Empty = off.", "Liest nur das Wiki und die geteilten Dateien. Leer = aus.";
+    field_mcp_check_token: "Checker key", "Prüfer-Schlüssel";
+    set_check_token_note: "For the program that checks clients' texts: it fetches a text and answers OK or REJECTED, nothing else. Never give it to the agent. Empty = off.", "Für das Programm, das Texte von Clients prüft: Es holt einen Text und antwortet OK oder REJECTED, sonst nichts. Nie dem Agenten geben. Leer = aus.";
     ml_title: "MCP log", "MCP-Log";
     ml_all: "All", "Alle";
     ml_read: "read-only", "nur lesen";
@@ -1743,6 +1749,17 @@ lexicon! {
     wake_skill_btn: "Show agent skill...", "Agent-Skill zeigen...";
     wake_test_btn: "Test wake", "Weckruf testen";
     wake_test_last: "Last test", "Letzter Test";
+    field_check: "Check of client texts", "Vorprüfung von Client-Texten";
+    check_hint: "Agents see nothing of a request until the check says OK. The checker is a separate program with its own key and no tools, never the agent itself. It is a filter, no guarantee.", "Agenten sehen von einer Anfrage nichts, bis die Prüfung OK sagt. Der Prüfer ist ein eigenes Programm mit eigenem Schlüssel und ohne Werkzeuge, nie der Agent selbst. Er ist ein Filter, keine Garantie.";
+    check_covers: "Covers requests, their discussion and the files shared there. Not covered: quotes elsewhere and messages of other DAOs.", "Erfasst Anfragen, ihre Diskussion und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle und Nachrichten anderer DAOs.";
+    check_on: "Check client texts before agents see them", "Client-Texte prüfen, bevor Agenten sie sehen";
+    field_check_command: "Check command", "Prüfbefehl";
+    check_test_btn: "Test check", "Prüfung testen";
+    check_not_set_up: "Not set up: agents see no client text. Missing: checker key (MCP) or command", "Nicht eingerichtet: Agenten sehen keine Client-Texte. Es fehlt der Prüfer-Schlüssel (MCP) oder der Befehl";
+    check_no_port: "The MCP port is not open: the checker cannot connect", "Der MCP-Port ist nicht offen: Der Prüfer erreicht den Node nicht";
+    check_daily_cap: "Today's checks are used up, more from 00:00 UTC", "Die Prüfungen für heute sind verbraucht, weiter ab 00:00 UTC";
+    check_count_unreadable: "Today's count is unreadable, checks go on from 00:00 UTC", "Der heutige Zähler ist nicht lesbar, weiter ab 00:00 UTC";
+    check_silent: "The check command asks for no text: test it", "Der Prüfbefehl holt keinen Text ab: bitte testen";
     wake_last: "Last wake", "Letzter Weckruf";
     field_wake_timeout: "Timeout, seconds", "Zeitgrenze, Sekunden";
     wake_chat_lines: "Show poke and test wakes in the chat", "Anstupser und Test-Weckrufe im Chat zeigen";
@@ -2354,6 +2371,22 @@ lexicon! {
     cs_st_dropped: "Not sent", "Nicht gesendet";
     cs_st_open: "Open", "Offen";
     cs_withdrawal: "Withdrawal requested", "Rückzug angefragt";
+    cs_unseen: "Hidden from agents", "Für Agenten verborgen";
+    cs_unseen_note: "agents do not see it", "Agenten sehen ihn nicht";
+    cs_check_again: "Check again", "Erneut prüfen";
+    cs_release_btn: "Release", "Freigeben";
+    cs_release_title: "Release this text for agents?", "Diesen Text für Agenten freigeben?";
+    cs_release_body: "It holds for this seat's agent only. The check did not let the text pass.", "Das gilt nur für den Agenten dieses Sitzes. Die Prüfung hat den Text nicht durchgelassen.";
+    cs_ck_waiting: "Check: waiting", "Prüfung: wartet";
+    cs_ck_ok: "Check: OK", "Prüfung: OK";
+    cs_ck_rejected: "Check: rejected", "Prüfung: abgelehnt";
+    cs_ck_failed: "Check: failed", "Prüfung: fehlgeschlagen";
+    cs_ck_stopped: "Check: failed three times", "Prüfung: dreimal fehlgeschlagen";
+    cs_ck_unchecked: "Not checked", "Nicht geprüft";
+    cs_ck_not_set_up: "Check: not set up", "Prüfung: nicht eingerichtet";
+    cs_ck_released: "Released by this seat", "Von diesem Sitz freigegeben";
+    cs_released: "Released for this seat's agent", "Für den Agenten dieses Sitzes freigegeben";
+    cs_asked_again: "Will be checked again", "Wird erneut geprüft";
     cs_revised: "Answer taken back", "Antwort zurückgenommen";
     cs_unsynced: "Not synchronised - voting paused", "Nicht synchron - Abstimmung ruht";
     cs_paused: "Paused", "Pausiert";

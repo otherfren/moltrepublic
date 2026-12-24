@@ -32,11 +32,16 @@ fn bundle(lang: i32, workspace: &str) -> SurfacesBundle {
     b
 }
 
-/// The window on Consulate › `view` in a fresh republic.
-fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
+/// The headless backend, once per thread.
+pub(super) fn backend() {
     if !BACKEND.with(|b| b.replace(true)) {
         i_slint_backend_testing::init_no_event_loop();
     }
+}
+
+/// The window on Consulate › `view` in a fresh republic.
+pub(super) fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
+    backend();
     let ui = AppWindow::new().expect("headless window");
     ui.window().set_size(slint::PhysicalSize::new(1400, 1000));
     apply_strings(&ui, lang);
@@ -57,7 +62,7 @@ fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
     (ui, shown)
 }
 
-fn land(ui: &AppWindow, v: Views) {
+pub(super) fn land(ui: &AppWindow, v: Views) {
     pane::land(ui, &pane::ask(), v);
     settle();
 }
@@ -66,11 +71,11 @@ fn page(from: u32, page: u32) -> ListView {
     list((from..from + 50).map(|n| item_row(n, ItemState::Waiting, Tile::Waiting)).collect(), page, 3)
 }
 
-fn only_list(v: ListView) -> Views {
+pub(super) fn only_list(v: ListView) -> Views {
     Views { list: Some(v), ..Views::default() }
 }
 
-fn with_item(v: ListView, row: ItemRow) -> Views {
+pub(super) fn with_item(v: ListView, row: ItemRow) -> Views {
     let mut i = item(row);
     i.versions = vec![version("v1", Role::Answer, Some("the answer"))];
     i.cards = vec![card(5, Some("v1"))];

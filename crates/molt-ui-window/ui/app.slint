@@ -1498,6 +1498,48 @@ component FactRow inherits HorizontalLayout {
     }
 }
 
+// A key the node works without: issue, rotate, revoke.
+component OptionalKey inherits HorizontalLayout {
+    in property <string> key;
+    callback copy(string);
+    callback mint();
+    callback revoke();
+    property <bool> peek: false;
+    spacing: 10px;
+    InsetWell {
+        horizontal-stretch: 1;
+        text: root.key;
+        revealed: root.peek;
+        char-wrap: true;
+    }
+    AppButton {
+        pad: 10px;
+        icon: @image-url("assets/eye.svg");
+        icon-set: true;
+        primary: root.peek;
+        enabled: root.key != "";
+        tooltip: root.peek ? Strings.peek-hide : Strings.peek-show;
+        clicked => { root.peek = !root.peek; }
+    }
+    AppButton {
+        pad: 10px;
+        icon: @image-url("assets/copy.svg");
+        icon-set: true;
+        label: Strings.ow-copy;
+        enabled: root.key != "";
+        clicked => { root.copy(root.key); }
+    }
+    AppButton {
+        label: root.key == "" ? Strings.set-issue : Strings.set-rotate;
+        clicked => { root.mint(); }
+    }
+    revoke-btn := AppButton {
+        label: Strings.set-revoke;
+        enabled: root.key != "";
+        clicked => { root.revoke(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "MoltRepublic - node";
     // Raised 940 → 1060 so the Open screen's table fits WITHOUT a manual
@@ -1708,6 +1750,8 @@ export component AppWindow inherits Window {
     callback mcp-log-refresh();
     callback mcp-log-render();
     callback revoke-read-token();
+    callback rotate-check-token();
+    callback revoke-check-token();
     callback quit();
     // body + quoted message id ("" = plain message)
     callback send-chat(string, string);
@@ -1970,6 +2014,7 @@ export component AppWindow inherits Window {
         || Consulate.compose != 0
         || Consulate.form != 0
         || Consulate.secret != ""
+        || Consulate.release-ask != ""
         || Diplomacy.form != 0
         || Diplomacy.link != ""
         || root.vt-grant-open
@@ -2670,6 +2715,9 @@ export component AppWindow inherits Window {
     in-out property <int> cfg-consulate-bind-index; // 127.0.0.1 · ::1
     in-out property <string> cfg-mcp-token;
     in-out property <string> cfg-mcp-read-token;
+    in-out property <string> cfg-mcp-check-token;
+    in-out property <bool> cfg-consulate-check: true;
+    in-out property <string> cfg-consulate-check-command;
     // live, not a draft field: the session's value and its index row
     in-out property <bool> wiki-agent-search: false;
     in property <string> wiki-index-line;
@@ -2838,6 +2886,10 @@ export component AppWindow inherits Window {
     in property <string> skill-text;
     in-out property <bool> skill-open;
     callback wake-test(string);
+    // why the checker gets nothing now, "" = it does
+    in property <string> check-warning;
+    in property <string> check-test-result;
+    callback check-test(string);
     callback skill-save();
     // send (and show) per-message chat read receipts — a local privacy
     // switch, seeded from the applied session so the chat's receipt rows
@@ -3117,6 +3169,8 @@ export component AppWindow inherits Window {
             root.vt-grant-open = false;
         } else if (Consulate.secret != "") {
             // only its button closes it: it cannot be shown again
+        } else if (Consulate.release-ask != "") {
+            Consulate.release-ask = "";
         } else if (Consulate.compose != 0) {
             Consulate.close-compose();
         } else if (Consulate.form != 0) {
@@ -9466,6 +9520,57 @@ export component AppWindow inherits Window {
                                     checked <=> root.cfg-wake-chat-lines;
                                 }
                             }
+                            if Consulate.offered: DetailGroup {
+                                pack: true;
+                                title: Strings.field-check;
+                                if root.check-warning != "": Text {
+                                    text: root.check-warning;
+                                    color: Theme.warn;
+                                    font-size: Theme.fs-body;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: Strings.check-hint;
+                                    color: Theme.dim;
+                                    font-size: Theme.fs-cap;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: Strings.check-covers;
+                                    color: Theme.dim;
+                                    font-size: Theme.fs-cap;
+                                    wrap: word-wrap;
+                                }
+                                AppCheck {
+                                    label: Strings.check-on;
+                                    checked <=> root.cfg-consulate-check;
+                                }
+                                FieldLabel {
+                                    label: Strings.field-check-command;
+                                    AppField {
+                                        text <=> root.cfg-consulate-check-command;
+                                        placeholder: "/home/me/project/bin/molt-check.sh";
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    // tests the text in the field, saved or not
+                                    AppButton {
+                                        label: Strings.check-test-btn;
+                                        enabled: root.cfg-consulate-check-command != "";
+                                        clicked => { root.check-test(root.cfg-consulate-check-command); }
+                                    }
+                                }
+                                if root.check-test-result != "": Text {
+                                    text: "\{Strings.wake-test-last}: \{root.check-test-result}";
+                                    color: root.check-test-result == "OK" ? Theme.accent
+                                        : root.check-test-result == "started" || root.check-test-result == "waiting" ? Theme.dim
+                                        : Theme.bad;
+                                    font-size: Theme.fs-cap;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                         if root.set-tab == 1: VerticalLayout {
                             spacing: 14px;
@@ -10228,53 +10333,35 @@ export component AppWindow inherits Window {
                             }
                             FieldLabel {
                                 label: Strings.field-mcp-read-token;
-                                read-row := HorizontalLayout {
-                                    spacing: 10px;
-                                    property <bool> token-shown: false;
-                                    read-well := InsetWell {
-                                        horizontal-stretch: 1;
-                                        text: root.cfg-mcp-read-token;
-                                        revealed: read-row.token-shown;
-                                        char-wrap: true;
+                                OptionalKey {
+                                    key: root.cfg-mcp-read-token;
+                                    copy(k) => {
+                                        root.copy-text(k);
+                                        root.show-toast(Strings.toast-copied);
                                     }
-                                    AppButton {
-                                        pad: 10px;
-                                        icon: @image-url("assets/eye.svg");
-                                        icon-set: true;
-                                        primary: read-row.token-shown;
-                                        enabled: root.cfg-mcp-read-token != "";
-                                        tooltip: read-row.token-shown ? Strings.peek-hide : Strings.peek-show;
-                                        clicked => {
-                                            read-row.token-shown = !read-row.token-shown;
-                                        }
-                                    }
-                                    AppButton {
-                                        pad: 10px;
-                                        icon: @image-url("assets/copy.svg");
-                                        icon-set: true;
-                                        label: Strings.ow-copy;
-                                        enabled: root.cfg-mcp-read-token != "";
-                                        clicked => {
-                                            root.copy-text(root.cfg-mcp-read-token);
-                                            root.show-toast(Strings.toast-copied);
-                                        }
-                                    }
-                                    read-mint := AppButton {
-                                        label: root.cfg-mcp-read-token == "" ? Strings.set-issue : Strings.set-rotate;
-                                        clicked => {
-                                            root.rotate-read-token();
-                                        }
-                                    }
-                                    read-revoke := AppButton {
-                                        label: Strings.set-revoke;
-                                        enabled: root.cfg-mcp-read-token != "";
-                                        clicked => {
-                                            root.revoke-read-token();
-                                        }
-                                    }
+                                    mint => { root.rotate-read-token(); }
+                                    revoke => { root.revoke-read-token(); }
                                 }
                                 Text {
                                     text: Strings.set-read-token-note;
+                                    color: Theme.faint;
+                                    font-size: Theme.fs-cap;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if Consulate.offered: FieldLabel {
+                                label: Strings.field-mcp-check-token;
+                                OptionalKey {
+                                    key: root.cfg-mcp-check-token;
+                                    copy(k) => {
+                                        root.copy-text(k);
+                                        root.show-toast(Strings.toast-copied);
+                                    }
+                                    mint => { root.rotate-check-token(); }
+                                    revoke => { root.revoke-check-token(); }
+                                }
+                                Text {
+                                    text: Strings.set-check-token-note;
                                     color: Theme.faint;
                                     font-size: Theme.fs-cap;
                                     wrap: word-wrap;
@@ -11751,7 +11838,7 @@ export component AppWindow inherits Window {
     // =================================================================
     // The Consulate's dialogs (consulate.slint).
     // =================================================================
-    if Consulate.compose != 0 || Consulate.form != 0 || Consulate.secret != "": ConsulateDialogs {
+    if Consulate.compose != 0 || Consulate.form != 0 || Consulate.secret != "" || Consulate.release-ask != "": ConsulateDialogs {
         width: 100%;
         height: 100%;
         copy(text) => {

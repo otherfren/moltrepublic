@@ -1345,6 +1345,8 @@ export global Strings {
     in property <string> set-revoke;
     in property <string> set-token-note;
     in property <string> set-read-token-note;
+    in property <string> field-mcp-check-token;
+    in property <string> set-check-token-note;
     in property <string> ml-title;
     in property <string> ml-all;
     in property <string> ml-read;
@@ -1858,6 +1860,17 @@ export global Strings {
     in property <string> wake-skill-btn;
     in property <string> wake-test-btn;
     in property <string> wake-test-last;
+    in property <string> field-check;
+    in property <string> check-hint;
+    in property <string> check-covers;
+    in property <string> check-on;
+    in property <string> field-check-command;
+    in property <string> check-test-btn;
+    in property <string> check-not-set-up;
+    in property <string> check-no-port;
+    in property <string> check-daily-cap;
+    in property <string> check-count-unreadable;
+    in property <string> check-silent;
     in property <string> wake-last;
     in property <string> field-wake-timeout;
     in property <string> wake-chat-lines;
@@ -2537,6 +2550,22 @@ export global Strings {
     in property <string> cs-st-dropped;
     in property <string> cs-st-open;
     in property <string> cs-withdrawal;
+    in property <string> cs-unseen;
+    in property <string> cs-unseen-note;
+    in property <string> cs-check-again;
+    in property <string> cs-release-btn;
+    in property <string> cs-release-title;
+    in property <string> cs-release-body;
+    in property <string> cs-ck-waiting;
+    in property <string> cs-ck-ok;
+    in property <string> cs-ck-rejected;
+    in property <string> cs-ck-failed;
+    in property <string> cs-ck-stopped;
+    in property <string> cs-ck-unchecked;
+    in property <string> cs-ck-not-set-up;
+    in property <string> cs-ck-released;
+    in property <string> cs-released;
+    in property <string> cs-asked-again;
     in property <string> cs-revised;
     in property <string> cs-unsynced;
     in property <string> cs-paused;
@@ -3076,6 +3105,9 @@ export struct ConsulateRow {
     tone: int, // 0 quiet · 1 waits · 2 running · 3 good · 4 bad
     note: string, // a withdrawal, a revision
     vote-missing: bool,
+    check: string, // how the text stands with the check, "" = none
+    unseen: bool, // this seat's agent does not get the text
+    may-release: bool, // rejected or failed: the member's word is asked
     received: string,
     active: string,
 }
@@ -3137,6 +3169,8 @@ export global Consulate {
     in-out property <string> json;
     in-out property <bool> hidden-chars; // text or json holds some not shown
     in-out property <string> release;
+    // the request whose release is being confirmed
+    in-out property <string> release-ask;
     in-out property <string> version-line;
     in-out property <string> version-by;
     in-out property <string> version-state;
@@ -3206,6 +3240,9 @@ export global Consulate {
     callback close-secret();
     callback set-mode(int /* 1 on · 2 paused */);
     callback open-card(string /* the request or message */);
+    callback check-again();
+    callback ask-release();
+    callback confirm-release();
 }
 
 // ---------------------------------------------------------------------------

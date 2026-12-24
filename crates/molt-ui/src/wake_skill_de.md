@@ -278,7 +278,7 @@ WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close threa
              set_language set_theme set_fonts set_read_receipts set_discussion_group
              relay_probe relay_add relay_remove relay_move relay_confirm relay_revoke
              relay_clearnet_session net_test_s3 net_test_tor net_reset_tor
-             test_wake clear_notice set_workspace_backup backup_now backup_fetch
+             test_wake test_check clear_notice set_workspace_backup backup_now backup_fetch
              encrypt_workspace decrypt_workspace wiki_export files_export
              restore_start restore_cancel restore_finish
              create_start create_cancel create_propose create_finish

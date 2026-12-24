@@ -186,8 +186,7 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         mcp_allow: ui.get_cfg_mcp_allow().to_string(),
         mcp_token: ui.get_cfg_mcp_token().to_string(),
         mcp_read_token: ui.get_cfg_mcp_read_token().to_string(),
-        // no fields for the check yet: the stored values ride along
-        mcp_check_token: stored.mcp_check_token.clone(),
+        mcp_check_token: ui.get_cfg_mcp_check_token().to_string(),
         anonymity: net_name(ui.get_cfg_network_index()),
         tor_mode: mode_name(ui.get_cfg_tor_mode_index()),
         tor_port: ui.get_cfg_tor_port() as u16,
@@ -209,8 +208,8 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         consulate_mcp: ui.get_cfg_consulate_mcp(),
         consulate_bind: if ui.get_cfg_consulate_bind_index() == 1 { "::1" } else { "127.0.0.1" }.to_string(),
         consulate_port: u16::try_from(ui.get_cfg_consulate_port()).unwrap_or(stored.consulate_port),
-        consulate_check: stored.consulate_check,
-        consulate_check_command: stored.consulate_check_command.clone(),
+        consulate_check: ui.get_cfg_consulate_check(),
+        consulate_check_command: ui.get_cfg_consulate_check_command().to_string(),
     }
 }
 
@@ -230,9 +229,17 @@ fn listener_patch(live: &SessionSettings, draft: &SessionSettings) -> Option<ser
     })
 }
 
+/// The same for the check of client texts, whose door is `patch_settings`.
+fn check_patch(live: &SessionSettings, draft: &SessionSettings) -> Option<serde_json::Value> {
+    let of = |s: &SessionSettings| (s.consulate_check, s.consulate_check_command.clone());
+    (of(live) != of(draft)).then(|| {
+        serde_json::json!({ "consulate_check": draft.consulate_check, "consulate_check_command": draft.consulate_check_command })
+    })
+}
+
 /// The settings draft's doors, in ORDER and in ONE task: the Consulate's
-/// listener (first, so its refusal leaves nothing half saved), the wake
-/// command, the host posture with the draft's three secrets (`SetNodePosture` -
+/// listener and its check (first, so a refusal leaves nothing half saved), the wake
+/// command, the host posture with the draft's four secrets (`SetNodePosture` -
 /// the only door that can WRITE a secret), then the wholesale save, which
 /// keeps the stored secrets and so must land LAST. "Save & continue" and
 /// "Rotate token" used to skip the wake door and lose an edited command
@@ -243,14 +250,14 @@ pub(crate) async fn save_draft(
     settings: SessionSettings,
 ) -> Result<(), molt_core::MoltError> {
     if let molt_core::Reply::Session(s) = w.execute(Command::ReadSession).await? {
-        if let Some(patch) = listener_patch(&s.settings, &settings) {
+        let patches = [listener_patch(&s.settings, &settings), check_patch(&s.settings, &settings)];
+        for patch in patches.into_iter().flatten() {
             w.execute(Command::PatchSettings { patch }).await?;
         }
     }
     w.execute(Command::SetWakeCommand { command: wake }).await?;
     w.execute(Command::SetNodePosture {
-        // the draft has no field for the checker's key
-        posture: molt_core::NodePosture { mcp_check_token: None, ..molt_core::NodePosture::of(&settings) },
+        posture: molt_core::NodePosture::of(&settings),
     })
     .await?;
     w.execute(Command::SaveSettings { settings }).await?;
@@ -300,6 +307,9 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_consulate_bind_index(i32::from(s.consulate_bind == "::1"));
     ui.set_cfg_mcp_token(s.mcp_token.clone().into());
     ui.set_cfg_mcp_read_token(s.mcp_read_token.clone().into());
+    ui.set_cfg_mcp_check_token(s.mcp_check_token.clone().into());
+    ui.set_cfg_consulate_check(s.consulate_check);
+    ui.set_cfg_consulate_check_command(s.consulate_check_command.clone().into());
     ui.set_cfg_sound_message_index(sound_index(&s.sound_message));
     ui.set_cfg_sound_vote_index(sound_index(&s.sound_vote));
     ui.set_cfg_sound_poke_index(sound_index(&s.sound_poke));
@@ -320,6 +330,20 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_network_index(net_index(&s.anonymity));
     ui.set_cfg_tor_mode_index(mode_index(&s.tor_mode));
     ui.set_cfg_tor_port(s.tor_port as i32);
+}
+
+/// Why the checker of client texts gets nothing now; "" = it does.
+pub(crate) fn check_warning(lang: i32, status: &str) -> &'static str {
+    use molt_core::check::check_status as c;
+    let l = crate::i18n::Lexicon::of(lang);
+    match status {
+        c::NOT_SET_UP => l.check_not_set_up,
+        c::NO_PORT => l.check_no_port,
+        c::DAILY_CAP => l.check_daily_cap,
+        c::COUNT_UNREADABLE => l.check_count_unreadable,
+        c::SILENT => l.check_silent,
+        _ => "",
+    }
 }
 
 /// The Settings index row (`wiki_search.md` §6).

@@ -3,6 +3,7 @@
 //! to rows, the selected entry and the key cards. Pure; the window wiring is
 //! `actions/consulate.rs`.
 
+use molt_core::check::CheckState;
 use molt_core::consulate::client::{ExternalAnswer, ExternalStatus};
 use molt_core::consulate::view::{
     Direction, ItemRow, ItemState, ItemView, ListQuery, ListView, SortBy, Tile, VersionView, PAGE_DEFAULT,
@@ -190,6 +191,27 @@ fn state_word(l: &Lexicon, s: ItemState) -> (&'static str, i32) {
     }
 }
 
+/// How the text stands with the check.
+fn check_word(l: &Lexicon, r: &ItemRow) -> &'static str {
+    match r.check {
+        None => "",
+        Some(CheckState::Waiting) => l.cs_ck_waiting,
+        Some(CheckState::Ok) => l.cs_ck_ok,
+        Some(CheckState::Rejected) => l.cs_ck_rejected,
+        Some(CheckState::Failed) if r.check_stopped => l.cs_ck_stopped,
+        Some(CheckState::Failed) => l.cs_ck_failed,
+        Some(CheckState::NotChecked) => l.cs_ck_unchecked,
+        Some(CheckState::NotSetUp) => l.cs_ck_not_set_up,
+        Some(CheckState::Released) => l.cs_ck_released,
+    }
+}
+
+/// A request the check did not let through: a member may release it here or
+/// have it checked again.
+pub(crate) fn asks_member(r: &ItemRow) -> bool {
+    r.direction == Direction::In && matches!(r.check, Some(CheckState::Rejected | CheckState::Failed))
+}
+
 fn is_open(s: ItemState) -> bool {
     matches!(s, ItemState::Waiting | ItemState::Discussion | ItemState::Vote)
 }
@@ -220,6 +242,9 @@ pub(crate) fn row(l: &Lexicon, r: &ItemRow, threshold: usize) -> ConsulateRow {
         state: state.into(),
         tone,
         note: note.into(),
+        check: check_word(l, r).into(),
+        unseen: r.check.is_some_and(|c| !c.passes()),
+        may_release: asks_member(r),
         vote_missing: r.my_vote_missing,
         received: stamp_label(r.received_at).into(),
         active: if r.messages == 0 { "-".into() } else { format!("{} · {}", stamp_label(r.active_at), r.messages).into() },

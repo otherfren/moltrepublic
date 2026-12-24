@@ -5,9 +5,9 @@
 use super::*;
 use crate::actions::wake::{with_notices, NoticeUi};
 
-struct Node {
-    w: WalletHandle,
-    ui: AppWindow,
+pub(super) struct Node {
+    pub(super) w: WalletHandle,
+    pub(super) ui: AppWindow,
     last: Arc<Mutex<Option<SessionSettings>>>,
     chat_ui: Arc<Mutex<ChatUiState>>,
 }
@@ -17,7 +17,7 @@ impl Node {
         rt.block_on(mirror(&self.w, &self.ui, &self.last, &self.chat_ui));
     }
 
-    fn ctx(&self, rt: &tokio::runtime::Runtime) -> Ctx {
+    pub(super) fn ctx(&self, rt: &tokio::runtime::Runtime) -> Ctx {
         Ctx {
             rt: rt.handle().clone(),
             wallet: self.w.clone(),
@@ -29,8 +29,8 @@ impl Node {
 }
 
 /// A 1-of-2 republic as seat `a`, opened and mirrored once.
-fn wake_node(root: &std::path::Path, rt: &tokio::runtime::Runtime) -> Node {
-    i_slint_backend_testing::init_no_event_loop();
+pub(super) fn wake_node(root: &std::path::Path, rt: &tokio::runtime::Runtime) -> Node {
+    super::consulate::backend();
     drop(chain_workspace_with(root, 1, &["a", "b"], false, &[], false).0);
     let (w, _) = node_with_chat(root);
     let ui = AppWindow::new().expect("headless window");

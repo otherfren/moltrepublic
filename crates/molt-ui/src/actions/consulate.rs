@@ -6,14 +6,14 @@ use std::cell::RefCell;
 
 use molt_core::consulate::view::ListQuery;
 use molt_core::consulate::{KeyLimits, Limits, ModeValue};
-use molt_core::ext_store::Role;
+use molt_core::ext_store::{Book, Role};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
 use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{
-    dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
+    asks_member, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
     ConsulateUi, Views,
 };
 use crate::i18n::error_toast;
@@ -80,6 +80,7 @@ fn reset(ui: &AppWindow) {
     g.set_busy(false);
     close_compose(&g);
     g.set_form(0);
+    g.set_release_ask("".into());
 }
 
 /// Re-render the global from the state.
@@ -466,6 +467,44 @@ fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
     });
 }
 
+/// The selected request, if a member's word on its check is asked for.
+fn undecided() -> Option<String> {
+    with(|st| {
+        let row = &st.item.as_ref()?.row;
+        asks_member(row).then(|| row.id.clone())
+    })
+}
+
+/// The member's word on the selected text. Reached by hand alone: no
+/// `ui_action` verb leads here (`docs_archive/security/mcp-security.md`).
+fn on_check(cx: &Ctx, ui: &AppWindow, cmd: Command, done: fn(&Strings<'_>) -> slint::SharedString) {
+    let g = ui.global::<Consulate>();
+    if g.get_busy() {
+        return;
+    }
+    g.set_busy(true);
+    let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+    cx.rt.spawn(async move {
+        let res = w.execute(cmd).await;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if with(|st| st.workspace != workspace) {
+                return;
+            }
+            let g = ui.global::<Consulate>();
+            g.set_busy(false);
+            match res {
+                Ok(_) => {
+                    g.set_release_ask("".into());
+                    ui.invoke_show_toast(done(&ui.global::<Strings>()));
+                    g.invoke_refresh();
+                }
+                Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+            }
+        });
+    });
+}
+
 /// The callbacks that stay in the window.
 pub(crate) fn wire_local(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
@@ -484,6 +523,7 @@ pub(crate) fn wire_local(ui: &AppWindow) {
         close_compose(&ui.global::<Consulate>());
         render(ui);
     }));
+    g.on_ask_release(on(ui, |ui| ui.global::<Consulate>().set_release_ask(undecided().unwrap_or_default().into())));
     g.on_close_form(on(ui, |ui| ui.global::<Consulate>().set_form(0)));
     g.on_close_secret(on(ui, |ui| ui.global::<Consulate>().set_secret("".into())));
     g.on_discuss(on(ui, |ui| {
@@ -577,6 +617,20 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         let Some(ui) = cx.weak.upgrade() else { return };
         if let Some(cmd) = compose_command(&ui.global::<Consulate>()) {
             send(&cx, &ui, cmd);
+        }
+    });
+    let cx = ctx.clone();
+    g.on_check_again(move || {
+        let (Some(ui), Some(id)) = (cx.weak.upgrade(), undecided()) else { return };
+        on_check(&cx, &ui, Command::CheckAgain { store: Book::Consulate, id }, |s| s.get_cs_asked_again());
+    });
+    let cx = ctx.clone();
+    g.on_confirm_release(move || {
+        let Some(ui) = cx.weak.upgrade() else { return };
+        // the one the dialog was opened for
+        let id = ui.global::<Consulate>().get_release_ask().to_string();
+        if !id.is_empty() {
+            on_check(&cx, &ui, Command::CheckRelease { store: Book::Consulate, id }, |s| s.get_cs_released());
         }
     });
     let cx = ctx.clone();

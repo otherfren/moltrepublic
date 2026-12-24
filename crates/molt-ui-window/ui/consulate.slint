@@ -115,6 +115,10 @@ component Row inherits Rectangle {
                 font-family: "DejaVu Sans Mono";
                 vertical-alignment: center;
             }
+            if root.r.unseen: VerticalLayout {
+                alignment: center;
+                StatusPill { label: Strings.cs-unseen; tone: Theme.warn; }
+            }
             Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -242,6 +246,27 @@ component RequestColumn inherits Column {
     if !Consulate.item.outgoing: Banner {
         text: Strings.cs-outside;
         font-size: Theme.fs-cap;
+    }
+    if Consulate.item.check != "": Text {
+        text: Consulate.item.unseen ? Consulate.item.check + " - " + Strings.cs-unseen-note : Consulate.item.check;
+        color: Consulate.item.unseen ? Theme.warn : Theme.dim;
+        font-size: Theme.fs-cap;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if Consulate.item.may-release: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        AppButton {
+            label: Strings.cs-check-again;
+            enabled: !Consulate.busy;
+            clicked => { Consulate.check-again(); }
+        }
+        AppButton {
+            label: Strings.cs-release-btn;
+            enabled: !Consulate.busy;
+            clicked => { Consulate.ask-release(); }
+        }
     }
     if Consulate.via != "": VaultNote { text: Consulate.via; }
     if Consulate.about != "": VaultNote { text: Consulate.about; }
@@ -852,6 +877,14 @@ export component ConsulateDialogs inherits Rectangle {
         confirm-enabled: !Consulate.busy;
         dismissed => { Consulate.close-form(); }
         confirmed => { Consulate.confirm-form(); }
+    }
+    if Consulate.release-ask != "": ConfirmModal {
+        title: Strings.cs-release-title;
+        body: Strings.cs-release-body;
+        confirm-label: Strings.cs-release-btn;
+        confirm-enabled: !Consulate.busy;
+        dismissed => { Consulate.release-ask = ""; }
+        confirmed => { Consulate.confirm-release(); }
     }
     // only its button closes it: a click beside it would lose the secret
     if Consulate.secret != "": ConfirmModal {

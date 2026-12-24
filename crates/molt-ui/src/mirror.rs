@@ -29,7 +29,7 @@ use crate::models::{
     workspace_item_eq,
 };
 use crate::net_tor::{net_health_pill, tor_test_detail, tor_test_tone, tor_verdict_copy_for};
-use crate::settings::{apply_settings_fields, settings_draft_differs};
+use crate::settings::{apply_settings_fields, check_warning, settings_draft_differs};
 use crate::surfaces::{
     chain_row, files_row_visible, gather_surfaces, page_of, page_slice, to_decided_row,
     to_proposal_row, ChatUiState,
@@ -335,7 +335,7 @@ fn sync_log_localized(
 /// so the action surface cannot drift from what a person can do. An
 /// unknown verb is a logged no-op — the next snapshot's generation still
 /// answers the caller.
-fn perform_ui_action(ui: &AppWindow, action: &molt_core::UiAction) {
+pub(crate) fn perform_ui_action(ui: &AppWindow, action: &molt_core::UiAction) {
     let s = |k: &str| {
         action
             .args
@@ -969,6 +969,8 @@ pub(crate) fn apply_session(
     ui.set_wake_test_check(sv.wake_test_check.as_str().into());
     ui.set_wake_test_stderr(sv.wake_test_stderr.as_str().into());
     ui.set_wake_last(sv.wake_last.as_str().into());
+    ui.set_check_test_result(sv.check_test.as_str().into());
+    ui.set_check_warning(check_warning(lang, &sv.check_status).into());
     let skill = crate::actions::wake::skill_text(lang, sv);
     if ui.get_skill_text().as_str() != skill {
         ui.set_skill_text(skill.into());
