@@ -9512,7 +9512,8 @@ pub struct McpLogEntry {
     pub tool: String,
     /// The arguments in short (a search's question).
     pub short: String,
-    /// The arguments as JSON; empty once dropped for room.
+    /// The arguments as JSON; empty once dropped for room, and for the
+    /// checker's calls.
     pub args: String,
     /// How it ended.
     pub outcome: McpOutcome,

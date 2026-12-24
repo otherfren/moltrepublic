@@ -45,7 +45,6 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("approve", "note"),
     ("decline", "note"),
     ("withdraw", "note"),
-    ("check_submit", "result"),
 ];
 
 /// `(reply, field)`: the answer field never reaches the log; the `"*"`
@@ -61,9 +60,6 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("consulate_item", "json"),
     ("consulate_item", "versions"),
     ("ui_state", "chat_last"),
-    ("check_item", "text"),
-    ("check_item", "json"),
-    ("check_item", "idempotency_key"),
 ];
 
 /// A chat post into a request's thread or a card's, which may quote a client.
@@ -357,7 +353,26 @@ pub(crate) enum Ended<'a> {
     Done(&'a Result<String, String>),
 }
 
-/// The log line for one call, every secret gone.
+impl Ended<'_> {
+    fn outcome(&self) -> McpOutcome {
+        match self {
+            Self::Refused(_) => McpOutcome::Refused,
+            Self::Done(Ok(_)) => McpOutcome::Ok,
+            Self::Done(Err(_)) => McpOutcome::Error,
+        }
+    }
+}
+
+fn group_of(scope: Scope) -> McpGroup {
+    match scope {
+        Scope::Read => McpGroup::Read,
+        Scope::Seat => McpGroup::Seat,
+        Scope::Checker => McpGroup::Checker,
+    }
+}
+
+/// The log line for one call, every secret gone; of the checker's tools and
+/// calls only that they were made.
 pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at_ms: u64) -> McpLogEntry {
     let mut found = Vec::new();
     let mut args = args.clone();
@@ -368,13 +383,24 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
         *body = Value::String(REDACTED.to_string());
     }
     let def = crate::tools().into_iter().find(|t| t.name == tool);
-    let parsed = def.as_ref().is_some_and(|d| (d.build)(&args).is_ok());
-    let mine = parsed && def.as_ref().is_some_and(|d| d.scope == scope);
-    // names too: whoever steers the checker may write a text into them
-    let tool = if scope == Scope::Checker && def.is_none() { OMITTED } else { tool };
-    if let (Scope::Checker, Value::Object(o)) = (scope, &mut args) {
-        o.retain(|k, _| mine && ["store", "id", "digest", "result"].contains(&k.as_str()));
+    // whoever steers the checker could write a text into any of it, and digest
+    // and length let a guess at a withheld text be tried
+    if scope == Scope::Checker || def.as_ref().is_some_and(|d| d.scope == Scope::Checker) {
+        return McpLogEntry {
+            seq: 0,
+            at_ms,
+            group: group_of(scope),
+            tool: if def.is_some() { tool } else { OMITTED }.to_string(),
+            short: String::new(),
+            args: String::new(),
+            outcome: ended.outcome(),
+            count: None,
+            bytes: 0,
+            answer: None,
+            cut: false,
+        };
     }
+    let parsed = def.as_ref().is_some_and(|d| (d.build)(&args).is_ok());
     match (&ended, def) {
         (Ended::Done(_), Some(d)) if parsed => redact_args(tool, &mut args, &(d.schema)(), true, &mut found),
         _ => keys_only(&mut args, &mut found),
@@ -383,10 +409,10 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
         collect_strings(body, &mut found);
         *body = Value::String(REDACTED.to_string());
     }
-    let (outcome, text) = match ended {
-        Ended::Refused(msg) => (McpOutcome::Refused, msg),
-        Ended::Done(Ok(text)) => (McpOutcome::Ok, text.as_str()),
-        Ended::Done(Err(msg)) => (McpOutcome::Error, msg.as_str()),
+    let outcome = ended.outcome();
+    let text = match ended {
+        Ended::Refused(msg) => msg,
+        Ended::Done(Ok(text) | Err(text)) => text.as_str(),
     };
     let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     let mut count = None;
@@ -408,11 +434,7 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
     McpLogEntry {
         seq: 0,
         at_ms,
-        group: match scope {
-            Scope::Read => McpGroup::Read,
-            Scope::Seat => McpGroup::Seat,
-            Scope::Checker => McpGroup::Checker,
-        },
+        group: group_of(scope),
         tool: printable(&capped(&scrub(tool.to_string(), &found), TOOL_CHARS)),
         short: scrub(short_of(tool, &args), &found),
         args: scrub(serde_json::to_string(&args).unwrap_or_default(), &found),
