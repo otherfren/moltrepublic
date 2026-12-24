@@ -62,11 +62,11 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("ui_state", "chat_last"),
 ];
 
-/// A chat post into a request's thread or a card's, which may quote a client.
+/// A post or file for a request's thread or a card's, which may quote a client.
 fn may_quote(tool: &str, args: &Value) -> bool {
     let channel = args.get("channel");
     let at = |key: &str| channel.and_then(|c| c.get(key)).and_then(Value::as_str).unwrap_or_default();
-    tool == "chat_send" && (at("kind") == "patch" || at("name").trim_start().starts_with("request:"))
+    ["chat_send", "share_file"].contains(&tool) && (at("kind") == "patch" || at("name").trim_start().starts_with("request:"))
 }
 
 /// The chat rows the engine marks as being about a client's text go whole.
@@ -78,12 +78,32 @@ fn drop_external_rows(v: &mut Value) {
     }
 }
 
+/// A shared file's name goes, and the path it was saved under: it may come
+/// from a client, and the log outlives what the check says of it.
+fn drop_file_names(v: &mut Value, found: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            if ["checksum", "hex", "holders"].iter().any(|k| o.contains_key(*k)) {
+                for key in ["name", "download", "local"] {
+                    if let Some(child) = o.get_mut(key).filter(|c| !c.is_null()) {
+                        collect_strings(child.get("path").unwrap_or(if key == "name" { child } else { &Value::Null }), found);
+                        *child = Value::String(REDACTED.to_string());
+                    }
+                }
+            }
+            o.values_mut().for_each(|c| drop_file_names(c, found));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|c| drop_file_names(c, found)),
+        _ => {}
+    }
+}
+
 /// Answer fields that hold user documents or proposal payloads: their keys
 /// are content (a header key named `token`), so no rule applies inside.
 const DOCUMENT_FIELDS: &[&str] = &["props", "payload", "applied", "value", "args", "terms", "reactions"];
 
 /// `(tool, field)`: operator-written free text, kept only as its start.
-const PREFIX_ONLY: &[(&str, &str)] = &[("test_wake", "command")];
+const PREFIX_ONLY: &[(&str, &str)] = &[("test_wake", "command"), ("test_check", "command")];
 const PREFIX_CHARS: usize = 12;
 
 /// Query parameters that carry a credential.
@@ -405,9 +425,11 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
         (Ended::Done(_), Some(d)) if parsed => redact_args(tool, &mut args, &(d.schema)(), true, &mut found),
         _ => keys_only(&mut args, &mut found),
     }
-    if let (true, Some(body)) = (quotes, args.get_mut("body")) {
-        collect_strings(body, &mut found);
-        *body = Value::String(REDACTED.to_string());
+    for key in ["body", "path"] {
+        if let (true, Some(body)) = (quotes, args.get_mut(key)) {
+            collect_strings(body, &mut found);
+            *body = Value::String(REDACTED.to_string());
+        }
     }
     let outcome = ended.outcome();
     let text = match ended {
@@ -424,6 +446,7 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
                 count = count_of(&v);
                 let reply = v.get("reply").and_then(Value::as_str).unwrap_or_default().to_string();
                 drop_external_rows(&mut v);
+                drop_file_names(&mut v, &mut found);
                 redact_answer(&reply, &mut v, &mut found);
                 serde_json::to_string(&v).unwrap_or_default()
             }

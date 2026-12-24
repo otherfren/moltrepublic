@@ -287,6 +287,7 @@ async fn serve_tcp_live_with(
 /// One bound TCP endpoint and the connections it accepted. Dropping it
 /// closes the port and every connection.
 struct Acceptor {
+    _open: molt_engine::McpPort,
     handle: WalletHandle,
     listener: TcpListener,
     allow_all: bool,
@@ -313,6 +314,7 @@ impl Acceptor {
         let throttle = std::sync::Arc::new(log_throttle::LogThrottle::default());
         let http_face = http::Http::new(handle.clone(), loopback_only, throttle.clone());
         Acceptor {
+            _open: handle.mcp_port_open(),
             throttle,
             handle,
             listener,
@@ -733,10 +735,13 @@ async fn handle_rpc(
                     id,
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
                 )),
-                Err(msg) => Some(ok(
-                    id,
-                    json!({ "content": [{ "type": "text", "text": msg }], "isError": true }),
-                )),
+                Err(msg) => {
+                    let mut result = json!({ "content": [{ "type": "text", "text": msg }], "isError": true });
+                    if let Some(code) = refusal_of(scope, &msg) {
+                        result["structuredContent"] = code;
+                    }
+                    Some(ok(id, result))
+                }
             }
         }
         _ if has_id => Some(error_response(id, -32601, "method not found")),
@@ -2746,7 +2751,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_session",
             command: "read_session",
             scope: Scope::Seat,
-            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
+            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `check_status` = how the checker of client text stands (ready, not_set_up, no_port, daily_cap, count_unreadable, silent; \"\" = off or no Consulate), `check_test` the last test_check. `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadSession),
         },
@@ -3275,6 +3280,21 @@ pub fn tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "test_check",
+            command: "test_check",
+            scope: Scope::Seat,
+            description: "Run the checker of client text once with an invented, harmless sample: it is served first by check_next and counts for nothing else. `command` = the line to test, absent = the stored one; nothing is stored. Needs mcp_check_token and an open workspace. Outcome in read_session: check_test.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "the command line to test, run via sh -c; absent = the stored check command" }
+                }
+            }),
+            build: |args| Ok(Command::TestCheck {
+                command: args.get("command").and_then(Value::as_str).map(str::to_string),
+            }),
+        },
+        ToolDef {
             name: "clear_notice",
             command: "clear_notice",
             scope: Scope::Seat,
@@ -3751,6 +3771,12 @@ pub fn tools() -> Vec<ToolDef> {
     all
 }
 
+/// What a program reads of a refusal: the checker's alone have a code.
+fn refusal_of(scope: Scope, error: &str) -> Option<Value> {
+    let code = molt_core::check::refusal_code(error).filter(|_| scope == Scope::Checker)?;
+    Some(json!({ "code": code }))
+}
+
 fn ok(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
@@ -3859,11 +3885,15 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 116] = [
+        const INTERNAL: [&str; 118] = [
             // a member's word against the checker's: an agent that could
             // release a text could read what it must not (the engine
             // refuses every caller but the window)
             "check_release",
+            // the same word taken back, and the checker's day spent on it
+            "check_again",
+            // the check's own file reached the disk
+            "net_check_kept",
             // a client's call, the external listener's door: with it a
             // member could act as a client
             "consulate_external",
@@ -5880,7 +5910,7 @@ pub(crate) mod tests {
         ];
         let now: std::collections::BTreeSet<&str> = tools().iter().map(|t| t.name).collect();
         let before: std::collections::BTreeSet<&str> = BEFORE.iter().copied().collect();
-        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["check_next", "check_submit", "wiki_models"]);
+        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["check_next", "check_submit", "test_check", "wiki_models"]);
         assert!(before.difference(&now).next().is_none(), "a tool went away");
         assert_eq!(tool_named("wiki_models").scope, Scope::Seat, "a host path's state is seat-only");
     }

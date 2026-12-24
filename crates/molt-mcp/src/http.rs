@@ -227,7 +227,12 @@ impl ServerHandler for Seat {
             // a protocol error, not a tool result: the line loop's contract
             Called::Refused(why) => return Err(McpError::new(ErrorCode(-32001), why, None)),
             Called::Done(Ok(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
-            Called::Done(Err(msg)) => CallToolResult::error(vec![ContentBlock::text(msg)]),
+            Called::Done(Err(msg)) => {
+                let code = crate::refusal_of(scope, &msg);
+                let mut refused = CallToolResult::error(vec![ContentBlock::text(msg)]);
+                refused.structured_content = code;
+                refused
+            }
         };
         Ok(result.into())
     }

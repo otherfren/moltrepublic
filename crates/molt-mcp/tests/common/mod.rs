@@ -34,7 +34,7 @@ pub async fn wait_for(w: &WalletHandle, what: &str, pred: impl Fn(&SessionView) 
 
 pub async fn node(root: &std::path::Path, url: &str) -> WalletHandle {
     let settings = SessionSettings { workspace_dir: root.display().to_string(), ..SessionSettings::default() };
-    let w = molt_engine::spawn_with_storage(GroupConfig::demo(), SessionView { settings, ..SessionView::default() });
+    let w = molt_engine::spawn_with_storage(GroupConfig::demo(), SessionView { settings, log_dir: root.join("logs").display().to_string(), ..SessionView::default() });
     w.execute(Command::RelayAdd { url: url.to_string() }).await.expect("relay add");
     w.execute(Command::RelayConfirm { url: url.to_string(), accept_clearnet: true }).await.expect("confirm");
     wait_for(&w, "the relay", |s| s.settings.relays.iter().any(|r| r.confirmed)).await;
@@ -45,27 +45,32 @@ pub async fn node(root: &std::path::Path, url: &str) -> WalletHandle {
 /// A 2-of-2 over `url`.
 pub async fn found(root: &std::path::Path, url: &str) -> (WalletHandle, WalletHandle) {
     let (a, b) = (node(&root.join("a"), url).await, node(&root.join("b"), url).await);
+    found_on(&a, &b).await;
+    (a, b)
+}
+
+/// The two nodes found one more.
+pub async fn found_on(a: &WalletHandle, b: &WalletHandle) {
     a.execute(Command::CreateStart { name: "R".into(), member: "a".into(), threshold: 2, members: 2, relays: Vec::new() })
         .await
         .expect("founding starts");
-    wait_for(&a, "the link", |s| s.create.seats.iter().any(|x| molt_engine::FoundingInvite::parse(&x.link).is_ok())).await;
-    let invite = session(&a).await.create.seats[0].link.clone();
+    wait_for(a, "the link", |s| s.create.seats.iter().any(|x| molt_engine::FoundingInvite::parse(&x.link).is_ok())).await;
+    let invite = session(a).await.create.seats[0].link.clone();
     b.execute(Command::JoinStart { invite, member: "b".into(), relays: Vec::new() }).await.expect("join");
-    wait_for(&a, "the join", |s| s.create.can_propose).await;
+    wait_for(a, "the join", |s| s.create.can_propose).await;
     let features = vec!["memory".to_string(), "block-v2".to_string()];
     a.execute(Command::CreatePropose { name: "R".into(), agenda: "one".into(), features }).await.expect("charter");
-    let seed = session(&a).await.create.seed.clone();
+    let seed = session(a).await.create.seed.clone();
     a.execute(Command::ConfirmSeedBackup { phrase: seed }).await.expect("backup");
-    wait_for(&b, "the charter", |s| s.join.awaiting_ratify).await;
+    wait_for(b, "the charter", |s| s.join.awaiting_ratify).await;
     b.execute(Command::JoinConfirmCharter).await.expect("ratify");
-    let seed = session(&b).await.join.seed.clone();
+    let seed = session(b).await.join.seed.clone();
     b.execute(Command::ConfirmSeedBackup { phrase: seed }).await.expect("backup");
-    wait_for(&a, "the seal", |s| s.create.run.outcome == 1).await;
+    wait_for(a, "the seal", |s| s.create.run.outcome == 1).await;
     a.execute(Command::CreateFinish).await.expect("finish");
-    wait_for(&b, "the join seal", |s| s.join.run.outcome == 1 && !s.join.sealed_id.is_empty()).await;
+    wait_for(b, "the join seal", |s| s.join.run.outcome == 1 && !s.join.sealed_id.is_empty()).await;
     b.execute(Command::JoinFinish).await.expect("join finish");
-    wait_for(&b, "entered", |s| !s.workspaces.is_empty()).await;
-    (a, b)
+    wait_for(b, "entered", |s| !s.workspaces.is_empty()).await;
 }
 
 /// `w` approves the open card with `op`.
@@ -113,17 +118,23 @@ pub fn limits() -> KeyLimits {
 /// A Consulate over `url`: both nodes, one API key and its id.
 pub async fn consulate(root: &std::path::Path, url: &str) -> (WalletHandle, WalletHandle, String, String) {
     let (a, b) = found(root, url).await;
+    let (key, key_id) = open_consulate(&a, &b).await;
+    (a, b, key, key_id)
+}
+
+/// Votes the Consulate in; one API key and its id.
+pub async fn open_consulate(a: &WalletHandle, b: &WalletHandle) -> (String, String) {
     let on = json!({ "op": "set_features", "value": "memory block-v2 consulate" });
     eventually("both announced", || async {
         a.execute(Command::Propose { surface: Surface::Organization, payload: on.clone() }).await.is_ok()
     })
     .await;
-    approve(&b, "set_features").await;
+    approve(b, "set_features").await;
     eventually("the key", || async {
         a.execute(Command::ConsulateKeyCreate { desc: "one".into(), limits: limits() }).await.is_ok()
     })
     .await;
-    approve(&b, "key_set").await;
+    approve(b, "key_set").await;
     let mut key = None;
     let mut key_id = String::new();
     eventually("the secret", || async {
@@ -139,5 +150,5 @@ pub async fn consulate(root: &std::path::Path, url: &str) -> (WalletHandle, Wall
         }
     }
     let key = key.expect("shown once");
-    (a, b, key, key_id)
+    (key, key_id)
 }

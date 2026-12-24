@@ -6,10 +6,12 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use common::{consulate, door, eventually, http};
-use molt_core::Command;
+use molt_core::{Command, Reply};
+use molt_engine::Caller;
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -97,66 +99,162 @@ async fn piped(a: &molt_engine::WalletHandle, tool: &str, args: Value) -> Value 
 /// How many rows the reply holds under this name.
 type Rows = Option<(&'static str, usize)>;
 
-/// The arguments of the reads that need some.
-fn asked(id: &str, thread: &Value) -> Vec<(&'static str, Value, Rows)> {
+/// What the calls below ask about.
+struct Of {
+    id: String,
+    thread: Value,
+    /// The file shared there and the vote to keep it.
+    checksum: String,
+    vote: u64,
+}
+
+/// Every tool that shows what others wrote, and how it is asked.
+fn reads(of: &Of) -> Vec<(&'static str, Value, Rows)> {
+    let (id, thread, page) = (&of.id, &of.thread, json!({ "path": "notes.md" }));
+    let none = || json!({});
     vec![
-        ("consulate_list", json!({}), Some(("rows", 1))),
+        ("consulate_list", none(), Some(("rows", 1))),
         ("consulate_list", json!({ "search": id }), Some(("rows", 1))),
         ("consulate_list", json!({ "search": MARK }), Some(("rows", 0))),
         ("consulate_read", json!({ "id": id }), None),
         ("consulate_thread", json!({ "request": id }), None),
+        ("consulate_keys", none(), Some(("keys", 1))),
         ("read_state", json!({ "surface": "chat" }), None),
-        ("read_state", json!({ "surface": "chat", "channel": thread }), Some(("applied", 1))),
-        ("read_proposal", json!({ "id": 1 }), None),
-        ("wiki_read", json!({ "path": "notes.md" }), None),
-        ("wiki_read_many", json!({ "items": [{ "path": "notes.md" }] }), None),
-        ("wiki_links", json!({ "path": "notes.md" }), None),
-        ("wiki_neighbors", json!({ "path": "notes.md" }), None),
-        ("wiki_get", json!({ "path": "notes.md" }), None),
+        ("read_state", json!({ "surface": "chat", "channel": thread }), Some(("applied", 2))),
+        ("read_state", json!({ "surface": "files" }), Some(("pending", 1))),
+        ("read_state", json!({ "surface": "consulate" }), None),
+        ("read_proposal", json!({ "id": of.vote }), None),
+        ("list_proposals", none(), Some(("proposals", 1))),
+        ("list_proposals", json!({ "filter": "all", "with_texts": true }), None),
+        ("read_uploads", none(), Some(("uploads", 1))),
+        ("resolve_upload", json!({ "checksum": of.checksum }), None),
+        ("read_actions", none(), None),
+        ("read_session", none(), None),
+        ("read_ui_state", none(), None),
+        ("read_chain", none(), None),
+        ("read_members", none(), Some(("members", 2))),
+        ("read_mirror", none(), None),
+        ("read_log", none(), None),
+        ("read_mcp_log", none(), None),
+        ("branch_status", none(), None),
+        ("status", none(), None),
+        ("wiki_list", none(), None),
+        ("wiki_props", none(), None),
+        ("wiki_changes", none(), None),
+        ("wiki_health", none(), None),
+        ("wiki_draft_load", none(), None),
+        ("wiki_read", page.clone(), None),
+        ("wiki_read_many", json!({ "items": [page] }), None),
+        ("wiki_links", page.clone(), None),
+        ("wiki_neighbors", page.clone(), None),
+        ("wiki_get", page.clone(), None),
         ("wiki_resolve", json!({ "name": "a" }), None),
         ("wiki_search", json!({ "query": "marmalade" }), Some(("hits", 1))),
     ]
 }
 
-fn is_read(name: &str) -> bool {
-    let writes = ["wiki_edit", "wiki_export", "wiki_draft_save"];
-    ["read_", "list_", "wiki_", "consulate_list", "consulate_read", "consulate_thread", "consulate_keys", "status"].iter().any(|p| name.starts_with(p))
-        && !writes.contains(&name)
+/// Every other tool, and why it shows no client's text.
+const OTHERS: &[(&str, &[&str])] = &[
+    ("the checker's own", &["check_next", "check_submit"]),
+    ("answers with ids or an acknowledgement", &[
+        "approve", "approve_branch", "backup_fetch", "backup_now", "board_mark", "board_task_chat", "cancel_download", "chat_send", "choose_branch",
+        "clear_notice", "close_workspace", "confirm_seed_backup", "consulate_answer", "consulate_discard", "consulate_key_create", "consulate_key_edit",
+        "consulate_key_renew", "consulate_key_revoke", "consulate_mode", "consulate_send", "consulate_settings", "create_cancel", "create_finish",
+        "create_propose", "create_start", "decline", "decrypt_workspace", "delete_chat", "delete_workspace", "encrypt_workspace", "evidence_adopt",
+        "evidence_dismiss", "evidence_offer", "join_cancel", "join_confirm_charter", "join_decline_charter", "join_finish", "join_start",
+        "mark_channel_read", "mark_read", "navigate", "open_workspace", "override_restore_hold", "patch_settings", "poke", "propose",
+        "propose_checkpoint", "react_chat", "recover_cancel", "recover_invite_start", "recover_start", "relay_add", "relay_clearnet_session",
+        "relay_confirm", "relay_move", "relay_probe", "relay_remove", "relay_revoke", "release_effects", "remove_file", "restore_cancel",
+        "restore_finish", "restore_start", "resync_seat", "save_settings", "select_surface", "select_view", "set_discussion_group", "set_fonts",
+        "set_language", "set_mirror", "set_mirror_dir", "set_node_posture", "set_read_receipts", "set_theme", "set_workspace_backup", "share_file",
+        "test_check", "test_wake", "thread_close", "thread_forget", "thread_reopen", "ui_action", "wallet_acknowledge_loss", "wallet_consent",
+        "wallet_init", "wallet_retry", "wiki_draft_save", "wiki_edit", "withdraw", "board_draft_save", "board_propose", "vault_grant", "vault_reseal", "vault_seal",
+    ]),
+    ("answers with this seat's own secret or a probe's result", &[
+        "consulate_key_reveal", "net_list_backups", "net_reset_tor", "net_test_s3", "net_test_tor", "reveal_seed",
+    ]),
+    ("shows what members deposited, not what a client sent", &["board_draft_load", "board_preview", "board_view", "vault_read"]),
+    ("ships with the node", &["wake_skill", "wiki_models"]),
+    ("shows a partner DAO's text, not a client's; not checked yet", &[
+        "diplomacy_cancel", "diplomacy_contact_propose", "diplomacy_contacts", "diplomacy_key_init", "diplomacy_key_restart", "diplomacy_limit",
+        "diplomacy_link_create", "diplomacy_link_import", "diplomacy_list", "diplomacy_message", "diplomacy_mode", "diplomacy_profile",
+        "diplomacy_purge", "diplomacy_read", "diplomacy_separate",
+    ]),
+    ("writes a file on this machine and names no share", &["branch_export", "branch_import", "export_workspace", "wiki_export"]),
+    // the three below are asked on their own
+    ("writes a file with what the caller may read", &["download_file", "files_export", "support_dump"]),
+];
+
+/// A new tool says which it is.
+#[test]
+fn every_tool_is_a_read_with_a_case_or_says_why_it_needs_none() {
+    let of = Of { id: String::new(), thread: json!({}), checksum: String::new(), vote: 0 };
+    let read: BTreeSet<&str> = reads(&of).iter().map(|(n, ..)| *n).collect();
+    let other: Vec<&str> = OTHERS.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+    let once: BTreeSet<&str> = other.iter().copied().collect();
+    assert_eq!(once.len(), other.len(), "named twice");
+    assert_eq!(read.intersection(&once).collect::<Vec<_>>(), Vec::<&&str>::new());
+    let listed: BTreeSet<&str> = molt_mcp::tools().iter().map(|t| t.name).collect();
+    assert_eq!(read.union(&once).copied().collect::<BTreeSet<_>>(), listed);
 }
 
 /// Every read over every way in: the seat's, the read-only key's, the pipe's.
-async fn sweep(a: &molt_engine::WalletHandle, at: SocketAddr, id: &str, thread: &Value) {
+/// `open`: whether the text and the file are to be seen.
+async fn sweep(a: &molt_engine::WalletHandle, at: SocketAddr, of: &Of, open: bool) {
     let ways = [(Some(Via::Line), SEAT), (Some(Via::Http), SEAT), (Some(Via::Line), READ), (Some(Via::Http), READ), (None, SEAT)];
     for (via, key) in ways {
-        let listed: Vec<String> = names(at, via.unwrap_or(Via::Line), key).await.into_iter().filter(|n| is_read(n)).collect();
-        let table = asked(id, thread);
-        let mut calls: Vec<(String, Value, Rows)> = Vec::new();
-        for name in &listed {
-            let given: Vec<_> = table.iter().filter(|(n, ..)| n == name).collect();
-            if given.is_empty() {
-                calls.push((name.clone(), json!({}), None));
-            }
-            calls.extend(given.into_iter().map(|(n, args, rows)| ((*n).to_string(), args.clone(), *rows)));
-        }
+        let listed = names(at, via.unwrap_or(Via::Line), key).await;
+        let calls: Vec<_> = reads(of).into_iter().filter(|(n, ..)| listed.iter().any(|l| l == n)).collect();
         assert!(calls.len() > if key == SEAT { 30 } else { 8 }, "{key}: {}", calls.len());
-        let mut wrong = Vec::new();
+        let (mut wrong, mut seen) = (Vec::new(), BTreeSet::new());
         for (tool, args, rows) in calls {
             let reply = match via {
-                Some(via) => call(at, via, key, &tool, args.clone()).await,
-                None => piped(a, &tool, args.clone()).await,
+                Some(via) => call(at, via, key, tool, args.clone()).await,
+                None => piped(a, tool, args.clone()).await,
             };
-            assert!(!reply.to_string().contains("zebra"), "{via:?} {key} {tool} {args}: {reply}");
             // an error proves nothing withheld
             if reply["result"]["isError"] != json!(false) {
                 wrong.push(format!("{tool} {args}: {reply}"));
                 continue;
             }
+            let answer = said(&reply);
+            if tool.ends_with("_log") {
+                assert!(!reply.to_string().contains("zebra"), "{via:?} {key} {tool}: {}", {
+                    let text = reply.to_string();
+                    let at = text.find("zebra").unwrap_or_default();
+                    text.chars().skip(at.saturating_sub(700)).take(900).collect::<String>()
+                });
+            }
+            if reply.to_string().contains("zebra") {
+                assert!(open, "{via:?} {key} {tool} {args}: {reply}");
+                seen.insert(tool);
+            }
+            // the file is a row only for who may see it; the search finds it then
+            let rows = rows.filter(|(list, _)| !open || *list != "rows").map(|(list, n)| (list, if list == "uploads" && !open { 0 } else { n }));
             if let Some((list, n)) = rows {
-                assert_eq!(said(&reply)[list].as_array().map(Vec::len), Some(n), "{via:?} {key} {tool} {args}: {reply}");
+                assert_eq!(answer[list].as_array().map(Vec::len), Some(n), "{via:?} {key} {tool} {args}: {reply}");
             }
         }
         assert!(wrong.is_empty(), "{via:?} {key}\n{}", wrong.join("\n"));
+        if open {
+            let mut all = vec!["read_uploads", "resolve_upload", "wiki_get"];
+            if key == SEAT {
+                all.extend(["consulate_list", "consulate_read", "list_proposals", "read_proposal", "read_state"]);
+            }
+            assert!(all.iter().all(|t| seen.contains(t)), "{via:?} {key} {seen:?}");
+            assert!(!seen.contains("read_mcp_log") && !seen.contains("read_log"), "{seen:?}");
+        }
     }
+}
+
+/// The state files of a support dump, unpacked.
+async fn dump(at: SocketAddr) -> String {
+    let made = said(&call(at, Via::Http, SEAT, "support_dump", json!({})).await);
+    let path = made["path"].as_str().expect("a path").to_string();
+    let out = std::process::Command::new("tar").args(["-xzOf", &path]).output().expect("tar");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success() && text.contains("\"persist\""), "{made}");
+    text
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -182,17 +280,39 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let posted = call(at, Via::Line, SEAT, "chat_send", post).await;
     assert_eq!(posted["result"]["isError"], false, "{posted}");
 
+    let file = tmp.path().join("zebra-marker.pdf");
+    std::fs::write(&file, "of a client").expect("a file");
+    let shared = call(at, Via::Line, SEAT, "share_file", json!({ "path": file.display().to_string(), "channel": thread })).await;
+    assert_eq!(shared["result"]["isError"], false, "{shared}");
+    let uploads = || async { match a.for_caller(Caller::Window).execute(Command::ReadUploads).await.expect("uploads") {
+        Reply::Uploads { uploads } => uploads,
+        other => panic!("{other:?}"),
+    } };
+    eventually("the share", || async { uploads().await.len() == 1 }).await;
+    let share = uploads().await.remove(0);
+    let keep = json!({ "surface": "files", "payload": { "op": "persist", "id": share.id.to_string() } });
+
     // not set up: withheld all the same
     let row = said(&call(at, Via::Http, SEAT, "consulate_list", json!({})).await)["rows"][0].clone();
     assert_eq!((&row["check"], &row["withheld"]), (&json!("not_set_up"), &json!(true)), "{row}");
     // so that the wiki reads have something to answer
-    let page = json!({ "summary": "one", "edits": [{ "op": "create", "path": "notes.md", "content": "# a\n\nbread and marmalade\n" }] });
+    let page = json!({ "summary": "one", "edits": [{ "op": "create", "path": "notes.md", "content": format!("# a\n\nbread and marmalade\n\n[it](upload:{})\n", share.checksum) }], "allow_warnings": ["file_ref"] });
     let edited = call(at, Via::Http, SEAT, "wiki_edit", page).await;
     assert_eq!(edited["result"]["isError"], false, "{edited}");
     common::approve(&b, "wiki_patch").await;
     eventually("the page", || async { call(at, Via::Http, READ, "wiki_get", json!({ "path": "notes.md" })).await["result"]["isError"] == json!(false) }).await;
     eventually("the wiki index", || async { call(at, Via::Http, READ, "wiki_props", json!({})).await["result"]["isError"] == json!(false) }).await;
-    sweep(&a, at, &id, &thread).await;
+    let vote = said(&call(at, Via::Line, SEAT, "propose", keep).await);
+    let of = Of { id: id.clone(), thread: thread.clone(), checksum: share.checksum.clone(), vote: vote["id"].as_u64().expect("a vote") };
+    sweep(&a, at, &of, false).await;
+    assert!(!dump(at).await.contains("zebra"));
+    let get = |share: String| async move { call(at, Via::Http, SEAT, "download_file", json!({ "id": share })).await.to_string() };
+    let none = "9".repeat(32);
+    assert_eq!(get(share.id.to_string()).await.replace(&share.id.to_string(), ""), get(none.clone()).await.replace(&none, ""));
+    let copies = tmp.path().join("copies");
+    let export = json!({ "path": copies.display().to_string() });
+    let refused = call(at, Via::Http, SEAT, "files_export", export.clone()).await.to_string();
+    assert!(refused.contains("no file is complete") && !refused.contains("zebra"), "{refused}");
     for via in [Via::Line, Via::Http] {
         let closed = rpc(at, via, "", "tools/list", json!({})).await;
         assert!(closed["result"].is_null(), "no key, no checker: {closed}");
@@ -245,10 +365,17 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let done = call(at, Via::Line, CHECK, "check_submit", verdict(&item["digest"], "OK")).await;
     assert_eq!(done["result"]["isError"], false, "{done}");
 
+    let twice = call(at, Via::Http, CHECK, "check_submit", verdict(&item["digest"], "OK")).await;
+    assert_eq!((&twice["result"]["isError"], &twice["result"]["structuredContent"]), (&json!(true), &json!({ "code": "already_judged" })), "{twice}");
+
     let read = call(at, Via::Http, SEAT, "consulate_read", json!({ "id": id })).await;
     assert!(read.to_string().contains("zebra-marker text"), "{read}");
     let chat = call(at, Via::Line, SEAT, "read_state", json!({ "surface": "chat", "channel": thread })).await;
     assert!(chat.to_string().contains("zebra-marker text"), "{chat}");
+    sweep(&a, at, &of, true).await;
+    let copied = call(at, Via::Http, SEAT, "files_export", export).await;
+    assert_eq!(copied["result"]["isError"], false, "{copied}");
+    eventually("the copy", || async { copies.join("zebra-marker.pdf").is_file() }).await;
     let log = call(at, Via::Http, SEAT, "read_mcp_log", json!({})).await;
     let checks = said(&call(at, Via::Http, SEAT, "read_mcp_log", json!({ "group": "checker" })).await);
     assert!(checks["entries"].as_array().is_some_and(|e| e.len() > 5), "{checks}");
@@ -292,4 +419,89 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let row = |id: &Value| { let id = id.clone(); async move { said(&call(at, Via::Http, SEAT, "consulate_list", json!({ "search": id })).await)["rows"][0].clone() } };
     assert_eq!(row(&json!(id)).await["check"], "ok", "the word outlived the seat");
     assert_eq!(row(&two["id"]).await["withheld"], true);
+    let text = |t: &str| molt_core::ext_store::ExtText(t.to_string());
+    let id = two["id"].as_str().expect("an id");
+    let digest = molt_core::check::check_digest(molt_core::ext_store::Book::Consulate, id, Some(&text("zebra-marker again")), None, Some(&text("two")));
+    a.execute(Command::PatchSettings { patch: json!({ "consulate_check": false }) }).await.expect("off");
+    let word = |digest: &str| json!({ "store": "consulate", "id": id, "digest": digest, "result": "OK" });
+    let late = call(at, Via::Line, CHECK, "check_submit", word(&digest)).await;
+    assert_eq!(late["result"]["structuredContent"], json!({ "code": "not_waiting" }), "{late}");
+    let wrong = call(at, Via::Line, CHECK, "check_submit", word(&"0".repeat(64))).await;
+    assert!(wrong["result"]["isError"] == json!(true) && wrong["result"]["structuredContent"].is_null(), "{wrong}");
+}
+
+/// What one republic's checker said is nothing to another's, however often
+/// the seat goes back and forth.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_republics_on_one_node_keep_their_verdicts_apart() {
+    let relay = MockRelay::run().await.expect("relay");
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, first, _) = consulate(tmp.path(), &relay.url().await.to_string()).await;
+    let keys = json!({ "mcp_token": SEAT, "mcp_read_token": READ, "mcp_check_token": CHECK, "consulate_check_command": "exec sleep 600" });
+    a.execute(Command::PatchSettings { patch: keys }).await.expect("keys");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let at = listener.local_addr().expect("addr");
+    let allow = vec!["127.0.0.1".parse().expect("ip")];
+    tokio::spawn(molt_mcp::serve_listener(a.clone(), listener, false, allow, SEAT.to_string()));
+    let port = door(&a).await;
+    let ask = async |client: &str, idem: &str| {
+        let body = json!({ "idempotency_key": idem, "text": format!("zebra-marker {idem}") }).to_string();
+        eventually("a request", || async { http(port, client, "POST", "/v1/requests", &body).await.0 / 100 == 2 }).await;
+        http(port, client, "POST", "/v1/requests", &body).await.1["id"].as_str().expect("an id").to_string()
+    };
+    let submit = |item: &Value, result: &str| json!({ "store": "consulate", "id": item["id"], "digest": item["digest"], "result": result });
+    let rows = || async {
+        let list = said(&call(at, Via::Http, SEAT, "consulate_list", json!({})).await);
+        let rows = list["rows"].as_array().cloned().unwrap_or_default();
+        rows.iter().map(|r| (r["id"].as_str().unwrap_or_default().to_string(), r["check"].as_str().unwrap_or_default().to_string())).collect::<Vec<_>>()
+    };
+    let word = |id: &String, check: &str| vec![(id.clone(), check.to_string())];
+
+    let one = ask(&first, "one").await;
+    // the run of a workspace just closed may still be ending
+    let next = async |id: &String| {
+        let item = std::cell::RefCell::new(Value::Null);
+        eventually("the text", || async {
+            item.replace(said(&call(at, Via::Http, CHECK, "check_next", json!({})).await));
+            !item.borrow()["id"].is_null()
+        })
+        .await;
+        let item = item.into_inner();
+        assert_eq!(item["id"], json!(id));
+        item
+    };
+    let item = next(&one).await;
+    let ws1 = common::session(&a).await.active_workspace.clone();
+    for w in [&a, &b] {
+        w.execute(Command::CloseWorkspace).await.expect("closed");
+    }
+    common::found_on(&a, &b).await;
+    let ws2 = common::session(&a).await.active_workspace.clone();
+    assert_ne!(ws1, ws2);
+    let (second, _) = common::open_consulate(&a, &b).await;
+    let two = ask(&second, "two").await;
+    assert_eq!(rows().await, word(&two, "waiting"));
+    // served there, no word here
+    let late = call(at, Via::Http, CHECK, "check_submit", submit(&item, "OK")).await;
+    assert_eq!(late["result"]["isError"], true, "{late}");
+    let item = next(&two).await;
+    let done = call(at, Via::Http, CHECK, "check_submit", submit(&item, "REJECTED")).await;
+    assert_eq!(done["result"]["isError"], false, "{done}");
+
+    let switch = async |ws: &String| {
+        a.execute(Command::CloseWorkspace).await.expect("closed");
+        a.execute(Command::OpenWorkspace { id: ws.clone() }).await.expect("opened");
+        eventually("the store", || async { !rows().await.is_empty() }).await;
+    };
+    switch(&ws1).await;
+    let [(id, check)] = &rows().await[..] else { panic!("one request") };
+    assert_eq!((id, check.as_str()), (&one, "waiting"));
+    // its reservation ended with the workspace
+    let item = next(&one).await;
+    let done = call(at, Via::Http, CHECK, "check_submit", submit(&item, "OK")).await;
+    assert_eq!(done["result"]["isError"], false, "{done}");
+    switch(&ws2).await;
+    assert_eq!(rows().await, word(&two, "rejected"));
+    switch(&ws1).await;
+    assert_eq!(rows().await, word(&one, "ok"));
 }
