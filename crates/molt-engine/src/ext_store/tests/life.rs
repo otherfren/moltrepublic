@@ -1236,7 +1236,7 @@ fn tiles_count_all_pages() {
     w.run(1);
     let q = ListQuery { page_size: 2, ..ListQuery::default() };
     let v = w.list("a", &q);
-    let tiles = Tiles { waiting: 2, discussion: 2, done: 0, discarded: 1 };
+    let tiles = Tiles { waiting: 2, discussion: 2, done: 0, discarded: 1, ended: 0 };
     assert_eq!((v.tiles, v.total, v.pages, v.rows.len()), (tiles, 5, 3, 2));
     let last = w.list("a", &ListQuery { page: 9, ..q.clone() });
     assert_eq!((last.page, last.rows.len()), (2, 1));
@@ -1249,6 +1249,20 @@ fn tiles_count_all_pages() {
     }
     let sorted = w.list("a", &ListQuery { ascending: true, sort: molt_core::consulate::view::SortBy::State, page_size: 9, ..q });
     assert!(sorted.rows.windows(2).all(|r| r[0].state <= r[1].state));
+}
+
+/// The counts add up to the list.
+#[test]
+fn an_ended_row_is_counted() {
+    let mut w = World::serving(&ABC);
+    w.take_in("a", "one");
+    let id = w.take_in("a", "two");
+    w.run(6);
+    w.request_call("a", ExternalAsk::Cancel { id: x(&id) });
+    w.run(6);
+    assert_eq!(w.state("a", &id), ItemState::Withdrawn);
+    let v = w.list("a", &ListQuery::default());
+    assert_eq!((v.tiles, v.total), (Tiles { waiting: 1, ended: 1, ..Tiles::default() }, 2));
 }
 
 /// The same through the one door every frontend uses.

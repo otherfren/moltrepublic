@@ -221,7 +221,7 @@ impl State {
                 Tile::Discussion => view.tiles.discussion += 1,
                 Tile::Done => view.tiles.done += 1,
                 Tile::Discarded => view.tiles.discarded += 1,
-                Tile::Ended => {}
+                Tile::Ended => view.tiles.ended += 1,
             }
         }
         rows.retain(|r| q.filter.map_or(true, |t| r.tile == t));

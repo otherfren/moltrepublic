@@ -203,6 +203,9 @@ pub struct Tiles {
     pub done: u32,
     /// Discarded.
     pub discarded: u32,
+    /// Withdrawn, revoked or dropped; no tile in the window.
+    #[serde(default)]
+    pub ended: u32,
 }
 
 /// One page of requests and messages.
