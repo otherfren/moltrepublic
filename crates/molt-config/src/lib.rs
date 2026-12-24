@@ -92,11 +92,28 @@ pub struct ConsulateConfig {
     /// Its own port.
     #[serde(default = "default_door_port")]
     pub port: u16,
+    /// Agents read a client's text only once it was checked.
+    #[serde(default = "on")]
+    pub check: bool,
+    /// The shell command that checks it.
+    #[serde(default)]
+    pub check_command: String,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for ConsulateConfig {
     fn default() -> Self {
-        Self { rest: false, mcp: false, bind: default_door_bind(), port: default_door_port() }
+        Self {
+            rest: false,
+            mcp: false,
+            bind: default_door_bind(),
+            port: default_door_port(),
+            check: true,
+            check_command: String::new(),
+        }
     }
 }
 
@@ -589,6 +606,9 @@ pub struct McpConfig {
     /// config an older build still opens stays that way.
     #[serde(default)]
     pub read_token: String,
+    /// A third key for the checker of client text; as `read_token`.
+    #[serde(default)]
+    pub check_token: String,
 }
 
 impl Default for McpConfig {
@@ -598,6 +618,7 @@ impl Default for McpConfig {
             allow: default_mcp_allow(),
             token: String::new(),
             read_token: String::new(),
+            check_token: String::new(),
         }
     }
 }
@@ -888,6 +909,8 @@ pub struct Settings {
     pub mcp_token: String,
     /// The read-only MCP token ("" = no read-only access).
     pub mcp_read_token: String,
+    /// The checker's MCP token ("" = off).
+    pub mcp_check_token: String,
     /// GUI language: `"en" | "de"`.
     pub lang: String,
     /// GUI theme: `"classic" | "dark" | "brutalism"`.
@@ -931,6 +954,10 @@ pub struct Settings {
     pub consulate_bind: String,
     /// `[consulate] port`.
     pub consulate_port: u16,
+    /// `[consulate] check`.
+    pub consulate_check: bool,
+    /// `[consulate] check_command`.
+    pub consulate_check_command: String,
 }
 
 impl Settings {
@@ -939,10 +966,15 @@ impl Settings {
         !self.wiki_agent_search && !self.wiki_semantic && self.wiki_model_dir.is_empty()
     }
 
-    /// Every `[consulate]` key at its default.
-    fn consulate_is_default(&self) -> bool {
+    /// The door's `[consulate]` keys at their defaults.
+    fn door_is_default(&self) -> bool {
         let closed = !self.consulate_rest && !self.consulate_mcp;
         closed && self.consulate_bind == default_door_bind() && self.consulate_port == default_door_port()
+    }
+
+    /// Every `[consulate]` key at its default.
+    fn consulate_is_default(&self) -> bool {
+        self.door_is_default() && self.consulate_check && self.consulate_check_command.is_empty()
     }
 
     /// No daemon, mainnet: nothing to write under `[wallet]`.
@@ -992,6 +1024,7 @@ impl Default for Settings {
             mcp_allow: default_mcp_allow(),
             mcp_token: String::new(),
             mcp_read_token: String::new(),
+            mcp_check_token: String::new(),
             lang: default_lang(),
             theme: default_theme(),
             font_app: default_font_app(),
@@ -1012,6 +1045,8 @@ impl Default for Settings {
             consulate_mcp: false,
             consulate_bind: default_door_bind(),
             consulate_port: default_door_port(),
+            consulate_check: true,
+            consulate_check_command: String::new(),
         }
     }
 }
@@ -1079,6 +1114,7 @@ impl From<&Config> for Settings {
             mcp_allow: c.mcp.allow.clone(),
             mcp_token: c.mcp.token.clone(),
             mcp_read_token: c.mcp.read_token.clone(),
+            mcp_check_token: c.mcp.check_token.clone(),
             lang: c.ui.lang.clone(),
             theme: c.ui.theme.clone(),
             font_app: c.ui.font_app,
@@ -1097,6 +1133,8 @@ impl From<&Config> for Settings {
             consulate_mcp: c.consulate.mcp,
             consulate_bind: c.consulate.bind.clone(),
             consulate_port: c.consulate.port,
+            consulate_check: c.consulate.check,
+            consulate_check_command: c.consulate.check_command.clone(),
         }
     }
 }
@@ -1222,6 +1260,8 @@ token = {mcp_token}
 # A second key admitting only the READ tools: set it in the GUI (Settings > MCP)
 # or over MCP (patch_settings {{"mcp_read_token": "..."}}, "" revokes); it is
 # written here as read_token. Absent = off.
+# A third key for the checker of client text (patch_settings
+# {{"mcp_check_token": "..."}}), written here as check_token. Absent = off.
 
 [transport.anonymity]
 # network = "tor" | "none" (default "none" = clearnet). "tor" routes
@@ -1410,17 +1450,28 @@ fn render_wiki(s: &Settings) -> String {
 fn render_consulate(s: &Settings) -> String {
     let doc = "# The door for external clients of the republic, on this machine only.\n\
                # rest, mcp = what it serves; both off = no port.\n\
-               # bind = the loopback that must be there; the other one is served too.\n";
+               # bind = the loopback that must be there; the other one is served too.\n\
+               # check = agents read a client's text only once check_command let it pass.\n";
     if s.consulate_is_default() {
-        return format!("{doc}# [consulate]\n# rest = false\n# mcp = false\n# bind = \"127.0.0.1\"\n# port = 4050\n");
+        return format!(
+            "{doc}# [consulate]\n# rest = false\n# mcp = false\n# bind = \"127.0.0.1\"\n# port = 4050\n# check = true\n# check_command = \"\"\n"
+        );
     }
-    format!(
+    let mut out = format!(
         "{doc}[consulate]\nrest = {}\nmcp = {}\nbind = {}\nport = {}\n",
         s.consulate_rest,
         s.consulate_mcp,
         toml_str(&s.consulate_bind),
         s.consulate_port
-    )
+    );
+    // off their defaults only: v0.2.0 opens no file that names them
+    if !s.consulate_check {
+        out.push_str("check = false\n");
+    }
+    if !s.consulate_check_command.is_empty() {
+        out.push_str(&format!("check_command = {}\n", toml_str(&s.consulate_check_command)));
+    }
+    out
 }
 
 /// Lenient parse: keep every field that is present and well-typed, default the
@@ -1600,6 +1651,9 @@ pub fn salvage(text: &str) -> Settings {
         if let Some(token) = mcp.get("read_token").and_then(toml::Value::as_str) {
             s.mcp_read_token = token.to_string();
         }
+        if let Some(token) = mcp.get("check_token").and_then(toml::Value::as_str) {
+            s.mcp_check_token = token.to_string();
+        }
     }
     if let Some(wiki) = value.get("wiki") {
         if let Some(v) = wiki.get("agent_search").and_then(toml::Value::as_bool) {
@@ -1624,6 +1678,12 @@ pub fn salvage(text: &str) -> Settings {
         }
         if let Some(v) = int_at::<u16>(door, "port") {
             s.consulate_port = v;
+        }
+        if let Some(v) = door.get("check").and_then(toml::Value::as_bool) {
+            s.consulate_check = v;
+        }
+        if let Some(v) = door.get("check_command").and_then(toml::Value::as_str) {
+            s.consulate_check_command = v.to_string();
         }
     }
     if let Some(wallet) = value.get("wallet") {
@@ -1891,10 +1951,12 @@ pub fn apply(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
     set_str(mcp, "token", &settings.mcp_token);
     // written only once one is issued: an absent key is the value (off),
     // and a config without it still opens on a build that predates it
-    if settings.mcp_read_token.is_empty() {
-        mcp.remove("read_token");
-    } else {
-        set_str(mcp, "read_token", &settings.mcp_read_token);
+    for (key, token) in [("read_token", &settings.mcp_read_token), ("check_token", &settings.mcp_check_token)] {
+        if token.is_empty() {
+            mcp.remove(key);
+        } else {
+            set_str(mcp, key, token);
+        }
     }
 
     // Heal-once: configs written before the SMP transport was removed carry
@@ -2050,6 +2112,17 @@ fn apply_consulate(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
     set_bool(door, "mcp", settings.consulate_mcp);
     set_str(door, "bind", &settings.consulate_bind);
     set_int(door, "port", i64::from(settings.consulate_port));
+    // off their defaults only: v0.2.0 opens no file that names them
+    if settings.consulate_check {
+        door.remove("check");
+    } else {
+        set_bool(door, "check", false);
+    }
+    if settings.consulate_check_command.is_empty() {
+        door.remove("check_command");
+    } else {
+        set_str(door, "check_command", &settings.consulate_check_command);
+    }
 }
 
 /// Walk (and create where missing) the table at `path`. Inline tables the
@@ -2229,6 +2302,9 @@ mod tests {
             consulate_mcp: false,
             consulate_bind: default_door_bind(),
             consulate_port: default_door_port(),
+            consulate_check: true,
+            consulate_check_command: String::new(),
+            mcp_check_token: String::new(),
             wake_external_min_interval_secs: molt_core::default_wake_external_min_interval_secs(),
             wake_external_daily_max: molt_core::default_wake_external_daily_max(),
             ..non_default_settings()
@@ -2655,13 +2731,16 @@ mod tests {
         // …with ONE deliberate exception: the read-only MCP key is not in
         // the template, so a config generated by this build still opens on
         // one that predates the key (`deny_unknown_fields`). It reaches the
-        // file only through `apply`, once the operator issues one.
+        // file only through `apply`, once the operator issues one. The
+        // checker's key likewise.
         assert_eq!(
             salvaged.mcp_read_token, "",
             "the template must not carry the read-only key"
         );
+        assert_eq!(salvaged.mcp_check_token, "");
         assert_eq!(
             Settings {
+                mcp_check_token: original.mcp_check_token.clone(),
                 mcp_read_token: original.mcp_read_token.clone(),
                 discussion_groups_open: original.discussion_groups_open.clone(),
                 ..salvaged
@@ -2692,6 +2771,35 @@ mod tests {
             "a revoked key must not linger"
         );
         assert!(parse(&text).is_ok());
+    }
+
+    /// On without a key in the file; v0.2.0 opens every file whose check
+    /// was left alone, one with an open door too.
+    #[test]
+    fn the_check_is_on_and_written_only_off_its_defaults() {
+        for text in ["", "[consulate]\nrest = true\n"] {
+            let s = Settings::from(&parse(text).expect("parses"));
+            assert!(s.consulate_check && s.consulate_check_command.is_empty() && s.mcp_check_token.is_empty(), "{text}");
+            assert!(salvage(text).consulate_check, "{text}");
+        }
+        let open = Settings { consulate_rest: true, ..Settings::default() };
+        let base = update("", &open).expect("update");
+        for text in [&base, &render(&open)] {
+            assert!(!text.lines().any(|l| l.starts_with("check")), "{text}");
+        }
+        let set = Settings {
+            consulate_check: false,
+            consulate_check_command: "check --once".to_string(),
+            mcp_check_token: "5ca1ab1e5ca1ab1e".to_string(),
+            ..open.clone()
+        };
+        let saved = update(&base, &set).expect("update");
+        assert_eq!(Settings::from(&parse(&saved).expect("parses")), set);
+        assert_eq!(salvage(&saved), set);
+        assert_eq!(update(&saved, &open).expect("update"), base, "back at the defaults they leave the file");
+        let only = Settings { consulate_check: false, ..Settings::default() };
+        assert!(!salvage(&update("", &only).expect("update")).consulate_check);
+        assert!(!salvage(&render(&only)).consulate_check);
     }
 
     /// A settings value with every field off its default.
@@ -2733,6 +2841,7 @@ mod tests {
             mcp_allow: "127.0.0.1, 192.168.1.10".to_string(),
             mcp_token: "deadbeefcafef00d".to_string(),
             mcp_read_token: "0ddba11feed1eaf5".to_string(),
+            mcp_check_token: "5ca1ab1e5ca1ab1e".to_string(),
             lang: "de".to_string(),
             theme: "brutalism".to_string(),
             renderer: "software".to_string(),
@@ -2743,6 +2852,8 @@ mod tests {
             consulate_mcp: true,
             consulate_bind: "::1".to_string(),
             consulate_port: 5_252,
+            consulate_check: false,
+            consulate_check_command: "check --once".to_string(),
             font_app: 16,
             font_nav: 12,
             font_editor: 15,

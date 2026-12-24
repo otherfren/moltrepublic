@@ -414,7 +414,7 @@ impl Store {
     async fn send(&self, cmd: Command) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.engine_tx
-            .send(Envelope { cmd, reply })
+            .send(Envelope::internal(cmd, reply))
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -465,6 +465,7 @@ pub(crate) fn file_settings(s: &SessionSettings, language: &str, theme: &str) ->
         mcp_allow: s.mcp_allow.clone(),
         mcp_token: s.mcp_token.clone(),
         mcp_read_token: s.mcp_read_token.clone(),
+        mcp_check_token: s.mcp_check_token.clone(),
         lang: language.to_string(),
         theme: theme.to_string(),
         font_app: s.font_app,
@@ -494,6 +495,8 @@ pub(crate) fn file_settings(s: &SessionSettings, language: &str, theme: &str) ->
         consulate_mcp: s.consulate_mcp,
         consulate_bind: s.consulate_bind.clone(),
         consulate_port: s.consulate_port,
+        consulate_check: s.consulate_check,
+        consulate_check_command: s.consulate_check_command.clone(),
     }
 }
 
@@ -516,10 +519,10 @@ fn merge3(base: &Settings, ours: Settings, theirs: &Settings) -> Settings {
         file_cap_bytes, mirror_publish_interval_secs, mirror_daily_bytes, sound_message,
         sound_vote, sound_poke, poke_enabled, poke_wake_command, wake_min_interval_secs,
         wake_on, wake_external_min_interval_secs, wake_external_daily_max, wake_timeout_secs, wake_chat_lines, log_file, read_receipts, anonymity, tor_mode, tor_port, mcp_port,
-        mcp_allow, mcp_token, mcp_read_token, lang, theme, font_app, font_nav, font_editor,
+        mcp_allow, mcp_token, mcp_read_token, mcp_check_token, lang, theme, font_app, font_nav, font_editor,
         discussion_groups_open, renderer, relays, clearnet_relays_enabled, wallet_daemon_url, wallet_daemon_confirmed,
         wallet_daemon_login, wallet_network, wiki_agent_search, wiki_semantic, wiki_model_dir,
-        consulate_rest, consulate_mcp, consulate_bind, consulate_port,
+        consulate_rest, consulate_mcp, consulate_bind, consulate_port, consulate_check, consulate_check_command,
     )
 }
 
@@ -562,6 +565,7 @@ fn session_settings(s: &Settings) -> SessionSettings {
         mcp_allow: s.mcp_allow.clone(),
         mcp_token: s.mcp_token.clone(),
         mcp_read_token: s.mcp_read_token.clone(),
+        mcp_check_token: s.mcp_check_token.clone(),
         anonymity: s.anonymity.clone(),
         tor_mode: s.tor_mode.clone(),
         tor_port: s.tor_port,
@@ -615,6 +619,8 @@ fn session_settings(s: &Settings) -> SessionSettings {
         consulate_mcp: s.consulate_mcp,
         consulate_bind: s.consulate_bind.clone(),
         consulate_port: s.consulate_port,
+        consulate_check: s.consulate_check,
+        consulate_check_command: s.consulate_check_command.clone(),
     }
 }
 

@@ -39,6 +39,7 @@ pub fn run_app(
     config_path: PathBuf,
     embedded_tor_available: bool,
 ) -> Result<(), slint::PlatformError> {
+    let wallet = wallet.for_caller(molt_engine::Caller::Window);
     let ui = AppWindow::new()?;
     // the settings footer shows the full config.toml location: directory
     // greyed, file name in text color. Absolutize a relative discovery path

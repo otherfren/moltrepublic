@@ -241,7 +241,7 @@ impl State {
                 Err(r) => (None, r.to_string()),
             };
             let cmd = Command::NetWalletProbe { height, error, generation: Some(generation) };
-            let _ = cmd_tx.send(crate::Envelope { cmd, reply }).await;
+            let _ = cmd_tx.send(crate::Envelope::internal(cmd, reply)).await;
         });
         Ok(generation)
     }

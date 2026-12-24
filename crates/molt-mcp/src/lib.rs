@@ -25,7 +25,7 @@ use molt_core::{
     ChannelRef, Command, MessageId, ProposalFilter, ProposalId, Reply, Screen, SessionSettings,
     Surface, TOPIC_NAME_MAX_CHARS,
 };
-use molt_engine::WalletHandle;
+use molt_engine::{Caller, WalletHandle};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -433,6 +433,16 @@ async fn live_tokens(handle: &WalletHandle) -> Option<Credentials> {
     }
 }
 
+impl Scope {
+    /// Whom the engine answers.
+    fn caller(self) -> Caller {
+        match self {
+            Self::Read => Caller::Read,
+            Self::Seat => Caller::Seat,
+        }
+    }
+}
+
 impl Credentials {
     /// The scope a presented key admits. Neither branch tells a prober
     /// WHICH key it guessed: a guess of a given length runs exactly one
@@ -728,6 +738,7 @@ async fn call_tool(
         return Err(READ_ONLY_REFUSAL.to_string());
     }
     let cmd = (def.build)(args)?;
+    let handle = &handle.for_caller(scope.caller());
     if name == "wake_skill" {
         // the text is a constant: a node that does not answer gets the defaults
         let (port, path) = match handle.execute(Command::ReadSession).await {
@@ -755,7 +766,7 @@ async fn call_tool(
 fn strip_seat_secrets(v: &mut Value) {
     match v {
         Value::Object(o) => {
-            for key in ["seed", "mcp_token", "mcp_read_token", "s3_secret_key", "wallet_daemon_login", "wallet"] {
+            for key in ["seed", "mcp_token", "mcp_read_token", "mcp_check_token", "s3_secret_key", "wallet_daemon_login", "wallet"] {
                 o.remove(key);
             }
             // the purse, a client's requests and the partners are not this
@@ -1420,6 +1431,7 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
         // the write-only secrets: the engine keeps the stored ones
         mcp_token: d.mcp_token,
         mcp_read_token: d.mcp_read_token,
+        mcp_check_token: d.mcp_check_token,
         anonymity: text("anonymity")?,
         tor_mode: text("tor_mode")?,
         tor_port: port("tor_port")?,
@@ -1438,6 +1450,8 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
         consulate_mcp: d.consulate_mcp,
         consulate_bind: d.consulate_bind,
         consulate_port: d.consulate_port,
+        consulate_check: d.consulate_check,
+        consulate_check_command: d.consulate_check_command,
     })
 }
 
@@ -1529,6 +1543,7 @@ fn posture_arg(args: &Value) -> Result<molt_core::NodePosture, String> {
         tor_port: port("tor_port")?,
         mcp_token: secret("mcp_token"),
         mcp_read_token: secret("mcp_read_token"),
+        mcp_check_token: secret("mcp_check_token"),
         s3_secret_key: secret("s3_secret_key"),
     })
 }
@@ -2675,7 +2690,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_session",
             command: "read_session",
             scope: Scope::Seat,
-            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The four secrets (mcp_token, mcp_read_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
+            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadSession),
         },
@@ -2811,7 +2826,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "save_settings",
             command: "save_settings",
             scope: Scope::Seat,
-            description: "Store the node settings and persist them to the node's config.toml (format-preserving, atomic; the write outcome lands in the session notice, restart-required keys in session.restart_required). Replaces the settings WHOLESALE, host posture included, so every field is required: read_session first, then pass the whole set back with your change. To adjust one thing use patch_settings. The four secrets (mcp_token, mcp_read_token, s3_secret_key, wallet_daemon_login) are not part of it - they never read back and keep their stored values here (patch_settings sets them, set_node_posture the first three). The other wallet_* keys keep theirs too: patch_settings sets them.",
+            description: "Store the node settings and persist them to the node's config.toml (format-preserving, atomic; the write outcome lands in the session notice, restart-required keys in session.restart_required). Replaces the settings WHOLESALE, host posture included, so every field is required: read_session first, then pass the whole set back with your change. To adjust one thing use patch_settings. The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are not part of it - they never read back and keep their stored values here (patch_settings sets them, set_node_posture the first four). The other wallet_* keys keep theirs too: patch_settings sets them.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2865,7 +2880,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "set_node_posture",
             command: "set_node_posture",
             scope: Scope::Seat,
-            description: "Set the node's HOST POSTURE in one call: where it runs (headless), where it keeps workspaces and exchanges files, who may reach its MCP endpoint, and whether its traffic goes over Tor. Most keys read back in read_session.settings; the three secrets never do - omit one to keep it, pass \"\" to clear it. Restart-required keys land in session.restart_required. Changing anonymity or tor_mode re-runs nothing by itself: probe with net_test_tor.",
+            description: "Set the node's HOST POSTURE in one call: where it runs (headless), where it keeps workspaces and exchanges files, who may reach its MCP endpoint, and whether its traffic goes over Tor. Most keys read back in read_session.settings; the four secrets never do - omit one to keep it, pass \"\" to clear it. Restart-required keys land in session.restart_required. Changing anonymity or tor_mode re-runs nothing by itself: probe with net_test_tor.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2879,6 +2894,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "mcp_token": { "type": "string", "writeOnly": true, "description": "write-only: the seat key; omit to keep it" },
                     "mcp_read_token": { "type": "string", "writeOnly": true, "description": "write-only: the read-only key; \"\" switches it off" },
+                    "mcp_check_token": { "type": "string", "writeOnly": true, "description": "write-only: the checker's key (check_next, check_submit); \"\" switches it off" },
                     "s3_secret_key": { "type": "string", "writeOnly": true, "description": "write-only: the S3 secret; omit to keep it" }
                 },
                 "required": ["headless", "workspace_dir", "download_dir", "mcp_port", "mcp_allow", "anonymity", "tor_mode", "tor_port"]
@@ -2908,6 +2924,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due", "external"] }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came, external = a request from outside, news of a partner DAO, or a vote on one (off by default)" },
                     "mcp_token": { "type": "string", "writeOnly": true, "description": "write-only: the seat key" },
                     "mcp_read_token": { "type": "string", "writeOnly": true, "description": "write-only: the read-only key; \"\" switches it off" },
+                    "mcp_check_token": { "type": "string", "writeOnly": true, "description": "write-only: the checker's key (check_next, check_submit); \"\" switches it off" },
                     "s3_secret_key": { "type": "string", "writeOnly": true, "description": "write-only: the S3 secret" },
                     "wallet_daemon_url": { "type": "string", "description": "the purse's Monero node, https:// or http:// (plaintext on the clearnet); \"\" = none" },
                     "wallet_daemon_confirmed": { "type": "boolean", "description": "use this node; for a non-onion one this is the exposure acknowledgement" },
@@ -2942,6 +2959,8 @@ pub fn tools() -> Vec<ToolDef> {
                 schema["properties"]["consulate_rest"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over REST on consulate_port (default false)" });
                 schema["properties"]["consulate_mcp"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over MCP on consulate_port (default false)" });
                 schema["properties"]["consulate_bind"] = json!({ "type": "string", "enum": ["127.0.0.1", "::1"], "description": "the loopback address that must be there; the other one is served too where the machine has it. A proxy of the operator's own serves the outside" });
+                schema["properties"]["consulate_check"] = json!({ "type": "boolean", "description": "a client's text and the discussion of its request are withheld from every MCP key until the checker lets the text pass (default true). Switching it off shows you unchecked text" });
+                schema["properties"]["consulate_check_command"] = json!({ "type": "string", "description": "local shell command of the checker, run while a request waits; \"\" = none. It reads with mcp_check_token" });
                 schema["properties"]["consulate_port"] = json!({ "type": "integer", "description": "1..65535, not mcp_port (default 4050)" });
                 schema["properties"]["wiki_model_dir"] = json!({ "type": "string", "description": "the folder holding the model; \"\" = none" });
                 schema

@@ -272,7 +272,7 @@ impl Attempt {
     async fn due(&self) -> bool {
         let (reply, answer) = oneshot::channel();
         let cmd = Command::NetDipDue { peer: self.parcel.peer.clone(), root: self.parcel.root.clone(), scope: Some(self.scope) };
-        self.cmd_tx.send(crate::Envelope { cmd, reply }).await.is_ok() && matches!(answer.await, Ok(Ok(_)))
+        self.cmd_tx.send(crate::Envelope::internal(cmd, reply)).await.is_ok() && matches!(answer.await, Ok(Ok(_)))
     }
 }
 
@@ -363,7 +363,7 @@ impl Listening {
     async fn tell(&self, cmd: Command) -> bool {
         let Some(cmd_tx) = self.cmd_tx.upgrade() else { return false };
         let (reply, answer) = oneshot::channel();
-        cmd_tx.send(crate::Envelope { cmd, reply }).await.is_ok() && matches!(answer.await, Ok(Ok(_)))
+        cmd_tx.send(crate::Envelope::internal(cmd, reply)).await.is_ok() && matches!(answer.await, Ok(Ok(_)))
     }
 }
 

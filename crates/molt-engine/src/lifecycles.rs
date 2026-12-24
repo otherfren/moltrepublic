@@ -2607,10 +2607,7 @@ impl State {
                 };
                 let (reply, rx) = oneshot::channel();
                 if tx
-                    .send(Envelope {
-                        cmd: tick.clone(),
-                        reply,
-                    })
+                    .send(Envelope::internal(tick.clone(), reply))
                     .await
                     .is_err()
                 {

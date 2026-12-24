@@ -186,6 +186,8 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         mcp_allow: ui.get_cfg_mcp_allow().to_string(),
         mcp_token: ui.get_cfg_mcp_token().to_string(),
         mcp_read_token: ui.get_cfg_mcp_read_token().to_string(),
+        // no fields for the check yet: the stored values ride along
+        mcp_check_token: stored.mcp_check_token.clone(),
         anonymity: net_name(ui.get_cfg_network_index()),
         tor_mode: mode_name(ui.get_cfg_tor_mode_index()),
         tor_port: ui.get_cfg_tor_port() as u16,
@@ -207,6 +209,8 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         consulate_mcp: ui.get_cfg_consulate_mcp(),
         consulate_bind: if ui.get_cfg_consulate_bind_index() == 1 { "::1" } else { "127.0.0.1" }.to_string(),
         consulate_port: u16::try_from(ui.get_cfg_consulate_port()).unwrap_or(stored.consulate_port),
+        consulate_check: stored.consulate_check,
+        consulate_check_command: stored.consulate_check_command.clone(),
     }
 }
 
@@ -228,7 +232,7 @@ fn listener_patch(live: &SessionSettings, draft: &SessionSettings) -> Option<ser
 
 /// The settings draft's doors, in ORDER and in ONE task: the Consulate's
 /// listener (first, so its refusal leaves nothing half saved), the wake
-/// command, the host posture with all three secrets (`SetNodePosture` -
+/// command, the host posture with the draft's three secrets (`SetNodePosture` -
 /// the only door that can WRITE a secret), then the wholesale save, which
 /// keeps the stored secrets and so must land LAST. "Save & continue" and
 /// "Rotate token" used to skip the wake door and lose an edited command
@@ -245,7 +249,8 @@ pub(crate) async fn save_draft(
     }
     w.execute(Command::SetWakeCommand { command: wake }).await?;
     w.execute(Command::SetNodePosture {
-        posture: molt_core::NodePosture::of(&settings),
+        // the draft has no field for the checker's key
+        posture: molt_core::NodePosture { mcp_check_token: None, ..molt_core::NodePosture::of(&settings) },
     })
     .await?;
     w.execute(Command::SaveSettings { settings }).await?;

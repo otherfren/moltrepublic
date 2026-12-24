@@ -421,7 +421,7 @@ impl crate::State {
             match text {
                 Ok(text) => {
                     let cmd = Command::VaultSeal { name: dep.name, kind: dep.kind, text };
-                    let _ = cmd_tx.send(crate::Envelope { cmd, reply }).await;
+                    let _ = cmd_tx.send(crate::Envelope::internal(cmd, reply)).await;
                 }
                 Err(e) => {
                     let _ = reply.send(Err(e));

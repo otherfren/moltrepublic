@@ -24,6 +24,7 @@ const OMITTED: &str = "[omitted]";
 pub(crate) const REDACT: &[(&str, &str)] = &[
     ("*", "mcp_token"),
     ("*", "mcp_read_token"),
+    ("*", "mcp_check_token"),
     ("*", "s3_secret_key"),
     ("*", "wallet_daemon_login"),
     ("*", "secret_key"),

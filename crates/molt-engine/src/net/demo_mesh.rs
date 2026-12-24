@@ -293,14 +293,14 @@ fn spawn_brain(
             let Some(tx) = weak_tx.upgrade() else { break };
             let (reply, _rx) = oneshot::channel();
             if tx
-                .send(Envelope {
-                    cmd: Command::Chat {
+                .send(Envelope::internal(
+                    Command::Chat {
                         body: line.to_string(),
                         quote: None,
                         channel: molt_core::ChannelRef::default(),
                     },
                     reply,
-                })
+                ))
                 .await
                 .is_err()
             {

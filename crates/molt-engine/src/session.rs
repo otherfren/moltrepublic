@@ -547,15 +547,19 @@ impl State {
         stored.consulate_mcp = merged.consulate_mcp;
         stored.consulate_bind = merged.consulate_bind.clone();
         stored.consulate_port = merged.consulate_port;
+        stored.consulate_check = merged.consulate_check;
+        stored.consulate_check_command = merged.consulate_check_command.clone();
         let named = |key: &str, value: &str| names.contains(key).then(|| value.to_string());
         let secrets = molt_core::NodePosture {
             mcp_token: named("mcp_token", &merged.mcp_token),
             mcp_read_token: named("mcp_read_token", &merged.mcp_read_token),
+            mcp_check_token: named("mcp_check_token", &merged.mcp_check_token),
             s3_secret_key: named("s3_secret_key", &merged.s3_secret_key),
             ..molt_core::NodePosture::of(&merged)
         };
         let sets_a_secret = secrets.mcp_token.is_some()
             || secrets.mcp_read_token.is_some()
+            || secrets.mcp_check_token.is_some()
             || secrets.s3_secret_key.is_some();
         let reply = self.cmd_save_settings(merged)?;
         // naming the folder again re-checks it: its files may have changed
@@ -585,6 +589,9 @@ impl State {
         settings.mcp_allow = p.mcp_allow;
         if let Some(token) = p.mcp_read_token {
             settings.mcp_read_token = token;
+        }
+        if let Some(token) = p.mcp_check_token {
+            settings.mcp_check_token = token;
         }
         settings.anonymity = p.anonymity;
         settings.tor_mode = p.tor_mode;
@@ -671,6 +678,8 @@ impl State {
         settings.consulate_mcp = self.session.settings.consulate_mcp;
         settings.consulate_bind = self.session.settings.consulate_bind.clone();
         settings.consulate_port = self.session.settings.consulate_port;
+        settings.consulate_check = self.session.settings.consulate_check;
+        settings.consulate_check_command = self.session.settings.consulate_check_command.clone();
         self.session.settings = settings;
         self.sync_relay_gate();
         self.prune_backup_checks();
@@ -3044,13 +3053,14 @@ fn validate_fonts(app: u16, nav: u16, editor: u16) -> Result<(), MoltError> {
 /// The settings that never ride a payload: they do not serialize, so a
 /// wholesale save would wipe them (ADR-0007 keeps them write-only —
 /// `SetNodePosture` and `PatchSettings` are their doors).
-pub(crate) const WRITE_ONLY_SECRETS: [&str; 4] =
-    ["mcp_token", "mcp_read_token", "s3_secret_key", "wallet_daemon_login"];
+pub(crate) const WRITE_ONLY_SECRETS: [&str; 5] =
+    ["mcp_token", "mcp_read_token", "mcp_check_token", "s3_secret_key", "wallet_daemon_login"];
 
 /// Keep the stored secrets in a wholesale settings replacement.
 fn keep_stored_secrets(target: &mut SessionSettings, stored: &SessionSettings) {
     target.mcp_token = stored.mcp_token.clone();
     target.mcp_read_token = stored.mcp_read_token.clone();
+    target.mcp_check_token = stored.mcp_check_token.clone();
     target.s3_secret_key = stored.s3_secret_key.clone();
     target.wallet_daemon_login = stored.wallet_daemon_login.clone();
 }

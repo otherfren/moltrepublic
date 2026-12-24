@@ -27,6 +27,7 @@ pub mod board_review;
 pub mod board_view;
 pub mod branch;
 pub mod chain;
+pub mod check;
 pub mod consulate;
 pub mod datetime;
 pub mod diplomacy;
@@ -452,6 +453,10 @@ pub struct SessionSettings {
     /// [`SessionSettings::mcp_token`]: a credential no surface reads back.
     #[serde(skip_serializing, default)]
     pub mcp_read_token: String,
+    /// A THIRD key: `check_next` and `check_submit`, nothing else. Empty =
+    /// off. Write-only like the others.
+    #[serde(skip_serializing, default)]
+    pub mcp_check_token: String,
     /// Anonymity network: `"tor" | "none"`. (`"nym"` was retired — the
     /// mixnet was never implemented and the dialer refuses it.)
     pub anonymity: String,
@@ -602,6 +607,17 @@ pub struct SessionSettings {
     /// `[consulate] port`.
     #[serde(default = "consulate::client::default_door_port")]
     pub consulate_port: u16,
+    /// `[consulate] check`: agents read a client's text only once it was
+    /// checked ([`check`]).
+    #[serde(default = "on_by_default")]
+    pub consulate_check: bool,
+    /// `[consulate] check_command`: the shell command of the checker.
+    #[serde(default)]
+    pub consulate_check_command: String,
+}
+
+fn on_by_default() -> bool {
+    true
 }
 
 /// Default alert sound: silent until the operator opts in.
@@ -716,6 +732,7 @@ impl Default for SessionSettings {
             mcp_allow: "127.0.0.1".to_string(),
             mcp_token: String::new(),
             mcp_read_token: String::new(),
+            mcp_check_token: String::new(),
             anonymity: "none".to_string(),
             tor_mode: "local".to_string(),
             tor_port: 9050,
@@ -754,6 +771,8 @@ impl Default for SessionSettings {
             consulate_mcp: false,
             consulate_bind: consulate::client::default_door_bind(),
             consulate_port: consulate::client::DOOR_PORT,
+            consulate_check: true,
+            consulate_check_command: String::new(),
         }
     }
 }
@@ -8255,6 +8274,9 @@ pub struct NodePosture {
     /// revokes it.
     #[serde(default)]
     pub mcp_read_token: Option<String>,
+    /// The checker's MCP token; as the read-only one.
+    #[serde(default)]
+    pub mcp_check_token: Option<String>,
     /// The S3 secret; `None` keeps the stored one.
     #[serde(default)]
     pub s3_secret_key: Option<String>,
@@ -8276,6 +8298,7 @@ impl NodePosture {
             tor_port: settings.tor_port,
             mcp_token: Some(settings.mcp_token.clone()),
             mcp_read_token: Some(settings.mcp_read_token.clone()),
+            mcp_check_token: Some(settings.mcp_check_token.clone()),
             s3_secret_key: Some(settings.s3_secret_key.clone()),
         }
     }
@@ -8294,8 +8317,8 @@ pub const UI_ACTION_VERBS: [&str; 5] = [
 
 /// The HOST-POSTURE settings keys: [`Command::SetNodePosture`] sets them
 /// in one call, `PatchSettings` and `SaveSettings` reach them like any
-/// other key (ADR-0007). The three secrets among them are write-only.
-pub const NODE_POSTURE_KEYS: [&str; 13] = [
+/// other key (ADR-0007). The four secrets among them are write-only.
+pub const NODE_POSTURE_KEYS: [&str; 14] = [
     "headless",
     "workspace_dir",
     "download_dir",
@@ -8303,6 +8326,7 @@ pub const NODE_POSTURE_KEYS: [&str; 13] = [
     "mcp_allow",
     "mcp_token",
     "mcp_read_token",
+    "mcp_check_token",
     "anonymity",
     "tor_mode",
     "tor_port",

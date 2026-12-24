@@ -320,6 +320,7 @@ fn main() -> anyhow::Result<()> {
             mcp_allow: config.mcp.allow.clone(),
             mcp_token: config.mcp.token.clone(),
             mcp_read_token: config.mcp.read_token.clone(),
+            mcp_check_token: config.mcp.check_token.clone(),
             anonymity: config.transport.anonymity.network.as_str().to_string(),
             tor_mode: config.transport.anonymity.tor.mode.as_str().to_string(),
             tor_port: config.transport.anonymity.tor.port,
@@ -367,6 +368,8 @@ fn main() -> anyhow::Result<()> {
             consulate_mcp: flat.consulate_mcp,
             consulate_bind: flat.consulate_bind.clone(),
             consulate_port: flat.consulate_port,
+            consulate_check: flat.consulate_check,
+            consulate_check_command: flat.consulate_check_command.clone(),
         },
         log_dir: match (&log_guard, &log_dir) {
             (Some(_), Some(dir)) => dir.display().to_string(),

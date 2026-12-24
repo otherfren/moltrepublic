@@ -128,6 +128,8 @@ impl<'a> Look<'a> {
         let intake = intakes(e).min_by_key(|i| (i.at, &i.via));
         let received_at = msg.map(|m| m.at).or(intake.map(|i| i.at)).unwrap_or(e.life.since);
         let part = |t: Option<&ExtText>, j: Option<&ExtText>| t.or(j).map(|p| p.0.clone());
+        let withheld = self.st.withholds(id);
+        let shown = |t: Option<&ExtText>| t.filter(|_| !withheld).map(|t| t.0.clone());
         ItemRow {
             direction: if is_message(e) { Direction::Out } else { Direction::In },
             key: e.group.clone(),
@@ -143,14 +145,16 @@ impl<'a> Look<'a> {
             my_vote_missing: open().any(|(id, p)| self.st.waits_on(*id, p, &self.me)),
             about: msg.and_then(|m| m.about.clone()).or(request_of(e).and_then(|r| r.about.clone())),
             by: msg.map(|m| m.by.clone()),
-            preview: msg.and_then(|m| part(m.text.as_ref(), m.json.as_ref())),
+            check: self.st.check_of(id),
+            withheld,
+            preview: msg.filter(|_| !withheld).and_then(|m| part(m.text.as_ref(), m.json.as_ref())),
             external: request_of(e).map(|r| External {
                 untrusted: true,
                 via_key: r.key.chars().take(4).collect(),
                 via_seat: intake.map(|i| i.via.clone()).unwrap_or_default(),
-                idempotency_key: Some(r.idem.0.clone()),
-                text: r.text.as_ref().map(|t| t.0.clone()),
-                json: r.json.as_ref().map(|j| j.0.clone()),
+                idempotency_key: shown(Some(&r.idem)),
+                text: shown(r.text.as_ref()),
+                json: shown(r.json.as_ref()),
             }),
             id: name,
         }
@@ -255,7 +259,7 @@ impl State {
         let raw = |t: Option<ExtText>| t.map(|t| t.0);
         let (mut text, mut json) = (None, None);
         let main = e.records().find(|h| matches!(h.rec, ExtRecord::Request(_) | ExtRecord::Message(_)));
-        match main.and_then(|h| self.full_record(o, &h.hash)) {
+        match main.filter(|_| !row.withheld).and_then(|h| self.full_record(o, &h.hash)) {
             Some(ExtRecord::Request(r)) => {
                 if let Some(x) = row.external.as_mut() {
                     (x.text, x.json) = (raw(r.text), raw(r.json));

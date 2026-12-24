@@ -141,7 +141,7 @@ pub(crate) async fn send_cmd(tx: &mpsc::WeakSender<Envelope>, cmd: Command) -> b
     let Some(tx) = tx.upgrade() else {
         return false;
     };
-    tx.send(Envelope { cmd, reply }).await.is_ok()
+    tx.send(Envelope::internal(cmd, reply)).await.is_ok()
 }
 
 /// The founder's 1059 inbox: subscribe FIRST, then surface the v2 links

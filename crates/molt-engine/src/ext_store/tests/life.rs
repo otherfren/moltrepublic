@@ -130,14 +130,14 @@ impl World {
     }
 
     fn list(&mut self, name: &str, query: &ListQuery) -> ListView {
-        match self.st(name).cmd_consulate_list(query).expect("a list") {
+        match self.st(name).ask(crate::Caller::Window, Command::ConsulateList { query: query.clone() }).expect("a list") {
             Reply::ConsulateList(v) => *v,
             other => panic!("{other:?}"),
         }
     }
 
     fn read(&mut self, name: &str, id: &str) -> ItemView {
-        match self.st(name).cmd_consulate_read(id).expect("an item") {
+        match self.st(name).ask(crate::Caller::Window, Command::ConsulateRead { id: id.to_string() }).expect("an item") {
             Reply::ConsulateItem(v) => *v,
             other => panic!("{other:?}"),
         }

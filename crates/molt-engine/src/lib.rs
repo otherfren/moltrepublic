@@ -39,6 +39,7 @@ extern crate self as molt_engine;
 
 mod backup;
 mod chain;
+mod check;
 mod compaction;
 mod consulate;
 mod chat;
@@ -115,6 +116,7 @@ pub use wiki_index::front_matter::{
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+pub use check::Caller;
 pub use configstore::ConfigStoreHandle;
 #[doc(hidden)]
 pub use chain::{block_identities, verify_chain, ChainHead};
@@ -204,19 +206,27 @@ pub(crate) const LEGACY_RECOVERY_LINK: &str =
 pub(crate) struct Envelope {
     pub(crate) cmd: Command,
     pub(crate) reply: oneshot::Sender<Result<Reply, MoltError>>,
+    pub(crate) caller: Caller,
+}
+
+impl Envelope {
+    /// One of the engine's own.
+    pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
+        Self { cmd, reply, caller: Caller::Internal }
+    }
 }
 
 /// Send one engine-internal command back to the actor; nobody reads the
 /// reply.
 pub(crate) async fn send_internal(cmd_tx: &mpsc::Sender<Envelope>, cmd: Command) {
     let (reply, _rx) = oneshot::channel();
-    let _ = cmd_tx.send(Envelope { cmd, reply }).await;
+    let _ = cmd_tx.send(Envelope::internal(cmd, reply)).await;
 }
 
 /// [`send_internal`] without waiting: a full queue drops the command.
 pub(crate) fn try_send_internal(cmd_tx: &mpsc::Sender<Envelope>, cmd: Command) {
     let (reply, _rx) = oneshot::channel();
-    let _ = cmd_tx.try_send(Envelope { cmd, reply });
+    let _ = cmd_tx.try_send(Envelope::internal(cmd, reply));
 }
 
 /// A cheap, cloneable handle to the running engine. This is the single object
@@ -224,6 +234,8 @@ pub(crate) fn try_send_internal(cmd_tx: &mpsc::Sender<Envelope>, cmd: Command) {
 /// MCP) is exactly how the two operators stay co-equal.
 #[derive(Clone)]
 pub struct WalletHandle {
+    /// Who gives the commands; [`WalletHandle::for_caller`].
+    caller: Caller,
     cmd_tx: mpsc::Sender<Envelope>,
     ev_tx: broadcast::Sender<Event>,
     vault_seams: std::sync::Arc<net::vault_payload::VaultSeams>,
@@ -289,11 +301,17 @@ impl WalletHandle {
         self.door.subscribe()
     }
 
+    /// This handle, its commands given by `caller`.
+    #[must_use]
+    pub fn for_caller(&self, caller: Caller) -> Self {
+        Self { caller, ..self.clone() }
+    }
+
     /// Execute one command and await its reply.
     pub async fn execute(&self, cmd: Command) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply })
+            .send(Envelope { cmd, reply, caller: self.caller })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -939,7 +957,9 @@ fn spawn_actor(
             state.deferred_reply = Some(env.reply);
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
+            state.caller = env.caller;
             let res = state.handle(env.cmd);
+            state.caller = Caller::Internal;
             state.note_active_workspace();
             state.publish_mcp_keys();
             state.publish_door();
@@ -953,6 +973,7 @@ fn spawn_actor(
     });
 
     WalletHandle {
+        caller: Caller::Internal,
         cmd_tx,
         ev_tx,
         vault_seams,
@@ -2390,6 +2411,8 @@ pub(crate) struct State {
     /// The operator a running [`Command::AsOperator`] names on the chat
     /// message it posts.
     pub(crate) chat_operator: Option<molt_core::ChatOperator>,
+    /// Who gave the running command.
+    pub(crate) caller: Caller,
 }
 
 impl State {
@@ -2651,6 +2674,7 @@ impl State {
             active_since: (String::new(), String::new()),
             deferred_reply: None,
             chat_operator: None,
+            caller: Caller::Internal,
         }
     }
 

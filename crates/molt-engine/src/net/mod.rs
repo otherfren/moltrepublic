@@ -246,7 +246,7 @@ impl CmdSink {
             return Err(NetError::Closed); // engine stopped — so do we
         };
         let (reply, rx) = oneshot::channel();
-        tx.send(Envelope { cmd, reply })
+        tx.send(Envelope::internal(cmd, reply))
             .await
             .map_err(|_| NetError::Closed)?;
         // the engine's answer content does not matter here: validation

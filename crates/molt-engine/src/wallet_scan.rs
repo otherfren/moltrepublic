@@ -425,7 +425,7 @@ impl Feed {
             generation: Some(self.generation),
         };
         let reply = tokio::sync::oneshot::channel().0;
-        self.cmd_tx.send(crate::Envelope { cmd, reply }).await.is_ok()
+        self.cmd_tx.send(crate::Envelope::internal(cmd, reply)).await.is_ok()
     }
 }
 

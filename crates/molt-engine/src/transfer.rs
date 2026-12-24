@@ -950,14 +950,14 @@ pub(crate) fn spawn_file_fetch(
         let announce = |ct: String| async move {
             let (reply, rx) = tokio::sync::oneshot::channel();
             if announce_tx
-                .send(Envelope {
-                    cmd: Command::NetFileRequestReady {
+                .send(Envelope::internal(
+                    Command::NetFileRequestReady {
                         id,
                         ct,
                         generation: Some(scope),
                     },
                     reply,
-                })
+                ))
                 .await
                 .is_err()
             {

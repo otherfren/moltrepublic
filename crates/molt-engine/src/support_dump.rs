@@ -90,7 +90,7 @@ pub(crate) async fn share(
 ) -> (Option<molt_core::MessageId>, String) {
     let (reply, answer) = tokio::sync::oneshot::channel();
     let cmd = molt_core::Command::ShareFile { path: path.to_string(), channel: molt_core::ChannelRef::Group };
-    if tx.send(crate::Envelope { cmd, reply }).await.is_err() {
+    if tx.send(crate::Envelope::internal(cmd, reply)).await.is_err() {
         return (None, "the engine is shutting down".to_string());
     }
     match answer.await {

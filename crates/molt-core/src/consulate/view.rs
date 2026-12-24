@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::client::ExternalAnswer;
 use super::Mode;
+use crate::check::CheckState;
 use crate::ext_store::{Closed, Role};
 use crate::MemberId;
 
@@ -176,6 +177,13 @@ pub struct ItemRow {
     /// The seat that wrote the message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<MemberId>,
+    /// How the client's text stands with the check, for a message that of
+    /// the request it is about; absent with the check off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckState>,
+    /// The texts are left out: `check` says why.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
     /// The start of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,

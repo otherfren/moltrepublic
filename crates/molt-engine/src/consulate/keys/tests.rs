@@ -218,7 +218,7 @@ fn two_reveals_at_once_show_it_to_one() {
         });
         let ask = |tx: tokio::sync::mpsc::Sender<crate::Envelope>, key: String| async move {
             let (reply, answer) = tokio::sync::oneshot::channel();
-            tx.send(crate::Envelope { cmd: Command::ConsulateKeyReveal { key }, reply }).await.expect("sent");
+            tx.send(crate::Envelope::internal(Command::ConsulateKeyReveal { key }, reply)).await.expect("sent");
             answer.await.expect("answered").is_ok()
         };
         let (x, y) = tokio::join!(ask(tx.clone(), key.clone()), ask(tx, key));

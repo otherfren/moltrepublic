@@ -839,7 +839,7 @@ impl State {
                 Ok(Ok(payload)) => {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let cmd = molt_core::Command::Propose { surface, payload };
-                    match cmd_tx.send(crate::Envelope { cmd, reply: tx }).await {
+                    match cmd_tx.send(crate::Envelope::internal(cmd, tx)).await {
                         Ok(()) => rx.await.unwrap_or_else(|_| {
                             Err(MoltError::Engine("the engine is shutting down".into()))
                         }),
