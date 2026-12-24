@@ -159,6 +159,12 @@ stdio lists or calls them.
 
 * Write-only and off while empty, like the read-only key. It must differ from
   both other keys; a file that sets it equal leaves it off.
+* A key counts when its command runs, not when it was shown: one revoked in
+  between gets `unauthorized: key revoked`. This holds for all three keys. The
+  checker's counts for the workspace open when it was shown; its line session
+  ends with that workspace.
+* The MCP log keeps of the checker's calls the tool, the time and the outcome:
+  the digest or a length would confirm a guess at a withheld text.
 * The engine learns who asks (`molt_engine::Caller`) and withholds the text
   itself; a caller nobody named is withheld from.
 * Changes of key, command and switch are logged (`check=settings_changed`),

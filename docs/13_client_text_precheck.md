@@ -32,8 +32,8 @@ rights and separate OS users.
 - **Verdict.** Kept per seat beside the request, deleted with it, never on the
   chain, in peer frames or backups. Its digest covers a version tag, request id,
   text, JSON and idempotency key, length-prefixed.
-- **Runner.** Own command, 120 s timeout, own daily cap, outside the wake rest
-  and budget. The queue is every open request without a verdict, so restart,
+- **Runner.** Own command, 120 s timeout, own daily cap on the texts handed out,
+  outside the wake rest and budget. The queue is every open request without a verdict, so restart,
   restore and crash need no extra state. The agent is woken only after OK.
 - **Checker program.** One Python file, standard library, one model call without
   tools, model configurable (Claude or local). Only the exact answer `OK` or

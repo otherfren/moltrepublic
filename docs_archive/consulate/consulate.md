@@ -493,18 +493,41 @@ program and the guides are open: [the plan](../../docs/13_client_text_precheck.m
   messages in its thread and its cards' chats, which give no read receipt.
   `search` does not look into it. One function decides (`State::check_of`), by
   caller; what belongs to a request not held here is withheld too.
-- **States:** `not_set_up` (no key or command), `waiting`, `failed` (a run ended
+- **Unknown cards:** while the check is on, the chat of a card this seat does
+  not hold is withheld whatever the charter says, for the vote that opens the
+  Consulate may be missing too. The agent sees the row without its body and
+  `withheld: true`, and it stays unread; the body comes with the card, unless
+  that is on an unchecked request. Group and topic chat are not concerned. In a
+  DAO with API keys the late chat of a card already retired stays withheld.
+- **States:** `not_set_up` (no key or command, or no seat key: then no MCP
+  port listens), `waiting`, `failed` (a run ended
   without a word), `rejected`, `ok`, `released`, `not_checked` (closed before it
   was checked).
 - **Verdict:** kept per seat beside the request (`Life.check`), for the digest
   `molt-check-digest-v1` over store, id, text, JSON and idempotency key. Never
   in a block, a peer frame or an export; v0.2.0 ignores it and drops it when it
-  writes, so the text is checked again.
+  writes, so the text is checked again. It is on the disk before it is
+  acknowledged and before anybody is woken; one that cannot be written is
+  refused. It counts only while the check is on, the store is caught up and
+  the request is open.
 - **Release:** a member lets a rejected or failed text through in the window, on
-  this seat only, logged. No later verdict replaces it.
-- **Runner:** `[consulate] check_command` runs while a text waits: one run at a
-  time, 120 s, 200 a UTC day, a pause of 60 s after a failure that doubles to
-  an hour. Its environment gets nothing added, its output is closed.
+  this seat only, logged, a closed request too. No later verdict replaces it.
+- **Runner:** `[consulate] check_command` runs while a text is due: one run at a
+  time, 120 s, a pause of 60 s after a failure that doubles to an hour, for the
+  text and, after a run without any word, for all. `check_next` keeps the same
+  pauses.
+- **Daily cap:** 200 texts handed out a UTC day, a repeated one counting again:
+  it bounds what the model reads. The count is queued for the disk before the
+  text goes out; a run that takes no text costs none. What is over waits for
+  the next day.
+- **Process:** a process group of its own, ended whole when the command ends,
+  at the timeout, when key, command or switch change, and when the workspace or
+  the node closes. What leaves the group (`setsid`) is not held, nor is
+  anything after a kill or a forced stop of the node. It inherits the node's environment as
+  the wake command does, without the `MOLT_WAKE_*` names; its output is closed.
+- **Wake:** after OK or a release; one still owed when the node ends is made
+  up for at the next start. A vote on a message that follows up a request wakes
+  and is listed once that request passed.
 
 ### Member view
 
