@@ -485,8 +485,8 @@ clients.
 
 A model without tools judges a client's text before an agent sees it
 (`engine/check.rs`, `engine/check/`, `mcp/check.rs`). On by default
-(`[consulate] check`), also after an update. The window side, the checker
-program and the guides are open: [the plan](../../docs/13_client_text_precheck.md).
+(`[consulate] check`), also after an update. The checker program and the
+guides are open: [the plan](../../docs/13_client_text_precheck.md).
 
 - **Withheld** from every MCP key until it passed: text, JSON and idempotency
   key, the drafts and answers on it, messages that follow it up, and the
@@ -497,36 +497,55 @@ program and the guides are open: [the plan](../../docs/13_client_text_precheck.m
   not hold is withheld whatever the charter says, for the vote that opens the
   Consulate may be missing too. The agent sees the row without its body and
   `withheld: true`, and it stays unread; the body comes with the card, unless
-  that is on an unchecked request. Group and topic chat are not concerned. In a
-  DAO with API keys the late chat of a card already retired stays withheld.
-- **States:** `not_set_up` (no key or command, or no seat key: then no MCP
-  port listens), `waiting`, `failed` (a run ended
-  without a word), `rejected`, `ok`, `released`, `not_checked` (closed before it
-  was checked).
-- **Verdict:** kept per seat beside the request (`Life.check`), for the digest
-  `molt-check-digest-v1` over store, id, text, JSON and idempotency key. Never
-  in a block, a peer frame or an export; v0.2.0 ignores it and drops it when it
-  writes, so the text is checked again. It is on the disk before it is
-  acknowledged and before anybody is woken; one that cannot be written is
-  refused. It counts only while the check is on, the store is caught up and
-  the request is open.
+  that is on an unchecked request. Group and topic chat are not concerned. A
+  topic named `request:<32 hex>` is ordinary where the Consulate never was, once
+  this seat has caught up. In a DAO that ever had an API key the late chat of a
+  card already retired, or summed up by a checkpoint, stays withheld: nothing
+  durable here tells a consumed request card from an ordinary one. A withheld
+  discussion cannot be marked read past.
+- **Files** shared where a request is discussed are withheld with it: rows,
+  bytes, the name in votes, the mirror list, wiki reads, notices and
+  `support_dump`. The filter sits where a reply leaves the engine; mirroring does not see it. A persisted
+  file outlives its message, so its origin is noted locally; one of unknown
+  origin is withheld where the Consulate ever was, unless it was shared before
+  v0.2.0.
+- **States:** `not_set_up` (no key, command, seat key or bound MCP port),
+  `waiting`, `failed` (no word came; it outlives a restart and the end of the
+  request), `rejected`, `ok`, `released`, `not_checked` (closed before it was
+  checked). `session.check_status` says how the checker stands: `ready`,
+  `not_set_up`, `no_port`, `daily_cap`, `count_unreadable`, `silent`.
+- **Verdict:** kept per seat in `checks.state` beside the store
+  (`engine/check/kept.rs`), for the digest `molt-check-digest-v1` over store,
+  id, text, JSON and idempotency key. Never in the store's index, whose count
+  decides what a seat accepts, nor in a block, a peer frame or an export. It is
+  on the disk before it is acknowledged, shown or woken for; the engine goes on
+  meanwhile, and one that is not written is refused. It counts only while the
+  check is on, the store is caught up and the request is open.
 - **Release:** a member lets a rejected or failed text through in the window, on
   this seat only, logged, a closed request too. No later verdict replaces it.
+  While the request is open a member can have the text checked again instead.
+  No `ui_action` leads to either.
 - **Runner:** `[consulate] check_command` runs while a text is due: one run at a
   time, 120 s, a pause of 60 s after a failure that doubles to an hour, for the
-  text and, after a run without any word, for all. `check_next` keeps the same
-  pauses.
+  text and, after runs that asked for no text, for all. `check_next` keeps the
+  same pauses. A text handed out is reserved for 120 s, whoever took it.
+- **Fair use:** the API keys take turns. A text without a word three times stays
+  `failed` until a member acts, or another key or command is set. Of the day's
+  200 one API key gets at most 100 while there are several.
+- **Test:** `test_check` runs a command once with an invented sample; the
+  outcome is `session.check_test`.
 - **Daily cap:** 200 texts handed out a UTC day, a repeated one counting again:
   it bounds what the model reads. The count is queued for the disk before the
   text goes out; a run that takes no text costs none. What is over waits for
-  the next day.
+  the next day, and so does everything if the count does not read.
 - **Process:** a process group of its own, ended whole when the command ends,
   at the timeout, when key, command or switch change, and when the workspace or
   the node closes. What leaves the group (`setsid`) is not held, nor is
   anything after a kill or a forced stop of the node. It inherits the node's environment as
   the wake command does, without the `MOLT_WAKE_*` names; its output is closed.
-- **Wake:** after OK or a release; one still owed when the node ends is made
-  up for at the next start. A vote on a message that follows up a request wakes
+- **Wake:** after OK, a release or the switch going off, for what this opened,
+  once each. It stays owed until the agent's process has started, over a restart
+  too. A vote on a message that follows up a request wakes
   and is listed once that request passed.
 
 ### Member view

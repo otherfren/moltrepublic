@@ -163,8 +163,11 @@ stdio lists or calls them.
   between gets `unauthorized: key revoked`. This holds for all three keys. The
   checker's counts for the workspace open when it was shown; its line session
   ends with that workspace.
+* A `check_submit` refused for good says so in `structuredContent.code`:
+  `already_judged` or `not_waiting`. Any other refusal has no code.
 * The MCP log keeps of the checker's calls the tool, the time and the outcome:
-  the digest or a length would confirm a guess at a withheld text.
+  the digest or a length would confirm a guess at a withheld text. Names of
+  shared files are left out of every entry.
 * The engine learns who asks (`molt_engine::Caller`) and withholds the text
   itself; a caller nobody named is withheld from.
 * Changes of key, command and switch are logged (`check=settings_changed`),
@@ -281,9 +284,10 @@ allowed:
 * **Every `net_*` channel** is the node's own transport, ritual or export
   task speaking to its engine. A tool would let a client forge a peer, a
   ritual member, a relay verdict or an export success.
-* **`check_release`** is a member's word against the checker's: an agent that
-  could release a text could read what is kept from it. The engine refuses
-  every caller but the window.
+* **`check_release`** and **`check_again`** are a member's word against the
+  checker's: an agent that could release a text could read what is kept from
+  it. The engine refuses every caller but the window, and no `ui_action` verb
+  leads to them (pinned in `molt-ui/src/tests/gui/consulate_check.rs`).
 * **`set_wake_command`** stays the GUI's direct door only because the value
   itself is on the settings surface (`poke_wake_command` in
   `patch_settings` / `save_settings`) — a second door, not a boundary.

@@ -1,9 +1,9 @@
 # Pre-check of client text
 
-Status: PLAN, decided 2026-12-24. S1-S5 are built (specs:
+Status: PLAN, decided 2026-12-24. S1-S6 are built (specs:
 [Consulate](../docs_archive/consulate/consulate.md), "Pre-check", and
 [MCP security](../docs_archive/security/mcp-security.md), "The checker's key");
-S6-S8 are open.
+S7 and S8 are open.
 
 A sandboxed model without tools judges the text of an external client before an
 agent sees it, and answers OK or rejected. moltd calls no model itself.
@@ -29,9 +29,10 @@ rights and separate OS users.
 - **Checker key.** Third MCP key with two tools: `check_next` (id, digest, text,
   JSON, idempotency key) and `check_submit {store, id, digest, result}`, result
   OK or rejected. The seat key does not see them.
-- **Verdict.** Kept per seat beside the request, deleted with it, never on the
-  chain, in peer frames or backups. Its digest covers a version tag, request id,
-  text, JSON and idempotency key, length-prefixed.
+- **Verdict.** Kept per seat in a file of its own, never in the store's index (it
+  would change what a seat accepts), on the chain, in peer frames or backups. Its
+  digest covers a version tag, request id, text, JSON and idempotency key,
+  length-prefixed.
 - **Runner.** Own command, 120 s timeout, own daily cap on the texts handed out,
   outside the wake rest and budget. The queue is every open request without a verdict, so restart,
   restore and crash need no extra state. The agent is woken only after OK.
@@ -54,7 +55,7 @@ S1-S5 land together: a partial gate would look like protection.
 | S3 | Verdict, digest, queue |
 | S4 | Third key, two tools, instructions |
 | S5 | Runner, states, agent wake after OK |
-| S6 | Window: release of a rejected or failed text (`check_release`), key, command, request state, German and English |
+| S6 | Window: release and new check of a rejected or failed text, key, command, request state, German and English |
 | S7 | Checker program |
 | S8 | Specs, setup and wake guides |
 
@@ -65,8 +66,8 @@ checker key gets two tools and nothing else; wrong digest or a third word
 changes nothing; requests open before the switch-on are withheld and queued.
 
 An older build: v0.2.0 does not start on a config with the new keys (they are
-written only off their defaults; `--repair-config` drops them) and ignores the
-verdict field, keeping the requests.
+written only off their defaults; `--repair-config` drops them) and leaves the
+checks file alone, keeping the requests.
 
 ## Decided (2026-12-24)
 
