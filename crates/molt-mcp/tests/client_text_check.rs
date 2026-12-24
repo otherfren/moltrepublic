@@ -94,8 +94,11 @@ async fn piped(a: &molt_engine::WalletHandle, tool: &str, args: Value) -> Value 
     serde_json::from_str(&out).expect("json")
 }
 
-/// The arguments of the reads that need some, and how many rows they give.
-fn asked(id: &str, thread: &Value) -> Vec<(&'static str, Value, Option<(&'static str, usize)>)> {
+/// How many rows the reply holds under this name.
+type Rows = Option<(&'static str, usize)>;
+
+/// The arguments of the reads that need some.
+fn asked(id: &str, thread: &Value) -> Vec<(&'static str, Value, Rows)> {
     vec![
         ("consulate_list", json!({}), Some(("rows", 1))),
         ("consulate_list", json!({ "search": id }), Some(("rows", 1))),
@@ -127,7 +130,7 @@ async fn sweep(a: &molt_engine::WalletHandle, at: SocketAddr, id: &str, thread: 
     for (via, key) in ways {
         let listed: Vec<String> = names(at, via.unwrap_or(Via::Line), key).await.into_iter().filter(|n| is_read(n)).collect();
         let table = asked(id, thread);
-        let mut calls: Vec<(String, Value, Option<(&str, usize)>)> = Vec::new();
+        let mut calls: Vec<(String, Value, Rows)> = Vec::new();
         for name in &listed {
             let given: Vec<_> = table.iter().filter(|(n, ..)| n == name).collect();
             if given.is_empty() {
