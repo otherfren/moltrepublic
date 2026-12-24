@@ -627,6 +627,52 @@ fn a_false_announcement_stands_beside_the_true_one() {
     delivers(&mut a, &mut b, "after");
 }
 
+/// With four false ones told first the true key is not shown: the way on is an
+/// end and a new link.
+#[test]
+fn false_announcements_do_not_stop_a_new_connection() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    for i in 0..4 {
+        let (sign, key) = new_key(10 + i);
+        let s = says(&mut a, &key_hex(&old), Said::Rekey { gen: 1, key });
+        let second = sign(&s.to_bytes());
+        mail(&mut a, &s, forge(&old, &s), Some(second), "");
+    }
+    a.pass(60);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 4);
+    let want = fingerprint(&a.view().key.expect("key"), &b.view().key.expect("key"));
+    let c = contact(&mut a);
+    assert!(c.new_fingerprints.len() == 4 && !c.new_fingerprints.contains(&want));
+
+    let to = peer(&mut a);
+    a.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    talk(&mut a, &mut b, 3);
+    assert_eq!(contact(&mut b).state, ContactState::EndedByPartner);
+    let to = peer(&mut b);
+    b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    talk(&mut a, &mut b, 3);
+
+    let draft = a.import(&b.link());
+    assert_eq!(draft.fingerprint, want);
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    talk(&mut a, &mut b, 2);
+    let draft = b.view().drafts.remove(0);
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    talk(&mut a, &mut b, 3);
+    delivers(&mut a, &mut b, "anew");
+    delivers(&mut b, &mut a, "anew");
+    let v = a.view();
+    let live: Vec<_> = v.contacts.iter().filter(|c| c.state == ContactState::Active).collect();
+    assert!(live.len() == 1 && live[0].fingerprint == want && live[0].new_fingerprints.is_empty(), "{live:?}");
+}
+
 /// A partner that keeps to no agreement.
 #[test]
 fn a_partner_alone_moves_no_limit() {
