@@ -17,7 +17,7 @@ use http_body_util::{combinators::BoxBody, BodyExt, Empty};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use molt_engine::WalletHandle;
+use molt_engine::{Admission, WalletHandle};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
     Implementation, InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
@@ -136,6 +136,7 @@ async fn gate(
             .body(Empty::new().boxed())
             .unwrap_or_default();
     };
+    let by = creds.admission(given);
     authed.store(true, Ordering::Release);
     // declared up front so an oversized body is refused before it is read
     // (rmcp bounds the stream as well, for a chunked body)
@@ -152,6 +153,7 @@ async fn gate(
             .unwrap_or_default();
     }
     req.extensions_mut().insert(scope);
+    req.extensions_mut().insert(by);
     match inner.call(req).await {
         Ok(resp) => resp,
         Err(never) => match never {},
@@ -219,7 +221,9 @@ impl ServerHandler for Seat {
             .arguments
             .map(Value::Object)
             .unwrap_or_else(|| json!({}));
-        let result = match dispatch_tool(&self.handle, name, &args, scope).await {
+        let by = ctx.extensions.get::<http::request::Parts>().and_then(|p| p.extensions.get::<Admission>().cloned());
+        let by = by.ok_or_else(|| McpError::internal_error("request carries no key", None))?;
+        let result = match dispatch_tool(&self.handle.admitted_by(by), name, &args, scope).await {
             // a protocol error, not a tool result: the line loop's contract
             Called::Refused(why) => return Err(McpError::new(ErrorCode(-32001), why, None)),
             Called::Done(Ok(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
@@ -377,6 +381,45 @@ mod tests {
         )
         .await;
         assert_eq!(status, 401);
+    }
+
+    /// The key counts when the call runs, not when its header was read.
+    #[tokio::test]
+    async fn a_key_revoked_before_the_body_came_runs_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = wallet();
+        let patch = |p: Value| handle.execute(molt_core::Command::PatchSettings { patch: p });
+        patch(json!({ "mcp_token": SEAT, "mcp_read_token": READ, "mcp_check_token": "check-secret" })).await.expect("keys");
+        let h = handle.clone();
+        tokio::spawn(async move {
+            let _ = serve_listener(h, listener, false, vec!["127.0.0.1".parse().expect("ip")], SEAT.into()).await;
+        });
+        for (key, tool, field) in [("check-secret", "check_next", "mcp_check_token"), (READ, "read_uploads", "mcp_read_token"), (SEAT, "read_session", "mcp_token")] {
+            for revoked in [false, true] {
+                let body = call(tool).to_string();
+                let mut s = TcpStream::connect(addr).await.expect("connect");
+                let head = format!(
+                    "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAccept: application/json, text/event-stream\r\n\
+                     Content-Type: application/json\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                s.write_all(head.as_bytes()).await.expect("write");
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                if revoked {
+                    patch(json!({ field: "another-secret-of-it" })).await.expect("rotated");
+                }
+                s.write_all(body.as_bytes()).await.expect("write");
+                let mut all = String::new();
+                s.read_to_string(&mut all).await.expect("read");
+                assert!(all.starts_with("HTTP/1.1 200"), "{tool} {all}");
+                assert_eq!(all.contains("key revoked"), revoked, "{tool} {all}");
+                assert_eq!(all.contains("\"result\""), !revoked, "{tool} {all}");
+                if revoked {
+                    patch(json!({ field: key })).await.expect("back");
+                }
+            }
+        }
     }
 
     #[tokio::test]

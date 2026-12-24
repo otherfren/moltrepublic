@@ -207,12 +207,31 @@ pub(crate) struct Envelope {
     pub(crate) cmd: Command,
     pub(crate) reply: oneshot::Sender<Result<Reply, MoltError>>,
     pub(crate) caller: Caller,
+    pub(crate) by: Option<Admission>,
 }
+
+/// The key a client showed, and the workspace open then: asked again when its
+/// command runs.
+#[derive(Clone)]
+pub struct Admission {
+    pub(crate) key: std::sync::Arc<str>,
+    pub(crate) workspace: u64,
+}
+
+impl Admission {
+    /// `workspace`: [`McpKeys::workspace`] when `key` was shown.
+    pub fn new(key: &str, workspace: u64) -> Self {
+        Self { key: key.into(), workspace }
+    }
+}
+
+/// The refusal of a command whose key no longer admits it.
+pub const KEY_REVOKED: &str = "unauthorized: key revoked";
 
 impl Envelope {
     /// One of the engine's own.
     pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
-        Self { cmd, reply, caller: Caller::Internal }
+        Self { cmd, reply, caller: Caller::Internal, by: None }
     }
 }
 
@@ -236,6 +255,7 @@ pub(crate) fn try_send_internal(cmd_tx: &mpsc::Sender<Envelope>, cmd: Command) {
 pub struct WalletHandle {
     /// Who gives the commands; [`WalletHandle::for_caller`].
     caller: Caller,
+    by: Option<Admission>,
     cmd_tx: mpsc::Sender<Envelope>,
     ev_tx: broadcast::Sender<Event>,
     vault_seams: std::sync::Arc<net::vault_payload::VaultSeams>,
@@ -265,7 +285,11 @@ pub struct McpKeys {
     pub read: String,
     /// The checker's key.
     pub check: String,
+    /// Moves with the open workspace; the checker's key counts for one.
+    pub workspace: u64,
 }
+
+
 
 /// The MCP log, shared by the handle (which records) and the actor (which
 /// answers [`Command::ReadMcpLog`]).
@@ -318,11 +342,17 @@ impl WalletHandle {
         Self { caller, ..self.clone() }
     }
 
+    /// This handle, each command refused once `by` no longer holds.
+    #[must_use]
+    pub fn admitted_by(&self, by: Admission) -> Self {
+        Self { by: Some(by), ..self.clone() }
+    }
+
     /// Execute one command and await its reply.
     pub async fn execute(&self, cmd: Command) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply, caller: self.caller })
+            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone() })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -970,7 +1000,11 @@ fn spawn_actor(
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
             state.caller = env.caller;
-            let res = state.handle(env.cmd);
+            let res = if state.still_admits(env.caller, env.by.as_ref()) {
+                state.handle(env.cmd)
+            } else {
+                Err(MoltError::Engine(KEY_REVOKED.to_string()))
+            };
             state.note_check_settings();
             state.caller = Caller::Internal;
             state.note_active_workspace();
@@ -987,6 +1021,7 @@ fn spawn_actor(
 
     WalletHandle {
         caller: Caller::Internal,
+        by: None,
         cmd_tx,
         ev_tx,
         vault_seams,

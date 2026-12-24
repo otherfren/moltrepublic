@@ -1211,9 +1211,23 @@ impl State {
         let s = &self.session.settings;
         let mut keys = self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let check = self.check_key();
-        if keys.seat != s.mcp_token || keys.read != s.mcp_read_token || keys.check != check {
-            *keys = crate::McpKeys { seat: s.mcp_token.clone(), read: s.mcp_read_token.clone(), check: check.to_string() };
+        if keys.seat != s.mcp_token || keys.read != s.mcp_read_token || keys.check != check || keys.workspace != self.net_scope {
+            *keys = crate::McpKeys { seat: s.mcp_token.clone(), read: s.mcp_read_token.clone(), check: check.to_string(), workspace: self.net_scope };
         }
+    }
+
+    /// Whether what let the caller of a command in still does.
+    pub(crate) fn still_admits(&self, caller: crate::Caller, by: Option<&crate::Admission>) -> bool {
+        let Some(by) = by else { return true };
+        let s = &self.session.settings;
+        let key = match caller {
+            crate::Caller::Seat => s.mcp_token.as_str(),
+            crate::Caller::Read => s.mcp_read_token.as_str(),
+            crate::Caller::Checker if by.workspace != self.net_scope => return false,
+            crate::Caller::Checker => self.check_key(),
+            crate::Caller::Internal | crate::Caller::Window => return true,
+        };
+        !key.is_empty() && key == &*by.key
     }
 
     /// Tell the external listener what it is to serve.
