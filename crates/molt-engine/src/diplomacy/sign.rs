@@ -204,7 +204,8 @@ struct Session {
     again: BTreeSet<u16>,
     nonce: Option<OnceNonce>,
     own: Commitment,
-    commits: BTreeMap<u16, Commitment>,
+    /// The newest of each seat, and when it was sent.
+    commits: BTreeMap<u16, (Commitment, u64)>,
     package: Option<(Package, u64)>,
     /// Waits for this write before its share leaves.
     pin: Option<u64>,
@@ -382,7 +383,7 @@ impl Signer {
             opened: env.now,
             again: BTreeSet::new(),
             nonce: Some(nonce),
-            commits: BTreeMap::from([(self.me, own.clone())]),
+            commits: BTreeMap::from([(self.me, (own.clone(), 0))]),
             own,
             package: None,
             pin: None,
@@ -407,8 +408,8 @@ impl Signer {
         Some(())
     }
 
-    /// A frame of seat `from`, its MLS sender.
-    pub(crate) fn frame(&mut self, from: u16, frame: DipFrame, env: &SignEnv<'_>) -> Vec<SignOut> {
+    /// A frame of seat `from`, its MLS sender, sent `at` by that seat's clock.
+    pub(crate) fn frame(&mut self, from: u16, frame: DipFrame, at: u64, env: &SignEnv<'_>) -> Vec<SignOut> {
         if from == self.me || !(1..=self.n).contains(&from) {
             return Vec::new();
         }
@@ -418,8 +419,12 @@ impl Signer {
             DipFrame::Commit(bytes) => {
                 if let Ok(c) = Commitment::decode(&bytes) {
                     let id = *c.session();
-                    if let Some(s) = self.sessions.get_mut(&id).filter(|s| s.digest == *c.digest()) {
-                        s.commits.entry(from).or_insert(c);
+                    if let Some(s) = self.sessions.get_mut(&id).filter(|s| s.package.is_none() && s.digest == *c.digest()) {
+                        // a seat that started anew has no nonce for the older one,
+                        // and relays replay the newest first
+                        if s.commits.get(&from).map_or(true, |(_, old)| *old <= at) {
+                            s.commits.insert(from, (c, at));
+                        }
                         self.pack(id, env);
                     }
                 }
@@ -514,7 +519,7 @@ impl Signer {
             return;
         }
         seats.sort_by_key(|seat| (*seat != self.me, self.late.get(seat), rank(&s.statement, *seat)));
-        let named = seats.iter().take(t).filter_map(|seat| Some((*seat, s.commits.get(seat)?.clone()))).collect();
+        let named = seats.iter().take(t).filter_map(|seat| Some((*seat, s.commits.get(seat)?.0.clone()))).collect();
         if let Ok(package) = Package::new(&named) {
             self.out.push(SignOut::Send(DipFrame::Package(package.encode())));
             self.on_package(package, env);

@@ -136,7 +136,7 @@ impl Desk {
             let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
             for frame in frames {
                 for to in (0..self.seats.len()).filter(|to| *to != from && on(to)) {
-                    self.seats[to].0.cmd_net_dip_frame(name, &frame).expect("ack");
+                    self.seats[to].0.cmd_net_dip_frame(name, &frame, now).expect("ack");
                 }
             }
             let frames = self.seats[from].0.dip.ext.sent.replace(Vec::new()).unwrap_or_default();
@@ -684,7 +684,7 @@ fn frames_are_dropped_while_diplomacy_is_off() {
     let _guard = rt.enter();
     let mut d = Desk::new(&[]);
     let frame = DipFrame::Round1([1; 32], vec![1; 40]).to_frame().expect("fits");
-    d.seats[0].0.cmd_net_dip_frame("b", &frame).expect("ack");
+    d.seats[0].0.cmd_net_dip_frame("b", &frame, 0).expect("ack");
     d.pass(400);
     assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (0, 0) && st.dao.sent == Some(Vec::new())));
     assert!(d.seats.iter().all(|(_, tmp)| find_store(tmp.path()).is_none()));

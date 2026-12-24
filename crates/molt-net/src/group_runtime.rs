@@ -3159,7 +3159,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
     me: &MemberId,
     seen: &mut SeenCiphertexts,
     sheets: &Sheets,
-    content: &str,
+    (content, created_at): (&str, u64),
 ) -> Ingest {
     // an exact re-delivery of a frame this node already consumed: turn
     // around before the ratchet is asked (a second decrypt is a wasted
@@ -3179,7 +3179,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
         }
         Err(_) => return Ingest::Opaque,
     };
-    // the carrier stamp stays out: it is publisher-chosen, and the
+    // the carrier stamp stays out of MLS: it is publisher-chosen, and the
     // concurrent-commit order is the digest alone (audit #9)
     let outcome = mls.decode(&wire);
     // consumed outcomes enter the dedup ring — their re-delivery can never
@@ -3318,7 +3318,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
         }
         MlsDecode::Dip(from, frame) => {
             sink.peer_seen(&from).await;
-            sink.dip_frame(&from, *frame).await;
+            sink.dip_frame(&from, *frame, created_at).await;
             Ingest::Nothing
         }
         // the two arms the mesh supervisor implements and this loop did not:
@@ -3394,7 +3394,7 @@ impl<L: OutboxLog, S: StateStore, K: EngineSink> crate::epoch_hold::HeldIngest<(
 {
     async fn ingest(&mut self, item: &mut (String, u64)) -> crate::epoch_hold::Held {
         use crate::epoch_hold::Held;
-        match ingest_one(self.mls, self.log, self.store, self.sink, self.me, self.seen, self.sheets, &item.0).await {
+        match ingest_one(self.mls, self.log, self.store, self.sink, self.me, self.seen, self.sheets, (&item.0, item.1)).await {
             Ingest::EngineGone | Ingest::Evicted => Held::Stop,
             Ingest::FutureEpoch => Held::Still,
             Ingest::Opaque => Held::Opaque,
@@ -3571,7 +3571,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                 if state.deaf.take().is_some() {
                     let _ = health.send(state.clone());
                 }
-                match ingest_one(&mls, &log, &store, &sink, &me, &mut seen, &sheets, &content).await {
+                match ingest_one(&mls, &log, &store, &sink, &me, &mut seen, &sheets, (&content, created_at)).await {
                     // nothing of this group decrypts here any more
                     Ingest::EngineGone | Ingest::Evicted => return,
                     // NOT counted yet, and not dropped. On 445 the epoch shows
@@ -6745,7 +6745,8 @@ mod tests {
             async fn ext_frame(&self, member: &MemberId, frame: crate::ext_frames::ExtFrame) {
                 self.1.lock().expect("sink").push((member.clone(), frame));
             }
-            async fn dip_frame(&self, member: &MemberId, frame: crate::dip_frames::DipFrame) {
+            async fn dip_frame(&self, member: &MemberId, frame: crate::dip_frames::DipFrame, at: u64) {
+                assert!(at > 0, "the carrier's stamp comes along");
                 self.2.lock().expect("sink").push((member.clone(), frame));
             }
         }

@@ -70,7 +70,7 @@ fn a_two_faced_coordinator_cannot_part_honest_seats() {
 /// Runs the world with every frame `lag` to `lag + jitter` seconds under way.
 fn slow(t: u16, n: u16, seed: u8, (lag, jitter): (u64, u64), skew: u64, secs: u64, all: bool) -> (Option<u64>, usize) {
     let mut w = World::new(t, n, seed);
-    let mut air: Vec<(u64, usize, u16, DipFrame)> = Vec::new();
+    let mut air: Vec<(u64, usize, u16, DipFrame, u64)> = Vec::new();
     let begin = w.now;
     while w.now < begin + secs {
         for s in 1..=usize::from(n) {
@@ -81,13 +81,13 @@ fn slow(t: u16, n: u16, seed: u8, (lag, jitter): (u64, u64), skew: u64, secs: u6
         }
         let (due, later): (Vec<_>, Vec<_>) = air.drain(..).partition(|f| f.0 <= w.now);
         air = later;
-        for (_, to, from, f) in due {
-            w.with(to, |k, env| k.frame(from, f, env));
+        for (_, to, from, f, sent) in due {
+            w.with(to, |k, env| k.frame(from, f, sent, env));
         }
         for to in 1..=usize::from(n) {
             while let Some((from, f)) = w.nodes[to - 1].inbox.pop_front() {
                 let j = if jitter == 0 { 0 } else { u64::from(w.rng.next_u32()) % (jitter + 1) };
-                air.push((w.now + lag + j, to, from, f));
+                air.push((w.now + lag + j, to, from, f, w.now));
             }
         }
         let enough = if all { w.nodes.iter().all(|x| !x.signed.is_empty()) } else { !w.signed().is_empty() };
@@ -358,4 +358,78 @@ fn a_late_seat_is_named_once_an_hour() {
     w.pass(4 * 3_600);
     let at: Vec<u64> = w.nodes[0].late.iter().map(|(seat, at)| { assert_eq!(*seat, 2); *at }).collect();
     assert!((2..=4).contains(&at.len()) && at.windows(2).all(|p| p[1] - p[0] >= 3_600), "{at:?}");
+}
+
+/// 3 of 4. `y` commits, `x` was away when the ask went out. Before the ask is
+/// repeated for `x`, `y` may start anew and lose its nonce.
+fn after_the_second_ask(restarts: bool) -> (u64, Vec<(u16, u64)>, usize) {
+    let mut w = World::new(3, 4, 18);
+    let lead = w.first_in_line();
+    let others: Vec<usize> = (1..=4).filter(|s| *s != lead).collect();
+    let (y, x, z) = (others[0], others[1], others[2]);
+    w.nodes[x - 1].signer = None;
+    w.nodes[z - 1].signer = None;
+    w.stale = true;
+    w.with(lead, |k, env| k.want(what(1), GEN, env));
+    w.with(y, |k, env| k.want(what(1), GEN, env));
+    w.settle();
+    w.pass(40);
+    if restarts {
+        fresh(&mut w, y);
+        w.with(y, |k, env| k.want(what(1), GEN, env));
+    }
+    fresh(&mut w, x);
+    w.with(x, |k, env| k.want(what(1), GEN, env));
+    let back = w.now;
+    while w.signed().is_empty() && w.now < back + 3_000 {
+        w.pass(5);
+    }
+    (w.now - back, w.nodes[lead - 1].late.clone(), w.nodes.iter().map(|n| n.faults.len()).sum())
+}
+
+#[test]
+fn a_seat_that_started_anew_answers_the_repeated_ask() {
+    let (without, with) = (after_the_second_ask(false), after_the_second_ask(true));
+    println!("(seconds, late, faults): {without:?}, with a restart {with:?}");
+    assert_eq!(with.2, 0, "nobody is blamed");
+    assert!(with.0 <= without.0 + 30 && with.1.is_empty(), "{with:?}");
+}
+
+/// Three of three: a seat commits, starts anew and commits again before the
+/// package. The older commitment may come last, as relays replay, and twice.
+/// With a clock that went back it is taken for the newer one: that costs time,
+/// but its nonce is gone, so nothing is signed with it and nobody is at fault.
+#[test]
+fn an_older_commitment_that_comes_last_costs_time_at_most() {
+    for (replayed, clock_back) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut w = World::new(3, 3, 6);
+        let lead = w.first_in_line();
+        let (y, x) = (lead % 3 + 1, (lead + 1) % 3 + 1);
+        w.with(lead, |k, env| k.want(what(1), GEN, env));
+        let ask = w.nodes[y - 1].inbox.iter().map(|(_, f)| f.clone()).find(|f| matches!(f, DipFrame::Ask(_))).expect("an ask");
+        w.nodes.iter_mut().for_each(|n| n.inbox.clear());
+        w.deliver(y, lead, ask.clone());
+        let old = (w.commit_of(y), if clock_back { w.now + 100 } else { w.now });
+        fresh(&mut w, y);
+        w.now += 10;
+        w.deliver(y, lead, ask.clone());
+        let new = (w.commit_of(y), w.now);
+        assert_ne!(old.0, new.0);
+        w.nodes.iter_mut().for_each(|n| n.inbox.clear());
+        let order = if replayed { [&new, &old, &new, &old] } else { [&old, &new, &old, &new] };
+        for (c, at) in order {
+            w.deliver_sent(lead, y, DipFrame::Commit(c.encode()), *at);
+        }
+        w.deliver(x, lead, ask);
+        w.settle();
+        assert_eq!((w.shares_sent(y), w.signed().len()), if clock_back { (0, 0) } else { (1, 1) }, "replayed: {replayed}");
+        let from = w.now;
+        w.want(1);
+        while w.signed().is_empty() && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("replayed: {replayed}, clock back: {clock_back}: signed after {} s", w.now - from);
+        assert_eq!(w.signed().len(), 1);
+        assert!(w.nodes.iter().all(|n| n.faults.is_empty()));
+    }
 }

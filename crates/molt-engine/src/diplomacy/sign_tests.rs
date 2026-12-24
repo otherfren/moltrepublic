@@ -163,7 +163,8 @@ impl World {
                 return;
             };
             let (from, frame) = self.nodes[seat - 1].inbox.pop_front().expect("one");
-            self.with(*seat, |k, env| k.frame(from, frame, env));
+            let now = self.now;
+            self.with(*seat, |k, env| k.frame(from, frame, now, env));
         }
     }
 
@@ -198,7 +199,11 @@ impl World {
     }
 
     fn deliver(&mut self, to: usize, from: usize, frame: DipFrame) {
-        self.with(to, |k, env| k.frame(u16::try_from(from).expect("small"), frame, env));
+        self.deliver_sent(to, from, frame, self.now);
+    }
+
+    fn deliver_sent(&mut self, to: usize, from: usize, frame: DipFrame, at: u64) {
+        self.with(to, |k, env| k.frame(u16::try_from(from).expect("small"), frame, at, env));
     }
 
     /// Seat `of` opens a session of its own, with its nonce to use as it likes.
