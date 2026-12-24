@@ -156,6 +156,9 @@ pub struct Invite {
     /// The digest of the partner's card; `None` on a link of ours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// On a link of ours: the DAO key its card names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// The seat that made or imported it.
     pub by: MemberId,
     /// Its clock, unix seconds.
@@ -383,7 +386,8 @@ impl Invite {
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
         let mut out = tagged("molt-dip-rec-invite-v1");
-        put_all(&mut out, &[rid, &self.token.0, self.card.as_deref().unwrap_or_default(), &self.by]);
+        let of = |s: &Option<String>| s.clone().unwrap_or_default();
+        put_all(&mut out, &[rid, &self.token.0, &of(&self.card), &of(&self.key), &self.by]);
         put_u64(&mut out, self.at);
         out
     }
@@ -502,7 +506,11 @@ impl DipRecord {
             }
             Self::Invite(i) => {
                 hex_ok("token", &i.token.0, 64)?;
-                i.card.as_ref().map_or(Ok(()), |c| hex_ok("card", c, 64))?;
+                match (&i.card, &i.key) {
+                    (Some(c), None) => hex_ok("card", c, 64)?,
+                    (None, Some(k)) => hex_ok("key", k, 64)?,
+                    _ => return Err("invite: a card or a key".to_string()),
+                }
                 seat_ok("by", &i.by, &i.sig)?;
             }
             Self::Mark(m) => {

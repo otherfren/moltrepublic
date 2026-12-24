@@ -60,7 +60,9 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         name: name.to_string(),
         state,
         fingerprint: fingerprint(&hex(2)),
-        new_fingerprint: None,
+        new_fingerprints: Vec::new(),
+        knows_old_key: false,
+        our_fingerprint: None,
         limit: LIMIT_DEFAULT,
         limit_ours: None,
         limit_theirs: None,
@@ -74,13 +76,14 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
         draft: id.to_string(),
         imported: true,
         fingerprint: fingerprint(&hex(3)),
+        our_fingerprint: None,
         common: vec!["wss://relay.example".to_string()],
         external: outside(name),
     }
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), key_trouble: None, key_shares: None, key_run: None, waits: vec![], card: true, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], card: true, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.
@@ -161,7 +164,7 @@ fn a_contact_card_shows_the_fingerprint_this_seat_computed() {
 #[test]
 fn a_new_key_of_a_known_partner_warns() {
     let mut known = contact(PEER, "Harbour", ContactState::VerifyAgain);
-    known.new_fingerprint = Some(fingerprint(&hex(3)));
+    known.new_fingerprints = vec![fingerprint(&hex(3))];
     let f = facts(vec![known], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
     let row = dressed(0, &vote(5, contact_op(PEER, 2, 3, "Harbour")), &f);
     assert!(row.notes_bad && row.notes.starts_with("New key of a known partner"), "{}", row.notes);
@@ -380,7 +383,7 @@ fn a_contact_offers_what_its_state_allows() {
 #[test]
 fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
-    c.new_fingerprint = Some("1 2".into());
+    c.new_fingerprints = vec!["1 2".into()];
     (c.limit_ours, c.limit_theirs) = (Some(2_000_000), Some(1_500_000));
     c.external = Some(outside("Mill"));
     let mut st = state(facts(vec![c], vec![], vec![]));

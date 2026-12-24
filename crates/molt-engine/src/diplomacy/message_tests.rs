@@ -23,7 +23,7 @@ pub(super) fn peer(d: &mut Dao) -> String {
 }
 
 /// Puts a text up; the payload of its card.
-fn put_up(d: &mut Dao, text: &str, reply_to: Option<&str>) -> Value {
+pub(super) fn put_up(d: &mut Dao, text: &str, reply_to: Option<&str>) -> Value {
     let to = peer(d);
     d.seat().cmd_diplomacy_message(to, Some(ExtText(text.into())), None, reply_to).expect("put up");
     let cards = d.seat().proposals.iter().filter(|(_, p)| p.payload["op"] == "message");

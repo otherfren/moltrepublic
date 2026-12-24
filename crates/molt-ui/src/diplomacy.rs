@@ -324,7 +324,7 @@ fn claims(l: &Lexicon, f: &Facts, fingerprint: &str) -> Option<(String, bool)> {
     let book = f.book.as_ref()?;
     let draft = book.drafts.iter().find(|d| d.fingerprint == fingerprint).map(|d| Some(&d.external));
     let known = || {
-        let fits = |c: &&ContactView| c.fingerprint == fingerprint || c.new_fingerprint.as_deref() == Some(fingerprint);
+        let fits = |c: &&ContactView| c.fingerprint == fingerprint || c.new_fingerprints.iter().any(|f| f == fingerprint);
         book.contacts.iter().find(fits).map(|c| c.external.as_ref())
     };
     let o = draft.or_else(known)?;
@@ -716,7 +716,7 @@ impl DiplomacyUi {
         }
         let c = self.contact(&self.chosen)?;
         let mut prints: Vec<_> = Some(&c.fingerprint).filter(|f| !f.is_empty()).map(|f| print(l.dp_fp, f)).into_iter().collect();
-        prints.extend(c.new_fingerprint.iter().map(|f| print(l.dp_fp_new, f)));
+        prints.extend(c.new_fingerprints.iter().map(|f| print(l.dp_fp_new, f)));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
         let mut notes: Vec<String> = (c.state == ContactState::Relink).then(|| l.dp_c_relink_why.to_string()).into_iter().collect();
         notes.extend(c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))));

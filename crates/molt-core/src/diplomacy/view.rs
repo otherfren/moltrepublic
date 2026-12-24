@@ -92,6 +92,10 @@ pub struct DraftView {
     pub imported: bool,
     /// Of its key, to compare with the number it reads out.
     pub fingerprint: String,
+    /// Of the key of ours it knows, where that is not the current one: the
+    /// number it asks us for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub our_fingerprint: Option<String>,
     /// Its relays that two of our seats reach.
     pub common: Vec<String>,
     /// Its own words.
@@ -130,10 +134,19 @@ pub struct ContactView {
     pub state: ContactState,
     /// The fingerprint of its key we voted on.
     pub fingerprint: String,
-    /// The fingerprint of its new key, on
-    /// [`ContactState::VerifyAgain`].
+    /// The fingerprint of each new key it told of, on
+    /// [`ContactState::VerifyAgain`]. More than one: somebody else has its old
+    /// key, and only the partner can say which is right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_fingerprints: Vec<String>,
+    /// The partner still knows our key before the current one: it has to compare
+    /// and vote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub knows_old_key: bool,
+    /// As [`DraftView::our_fingerprint`]. A new key of ours it compares by
+    /// [`ContactsView::own_fingerprint`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_fingerprint: Option<String>,
+    pub our_fingerprint: Option<String>,
     /// Bytes per message both DAOs agreed on.
     pub limit: u32,
     /// What ours voted for, while it is not agreed.
@@ -166,6 +179,10 @@ pub struct ContactsView {
     /// The key's fingerprint: what a partner asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_fingerprint: Option<String>,
+    /// Of our key before, while a link made with it is open: what a partner that
+    /// got this link asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_fingerprint: Option<String>,
     /// What keeps this seat out of the next key, until its member ends it
     /// ([`crate::Command::DiplomacyKeyRestart`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,9 +460,9 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
-            new_fingerprint: None, limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
+            new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
-        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), common: vec![], external };
+        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {
             assert!(!shown.contains(&t) && !shown.contains(&hidden), "{shown}");
         }

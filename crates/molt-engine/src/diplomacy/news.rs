@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use molt_core::diplomacy::ModeValue;
+use molt_core::diplomacy::{ModeValue, Said};
 use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{ProposalState, Surface};
 use molt_net::dip_frames::Hash;
@@ -18,12 +18,12 @@ use crate::State;
 
 impl State {
     /// The DAOs that came by a link and are no contacts.
-    fn dip_drafts(&self, o: &Open<Diplomacy>) -> Vec<(String, Signed)> {
+    pub(super) fn dip_drafts(&self, o: &Open<Diplomacy>) -> Vec<(String, Signed)> {
         let (g, ix) = (self.dip_group(), o.shelf.index());
         // the card of one we ended stays until it knows
         let linked = |pk: &str| ix.links.iter().chain(&ix.taken).any(|r| came_by(o, pk, &hex::encode(r)));
-        let ours = |pk: &str| g.contacts.iter().any(|(_, c)| self.dip_says(o, c, pk) || self.dip_announced(o, c).as_deref() == Some(pk));
-        let known = |pk: &str| ours(pk) || g.ended.iter().any(|e| e.contact.pk == pk) && !linked(pk);
+        let ours = |pk: &str| g.contacts.iter().any(|(_, c)| self.dip_cards(o, c, pk));
+        let known = |pk: &str| ours(pk) || g.live(pk).is_some() || g.ended.iter().any(|e| e.contact.pk == pk) && !linked(pk);
         cards(o).filter(|(pk, _)| !known(pk)).collect()
     }
 
@@ -61,8 +61,11 @@ impl State {
             let Some(conn) = self.dip_conn(o, c) else { continue };
             if let Some(root) = ix.separates_of(&conn).next().filter(|_| !open("separate", "peer", &c.peer)) {
                 add(root, PartnerNews::Ended, c.peer.clone());
-            } else if let Some((root, key)) = ix.rekey_of(&conn).zip(self.dip_announced(o, c)) {
-                if !open("contact", "pk", &key) {
+                continue;
+            }
+            for key in self.dip_announced(o, c).iter().filter(|k| !open("contact", "pk", k)) {
+                let says = |r: &&Hash| ix.inbound(r).is_some_and(|t| t.said.from() == c.pk && matches!(t.said.said(), Said::Rekey { key: k, .. } if k == key));
+                if let Some(root) = ix.rekeys_of(&conn).find(says) {
                     add(root, PartnerNews::Key, c.peer.clone());
                 }
             }

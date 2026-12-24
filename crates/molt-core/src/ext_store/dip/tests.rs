@@ -90,7 +90,7 @@ fn inbox_key() -> InboxKey {
 }
 
 fn invite() -> Invite {
-    Invite { token: MemberSecret(h("5e")), card: None, by: b(), at: 7, sig: sig("ee") }
+    Invite { token: MemberSecret(h("5e")), card: None, key: Some(h("4e")), by: b(), at: 7, sig: sig("ee") }
 }
 
 fn mark() -> DipMark {
@@ -171,7 +171,7 @@ fn diplomacy_record_bytes_are_pinned() {
         format!("{{\"kind\":\"arrival\",\"digest\":\"{dig}\",\"via\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"),
         format!("{{\"kind\":\"receipt\",\"digest\":\"{dig}\",\"side\":\"theirs\",\"sig\":\"{e}\"}}"),
         format!("{{\"kind\":\"inbox_key\",\"epoch\":3,\"secret\":\"{secret}\",\"basis\":\"{}\",\"by\":\"b\",\"sig\":\"{e}\"}}", h("ba")),
-        format!("{{\"kind\":\"invite\",\"token\":\"{secret}\",\"by\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"),
+        format!("{{\"kind\":\"invite\",\"token\":\"{secret}\",\"key\":\"{}\",\"by\":\"b\",\"at\":7,\"sig\":\"{e}\"}}", h("4e")),
         format!(
             "{{\"kind\":\"mark\",\"root\":\"{d}\",\"by\":\"b\",\"n\":9,\"stored\":true,\"sent\":{{\"k\":2,\"at\":7}},\
              \"released\":false,\"held_gen\":4,\"sig\":\"{e}\"}}"
@@ -211,12 +211,12 @@ fn diplomacy_signed_bytes_are_pinned() {
     );
     assert_eq!(
         invite().signed_bytes(RID),
-        [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), "", "b"]), u(7)].concat()
+        [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), "", &h("4e"), "b"]), u(7)].concat()
     );
     let by_link = Arrival { invite: Some(h("ab")), ..arrival() };
     assert!(by_link.signed_bytes(RID).ends_with(&[u(7), l(&h("ab"))].concat()));
-    let theirs = Invite { card: Some(h("ca")), ..invite() };
-    assert_eq!(theirs.signed_bytes(RID), [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), &h("ca"), "b"]), u(7)].concat());
+    let theirs = Invite { card: Some(h("ca")), key: None, ..invite() };
+    assert_eq!(theirs.signed_bytes(RID), [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), &h("ca"), "", "b"]), u(7)].concat());
     let head = |n: u8| [ls(&["molt-dip-rec-mark-v1", RID, &h("dd"), "b"]), u(9), vec![1], vec![n, 0, 0, 0]].concat();
     assert_eq!(mark().signed_bytes(RID), [head(1), u(2), u(7), vec![0], u(4)].concat());
     let unsent = DipMark { sent: None, ..mark() };
@@ -294,7 +294,10 @@ fn a_bad_diplomacy_record_is_refused() {
         DipRecord::InboxKey(InboxKey { secret: MemberSecret(String::new()), ..inbox_key() }),
         DipRecord::InboxKey(InboxKey { basis: String::new(), ..inbox_key() }),
         DipRecord::Arrival(Arrival { invite: Some(String::new()), ..arrival() }),
-        DipRecord::Invite(Invite { card: Some(String::new()), ..invite() }),
+        DipRecord::Invite(Invite { card: Some(String::new()), key: None, ..invite() }),
+        DipRecord::Invite(Invite { card: Some(h("ca")), ..invite() }),
+        DipRecord::Invite(Invite { key: None, ..invite() }),
+        DipRecord::Invite(Invite { key: Some(String::new()), ..invite() }),
         DipRecord::Invite(Invite { token: MemberSecret(h("5E")), ..invite() }),
         DipRecord::Mark(DipMark { root: String::new(), ..mark() }),
     ];

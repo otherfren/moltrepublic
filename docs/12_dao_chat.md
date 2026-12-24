@@ -275,8 +275,16 @@ released like a message (1.4).
 - **Planned renewal.** The old key tells partners of the new one. Each partner
   compares the new key's number and votes; until then the connection goes on with the
   old key.
+- **How long an old key speaks.** Ours stays for links still open and partners
+  that have not answered, 30 days at most; then both end visibly. A link made with
+  the old key after the change is refused. A partner's old key counts for 14 days
+  from our first confirmation to its new one, after that only for what our DAO
+  signed a receipt for.
+- **Several new keys.** Up to four announced keys of a partner stand beside each
+  other. More than one means that somebody else has its old key. The vote decides;
+  then the partner is met by the card of the key voted on.
 - **Stolen key.** The old key signs nothing from that vote on and cannot vouch for
-  the new one. The contact says so: end the connection, then connect anew. Until
+  the new one. Open links end at once. The contact says so: end the connection, then connect anew. Until
   then no message and no limit can be proposed to that partner. A message decided
   before cannot be sent; propose it again on the new connection.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
@@ -295,7 +303,8 @@ released like a message (1.4).
    than the link. The proposer types the number of the partner's key; a mismatch
    refuses the proposal. Every voter sees the partner's number as their own seat
    computed it. Each DAO checks the other's, in any order; renewing the own key
-   changes no partner's number.
+   changes no partner's number. While a link or a partner still knows our key
+   before, its number is shown as well: that is the one this partner asks for.
 4. **Vote.** The proposer gives the name the members use. The partner's own name
    and description are only shown, marked as external.
 5. **Active** once both DAOs have voted and heard of each other's decision.
@@ -331,7 +340,9 @@ released like a message (1.4).
 ### Size limit
 
 Each DAO votes for a number from 1 KB to 50 MB. While the numbers differ, the
-last agreed one holds and both sides see both.
+last agreed one holds and both sides see both. No limit is in force that we did
+not vote for. A number not yet agreed may be voted on again. From 14
+days after the agreement nothing larger is taken in.
 
 ### Separation
 
@@ -433,8 +444,11 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   few seats online, is switched off, or refused the message.
 - A receipt says that the partner's DAO signed for having stored the message, not
   that anybody read it or still has it.
-- Delivery is at least once. After a key renewal a message can in rare cases show
-  up twice.
+- Delivery is at least once.
+- After a branch choice our key's shares can be gone while the partner still knows
+  that key. The contact then says connect anew.
+- Somebody with a partner's old key can announce false new keys until we voted on
+  the true one. Only the number tells them apart.
 - Accepted risk: a block can rarely be displaced after sending. The partner then
   holds a validly signed message the chain no longer carries. A message may also
   leave just before a separation takes effect.

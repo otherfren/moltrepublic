@@ -241,14 +241,9 @@ impl Index {
         self.separates.get(conn).into_iter().flatten()
     }
 
-    /// The partner's newest limit.
-    pub(super) fn limit_of(&self, conn: &str) -> Option<&Hash> {
-        self.limits.get(conn)?.last().map(|(_, id)| id)
-    }
-
-    /// The partner's newest word on a new key.
-    pub(super) fn rekey_of(&self, conn: &str) -> Option<&Hash> {
-        self.rekeys.get(conn)?.last().map(|(_, id)| id)
+    /// The newest limit that this key of the partner's said.
+    pub(super) fn limit_of(&self, conn: &str, from: &str) -> Option<&Hash> {
+        self.limits.get(conn)?.iter().rev().map(|(_, id)| id).find(|id| self.inbound(id).is_some_and(|t| t.said.from() == from))
     }
 
     /// Our confirms that name this nonce of ours, the newest last.
@@ -308,9 +303,9 @@ impl Index {
         self.own_messages.get(id)
     }
 
-    /// Our newest limit on this connection, as signed.
-    pub(super) fn own_limit(&self, conn: &str) -> Option<&Hash> {
-        self.own_limits.get(conn)?.last().map(|(_, id)| id)
+    /// Our limits on this connection, as signed.
+    pub(super) fn own_limits(&self, conn: &str) -> impl Iterator<Item = &Hash> {
+        self.own_limits.get(conn).into_iter().flatten().map(|(_, id)| id)
     }
 
     /// Our word on this connection of a new key of ours.
@@ -318,7 +313,11 @@ impl Index {
         self.own_rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
     }
 
-    /// The partner's word on this connection of new keys.
+    pub(super) fn all_own_rekeys(&self) -> impl Iterator<Item = &Hash> {
+        self.own_rekeys.values().flatten().map(|(_, id)| id)
+    }
+    /// The partner's word on this connection of new keys, the lowest number
+    /// first.
     pub(super) fn rekeys_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {
         self.rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
     }

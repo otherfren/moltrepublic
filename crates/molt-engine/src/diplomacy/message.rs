@@ -82,7 +82,7 @@ impl State {
         if self.dip_ended_by_partner(o, c) {
             return Err(refused(DiplomacyRefusal::EndedByPartner));
         }
-        if self.dip_lost(o, c) {
+        if self.dip_relinks(o, c) {
             return Err(refused(DiplomacyRefusal::Relink));
         }
         if !self.dip_link(o, c).active {
@@ -216,7 +216,7 @@ impl State {
             Some(_) => MessageState::Signing,
         };
         let waits = match state {
-            MessageState::Settling | MessageState::Held | MessageState::Signing if self.dip_lost(o, party.contact()) => {
+            MessageState::Settling | MessageState::Held | MessageState::Signing if self.dip_relinks(o, party.contact()) => {
                 vec![wait(WaitReason::Relink, Vec::new(), None)]
             }
             MessageState::Signing => self.dip_sign_wait().into_iter().collect(),

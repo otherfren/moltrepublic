@@ -1013,7 +1013,7 @@ fn laden(o: &mut crate::ext_store::Open<Diplomacy>, p: &Ghost, n: u64, seats: &[
         }
         2 => (statement("11"), String::new()),
         3 => (receipt(Side::Theirs), String::new()),
-        4 => (DipRecord::Invite(Invite { token: MemberSecret(id.clone()), card: Some(id.clone()), by: seat.clone(), at, sig: sig.clone() }), seat),
+        4 => (DipRecord::Invite(Invite { token: MemberSecret(id.clone()), card: Some(id.clone()), key: Some(id.clone()), by: seat.clone(), at, sig: sig.clone() }), seat),
         5 => {
             let c = DipContent {
                 id: id.clone(), peer: "f".repeat(16), reply_to: Some(id.clone()), salt: id.clone(), text: Some(ExtText(text)), json: None,

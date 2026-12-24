@@ -489,7 +489,7 @@ impl State {
                 Party::Live(id, _) => self.dip_gate(id) == Gate::Due,
                 Party::Ended(_) => self.dip_lingers(o, p, now),
             };
-            let Some(theirs) = self.dip_card_of(o, c).filter(|t| heard && now < t.card.inbox_not_after) else { continue };
+            let Some(theirs) = self.dip_card_of(o, c, now).filter(|_| heard) else { continue };
             let link = self.dip_link(o, c);
             let Some(nonce) = link.peer_nonce.clone().map(MemberSecret).or_else(|| token_to(o, &c.pk).filter(|_| p.is_live())) else {
                 continue;
