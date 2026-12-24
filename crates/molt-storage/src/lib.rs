@@ -239,7 +239,7 @@ const WIKI_DRAFT_SEGMENT: u64 = u64::MAX - 12;
 const CHAIN_LOCK_SEGMENT: u64 = u64::MAX - 13;
 /// The lowest reserved marker — a log file numbered at or above it is
 /// ignored (see [`list_sorted`]).
-const RESERVED_SEGMENT_FLOOR: u64 = dao_key::MARK_SEGMENT;
+const RESERVED_SEGMENT_FLOOR: u64 = ext_files::CHECKS_SEGMENT;
 /// Epochs whose own MLS generation mark is kept (delivery guarantee §16).
 const OWN_MARK_EPOCHS: usize = 4;
 /// B7: this seat's sealing-lock promises (`docs_archive/chain/chain_lock_design.md`
@@ -1107,6 +1107,11 @@ fn restrict_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+thread_local! {
+    /// Test seam ([`StorageHandle::__fail_next_sync`]).
+    pub(crate) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn write_atomic(ws_dir: &Path, rel: &str, bytes: &[u8], mode_600: bool) -> Result<(), StorageError> {
     let tmp_dir = ws_dir.join("tmp");
     fs::create_dir_all(&tmp_dir)?;
@@ -1136,6 +1141,9 @@ fn write_atomic(ws_dir: &Path, rel: &str, bytes: &[u8], mode_600: bool) -> Resul
     // loss can undo the rename even though the data blocks were synced. A
     // FAILED barrier is an error, not a swallowed success — the chain
     // commit's durability promise rests on it (review 2026-08-25 S9)
+    if FAIL_SYNC.with(|f| f.replace(false)) {
+        return Err(StorageError::Corrupt("the folder did not sync".to_string()));
+    }
     if let Some(parent) = target.parent() {
         File::open(parent)?.sync_all()?;
     }
@@ -7712,10 +7720,11 @@ mod tests {
     /// number is ignored, never the active segment.
     #[test]
     fn segment_floor_ignores_the_reserved_markers() {
-        assert_eq!(RESERVED_SEGMENT_FLOOR, dao_key::MARK_SEGMENT);
+        assert_eq!(RESERVED_SEGMENT_FLOOR, ext_files::CHECKS_SEGMENT);
         const {
             assert!(
-                dao_key::MARK_SEGMENT < ext_files::KEYS_SEGMENT
+                ext_files::CHECKS_SEGMENT < dao_key::MARK_SEGMENT
+                    && dao_key::MARK_SEGMENT < ext_files::KEYS_SEGMENT
                     && ext_files::KEYS_SEGMENT < ext_files::RECORD_SEGMENT
                     && ext_files::RECORD_SEGMENT < ext_files::INDEX_SEGMENT
                     && ext_files::INDEX_SEGMENT < branch::BRANCH_SEGMENT

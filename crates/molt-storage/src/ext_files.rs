@@ -31,7 +31,11 @@ pub(crate) const RECORD_SEGMENT: u64 = u64::MAX - 16;
 /// AAD segment marker of the keys file.
 pub(crate) const KEYS_SEGMENT: u64 = u64::MAX - 17;
 
+/// AAD segment marker of the checks file.
+pub(crate) const CHECKS_SEGMENT: u64 = u64::MAX - 19;
+
 const INDEX_FILE: &str = "index.state";
+const CHECKS_FILE: &str = "checks.state";
 const KEYS_FILE: &str = "keys.state";
 const INDEX_TAG: &[u8] = b"molt-ext-index-v1";
 /// Header, nonce and AEAD tag around one frame's plaintext.
@@ -41,6 +45,8 @@ const FRAME_EXTRA: usize = FRAME_HEADER_LEN + NONCE_LEN + 16;
 pub const INDEX_CAP: u64 = 32 * 1024 * 1024;
 /// The largest keys file.
 pub const KEYS_CAP: u64 = 64 * 1024;
+/// The largest checks file.
+pub const CHECKS_CAP: u64 = 8 * 1024 * 1024;
 #[allow(clippy::as_conversions)] // usize -> u64 in const context is lossless
 const RECORD_CAP: u64 = (RECORD_MAX + FRAME_EXTRA) as u64;
 
@@ -276,6 +282,32 @@ impl OpenedWorkspace {
         }
         self.write_ext(&rel, "store keys", KEYS_SEGMENT, KEYS_CAP, keys)
     }
+
+    /// What this seat's check of client text keeps, opaque here; `None` when
+    /// there is none. Beside the index: neither its size nor an older build
+    /// knows of it.
+    ///
+    /// # Errors
+    /// Over its bound, unreadable, or it does not authenticate.
+    pub fn read_ext_checks(&self, book: Book) -> Result<Option<Vec<u8>>, StorageError> {
+        self.read_ext(&rel(book, CHECKS_FILE), CHECKS_SEGMENT, CHECKS_CAP)
+    }
+
+    /// Rewrites the checks file.
+    ///
+    /// # Errors
+    /// The old one still stands. A fault after the new one took its place is
+    /// none: a restart reads the new one.
+    pub fn write_ext_checks(&self, book: Book, plain: &[u8]) -> Result<(), StorageError> {
+        let rel = rel(book, CHECKS_FILE);
+        self.write_ext(&rel, "store checks", CHECKS_SEGMENT, CHECKS_CAP, plain).or_else(|e| {
+            if self.read_ext_checks(book).is_ok_and(|now| now.as_deref() == Some(plain)) {
+                tracing::warn!(file = %rel, error = %e, "store_file=unsynced");
+                return Ok(());
+            }
+            Err(e)
+        })
+    }
 }
 
 /// One job for the writer thread.
@@ -337,6 +369,44 @@ impl StorageHandle {
     /// As there, or the writer is gone.
     pub fn reset_ext_blocking(&self, book: Book) -> Result<(), StorageError> {
         self.ext_blocking(move |ws| ws.reset_ext(book))
+    }
+
+    /// [`OpenedWorkspace::write_ext_checks`] without waiting; `done` is called
+    /// on the writer thread once the outcome is there. `None`: not queued.
+    pub fn save_ext_checks(
+        &self,
+        book: Book,
+        plain: Vec<u8>,
+        done: impl FnOnce() + Send + 'static,
+    ) -> Option<Receiver<Result<(), StorageError>>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let req = Request(Box::new(move |ws| {
+            let _ = tx.send(ws.write_ext_checks(book, &plain));
+            done();
+        }));
+        self.try_queue(WriterMsg::ExtFiles(req), "store checks save").then_some(rx)
+    }
+
+    /// Test seam: the checks file after the queued writes.
+    #[doc(hidden)]
+    pub fn __ext_checks_on_disk(&self, book: Book) -> Result<Option<Vec<u8>>, StorageError> {
+        self.ext_blocking(move |ws| ws.read_ext_checks(book))
+    }
+
+    /// Test seam: the writer stops until the returned end is dropped.
+    #[doc(hidden)]
+    pub fn __hold_writer(&self) -> std::sync::mpsc::Sender<()> {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let _ = self.tx.send(WriterMsg::ExtFiles(Request(Box::new(move |_| {
+            let _ = rx.recv();
+        }))));
+        tx
+    }
+
+    /// Test seam: the next write takes its place and then fails.
+    #[doc(hidden)]
+    pub fn __fail_next_sync(&self) {
+        let _ = self.tx.send(WriterMsg::ExtFiles(Request(Box::new(|_| crate::FAIL_SYNC.with(|f| f.set(true))))));
     }
 
     /// Test seam: the wake keys as they are on the disk after the queued

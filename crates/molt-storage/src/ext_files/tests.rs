@@ -297,3 +297,23 @@ async fn the_writer_thread_serves_the_store() {
     assert!(after.apply_ext_blocking(B, ExtChange::default()).is_err());
     assert!(!dir.join("consulate").join(INDEX_FILE).exists());
 }
+
+/// After the rename a restart reads the new file: that is no refusal.
+#[test]
+fn a_checks_write_is_refused_only_while_the_old_file_stands() {
+    let w = make();
+    assert_eq!(w.ws.read_ext_checks(B).expect("read"), None);
+    w.ws.write_ext_checks(B, b"one").expect("written");
+    crate::FAIL_SYNC.with(|f| f.set(true));
+    w.ws.write_ext_checks(B, b"two").expect("in place");
+    assert_eq!(w.ws.read_ext_checks(B).expect("read").as_deref(), Some(&b"two"[..]));
+    let tmp = w.ws.dir().join("tmp");
+    fs::remove_dir_all(&tmp).expect("gone");
+    fs::write(&tmp, b"").expect("no folder");
+    assert!(w.ws.write_ext_checks(B, b"three").is_err());
+    assert_eq!(w.ws.read_ext_checks(B).expect("read").as_deref(), Some(&b"two"[..]));
+    fs::remove_file(&tmp).expect("gone");
+    // a damaged index takes the store, not the check's word
+    w.ws.reset_ext(B).expect("reset");
+    assert!(w.ws.read_ext_checks(B).expect("read").is_some());
+}
