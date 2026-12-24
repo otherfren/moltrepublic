@@ -350,6 +350,8 @@ mod tests {
             about: None,
             by: None,
             preview: None,
+            check: None,
+            withheld: false,
             external: Some(External {
                 untrusted: true,
                 via_key: "0123".into(),
@@ -375,6 +377,45 @@ mod tests {
         }
         for guide in [crate::INSTRUCTIONS, crate::WAKE_SKILL] {
             assert!(guide.contains("`external`"), "the rule is in every guide");
+        }
+    }
+
+    /// What quotes a client, or may, leaves no text in the call log, also
+    /// once the check let it pass.
+    #[test]
+    fn no_text_of_a_request_reaches_the_call_log() {
+        let mark = "zebra-marker text";
+        let line = |tool: &str, args: Value, reply: Value| {
+            let body = Ok(reply.to_string());
+            let e = crate::call_log::entry(Scope::Seat, tool, &args, crate::call_log::Ended::Done(&body), 1);
+            serde_json::to_string(&e).expect("json")
+        };
+        let ack = json!({ "reply": "ack" });
+        let thread = json!({ "kind": "topic", "name": "request:0123" });
+        for (tool, args) in [
+            ("consulate_list", json!({ "search": mark })),
+            ("consulate_answer", json!({ "request": "a", "text": mark, "json": mark })),
+            ("consulate_send", json!({ "key": "a", "text": mark, "json": mark })),
+            ("chat_send", json!({ "body": mark, "channel": thread })),
+            ("chat_send", json!({ "body": mark, "channel": { "kind": "patch", "id": 1 } })),
+            ("approve", json!({ "proposal_id": 1, "note": mark })),
+            ("decline", json!({ "proposal_id": 1, "note": mark })),
+            ("withdraw", json!({ "proposal_id": 1, "note": mark })),
+        ] {
+            let l = line(tool, args.clone(), ack.clone());
+            assert!(!l.contains("zebra") && l.contains(crate::call_log::REDACTED), "{tool} {l}");
+        }
+        let group = line("chat_send", json!({ "body": "a word to all" }), ack);
+        assert!(group.contains("a word to all"), "{group}");
+        for (tool, reply) in [
+            ("consulate_read", json!({ "reply": "consulate_item", "text": mark, "json": mark, "preview": mark, "versions": [{ "text": mark }] })),
+            ("consulate_list", json!({ "reply": "consulate_list", "rows": [{ "id": "a", "preview": mark, "external": { "text": mark } }] })),
+            ("read_state", json!({ "reply": "read_state", "surface": "chat", "applied": [{ "id": "x", "body": mark, "external": true }, { "id": "y", "body": "a word to all" }] })),
+            ("read_ui_state", json!({ "reply": "ui_state", "chat_last": [mark] })),
+        ] {
+            let l = line(tool, json!({}), reply);
+            assert!(!l.contains("zebra"), "{tool} {l}");
+            assert_eq!(l.contains("a word to all"), tool == "read_state", "{l}");
         }
     }
 

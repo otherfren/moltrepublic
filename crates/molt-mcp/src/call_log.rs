@@ -36,12 +36,47 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("*", "secret"),
     ("*", "link"),
     ("vault_seal", "text"),
+    // what a client wrote, or what may quote it
+    ("consulate_list", "search"),
+    ("consulate_answer", "text"),
+    ("consulate_answer", "json"),
+    ("consulate_send", "text"),
+    ("consulate_send", "json"),
+    ("approve", "note"),
+    ("decline", "note"),
+    ("withdraw", "note"),
 ];
 
 /// `(reply, field)`: the answer field never reaches the log; the `"*"`
 /// argument rules apply to answers as well.
-const REDACT_ANSWER: &[(&str, &str)] =
-    &[("vault_text", "text"), ("session", "notice"), ("consulate_list", "external"), ("consulate_item", "external")];
+const REDACT_ANSWER: &[(&str, &str)] = &[
+    ("vault_text", "text"),
+    ("session", "notice"),
+    ("consulate_list", "external"),
+    ("consulate_list", "preview"),
+    ("consulate_item", "external"),
+    ("consulate_item", "preview"),
+    ("consulate_item", "text"),
+    ("consulate_item", "json"),
+    ("consulate_item", "versions"),
+    ("ui_state", "chat_last"),
+];
+
+/// A chat post into a request's thread or a card's, which may quote a client.
+fn may_quote(tool: &str, args: &Value) -> bool {
+    let channel = args.get("channel");
+    let at = |key: &str| channel.and_then(|c| c.get(key)).and_then(Value::as_str).unwrap_or_default();
+    tool == "chat_send" && (at("kind") == "patch" || at("name").trim_start().starts_with("request:"))
+}
+
+/// The chat rows the engine marks as being about a client's text go whole.
+fn drop_external_rows(v: &mut Value) {
+    for row in v.get_mut("applied").and_then(Value::as_array_mut).into_iter().flatten() {
+        if row.get("external") == Some(&Value::Bool(true)) {
+            *row = Value::String(REDACTED.to_string());
+        }
+    }
+}
 
 /// Answer fields that hold user documents or proposal payloads: their keys
 /// are content (a header key named `token`), so no rule applies inside.
@@ -322,11 +357,16 @@ pub(crate) enum Ended<'a> {
 pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at_ms: u64) -> McpLogEntry {
     let mut found = Vec::new();
     let mut args = args.clone();
+    let quotes = may_quote(tool, &args);
     let def = crate::tools().into_iter().find(|t| t.name == tool);
     let parsed = def.as_ref().is_some_and(|d| (d.build)(&args).is_ok());
     match (&ended, def) {
         (Ended::Done(_), Some(d)) if parsed => redact_args(tool, &mut args, &(d.schema)(), true, &mut found),
         _ => keys_only(&mut args, &mut found),
+    }
+    if let (true, Some(body)) = (quotes, args.get_mut("body")) {
+        collect_strings(body, &mut found);
+        *body = Value::String(REDACTED.to_string());
     }
     let (outcome, text) = match ended {
         Ended::Refused(msg) => (McpOutcome::Refused, msg),
@@ -342,6 +382,7 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
             Ok(mut v) if outcome == McpOutcome::Ok => {
                 count = count_of(&v);
                 let reply = v.get("reply").and_then(Value::as_str).unwrap_or_default().to_string();
+                drop_external_rows(&mut v);
                 redact_answer(&reply, &mut v, &mut found);
                 serde_json::to_string(&v).unwrap_or_default()
             }
