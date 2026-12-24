@@ -214,7 +214,7 @@ fn a_restore_without_the_capability_is_refused() {
 // --- bytes ------------------------------------------------------------------
 
 /// The cut, vote and founding bytes of a republic without the feature, as
-/// v0.1.16 makes them.
+/// v0.2.0 makes them.
 #[test]
 fn a_republic_without_it_keeps_its_bytes() {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);

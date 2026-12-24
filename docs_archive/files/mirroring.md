@@ -157,7 +157,7 @@ never restarts). Fed by two sources:
    whole-series job absorbs it.
 
 Either want of one seat for one series is taken up at most once per 30 s
-(`WANT_REST_SECS`, v0.1.16); an asker's own repeat comes later than that.
+(`WANT_REST_SECS`, v0.2.0); an asker's own repeat comes later than that.
 
 Pace (`molt_net::trickle`): one kind-447 event per
 `mirror_publish_interval_secs` (default 15, at least 1), and only while

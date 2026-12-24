@@ -2218,7 +2218,7 @@ Pins: `net::delivery::catch_up_status_tests::{a_catch_up_reads_as_progress_in_st
 a_peer_catching_up_on_ours_reads_in_its_seat_row}`,
 `molt-mcp` `catch_up_progress_is_described_at_status_and_seat_only`.
 
-## 29. What a peer or a relay may make a seat keep (v0.1.16)
+## 29. What a peer or a relay may make a seat keep (v0.2.0)
 
 **Positions.** A stream position is refused above 2^40
 (`STREAM_POS_MAX`), and position 0 names nothing. The bound holds for an

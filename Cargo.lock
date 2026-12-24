@@ -5363,7 +5363,7 @@ dependencies = [
 
 [[package]]
 name = "molt-app"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5387,7 +5387,7 @@ dependencies = [
 
 [[package]]
 name = "molt-config"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.2.17",
  "molt-core",
@@ -5398,7 +5398,7 @@ dependencies = [
 
 [[package]]
 name = "molt-core"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -5415,7 +5415,7 @@ dependencies = [
 
 [[package]]
 name = "molt-daokey"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "frost-core",
@@ -5434,7 +5434,7 @@ dependencies = [
 
 [[package]]
 name = "molt-engine"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5473,7 +5473,7 @@ dependencies = [
 
 [[package]]
 name = "molt-mcp"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "http",
@@ -5497,7 +5497,7 @@ dependencies = [
 
 [[package]]
 name = "molt-net"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "arti-client",
  "base64 0.22.1",
@@ -5545,7 +5545,7 @@ dependencies = [
 
 [[package]]
 name = "molt-storage"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -5576,7 +5576,7 @@ dependencies = [
 
 [[package]]
 name = "molt-treasury"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "ciphersuite",
  "dalek-ff-group 0.5.0",
@@ -5596,7 +5596,7 @@ dependencies = [
 
 [[package]]
 name = "molt-ui"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -5631,7 +5631,7 @@ dependencies = [
 
 [[package]]
 name = "molt-ui-window"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "slint",
  "slint-build",
@@ -5639,7 +5639,7 @@ dependencies = [
 
 [[package]]
 name = "molt-vault"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
