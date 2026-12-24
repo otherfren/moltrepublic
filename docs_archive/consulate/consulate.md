@@ -22,8 +22,7 @@ participating instance.
 
 **Scope:** requests from clients, and messages the DAO sends to a client on its
 own. Messages between DAOs are
-[Diplomacy](../diplomacy/diplomacy.md); commissioning other DAOs is out of scope. The
-Consulate is built first.
+[Diplomacy](../diplomacy/diplomacy.md); commissioning other DAOs is out of scope.
 
 ## Decided
 
@@ -141,10 +140,7 @@ Consulate is built first.
 - A client may confirm an entry of its queue. It then leaves the queue, stays
   readable until the retention period ends, and members see it as fetched.
 
-## Proposed design
-
-Technical proposals for review. The starting values of the rate limits are
-proposals too.
+## Design
 
 ### State
 
