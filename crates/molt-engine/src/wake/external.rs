@@ -48,6 +48,20 @@ impl Budget {
         if self.last / DAY == now / DAY { self.count } else { 0 }
     }
 
+    /// The saved count did not read: nothing more on that UTC day.
+    pub(crate) fn unreadable(now: u64) -> Self {
+        Self { last: now, count: u64::MAX }
+    }
+
+    pub(crate) fn is_unreadable(self, now: u64) -> bool {
+        self.used(now) == u64::MAX
+    }
+
+    /// Whether it counts that UTC day.
+    pub(crate) fn is_of(self, now: u64) -> bool {
+        self.used(now) > 0
+    }
+
     pub(crate) fn admits(self, now: u64, rest: u64, max: u64) -> bool {
         // a clock set back does not hold the wake for longer than the day
         let rested = self.last == 0 || self.last > now || now - self.last >= rest;
@@ -124,7 +138,7 @@ impl State {
     pub(super) fn external_due(&mut self, now: u64) -> bool {
         let s = &self.session.settings;
         let (rest, max) = (s.wake_external_min_interval_secs, s.wake_external_daily_max);
-        if !self.wake.pending.contains(EXTERNAL_REASON) || !self.wake.budget.admits(now, rest, max) {
+        if !self.wake.pending.contains(EXTERNAL_REASON) || now < self.wake.external_failed.1 || !self.wake.budget.admits(now, rest, max) {
             return false;
         }
         let ids: Vec<u64> = self.proposals.keys().copied().collect();
@@ -132,6 +146,7 @@ impl State {
             && (ids.into_iter().any(|id| self.external_vote_waits(id)) || !self.external_requests().is_empty());
         if !left {
             self.wake.pending.remove(EXTERNAL_REASON);
+            self.drop_owed();
         }
         left
     }
@@ -140,6 +155,5 @@ impl State {
     pub(super) fn external_spend(&mut self, now: u64) {
         self.wake.budget = self.wake.budget.spend(now);
         self.save_fired();
-        self.note_told();
     }
 }

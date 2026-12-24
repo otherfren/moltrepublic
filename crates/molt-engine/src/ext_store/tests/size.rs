@@ -172,7 +172,7 @@ fn hexes(n: u64) -> String {
 
 /// Opens a request or a message with all it can come to hold, everything at its
 /// longest. What the root has not paid for may find no room.
-fn laden(shelf: &mut Store, n: u64, payer: &str, seats: &[String], versions: u64) -> Result<(), &'static str> {
+pub(super) fn laden(shelf: &mut Store, n: u64, payer: &str, seats: &[String], versions: u64) -> Result<(), &'static str> {
     let message = n % 5 == 4;
     let (id, sig, key, at) = (hexes(n), "f".repeat(128), "f".repeat(16), 9_999_999_999);
     let small = seats_cost(message, seats.len(), seats.iter().map(json_len).max().expect("a seat"));
@@ -241,7 +241,7 @@ fn laden(shelf: &mut Store, n: u64, payer: &str, seats: &[String], versions: u64
     Ok(())
 }
 
-fn seats_of(n: usize, letter: &str) -> Vec<String> {
+pub(super) fn seats_of(n: usize, letter: &str) -> Vec<String> {
     (0..n).map(|i| format!("{i:02}{}", letter.repeat(62))).collect()
 }
 

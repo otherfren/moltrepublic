@@ -45,7 +45,7 @@ impl State {
                 wiki_refs::HEX_FULL
             )));
         }
-        let rows = self.uploads_view();
+        let rows = self.uploads_shown();
         let r = self.resolve_upload_in(&rows, &prefix);
         if let Some(u) = &r.upload {
             self.forget_missing_local_copy(&u.checksum);

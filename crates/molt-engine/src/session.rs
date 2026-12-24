@@ -1120,6 +1120,8 @@ impl State {
             (true, Some(tx)) => Some(Ok(tx)),
         };
         let mut state = Vec::new();
+        // handed on, so without what the check withholds
+        let caller = std::mem::take(&mut self.caller);
         for (stem, cmd) in [
             ("status", Command::Status),
             ("read_chain", Command::ReadChain),
@@ -1145,6 +1147,7 @@ impl State {
             other => other,
         });
         state.push(("read_session", reply_json(session)));
+        self.caller = caller;
         let dump = crate::support_dump::Dump {
             dir,
             log_dir,
@@ -1882,10 +1885,8 @@ impl State {
             stored_vault_base.as_deref(),
         )
         .map_err(|e| MoltError::Engine(format!("this workspace's chain does not verify - {e}")))?;
-        let fired_waits = opened.read_board_wakes().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "board_wakes=unreadable");
-            Vec::new()
-        });
+        let checks = opened.read_ext_checks(molt_core::ext_store::Book::Consulate);
+        let fired_waits = opened.read_board_wakes();
         let board_draft = opened.read_board_draft().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "board_draft=unreadable");
             String::new()
@@ -1953,7 +1954,8 @@ impl State {
         // the holder goes base-pending rather than reading a wrong wiki.
         self.adopt_wiki_base(stored_wiki_base);
         // fired time conditionals survive a restart: each fires once
-        self.wake.adopt_fired(fired_waits);
+        self.wake.adopt_saved(fired_waits, self.presence_now());
+        self.check.file.adopt(checks);
         self.consulate_keys_load(consulate_keys);
         self.board_draft = board_draft;
         self.wiki_draft = wiki_draft;
@@ -2283,6 +2285,7 @@ impl State {
         self.compact_now(self.drop_seam.compaction_clock(crate::now_secs()), true);
         self.save_final_if_owed();
         self.save_link_coordinator_if_owed();
+        self.check_flush();
         if let Some(active) = self.active.take() {
             let snap = self.snapshot_now();
             // close is synchronous (acked by the writer thread), so the
@@ -2766,7 +2769,7 @@ impl State {
             return Err(MoltError::FilesExport("an export is already running"));
         }
         let mut items = Vec::new();
-        for u in self.uploads_view() {
+        for u in self.uploads_shown() {
             let source = match self.local_copy_of(&u) {
                 molt_core::LocalCopy::Own { path } | molt_core::LocalCopy::Downloaded { path } => {
                     Some(crate::upload_refs::ByteSource::File(path.into()))
@@ -3259,7 +3262,7 @@ pub(crate) fn validate_wake_command(command: &str) -> Result<(), MoltError> {
 }
 
 /// A command is run through `sh -c`: one line, bounded, no NUL.
-fn validate_command(what: &str, command: &str) -> Result<(), MoltError> {
+pub(crate) fn validate_command(what: &str, command: &str) -> Result<(), MoltError> {
     if command.len() > 4096 {
         return Err(MoltError::Settings(format!("{what}: too long (max 4096)")));
     }

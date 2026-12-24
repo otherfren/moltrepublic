@@ -3,8 +3,10 @@
 //! The pre-check of client text (`docs/13_client_text_precheck.md`): who
 //! asks, and what is kept from them.
 
+pub(crate) mod kept;
 mod process;
 pub(crate) mod runner;
+pub(crate) mod shares;
 pub(crate) mod verdict;
 
 use std::collections::HashMap;
@@ -104,6 +106,8 @@ impl State {
         let half = |hex: Option<&str>| hex.and_then(half_of).map_or(About::Unknown, About::Root);
         match channel {
             ChannelRef::Group => About::Nothing,
+            // an ordinary name where the Consulate never was
+            ChannelRef::Topic { .. } if self.never_opened() => About::Nothing,
             ChannelRef::Topic { name } => request_of_topic(name).map_or(About::Nothing, |h| half(Some(h))),
             ChannelRef::Patch { id: ProposalId(id) } => match self.proposals.get(id) {
                 Some(p) if p.surface != Surface::Consulate => About::Nothing,
@@ -119,6 +123,12 @@ impl State {
         }
     }
 
+    /// The republic never had the Consulate, as far as a seat that is not
+    /// behind can tell.
+    fn never_opened(&self) -> bool {
+        !self.check.file.kept.opened && !self.consulate_enabled() && self.chain.consulate.group.is_empty() && !self.chain_behind()
+    }
+
     /// Whether card `id`, not held here, is known to be on no request: the
     /// check and the Consulate are off, or it was decided on a chain without
     /// an API key.
@@ -127,7 +137,7 @@ impl State {
             return true;
         }
         let retired = || self.retired.contains(&id) && !self.chain_behind();
-        self.chain.consulate.group.is_empty() && (self.applied_at(id) == AppliedAt::BelowAnchor || retired())
+        !self.check.file.kept.keyed && self.chain.consulate.group.is_empty() && (self.applied_at(id) == AppliedAt::BelowAnchor || retired())
     }
 
     /// Whether `p` is a vote on a message that follows up a withheld text, or
@@ -163,6 +173,10 @@ impl State {
         let mut s = self.ui_state.clone()?;
         if self.caller == Caller::Window || !self.session.settings.consulate_check {
             return Some(s);
+        }
+        // the window's toasts name files
+        if self.names_withheld(&s.toast) {
+            s.toast.clear();
         }
         let ids = std::mem::take(&mut s.chat_last_ids);
         for (i, line) in s.chat_last.iter_mut().enumerate() {

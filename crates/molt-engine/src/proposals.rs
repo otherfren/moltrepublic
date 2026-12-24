@@ -2777,7 +2777,11 @@ impl State {
             if !seen.insert(r.hex.clone()) {
                 continue;
             }
-            let (name, state) = self.upload_ref_state(&rows, &r.hex);
+            let (mut name, state) = self.upload_ref_state(&rows, &r.hex);
+            // the page tells how its reference stands, not whose file it is
+            if self.names_withheld(&name) {
+                name.clear();
+            }
             out.push(molt_core::WikiFileRef {
                 hex: r.hex,
                 name,

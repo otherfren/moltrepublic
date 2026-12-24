@@ -147,6 +147,7 @@ impl<'a> Look<'a> {
             by: msg.map(|m| m.by.clone()),
             check: self.st.check_of(id),
             withheld,
+            check_stopped: self.st.check_stopped(id),
             preview: msg.filter(|_| !withheld).and_then(|m| part(m.text.as_ref(), m.json.as_ref())),
             external: request_of(e).map(|r| External {
                 untrusted: true,

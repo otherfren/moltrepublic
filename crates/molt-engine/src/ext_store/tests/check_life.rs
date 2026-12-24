@@ -22,13 +22,15 @@ impl World {
             st.check.reset_workspace();
             st.wake.reset_workspace();
             let handle = &st.active.as_ref().expect("active").handle;
-            handle.__board_wakes_on_disk().expect("readable")
+            (handle.__board_wakes_on_disk(), handle.__ext_checks_on_disk(BOOK))
         };
-        self.seats[i].st.wake.adopt_fired(ws);
+        let now = self.now;
+        self.seats[i].st.wake.adopt_saved(ws.0, now);
+        self.seats[i].st.check.file.adopt(ws.1);
         self.run(3);
     }
 
-    fn no_writes(&self, name: &str, on: bool) {
+    pub(super) fn no_writes(&self, name: &str, on: bool) {
         use std::os::unix::fs::PermissionsExt;
         let dir = self.seats[self.at(name)].dir.join("tmp");
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if on { 0o500 } else { 0o700 })).expect("mode");
@@ -38,7 +40,7 @@ impl World {
         self.st(name).session.settings.consulate_check_command = cmd.to_string();
     }
 
-    fn check_beat(&mut self, name: &str) {
+    pub(super) fn check_beat(&mut self, name: &str) {
         let now = self.now;
         let st = self.st(name);
         st.presence.clock_override = Some(now);
@@ -243,7 +245,7 @@ fn the_checkers_key_counts_for_the_workspace_it_was_shown_in() {
 
 /// It bounds what the model reads, so a text counts and a run does not.
 #[test]
-fn the_daily_cap_counts_texts_handed_out_and_is_on_the_disk_first() {
+fn the_daily_cap_counts_texts_handed_out_and_outlives_a_clean_restart() {
     let mut w = World::new(&ABC);
     w.set_up("a");
     for n in 1..=3 {
@@ -281,49 +283,10 @@ fn a_text_whose_count_cannot_be_saved_stays_here() {
     // nobody to write it
     let active = w.st("a").active.take();
     let now = w.now;
-    assert!(!w.st("a").check_spend(now) && w.next("a").is_none());
+    assert!(!w.st("a").check_spend(now, "k") && w.next("a").is_none());
     assert!(w.st("a").wake.check_budget == Default::default());
     w.st("a").active = active;
     assert_eq!(w.next("a").map(|i| i.id), Some(id));
-}
-
-/// A whole index of this build, as v0.2.0 would write it back: without what
-/// it does not know, each root at the reserve this build gave it or at its
-/// own, smaller one.
-#[test]
-fn an_index_v0_2_0_wrote_back_opens_with_every_request() {
-    let mut w = World::new(&ABC);
-    w.set_up("a");
-    let ids = [w.marked("a", 1), w.marked("a", 2)];
-    w.run(3);
-    let item = w.next("a").expect("one");
-    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
-    let handle = |w: &mut World| w.st("a").active.as_ref().expect("active").handle.clone();
-    let loaded = handle(&mut w).load_ext_blocking(BOOK).expect("readable");
-    let mut index = loaded.index.expect("an index");
-    if let Ok(to) = std::env::var("MOLT_INDEX_OUT") {
-        std::fs::write(to, &index.body).expect("written for the old reader");
-    }
-    let mut saved: Value = serde_json::from_slice(&index.body).expect("json");
-    let roots = saved["roots"].as_array_mut().expect("roots");
-    assert_eq!(roots.iter().filter(|r| !r["life"]["check"].is_null()).count(), 1);
-    for r in roots.iter_mut() {
-        r["life"].as_object_mut().expect("a life").remove("check");
-        r["reserve"] = (r["reserve"].as_u64().expect("a reserve") - 139).into();
-    }
-    index.body = serde_json::to_vec(&saved).expect("json");
-    w.st("a").ext.open = None;
-    let change = ExtChange { put: vec![], index, drop: vec![] };
-    handle(&mut w).apply_ext_blocking(BOOK, change).expect("written");
-    w.run(3);
-    for id in &ids {
-        assert_eq!(w.state_of("a", id), CheckState::Waiting);
-    }
-    w.pass_secs(130);
-    let item = w.next("a").expect("asked again");
-    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
-    w.reopen("a");
-    assert_eq!(w.state_of("a", &item.id), CheckState::Rejected);
 }
 
 /// Fresh traffic does not bring a failing text back before its time.
@@ -333,19 +296,16 @@ fn a_failed_text_rests_for_the_checker_too() {
     w.set_up("a");
     let one = w.marked("a", 1);
     w.run(3);
-    assert_eq!(w.checks("a"), 1);
+    assert_eq!(w.wordless("a").as_ref(), Some(&one));
     assert_eq!(w.state_of("a", &one), CheckState::Failed);
-    w.now += 60;
-    assert_eq!(w.checks("a"), 1);
-    // its pause is 120 s now
-    w.st("a").check.runner.retry_now();
     let two = w.marked("a", 2);
+    w.now += 100;
     w.run(3);
     let item = w.next("a").expect("the new one");
     assert_eq!(item.id, two);
     w.submit_word("a", &item, CheckResult::Ok).expect("taken");
     assert_eq!(w.next("a"), None);
-    w.now += 120;
+    w.now += 200;
     w.run(1);
     assert_eq!(w.next("a").map(|i| i.id), Some(one));
 }
@@ -360,6 +320,14 @@ fn no_seat_key_no_endpoint_no_run() {
     w.run(3);
     assert_eq!(w.checks("a"), 0);
     assert_eq!(w.state_of("a", &id), CheckState::NotSetUp);
+    assert_eq!(w.st("a").session.check_status, "not_set_up");
+    // the key is there and nobody listens
+    w.set_up("a");
+    w.st("a").mcp_ports.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(w.checks("a"), 0);
+    assert_eq!((w.state_of("a", &id), w.st("a").session.check_status.as_str()), (CheckState::NotSetUp, "no_port"));
+    w.set_up("a");
+    assert_eq!(w.checks("a"), 1);
 }
 
 /// A message that follows up an unchecked request is no vote yet.
@@ -409,7 +377,8 @@ fn a_wake_owed_for_a_passed_text_outlives_the_seat() {
     w.reopen("a");
     w.check_beat("a");
     assert_eq!(w.wakes("a"), ["external"]);
-    w.run(3);
+    // closed at once, without a further beat
+    w.st("a").check_flush();
     w.reopen("a");
     w.check_beat("a");
     assert!(w.wakes("a").is_empty(), "told once");

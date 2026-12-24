@@ -4874,6 +4874,14 @@ pub struct SessionView {
     /// `"error: …"`); `""` after one that succeeded.
     #[serde(default)]
     pub wake_last: String,
+    /// Whether the checker of client text can work ([`check::check_status`]).
+    #[serde(default)]
+    pub check_status: String,
+    /// The last [`Command::TestCheck`]: `""` (none), `"waiting"`,
+    /// `"started"`, the checker's word (`"OK"`, `"REJECTED"`), or why there
+    /// is none (`"exit <code>"`, `"timeout"`, a failed check of the command).
+    #[serde(default)]
+    pub check_test: String,
     /// Config keys (file names, e.g. `"mcp.port"`) whose current value
     /// differs from what the node booted with and which only take effect on
     /// restart. Set by the engine on every save/reload; NOT transient — it
@@ -5041,6 +5049,8 @@ impl Default for SessionView {
             wake_test_check: String::new(),
             wake_test_stderr: String::new(),
             wake_last: String::new(),
+            check_status: String::new(),
+            check_test: String::new(),
             restart_required: Vec::new(),
             config_path: String::new(),
             log_dir: String::new(),
@@ -6738,6 +6748,22 @@ pub enum Command {
         /// Its id there.
         id: String,
     },
+    /// The writer finished with the checks file.
+    NetCheckKept,
+    /// A member has a rejected or failed text checked again.
+    CheckAgain {
+        /// The store it sits in.
+        store: ext_store::Book,
+        /// Its id there.
+        id: String,
+    },
+    /// Run the checker once on a text of the node's own; the outcome lands in
+    /// `session.check_test`.
+    TestCheck {
+        /// The command to test; absent = the stored one.
+        #[serde(default)]
+        command: Option<String>,
+    },
     /// The discussion of a request or message (`Reply::TaskChat`). The first
     /// `Chat` to it creates it.
     ConsulateThread {
@@ -7888,6 +7914,9 @@ pub enum Command {
         name: String,
         /// The honest reason.
         reason: String,
+        /// Where it was to be shared.
+        #[serde(default)]
+        channel: ChannelRef,
         /// Workspace-net incarnation (stale task results are dropped).
         #[serde(default)]
         generation: Option<u64>,

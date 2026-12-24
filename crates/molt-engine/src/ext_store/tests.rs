@@ -28,6 +28,9 @@ use crate::chain::membership_tests::heard;
 use crate::chain::test_support::{wire, Builder};
 
 mod check;
+mod check_disk;
+mod check_fair;
+mod check_files;
 mod check_life;
 mod life;
 mod messages;

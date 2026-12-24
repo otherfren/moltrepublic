@@ -17,8 +17,10 @@ use molt_core::wake::{
     board_wakes, is_external_vote, live_wait_keys, WakeAction, CHAIN_STUCK_REASON, EXTERNAL_REASON, TEST_REASON, WAKE_ENV,
 };
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
+use molt_net::ext_frames::Hash;
 
-use crate::check::runner::BUDGET;
+use crate::check::runner::{BUDGET, SHARES};
+use crate::ext_store::shelf::hash_of;
 use crate::State;
 
 /// Bytes of a test wake's stderr kept while it runs.
@@ -26,6 +28,12 @@ const STDERR_KEEP: usize = 4096;
 
 /// Lines of it handed back.
 const STDERR_LINES: usize = 8;
+
+/// The rest after an `external` wake whose process never began; it doubles.
+const START_REST_SECS: u64 = 30;
+const START_REST_MAX_SECS: u64 = 1_800;
+#[cfg(test)]
+const NO_SPAWN: &str = "\0";
 
 /// Wake lines kept for the chat (runtime only).
 const LINES_KEEP: usize = 200;
@@ -82,6 +90,18 @@ pub(crate) struct WakeState {
     pub(crate) budget: external::Budget,
     /// The texts the checker was given today; the same.
     pub(crate) check_budget: external::Budget,
+    /// Of these each client's.
+    pub(crate) check_shares: BTreeMap<String, external::Budget>,
+    /// The requests the running wake was told of, until its process began.
+    covers: Vec<Hash>,
+    unstarted: bool,
+    started: Arc<AtomicBool>,
+    /// `external` wakes in a row whose process never began, and when the next
+    /// may try.
+    external_failed: (u32, u64),
+    /// Test seam: no process begins.
+    #[cfg(test)]
+    pub(crate) no_spawn: bool,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
     pub(crate) log: Vec<String>,
@@ -100,7 +120,30 @@ impl WakeState {
         self.fired.clear();
         self.budget = external::Budget::default();
         self.check_budget = external::Budget::default();
+        self.check_shares.clear();
+        self.covers.clear();
+        self.unstarted = false;
+        self.started = Arc::default();
+        self.external_failed = (0, 0);
         self.lines.clear();
+    }
+
+    /// An `external` wake waits already, runs, or rests after a failed start.
+    pub(crate) fn holds_external(&self, now: u64) -> bool {
+        self.pending.contains(EXTERNAL_REASON) || self.running.load(Ordering::SeqCst) || now < self.external_failed.1
+    }
+
+    /// [`Self::adopt_fired`]; a file that does not read counts as a day used
+    /// up, not as none.
+    pub(crate) fn adopt_saved(&mut self, read: Result<Vec<String>, molt_storage::StorageError>, now: u64) {
+        match read {
+            Ok(keys) => self.adopt_fired(keys),
+            Err(e) => {
+                tracing::warn!(error = %e, "board_wakes=unreadable");
+                self.adopt_fired(Vec::new());
+                self.check_budget = external::Budget::unreadable(now);
+            }
+        }
     }
 
     /// The fired keys read at open.
@@ -108,6 +151,10 @@ impl WakeState {
         self.fired = keys.into_iter().collect();
         self.budget = external::Budget::take_from(&mut self.fired, external::KEY);
         self.check_budget = external::Budget::take_from(&mut self.fired, BUDGET);
+        let of = |k: &String| Some(k.strip_prefix(SHARES)?.split_once(':')?.0.to_string());
+        let clients: BTreeSet<String> = self.fired.iter().filter_map(of).collect();
+        self.check_shares =
+            clients.into_iter().map(|c| (external::Budget::take_from(&mut self.fired, &format!("{SHARES}{c}:")), c)).map(|(b, c)| (c, b)).collect();
     }
 
     #[cfg(test)]
@@ -183,6 +230,7 @@ impl State {
     /// The 1 s beat: hand back a finished wake, run the timed wakes, fire
     /// what waits.
     pub(crate) fn wake_tick(&mut self) {
+        self.wake_started();
         let ended = self
             .wake
             .ended
@@ -198,11 +246,32 @@ impl State {
         self.wake_pump();
     }
 
+    /// Its process began: what it was told of is told.
+    pub(crate) fn wake_started(&mut self) {
+        if !self.wake.started.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.wake.unstarted = false;
+        let covers = std::mem::take(&mut self.wake.covers);
+        self.wake.external_failed = (0, 0);
+        if !covers.is_empty() {
+            self.note_told(&covers);
+        }
+    }
+
     /// Surface how a wake ended: a test in `session.wake_test*`, a failed
     /// real one in the log and `session.wake_last`, both kinds of line in
     /// the chat.
     fn wake_ended(&mut self, end: WakeEnd) {
         let reason = std::mem::take(&mut self.wake.running_reason);
+        self.wake_started();
+        if std::mem::take(&mut self.wake.unstarted) && reason.split(',').any(|r| r == EXTERNAL_REASON) {
+            let n = self.wake.external_failed.0.saturating_add(1);
+            let rest = START_REST_SECS.saturating_mul(1 << n.min(6)).min(START_REST_MAX_SECS);
+            self.wake.external_failed = (n, self.presence_now().saturating_add(rest));
+            self.wake.covers.clear();
+            self.wake.pending.insert(EXTERNAL_REASON.to_string());
+        }
         let test = std::mem::take(&mut self.wake.test_running);
         let mut changed = self.wake_line(&reason, &result_line(&end));
         // a test's own failure is its answer; its timeout killed a process
@@ -302,7 +371,8 @@ impl State {
     pub(crate) fn save_fired(&self) -> bool {
         self.active.as_ref().is_some_and(|active| {
             let budgets = [self.wake.budget.key(external::KEY), self.wake.check_budget.key(BUDGET)];
-            active.handle.save_board_wakes(self.wake.fired.iter().cloned().chain(budgets.into_iter().flatten()).collect())
+            let shares = self.wake.check_shares.iter().filter_map(|(c, b)| b.key(&format!("{SHARES}{c}:")));
+            active.handle.save_board_wakes(self.wake.fired.iter().cloned().chain(budgets.into_iter().flatten()).chain(shares).collect())
         })
     }
 
@@ -419,6 +489,13 @@ impl State {
         self.wake.log.push(reason.clone());
         self.wake.test_running = test;
         self.wake.running_reason.clone_from(&reason);
+        self.wake_started();
+        self.wake.unstarted = true;
+        self.wake.covers.clear();
+        if reasons.iter().any(|r| r == EXTERNAL_REASON) {
+            let told = list.iter().filter_map(|a| if let WakeAction::Request { request, .. } = a { Some(hash_of(request)) } else { None });
+            self.wake.covers = told.chain(self.owed()).collect();
+        }
         let start = if by.is_empty() {
             format!("wake: {reason}")
         } else {
@@ -430,6 +507,10 @@ impl State {
         let timeout = Duration::from_secs(self.session.settings.wake_timeout_secs.max(1));
         let running = self.wake.running.clone();
         let ended = self.wake.ended.clone();
+        self.wake.started = Arc::default();
+        let started = self.wake.started.clone();
+        #[cfg(test)]
+        let cmd = if self.wake.no_spawn { NO_SPAWN.to_string() } else { cmd };
         running.store(true, Ordering::SeqCst);
         // one value per name, or this fails to compile
         let vals: [String; WAKE_ENV.len()] = [
@@ -445,7 +526,7 @@ impl State {
             .name("molt-wake".to_string())
             .spawn(move || {
                 let env = WAKE_ENV.iter().copied().zip(vals).collect();
-                let end = run_wake(&cmd, env, timeout, test);
+                let end = run_wake(&cmd, env, timeout, test, &started);
                 if let Ok(mut slot) = ended.lock() {
                     *slot = Some(end);
                 }
@@ -471,7 +552,11 @@ fn result_line(end: &WakeEnd) -> String {
 
 /// Run one wake to its end or its timeout. A test wake is checked first
 /// and hands back its stderr tail; a real one runs with stderr closed.
-fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool) -> WakeEnd {
+fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool, started: &AtomicBool) -> WakeEnd {
+    #[cfg(test)]
+    if cmd == NO_SPAWN {
+        return WakeEnd::of("error: no process".to_string());
+    }
     if test {
         if let Err(check) = check::check_command(cmd, &check::CheckEnv::of_process()) {
             return WakeEnd { outcome: "check failed".to_string(), check, stderr: String::new() };
@@ -489,7 +574,10 @@ fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool) 
         .stderr(stderr)
         .spawn()
     {
-        Ok(child) => child,
+        Ok(child) => {
+            started.store(true, Ordering::SeqCst);
+            child
+        }
         Err(e) => return WakeEnd::of(format!("error: {e}")),
     };
     let tail = child.stderr.take().map(tail_reader);
@@ -575,7 +663,7 @@ pub(crate) fn await_idle(s: &State) {
     }
 }
 
-mod check;
+pub(crate) mod check;
 pub(crate) mod external;
 #[cfg(test)]
 pub(crate) mod tests;

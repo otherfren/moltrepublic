@@ -9,29 +9,58 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use molt_core::check::{check_digest, CheckItem, CheckResult};
+use molt_core::ext_store::{sha256_hex, Book, ExtText};
+use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 
 use super::process::Job;
+use crate::wake::check::{check_command, CheckEnv};
 use crate::State;
 
 /// How long one run may take.
 const RUN_SECS: u64 = 120;
 /// Texts handed to the checker a UTC day.
 pub(crate) const DAILY_MAX: u64 = 200;
-/// The key that carries their count among the fired wake keys.
+/// Of these at most so many of one client, where there are several.
+pub(crate) const BUDGET_SHARE: u64 = DAILY_MAX / 2;
+/// So many failures and a text waits for a member.
+pub(crate) const TRIES: u8 = 3;
+/// The keys that carry the counts among the fired wake keys.
 pub(crate) const BUDGET: &str = "client_check:";
-/// The pause after a failure; it doubles up to [`PAUSE_MAX_SECS`].
+pub(crate) const SHARES: &str = "client_check_by:";
+/// The pause after a run without a word. It doubles up to
+/// [`PAUSE_MAX_SECS`] while the checker does not even ask for a text.
 const PAUSE_SECS: u64 = 60;
 const PAUSE_MAX_SECS: u64 = 3_600;
 
 /// The run under way.
 struct Run {
-    /// What was due when it began.
-    queue: Vec<Hash>,
     /// The texts it was given.
     served: BTreeSet<Hash>,
+    /// It asked for one.
+    asked: bool,
     /// It said a word on one.
     judged: bool,
+    /// A member tries the command: it gets a text of our own.
+    test: Option<Sample>,
+}
+
+/// The text of a test run.
+struct Sample {
+    item: CheckItem,
+    given: bool,
+    word: Option<CheckResult>,
+}
+
+impl Sample {
+    fn new() -> Self {
+        let text = Some(ExtText("Hello, when does your next meeting take place?".to_string()));
+        let id = sha256_hex(b"molt-check-test");
+        let digest = check_digest(Book::Consulate, &id, text.as_ref(), None, None);
+        let item = CheckItem { store: Book::Consulate, id, digest, text, json: None, idempotency_key: None };
+        Self { item, given: false, word: None }
+    }
 }
 
 /// The runner. Runtime only; the day's count is saved with the wakes.
@@ -45,8 +74,10 @@ pub(crate) struct Runner {
     job: Arc<Job>,
     /// None once the workspace it began for was left.
     run: Option<Run>,
-    /// Runs in a row without a word, and when the next may begin.
-    fruitless: u32,
+    /// The command a member wants tried next.
+    test: Option<String>,
+    /// Runs in a row that asked for no text, and when the next may begin.
+    mute: u32,
     not_before: u64,
     /// How often a run began (tests only).
     #[cfg(test)]
@@ -61,6 +92,7 @@ fn pause(n: u32) -> u64 {
 impl Runner {
     pub(super) fn reset_workspace(&mut self) {
         self.cancel();
+        self.test = None;
         self.retry_now();
     }
 
@@ -80,12 +112,51 @@ impl Runner {
     }
 
     pub(crate) fn retry_now(&mut self) {
-        (self.fruitless, self.not_before) = (0, 0);
+        (self.mute, self.not_before) = (0, 0);
     }
 
-    /// Whether a process runs, and if this text went to it already.
-    pub(super) fn gave(&self, id: &Hash) -> Option<bool> {
-        self.run.as_ref().map(|r| r.served.contains(id))
+    /// The checker did not ask for a text the last time.
+    pub(super) fn is_mute(&self) -> bool {
+        self.mute > 0
+    }
+
+    pub(super) fn is_test(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.test.is_some())
+    }
+
+    pub(super) fn sample(&self) -> Option<&CheckItem> {
+        self.run.as_ref()?.test.as_ref().filter(|t| t.given).map(|t| &t.item)
+    }
+
+    /// The test's text, once.
+    pub(super) fn take_sample(&mut self) -> Option<CheckItem> {
+        let t = self.run.as_mut()?.test.as_mut()?;
+        (!std::mem::replace(&mut t.given, true)).then(|| t.item.clone())
+    }
+
+    pub(super) fn note_sample(&mut self, word: CheckResult) {
+        if let Some(t) = self.run.as_mut().and_then(|r| r.test.as_mut()) {
+            t.word = Some(word);
+        }
+    }
+
+    /// A member wants `id` checked again, at once and by this run too.
+    pub(super) fn ask_again(&mut self, id: &Hash) {
+        self.retry_now();
+        if let Some(r) = self.run.as_mut() {
+            r.served.remove(id);
+        }
+    }
+
+    /// Whether the run under way was given this text.
+    pub(super) fn gave(&self, id: &Hash) -> bool {
+        self.run.as_ref().is_some_and(|r| r.served.contains(id))
+    }
+
+    pub(super) fn note_asked(&mut self) {
+        if let Some(r) = self.run.as_mut() {
+            r.asked = true;
+        }
     }
 
     pub(super) fn note_served(&mut self, id: Hash) {
@@ -123,6 +194,23 @@ impl Drop for Runner {
 }
 
 impl State {
+    /// [`molt_core::Command::TestCheck`]: the next run, whatever waits.
+    pub(crate) fn cmd_test_check(&mut self, command: Option<String>) -> Result<Reply, MoltError> {
+        let s = &self.session.settings;
+        let command = command.unwrap_or_else(|| s.consulate_check_command.clone()).trim().to_string();
+        if command.is_empty() {
+            return Err(MoltError::Settings("no check command".to_string()));
+        }
+        crate::session::validate_command("consulate.check_command", &command)?;
+        if s.mcp_token.is_empty() || self.check_key().is_empty() {
+            return Err(MoltError::Settings("no checker's key".to_string()));
+        }
+        self.check.runner.test = Some(command);
+        self.session.check_test = "waiting".to_string();
+        self.emit_session(crate::SessionScope::Full);
+        Ok(Reply::Ack)
+    }
+
     /// The 1 s beat: settles a finished run, begins the next.
     pub(crate) fn check_tick(&mut self) {
         let now = self.presence_now();
@@ -130,28 +218,75 @@ impl State {
         if let Some(outcome) = ended {
             self.check_ended(&outcome, now);
         }
+        let r = &self.check.runner;
+        let testing = r.test.is_some() || r.is_test();
+        if !testing && matches!(self.session.check_test.as_str(), "waiting" | "started") {
+            // ended by a changed setting or a closed workspace
+            self.session.check_test.clear();
+            self.emit_session(crate::SessionScope::Full);
+        }
+        self.check_settle(false);
+        self.check_unanswered(now);
+        self.check_history();
+        self.note_shares(now);
+        self.check_switched();
         self.check_wakes();
         self.check_pump(now);
+        self.check_save();
+        let status = self.check_status();
+        if self.session.check_status != status {
+            self.session.check_status = status.to_string();
+            self.emit_session(crate::SessionScope::Full);
+        }
+    }
+
+    /// What the republic once had decides what an unknown topic or card may
+    /// be, also after a change of branch.
+    fn check_history(&mut self) {
+        let had = &self.check.file.kept;
+        let opened = had.opened || self.consulate_enabled();
+        let keyed = had.keyed || !self.chain.consulate.group.is_empty();
+        if (opened, keyed) != (had.opened, had.keyed) {
+            self.check.file.edit(|k| (k.opened, k.keyed) = (opened, keyed));
+        }
     }
 
     fn check_ended(&mut self, outcome: &str, now: u64) {
         let Some(run) = self.check.runner.run.take() else { return };
-        // a run that asked for nothing failed them all
-        let given: Vec<Hash> = if run.served.is_empty() { run.queue } else { run.served.into_iter().collect() };
+        let exit = outcome.strip_prefix("exit ").unwrap_or(outcome);
+        if let Some(test) = run.test {
+            self.session.check_test = match test.word {
+                Some(CheckResult::Ok) => "OK".to_string(),
+                Some(CheckResult::Rejected) => "REJECTED".to_string(),
+                None => outcome.to_string(),
+            };
+            self.emit_session(crate::SessionScope::Full);
+            return;
+        }
         let waiting: BTreeSet<Hash> = self.check_queue().into_iter().collect();
+        let mute = !run.asked;
+        if mute {
+            self.check_mute(&waiting);
+        }
         let mut failed = 0_u32;
-        for id in given.into_iter().filter(|id| waiting.contains(id)) {
-            let n = self.check.failed.get(&id).map_or(0, |f| f.0).saturating_add(1);
-            self.check.failed.insert(id, (n, now.saturating_add(pause(n))));
-            failed += 1;
+        for id in run.served {
+            // its word is on the way to the disk
+            if self.check.file.is_changing(&id) {
+                continue;
+            }
+            self.check_settled(&id);
+            if waiting.contains(&id) {
+                self.check_failed(id, now);
+                failed += 1;
+            }
         }
         if !run.judged {
             let r = &mut self.check.runner;
-            r.fruitless = r.fruitless.saturating_add(1);
-            r.not_before = now.saturating_add(pause(r.fruitless));
+            r.mute = if mute { r.mute.saturating_add(1) } else { 0 };
+            r.not_before = now.saturating_add(pause(r.mute));
         }
-        if failed > 0 {
-            tracing::warn!(failed, exit = outcome.strip_prefix("exit ").unwrap_or(outcome), "check=failed");
+        if failed > 0 || (mute && !waiting.is_empty()) {
+            tracing::warn!(failed, mute, exit, "check=failed");
             self.emit_session(crate::SessionScope::Full);
         }
     }
@@ -160,21 +295,30 @@ impl State {
         let r = &self.check.runner;
         // one that ended just now is settled first
         let busy = r.running.load(Ordering::SeqCst) || r.ended.lock().map_or(true, |e| e.is_some());
-        if busy || !self.check_ready() {
+        if busy {
             return;
         }
-        let queue = self.check_due(now);
-        if queue.is_empty() {
-            return;
-        }
-        tracing::info!(waiting = queue.len(), "check=spawned");
-        let cmd = self.session.settings.consulate_check_command.trim().to_string();
+        let test = self.check.runner.test.take();
+        let testing = test.is_some();
+        let cmd = if let Some(cmd) = test {
+            tracing::info!("check=test");
+            self.session.check_test = "started".to_string();
+            self.emit_session(crate::SessionScope::Full);
+            cmd
+        } else {
+            let waiting = if self.check_ready() { self.check_due(now).len() } else { 0 };
+            if waiting == 0 {
+                return;
+            }
+            tracing::info!(waiting, "check=spawned");
+            self.session.settings.consulate_check_command.trim().to_string()
+        };
         let r = &mut self.check.runner;
         #[cfg(test)]
         {
             r.runs += 1;
         }
-        r.run = Some(Run { queue, served: BTreeSet::new(), judged: false });
+        r.run = Some(Run { served: BTreeSet::new(), asked: false, judged: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());
@@ -188,7 +332,10 @@ impl State {
         // `Builder::spawn`: `thread::spawn` panics when the OS refuses a thread
         let spawned = std::thread::Builder::new()
             .name("molt-check".to_string())
-            .spawn(move || end(job.run(&cmd, Duration::from_secs(RUN_SECS))));
+            .spawn(move || {
+                let fault = if testing { check_command(&cmd, &CheckEnv::of_process()).err() } else { None };
+                end(fault.unwrap_or_else(|| job.run(&cmd, Duration::from_secs(RUN_SECS))));
+            });
         if let Err(e) = spawned {
             refused(format!("error: {e}"));
         }

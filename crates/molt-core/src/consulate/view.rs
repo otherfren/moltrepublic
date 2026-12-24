@@ -184,6 +184,9 @@ pub struct ItemRow {
     /// The texts are left out: `check` says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withheld: bool,
+    /// It failed three times: only a member has it checked again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_stopped: bool,
     /// The start of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,

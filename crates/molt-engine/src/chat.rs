@@ -287,6 +287,10 @@ impl State {
         up_to: String,
     ) -> Result<Reply, MoltError> {
         let channel = channel.normalized().map_err(MoltError::BadPayload)?;
+        // what is said there would never come up as unread
+        if self.withholds_channel(&channel) {
+            return Err(MoltError::Check("withheld: nothing of this channel was read"));
+        }
         // a wake line is a row of the read but no message: reading up to it
         // reads the channel
         let up_to = if self.wake.lines.iter().any(|l| hex::encode(l.id.0) == up_to.trim()) {
@@ -416,7 +420,7 @@ impl State {
     ) -> Result<Reply, MoltError> {
         // the story may have closed or left while the hash ran
         if let Err(e) = self.refuse_reserved_topic(&channel) {
-            self.cmd_net_file_share_failed(name, e.to_string())?;
+            self.cmd_net_file_share_failed(name, e.to_string(), channel)?;
             return Err(e);
         }
         let from = self.member();
@@ -451,8 +455,11 @@ impl State {
         &mut self,
         name: String,
         reason: String,
+        channel: ChannelRef,
     ) -> Result<Reply, MoltError> {
-        tracing::warn!(%name, %reason, "sharing a file failed");
+        // no name: the log goes to every caller
+        tracing::warn!(%reason, "sharing a file failed");
+        self.check.share_failed = Some((name.clone(), channel));
         self.session.notice = format!("share-failed:{name}:{reason}");
         self.note_mirror_holds_changed(crate::now_secs());
         self.emit_session(molt_core::SessionScope::Full);
@@ -468,6 +475,9 @@ impl State {
         id: MessageId,
         dest: Option<String>,
     ) -> Result<Reply, MoltError> {
+        if self.withholds_share(&id) {
+            return Err(MoltError::UnknownMessage(id));
+        }
         // a delete vote is not an expiry: nobody serves, fetches or
         // assembles it any more (`delete_upload.md` D1)
         if self.share_deleted(&id) {
@@ -617,7 +627,7 @@ impl State {
 
     /// `cancel_download`: stop a running download of `id`.
     pub(crate) fn cmd_cancel_download(&mut self, id: MessageId) -> Result<Reply, MoltError> {
-        if !self.download_running(&id) {
+        if !self.download_running(&id) || self.withholds_share(&id) {
             return Err(MoltError::BadPayload("no download of this share is running".into()));
         }
         self.stop_download(&id);

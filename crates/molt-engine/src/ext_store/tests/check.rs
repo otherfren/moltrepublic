@@ -6,7 +6,6 @@ use molt_core::check::{CheckItem, CheckResult, CheckState};
 use molt_core::consulate::view::{ItemRow, ListQuery};
 use molt_core::{ChannelRef, ChatMessage, Command, EventEnvelope, MessageId, ProposalId, Reply, UiSnapshot};
 
-use super::super::consulate::{Judged, Word};
 use super::*;
 use crate::Caller;
 
@@ -18,10 +17,16 @@ pub(super) const OTHERS: [Caller; 4] = [Caller::Internal, Caller::Seat, Caller::
 impl State {
     /// `cmd` as `caller` gives it.
     pub(super) fn ask(&mut self, caller: Caller, cmd: Command) -> Result<Reply, molt_core::MoltError> {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.deferred_reply = Some(tx);
         self.caller = caller;
-        let r = self.dispatch(cmd);
+        let r = self.handle(cmd);
         self.caller = Caller::Internal;
-        r
+        if self.deferred_reply.take().is_some() || !self.check.file.is_busy() {
+            return r;
+        }
+        self.check_settle(true);
+        rx.try_recv().expect("an answer")
     }
 }
 
@@ -247,6 +252,7 @@ fn the_windows_last_lines_go_by_their_messages() {
 impl World {
     /// `name` has a checker.
     pub(super) fn set_up(&mut self, name: &str) {
+        self.st(name).mcp_ports.store(1, std::sync::atomic::Ordering::SeqCst);
         let s = &mut self.st(name).session.settings;
         s.mcp_token = "s".repeat(32);
         s.mcp_check_token = "k".repeat(32);
@@ -383,10 +389,11 @@ fn verdict_and_queue_survive_a_restart_and_go_with_the_request() {
     assert_eq!((w.state_of("a", &x.id), w.state_of("a", left)), (CheckState::Ok, CheckState::Waiting));
     w.pass_secs(200);
     assert_eq!(w.next("a").map(|i| i.id).as_ref(), Some(left));
-    // a lost store fills up from the others, who know of no verdict
+    // a lost store fills up from the others; the verdict is in no store
     w.lose_store("a");
     w.run(130);
-    assert_eq!(w.state_of("a", &x.id), CheckState::Waiting);
+    assert_eq!(w.state_of("a", &x.id), CheckState::Ok);
+    assert_eq!(w.state_of("b", &x.id), CheckState::NotSetUp);
     for id in [&one, &two] {
         let payload = json!({ "op": "discard", "request": id, "key": w.key.id() });
         w.commit(payload);
@@ -413,41 +420,11 @@ fn no_frame_and_no_block_carries_a_verdict() {
     w.run(SUMMARY_SECS + 100);
     w.lose_store("b");
     w.run(130);
-    assert!(w.life("b", &x.id).expect("held").check.is_none());
+    assert!(w.st("b").check.file.kept.text(&hash_of(&x.id)).is_none());
     assert!(w.same_rows(), "it moves no digest the seats compare");
     let has = |bytes: &[u8]| [x.digest.as_bytes(), &hex::decode(&x.digest).expect("hex")[..]].iter().any(|d| bytes.windows(d.len()).any(|b| b == *d));
     assert!(!w.log.iter().any(|(_, f)| has(f)));
     assert!(!has(serde_json::to_string(&w.b.blocks).expect("json").as_bytes()));
-}
-
-/// The index as v0.2.0 reads and writes it (its `Life`, copied).
-#[test]
-fn v0_2_0_reads_an_index_with_a_verdict_and_keeps_the_request() {
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct Life020 {
-        since: u64,
-        caught: bool,
-        missed: bool,
-        late: Option<bool>,
-        closed: Option<Closed>,
-        decided: Option<u64>,
-        version: Option<String>,
-        acked: bool,
-        released: Vec<String>,
-        let_out: bool,
-        revised: bool,
-        waited: Option<Value>,
-    }
-    let judged = Judged { digest: "a".repeat(64), word: Word::Ok, at: 1, untold: true };
-    let mut new = Life::default();
-    (new.since, new.check) = (7, Some(judged));
-    let old: Life020 = serde_json::from_str(&serde_json::to_string(&new).expect("json")).expect("v0.2.0 reads it");
-    let mut back: Life = serde_json::from_str(&serde_json::to_string(&old).expect("json")).expect("and this build what it wrote");
-    assert!(back.check.is_none());
-    back.check.clone_from(&new.check);
-    assert_eq!(back, new, "only the verdict is gone");
-    let without = serde_json::to_value(Life::default()).expect("json");
-    assert!(without.get("check").is_none(), "a store without one is written as before");
 }
 
 // --- the runner ----------------------------------------------------------------
@@ -592,6 +569,7 @@ fn the_agent_wakes_after_ok() {
     w.arm("a", &["external", "vote_pending"]);
     w.st("a").session.settings.consulate_check = true;
     w.set_up("a");
+    w.check_beat("a");
     let id = w.marked("a", 1);
     w.run(6);
     assert!(w.wakes("a").is_empty() && w.st("a").read_actions().is_empty());

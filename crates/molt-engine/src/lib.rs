@@ -269,12 +269,22 @@ pub struct WalletHandle {
     farewells: Farewells,
     mcp_log: SharedMcpLog,
     mcp_keys: SharedMcpKeys,
+    mcp_ports: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     door: tokio::sync::watch::Sender<Door>,
 }
 
 /// The MCP keys as the last command left them: a listener checks a
 /// credential without asking the actor.
 pub(crate) type SharedMcpKeys = std::sync::Arc<std::sync::Mutex<McpKeys>>;
+
+/// [`WalletHandle::mcp_port_open`].
+pub struct McpPort(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for McpPort {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// The keys an MCP endpoint admits; an empty one admits nobody.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -322,6 +332,13 @@ impl WalletHandle {
         if let Ok(mut log) = self.mcp_log.lock() {
             log.record(entry);
         }
+    }
+
+    /// An MCP endpoint listens for as long as the returned value lives: the
+    /// checker reads its texts there.
+    pub fn mcp_port_open(&self) -> McpPort {
+        self.mcp_ports.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        McpPort(self.mcp_ports.clone())
     }
 
     /// The live MCP keys. No [`Command`]: checking a
@@ -970,6 +987,7 @@ fn spawn_actor(
     let lock_seams = state.lock_seams.clone();
     let mcp_log = state.mcp_log.clone();
     let mcp_keys = state.mcp_keys.clone();
+    let mcp_ports = state.mcp_ports.clone();
     let door = state.door.clone();
     state.publish_mcp_keys();
     state.note_check_settings();
@@ -1035,6 +1053,7 @@ fn spawn_actor(
         farewells,
         mcp_log,
         mcp_keys,
+        mcp_ports,
         door,
     }
 }
@@ -2216,6 +2235,8 @@ pub(crate) struct State {
     /// The MCP log ([`mcp_log`]).
     pub(crate) mcp_log: SharedMcpLog,
     pub(crate) mcp_keys: SharedMcpKeys,
+    /// MCP endpoints that listen now.
+    pub(crate) mcp_ports: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) door: tokio::sync::watch::Sender<Door>,
     /// The open republic and the log stamp of its opening: what a shared
     /// support dump may take from the log.
@@ -2596,6 +2617,7 @@ impl State {
             lock_seams: std::sync::Arc::default(),
             mcp_log: std::sync::Arc::default(),
             mcp_keys: SharedMcpKeys::default(),
+            mcp_ports: std::sync::Arc::default(),
             door: tokio::sync::watch::Sender::new(Door::default()),
             vault_grants: vault::grant::GrantRuntime::default(),
             group_net: None,
@@ -2819,7 +2841,7 @@ impl State {
 
     /// Dispatch one command to its module.
     fn handle(&mut self, cmd: Command) -> Result<Reply, MoltError> {
-        let out = self.dispatch(cmd);
+        let out = self.dispatch(cmd).map(|reply| self.hide_shares(reply));
         self.settle_consulate_keys();
         out
     }
@@ -3002,12 +3024,13 @@ impl State {
             Command::NetFileShareFailed {
                 name,
                 reason,
+                channel,
                 generation,
             } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
                 }
-                self.cmd_net_file_share_failed(name, reason)
+                self.cmd_net_file_share_failed(name, reason, channel)
             }
             Command::NetFileRequestReady { id, ct, generation } => {
                 if !self.net_scope_current(generation) {
@@ -3141,7 +3164,7 @@ impl State {
             }
             Command::Status => Ok(Reply::Status(self.status())),
             Command::ReadMembers => Ok(Reply::Members { members: self.members_view() }),
-            Command::ReadUploads => Ok(Reply::Uploads { uploads: self.uploads_view() }),
+            Command::ReadUploads => Ok(Reply::Uploads { uploads: self.uploads_shown() }),
             Command::ResolveUpload { checksum } => self.cmd_resolve_upload(&checksum),
             Command::ReadUploadBytes { checksum, cap } => self.cmd_read_upload_bytes(checksum, cap),
             Command::UiPublish { snapshot } => {
@@ -3492,6 +3515,12 @@ impl State {
             Command::CheckNext => self.cmd_check_next(),
             Command::CheckSubmit { store, id, digest, result } => self.cmd_check_submit(store, &id, &digest, result),
             Command::CheckRelease { store, id } => self.cmd_check_release(store, &id),
+            Command::NetCheckKept => {
+                self.check_settle(false);
+                Ok(Reply::Ack)
+            }
+            Command::CheckAgain { store, id } => self.cmd_check_again(store, &id),
+            Command::TestCheck { command } => self.cmd_test_check(command),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
             Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
             Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),

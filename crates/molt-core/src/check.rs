@@ -40,7 +40,8 @@ pub enum CheckState {
     NotChecked,
     /// In the queue.
     Waiting,
-    /// The last run gave no result; it is tried again.
+    /// No run gave a result yet; after three failures only a member has it
+    /// checked again.
     Failed,
     /// The checker refused it.
     Rejected,
@@ -93,6 +94,37 @@ pub fn check_digest(store: Book, id: &str, text: Option<&ExtText>, json: Option<
     sha256_hex(&check_digest_bytes(store, id, text, json, idem))
 }
 
+/// `session.check_status`; empty: the check is off, or there is no store.
+pub mod check_status {
+    /// Texts are handed out as they come.
+    pub const READY: &str = "ready";
+    /// The seat key, the checker's key or its command is missing.
+    pub const NOT_SET_UP: &str = "not_set_up";
+    /// No MCP endpoint listens.
+    pub const NO_PORT: &str = "no_port";
+    /// The day's texts are used up.
+    pub const DAILY_CAP: &str = "daily_cap";
+    /// The day's count did not read: nothing more until the next UTC day.
+    pub const COUNT_UNREADABLE: &str = "count_unreadable";
+    /// The command ran and asked for no text.
+    pub const SILENT: &str = "silent";
+}
+
+/// `check_submit` refuses for good: the text has its word.
+pub const JUDGED: &str = "already judged";
+/// Likewise: it is closed or withdrawn, or the check is off.
+pub const NOT_WAITING: &str = "this text waits for no check";
+
+/// The code of refusal `error`, as displayed; `None`: something failed.
+#[must_use]
+pub fn refusal_code(error: &str) -> Option<&'static str> {
+    match error.strip_prefix("check: ")? {
+        JUDGED => Some("already_judged"),
+        NOT_WAITING => Some("not_waiting"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +165,12 @@ mod tests {
         for w in ["ok", "OK.", " OK", "OK\n", "Rejected", "", "OK REJECTED"] {
             assert_eq!(CheckResult::of_word(w), None, "{w:?}");
         }
+    }
+
+    #[test]
+    fn only_a_final_refusal_has_a_code() {
+        let code = |why| refusal_code(&crate::MoltError::Check(why).to_string());
+        assert_eq!((code(JUDGED), code(NOT_WAITING), code("not saved, try again")), (Some("already_judged"), Some("not_waiting"), None));
     }
 
     #[test]

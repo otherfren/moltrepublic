@@ -918,11 +918,13 @@ pub(crate) fn spawn_share_hash(
             Ok(Err(e)) => Command::NetFileShareFailed {
                 name,
                 reason: e.to_string(),
+                channel,
                 generation: Some(scope),
             },
             Err(e) => Command::NetFileShareFailed {
                 name,
                 reason: format!("hashing task failed: {e}"),
+                channel,
                 generation: Some(scope),
             },
         };
