@@ -21,6 +21,7 @@ use super::contact_tests::{connected, find, next_key, refusal, said, Dao};
 use super::drive_tests::{runtime, store_dir};
 use super::group::{Ended, Party};
 use super::message_tests::{peer, rows_of, say, state, talk};
+use super::review_tests::hand;
 use crate::chain::test_support::Builder;
 use crate::wallet_run::tests::finalize;
 
@@ -143,14 +144,16 @@ fn mail(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>, text:
     d.seat().cmd_net_dip_mail(&to, &SecretBytes(e.encode().expect("fits").to_vec()), None).expect("ack");
 }
 
-/// A dishonest seat of `d` brings it to the others past its own mailbox check.
+/// A dishonest seat of `d` sends it to the others, whatever its own store says.
 fn hand_on(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>) {
     let now = d.d.now;
-    let st = &mut d.d.seats[1].0;
-    let arrival = st.dip_arrival(s.digest(), None, now).expect("a seat");
+    let st = &d.d.seats[1].0;
+    let (by, arrival) = (st.member(), st.dip_arrival(s.digest(), None, now).expect("a seat"));
     let i = Inbound { stmt: hex::encode(s.to_bytes()), sig: hex::encode(sig), new_sig: second, text: None, json: None };
-    if let Err(e) = st.ext_put::<super::Diplomacy>(vec![DipRecord::Inbound(i), DipRecord::Arrival(arrival)]) {
-        eprintln!("not taken: {e}");
+    for seat in [0, 2] {
+        for rec in [DipRecord::Inbound(i.clone()), DipRecord::Arrival(arrival.clone())] {
+            hand(&mut d.d.seats[seat].0, &by, &rec);
+        }
     }
     d.pass(60);
 }
