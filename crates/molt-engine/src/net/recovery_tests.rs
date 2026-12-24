@@ -282,6 +282,50 @@ fn a_backlog_frame_after_an_open_is_not_heard_now() {
     assert_eq!(st.restore_heard_at("bob"), T + 500, "past the grace a receipt counts");
 }
 
+/// A live seat's stamped declaration right after an open is a live frame:
+/// uncounted, a link was minted for it and its request refused a moment
+/// later, once an envelope of the seat landed.
+#[test]
+fn a_live_declaration_after_an_open_is_heard() {
+    let mut st = presence_fixture();
+    st.recovery.opened_at = T;
+    st.presence.clock_override = Some(T + 5);
+    let declares = |st: &mut crate::State, at: u64| {
+        st.cmd_net_peer_seen("bob".to_string(), None).expect("seen");
+        st.cmd_net_mirror_decl(&"bob".to_string(), false, 0, 0, Vec::new(), at, "").expect("declared");
+    };
+    declares(&mut st, 0);
+    assert_eq!(st.restore_gate("bob"), None, "an unstamped one may be backlog");
+    declares(&mut st, T - 3_600);
+    assert_eq!(st.restore_gate("bob"), None, "an hour old");
+    declares(&mut st, T + 4);
+    assert_eq!(st.restore_heard_at("bob"), T + 4);
+    assert_eq!(st.restore_gate("bob"), Some(crate::chain::SEAT_STILL_ACTIVE));
+}
+
+/// A dead seat's declaration holds its restore for one window at most: an old
+/// one sent again never, one from a clock ahead from when it came.
+#[test]
+fn a_dead_seats_declaration_holds_its_restore_one_window_at_most() {
+    const WINDOW: u64 = crate::chain::SILENT_AFTER_SECS;
+    let mut st = presence_fixture();
+    st.recovery.opened_at = T;
+    let declares = |st: &mut crate::State, now: u64, at: u64| {
+        st.presence.clock_override = Some(now);
+        st.cmd_net_mirror_decl(&"bob".to_string(), false, 0, 0, Vec::new(), at, "").expect("declared");
+    };
+    for sent in 0..5 {
+        declares(&mut st, T + sent, T - WINDOW);
+        assert_eq!(st.restore_gate("bob"), None, "an old one");
+    }
+    declares(&mut st, T + 5, T + 86_400);
+    assert_eq!(st.restore_heard_at("bob"), T + 5, "bounded by now");
+    st.presence.clock_override = Some(T + 4 + WINDOW);
+    assert_eq!(st.restore_gate("bob"), Some(crate::chain::SEAT_STILL_ACTIVE));
+    st.presence.clock_override = Some(T + 5 + WINDOW);
+    assert_eq!(st.restore_gate("bob"), None, "a window later");
+}
+
 /// Records every line a subscriber writes.
 #[derive(Clone, Default)]
 struct LogLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
