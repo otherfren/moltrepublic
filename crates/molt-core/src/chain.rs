@@ -481,7 +481,7 @@ pub const CONSULATE_FEATURE: &str = "consulate";
 pub const CONSULATE_CAP: &str = "molt-consulate-v1";
 /// Until set, no seat announces the capability, proposes or signs the
 /// enabling vote, or follows a chain that holds it.
-pub const CONSULATE_READY: bool = false;
+pub const CONSULATE_READY: bool = true;
 
 /// A lock ballot on the wire: ordered by round, then leader name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

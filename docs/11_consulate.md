@@ -1,8 +1,8 @@
 # Consulate: requests from external clients
 
-**Status: PARTLY BUILT, 2026-12-23, and off in every build. Built: the surface on the chain
-(`core/consulate.rs`, `engine/chain/consulate.rs`), which no republic can enable
-until `CONSULATE_READY` is set; API keys, settings and the switch as votes
+**Status: PARTLY BUILT, 2026-12-23. Built: the surface on the chain
+(`core/consulate.rs`, `engine/chain/consulate.rs`), enabled by a vote
+once every seat's build has it; API keys, settings and the switch as votes
 (`engine/consulate/`, `mcp/consulate.rs`); ids and record types, key
 derivation, files at rest, frames (`core/ext_store.rs`,
 `storage/consulate_key.rs`, `storage/ext_files.rs`, `net/ext_frames.rs`); the
@@ -12,8 +12,8 @@ the client's call to the released result, with the members' commands and tools
 (`engine/consulate/thread.rs`) and the wake reason `external`
 (`engine/wake/external.rs`); the clients' listener with REST and MCP
 (`mcp/external/`, `[consulate]` in the config); the pane (`ui/consulate.rs`,
-`ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`). Off until
-`CONSULATE_READY`.**
+`ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`). Not built:
+files.**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any

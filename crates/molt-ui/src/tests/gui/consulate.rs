@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Consulate pane, headless. No republic can enable the feature while
-//! `CONSULATE_READY` is false, so the engine's answers are handed in.
+//! The Consulate pane, headless. The engine's answers are handed in.
 
 use molt_core::consulate::view::{Direction, ItemRow, ItemState, ListView, Tile};
 use molt_core::consulate::{KeyText, KeyView, KeysView, ModeValue};
@@ -376,7 +375,7 @@ mod on_screen {
     fn the_feature_row_waits_for_the_build() {
         let (ui, _shown) = screen("requests", 0);
         let g = ui.global::<Consulate>();
-        assert!(!g.get_offered());
+        g.set_offered(false);
         g.set_mode(0);
         ui.set_org_features_modal_open(true);
         settle();

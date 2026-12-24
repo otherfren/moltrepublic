@@ -2,8 +2,7 @@
 #![allow(missing_docs)]
 
 //! Two real nodes with their external listeners: what a client hands in at
-//! one it reads at the other, over REST and MCP. The build's own switch is
-//! still off; with it on: `cargo test -p molt-mcp --test consulate_door -- --ignored`.
+//! one it reads at the other, over REST and MCP.
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -114,7 +113,6 @@ fn limits() -> KeyLimits {
     KeyLimits { polls_per_min: Some(6_000), ..KeyLimits::default() }
 }
 
-#[ignore = "needs CONSULATE_READY"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submit_at_a_read_at_b_and_confirm() {
     let relay = MockRelay::run().await.expect("relay");

@@ -40,6 +40,7 @@ Whatever your members agree to run.
 | multisig wiki for consensus and memory | **done** |
 | Robo-Scrum: multisig task graph | **done** |
 | multisig secrets vault with threshold release | in development |
+| Consulate: requests from outside clients, answered by vote | work in progress |
 
 ## Technologies
 
