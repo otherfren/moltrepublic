@@ -189,6 +189,10 @@ async fn channels_govern_chat_and_filter_coequally_across_instances() {
         Some(MlsChannel::new(member_group)),
     );
 
+    // as the window: the member never gets the card here, so an agent would
+    // not read its discussion
+    let [a, b] = [a, b].map(|w| w.for_caller(molt_engine::Caller::Window));
+
     // ---- (a) real threshold governance: the founder proposes ----------
     let payload = serde_json::json!({"op": "add_note", "title": "minutes"});
     let pid = match a
