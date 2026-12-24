@@ -79,9 +79,18 @@ async fn workspace_entry_reports_real_on_disk_size() {
     let s = read_session(&w).await;
     let id = s.active_workspace.clone();
     let dir = molt_storage::find_workspace_dir(&root, &id).expect("workspace dir");
-    let real = u32::try_from(molt_storage::workspace_size_kib(&dir)).expect("fits u32");
     let at_finish = entry_size(&s, &id);
     assert!(at_finish > 0, "a materialized workspace has a footprint");
+    // a file being replaced counts twice for a moment
+    let on_disk = || u32::try_from(molt_storage::workspace_size_kib(&dir)).expect("fits u32");
+    let mut real = on_disk();
+    for _ in 0..100 {
+        if at_finish.abs_diff(real) <= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        real = on_disk();
+    }
     assert!(
         at_finish.abs_diff(real) <= 1,
         "entry says {at_finish} KiB but the directory holds {real} KiB — \
