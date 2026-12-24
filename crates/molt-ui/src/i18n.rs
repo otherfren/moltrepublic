@@ -2460,6 +2460,13 @@ lexicon! {
     dp_fp_new: "Number of its new key", "Nummer seines neuen Schlüssels";
     dp_fp_own: "Number of our key", "Nummer unseres Schlüssels";
     dp_fp_tell: "Tell the partner this number over another channel than the link", "Dem Partner diese Nummer über einen anderen Kanal als den Link nennen";
+    dp_fp_old: "Number of our key before", "Nummer unseres vorigen Schlüssels";
+    dp_fp_old_for: "Only for links made before the new key", "Nur für Links von vor dem neuen Schlüssel";
+    dp_fp_older: "Read this number out to this partner, not the current one", "Diesem Partner diese Nummer nennen, nicht die aktuelle";
+    dp_fp_newer: "Partner still has to compare our new number", "Partner muss unsere neue Nummer noch vergleichen";
+    dp_fp_many: "Several new numbers - the partner must read out its own, enter only a matching one", "Mehrere neue Nummern - der Partner muss seine vorlesen, nur eine gleiche eingeben";
+    dp_fp_unlisted: "Number not listed? End this connection, then connect anew.", "Nummer nicht dabei? Diese Verbindung beenden, dann neu verbinden.";
+    dp_fp_others: "Other new numbers: {} - approve only the one the partner reads out", "Weitere neue Nummern: {} - nur der zustimmen, die der Partner vorliest";
     dp_fp_copy: "Copy number", "Nummer kopieren";
     dp_fp_compare: "Compare with the number the partner sees under Our DAO", "Mit der Nummer vergleichen, die der Partner unter Unsere DAO sieht";
     dp_fp_enter: "Ask the partner for the number of its key", "Den Partner nach der Nummer seines Schlüssels fragen";

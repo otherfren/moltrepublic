@@ -225,6 +225,11 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
                     row.notes_bad = true;
                 }
             }
+            let n = other_new(f, &c.peer, &row.dip.fingerprint);
+            if n > 0 {
+                row.notes = format!("{}\n{}", fill(l.dp_fp_others, &n.to_string()), row.notes).trim_end().to_string();
+                row.notes_bad = true;
+            }
         }
         DiplomacyOp::Message(m) => match f.said.get(&p.id.0) {
             Some(s) => {
@@ -314,6 +319,28 @@ pub(crate) fn dress_tab(lang: i32, tab: &mut SurfaceData, snap: &SurfaceSnapshot
                 row.text = t;
             }
         }
+    }
+}
+
+/// How many new keys the partner told of beside the one voted on.
+fn other_new(f: &Facts, peer: &str, voted: &str) -> usize {
+    let known = f.book.iter().flat_map(|b| &b.contacts).find(|c| c.peer == peer);
+    known.map(|c| &c.new_fingerprints).filter(|n| n.iter().any(|x| x == voted)).map_or(0, |n| n.len() - 1)
+}
+
+/// Which of our numbers this partner asks for, and why that one. The older one
+/// serves its first vote on us; a connected partner compares the new one.
+fn read_out(l: &Lexicon, own: Option<&String>, c: &ContactView) -> Option<(DiplomacyPrint, &'static str)> {
+    use ContactState as C;
+    let live = match c.state {
+        C::Active | C::VerifyAgain => true,
+        C::Settling | C::WaitingPartner => false,
+        C::Relink | C::EndedByPartner | C::Separated => return None,
+    };
+    match &c.our_fingerprint {
+        Some(old) if !(live && c.knows_old_key) => Some((print(l.dp_fp_old, old), l.dp_fp_older)),
+        _ if c.knows_old_key => own.map(|own| (print(l.dp_fp_own, own), l.dp_fp_newer)),
+        _ => None,
     }
 }
 
@@ -424,6 +451,10 @@ pub(crate) struct Chosen {
     pub(crate) claims: String,
     pub(crate) claims_hidden: bool,
     pub(crate) prints: Vec<DiplomacyPrint>,
+    /// It told of more than one new key.
+    pub(crate) many: bool,
+    /// The number of ours to read out to it, and the line about that.
+    pub(crate) read_out: Option<(DiplomacyPrint, &'static str)>,
     pub(crate) notes: Vec<String>,
     pub(crate) relays: String,
     pub(crate) limit: String,
@@ -708,6 +739,7 @@ impl DiplomacyUi {
                 claims: outside(l.dp_calls, &d.external.name, &d.external.desc),
                 claims_hidden: hides(&d.external.name) || hides(&d.external.desc),
                 prints: vec![print(l.dp_fp, &d.fingerprint)],
+                read_out: d.our_fingerprint.as_ref().map(|old| (print(l.dp_fp_old, old), l.dp_fp_older)),
                 relays: plain(&d.common.join("\n")),
                 no_relay: d.common.is_empty(),
                 can_verify: self.is_on() && !d.common.is_empty(),
@@ -732,6 +764,8 @@ impl DiplomacyUi {
             }),
             claims_hidden: c.external.as_ref().is_some_and(|o| hides(&o.name) || hides(&o.desc)),
             prints,
+            many: c.new_fingerprints.len() > 1,
+            read_out: read_out(&l, self.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_ref()), c),
             notes,
             relays: plain(&c.relays.join("\n")),
             limit: size(c.limit),

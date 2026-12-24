@@ -281,8 +281,9 @@ released like a message (1.4).
   from our first confirmation to its new one, after that only for what our DAO
   signed a receipt for.
 - **Several new keys.** Up to four announced keys of a partner stand beside each
-  other. More than one means that somebody else has its old key. The vote decides;
-  then the partner is met by the card of the key voted on.
+  other. More than one means that somebody else has its old key. Only the number the
+  partner reads out is right; if it is not among them, end the connection and connect
+  anew. The vote decides; then the partner is met by the card of the key voted on.
 - **Stolen key.** The old key signs nothing from that vote on and cannot vouch for
   the new one. Open links end at once. The contact says so: end the connection, then connect anew. Until
   then no message and no limit can be proposed to that partner. A message decided
@@ -304,7 +305,8 @@ released like a message (1.4).
    refuses the proposal. Every voter sees the partner's number as their own seat
    computed it. Each DAO checks the other's, in any order; renewing the own key
    changes no partner's number. While a link or a partner still knows our key
-   before, its number is shown as well: that is the one this partner asks for.
+   before, its number is shown as well: that is the one this partner asks for. A connected partner has to
+   compare the new one.
 4. **Vote.** The proposer gives the name the members use. The partner's own name
    and description are only shown, marked as external.
 5. **Active** once both DAOs have voted and heard of each other's decision.

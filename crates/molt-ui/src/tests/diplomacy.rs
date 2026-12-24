@@ -173,6 +173,29 @@ fn a_new_key_of_a_known_partner_warns() {
     assert!(!row.notes_bad, "other relays only");
 }
 
+/// The card shows the one number voted on, and that it was not the only one.
+#[test]
+fn a_new_key_among_several_says_so() {
+    let mut known = contact(PEER, "Harbour", ContactState::VerifyAgain);
+    known.new_fingerprints = [3, 4, 5].map(|n| fingerprint(&hex(n))).to_vec();
+    let mut f = facts(vec![known], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+    for (lang, note) in [
+        (0, "Other new numbers: 2 - approve only the one the partner reads out"),
+        (1, "Weitere neue Nummern: 2 - nur der zustimmen, die der Partner vorliest"),
+    ] {
+        let row = dressed(lang, &vote(5, contact_op(PEER, 2, 4, "Harbour")), &f);
+        assert_eq!(row.dip.fingerprint, fingerprint(&hex(4)));
+        assert!(row.notes_bad && row.notes.lines().any(|l| l == note), "{}", row.notes);
+        let row = dressed(lang, &vote(5, contact_op(PEER, 2, 2, "Harbour")), &f);
+        assert!(!row.notes.contains(note), "no new key is voted on");
+    }
+    if let Some(b) = f.book.as_mut() {
+        b.contacts[0].new_fingerprints.truncate(1);
+    }
+    let row = dressed(0, &vote(5, contact_op(PEER, 2, 3, "Harbour")), &f);
+    assert!(!row.notes.contains("Other new numbers"), "{}", row.notes);
+}
+
 /// A card without its text would be a vote on nothing.
 #[test]
 fn a_message_card_shows_the_voted_text_or_takes_no_approval() {

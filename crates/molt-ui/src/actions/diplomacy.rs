@@ -190,6 +190,10 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_claims(c.claims.into());
         g.set_claims_hidden_chars(c.claims_hidden);
         sync_rows(&g.get_prints(), c.prints, |m| g.set_prints(m));
+        g.set_many_prints(c.many);
+        let (number, why) = c.read_out.unwrap_or_default();
+        g.set_read_out(number);
+        g.set_read_out_why(why.into());
         sync_strings(&g.get_notes(), &c.notes, |m| g.set_notes(m));
         g.set_relays(c.relays.into());
         g.set_no_relay(c.no_relay);
@@ -202,6 +206,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_purge(c.can_purge);
 
         g.set_own_print(st.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_deref()).unwrap_or_default().into());
+        g.set_old_print(st.facts.book.as_ref().and_then(|b| b.old_fingerprint.as_deref()).unwrap_or_default().into());
         let key = st.key();
         g.set_key_line(key.line.into());
         g.set_key_bad(key.bad);
