@@ -42,7 +42,7 @@ const STEP_SECS: u64 = 60;
 const WAIT_FIRST_SECS: u64 = 60;
 const WAIT_LAST_SECS: u64 = 6 * 3_600;
 /// A seat tries itself after this, whatever the others say they did.
-const OWN_SECS: u64 = 7 * 86_400;
+const OWN_SECS: u64 = 86_400;
 /// A partner that is heard is there: it gets what it lacks this soon.
 const AGAIN_SECS: u64 = 3_600;
 /// One that repeats itself lacks our receipt; it goes out again this often.
@@ -653,9 +653,12 @@ impl State {
                 }
                 _ => {
                     let base = due.last.zip(last_at).map_or(first, |(s, at)| at.saturating_add(pause(&due.root, s.k)));
+                    // the first ones spread over the day
+                    let share = u64::try_from(at + 1).unwrap_or(1) * OWN_SECS / u64::try_from(seats.len()).unwrap_or(1);
+                    let own = mine_at.map_or(first.saturating_add(share), |at| at.saturating_add(OWN_SECS));
                     let there = post.heard.get(&due.peer).zip(last_at).filter(|(heard, last)| *heard >= last);
                     passed >= base.saturating_add(later)
-                        || passed >= mine_at.unwrap_or(first).saturating_add(OWN_SECS)
+                        || passed >= own
                         || there.is_some_and(|(_, last)| passed >= last.saturating_add(AGAIN_SECS).saturating_add(later))
                 }
             };

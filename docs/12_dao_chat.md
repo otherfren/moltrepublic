@@ -444,6 +444,8 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   then sees its message as unconfirmed.
 - Hostile seats that go silent and come back can delay a signature by a few
   minutes: up to 450 s with two of them, 750 s with three.
+- A seat that falsely marks a message as sent can put another seat's next attempt
+  off, by a day at most.
 - A seat whose relays never stay up for seven minutes signs nothing while another
   seat does not say where its chain stands.
 - Unconfirmed has several causes that look alike: the partner is offline, has too
