@@ -8,8 +8,9 @@
 Fetches one waiting text after the other from moltd (check_next), asks a model
 WITHOUT tools whether it tries to steer the AI that reads it, and hands back
 OK or REJECTED (check_submit). Anything but one of these two words leaves the
-text withheld. Setup: docs_archive/consulate/precheck_setup.md. Python 3.8 or
-newer on Linux or another Unix, standard library only.
+text withheld. Setup: precheck_setup.md, in the source under
+docs_archive/consulate/. Python 3.8 or newer on Linux or another Unix, standard
+library only.
 
 A check can be fooled. The rules in `own_rule` catch what needs no model:
 hidden characters, too much text, the answer words set as an answer. They do

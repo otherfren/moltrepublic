@@ -26,7 +26,8 @@ export TZ=UTC
 # --locked refuses to build if Cargo.lock and Cargo.toml have drifted.
 # The release carries the embedded Tor client (arti, opt-in feature) - the
 # one binary must run without a system Tor. Only the node binary is built
-# (molt-app) and packed, beside COPYING and the bundled fonts' licences.
+# (molt-app) and packed, beside COPYING, the bundled fonts' licences and the
+# checker of client texts with its examples and guide.
 # ONE job: the window module's rustc alone peaks near the box's memory
 # (CLAUDE.md, "Build, test, run"); a second rustc beside it is the OOM
 # kill of 2026-09-08.
@@ -44,6 +45,8 @@ tar \
   --no-acls --no-selinux --no-xattrs --mode=a+rX,u+w,go-w \
   -cf - -C target/release moltd \
   -C "$REPO_ROOT" COPYING \
+  -C "$REPO_ROOT/scripts" molt-check.py molt-check-texts.json \
+  -C "$REPO_ROOT/docs_archive/consulate" precheck_setup.md \
   -C "$REPO_ROOT/crates/molt-ui-window/ui/assets/fonts" DejaVuSansMono.LICENSE Twemoji.Mozilla.LICENSE \
 | zstd -19 -f --no-progress -o dist/moltrepublic-linux-x86_64.tar.zst
 

@@ -1,16 +1,17 @@
 # Setting up the pre-check
 
-Status: SPEC of `scripts/molt-check.py`, the reference checker program (S7 of
-[the plan](../../docs/13_client_text_precheck.md)). Provider facts as documented
-on 2026-12-24; check them before you rely on them.
+Status: SPEC of `molt-check.py`, the reference checker program. Provider facts as
+documented on 2026-12-24; check them before you rely on them.
 
 The Consulate takes texts from strangers. An agent that reads such a text may
 follow what it says. The pre-check puts a second model in front: it has no
 tools, reads one text at a time and says OK or REJECTED. Until then moltd shows
 your agents only that a text waits.
 
-How moltd withholds, queues and starts runs: [Consulate](consulate.md),
-"Pre-check". The checker's key: [MCP security](../security/mcp-security.md).
+More in the source repository: how moltd withholds, queues and starts runs
+([Consulate](https://github.com/otherfren/moltrepublic/blob/master/docs_archive/consulate/consulate.md), "Pre-check") and what the
+checker's key may do ([MCP security](https://github.com/otherfren/moltrepublic/blob/master/docs_archive/security/mcp-security.md),
+"The checker's key").
 
 ## What it does and does not do
 
@@ -39,10 +40,10 @@ What still gets through:
 
 ## 1. The program
 
-You need Python 3.8 or newer and nothing else. It is tested with 3.13. The
-release archive does not contain the program; take `scripts/molt-check.py` and
-`scripts/molt-check-texts.json` from the source. Put them where only you can
-change them.
+You need Python 3.8 or newer and nothing else. It is tested with 3.13.
+`molt-check.py` and the example texts `molt-check-texts.json` lie beside `moltd`
+in the release archive, in the source under `scripts/`. Put them where only you
+can change them.
 
 ## 2. The model
 
@@ -195,10 +196,11 @@ moltd logs `check=failed exit=N`. Started by hand, the program also says why.
 | 5 | stuck, ended itself |
 | 70 | a bug |
 
-- A text without a verdict stays withheld. moltd tries again after a minute,
-  then after ever longer pauses up to an hour, and each try costs a request.
-- Claude can refuse to judge a text at all. That is no verdict either. A member
-  can release the text in the window.
+- A text without a verdict stays withheld. moltd tries it three times, with a
+  growing pause between. Then it stays `failed` until a member asks for a new
+  check or releases it in the window.
+- Claude can refuse to judge a text at all. That is no verdict either, never
+  REJECTED.
 - Any error of the model server ends the run at once.
 - The program prints counts and errors, never a key or a text, and writes no
   file.
