@@ -392,7 +392,40 @@ component BookRow inherits Rectangle {
     }
 }
 
+// A number of ours, for the partner to compare.
+component OurNumber inherits VerticalLayout {
+    in property <string> label;
+    in property <string> digits;
+    in property <string> hint;
+    callback copy(string);
+    spacing: 4px;
+    Cell { text: root.label; }
+    Text {
+        text: root.digits;
+        color: Theme.text;
+        font-family: "DejaVu Sans Mono";
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+    VaultNote { text: root.hint; }
+    HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: Strings.dp-fp-copy;
+            clicked => { root.copy(root.digits); }
+        }
+    }
+}
+
+component CurrentNumber inherits OurNumber {
+    label: Strings.dp-fp-own;
+    digits: Diplomacy.own-print;
+    hint: Strings.dp-fp-tell;
+}
+
 component PartnerDetails inherits VerticalLayout {
+    callback copy(string);
     spacing: 10px;
     if Diplomacy.partner.draft: Banner {
         text: Strings.dp-c-new;
@@ -437,7 +470,7 @@ component PartnerDetails inherits VerticalLayout {
             label: Strings.dp-limit;
             clicked => { Diplomacy.open-form(4, Diplomacy.partner.id); }
         }
-        if Diplomacy.can-end: AppButton {
+        if Diplomacy.can-end && !Diplomacy.many-prints: AppButton {
             label: Strings.dp-end;
             primary: Diplomacy.must-end;
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
@@ -447,6 +480,7 @@ component PartnerDetails inherits VerticalLayout {
             clicked => { Diplomacy.open-form(6, Diplomacy.partner.id); }
         }
     }
+    if Diplomacy.many-prints: Banner { text: Strings.dp-fp-many; }
     for p in Diplomacy.prints: VerticalLayout {
         spacing: 2px;
         Cell { text: p.label; }
@@ -459,13 +493,28 @@ component PartnerDetails inherits VerticalLayout {
             preferred-width: 0px;
         }
     }
-    if Diplomacy.prints.length > 0: VaultNote { text: Strings.dp-fp-compare; }
+    if Diplomacy.many-prints: Banner { text: Strings.dp-fp-unlisted; }
+    if Diplomacy.many-prints && Diplomacy.can-end: HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: Strings.dp-end;
+            clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
+        }
+    }
+    if Diplomacy.prints.length > 0 && !Diplomacy.many-prints: VaultNote { text: Strings.dp-fp-compare; }
+    if Diplomacy.read-out.digits != "": OurNumber {
+        label: Diplomacy.read-out.label;
+        digits: Diplomacy.read-out.digits;
+        hint: Diplomacy.read-out-why;
+        copy(text) => { root.copy(text); }
+    }
     if Diplomacy.limit != "": VaultNote { text: Strings.dp-limit + ": " + Diplomacy.limit; }
     for n in Diplomacy.notes: Banner { text: n; font-size: Theme.fs-cap; }
     if Diplomacy.relays != "": VaultNote { text: Strings.dp-relays + ":\n" + Diplomacy.relays; }
 }
 
 component PartnersPane inherits VerticalLayout {
+    callback copy(string);
     spacing: 8px;
     HorizontalLayout {
         alignment: start;
@@ -524,7 +573,7 @@ component PartnersPane inherits VerticalLayout {
                 at <=> Diplomacy.partner-y;
                 pad: 14px;
                 if !Diplomacy.chosen-present: VaultNote { text: Strings.cs-pick; }
-                if Diplomacy.chosen-present: PartnerDetails { }
+                if Diplomacy.chosen-present: PartnerDetails { copy(text) => { root.copy(text); } }
             }
         }
     }
@@ -542,29 +591,6 @@ component Section inherits VerticalLayout {
     @children
 }
 
-// What the partner asks for before it votes on us.
-component OwnNumber inherits VerticalLayout {
-    callback copy(string);
-    spacing: 4px;
-    Cell { text: Strings.dp-fp-own; }
-    Text {
-        text: Diplomacy.own-print;
-        color: Theme.text;
-        font-family: "DejaVu Sans Mono";
-        font-size: Theme.fs-body;
-        wrap: word-wrap;
-        preferred-width: 0px;
-    }
-    VaultNote { text: Strings.dp-fp-tell; }
-    HorizontalLayout {
-        alignment: start;
-        AppButton {
-            label: Strings.dp-fp-copy;
-            clicked => { root.copy(Diplomacy.own-print); }
-        }
-    }
-}
-
 component OurPane inherits PanePanel {
     callback copy(string);
     Section {
@@ -575,7 +601,13 @@ component OurPane inherits PanePanel {
             font-size: Theme.fs-body;
             wrap: word-wrap;
         }
-        if Diplomacy.own-print != "": OwnNumber { copy(text) => { root.copy(text); } }
+        if Diplomacy.own-print != "": CurrentNumber { copy(text) => { root.copy(text); } }
+        if Diplomacy.old-print != "": OurNumber {
+            label: Strings.dp-fp-old;
+            digits: Diplomacy.old-print;
+            hint: Strings.dp-fp-old-for;
+            copy(text) => { root.copy(text); }
+        }
         for t in Diplomacy.key-waits: Banner { text: t; }
         if Diplomacy.key-running: Banner { text: Strings.dp-key-open; }
         if Diplomacy.key-running || Diplomacy.key-create: VerticalLayout {
@@ -687,7 +719,10 @@ component BookPane inherits VerticalLayout {
     if Diplomacy.mode == 2: Banner { text: Strings.dp-paused; }
     for t in Diplomacy.waits: Banner { text: t; }
     DiplomacySettling { }
-    if Diplomacy.tab == 0: PartnersPane { vertical-stretch: 1; }
+    if Diplomacy.tab == 0: PartnersPane {
+        vertical-stretch: 1;
+        copy(text) => { root.copy(text); }
+    }
     if Diplomacy.tab == 1: OurPane { copy(text) => { root.copy(text); } }
 }
 
@@ -827,6 +862,6 @@ export component DiplomacyDialogs inherits Rectangle {
             read-only: true;
             text: Diplomacy.link;
         }
-        if Diplomacy.own-print != "": OwnNumber { copy(text) => { root.copy(text); } }
+        if Diplomacy.own-print != "": CurrentNumber { copy(text) => { root.copy(text); } }
     }
 }

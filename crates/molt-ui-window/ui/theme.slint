@@ -2655,6 +2655,13 @@ export global Strings {
     in property <string> dp-fp-compare;
     in property <string> dp-fp-own;
     in property <string> dp-fp-tell;
+    in property <string> dp-fp-old;
+    in property <string> dp-fp-old-for;
+    in property <string> dp-fp-older;
+    in property <string> dp-fp-newer;
+    in property <string> dp-fp-many;
+    in property <string> dp-fp-unlisted;
+    in property <string> dp-fp-others;
     in property <string> dp-fp-copy;
     in property <string> dp-fp-enter;
     in property <string> dp-key-unknown;
@@ -3242,6 +3249,13 @@ export global Diplomacy {
     in-out property <string> key-loss;
     // the number of our key ("" = there is none)
     in-out property <string> own-print;
+    // of our key before, while a link made with it is open
+    in-out property <string> old-print;
+    // the number of ours the chosen partner asks for (no digits = none)
+    in-out property <DiplomacyPrint> read-out;
+    in-out property <string> read-out-why;
+    // it told of more than one new key
+    in-out property <bool> many-prints;
     in-out property <bool> must-end; // the chosen connection leads nowhere
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;

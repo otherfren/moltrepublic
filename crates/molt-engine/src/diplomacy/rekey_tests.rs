@@ -232,6 +232,9 @@ fn a_partner_key_waits_for_our_vote() {
     let key = b.seat().dao.key().expect("a key").1.to_string();
     assert_eq!((c.state, c.fingerprint.as_str()), (ContactState::VerifyAgain, old.as_str()));
     assert_eq!(c.new_fingerprints, [fingerprint(&key)]);
+    // on `knows_old_key` the older number is no use to the partner any more
+    let r = a.seat().cmd_diplomacy_contact_propose(&c.peer, &old, None, Vec::new());
+    assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
     // a key nobody told this seat of gets no signature
     let mut other = serde_json::to_value(&a.seat().dip_contacts()[0].1).expect("json");
     (other["op"], other["rev"], other["pk"]) = (json!("contact"), json!(2), json!("ab".repeat(32)));

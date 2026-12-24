@@ -620,6 +620,119 @@ mod on_screen {
         assert!(!ui.global::<Diplomacy>().get_must_end());
     }
 
+    /// False keys can hide the true one, so the way out stands with the list.
+    #[test]
+    fn several_new_numbers_are_listed_with_the_way_out() {
+        for (lang, many, unlisted, end) in [
+            (
+                0,
+                "Several new numbers - the partner must read out its own, enter only a matching one",
+                "Number not listed? End this connection, then connect anew.",
+                "End connection",
+            ),
+            (
+                1,
+                "Mehrere neue Nummern - der Partner muss seine vorlesen, nur eine gleiche eingeben",
+                "Nummer nicht dabei? Diese Verbindung beenden, dann neu verbinden.",
+                "Verbindung beenden",
+            ),
+        ] {
+            for n in [1, 2, 4] {
+                let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
+                c.new_fingerprints = (3..3 + n).map(|k| fingerprint(&hex(k))).collect();
+                let all = c.new_fingerprints.clone();
+                let (ui, _shown) = screen_with("contacts", lang, facts(vec![c], vec![], vec![]));
+                ui.window().set_size(slint::PhysicalSize::new(1400, 1800));
+                settle();
+                press(&ui, true, "Harbour");
+                assert!(all.iter().all(|f| shown(&ui, f)));
+                assert_eq!((shown(&ui, many), shown(&ui, unlisted)), (n > 1, n > 1), "{n}");
+                assert_eq!(Handle::find_by_accessible_label(&ui, end).count(), 1);
+                if n > 1 {
+                    let y = |l: &str| Handle::find_by_accessible_label(&ui, l).next().expect("shown").absolute_position().y;
+                    assert!(y(&all[1]) < y(unlisted) && y(unlisted) < y(end), "at hand below the list");
+                }
+                press(&ui, false, end);
+                assert_eq!(ui.global::<Diplomacy>().get_form(), 5);
+            }
+        }
+    }
+
+    /// Each partner is told the number it can use: the one of the key it met
+    /// us by, or of the new one it has yet to compare.
+    #[test]
+    fn a_partner_is_told_the_number_it_asks_for() {
+        use ContactState as C;
+        let (now, old) = (fingerprint(&hex(1)), fingerprint(&hex(9)));
+        let texts = [
+            ("Read this number out to this partner, not the current one", "Partner still has to compare our new number", "Copy number"),
+            ("Diesem Partner diese Nummer nennen, nicht die aktuelle", "Partner muss unsere neue Nummer noch vergleichen", "Nummer kopieren"),
+        ];
+        for (lang, (older, newer, copy)) in [0, 1].into_iter().zip(texts) {
+            for (state, knows_old, ours, want) in [
+                (C::WaitingPartner, false, true, Some((&old, older))),
+                (C::WaitingPartner, true, true, Some((&old, older))),
+                (C::Active, true, true, Some((&now, newer))),
+                (C::VerifyAgain, true, true, Some((&now, newer))),
+                (C::Active, true, false, Some((&now, newer))),
+                (C::Active, false, false, None),
+                (C::Relink, true, false, None),
+                (C::EndedByPartner, true, true, None),
+                (C::Separated, true, true, None),
+            ] {
+                let mut c = contact(PEER, "Harbour", state);
+                (c.knows_old_key, c.our_fingerprint) = (knows_old, ours.then(|| old.clone()));
+                let (ui, _shown) = screen_with("contacts", lang, facts(vec![c], vec![], vec![]));
+                let copied = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let into = copied.clone();
+                ui.on_copy_text(move |t| into.borrow_mut().push(t.to_string()));
+                press(&ui, true, "Harbour");
+                let seen = [(&old, older), (&now, newer)].map(|(n, hint)| (shown(&ui, n), shown(&ui, hint)));
+                let is = |hint| want.is_some_and(|(_, h)| h == hint);
+                assert_eq!(seen, [(is(older), is(older)), (is(newer), is(newer))], "{state:?}");
+                assert_eq!(shown(&ui, copy), want.is_some());
+                if let Some((number, _)) = want {
+                    press(&ui, false, copy);
+                    assert_eq!(copied.borrow().as_slice(), std::slice::from_ref(number));
+                }
+            }
+            let mut d = draft("d1", "Lighthouse");
+            d.our_fingerprint = Some(old.clone());
+            let (ui, _shown) = screen_with("contacts", lang, facts(vec![], vec![d], vec![]));
+            press(&ui, true, "Lighthouse");
+            assert!(shown(&ui, &old) && shown(&ui, older) && shown(&ui, copy));
+        }
+    }
+
+    #[test]
+    fn the_older_number_stands_beside_ours_while_its_link_is_open() {
+        let (now, old) = (fingerprint(&hex(1)), fingerprint(&hex(9)));
+        for (lang, tab, label, hint) in [
+            (0, "Our DAO", "Number of our key before", "Only for links made before the new key"),
+            (1, "Unsere DAO", "Nummer unseres vorigen Schlüssels", "Nur für Links von vor dem neuen Schlüssel"),
+        ] {
+            let mut f = facts(vec![], vec![], vec![]);
+            if let Some(b) = f.book.as_mut() {
+                b.old_fingerprint = Some(old.clone());
+            }
+            let (ui, _shown) = screen_with("contacts", lang, f.clone());
+            press(&ui, false, tab);
+            assert!([&*now, &*old, label, hint].iter().all(|l| shown(&ui, l)));
+            pane::show_link(&ui, Reply::DiplomacyLink { link: MemberSecret("invented".into()) });
+            ui.global::<Diplomacy>().set_tab(0);
+            settle();
+            assert!(shown(&ui, &now) && !shown(&ui, &old), "a new link is of the new key");
+            ui.global::<Diplomacy>().invoke_close_link();
+            if let Some(b) = f.book.as_mut() {
+                b.old_fingerprint = None;
+            }
+            pane::apply(&ui, &bundle(lang, "w", f));
+            ui.global::<Diplomacy>().set_tab(1);
+            settle();
+            assert!(shown(&ui, &now) && !shown(&ui, label));
+        }
+    }
+
     #[test]
     fn a_draft_is_marked_as_from_outside() {
         let (ui, _shown) = screen("contacts", 0);
