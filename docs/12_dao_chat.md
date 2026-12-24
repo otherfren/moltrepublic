@@ -302,6 +302,8 @@ unaudited, `blst` is C and assembly.
 - A partner's former key is heard for 14 days after we confirmed the new one, so
   that nothing under way is lost. If we were paused meanwhile, these days begin
   only when we resume: whoever stole that key could still end the contact then.
+- Whoever holds the partner's current key can push the size limit down, as it could
+  end the contact. It cannot lift the limit above our own votes.
 
 ### What stays visible
 

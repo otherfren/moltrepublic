@@ -630,7 +630,7 @@ fn a_limit_of_the_current_key_beats_an_older_one() {
     let s = says(&mut a, &key_hex(&old), Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 });
     mail(&mut a, &s, forge(&old, &s), None, "");
     a.pass(60);
-    assert_eq!(contact(&mut a).limit_theirs, Some(1_024), "it is heard");
+    assert_eq!(contact(&mut a).limit, 1_024, "it is heard");
     vote_limit(&mut b, 3_000_000);
     talk(&mut a, &mut b, 3);
     vote_limit(&mut a, 3_000_000);
@@ -743,9 +743,30 @@ fn false_announcements_do_not_stop_a_new_connection() {
     assert!(live.len() == 1 && live[0].fingerprint == want && live[0].new_fingerprints.is_empty(), "{live:?}");
 }
 
+/// Whoever has the partner's key.
+#[test]
+fn a_past_nobody_shares_lifts_no_limit() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    for bytes in [3_000, 2_000] {
+        vote_limit(&mut b, bytes);
+        vote_limit(&mut a, bytes);
+        talk(&mut a, &mut b, 3);
+    }
+    assert_eq!(contact(&mut a).limit, 2_000);
+    let theirs = shares_of(&b);
+    let s = says(&mut a, &key_hex(&theirs), Said::Limit { rev: 9, bytes: 7_777, was: LIMIT_DEFAULT, saw: 9 });
+    mail(&mut a, &s, forge(&theirs, &s), None, "");
+    a.pass(60);
+    let c = contact(&mut a);
+    assert_eq!((c.limit, c.limit_theirs), (2_000, Some(7_777)));
+}
+
 /// A partner that keeps to no agreement.
 #[test]
-fn a_partner_alone_moves_no_limit() {
+fn a_partner_alone_lifts_no_limit() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = connected();
@@ -755,8 +776,12 @@ fn a_partner_alone_moves_no_limit() {
     let s = says(&mut a, &from, Said::Limit { rev: 1, bytes: 1_025, was: 50_000_000, saw: 0 });
     mail(&mut a, &s, forge(&theirs, &s), None, "");
     a.pass(60);
-    assert_eq!(contact(&mut a).limit, LIMIT_DEFAULT);
+    assert_eq!(contact(&mut a).limit, 1_025, "it may take less");
 
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let theirs = shares_of(&b);
+    let from = key_hex(&theirs);
     vote_limit(&mut b, 3_000);
     vote_limit(&mut b, 2_000);
     vote_limit(&mut a, 2_000);

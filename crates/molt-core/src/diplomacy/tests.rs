@@ -1223,7 +1223,7 @@ fn the_limit_is_the_last_one_agreed() {
 }
 
 /// Mail in any order, votes that cross any number of times: once all is there
-/// both sides say the same, and never a number one of them did not vote for.
+/// both sides say the same, and never more than each voted for.
 #[test]
 fn both_sides_end_with_one_limit_in_any_order() {
     let mut r = 11_u64;
@@ -1236,7 +1236,6 @@ fn both_sides_end_with_one_limit_in_any_order() {
         // what each has of the other, and what is under way to it
         let mut seen: [Option<LimitTerms>; 2] = [None, None];
         let mut mail: [Vec<LimitTerms>; 2] = [Vec::new(), Vec::new()];
-        let mut voted = [vec![LIMIT_DEFAULT], vec![LIMIT_DEFAULT]];
         let hear = |seen: &mut Option<LimitTerms>, t: LimitTerms| {
             if seen.map_or(true, |old| old.rev < t.rev) {
                 *seen = Some(t);
@@ -1249,7 +1248,6 @@ fn both_sides_end_with_one_limit_in_any_order() {
                 let rev = |t: Option<LimitTerms>| t.map_or(0, |t| t.rev);
                 let t = LimitTerms { rev: rev(said[me]) + 1, bytes, was: agreed_limit(said[me], seen[me]), saw: rev(seen[me]) };
                 said[me] = Some(t);
-                voted[me].push(bytes);
                 mail[1 - me].push(t);
             } else if !mail[me].is_empty() {
                 let i = roll(mail[me].len());
@@ -1257,27 +1255,42 @@ fn both_sides_end_with_one_limit_in_any_order() {
                 hear(&mut seen[me], t);
             }
             for me in [0, 1] {
-                assert!(voted[me].contains(&agreed_limit(said[me], seen[me])), "{said:?} {seen:?}");
+                let own = said[me].map_or(LIMIT_DEFAULT, |t| t.bytes.max(t.was));
+                assert!(agreed_limit(said[me], seen[me]) <= own, "{said:?} {seen:?}");
             }
         }
         for me in [0, 1] {
             mail[me].drain(..).for_each(|t| hear(&mut seen[me], t));
         }
         let ends = [0, 1].map(|me| agreed_limit(said[me], seen[me]));
-        assert!(ends[0] == ends[1] && voted.iter().all(|v| v.contains(&ends[0])), "{said:?} {ends:?}");
+        assert_eq!(ends[0], ends[1], "{said:?}");
     }
 }
 
-/// Nobody puts a number in force by saying it was.
+/// Both vote for one number, and each goes on before it knows that.
 #[test]
-fn a_false_past_changes_no_limit() {
+fn with_nothing_in_common_the_smallest_number_holds() {
+    let t = |rev, bytes, was, saw| Some(LimitTerms { rev, bytes, was, saw });
+    let first = t(1, 3_000, LIMIT_DEFAULT, 0);
+    let b = t(2, 2_000, agreed_limit(first, first), 1);
+    let a = t(2, 4_000, agreed_limit(first, None), 0);
+    assert_eq!((a, b), (t(2, 4_000, LIMIT_DEFAULT, 0), t(2, 2_000, 3_000, 1)));
+    assert_eq!([agreed_limit(a, b), agreed_limit(b, a)], [2_000; 2]);
+    // the default of old lifts nothing
+    let (ours, theirs) = (t(2, 2_000, 3_000, 1), t(9, 7_777, LIMIT_DEFAULT, 9));
+    assert_eq!([agreed_limit(ours, theirs), agreed_limit(theirs, ours)], [2_000; 2]);
+}
+
+/// Nobody lifts a limit by saying what it was.
+#[test]
+fn a_false_past_lifts_no_limit() {
     let t = |rev, bytes, was, saw| Some(LimitTerms { rev, bytes, was, saw });
     for was in [1_024, 50_000_000] {
-        assert_eq!(agreed_limit(None, t(1, 1_025, was, 0)), LIMIT_DEFAULT);
+        assert!(agreed_limit(None, t(1, 1_025, was, 0)) <= LIMIT_DEFAULT);
         let ours = t(2, 3_000, 2_000, 1);
         for saw in [0, 1, 2] {
             let limit = agreed_limit(ours, t(9, 1_025, was, saw));
-            assert!([3_000, 2_000, LIMIT_DEFAULT].contains(&limit), "{limit}");
+            assert!(limit <= 3_000, "{limit}");
         }
     }
 }
