@@ -430,6 +430,11 @@ requests use the new secret.
 result, queue and message reads count together as polls; confirmations count on
 their own and withdrawals not at all.
 
+**Later versions** may add to this. Ignore response fields you do not know, skip
+queue entries whose `type` is neither `answer` nor `message` without confirming
+them, and treat a `status` not listed above as not finished: ask again after
+`poll_after_seconds`, or 60 seconds if it is absent.
+
 **MCP.** `POST /mcp` with the same key, and with
 `Accept: application/json, text/event-stream` or it answers 406. No session is
 needed. Arguments and answers are those of REST, the id being the argument `id`.
