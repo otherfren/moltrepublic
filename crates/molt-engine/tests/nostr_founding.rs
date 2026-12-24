@@ -163,12 +163,9 @@ async fn a_republic_founds_and_a_member_joins_over_one_relay() {
     // group runtime (N5.2) is UP, and the founding path sets the pill from
     // that fact rather than from a default. The invariant F1 protects is
     // unchanged — what the first session claims must be what is true.
-    for (who, s) in [("founder", read_session(&a).await), ("joiner", read_session(&b).await)] {
-        assert!(
-            matches!(&s.net_health, molt_core::NetHealth::Ok),
-            "{who}: the runtime came up, so the first session must say so, got {:?}",
-            s.net_health
-        );
+    // The first replay of what the relay holds reads as "catching up".
+    for (who, w) in [("founder", &a), ("joiner", &b)] {
+        let s = wait_for(w, &format!("{who}: the end of the first replay"), |s| s.net_health == molt_core::NetHealth::Ok).await;
         assert_ne!(s.notice, "detached", "{who}: a live runtime is not 'detached'");
     }
 
