@@ -36,8 +36,12 @@ impl World {
 
     /// A message `by` writes; its id.
     pub(super) fn write(&mut self, by: &str, n: usize) -> String {
+        self.write_about(by, n, None)
+    }
+
+    pub(super) fn write_about(&mut self, by: &str, n: usize, about: Option<&str>) -> String {
         let epoch = self.st(by).consulate_mode().rev;
-        let m = self.message(by, n, None, epoch);
+        let m = self.message(by, n, about, epoch);
         let id = m.id.clone();
         self.st(by).ext_put_local(vec![ExtRecord::Message(m)]).expect("written");
         id

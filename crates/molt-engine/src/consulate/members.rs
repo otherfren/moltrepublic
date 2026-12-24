@@ -271,7 +271,7 @@ impl State {
         let decided = e.life.decided.and(e.life.version.as_ref());
         let mut versions: Vec<VersionView> = contents(e)
             .map(|(hash, c)| {
-                let full = self.full_record(o, hash);
+                let full = if row.withheld { None } else { self.full_record(o, hash) };
                 let (text, json) = match full {
                     Some(ExtRecord::Content(c)) => (raw(c.text), raw(c.json)),
                     _ => (None, None),

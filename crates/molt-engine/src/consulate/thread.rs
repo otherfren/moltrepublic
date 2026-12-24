@@ -39,7 +39,7 @@ pub(crate) struct RequestChats<'a> {
 }
 
 /// Half a request id, as its topic names it.
-fn half_of(hex32: &str) -> Option<[u8; 16]> {
+pub(crate) fn half_of(hex32: &str) -> Option<[u8; 16]> {
     let mut half = [0u8; 16];
     hex::decode_to_slice(hex32, &mut half).is_ok().then_some(half)
 }

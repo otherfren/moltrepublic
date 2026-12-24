@@ -3,9 +3,15 @@
 //! The pre-check of client text (`docs/13_client_text_precheck.md`): who
 //! asks, and what is kept from them.
 
+use std::collections::HashMap;
+
+use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
+use molt_core::{ChannelRef, MessageId, ProposalId, Surface, UiSnapshot};
 use molt_net::ext_frames::Hash;
 
+use crate::consulate::root_of;
+use crate::consulate::thread::half_of;
 use crate::ext_store::consulate::{messages, request_of};
 use crate::ext_store::shelf::hash_of;
 use crate::State;
@@ -27,6 +33,31 @@ pub enum Caller {
     Read,
     /// The checker of client text.
     Checker,
+}
+
+/// What a channel is about, as far as a client's text goes.
+enum About {
+    Nothing,
+    Root([u8; 16]),
+    /// It may be a request's; which one nobody here knows.
+    Unknown,
+}
+
+/// The channels of one read, each asked for once.
+#[derive(Default)]
+pub(crate) struct Channels(HashMap<ChannelRef, (bool, bool)>);
+
+impl Channels {
+    /// Whether what is said in `channel` may quote a client, and whether it
+    /// is withheld.
+    pub(crate) fn of(&mut self, st: &State, channel: &ChannelRef) -> (bool, bool) {
+        if let Some(known) = self.0.get(channel) {
+            return *known;
+        }
+        let found = (!matches!(st.talks_of(channel), About::Nothing), st.withholds_channel(channel));
+        self.0.insert(channel.clone(), found);
+        found
+    }
 }
 
 impl State {
@@ -54,5 +85,69 @@ impl State {
     /// `id` and all that may quote it.
     pub(crate) fn withholds(&self, id: &Hash) -> bool {
         self.caller != Caller::Window && self.check_of(id).is_some_and(|c| !c.passes())
+    }
+
+    /// The first half of the id of the request or message `channel` talks
+    /// about: its thread, or the discussion of a card on it.
+    fn talks_of(&self, channel: &ChannelRef) -> About {
+        let half = |hex: Option<&str>| hex.and_then(half_of).map_or(About::Unknown, About::Root);
+        match channel {
+            ChannelRef::Group => About::Nothing,
+            ChannelRef::Topic { name } => request_of_topic(name).map_or(About::Nothing, |h| half(Some(h))),
+            ChannelRef::Patch { id: ProposalId(id) } => match self.proposals.get(id) {
+                Some(p) if p.surface != Surface::Consulate => About::Nothing,
+                Some(p) => root_of(&p.payload).map_or(About::Nothing, |r| half(r.get(..32))),
+                None => match self.chain.consulate.group.iter().find(|(pid, _)| pid == id) {
+                    Some((_, p)) => root_of(p).map_or(About::Nothing, |r| half(r.get(..32))),
+                    // its card may come yet
+                    None if self.consulate_enabled() => About::Unknown,
+                    None => About::Nothing,
+                },
+            },
+        }
+    }
+
+    /// [`State::withholds`] for what is said in `channel`.
+    pub(crate) fn withholds_channel(&self, channel: &ChannelRef) -> bool {
+        if self.caller == Caller::Window || !self.session.settings.consulate_check {
+            return false;
+        }
+        match self.talks_of(channel) {
+            About::Nothing => false,
+            About::Unknown => true,
+            About::Root(half) => {
+                let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
+                let root = shelf.and_then(|s| s.id_under(&half));
+                root.map_or(true, |id| self.withholds(&id))
+            }
+        }
+    }
+
+    /// Whether message `id` may go to the running command's caller.
+    pub(crate) fn withholds_message(&self, id: &MessageId) -> bool {
+        self.chat_by_id(id).is_ok_and(|(_, m)| self.withholds_channel(&m.channel))
+    }
+
+    /// The window's last chat lines, less those that quote a withheld text.
+    pub(crate) fn ui_state_shown(&self) -> Option<UiSnapshot> {
+        let mut s = self.ui_state.clone()?;
+        if self.caller == Caller::Window || !self.session.settings.consulate_check {
+            return Some(s);
+        }
+        let ids = std::mem::take(&mut s.chat_last_ids);
+        for (i, line) in s.chat_last.iter_mut().enumerate() {
+            let known = ids.get(i).is_some_and(|id| {
+                id.is_empty()
+                    || id.parse().is_ok_and(|id| {
+                        self.wake.lines.iter().any(|l| l.id == id)
+                            || self.chat_by_id(&id).is_ok_and(|(_, m)| !self.withholds_channel(&m.channel))
+                    })
+            });
+            if !known {
+                line.clear();
+                s.chat_withheld += 1;
+            }
+        }
+        Some(s)
     }
 }

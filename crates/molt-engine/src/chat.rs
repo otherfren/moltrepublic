@@ -859,6 +859,10 @@ impl State {
                 continue; // a duplicate id in the batch
             }
             if let Ok((_, msg)) = self.chat_by_id(&id) {
+                // nobody read what was withheld
+                if self.withholds_message(&id) {
+                    continue;
+                }
                 if msg.deleted_by.is_none()
                     && msg.kind == molt_core::ChatKind::User
                     && msg.from != me

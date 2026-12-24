@@ -8354,6 +8354,10 @@ impl Command {
     };
 }
 
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
 /// The synchronous answer to a [`Command`]. Streaming changes arrive separately
 /// as [`Event`]s on the broadcast channel.
 /// What the WINDOW claims to show (`docs_archive/ui/gui_over_mcp.md`): published
@@ -8382,6 +8386,13 @@ pub struct UiSnapshot {
     /// The last few rendered chat bodies (newest last).
     #[serde(default)]
     pub chat_last: Vec<String>,
+    /// Their message ids ("" = a line of the window's own), for the engine:
+    /// a line that quotes an unchecked client goes to no agent.
+    #[serde(skip)]
+    pub chat_last_ids: Vec<String>,
+    /// How many of `chat_last` were left empty for that.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub chat_withheld: u32,
     /// The compose row is visible.
     #[serde(default)]
     pub compose_visible: bool,

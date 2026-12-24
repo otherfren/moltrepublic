@@ -378,16 +378,16 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
     };
     let surfaces = ui.get_surfaces();
     let chat = surfaces.iter().find(|s| s.key == "chat");
-    let (chat_rows, chat_last) = chat
+    let (chat_rows, (chat_last_ids, chat_last)) = chat
         .map(|s| {
             let n = s.log.row_count();
             let last = (n.saturating_sub(3)..n)
                 .filter_map(|i| s.log.row_data(i))
-                .map(|l| l.text.to_string())
-                .collect();
+                .map(|l| (l.id.to_string(), l.text.to_string()))
+                .unzip();
             (u32::try_from(n).unwrap_or(u32::MAX), last)
         })
-        .unwrap_or((0, Vec::new()));
+        .unwrap_or_default();
     let wizard = match screen {
         "create" => format!("create:{}", ui.get_cw_step()),
         "join" => format!("join:{}", ui.get_jw_step()),
@@ -437,6 +437,8 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
         channel: ui.get_selected_channel().to_string(),
         chat_rows,
         chat_last,
+        chat_last_ids,
+        chat_withheld: 0,
         compose_visible: screen == "main" && ui.get_selected_surface() == "chat",
         chat_in_view: ui.get_chat_log_in_view(),
         nav: surfaces.iter().map(|s| s.key.to_string()).collect(),

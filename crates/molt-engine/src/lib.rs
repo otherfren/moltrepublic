@@ -3097,7 +3097,7 @@ impl State {
                 self.ui_state = Some(snapshot);
                 Ok(Reply::Ack)
             }
-            Command::ReadUiState => Ok(Reply::UiState { snapshot: self.ui_state.clone() }),
+            Command::ReadUiState => Ok(Reply::UiState { snapshot: self.ui_state_shown() }),
             Command::UiAction { action } => self.cmd_ui_action(action),
             Command::ReadChain => self.cmd_read_chain(),
             Command::BranchStatus => self.cmd_branch_status(),

@@ -133,10 +133,10 @@ pub(crate) fn hash_of(hex64: &str) -> Hash {
     h
 }
 
-fn under<'a, V>(map: &'a BTreeMap<Hash, V>, half: &[u8; 16]) -> Option<&'a V> {
+fn under<'a, V>(map: &'a BTreeMap<Hash, V>, half: &[u8; 16]) -> Option<(&'a Hash, &'a V)> {
     let mut from = [0u8; 32];
     from[..16].copy_from_slice(half);
-    map.range(from..).next().filter(|(id, _)| id.starts_with(half)).map(|(_, v)| v)
+    map.range(from..).next().filter(|(id, _)| id.starts_with(half))
 }
 
 pub(crate) fn len64(n: usize) -> u64 {
@@ -532,11 +532,15 @@ where
 
     /// The root whose id starts with `half`.
     pub(crate) fn root_under(&self, half: &[u8; 16]) -> Option<&RootEntry<R, X>> {
-        under(&self.roots, half)
+        under(&self.roots, half).map(|(_, e)| e)
+    }
+
+    pub(crate) fn id_under(&self, half: &[u8; 16]) -> Option<Hash> {
+        under(&self.roots, half).map(|(id, _)| *id)
     }
 
     pub(crate) fn tomb_under(&self, half: &[u8; 16]) -> Option<&Tomb<K>> {
-        under(&self.tombs, half)
+        under(&self.tombs, half).map(|(_, t)| t)
     }
 
     /// Whether a record of this hash is here.

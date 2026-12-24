@@ -4977,12 +4977,23 @@ impl State {
             let logged = self
                 .chat_visible_in(view)
                 .filter(|m| channel.map_or(true, |c| &m.channel == c));
+            let mut channels = crate::check::Channels::default();
             self.with_wake_lines(logged, channel, view)
                 .map(|m| {
                     let mut v = serde_json::to_value(m).unwrap_or_default();
                     if deleted.contains(&m.id) {
                         if let Some(file) = v.get_mut("file").filter(|f| f.is_object()) {
                             file["available"] = Value::Bool(false);
+                        }
+                    }
+                    let (quotes, withheld) = channels.of(self, &m.channel);
+                    if let Some(row) = v.as_object_mut().filter(|_| quotes) {
+                        // the MCP log keeps no such body
+                        row.insert("external".to_string(), Value::Bool(true));
+                        if withheld {
+                            row.insert("body".to_string(), Value::String(String::new()));
+                            row.remove("file");
+                            row.insert("withheld".to_string(), Value::Bool(true));
                         }
                     }
                     (None, v)
