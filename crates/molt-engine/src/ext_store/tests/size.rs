@@ -356,3 +356,25 @@ fn a_refused_index_is_answered_to_nobody() {
     w.run(2);
     assert!(w.life("a", &id).is_some());
 }
+
+/// What fits, and what it counts for: v0.2.0's numbers, taken on its code. A
+/// seat that counts otherwise refuses what the others hold.
+#[test]
+fn as_many_requests_and_messages_fit_as_in_v0_2_0() {
+    let seats = seats_of(3, "n");
+    let mut got = Vec::new();
+    // `laden` makes every fifth a message
+    for kind in [0, 4] {
+        let mut w = World::new(&ABC);
+        let shelf = &mut w.open("a").shelf;
+        let mut fits = Vec::new();
+        for (at, payer) in (0u64..).zip(["a", "b", "c"]) {
+            let most = (0..).find(|i| laden(shelf, (at * 1_000_000 + i) * 5 + kind, payer, &seats, 1) == Err("index"));
+            fits.push(most.expect("a limit"));
+        }
+        let all = shelf.total();
+        got.push((fits, all.roots, all.disk, all.index));
+    }
+    let frozen = [(vec![2_182, 946, 473], 3_601, 6_612_489, 22_902_006), (vec![2_587, 921, 460], 3_968, 12_730_004, 23_694_532)];
+    assert_eq!(got, frozen);
+}
