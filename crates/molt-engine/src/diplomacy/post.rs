@@ -879,7 +879,9 @@ impl State {
         }
         let digest = said.digest();
         let root = hash_of(&digest);
-        let repeated = o.shelf.index().inbound(&root).is_some();
+        // the card of one we ended may still be here, and come by a new link
+        let anew = link && !super::contact::came_by(o, said.from(), mailbox);
+        let repeated = !anew && o.shelf.index().inbound(&root).is_some();
         let deleted = o.shelf.tomb(&root).map(|t| t.kind.clone());
         let passed = self.dip_running();
         if let Some(c) = contact {

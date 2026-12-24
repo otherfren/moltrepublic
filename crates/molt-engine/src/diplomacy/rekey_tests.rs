@@ -21,6 +21,7 @@ use super::contact_tests::{connected, find, next_key, refusal, said, Dao};
 use super::drive_tests::{runtime, store_dir};
 use super::group::{Ended, Party};
 use super::message_tests::{peer, put_up, rows_of, say, state, talk};
+use super::review_tests::hand;
 use crate::chain::test_support::Builder;
 use crate::wallet_run::tests::finalize;
 
@@ -149,14 +150,16 @@ fn mail(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>, text:
     d.seat().cmd_net_dip_mail(&to, &SecretBytes(e.encode().expect("fits").to_vec()), None).expect("ack");
 }
 
-/// A dishonest seat of `d` brings it to the others past its own mailbox check.
+/// A dishonest seat of `d` sends it to the others, whatever its own store says.
 fn hand_on(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>) {
     let now = d.d.now;
-    let st = &mut d.d.seats[1].0;
-    let arrival = st.dip_arrival(s.digest(), None, now).expect("a seat");
+    let st = &d.d.seats[1].0;
+    let (by, arrival) = (st.member(), st.dip_arrival(s.digest(), None, now).expect("a seat"));
     let i = Inbound { stmt: hex::encode(s.to_bytes()), sig: hex::encode(sig), new_sig: second, text: None, json: None };
-    if let Err(e) = st.ext_put::<super::Diplomacy>(vec![DipRecord::Inbound(i), DipRecord::Arrival(arrival)]) {
-        eprintln!("not taken: {e}");
+    for seat in [0, 2] {
+        for rec in [DipRecord::Inbound(i.clone()), DipRecord::Arrival(arrival.clone())] {
+            hand(&mut d.d.seats[seat].0, &by, &rec);
+        }
     }
     d.pass(60);
 }
@@ -549,6 +552,76 @@ fn a_key_before_says_nothing_after_its_time() {
     assert_eq!(contact(&mut a).state, ContactState::VerifyAgain, "the third key is told");
 }
 
+/// `a` votes on the new key of `b` in a pause, so it signs no confirm.
+fn voted_in_a_pause() -> (Dao, Dao, Vec<KeyShare>) {
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 2);
+    let c = contact(&mut a);
+    a.seat().cmd_diplomacy_contact_propose(&c.peer, &c.new_fingerprints[0], None, Vec::new()).expect("put up");
+    let vote = card(&mut a, "contact");
+    a.mode("paused");
+    a.decide(vote);
+    a.out.clear();
+    (a, b, old)
+}
+
+/// Its time has not begun then, and does not go on for good.
+#[test]
+fn a_key_before_says_nothing_while_no_confirm_is_signed() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b, old) = voted_in_a_pause();
+    for _ in 0..8 {
+        a.d.now += 5 * DAY;
+        b.d.now += 5 * DAY;
+        talk(&mut a, &mut b, 2);
+    }
+    for said in [Said::Separate, Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 }] {
+        let s = says(&mut a, &key_hex(&old), said);
+        hand_on(&mut a, &s, forge(&old, &s), None);
+        let c = contact(&mut a);
+        assert_ne!(c.state, ContactState::EndedByPartner);
+        assert_eq!((c.limit, c.limit_theirs), (LIMIT_DEFAULT, None));
+    }
+    a.d.now += DAY;
+    b.d.now += DAY;
+    a.mode("on");
+    talk(&mut a, &mut b, 6);
+    delivers(&mut a, &mut b, "resumed");
+    delivers(&mut b, &mut a, "resumed");
+}
+
+/// What the partner itself said by it meanwhile comes in after the confirm.
+#[test]
+fn a_word_of_the_key_before_waits_for_the_confirm() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for ends in [false, true] {
+        let (mut a, mut b, _) = voted_in_a_pause();
+        let id = say(&mut b, "under way");
+        if ends {
+            let to = peer(&mut b);
+            b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+        }
+        talk(&mut a, &mut b, 3);
+        assert_ne!(contact(&mut a).state, ContactState::EndedByPartner);
+        assert_eq!(rows_of(&a, 0, Folder::Inbox).len(), 0);
+        a.d.now += DAY;
+        b.d.now += DAY;
+        a.mode("on");
+        talk(&mut a, &mut b, 6);
+        if ends {
+            assert_eq!(contact(&mut a).state, ContactState::EndedByPartner);
+        } else {
+            assert_eq!(state(&b, &id), MessageState::Delivered);
+            assert_eq!(rows_of(&a, 0, Folder::Inbox).len(), 1);
+        }
+    }
+}
+
 /// What it said in its time and we signed for stays, also for a new store.
 #[test]
 fn a_new_store_takes_what_a_key_before_said_in_time() {
@@ -592,7 +665,7 @@ fn a_limit_of_the_current_key_beats_an_older_one() {
     let s = says(&mut a, &key_hex(&old), Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 });
     mail(&mut a, &s, forge(&old, &s), None, "");
     a.pass(60);
-    assert_eq!(contact(&mut a).limit_theirs, Some(1_024), "it is heard");
+    assert_eq!(contact(&mut a).limit, 1_024, "it is heard");
     vote_limit(&mut b, 3_000_000);
     talk(&mut a, &mut b, 3);
     vote_limit(&mut a, 3_000_000);
@@ -659,9 +732,76 @@ fn a_false_announcement_stands_beside_the_true_one() {
     delivers(&mut a, &mut b, "after");
 }
 
+/// With four false ones told first the true key is not shown: the way on is an
+/// end and a new link.
+#[test]
+fn false_announcements_do_not_stop_a_new_connection() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    for i in 0..4 {
+        let (sign, key) = new_key(10 + i);
+        let s = says(&mut a, &key_hex(&old), Said::Rekey { gen: 1, key });
+        let second = sign(&s.to_bytes());
+        mail(&mut a, &s, forge(&old, &s), Some(second), "");
+    }
+    a.pass(60);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 4);
+    let want = b.view().own_fingerprint.expect("key");
+    let c = contact(&mut a);
+    assert!(c.new_fingerprints.len() == 4 && !c.new_fingerprints.contains(&want));
+
+    let to = peer(&mut a);
+    a.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    talk(&mut a, &mut b, 3);
+    assert_eq!(contact(&mut b).state, ContactState::EndedByPartner);
+    let to = peer(&mut b);
+    b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    talk(&mut a, &mut b, 3);
+
+    let draft = a.import(&b.link());
+    assert_eq!(draft.fingerprint, want);
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    talk(&mut a, &mut b, 2);
+    let draft = b.view().drafts.remove(0);
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    talk(&mut a, &mut b, 3);
+    delivers(&mut a, &mut b, "anew");
+    delivers(&mut b, &mut a, "anew");
+    let v = a.view();
+    let live: Vec<_> = v.contacts.iter().filter(|c| c.state == ContactState::Active).collect();
+    assert!(live.len() == 1 && live[0].fingerprint == want && live[0].new_fingerprints.is_empty(), "{live:?}");
+}
+
+/// Whoever has the partner's key.
+#[test]
+fn a_past_nobody_shares_lifts_no_limit() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    for bytes in [3_000, 2_000] {
+        vote_limit(&mut b, bytes);
+        vote_limit(&mut a, bytes);
+        talk(&mut a, &mut b, 3);
+    }
+    assert_eq!(contact(&mut a).limit, 2_000);
+    let theirs = shares_of(&b);
+    let s = says(&mut a, &key_hex(&theirs), Said::Limit { rev: 9, bytes: 7_777, was: LIMIT_DEFAULT, saw: 9 });
+    mail(&mut a, &s, forge(&theirs, &s), None, "");
+    a.pass(60);
+    let c = contact(&mut a);
+    assert_eq!((c.limit, c.limit_theirs), (2_000, Some(7_777)));
+}
+
 /// A partner that keeps to no agreement.
 #[test]
-fn a_partner_alone_moves_no_limit() {
+fn a_partner_alone_lifts_no_limit() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = connected();
@@ -671,8 +811,12 @@ fn a_partner_alone_moves_no_limit() {
     let s = says(&mut a, &from, Said::Limit { rev: 1, bytes: 1_025, was: 50_000_000, saw: 0 });
     mail(&mut a, &s, forge(&theirs, &s), None, "");
     a.pass(60);
-    assert_eq!(contact(&mut a).limit, LIMIT_DEFAULT);
+    assert_eq!(contact(&mut a).limit, 1_025, "it may take less");
 
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let theirs = shares_of(&b);
+    let from = key_hex(&theirs);
     vote_limit(&mut b, 3_000);
     vote_limit(&mut b, 2_000);
     vote_limit(&mut a, 2_000);

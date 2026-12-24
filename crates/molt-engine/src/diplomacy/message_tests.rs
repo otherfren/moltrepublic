@@ -19,7 +19,8 @@ use crate::ext_store::shelf::hash_of;
 const DAY: u64 = 86_400;
 
 pub(super) fn peer(d: &mut Dao) -> String {
-    d.view().contacts[0].peer.clone()
+    let all = d.view().contacts;
+    all.iter().find(|c| c.state == ContactState::Active).unwrap_or(&all[0]).peer.clone()
 }
 
 /// Puts a text up; the payload of its card.

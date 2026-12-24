@@ -700,6 +700,12 @@ impl State {
         if !matches!(st.said(), Said::Card(_) | Said::Rekey { .. }) && !self.dip_counts(o, st, receipted, now) {
             return Err(Verdict::Wait);
         }
+        // the time of the key before begins with our confirm to the next
+        let unconfirmed = |c: &Contact| c.pk != st.from() && self.dip_says(o, c, st.from()) && contact::first_confirm(o, &c.nonce, Some(&c.pk)).is_none();
+        let waits = matches!(st.said(), Said::Message { .. } | Said::Separate | Said::Limit { .. });
+        if waits && !receipted && g.parties().any(|p| unconfirmed(p.contact())) {
+            return Err(Verdict::Wait);
+        }
         let is = |c: &Contact| self.dip_says(o, c, st.from()) || card && self.dip_cards(o, c, st.from());
         let contact = g.contacts.iter().map(|(_, c)| c).find(|c| is(c));
         let party = g.parties().find(|p| is(p.contact()) && (p.is_live() || self.dip_remembered(o, *p, now)));
