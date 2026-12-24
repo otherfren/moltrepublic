@@ -199,7 +199,8 @@ impl State {
         if self.caller == Caller::Window || !self.session.settings.consulate_check {
             return Some(s);
         }
-        if !s.toast_plain && self.may_name_withheld() {
+        // without a workspace it may be one the window has not cleared yet
+        if !s.toast_plain && (self.active.is_none() || self.may_name_withheld()) {
             s.toast.clear();
         }
         let ids = std::mem::take(&mut s.chat_last_ids);

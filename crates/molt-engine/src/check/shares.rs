@@ -177,9 +177,9 @@ impl State {
         reply
     }
 
-    /// Whether a line of the window or of the session may name what is
-    /// withheld from the running command's caller.
+    /// Whether a notice or a toast may name what is withheld from the
+    /// running command's caller.
     pub(crate) fn may_name_withheld(&self) -> bool {
-        self.caller != Caller::Window && self.session.settings.consulate_check && !(self.active.is_some() && self.never_opened())
+        self.caller != Caller::Window && self.session.settings.consulate_check && !self.never_opened()
     }
 }
