@@ -208,8 +208,8 @@ The DAO may combine the votes.
 - An instance serves a key only if it recently matched heads with n-m other
   seats, otherwise `not_synced`. With itself that set overlaps the m signers of
   a revocation. An isolated instance therefore serves nobody. Right after a
-  block only the others' reports on it are missing: `Retry-After` is then 5
-  seconds, otherwise 60.
+  block only the others' reports on it are missing, hence a shorter
+  `Retry-After`.
 - A synchronised instance says `not_synced` for a single request when the DAO
   has released its decision and the instance itself has not: after a rejoin, or
   when enough others released it a minute ago. A decision that still waits for
@@ -218,20 +218,6 @@ The DAO may combine the votes.
 - The **API keys** view lists short id, status, description and load ("3 of 5
   open"), linking to the key's open requests. The secret never appears in queue
   or vote history.
-
-### Running a client
-
-- Use the literal address, `http://127.0.0.1:4050`, not `localhost`.
-- The key goes with every call. While the node is not running, or its listener is
-  closed, the port is free and any local user can take it. A machine shared with
-  people you would not give the key is no place for this listener or its clients.
-- After a renewal of the key, repeat a request with the secret it was **first
-  sent with**. Under the new one it can become a second request, or read
-  `conflict`. New requests use the new secret.
-- Eight connections per key; one more closes the oldest idle one, so be ready to
-  connect again. A connection without a good key for ten seconds ends.
-- 32 connections in all. With every place taken a new one waits until one
-  without a good key has been silent for 50 ms and gives way.
 
 ### Limits
 
@@ -249,8 +235,6 @@ The DAO may combine the votes.
   rate limits are per instance with best-effort sharing.
 - Both submission windows are sliding. Closing a request frees a queue slot but
   does not reset the windows. An identical retry uses no slot and wakes nobody.
-- Over the poll limit: `rate_limited` with `retry_after_seconds`. Withdrawal
-  stays possible.
 - Limits are checked at intake, before distribution and wakes. Each instance
   also bounds invalid, repeated and oversized calls locally.
 - Open requests can fill a key's quota, but not permanently: the client can
@@ -268,23 +252,11 @@ an answer confirm it. With fewer seats online it stays pending.
 Both adapters call the same engine operations, on their own listener, router and
 tool catalogue with their own connection pool.
 
-| MCP tool | REST | Returns |
-|---|---|---|
-| `request_submit` | `POST /v1/requests` | id, intake status, suggested poll interval |
-| `request_cancel` | `POST /v1/requests/{id}/cancel` | `cancel_requested` or `withdrawn` |
-| `request_status` | `GET /v1/requests/{id}/status` | status |
-| `request_result` | `GET /v1/requests/{id}/result` | released result, else status |
-| `queue_list` | `GET /v1/queue` | released answers and messages not confirmed yet |
-| `message_read` | `GET /v1/messages/{id}` | one message |
-| `queue_confirm` | `POST /v1/queue/{id}/confirm` | takes an entry off the queue: `answer_id` for an answer, `id` for a message |
-
 - One set of keys, ids, idempotency keys, statuses, errors and counters.
-- Errors: `invalid_key`, `not_synced`, `limit_open`, `rate_limited`,
-  `too_large`, `conflict`, `not_found`. A foreign id reads `not_found`.
 - The id alone grants no access: withdrawal, status and result need the matching
   key.
-- REST: multipart upload, separate file download, `Retry-After`.
-- MCP: files as base64 in the call; point large files to REST.
+- Files, **not built**: over REST a multipart upload and a separate download,
+  over MCP base64 in the call; point large files to REST.
 - The member port is not reused: it operates the machine
   ([ADR-0007](../docs_archive/adr/0007-agent-operates-the-machine.md)), and its
   request line is capped at 1 MiB (`crates/molt-mcp/src/lib.rs:610`), while 5 MB
@@ -292,6 +264,202 @@ tool catalogue with their own connection pool.
   after authentication.
 - Libraries: reuse `rmcp`, `hyper`, `subtle`. `axum` and `governor` would be new
   and need the ring and C-code checks.
+
+#### Client guide
+
+Everything a client needs. `<…>` is a placeholder.
+
+**Connect.** The base URL is `http://127.0.0.1:<port>`; the operator names the
+port, 4050 by default. Use the literal address, not `localhost`. A DAO can have
+several such instances ("doors"), and one key works at all of them.
+
+- Every call: `Authorization: Bearer <API key>`. The key never goes in the URL.
+- Only `POST /v1/requests` and `POST /mcp` take a body, as
+  `Content-Type: application/json` in UTF-8; the others refuse one. No call takes
+  a query string.
+- Times are Unix seconds. Ids are 64 lowercase hex digits.
+- Files are **not built**: no upload, no download.
+
+| MCP tool | REST | Id to pass | Gives |
+|---|---|---|---|
+| `request_submit` | `POST /v1/requests` | - | the request's status |
+| `request_status` | `GET /v1/requests/{id}/status` | request `id` | the request's status |
+| `request_result` | `GET /v1/requests/{id}/result` | request `id` | the status, with the answer once released |
+| `request_cancel` | `POST /v1/requests/{id}/cancel` | request `id` | the request's status |
+| `queue_list` | `GET /v1/queue` | - | answers and messages not confirmed yet |
+| `message_read` | `GET /v1/messages/{id}` | message `id` | one message |
+| `queue_confirm` | `POST /v1/queue/{id}/confirm` | `answer_id`, or message `id` | the id you passed |
+
+**Submit.** Fields of the body; any other is refused, and `null` counts as absent:
+
+| Field | |
+|---|---|
+| `idempotency_key` | required; your own name for the request, 1 to 128 printable ASCII characters |
+| `text` | string |
+| `json` | any JSON value but `null`; no name twice in one object, no whole number beyond 64 bits |
+| `about` | the id of a message this replies to |
+
+`text` or `json` is required, both are fine. Together they hold at most 65,536
+bytes (UTF-8, JSON without blanks), less if the DAO set less for the key.
+
+```http
+POST /v1/requests
+Authorization: Bearer <API key>
+Content-Type: application/json
+
+{"idempotency_key":"order-17","text":"Which cartons fit?","json":{"budget_eur":100}}
+
+201 Created
+{"id":"<request id>","intake":"stored","poll_after_seconds":60,"received_at":1798092886,"status":"open"}
+```
+
+`201` is a new request, `200` one that was already there. `intake` turns from
+`stored` (at this door) to `replicated` (at another seat too).
+
+**Wait.** Members decide together, so it can take hours or days. Ask again after
+`poll_after_seconds`: 60, or 10 after a withdrawal. It is absent once there is
+nothing to wait for.
+
+```http
+GET /v1/requests/<request id>/status
+
+200 OK
+{"id":"<request id>","intake":"replicated","received_at":1798092886,"status":"answered"}
+```
+
+| `status` | |
+|---|---|
+| `open` | no decision has been released |
+| `cancel_requested` | your withdrawal waits for the members |
+| `answered` | read the result |
+| `discarded` | there will be no answer; it does not appear in the queue |
+| `withdrawn` | your withdrawal holds |
+
+`"revised":true` on an open request: an earlier decision was taken back.
+`"expired":true`: the content is deleted, only the status is left.
+
+**Read and confirm.** Store the answer, then confirm it by its **`answer_id`**,
+not by the request id. Confirming takes it off the queue at every door; it stays
+readable until `available_until`. Each door keeps its own time for that, so they
+can differ by seconds.
+
+```http
+GET /v1/requests/<request id>/result
+
+200 OK
+{"answer_id":"<answer id>","available_until":1798352124,"id":"<request id>","intake":"replicated","json":{"cartons":5},"received_at":1798092886,"status":"answered","text":"Five."}
+
+POST /v1/queue/<answer id>/confirm
+
+200 OK
+{"id":"<answer id>"}
+```
+
+`replaces` in a result lists `answer_id`s you may have read that no longer hold.
+
+**Queue.** One poll covers all requests and is the only way to learn of
+messages. At most 256 entries, the oldest decision first.
+
+```http
+GET /v1/queue
+
+200 OK
+{"entries":[
+  {"answer_id":"<answer id>","available_until":1798352124,"id":"<request id>","type":"answer"},
+  {"available_until":1798352144,"id":"<message id>","type":"message"}
+],"poll_after_seconds":60}
+```
+
+**Messages** come from the DAO unasked; `about`, if present, names the request
+they follow up. The message id reads it, confirms it and goes into the `about` of
+a reply, which is a new request.
+
+```http
+GET /v1/messages/<message id>
+
+200 OK
+{"available_until":1798352144,"id":"<message id>","text":"We are closed tomorrow."}
+
+POST /v1/queue/<message id>/confirm
+
+200 OK
+{"id":"<message id>"}
+
+POST /v1/requests
+{"idempotency_key":"reply-1","text":"Thank you.","about":"<message id>"}
+```
+
+**Withdraw.** An answer already decided wins; then `status` turns to `answered`.
+
+```http
+POST /v1/requests/<request id>/cancel
+
+200 OK
+{"id":"<request id>","intake":"replicated","poll_after_seconds":10,"received_at":1798092886,"status":"cancel_requested"}
+```
+
+**Errors** have one body, and `Retry-After` repeats `retry_after_seconds`:
+
+```json
+{"error":"rate_limited","message":"too many calls","retry_after_seconds":37}
+```
+
+| HTTP | `error` | What to do |
+|---:|---|---|
+| 400 | `bad_request` | correct the call; `message` names the field or the place |
+| 401 | `invalid_key` | check the key; one just issued or renewed may not be known at this door yet, try another |
+| 403 | `forbidden` | send no `Origin`; `Host` is `127.0.0.1`, `localhost` or `[::1]`, with the door's port or none |
+| 404 | `not_found` | wrong path or id, another key's id, or already deleted. Right after a submission at another door: it is on its way, try again in 10 s or ask the first door |
+| 405 | `bad_request` | use the method in `Allow` |
+| 409 | `conflict` | this `idempotency_key` already names other content; take a new one for a new request |
+| 413 | `too_large` | shorten it |
+| 429 | `rate_limited` | wait `Retry-After` |
+| 429 | `limit_open` | too many open requests: wait for one to end, or withdraw one |
+| 503 | `not_synced` | wait `Retry-After` (5 or 60 s), or go to another door |
+| 503 | `paused` | the DAO takes no new requests; try again after `Retry-After` (an hour). While it is only paused, everything but submitting works; switched off, every call reads `paused` |
+| 503 | `busy` | wait `Retry-After` (10 s); no more than four calls of a key at once |
+
+**Retry.** No reply, or a 503? Send the same body with the same
+`idempotency_key`, at any door: it gives the same request, never a second one.
+Withdrawing and
+confirming twice does no harm either. The one exception is a renewed API key: repeat a request with the secret it was
+**first sent with**, or it can become a second request or read `conflict`. New
+requests use the new secret.
+
+**Limits** are per key; [the defaults](#limits) can be changed by the DAO. Status,
+result, queue and message reads count together as polls; confirmations count on
+their own and withdrawals not at all.
+
+**MCP.** `POST /mcp` with the same key, and with
+`Accept: application/json, text/event-stream` or it answers 406. No session is
+needed. Arguments and answers are those of REST, the id being the argument `id`.
+
+```http
+POST /mcp
+Authorization: Bearer <API key>
+Content-Type: application/json
+Accept: application/json, text/event-stream
+
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_status","arguments":{"id":"<request id>"}}}
+
+200 OK
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"id\":\"<request id>\",\"status\":\"open\", …}"}],"isError":false}}
+```
+
+- `result.content[0].text` is the REST body as a string: parse it again.
+- **HTTP 200 is not success.** With `"isError":true` that text is the error body
+  above. What is checked before the tool runs is an HTTP error with that body
+  instead, such as `invalid_key`, `not_synced` or `busy`: handle both.
+
+**Connections.** Eight per key; one more closes the oldest idle one, so be ready
+to connect again. One without a good key for ten seconds ends, and any ends after
+five minutes. There are 32 in all; with every place taken, one without a good key
+gives way.
+
+**Keep the key safe.** While the node is not running, or its listener is closed,
+the port is free and any local user can take it and see the key. A machine shared
+with people you would not give the key is no place for this listener or its
+clients.
 
 ### Wakes
 
@@ -334,7 +502,8 @@ Sample data:
 - **Statistics.** Four clickable tiles filter the list; a second click clears.
   Counts cover all pages within retention. Search and key filter affect them,
   the status filter does not. A request counts once. "Discarded" counts only
-  discard decisions; withdrawn ones are filterable and in no tile.
+  discard decisions; withdrawn ones are filterable and in no tile, their number
+  is in the member MCP.
 - **List.** Header click sorts. Filter, search and sort apply before paging. The
   splitter moves; list and details scroll separately.
 - **Live updates** keep the selection by request id and move neither focus nor
