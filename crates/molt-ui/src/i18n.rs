@@ -1085,6 +1085,11 @@ macro_rules! lexicon {
             pub(crate) fn of(lang: i32) -> Self {
                 if lang == 1 { Self::de() } else { Self::en() }
             }
+
+            /// Whether `text` is one of the fixed texts, in either language.
+            pub(crate) fn has(text: &str) -> bool {
+                [Self::en(), Self::de()].iter().any(|l| false $( || l.$field == text )+)
+            }
         }
 
         /// Push the localized string table for `lang` (0 = English,
@@ -1759,6 +1764,7 @@ lexicon! {
     check_no_port: "The MCP port is not open: the checker cannot connect", "Der MCP-Port ist nicht offen: Der Prüfer erreicht den Node nicht";
     check_daily_cap: "Today's checks are used up, more from 00:00 UTC", "Die Prüfungen für heute sind verbraucht, weiter ab 00:00 UTC";
     check_count_unreadable: "Today's count is unreadable, checks go on from 00:00 UTC", "Der heutige Zähler ist nicht lesbar, weiter ab 00:00 UTC";
+    check_count_unsaved: "Today's count cannot be saved, no checks until it can", "Der heutige Zähler lässt sich nicht speichern, bis dahin keine Prüfungen";
     check_silent: "The check command asks for no text: test it", "Der Prüfbefehl holt keinen Text ab: bitte testen";
     wake_last: "Last wake", "Letzter Weckruf";
     field_wake_timeout: "Timeout, seconds", "Zeitgrenze, Sekunden";

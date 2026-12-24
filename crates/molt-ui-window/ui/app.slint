@@ -3003,6 +3003,10 @@ export component AppWindow inherits Window {
     function hide-toast() {
         root.toast-open = false;
     }
+    public function clear-toast() {
+        root.toast-text = "";
+        root.toast-open = false;
+    }
     toast-timer := Timer {
         interval: 2800ms; // the hard < 3 s cap
         running: root.toast-open;

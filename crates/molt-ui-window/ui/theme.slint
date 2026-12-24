@@ -1870,6 +1870,7 @@ export global Strings {
     in property <string> check-no-port;
     in property <string> check-daily-cap;
     in property <string> check-count-unreadable;
+    in property <string> check-count-unsaved;
     in property <string> check-silent;
     in property <string> wake-last;
     in property <string> field-wake-timeout;
@@ -3108,6 +3109,7 @@ export struct ConsulateRow {
     check: string, // how the text stands with the check, "" = none
     unseen: bool, // this seat's agent does not get the text
     may-release: bool, // rejected or failed: the member's word is asked
+    may-check-again: bool, // likewise, while the request is open
     received: string,
     active: string,
 }

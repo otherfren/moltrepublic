@@ -827,6 +827,10 @@ pub(crate) struct ChatUiState {
     pub(crate) workspace: String,
     /// The channel the chat pane shows; compose files new messages here.
     pub(crate) selected: ChannelRef,
+    /// A person chose it, and it has not left the screen since.
+    looked_at: bool,
+    /// The chat was on screen at the last push.
+    shown: bool,
     /// Proposal id → unix time this UI first saw it. Proposals carry no
     /// timestamp, so the patch-channel system lines interleave at this
     /// first-seen approximation (documented in `patch_system_lines`).
@@ -935,6 +939,25 @@ impl ChatUiState {
     pub(crate) fn select(&mut self, channel: ChannelRef) {
         self.selected = channel;
         self.generation += 1;
+        self.looked_at = true;
+    }
+
+    /// [`Self::select`] on behalf of a `ui_action`.
+    pub(crate) fn select_for_agent(&mut self, channel: ChannelRef) {
+        let stays = self.looked_at && self.shown && self.selected == channel;
+        self.select(channel);
+        self.looked_at = stays;
+    }
+
+    /// Notes whether the chat is `on` screen; whether a person looks at the
+    /// selected channel.
+    pub(crate) fn on_screen(&mut self, on: bool) -> bool {
+        // a click may be here before its surface is
+        if self.shown && !on {
+            self.looked_at = false;
+        }
+        self.shown = on;
+        on && self.looked_at
     }
 
     /// Whether the push stamped `gen` still describes the selection on
@@ -1444,15 +1467,18 @@ pub(crate) async fn gather_surfaces(
     // newer push from here on makes this pass stale, and a stale pass must
     // not land its bundle (concurrent pushes
     // otherwise race last-write-wins and can revert a fresh selection)
-    let Some((my_gen, selected)) = chat_ui
+    let Some((my_gen, selected, looked_at)) = chat_ui
         .lock()
         .ok()
-        .and_then(|s| Some((s.begin_push(&active_ws)?, s.selected.clone())))
+        .and_then(|mut s| Some((s.begin_push(&active_ws)?, s.selected.clone(), s.on_screen(chat_on_screen))))
     else {
         // this push read the session for a workspace that is no longer the
         // active one — its bundle would describe the wrong log
         return None;
     };
+    // without a person the marks are nobody's: the engine refuses them where
+    // the text is withheld from agents
+    let reader = if looked_at { wallet.clone() } else { wallet.for_caller(molt_engine::Caller::Internal) };
     let full_chat = match wallet
         .execute(Command::ReadState {
             surface: Surface::Chat,
@@ -1593,7 +1619,7 @@ pub(crate) async fn gather_surfaces(
                 .map(|m| m.id)
                 .collect();
             if !fresh.is_empty() {
-                let _ = wallet.execute(Command::MarkRead { ids: fresh }).await;
+                let _ = reader.execute(Command::MarkRead { ids: fresh }).await;
             }
         }
     }
@@ -1627,9 +1653,15 @@ pub(crate) async fn gather_surfaces(
     let selected_key = channel_key(&selected);
     // B2: unread comes from the ENGINE's per-channel cursor now (the same
     // count an MCP agent reads) — the on-screen channel renders 0 and its
-    // cursor is advanced below, because being on screen IS being read.
+    // cursor is advanced here, because being on screen IS being read.
     // Selected behind another surface is not on screen.
-    let on_screen = chat_on_screen.then_some(&selected);
+    let mut on_screen = chat_on_screen.then_some(&selected);
+    if full_chat.is_some() && infos.iter().any(|i| on_screen == Some(&i.channel) && i.unread > 0) {
+        let mark = Command::MarkChannelRead { channel: selected.clone(), up_to: String::new() };
+        if reader.execute(mark).await.is_err() {
+            on_screen = None;
+        }
+    }
     let engine_unread: HashMap<String, usize> = infos
         .iter()
         .map(|i| {
@@ -1637,15 +1669,6 @@ pub(crate) async fn gather_surfaces(
             (channel_key(&i.channel), u)
         })
         .collect();
-    if full_chat.is_some()
-        && infos
-            .iter()
-            .any(|i| on_screen == Some(&i.channel) && i.unread > 0)
-    {
-        let _ = wallet
-            .execute(Command::MarkChannelRead { channel: selected.clone(), up_to: String::new() })
-            .await;
-    }
     let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
     // the Chain-History settings panel: every committed block, newest
     // first (co-equal read — the MCP read_chain tool serves the same)

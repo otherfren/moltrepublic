@@ -257,7 +257,7 @@ component RequestColumn inherits Column {
     if Consulate.item.may-release: HorizontalLayout {
         alignment: start;
         spacing: 8px;
-        AppButton {
+        if Consulate.item.may-check-again: AppButton {
             label: Strings.cs-check-again;
             enabled: !Consulate.busy;
             clicked => { Consulate.check-again(); }

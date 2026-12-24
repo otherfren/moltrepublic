@@ -336,6 +336,21 @@ fn sync_log_localized(
 /// unknown verb is a logged no-op — the next snapshot's generation still
 /// answers the caller.
 pub(crate) fn perform_ui_action(ui: &AppWindow, action: &molt_core::UiAction) {
+    ACTING.with(|a| a.set(true));
+    invoke_action(ui, action);
+    ACTING.with(|a| a.set(false));
+}
+
+thread_local! {
+    /// The callbacks run for a `ui_action`, not for a click.
+    static ACTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn is_acting() -> bool {
+    ACTING.with(std::cell::Cell::get)
+}
+
+fn invoke_action(ui: &AppWindow, action: &molt_core::UiAction) {
     let s = |k: &str| {
         action
             .args
@@ -448,6 +463,7 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
             .sum(),
         wizard,
         toast: ui.get_toast_text().to_string(),
+        toast_plain: crate::i18n::Lexicon::has(&ui.get_toast_text()),
         generation: UI_PUBLISH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
         vault_rows: u32::try_from(
             ui.get_vault_deposits().row_count() + ui.get_vault_grants().row_count(),
@@ -607,6 +623,10 @@ pub(crate) fn apply_session(
         let g = ui.global::<WikiState>();
         let ws: slint::SharedString = sv.active_workspace.as_str().into();
         if g.get_ws_id() != ws {
+            // its toast may name a file of it
+            if !g.get_ws_id().is_empty() {
+                ui.invoke_clear_toast();
+            }
             g.set_ws_id(ws);
             g.invoke_workspace_changed();
             // a read text or an open vault dialog never outlives its workspace

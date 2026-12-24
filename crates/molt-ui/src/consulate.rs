@@ -206,10 +206,14 @@ fn check_word(l: &Lexicon, r: &ItemRow) -> &'static str {
     }
 }
 
-/// A request the check did not let through: a member may release it here or
-/// have it checked again.
+/// A request the check did not let through: a member may release it here.
 pub(crate) fn asks_member(r: &ItemRow) -> bool {
     r.direction == Direction::In && matches!(r.check, Some(CheckState::Rejected | CheckState::Failed))
+}
+
+/// Likewise have it checked again: the checker gets open requests only.
+fn may_check_again(r: &ItemRow) -> bool {
+    asks_member(r) && is_open(r.state)
 }
 
 fn is_open(s: ItemState) -> bool {
@@ -245,6 +249,7 @@ pub(crate) fn row(l: &Lexicon, r: &ItemRow, threshold: usize) -> ConsulateRow {
         check: check_word(l, r).into(),
         unseen: r.check.is_some_and(|c| !c.passes()),
         may_release: asks_member(r),
+        may_check_again: may_check_again(r),
         vote_missing: r.my_vote_missing,
         received: stamp_label(r.received_at).into(),
         active: if r.messages == 0 { "-".into() } else { format!("{} · {}", stamp_label(r.active_at), r.messages).into() },

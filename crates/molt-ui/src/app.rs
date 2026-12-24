@@ -246,7 +246,7 @@ impl Ctx {
         issue_then_toast(&self.rt, &self.wallet, &self.weak, cmd, toast);
     }
 
-    /// [`issue_draft`]: the settings draft through its doors.
+    /// [`issue_draft`]: the settings draft in one command.
     pub(crate) fn issue_draft(&self, wake: String, settings: SessionSettings) {
         issue_draft(&self.rt, &self.wallet, &self.weak, wake, settings);
     }

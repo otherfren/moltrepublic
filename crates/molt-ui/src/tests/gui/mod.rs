@@ -412,6 +412,8 @@ fn chain_workspace_applied(
     let name = "DevTest".to_string();
     let rule_n = u8::try_from(roster.len()).expect("roster fits u8");
     let republic_id = molt_storage::republic_id(&name, rule_m, rule_n, &identities);
+    let v2 = features.contains(&molt_core::chain::BLOCK_V2_FEATURE);
+    let consulate = applied.iter().any(|(_, p)| p["value"].as_str().is_some_and(|v| v.split(' ').any(|f| f == molt_core::chain::CONSULATE_FEATURE)));
     let features = Some(features.iter().map(|f| (*f).to_string()).collect::<Vec<_>>());
     let change = molt_core::ChainChange::Genesis {
         name: name.clone(),
@@ -441,8 +443,14 @@ fn chain_workspace_applied(
     let mut chain = vec![block];
     for ((surface, payload), height) in applied.iter().zip(1u64..) {
         let change = molt_core::ChainChange::Applied { proposal_id: height, surface: *surface, payload: payload.clone() };
-        let bytes = molt_core::approval_bytes(&republic_id, height, &change);
-        let prev = molt_storage::content_hash(&molt_core::block_link_bytes(&republic_id, &chain[chain.len() - 1]));
+        let last = &chain[chain.len() - 1];
+        let id = if v2 && height > 1 { molt_core::chain::block_id_bytes } else { molt_core::block_link_bytes };
+        let prev = molt_storage::content_hash(&id(&republic_id, last));
+        let bytes = if v2 {
+            molt_core::chain::approval_bytes_v3(&republic_id, height, &prev, &change)
+        } else {
+            molt_core::approval_bytes(&republic_id, height, &change)
+        };
         let sigs = roster
             .iter()
             .zip(&keys)
@@ -471,8 +479,11 @@ fn chain_workspace_applied(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let ws = molt_storage::create_workspace(root, &own, &sealed.into_genesis(roster[0], now))
+    let mut ws = molt_storage::create_workspace(root, &own, &sealed.into_genesis(roster[0], now))
         .expect("create");
+    if consulate {
+        ws.raise_version(molt_core::STORAGE_VERSION_CONSULATE).expect("manifest");
+    }
     ws.write_chain(None, &chain).expect("chain");
     ws.write_transport_state(&molt_core::TransportState {
         identity_sk: Some(keys[0].to_bytes().to_vec()),

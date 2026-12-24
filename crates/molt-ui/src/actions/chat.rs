@@ -103,7 +103,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             if let Ok(mut st) = cx.chat_ui.lock() {
                 // bumps the push generation: every in-flight push read
                 // for the previous selection is stale from this moment
-                st.select(ch);
+                if crate::mirror::is_acting() {
+                    st.select_for_agent(ch);
+                } else {
+                    st.select(ch);
+                }
             }
             // re-read through the engine filter (the point of the bus)
             cx.refresh_surfaces();

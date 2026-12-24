@@ -25,8 +25,12 @@ fn button(ui: &AppWindow, label: &str) -> Option<Handle> {
 
 /// The pane with one request that stands so.
 fn stands(lang: i32, check: Option<CheckState>, stopped: bool) -> (AppWindow, Shown) {
+    stands_in(lang, check, stopped, ItemState::Waiting)
+}
+
+fn stands_in(lang: i32, check: Option<CheckState>, stopped: bool, state: ItemState) -> (AppWindow, Shown) {
     let (ui, shown) = screen("requests", lang);
-    let mut row = item_row(1, ItemState::Waiting, Tile::Waiting);
+    let mut row = item_row(1, state, Tile::Waiting);
     (row.check, row.check_stopped) = (check, stopped);
     land(&ui, only_list(list(vec![row.clone()], 0, 1)));
     ui.global::<Consulate>().invoke_select(id(1).into());
@@ -195,7 +199,7 @@ fn the_agent_tab_says_what_the_check_is_and_what_is_missing() {
     apply_session(&ui, &sv, true, &chat_ui);
     ui.set_screen(AppScreen::Settings);
     assert!(!texts(&ui).join("\n").contains("Not set up"));
-    for status in ["not_set_up", "no_port", "daily_cap", "count_unreadable", "silent"] {
+    for status in ["not_set_up", "no_port", "daily_cap", "count_unreadable", "count_unsaved", "silent"] {
         assert!(!check_warning(0, status).is_empty() && check_warning(0, status) != check_warning(1, status), "{status}");
     }
     let got = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -234,4 +238,166 @@ fn a_save_carries_the_check() {
         (now.consulate_check, now.consulate_check_command.as_str(), now.mcp_check_token.as_str()),
         (false, "/srv/check.sh", "a-key-of-its-own")
     );
+}
+
+/// One part that does not hold keeps the whole draft out.
+#[test]
+fn a_refused_save_leaves_the_check_as_it_was() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = wake_node(tmp.path(), &rt);
+    let settings = || match rt.block_on(node.w.execute(Command::ReadSession)) {
+        Ok(Reply::Session(s)) => s.settings,
+        other => panic!("a session: {other:?}"),
+    };
+    let stored = settings();
+    let ui = &node.ui;
+    apply_settings_fields(ui, &stored);
+    ui.set_cfg_consulate_check(false);
+    ui.set_cfg_mcp_token("a-new-key".into());
+    ui.set_cfg_poke_enabled(!stored.poke_enabled);
+    let twolines = "one\ntwo".to_string();
+    rt.block_on(save_draft(&node.w, twolines, read_settings_draft(ui, &stored))).expect_err("no command");
+    assert_eq!(settings(), stored);
+    ui.set_cfg_mcp_check_token("a-new-key".into());
+    rt.block_on(save_draft(&node.w, String::new(), read_settings_draft(ui, &stored))).expect_err("no key of its own");
+    assert_eq!(settings(), stored);
+}
+
+/// A field of the settings the patch does not take would fail every save.
+#[test]
+fn the_save_takes_every_field_of_the_form() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = wake_node(tmp.path(), &rt);
+    let Ok(Reply::Session(s)) = rt.block_on(node.w.execute(Command::ReadSession)) else { panic!("a session") };
+    let Ok(serde_json::Value::Object(all)) = serde_json::to_value(&s.settings) else { panic!("an object") };
+    for (name, value) in all.into_iter().filter(|(name, _)| !crate::settings::NOT_OF_THE_FORM.contains(&name.as_str())) {
+        let mut patch = serde_json::Map::new();
+        patch.insert(name.clone(), value);
+        let got = rt.block_on(node.w.execute(Command::PatchSettings { patch: patch.into() }));
+        assert!(got.is_ok(), "{name}: {got:?}");
+    }
+}
+
+/// The checker is given open requests only; a release is for the member's eyes.
+#[test]
+fn a_closed_request_is_released_and_not_checked_again() {
+    for (lang, again, release) in [(0, "Check again", "Release"), (1, "Erneut prüfen", "Freigeben")] {
+        for (check, state, open) in [
+            (CheckState::Rejected, ItemState::Answered, false),
+            (CheckState::Failed, ItemState::Withdrawn, false),
+            (CheckState::Failed, ItemState::Vote, true),
+        ] {
+            let (ui, _shown) = stands_in(lang, Some(check), false, state);
+            assert!(button(&ui, release).is_some(), "{state:?} {check:?}");
+            assert_eq!(button(&ui, again).is_some(), open, "{state:?} {check:?}");
+        }
+    }
+}
+
+/// A republic with the Consulate in which `b` said something in a request's
+/// thread since this seat last read it.
+fn discussed_request(root: &std::path::Path) {
+    let on = (Surface::Organization, serde_json::json!({ "op": "set_features", "value": "memory block-v2 consulate" }));
+    let (mut ws, now) = chain_workspace_applied(root, 1, &["a", "b"], false, &["memory", "block-v2"], &[on]);
+    let said = [("a", ChannelRef::Group, 6), ("b", thread_of_a_request(), 7)];
+    for (seq, (by, channel, id)) in (2u64..).zip(said) {
+        let body = molt_core::WorkspaceEvent::Chat(ChatMessage::text(MessageId([id; 16]), by, "one", now).with_channel(channel));
+        ws.append(&molt_core::EventEnvelope { prev_seq: seq - 1, seq, ts: now, by: by.to_string(), body }).expect("append");
+    }
+    ws.sync().expect("sync");
+    let mut prefs = ws.prefs.clone();
+    prefs.read_cursors.insert(ChannelRef::Group.storage_key(), MessageId([6; 16]).to_string());
+    ws.set_prefs(prefs).expect("prefs");
+}
+
+fn thread_of_a_request() -> ChannelRef {
+    ChannelRef::Topic { name: format!("request:{}", "f".repeat(32)) }
+}
+
+/// What an agent has the window show, no person has seen.
+#[test]
+fn only_a_click_marks_a_withheld_discussion_read() {
+    let mut o = super::discussion::Opened::new(discussed_request);
+    o.w = o.w.for_caller(molt_engine::Caller::Window);
+    let ctx = Ctx {
+        rt: o.rt.handle().clone(),
+        wallet: o.w.clone(),
+        weak: o.ui.as_weak(),
+        last_settings: o.last.clone(),
+        chat_ui: o.chat_ui.clone(),
+    };
+    crate::actions::chat::wire(&o.ui, &ctx);
+    crate::actions::workspace::wire(&o.ui, &ctx);
+    let key = crate::channels::channel_key(&thread_of_a_request());
+    let act = |verb: &str, args: serde_json::Value| {
+        crate::mirror::perform_ui_action(&o.ui, &molt_core::UiAction { verb: verb.to_string(), args });
+    };
+    // the callbacks hand their commands to the runtime
+    let on = |surface: Surface| {
+        for _ in 0..200 {
+            let Ok(Reply::Session(s)) = o.rt.block_on(o.w.execute(Command::ReadSession)) else { panic!("a session") };
+            if s.surface == surface {
+                o.mirror();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{surface:?} never came up");
+    };
+    let read = || {
+        let cmd = Command::ReadState { surface: Surface::Chat, channel: None, view: None };
+        let Ok(Reply::State(s)) = o.rt.block_on(o.w.execute(cmd)) else { panic!("a snapshot") };
+        let unread = s.channels.iter().find(|c| c.channel == thread_of_a_request()).expect("the thread").unread;
+        let receipt = chat_messages(&s).iter().any(|m| m.id == MessageId([7; 16]) && m.read_by.contains("a"));
+        (unread, receipt)
+    };
+    assert_eq!(read(), (1, false), "the window's own read is no look at it");
+    act("select_view", serde_json::json!({ "surface": "chat", "view": "today" }));
+    act("select_channel", serde_json::json!({ "channel": key }));
+    on(Surface::Chat);
+    assert_eq!(read(), (1, false), "an agent's");
+    let shown = |key: &str| o.ui.get_chat_channels().iter().find(|c| c.key == key).map(|c| c.unread);
+    assert_eq!(shown(&key), Some(1), "and the list says so");
+    o.ui.invoke_select_channel(key.as_str().into());
+    on(Surface::Chat);
+    assert_eq!(read(), (0, true), "a member's");
+}
+
+/// It was a member who chose the channel, and an agent who came back to it.
+#[test]
+fn a_channel_chosen_earlier_is_not_looked_at_again() {
+    let mut st = ChatUiState::default();
+    st.select(thread_of_a_request());
+    assert!(!st.on_screen(false) && st.on_screen(true), "the click comes before the surface");
+    st.select_for_agent(thread_of_a_request());
+    assert!(st.on_screen(true), "the same again changes nothing");
+    assert!(!st.on_screen(false) && !st.on_screen(true), "left and shown again");
+    st.select(thread_of_a_request());
+    assert!(st.on_screen(true));
+    st.select_for_agent(ChannelRef::Group);
+    assert!(!st.on_screen(true));
+}
+
+/// The engine shows an agent the fixed texts only.
+#[test]
+fn a_toast_says_whether_it_is_a_fixed_text_and_goes_with_its_workspace() {
+    let o = super::discussion::Opened::new(discussed_request);
+    let toast = || {
+        let s = crate::mirror::build_ui_snapshot(&o.ui);
+        (s.toast.clone(), s.toast_plain)
+    };
+    let copied = o.ui.global::<Strings>().get_toast_copied();
+    o.ui.invoke_show_toast(copied.clone());
+    assert_eq!(toast(), (copied.to_string(), true));
+    o.ui.invoke_show_toast("Saved: notes (1).pdf".into());
+    assert_eq!(toast(), ("Saved: notes (1).pdf".to_string(), false));
+    o.mirror();
+    assert!(!toast().0.is_empty());
+    o.rt.block_on(o.w.execute(Command::CloseWorkspace)).expect("closed");
+    o.mirror();
+    assert_eq!(toast().0, "");
 }

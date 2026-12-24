@@ -213,54 +213,49 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
     }
 }
 
-/// The patch that moves the Consulate's listener from `live` to `draft`;
-/// `None` = it stays. `mcp_port` rides along: the engine checks one against
-/// the other, and both may move in one save.
-fn listener_patch(live: &SessionSettings, draft: &SessionSettings) -> Option<serde_json::Value> {
-    let of = |s: &SessionSettings| (s.consulate_rest, s.consulate_mcp, s.consulate_bind.clone(), s.consulate_port);
-    (of(live) != of(draft)).then(|| {
-        serde_json::json!({
-            "consulate_rest": draft.consulate_rest,
-            "consulate_mcp": draft.consulate_mcp,
-            "consulate_bind": draft.consulate_bind,
-            "consulate_port": draft.consulate_port,
-            "mcp_port": draft.mcp_port,
-        })
-    })
+/// Settings the form does not hold; each has a door of its own.
+pub(crate) const NOT_OF_THE_FORM: [&str; 13] = [
+    "relays", "clearnet_relays_enabled", "font_app", "font_nav", "font_editor", "discussion_groups_open",
+    "wallet_daemon_url", "wallet_daemon_confirmed", "wallet_network", "s3_plaintext_confirmed",
+    "wiki_agent_search", "wiki_semantic", "wiki_model_dir",
+];
+
+/// What `draft` changes of `live`.
+fn draft_patch(live: &SessionSettings, draft: &SessionSettings) -> serde_json::Value {
+    let fields = |s: &SessionSettings| match serde_json::to_value(s) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let (old, mut new) = (fields(live), fields(draft));
+    // a save without a change is a save too: the port stays in
+    new.retain(|k, v| k == "mcp_port" || (old.get(k) != Some(v) && !NOT_OF_THE_FORM.contains(&k.as_str())));
+    // the secrets do not serialize
+    for (name, old, now) in [
+        ("mcp_token", &live.mcp_token, &draft.mcp_token),
+        ("mcp_read_token", &live.mcp_read_token, &draft.mcp_read_token),
+        ("mcp_check_token", &live.mcp_check_token, &draft.mcp_check_token),
+        ("s3_secret_key", &live.s3_secret_key, &draft.s3_secret_key),
+    ] {
+        if old != now {
+            new.insert(name.to_string(), now.as_str().into());
+        }
+    }
+    serde_json::Value::Object(new)
 }
 
-/// The same for the check of client texts, whose door is `patch_settings`.
-fn check_patch(live: &SessionSettings, draft: &SessionSettings) -> Option<serde_json::Value> {
-    let of = |s: &SessionSettings| (s.consulate_check, s.consulate_check_command.clone());
-    (of(live) != of(draft)).then(|| {
-        serde_json::json!({ "consulate_check": draft.consulate_check, "consulate_check_command": draft.consulate_check_command })
-    })
-}
-
-/// The settings draft's doors, in ORDER and in ONE task: the Consulate's
-/// listener and its check (first, so a refusal leaves nothing half saved), the wake
-/// command, the host posture with the draft's four secrets (`SetNodePosture` -
-/// the only door that can WRITE a secret), then the wholesale save, which
-/// keeps the stored secrets and so must land LAST. "Save & continue" and
-/// "Rotate token" used to skip the wake door and lose an edited command
-/// (review 2026-08-25 F3).
+/// Saves the settings draft with ONE command: the engine checks all of it
+/// before any of it holds.
 pub(crate) async fn save_draft(
     w: &WalletHandle,
     wake: String,
-    settings: SessionSettings,
+    mut settings: SessionSettings,
 ) -> Result<(), molt_core::MoltError> {
-    if let molt_core::Reply::Session(s) = w.execute(Command::ReadSession).await? {
-        let patches = [listener_patch(&s.settings, &settings), check_patch(&s.settings, &settings)];
-        for patch in patches.into_iter().flatten() {
-            w.execute(Command::PatchSettings { patch }).await?;
-        }
-    }
-    w.execute(Command::SetWakeCommand { command: wake }).await?;
-    w.execute(Command::SetNodePosture {
-        posture: molt_core::NodePosture::of(&settings),
-    })
-    .await?;
-    w.execute(Command::SaveSettings { settings }).await?;
+    settings.poke_wake_command = wake.trim().to_string();
+    let live = match w.execute(Command::ReadSession).await? {
+        molt_core::Reply::Session(s) => s.settings,
+        _ => return Err(molt_core::MoltError::Engine("no session".to_string())),
+    };
+    w.execute(Command::PatchSettings { patch: draft_patch(&live, &settings) }).await?;
     Ok(())
 }
 
@@ -341,6 +336,7 @@ pub(crate) fn check_warning(lang: i32, status: &str) -> &'static str {
         c::NO_PORT => l.check_no_port,
         c::DAILY_CAP => l.check_daily_cap,
         c::COUNT_UNREADABLE => l.check_count_unreadable,
+        c::COUNT_UNSAVED => l.check_count_unsaved,
         c::SILENT => l.check_silent,
         _ => "",
     }
