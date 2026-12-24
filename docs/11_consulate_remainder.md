@@ -7,8 +7,8 @@
 
 - Files. They need the file plane, with holding mandatory: over REST a multipart
   upload and a separate download, over MCP base64 in the call.
-- Pre-check of client text by a model without tools before an agent reads it
-  (planned with MoltBridge).
+- Pre-check of client text before an agent reads it:
+  [plan](13_client_text_precheck.md).
 - Later: answer proofs a client can check.
 
 ## Open technical questions
