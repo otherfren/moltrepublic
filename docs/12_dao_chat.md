@@ -297,6 +297,11 @@ unaudited, `blst` is C and assembly.
 - External content is handled as in the Consulate:
   [marked untrusted](11_consulate.md#external-content).
 
+### Known limits
+
+- Hostile seats that go silent and come back can delay a signature by a few
+  minutes: up to 450 s with two of them, 750 s with three.
+
 ### What stays visible
 
 The privacy promise covers the proof, not traffic. Relays see subscription

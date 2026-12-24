@@ -3498,11 +3498,11 @@ impl State {
                 }
                 self.cmd_net_ext_frame(&from, &body.0)
             }
-            Command::NetDipFrame { from, body, generation } => {
+            Command::NetDipFrame { from, body, at, generation } => {
                 if !self.net_generation_current(generation) {
                     return Ok(Reply::Ack);
                 }
-                self.cmd_net_dip_frame(&from, &body.0)
+                self.cmd_net_dip_frame(&from, &body.0, at)
             }
             Command::NetWalletStatus { from, status, init, generation } => {
                 if !self.net_generation_current(generation) {

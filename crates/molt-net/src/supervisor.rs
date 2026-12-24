@@ -752,13 +752,15 @@ pub trait EngineSink: Send + Sync + Clone + 'static {
         let _ = (member, frame);
         async {}
     }
-    /// An authenticated frame of the DAO key. Default no-op.
+    /// An authenticated frame of the DAO key, sent `at` by its carrier's stamp
+    /// (0: none). Default no-op.
     fn dip_frame(
         &self,
         member: &MemberId,
         frame: crate::dip_frames::DipFrame,
+        at: u64,
     ) -> impl std::future::Future<Output = ()> + Send {
-        let _ = (member, frame);
+        let _ = (member, frame, at);
         async {}
     }
     /// An authenticated gap want or answer from `member` (delivery
@@ -2008,7 +2010,7 @@ where
                 MlsDecode::Dip(from, frame) => {
                     sink.peer_seen(&peer.member).await;
                     if from == peer.member {
-                        sink.dip_frame(&from, *frame).await;
+                        sink.dip_frame(&from, *frame, 0).await;
                     }
                     ack_all(acks);
                 }

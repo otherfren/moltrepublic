@@ -879,8 +879,9 @@ impl State {
         }
     }
 
-    /// A frame of the DAO key landed. The sender is the MLS sender.
-    pub(crate) fn cmd_net_dip_frame(&mut self, from: &str, body: &[u8]) -> Result<Reply, MoltError> {
+    /// A frame of the DAO key landed. The sender is the MLS sender, `at` when it
+    /// says it sent it.
+    pub(crate) fn cmd_net_dip_frame(&mut self, from: &str, body: &[u8], at: u64) -> Result<Reply, MoltError> {
         if !self.diplomacy_enabled() || from == self.member() {
             return Ok(Reply::Ack);
         }
@@ -890,7 +891,7 @@ impl State {
             let Some(seat) = seat.filter(|s| o.admits(*s, now)) else { return };
             match DipFrame::from_frame(body) {
                 Ok(frame @ (DipFrame::Ask(_) | DipFrame::Commit(_) | DipFrame::Package(_) | DipFrame::Share(_))) => {
-                    st.dao_sign_step(o, now, |signer, env| signer.frame(seat, frame, env));
+                    st.dao_sign_step(o, now, |signer, env| signer.frame(seat, frame, at, env));
                 }
                 Ok(frame) => st.dao_step(o, now, |runs, env| runs.frame(seat, frame, env)),
                 Err(e) => tracing::debug!(%from, error = %e, "dao_key_frame=dropped"),

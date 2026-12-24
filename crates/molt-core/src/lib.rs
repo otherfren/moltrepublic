@@ -6938,6 +6938,9 @@ pub enum Command {
         from: MemberId,
         /// The frame, its tag included.
         body: vault::SecretBytes,
+        /// When its sender says it was sent (unix seconds).
+        #[serde(default)]
+        at: u64,
         /// Transport incarnation (stale commands are dropped).
         #[serde(default)]
         generation: Option<u64>,
