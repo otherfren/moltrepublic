@@ -528,8 +528,10 @@ fn a_link_from_an_outage_is_not_left_to_the_next_summary() {
     let _guard = rt.enter();
     let mut a = Dao::new("Ada");
     a.pass(200);
-    let later = a.d.now + 900;
-    a.d.all(|st| st.dip.ext.open.as_mut().expect("open").summary_due = later);
+    a.d.all(|st| {
+        let later = st.ext_clock() + 900;
+        st.dip.ext.open.as_mut().expect("open").summary_due = later;
+    });
     a.link();
     for _ in 0..30 {
         a.d.now += 1;

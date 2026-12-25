@@ -115,9 +115,18 @@ struct Row {
 }
 
 impl Row {
-    /// One more try is due once there may be room.
-    fn refuse(&mut self) {
-        (self.short, self.spent, self.vain, self.asks) = (true, false, false, self.asks.min(TRIES - 1));
+    /// Of `tries` one more is due once there may be room.
+    fn refuse(&mut self, tries: u8) {
+        (self.short, self.spent, self.vain, self.asks) = (true, false, false, self.asks.min(tries.saturating_sub(1)));
+    }
+}
+
+/// How often a row is asked for before it is left alone.
+fn tries(catching_up: bool, here: Mine) -> u8 {
+    match here {
+        _ if !catching_up => TRIES,
+        Mine::None => TRIES_UNKNOWN,
+        _ => TRIES_PART,
     }
 }
 
@@ -130,8 +139,6 @@ struct Peer {
     diff: BTreeMap<Hash, Row>,
     /// The roots it lacks, as one hash, and since when.
     lacks: (Hash, u64),
-    /// Everything it once listed is here or settled.
-    met: bool,
     wants: Bucket,
     turn: u64,
 }
@@ -229,7 +236,6 @@ impl Sync {
             heard: now,
             diff: BTreeMap::new(),
             lacks,
-            met: false,
             wants: Bucket::new(now),
             turn: 0,
         });
@@ -257,7 +263,7 @@ impl Sync {
     /// asking in vain is not what keeps it away.
     pub(crate) fn turned_away(&mut self, id: &Hash) {
         for row in self.peers.values_mut().filter_map(|p| p.diff.get_mut(id)) {
-            row.refuse();
+            row.refuse(tries(self.catching_up, row.mine));
         }
     }
 
@@ -276,7 +282,20 @@ impl Sync {
                 (row.tries, row.asks) = (row.tries.saturating_add(1), row.asks.saturating_add(1));
                 if row.short {
                     // the answer was here first, and could not be kept
-                    row.refuse();
+                    row.refuse(tries(self.catching_up, row.mine));
+                }
+            }
+        }
+    }
+
+    /// The disk took nothing for a while: the answers to the questions under
+    /// way may have been turned away, so none was asked.
+    pub(crate) fn void(&mut self) {
+        for (question, (from, ids)) in std::mem::take(&mut self.asking) {
+            let Some(p) = self.peers.get_mut(&from) else { continue };
+            for id in ids {
+                if let Some(row) = p.diff.get_mut(&id).filter(|r| r.on_way == Some(question)) {
+                    row.on_way = None;
                 }
             }
         }
@@ -293,15 +312,7 @@ impl Sync {
         row.on_way.is_some() || row.asked > 0 && now < since.saturating_add(step)
     }
 
-    fn tries(&self, here: Mine) -> u8 {
-        match here {
-            _ if !self.catching_up => TRIES,
-            Mine::None => TRIES_UNKNOWN,
-            _ => TRIES_PART,
-        }
-    }
-
-    /// Drops the rows that are settled by now and counts the peers whose
+    /// Drops the rows that are settled by now and counts the peers whose last
     /// listing is met: each row that is not has been asked for in vain, not all
     /// of them at the same time. `full` says there was no room for a root as
     /// a peer sent it.
@@ -319,16 +330,15 @@ impl Sync {
             });
             for (id, row) in &mut p.diff {
                 if full(id, from) {
-                    row.refuse();
+                    row.refuse(tries(self.catching_up, row.mine));
                 } else if !self.waits(row, now) {
                     row.spent |= row.asks >= TRIES;
-                    row.vain |= row.asks >= self.tries(row.mine);
+                    row.vain |= row.asks >= tries(self.catching_up, row.mine);
                 }
             }
-            p.met |= p.diff.values().all(|row| row.vain);
         }
         self.peers = peers;
-        self.peers.values().filter(|p| p.met).count()
+        self.peers.values().filter(|p| p.diff.values().all(|row| row.vain)).count()
     }
 
     /// Of `heard`: how many listed nothing that may still come, and how many
@@ -361,7 +371,7 @@ impl Sync {
     /// Whether a peer listed `id`, which this seat does not hold and still
     /// asks for.
     pub(crate) fn lacks(&self, id: &Hash) -> bool {
-        let row = |p: &Peer| p.diff.get(id).is_some_and(|r| r.mine == Mine::None && r.tries < self.tries(r.mine));
+        let row = |p: &Peer| p.diff.get(id).is_some_and(|r| r.mine == Mine::None && r.tries < tries(self.catching_up, r.mine));
         self.peers.values().any(row)
     }
 
@@ -394,7 +404,7 @@ impl Sync {
             let mut first: BTreeSet<(u64, Hash)> = BTreeSet::new();
             for (id, row) in &p.diff {
                 let in_vain = if self.catching_up { row.vain } else { row.spent };
-                if in_vain != again || row.tries >= self.tries(row.mine) {
+                if in_vain != again || row.tries >= tries(self.catching_up, row.mine) {
                     continue;
                 }
                 let at = (row.asked, *id);
@@ -571,6 +581,12 @@ impl Sync {
         }
     }
 
+    /// How often each root `from` listed was asked for.
+    #[cfg(test)]
+    pub(crate) fn asks(&self, from: &str) -> BTreeMap<Hash, u8> {
+        self.peers.get(from).map(|p| p.diff.iter().map(|(id, r)| (*id, r.asks)).collect()).unwrap_or_default()
+    }
+
     /// Roots queued for `asker`.
     #[cfg(test)]
     pub(crate) fn queued_for(&self, asker: &str) -> usize {
@@ -701,7 +717,7 @@ mod tests {
     fn a_first_catch_up_ends_however_much_is_asked_in_vain() {
         let rows = many(SUMMARY_ROWS_MAX);
         let mut s = Sync { catching_up: true, ..Sync::default() };
-        let (mut asked, mut ended) = (BTreeSet::new(), None);
+        let (mut asked, mut ended) = (BTreeMap::<Hash, u8>::new(), None);
         for beat in 0..2_880_u64 {
             let now = 1_000_000 + 15 * beat;
             if beat % 20 == 0 {
@@ -711,11 +727,12 @@ mod tests {
                 ended = Some(15 * beat);
                 break;
             }
-            for _ in 0..8 {
-                asked.extend(ask(&mut s, now));
+            for id in (0..8).flat_map(|_| ask(&mut s, now)).collect::<Vec<_>>() {
+                *asked.entry(id).or_default() += 1;
             }
         }
         assert_eq!(asked.len(), rows.len());
+        assert!(asked.values().all(|n| *n >= TRIES_UNKNOWN), "{:?}", asked.values().min());
         assert!(ended.is_some(), "never");
     }
 
@@ -788,5 +805,80 @@ mod tests {
         s.asked(question, true, now);
         s.settle(now + 5_000, |_| Mine::None, |_, _| false);
         assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 1));
+    }
+
+    /// Also the last one the first catch-up asks: it came, and found no room.
+    #[test]
+    fn a_first_catch_up_asks_again_for_what_was_turned_away() {
+        for (here, tries) in [(Mine::None, TRIES_UNKNOWN), (Mine::Digest([2; 16]), TRIES_PART)] {
+            let (mut s, id) = (Sync { catching_up: true, ..Sync::default() }, [7; 32]);
+            let list = |s: &mut Sync, now| s.listing("p", (now, BTreeMap::from([(id, [1; 16])])), now, &BTreeSet::new(), |_| here);
+            let mut now = 1_000_000;
+            list(&mut s, now);
+            for _ in 0..tries {
+                now += 100;
+                assert_eq!(s.settle(now, |_| here, |_, _| false), 0);
+                assert_eq!(ask(&mut s, now).len(), 1);
+            }
+            s.turned_away(&id);
+            for full in [true, false] {
+                now += 300;
+                assert_eq!(s.settle(now, |_| here, |_, _| full), 0, "{tries}: full {full}");
+            }
+            now += TRIES_RESET_SECS;
+            list(&mut s, now);
+            assert_eq!(s.settle(now, |_| here, |_, _| false), 0);
+            let (question, _) = s.next_want(now, 8, |_| 1, 8, |_, _| false).expect("once more");
+            assert_eq!(s.settle(now + 5_000, |_| here, |_, _| false), 0, "nobody got it yet");
+            s.asked(question, true, now);
+            assert_eq!(s.settle(now + 5_000, |_| here, |_, _| false), 1);
+        }
+    }
+
+    /// Its last list counts, not one before.
+    #[test]
+    fn a_peer_with_something_new_is_not_met() {
+        let mut s = Sync { catching_up: true, ..Sync::default() };
+        let (one, mut now) = (BTreeMap::from([([7; 32], [1; 16])]), 1_000_000);
+        let list = |s: &mut Sync, from: &str, rows: &BTreeMap<Hash, RowDigest>, now| s.listing(from, (now, rows.clone()), now, &BTreeSet::new(), |_| Mine::None);
+        list(&mut s, "b", &BTreeMap::new(), now);
+        assert_eq!(s.settle(now, |_| Mine::None, |_, _| false), 1);
+        now += 60;
+        list(&mut s, "b", &one, now);
+        list(&mut s, "c", &BTreeMap::new(), now);
+        assert_eq!(s.settle(now, |_| Mine::None, |_, _| false), 1, "only c");
+        for _ in 0..TRIES_UNKNOWN {
+            now += 100;
+            list(&mut s, "b", &one, now);
+            assert_eq!(s.settle(now, |_| Mine::None, |_, _| false), 1);
+            ask(&mut s, now);
+        }
+        assert_eq!(s.settle(now + 100, |_| Mine::None, |_, _| false), 2);
+    }
+
+    /// Two peers list one more every ten seconds, and give it when asked.
+    #[test]
+    fn a_first_catch_up_ends_while_others_write() {
+        let mut s = Sync { catching_up: true, ..Sync::default() };
+        let (mut held, mut coming) = (BTreeSet::new(), Vec::<(u64, Hash)>::new());
+        let row = |n: u64| -> Hash { Sha256::digest(n.to_le_bytes()).into() };
+        let mut ended = None;
+        for beat in 0..7_200_u64 {
+            let now = 1_000_000 + beat;
+            coming.retain(|(at, id)| *at > now || !held.insert(*id));
+            let mine = |id: &Hash| if held.contains(id) { Mine::Digest([1; 16]) } else { Mine::None };
+            for (from, at) in [("b", 0), ("c", 25)] {
+                if beat % 60 == at {
+                    let rows = (0..2_000 + beat / 10).map(|n| (row(n), [1; 16])).collect();
+                    s.listing(from, (now, rows), now, &held, mine);
+                }
+            }
+            if beat > 25 && s.settle(now, mine, |_, _| false) == 2 {
+                ended = Some(beat);
+                break;
+            }
+            coming.extend(ask(&mut s, now).into_iter().map(|id| (now + 10, id)));
+        }
+        assert!(ended.is_some(), "never");
     }
 }

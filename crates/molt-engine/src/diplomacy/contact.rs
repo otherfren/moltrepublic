@@ -1008,15 +1008,27 @@ impl State {
         g.ended.iter().filter(|e| e.history == History::Delete).filter_map(|e| wait(e.id)).collect()
     }
 
-    /// Until when a link with our key `before` can work, also one its seat told
-    /// nobody of. None is good that was made after the first card of `key`;
-    /// before there is one, none outlives the last card it can carry.
-    fn dip_links_end(&self, o: &Open<Diplomacy>, key: &str, before: &str) -> u64 {
-        let ix = o.shelf.index();
-        let ends = |id: &Hash| if let Said::Card(c) = ix.own(id)?.said.said() { Some(c.inbox_not_after) } else { None };
-        match Self::dip_key_since(o, key) {
-            Some(at) => at.saturating_add(SKEW_SECS + INVITE_SECS),
-            None => ix.own_cards_of(before).filter_map(ends).max().unwrap_or(0),
+    /// Until when a link with the key before `key` can work, also one its seat
+    /// told nobody of. None is good that was made after the first card of `key`;
+    /// before there is one, none outlives the last card it can carry. That one
+    /// may be unknown here, so it counts from when this seat knew `key`.
+    fn dip_links_end(o: &Open<Diplomacy>, key: &str) -> u64 {
+        if let Some(at) = Self::dip_key_since(o, key) {
+            return at.saturating_add(SKEW_SECS + INVITE_SECS);
+        }
+        let known = o.shelf.meta.key_since.as_ref().filter(|(k, _)| k == key);
+        known.map_or(u64::MAX, |(_, at)| at.saturating_add(inbox_key::CARD_MAX_SECS))
+    }
+
+    /// Notes since when the DAO's key is the current one here. A time still to
+    /// come is a clock that was set back.
+    pub(super) fn dip_note_key(&mut self) {
+        let now = self.presence_now();
+        let Some(key) = self.dao.key().map(|(_, k)| k.to_string()) else { return };
+        let Some(o) = self.dip.ext.open.as_mut() else { return };
+        if !o.shelf.meta.key_since.as_ref().is_some_and(|(k, at)| *k == key && *at <= now) {
+            o.shelf.meta.key_since = Some((key, now));
+            o.shelf.touch();
         }
     }
 
@@ -1028,7 +1040,7 @@ impl State {
         let Some(set) = super::drive::key_set_of(&self.chain.diplomacy.group, gen) else { return true };
         let now = self.presence_now();
         let Some((_, before)) = self.dip_before(set.gen) else { return false };
-        if now < self.dip_links_end(o, set.key(), &before) {
+        if now < Self::dip_links_end(o, set.key()) {
             return true;
         }
         let ix = o.shelf.index();

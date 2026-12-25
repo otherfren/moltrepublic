@@ -284,11 +284,15 @@ released like a message (1.4).
 - **How long a share of it stays.** A seat may have made a link and told no other.
   So each seat keeps its share of the key before until no link of that key can work:
   30 days, the life of a link, from the first card of the new key, and one hour
-  between clocks. While the new key has no card, as in a pause, until the last card
-  of the old key has ended, 51 days after it was signed at most. Then the share goes
+  between clocks. While this seat holds no card of the new key, as in a pause, until 51
+  days and one hour after it first knew that key for the current one: no card of the
+  old key works longer, also one this seat never saw. It notes that time beside its
+  records; a store without it, older or lost, starts it anew. Then the share goes
   once no partner needs it, enough others listed what they hold since, and that is
   compared (`done`). What the chain or a branch choice takes goes at once: a key given
-  up as compromised, or the one before it when the next new key comes.
+  up as compromised, or the one before it when the next new key comes. These times are
+  the seat's own clock: one that is weeks ahead for longer than a full comparison takes
+  can end a share too soon, an accepted limit.
 - **Several new keys.** Up to four announced keys of a partner stand beside each
   other. More than one means that somebody else has its old key. Only the number the
   partner reads out is right; if it is not among them, end the connection and connect
@@ -304,7 +308,7 @@ released like a message (1.4).
   (one seat's claim of a longer one counts for ten minutes); a final key block; and
   a key store that is read and up to date. A question no relay took was not asked: each one
   waits for word of its own frame, also over a change of the transport. Nor was one
-  asked while the disk takes nothing. A
+  asked while the disk takes nothing, or under way as it failed. A
   record the disk or the store turned away was not received, and an older list ends the
   comparison with that seat until its next. Until then, and before the stores are
   open, it is `running`, and a message
@@ -312,7 +316,9 @@ released like a message (1.4).
   though that can take an hour or two, and three hours or so for each thousand of
   them; a seat alone stays at `running`.
 - **Records nobody gives.** The first catch-up asks for each three times, or five if
-  nothing of it is here, and counts it as settled from then on. Of all that is still
+  nothing of it is here, and counts it as settled from then on. One turned away for want
+  of room is asked for once more first. A seat counts by its last list, so what is new
+  in it is asked for too. Of all that is still
   asked for, the one asked longest ago comes first. The Consulate's store does the
   same.
 - **What a seat cannot know is `unknown`.** It lacks its share of the key the partner

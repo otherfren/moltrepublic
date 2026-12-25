@@ -291,6 +291,17 @@ impl<B: Rules> Open<B> {
         self.heard.clear();
     }
 
+    /// The disk took nothing: no question under way counts, and the one made
+    /// does not go out.
+    fn disk_failed(&mut self) {
+        self.write_failed = true;
+        self.sync.void();
+        self.asked.clear();
+        if self.question.take().is_some() {
+            self.tx.clear();
+        }
+    }
+
     pub(crate) fn take_news(&mut self) -> BTreeSet<Hash> {
         std::mem::take(&mut self.news)
     }
@@ -392,6 +403,9 @@ pub(crate) struct ExtRuntime<B: Rules = Consulate> {
     /// What becomes of a frame; `None`: all are taken.
     #[cfg(test)]
     pub(crate) fate: Option<fn(&[u8]) -> Fate>,
+    /// Those whose word is still to come.
+    #[cfg(test)]
+    pub(crate) later: Vec<oneshot::Sender<()>>,
 }
 
 #[cfg(test)]
@@ -402,6 +416,10 @@ pub(crate) enum Fate {
     Refused,
     /// It went with its transport, which counted nothing.
     Dropped,
+    /// A relay takes it, and word of that comes when the test says so.
+    Later,
+    /// It is not queued.
+    Busy,
 }
 
 impl<B: Rules> ExtRuntime<B> {
@@ -427,6 +445,8 @@ impl<B: Rules> Default for ExtRuntime<B> {
             congested: false,
             #[cfg(test)]
             fate: None,
+            #[cfg(test)]
+            later: Vec::new(),
         }
     }
 }
@@ -463,6 +483,13 @@ impl State {
         self.ext.started.map_or(0, |at| at.elapsed().as_secs())
     }
 
+    /// The running clock at a height that leaves room for what was before the
+    /// start: every interval and budget of the exchange, so that a wall clock
+    /// set back holds nothing up.
+    pub(crate) fn ext_clock(&self) -> u64 {
+        self.passed_secs().saturating_add(1 << 40)
+    }
+
     /// Whether the store holds what enough others listed since this seat
     /// started or was away, and could take it; `None`: it kept not all that
     /// came. Stricter than `synced`, which stays set for good.
@@ -495,9 +522,9 @@ impl State {
 
     /// Opens the store once the republic has the book. A damaged index
     /// starts an empty one; an unreadable disk is tried again.
-    fn ext_open_store<B: Rules>(&mut self, now: u64) {
+    fn ext_open_store<B: Rules>(&mut self) {
         let rt = B::runtime(self);
-        if rt.open.is_some() || now < rt.retry_at {
+        if rt.open.is_some() || self.ext_clock() < rt.retry_at {
             return;
         }
         let Some(active) = self.active.as_ref() else { return };
@@ -520,7 +547,7 @@ impl State {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "ext_store=unavailable");
-                B::runtime_mut(self).retry_at = now.saturating_add(SWEEP_SECS);
+                B::runtime_mut(self).retry_at = self.ext_clock().saturating_add(SWEEP_SECS);
             }
         }
     }
@@ -561,40 +588,41 @@ impl State {
             B::runtime_mut(self).open = None;
             return false;
         }
-        self.ext_open_store::<B>(now);
+        self.ext_open_store::<B>();
+        let clock = self.ext_clock();
         self.with_ext::<B, _>(|st, o| {
-            o.frames.expire(now);
+            o.frames.expire(clock);
             o.sync.prune();
-            o.waiting.list.retain(|w| now.saturating_sub(w.at) < WAITING_SECS);
-            o.refused.retain(|_, until| now < *until);
-            o.full.retain(|_, until| now < *until);
+            o.waiting.list.retain(|w| clock.saturating_sub(w.at) < WAITING_SECS);
+            o.refused.retain(|_, until| clock < *until);
+            o.full.retain(|_, until| clock < *until);
             if o.beat_at > 0 && now.saturating_sub(o.beat_at) > AWAY_SECS {
-                // who was away asks what it missed
-                (o.summary_due, o.again) = (now, AGAIN);
+                // who was away asks what it missed; the running clock may have
+                // stood still meanwhile
+                (o.summary_due, o.again) = (clock, AGAIN);
                 o.heard.clear();
             }
             o.beat_at = now;
-            Self::ext_asked(o, now);
+            Self::ext_asked(o, clock);
             st.ext_sweep(o, now);
             B::swept(st, o, now);
-            st.ext_settle(o, now);
+            st.ext_settle(o, clock);
             st.ext_write_if_due(o, now);
-            st.ext_plan_summary(o, now);
+            st.ext_plan_summary(o, clock);
         });
         true
     }
 
-    /// Hears what became of this seat's questions. One asked while the disk
-    /// takes nothing was not: its answer would be turned away.
-    fn ext_asked<B: Rules>(o: &mut Open<B>, now: u64) {
+    /// Hears what became of this seat's questions, of the disk first.
+    fn ext_asked<B: Rules>(o: &mut Open<B>, clock: u64) {
         Self::ext_written(o, false);
-        let Open { asked, sync, write_failed, .. } = o;
+        let Open { asked, sync, .. } = o;
         asked.retain_mut(|(question, taken)| {
             let took = match taken.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => return true,
                 done => done.is_ok(),
             };
-            sync.asked(*question, took && !*write_failed, now);
+            sync.asked(*question, took, clock);
             false
         });
     }
@@ -649,10 +677,10 @@ impl State {
     }
 
     /// Whether the store has caught up: what enough others listed is here.
-    fn ext_settle<B: Rules>(&self, o: &mut Open<B>, now: u64) {
+    fn ext_settle<B: Rules>(&self, o: &mut Open<B>, clock: u64) {
         o.sync.catching_up = !o.shelf.meta.synced;
         let (shelf, refused, full) = (&o.shelf, &o.refused, &o.full);
-        let met = o.sync.settle(now, |id| mine::<B>(shelf, refused, id), |id, from| full.contains_key(&(*id, from.to_string())));
+        let met = o.sync.settle(clock, |id| mine::<B>(shelf, refused, id), |id, from| full.contains_key(&(*id, from.to_string())));
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
         if o.shelf.meta.synced || met < need || self.chain_behind() {
             return;
@@ -702,12 +730,14 @@ impl State {
         };
         o.writing = None;
         o.shelf.stepped(done.is_ok());
-        if let Err(e) = &done {
-            if !o.write_failed {
-                tracing::error!(error = %e, "ext_store=not_written");
-            }
+        let Err(e) = &done else {
+            o.write_failed = false;
+            return;
+        };
+        if !o.write_failed {
+            tracing::error!(error = %e, "ext_store=not_written");
         }
-        o.write_failed = done.is_err();
+        o.disk_failed();
     }
 
     /// Hands what changed to the writer. One step at a time.
@@ -723,12 +753,12 @@ impl State {
                 o.writing = active.handle.apply_ext_later(B::BOOK, move || Ok(step.build()));
                 if o.writing.is_none() {
                     o.shelf.stepped(false);
-                    o.write_failed = true;
+                    o.disk_failed();
                 }
             }
             Err(e) => {
                 tracing::error!(error = %e, "ext_store=not_written");
-                o.write_failed = true;
+                o.disk_failed();
             }
         }
     }
@@ -765,17 +795,13 @@ impl State {
         }
     }
 
-    fn ext_plan_summary<B: Rules>(&self, o: &mut Open<B>, now: u64) {
+    fn ext_plan_summary<B: Rules>(&self, o: &mut Open<B>, clock: u64) {
         let me = self.member();
         let online: BTreeSet<String> = self.roster().into_iter().filter(|m| *m != me && self.member_online(m)).collect();
         if online.iter().any(|m| !o.online.contains(m)) {
-            o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now));
+            o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(clock));
         }
         o.online = online;
-        if o.summary_sent > now {
-            // the clock went back
-            (o.summary_sent, o.summary_due) = (0, now);
-        }
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
         if !o.shelf.meta.synced || (o.again > 0 && o.heard.len() < need) {
             o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS));
@@ -800,23 +826,23 @@ impl State {
 
     /// Frames a book may send on this beat. A relay that limits its rate
     /// refuses what is over: the store backs off, the chain's frames share it.
-    fn ext_pace<B: Rules>(&mut self, now: u64) -> usize {
-        let failed = self.ext_failed::<B>();
+    fn ext_pace<B: Rules>(&mut self) -> usize {
+        let (failed, clock) = (self.ext_failed::<B>(), self.ext_clock());
         let Some(o) = B::runtime_mut(self).open.as_mut() else { return 0 };
         if failed != o.failed {
             // a new runtime counts from zero
             if failed > o.failed {
-                (o.pace, o.paced_at) = (1, now + PAUSE_SECS);
+                (o.pace, o.paced_at) = (1, clock + PAUSE_SECS);
                 // nobody else tells of what was lost
-                o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now));
+                o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(clock));
             }
             o.failed = failed;
         }
-        if now < o.paced_at {
+        if clock < o.paced_at {
             return 0;
         }
-        if o.pace < FRAMES_PER_BEAT && now >= o.paced_at + FASTER_SECS {
-            (o.pace, o.paced_at) = (o.pace + 1, now);
+        if o.pace < FRAMES_PER_BEAT && clock >= o.paced_at + FASTER_SECS {
+            (o.pace, o.paced_at) = (o.pace + 1, clock);
         }
         o.pace
     }
@@ -844,6 +870,11 @@ impl State {
                     }
                     Fate::Refused => rt.failed += 1,
                     Fate::Dropped => {}
+                    Fate::Later => {
+                        sent.push(frame);
+                        rt.later.push(taken);
+                    }
+                    Fate::Busy => return None,
                 }
                 return Some(hears);
             }
@@ -854,12 +885,13 @@ impl State {
     /// Sends the beat's frames. The books share one budget and take turns
     /// frame by frame, over the beats too: a busy one leaves the other half.
     pub(crate) fn ext_send(&mut self, now: u64) {
-        let mut left = [self.ext_pace::<Consulate>(now), self.ext_pace::<Diplomacy>(now)];
+        let mut left = [self.ext_pace::<Consulate>(), self.ext_pace::<Diplomacy>()];
         let mut all = left[0].max(left[1]);
+        let clock = self.ext_clock();
         if self.ext_congested() {
             // the chain fills a slow relay by itself: never nothing, or it starves the store
             let sent = [self.ext.open.as_ref().map(|o| o.sent_at), self.dip.ext.open.as_ref().map(|o| o.sent_at)];
-            all = all.min(usize::from(sent.into_iter().flatten().all(|at| now.abs_diff(at) >= YIELD_SECS)));
+            all = all.min(usize::from(sent.into_iter().flatten().all(|at| clock.abs_diff(at) >= YIELD_SECS)));
         }
         while all > 0 && left != [0, 0] {
             let turn = usize::from(self.ext_dip_next);
@@ -878,14 +910,18 @@ impl State {
     /// Sends a book's next frame, one item after the other: marks, own
     /// records, a want, the summary, then what others lack.
     fn ext_send_one<B: Rules>(&mut self, now: u64) -> bool {
+        let clock = self.ext_clock();
         self.with_ext::<B, _>(|st, o| {
+            if o.question.is_some() {
+                Self::ext_written(o, false);
+            }
             if st.ext_room() == 0 || (o.tx.is_empty() && !st.ext_next(o, now)) {
                 return false;
             }
             let Some(frame) = o.tx.front().cloned() else { return false };
             let Some(hears) = st.ext_publish::<B>(frame) else { return false };
             o.tx.pop_front();
-            o.sent_at = now;
+            o.sent_at = clock;
             if let Some(question) = o.question.take() {
                 o.asked.push((question, hears));
             }
@@ -901,7 +937,7 @@ impl State {
                 return true;
             }
         }
-        self.ext_next_want(o, now) || self.ext_next_summary(o, now) || self.ext_next_serve(o, now)
+        self.ext_next_want(o) || self.ext_next_summary(o, now) || self.ext_next_serve(o)
     }
 
     pub(crate) fn ext_bytes<B: Rules>(&self, o: &Open<B>, hash: &Hash) -> Option<Vec<u8>> {
@@ -924,19 +960,19 @@ impl State {
         !o.tx.is_empty()
     }
 
-    fn ext_next_want<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
+    fn ext_next_want<B: Rules>(&self, o: &mut Open<B>) -> bool {
         // keys and epochs come with the chain, and no answer could be kept
         if B::chain_waits(self, o) || o.write_failed {
             return false;
         }
-        let shelf = &o.shelf;
+        let (shelf, clock) = (&o.shelf, self.ext_clock());
         let records = |id: &Hash| shelf.root(id).map_or(0, |e| e.records().count());
         let full = &o.full;
-        let next = o.sync.next_want(now, WANT_IDS_MAX, records, WANT_HELD_MAX, |id, from| full.contains_key(&(*id, from.to_string())));
+        let next = o.sync.next_want(clock, WANT_IDS_MAX, records, WANT_HELD_MAX, |id, from| full.contains_key(&(*id, from.to_string())));
         let Some((question, ids)) = next else { return false };
         let held: BTreeSet<Hash> = ids.iter().flat_map(|id| o.held_of(id)).take(WANT_HELD_MAX).collect();
         let Ok(frame) = want_frame(B::BOOK, &ids, &held) else {
-            o.sync.asked(question, false, now);
+            o.sync.asked(question, false, clock);
             return false;
         };
         o.tx.push_back(frame);
@@ -949,11 +985,11 @@ impl State {
             self.ext_write_soon(o, now);
             return self.ext_say_summary(o, step);
         }
-        if now < o.summary_due {
+        let clock = self.ext_clock();
+        if clock < o.summary_due {
             return false;
         }
-        o.summary_due = now.saturating_add(SUMMARY_SECS);
-        o.summary_sent = now;
+        (o.summary_due, o.summary_sent) = (clock.saturating_add(SUMMARY_SECS), clock);
         o.again = o.again.saturating_sub(1);
         // peers ignore a number that does not grow, also after a restart
         let gen = now.max(o.shelf.meta.gen.saturating_add(1));
@@ -980,15 +1016,16 @@ impl State {
         !o.tx.is_empty()
     }
 
-    fn ext_next_serve<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
+    fn ext_next_serve<B: Rules>(&self, o: &mut Open<B>) -> bool {
+        let clock = self.ext_clock();
         // what others hear of must survive a crash here
-        while let Some(hash) = o.sync.next_serve(now, |h| o.shelf.is_fresh(h)) {
+        while let Some(hash) = o.sync.next_serve(clock, |h| o.shelf.is_fresh(h)) {
             let Some(bytes) = self.ext_bytes(o, &hash) else {
                 o.sync.forget(&hash);
                 continue;
             };
             let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-            if o.sync.served(&hash, None, (len, o.shelf.total().disk), now) {
+            if o.sync.served(&hash, None, (len, o.shelf.total().disk), clock) {
                 o.tx.extend(record_frames(B::BOOK, hash, &bytes).into_iter().flatten());
                 return !o.tx.is_empty();
             }
@@ -1011,8 +1048,9 @@ impl State {
     }
 
     fn ext_landed<B: Rules>(&mut self, from: &str, body: &[u8], now: u64) {
+        let clock = self.ext_clock();
         self.with_ext::<B, _>(|st, o| {
-            if !o.sync.admits(from, now) {
+            if !o.sync.admits(from, clock) {
                 return o.note(now, from, "too many frames");
             }
             match ExtFrame::from_frame(body) {
@@ -1023,23 +1061,24 @@ impl State {
     }
 
     fn ext_frame<B: Rules>(&self, o: &mut Open<B>, from: &str, frame: ExtFrame, now: u64) {
+        let clock = self.ext_clock();
         if let ExtFrame::Part(p) = &frame {
             if o.sync.queued(&p.hash) {
                 let mut sync = std::mem::take(&mut o.sync);
                 let len = sync.part_by_other(&p.hash, (usize::from(p.index), &p.bytes), || self.ext_bytes(o, &p.hash));
                 o.sync = sync;
                 if let Some(len) = len {
-                    o.sync.served(&p.hash, Some(from), (len, o.shelf.total().disk), now);
+                    o.sync.served(&p.hash, Some(from), (len, o.shelf.total().disk), clock);
                 }
             }
         }
         let shelf = &o.shelf;
-        match o.frames.accept(now, from, frame, |h| shelf.holds(h)) {
+        match o.frames.accept(clock, from, frame, |h| shelf.holds(h)) {
             Accepted::Nothing => {}
             Accepted::Bad(why) => o.note(now, from, why),
             Accepted::Record { bytes, .. } => match B::Rec::read(&bytes) {
                 Ok(rec) => {
-                    let waits = Waits { from: from.to_string(), at: now, root: rec.root(), len: bytes.len(), rec };
+                    let waits = Waits { from: from.to_string(), at: clock, root: rec.root(), len: bytes.len(), rec };
                     self.ext_take(o, waits, now, false);
                 }
                 Err(_) => o.note(now, from, "form"),
@@ -1048,7 +1087,7 @@ impl State {
                 let news = o.sync.is_news(from, gen);
                 let (shelf, refused) = (&o.shelf, &o.refused);
                 let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
-                let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine::<B>(shelf, refused, id));
+                let differs = o.sync.listing(from, (gen, rows), clock, &held, |id| mine::<B>(shelf, refused, id));
                 // an older one took the place of the one compared
                 match differs {
                     Some(_) if news => drop(o.heard.insert(from.to_string())),
@@ -1060,10 +1099,10 @@ impl State {
                 }
                 match differs {
                     Some(true) => {
-                        o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now + 1));
+                        o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(clock + 1));
                     }
                     // equal, and the peer waits to hear so
-                    Some(false) if asks(gen) && now.saturating_sub(o.summary_sent) >= SUMMARY_MIN_SECS => o.summary_due = now + 1,
+                    Some(false) if asks(gen) && clock.saturating_sub(o.summary_sent) >= SUMMARY_MIN_SECS => o.summary_due = clock + 1,
                     _ => {}
                 }
             }
@@ -1075,7 +1114,7 @@ impl State {
                         continue;
                     }
                     let lacks: Vec<Hash> = o.held_of(id).filter(|h| !w.held.contains(h)).collect();
-                    o.sync.queue(from, *id, lacks, now, &self.member(), &online);
+                    o.sync.queue(from, *id, lacks, clock, &self.member(), &online);
                 }
             }
         }
@@ -1093,7 +1132,7 @@ impl State {
         let verdict = B::place(self, o, &w.rec, now, local);
         match verdict {
             Verdict::Took => {
-                o.sync.took(now);
+                o.sync.took(self.ext_clock());
                 o.changed = true;
                 if news && o.shelf.meta.synced {
                     o.news.insert(w.root);
@@ -1114,12 +1153,12 @@ impl State {
                 if opens {
                     // its other half need not wait
                     o.waiting.list.retain(|x| x.root != w.root || x.from != w.from);
-                    o.no_room(w.root, &w.from, now);
+                    o.no_room(w.root, &w.from, self.ext_clock());
                 }
             }
             Verdict::Never(why) => {
                 o.note(now, &w.from, why);
-                o.refuse(w.root, now.saturating_add(REFUSED_SECS));
+                o.refuse(w.root, self.ext_clock().saturating_add(REFUSED_SECS));
             }
         }
         verdict

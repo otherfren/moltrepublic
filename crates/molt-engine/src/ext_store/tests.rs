@@ -792,7 +792,7 @@ fn a_request_from_an_outage_is_not_left_to_the_next_summary() {
     let mut w = World::new(&ABC);
     w.run(200);
     for name in ABC {
-        let due = w.now + SUMMARY_SECS;
+        let due = w.st(name).ext_clock() + SUMMARY_SECS;
         w.open(name).summary_due = due;
     }
     let id = w.submit("a", "one", "text");

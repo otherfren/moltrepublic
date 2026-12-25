@@ -1306,3 +1306,37 @@ fn a_share_goes_in_a_pause_too() {
     a.pass(2_000);
     assert_eq!(a.d.held(), [1; 3]);
 }
+
+/// Every card of the old key is lost, and with them when the last one ends: a
+/// share waits as long as any could last, from what its seat knows by itself.
+#[test]
+fn a_share_waits_for_cards_nobody_holds_any_more() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.mode("paused");
+    let lose = |a: &mut Dao| {
+        a.d.all(|st| {
+            st.dip.ext.open = None;
+            st.active.as_ref().expect("active").handle.reset_ext_blocking(molt_core::ext_store::Book::Diplomacy).expect("reset");
+        });
+    };
+    lose(&mut a);
+    renew(&mut a, 2);
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [2; 3], "nobody knows of a card");
+    a.d.now += 40 * DAY;
+    a.d.reopen();
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [2; 3]);
+    // the time is lost as well: it starts again
+    lose(&mut a);
+    a.pass(2_000);
+    a.d.now += 50 * DAY;
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [2; 3]);
+    a.d.reopen();
+    a.d.now += 2 * DAY;
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [1; 3], "over a restart too");
+}
