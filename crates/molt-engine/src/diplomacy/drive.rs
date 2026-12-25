@@ -325,7 +325,7 @@ impl State {
             // the next key is here, and only the vote before it is final
             _ => {
                 let lost = still.iter().filter(|(r, _)| r.given_up.is_some_and(|vote| self.dao_settled(vote)));
-                lost.filter_map(|(_, run)| keys.iter().find(|(_, k, _)| Some(*k) == *run)).map(|(gen, ..)| gen + 1).max()
+                lost.filter_map(|(_, run)| keys.iter().find(|(_, k, _)| Some(*k) == *run)).map(|(gen, ..)| gen.saturating_add(1)).max()
             }
         };
         Facts { past: Past { current, handover }, keys: settled, vote, dropped }
