@@ -179,7 +179,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_share_pick(move || {
-            let w = cx.wallet.clone();
+            let w = cx.here();
             let weak = cx.weak.clone();
             // a share files into the channel this window has selected —
             // captured at click time (the view the sharer was looking at),
@@ -243,7 +243,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             let Ok(id) = id.parse::<MessageId>() else {
                 return; // legacy row without an id — nothing to address
             };
-            let w = cx.wallet.clone();
+            let w = cx.here();
             let weak = cx.weak.clone();
             // save-dialog per download (product decision): the user picks
             // the destination, then the engine fetches peer-to-peer;

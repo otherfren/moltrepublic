@@ -1983,6 +1983,17 @@ pub(crate) fn wire_wiki_export(ui: &AppWindow, cx: &Ctx) {
     }
 }
 
+/// The republic the wiki on screen belongs to.
+pub(crate) fn wiki_of(weak: &slint::Weak<AppWindow>) -> String {
+    weak.upgrade().map(|ui| ui.global::<WikiState>().get_ws_id().to_string()).unwrap_or_default()
+}
+
+/// The window, while its wiki is still `ws`'s: a late answer about another
+/// one is dropped.
+pub(crate) fn still(weak: &slint::Weak<AppWindow>, ws: &str) -> Option<AppWindow> {
+    weak.upgrade().filter(|ui| ui.global::<WikiState>().get_ws_id() == ws)
+}
+
 /// Wire the changeset panel's "start vote" — the one wiki verb that talks
 /// to the engine. The stack is reprocessed into the NET patch; a net-empty
 /// changeset just clears (every action cancelled out). Otherwise the patch
@@ -2053,7 +2064,8 @@ pub(crate) fn wire_wiki_vote(
         // task — clearing the changeset goes through the same WikiState
         // door the panel button uses, back on the UI thread
         let weak2 = ui.as_weak();
-        let wh = cx.wallet.clone();
+        let ws = wiki_of(&cx.weak);
+        let wh = cx.wallet.at(&ws);
         cx.rt.spawn(async move {
             let outcome = wh
                 .execute(Command::Propose {
@@ -2062,7 +2074,7 @@ pub(crate) fn wire_wiki_vote(
                 })
                 .await;
             let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak2.upgrade() else { return };
+                let Some(ui) = still(&weak2, &ws) else { return };
                 match outcome {
                     Ok(reply) => {
                         ui.global::<WikiState>().invoke_cs_revert();
@@ -2093,7 +2105,8 @@ pub(crate) fn wire_wiki_file_picker(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         g.on_file_wanted(move || {
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let weak = cx.weak.clone();
             cx.rt.spawn(async move {
                 let uploads = match wh.execute(Command::ReadUploads).await {
@@ -2104,7 +2117,7 @@ pub(crate) fn wire_wiki_file_picker(ui: &AppWindow, ctx: &Ctx) {
                     }
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = still(&weak, &ws) else { return };
                     let rows = file_picks(&uploads, ui.get_lang_index());
                     ui.global::<WikiState>()
                         .invoke_file_list(ModelRc::new(VecModel::from(rows)));
@@ -2329,7 +2342,7 @@ pub(crate) fn hit_row(h: molt_core::WikiHit) -> WikiHitRow {
 
 // "the index is still building" is NOT "nothing matched" - rendering the
 // second for the first is the lie §4.6 warns about
-fn still_building(outcome: &Result<Reply, molt_core::MoltError>) -> bool {
+pub(crate) fn still_building(outcome: &Result<Reply, molt_core::MoltError>) -> bool {
     matches!(
         outcome,
         Err(molt_core::MoltError::IndexBuilding { .. }) | Ok(Reply::WikiSearch { index_building: true, .. })
@@ -2389,18 +2402,18 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
         // the base moved: page the METADATA in. The tree itself never
         // rides a read again (§4.10) - content follows per document.
         g.on_base_changed(move || {
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let weak = cx.weak.clone();
             {
-                let wh = wh.clone();
-                let weak = weak.clone();
+                let (wh, weak, ws) = (wh.clone(), weak.clone(), ws.clone());
                 let gen = schema_gen.clone();
                 let mine = gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 cx.rt.spawn(async move {
                     let current = || gen.load(std::sync::atomic::Ordering::Relaxed) == mine;
                     let schema = fetch_schema(&wh, current).await;
                     let _ = slint::invoke_from_event_loop(move || {
-                        let Some(ui) = weak.upgrade() else { return };
+                        let Some(ui) = still(&weak, &ws) else { return };
                         if gen.load(std::sync::atomic::Ordering::Relaxed) == mine {
                             show_schema(&ui, schema);
                         }
@@ -2463,7 +2476,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                         _ => (Vec::new(), Vec::new()),
                     };
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = still(&weak, &ws) else { return };
                     let g = ui.global::<WikiState>();
                     // metadata only: `set_base` keeps the bytes this node
                     // already holds while the revision stands still, and
@@ -2498,12 +2511,13 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         g.on_schema_propose(move || {
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let weak = cx.weak.clone();
             cx.rt.spawn(async move {
                 let outcome = propose_schema(&wh).await;
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = still(&weak, &ws) else { return };
                     match outcome {
                         Ok(_) => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
                         Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
@@ -2515,7 +2529,8 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         g.on_content_wanted(move |path| {
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let weak = cx.weak.clone();
             let wanted = path.to_string();
             cx.rt.spawn(async move {
@@ -2552,7 +2567,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                     tracing::warn!(path = %wanted, error = %why, "wiki content unreadable");
                 }
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = still(&weak, &ws) else { return };
                     let g = ui.global::<WikiState>();
                     match content {
                         Some(c) => g.invoke_content_arrived(wanted.into(), c.into()),
@@ -2609,7 +2624,8 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         g.on_link_resolve_wanted(move |name| {
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let weak = cx.weak.clone();
             let name = name.to_string();
             cx.rt.spawn(async move {
@@ -2620,7 +2636,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                     return;
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = still(&weak, &ws) else { return };
                     ui.global::<WikiState>().invoke_link_resolved(path.into());
                 });
             });
@@ -2629,7 +2645,8 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         g.on_backlinks_wanted(move |path| {
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let weak = cx.weak.clone();
             let wanted = path.to_string();
             cx.rt.spawn(async move {
@@ -2649,7 +2666,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                     _ => Vec::new(),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = still(&weak, &ws) else { return };
                     let g = ui.global::<WikiState>();
                     // the reply may outlive the tab that asked for it
                     if g.get_doc_path().as_str() != wanted {
@@ -2681,12 +2698,13 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                 }
                 return;
             }
-            let wh = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let wh = cx.wallet.at(&ws);
             let meaning = weak.upgrade().is_some_and(|ui| ui.global::<WikiState>().get_search_meaning());
             cx.rt.spawn(async move {
                 let (rows, building) = run_search(&wh, &text, meaning).await;
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak.upgrade() {
+                    if let Some(ui) = still(&weak, &ws) {
                         land_search(&ui, &text, rows, building);
                     }
                 });
@@ -2701,7 +2719,8 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
 /// thread; a picture whose bytes are here reads them next.
 fn spawn_ref_resolve(cx: &Ctx, hex: String) {
     let cx2 = cx.clone();
-    let wh = cx.wallet.clone();
+    let ws = wiki_of(&cx.weak);
+    let wh = cx.wallet.at(&ws);
     let weak = cx.weak.clone();
     cx.rt.spawn(async move {
         let answer = match wh
@@ -2724,7 +2743,7 @@ fn spawn_ref_resolve(cx: &Ctx, hex: String) {
             _ => None,
         };
         let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.upgrade() else { return };
+            let Some(ui) = still(&weak, &ws) else { return };
             if let Some(checksum) = file_resolved(&ui, &hex, answer) {
                 spawn_upload_read(&cx2, hex, checksum);
             }
@@ -2735,7 +2754,8 @@ fn spawn_ref_resolve(cx: &Ctx, hex: String) {
 /// Read a referenced picture's verified bytes and decode them on a
 /// worker - a 12 MB photo must never touch the UI thread (§3.4).
 fn spawn_upload_read(cx: &Ctx, hex: String, checksum: String) {
-    let wh = cx.wallet.clone();
+    let ws = wiki_of(&cx.weak);
+    let wh = cx.wallet.at(&ws);
     let weak = cx.weak.clone();
     cx.rt.spawn(async move {
         let bytes = match wh
@@ -2756,7 +2776,7 @@ fn spawn_upload_read(cx: &Ctx, hex: String, checksum: String) {
             None => None,
         };
         let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.upgrade() else { return };
+            let Some(ui) = still(&weak, &ws) else { return };
             image_decoded(&ui, &hex, decoded);
         });
     });
@@ -2767,11 +2787,8 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         // the debounced wiki-draft persist (WP-D) — an opaque blob hop
         ui.on_wiki_draft_save(move |draft| {
-            cx.issue(
-                Command::WikiDraftSave {
-                    draft: draft.to_string(),
-                },
-            );
+            let w = cx.wallet.at(&wiki_of(&cx.weak));
+            crate::app::issue(&cx.rt, &w, &cx.weak, Command::WikiDraftSave { draft: draft.to_string() });
         });
     }
 
@@ -2780,7 +2797,8 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
         // workspace entry: fetch the stored draft, hand it to the wiki
         // model over the WikiState bridge (the completion is Send-bound)
         ui.on_wiki_draft_load(move || {
-            let w = cx.wallet.clone();
+            let ws = wiki_of(&cx.weak);
+            let w = cx.wallet.at(&ws);
             let weak2 = cx.weak.clone();
             cx.rt.spawn(async move {
                 let draft = match w.execute(Command::WikiDraftLoad).await {
@@ -2788,7 +2806,7 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
                     _ => String::new(),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak2.upgrade() {
+                    if let Some(ui) = still(&weak2, &ws) {
                         ui.global::<WikiState>().invoke_draft_loaded(draft.into());
                     }
                 });

@@ -543,6 +543,7 @@ pub(crate) fn land_mark(ui: &AppWindow, outcome: Result<Reply, MoltError>) {
     if let Err(e) = outcome {
         let said = match e {
             MoltError::Engine(m) | MoltError::BadPayload(m) => m,
+            MoltError::OtherWorkspace => crate::i18n::error_toast(ui, &e).to_string(),
             other => other.to_string(),
         };
         ui.invoke_show_toast_error(said.into());
@@ -689,7 +690,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let cx = ctx.clone();
     g.on_preview_wanted(move || {
         let Some((gen, rev, payload)) = WANTED.with_borrow_mut(Option::take) else { return };
-        let (w, weak, me) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id());
+        let (w, weak, me) = (cx.here(), cx.weak.clone(), std::thread::current().id());
         cx.rt.spawn(async move {
             let outcome = preview(&w, payload).await;
             post(me, move || {
@@ -703,12 +704,12 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     // ONE ordered path for every draft save, a switch's flush included:
     // a save can never land after a newer one
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Saver>();
-    let w = cx.wallet.clone();
+    let wallet = cx.wallet.clone();
     cx.rt.spawn(async move {
         while let Some(job) = rx.recv().await {
             match job {
                 Saver::Save { draft, workspace } => {
-                    if let Err(e) = w.execute(Command::BoardDraftSave { draft, workspace }).await {
+                    if let Err(e) = wallet.at(&workspace).execute(Command::BoardDraftSave { draft, workspace }).await {
                         tracing::warn!(board_draft = "unsaved", error = %e);
                     }
                 }
@@ -725,7 +726,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     });
     let cx = ctx.clone();
     g.on_draft_load(move || {
-        let (w, weak, me) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id());
+        let (w, weak, me) = (cx.here(), cx.weak.clone(), std::thread::current().id());
         cx.rt.spawn(async move {
             let (stored, workspace) = load_draft(&w).await;
             post(me, move || {
@@ -737,7 +738,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     });
     let cx = ctx.clone();
     g.on_mark_task(move |task, mark| {
-        let (w, weak, me, cx2) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id(), cx.clone());
+        let (w, weak, me, cx2) = (cx.here(), cx.weak.clone(), std::thread::current().id(), cx.clone());
         let (task, mark) = (task.to_string(), mark.to_string());
         cx.rt.spawn(async move {
             let outcome = mark_task(&w, task, &mark).await;
@@ -759,11 +760,13 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
         if let Some(ui) = weak.upgrade() {
             render(&ui);
         }
-        let (w, weak, me) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id());
+        let (w, weak, me) = (cx.here(), cx.weak.clone(), std::thread::current().id());
+        let of = with(|st| st.workspace.clone());
         cx.rt.spawn(async move {
             let outcome = propose(&w, payload).await;
             post(me, move || {
-                if let Some(ui) = weak.upgrade() {
+                // another republic's draft waits for its own answer
+                if let Some(ui) = weak.upgrade().filter(|_| with(|st| st.workspace == of)) {
                     land_proposed(&ui, outcome);
                 }
             });
@@ -795,7 +798,7 @@ pub(crate) fn land_task_chat(ui: &AppWindow, outcome: Result<(String, String), m
 pub(crate) fn wire_task_chat(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let cx = ctx.clone();
     ui.global::<Board>().on_task_chat(move |task| {
-        let (w, weak, task) = (cx.wallet.clone(), cx.weak.clone(), task.to_string());
+        let (w, weak, task) = (cx.here(), cx.weak.clone(), task.to_string());
         cx.rt.spawn(async move {
             let outcome = task_chat(&w, task).await;
             let _ = slint::invoke_from_event_loop(move || {

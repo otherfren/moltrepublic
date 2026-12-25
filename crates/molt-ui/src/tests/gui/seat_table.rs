@@ -305,7 +305,7 @@ fn a_confirmed_resync_reaches_the_engine_and_a_second_says_running() {
     apply_strings(&o.ui, 0);
     let cx = Ctx {
         rt: o.rt.handle().clone(),
-        wallet: o.w.clone(),
+        wallet: o.w.clone().into(),
         weak: o.ui.as_weak(),
         last_settings: o.last.clone(),
         chat_ui: o.chat_ui.clone(),

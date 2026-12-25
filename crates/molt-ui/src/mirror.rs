@@ -1418,6 +1418,8 @@ pub(crate) fn land_surfaces(ui: &AppWindow, chat_ui: &Arc<Mutex<ChatUiState>>, b
 /// whole model would recreate every main-view element on each engine event —
 /// and with it drop the keyboard focus out of the chat compose box mid-typing.
 pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
+    // first: what this asks the engine for is asked of this republic
+    ui.global::<WikiState>().set_shown_ws(b.workspace.as_str().into());
     // a mirror that completed brings a referenced file's bytes without
     // the wiki asking for them (wiki_files_and_images.md §3.4) - over both
     // FULL tables: a reference resolves off the shares, never off the page
@@ -1964,6 +1966,13 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::actions::diplomacy::apply(ui, b);
 }
 
+/// Read the session and the surfaces anew.
+pub(crate) async fn push_all(cx: &Ctx) {
+    let w = cx.wallet.unbound();
+    push_session(w, &cx.weak, &cx.last_settings, SessionScope::Full, &cx.chat_ui).await;
+    push_surfaces(w, &cx.weak, &cx.chat_ui).await;
+}
+
 /// The live-mirror task: the first full session + surfaces push, then a
 /// re-read on every engine event - session changes repaint the session
 /// (a run-scoped tick only its run), surface events re-read the surfaces,
@@ -1972,11 +1981,12 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
 pub(crate) fn spawn_mirror(ctx: &Ctx) {
     let Ctx {
         rt,
-        wallet: w,
+        wallet,
         weak,
         last_settings,
         chat_ui,
     } = ctx.clone();
+    let w = wallet.unbound().clone();
     rt.spawn(async move {
         let mut rx = w.subscribe();
         push_session(&w, &weak, &last_settings, SessionScope::Full, &chat_ui).await;
@@ -2136,7 +2146,7 @@ async fn reread_vault(wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, secr
         let _ = tx.send(weak2.upgrade().and_then(|ui| crate::actions::vault::reread(&ui, &id)));
     });
     if let Ok(Some(there)) = rx.await {
-        crate::actions::vault::run_read(wallet, weak, there, secret_id).await;
+        crate::actions::vault::run_read(&wallet.for_workspace(&there.workspace), weak, there, secret_id).await;
     }
 }
 

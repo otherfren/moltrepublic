@@ -92,7 +92,7 @@ impl Opened {
     fn ctx(&self) -> Ctx {
         Ctx {
             rt: self.rt.handle().clone(),
-            wallet: self.w.clone(),
+            wallet: self.w.clone().into(),
             weak: self.ui.as_weak(),
             last_settings: self.last.clone(),
             chat_ui: self.chat_ui.clone(),

@@ -791,6 +791,10 @@ export global WikiState {
     // the model and loads that workspace's stored draft (WP-D)
     in-out property <string> ws-id;
     callback workspace-changed();
+    // whose cards are on screen: behind `ws-id` until its surfaces are read
+    in-out property <string> shown-ws;
+    // a command was refused: another republic is open than the one shown
+    callback republic-moved();
     callback draft-loaded(string);
     in-out property <[WikiTabRow]> tabs;
     // the active doc (empty state when doc-open is false)

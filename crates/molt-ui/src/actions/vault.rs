@@ -12,7 +12,7 @@ use crate::app::Ctx;
 use crate::dialog::{Dialogs, Sent};
 use crate::i18n::error_toast;
 use crate::models::sync_rows;
-use crate::{AppWindow, Strings, VaultDepositRow, VaultUnsealedRow, WikiState};
+use crate::{AppWindow, Strings, VaultDepositRow, VaultUnsealedRow};
 
 thread_local! {
     static SESSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -28,7 +28,7 @@ pub(crate) struct Asked {
 }
 
 pub(crate) fn asked(ui: &AppWindow) -> Asked {
-    Asked { workspace: ui.global::<WikiState>().get_ws_id().to_string(), session: SESSION.get() }
+    Asked { workspace: crate::node::shown(ui), session: SESSION.get() }
 }
 
 /// The seal dialog's draft as a `VaultSeal`; `None` while a field is
@@ -275,9 +275,9 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             let Some(ui) = cx.weak.upgrade() else { return };
             let Some(cmd) = seal_command(&ui) else { return };
             let Some(out) = seal_issued(&ui) else { return };
-            let cx = cx.clone();
+            let (cx, w) = (cx.clone(), cx.wallet.at(&out.asked.workspace));
             cx.rt.clone().spawn(async move {
-                let outcome = cx.wallet.execute(cmd).await;
+                let outcome = w.execute(cmd).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = cx.weak.upgrade() else { return };
                     seal_settled(&ui, &out, outcome);
@@ -306,10 +306,10 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         ui.on_vault_read(move |id| {
             let Some(there) = cx.weak.upgrade().map(|ui| asked(&ui)) else { return };
-            let cx = cx.clone();
+            let (cx, w) = (cx.clone(), cx.wallet.at(&there.workspace));
             let id = id.to_string();
             cx.rt.clone().spawn(async move {
-                run_read(&cx.wallet, &cx.weak, there, id).await;
+                run_read(&w, &cx.weak, there, id).await;
             });
         });
     }

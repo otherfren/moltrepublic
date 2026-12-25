@@ -1007,7 +1007,8 @@ pub(crate) fn issue(ui: &AppWindow, workspace: &str, link: &MemberSecret, print:
 
 /// Send a dialog's command; one at a time.
 fn send(cx: &Ctx, s: Sending) {
-    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+    // the check before and the command after it in the same republic
+    let (w, weak) = (cx.wallet.at(&s.workspace), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = run(&s, |cmd| w.execute(cmd)).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -1079,17 +1080,16 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_refresh(move || {
         let Some(a) = cx.weak.upgrade().map(|ui| ask(&ui)) else { return };
-        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
-        cx.rt.spawn(async move {
+        let (cx, w, to) = (cx.clone(), cx.wallet.at(&a.workspace), cx.weak.clone());
+        cx.rt.clone().spawn(async move {
             let v = read(&a, |cmd| w.execute(cmd)).await;
-            let to = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = to.upgrade() {
                     land(&ui, &a, v);
                 }
             });
             // the pass before published the rows as they were
-            crate::mirror::publish_ui_state(&w, &weak).await;
+            cx.publish().await;
         });
     });
     let cx = ctx.clone();
@@ -1109,7 +1109,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     });
     let cx = ctx.clone();
     g.on_make_link(move || {
-        let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+        let workspace = with(|st| st.workspace.clone());
+        let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
         cx.rt.spawn(async move {
             let res = w.execute(Command::DiplomacyLinkCreate).await;
             let _ = slint::invoke_from_event_loop(move || {

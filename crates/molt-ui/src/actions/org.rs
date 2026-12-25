@@ -45,7 +45,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_resync_seat(move |member, give_up| {
-            let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+            let (w, weak) = (cx.here(), cx.weak.clone());
             let member = member.to_string();
             cx.rt.spawn(async move {
                 let outcome = w.execute(Command::ResyncSeat { member, give_up }).await;
@@ -61,7 +61,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_release_effects(move || {
-            let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+            let (w, weak) = (cx.here(), cx.weak.clone());
             cx.rt.spawn(async move {
                 let outcome = w.execute(Command::ReleaseEffects).await;
                 let _ = slint::invoke_from_event_loop(move || {
@@ -174,7 +174,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         // engine gets the choice through its GUI-only door
         let cx = ctx.clone();
         ui.on_pick_mirror_dir(move || {
-            let cx2 = cx.clone();
+            let (cx2, w) = (cx.clone(), cx.here());
             let start = cx
                 .weak
                 .upgrade()
@@ -188,9 +188,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 let Some(folder) = picker.pick_folder().await else {
                     return; // cancelled
                 };
-                cx2.issue(Command::SetMirrorDir {
-                    path: folder.path().display().to_string(),
-                });
+                let path = folder.path().display().to_string();
+                crate::app::issue(&cx2.rt, &w, &cx2.weak, Command::SetMirrorDir { path });
             });
         });
     }
@@ -247,7 +246,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         ui.on_org_propose(move |op, value| {
             if op.as_str() == "set_image" {
-                let w = cx.wallet.clone();
+                let w = cx.here();
                 let weak = cx.weak.clone();
                 let path = value.to_string();
                 cx.rt.spawn(async move {
@@ -363,7 +362,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 .upgrade()
                 .map(|ui| usize::try_from(ui.get_mp_img_budget()).unwrap_or(0))
                 .unwrap_or(0);
-            let w = cx.wallet.clone();
+            let w = cx.here();
             let weak = cx.weak.clone();
             let member = member.to_string();
             let path = value.to_string();

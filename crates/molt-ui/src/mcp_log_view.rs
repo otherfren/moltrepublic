@@ -254,7 +254,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) -> Kept {
             let cx = cx.clone();
             let kept = kept.clone();
             cx.rt.clone().spawn(async move {
-                let Some(fresh) = read(&cx.wallet, since(&kept)).await else { return };
+                let Some(fresh) = read(cx.wallet.unbound(), since(&kept)).await else { return };
                 let _ = cx.weak.upgrade_in_event_loop(move |ui| land(&ui, &kept, fresh));
             });
         });

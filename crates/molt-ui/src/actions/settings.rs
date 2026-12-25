@@ -353,7 +353,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 patch: serde_json::json!({ "s3_plaintext_confirmed": url.as_str() }),
             };
             let next = if then == S3_THEN_TEST { Some(test_s3_command(&ui)) } else { None };
-            let w = cx.wallet.clone();
+            let w = cx.wallet.unbound().clone();
             let weak = cx.weak.clone();
             // the draft as confirmed; the save rides the same task as the ack
             let save = matches!(then, S3_THEN_SAVE | S3_THEN_SAVE_LEAVE).then(|| {
@@ -595,7 +595,7 @@ fn save_now(ui: &AppWindow, cx: &Ctx) {
 fn save_and_leave_now(ui: &AppWindow, cx: &Ctx) {
     let draft = form_draft(ui);
     let leave = Some(to_screen(ui.get_settings_return()));
-    let w = cx.wallet.clone();
+    let w = cx.wallet.unbound().clone();
     let weak = ui.as_weak();
     cx.rt.spawn(async move { save_then(&w, &weak, draft, leave).await });
 }

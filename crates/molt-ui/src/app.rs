@@ -149,13 +149,14 @@ pub fn run_app(
     // what every callback captures: one clone per closure
     let ctx = Ctx {
         rt: rt.clone(),
-        wallet: wallet.clone(),
+        wallet: wallet.clone().into(),
         weak: ui.as_weak(),
         last_settings: last_settings.clone(),
         chat_ui: chat_ui.clone(),
     };
 
     wire_toast_log(&ui);
+    ctx.wire_moved(&ui);
 
     // The Multisig-Wiki mock's state machine + its WikiState bridge —
     // UI-local by design, EXCEPT the changeset vote: that one proposes on
@@ -227,26 +228,51 @@ pub(crate) fn wire_toast_log(ui: &AppWindow) {
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) rt: Handle,
-    pub(crate) wallet: WalletHandle,
+    pub(crate) wallet: crate::node::Node,
     pub(crate) weak: slint::Weak<AppWindow>,
     pub(crate) last_settings: Arc<Mutex<Option<SessionSettings>>>,
     pub(crate) chat_ui: Arc<Mutex<ChatUiState>>,
 }
 
 impl Ctx {
+    /// The engine, bound to the republic on screen. Ask for it on the UI
+    /// thread, when the button is pressed, not in the task.
+    pub(crate) fn here(&self) -> WalletHandle {
+        self.wallet.at(&self.weak.upgrade().map(|ui| crate::node::shown(&ui)).unwrap_or_default())
+    }
+
+    /// [`Self::here`], or unbound for a command about the node.
+    fn handle(&self, cmd: &Command) -> WalletHandle {
+        if crate::node::of_node(cmd) { self.wallet.unbound().clone() } else { self.here() }
+    }
+
     /// Fire a command; an engine error surfaces as a toast ([`issue`]).
     pub(crate) fn issue(&self, cmd: Command) {
-        issue(&self.rt, &self.wallet, &self.weak, cmd);
+        issue(&self.rt, &self.handle(&cmd), &self.weak, cmd);
     }
 
     /// [`issue_then_toast`]: the success toast fires only on success.
     pub(crate) fn issue_then_toast(&self, cmd: Command, toast: String) {
-        issue_then_toast(&self.rt, &self.wallet, &self.weak, cmd, toast);
+        issue_then_toast(&self.rt, &self.handle(&cmd), &self.weak, cmd, toast);
     }
 
     /// [`issue_draft`]: the settings draft in one command.
     pub(crate) fn issue_draft(&self, draft: Draft) {
-        issue_draft(&self.rt, &self.wallet, &self.weak, draft);
+        issue_draft(&self.rt, self.wallet.unbound(), &self.weak, draft);
+    }
+
+    /// Publish what is rendered now.
+    pub(crate) async fn publish(&self) {
+        crate::mirror::publish_ui_state(self.wallet.unbound(), &self.weak).await;
+    }
+
+    /// A command was refused because another republic is open: show that one.
+    pub(crate) fn wire_moved(&self, ui: &AppWindow) {
+        let cx = self.clone();
+        ui.global::<crate::WikiState>().on_republic_moved(move || {
+            let cx = cx.clone();
+            cx.rt.clone().spawn(async move { crate::mirror::push_all(&cx).await });
+        });
     }
 
     /// Re-read and re-push the surfaces after a UI-local change the engine
@@ -254,7 +280,7 @@ impl Ctx {
     pub(crate) fn refresh_surfaces(&self) {
         let cx = self.clone();
         self.rt.spawn(async move {
-            push_surfaces(&cx.wallet, &cx.weak, &cx.chat_ui).await;
+            push_surfaces(cx.wallet.unbound(), &cx.weak, &cx.chat_ui).await;
         });
     }
 }
@@ -289,7 +315,7 @@ fn issue_then_toast(
 /// Fire a command on the shared handle; the resulting event drives the
 /// live-mirror, so callers do not await a reply — but an engine error is
 /// surfaced as a toast instead of vanishing silently.
-fn issue(rt: &Handle, wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, cmd: Command) {
+pub(crate) fn issue(rt: &Handle, wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, cmd: Command) {
     let w = wallet.clone();
     let weak = weak.clone();
     rt.spawn(async move {

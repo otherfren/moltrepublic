@@ -413,6 +413,10 @@ fn handle_err_de(t: &str) -> &str {
 /// rendering (E2). Reads the language off the window, so it must run on
 /// the UI thread.
 pub(crate) fn error_toast(ui: &AppWindow, e: &molt_core::MoltError) -> slint::SharedString {
+    if matches!(e, molt_core::MoltError::OtherWorkspace) {
+        // the window shows a republic that is not open any more
+        ui.global::<crate::WikiState>().invoke_republic_moved();
+    }
     format!("⚠ {}", localize_error(ui.get_lang_index(), e)).into()
 }
 

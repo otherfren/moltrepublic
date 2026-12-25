@@ -22,7 +22,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             purse.set_submitting(true);
             let workspace = purse.get_workspace();
             let weak = cx.weak.clone();
-            let wallet = cx.wallet.clone();
+            let wallet = cx.here();
             cx.rt.spawn(async move {
                 let result = wallet.execute(PurseAct::SetUp.command()).await;
                 let _ = slint::invoke_from_event_loop(move || {
