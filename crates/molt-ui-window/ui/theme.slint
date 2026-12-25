@@ -798,8 +798,8 @@ export global WikiState {
     callback draft-loaded(string);
     // store what is typed now, ahead of a switch
     callback flush-draft();
-    // the engine did not take this republic's draft: kept in memory
-    callback draft-unsaved(string /* workspace */, string);
+    // the engine has this republic's draft: no longer kept in memory
+    callback draft-stored(string /* workspace */, string);
     in-out property <[WikiTabRow]> tabs;
     // the active doc (empty state when doc-open is false)
     in-out property <bool> doc-open;

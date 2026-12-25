@@ -422,6 +422,78 @@ fn a_switch_never_costs_a_wiki_draft() {
     }
 }
 
+/// An edit brought back after another operator's switch is on the disk once
+/// the member leaves, whatever the other wiki saved in between.
+#[test]
+fn a_wiki_edit_brought_back_is_stored_when_the_member_leaves() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let wiki = wire_wiki(&t.ui);
+    crate::wiki_bridge::wire_wiki_draft(&t.ui, &t.cx);
+    t.ui.global::<WikiState>().set_ws_id("".into());
+    t.show(&rt);
+    t.draft_lands(&rt);
+    t.base_lands();
+    t.edit(&wiki, "typed last");
+
+    t.switch(&rt, &t.two, false);
+    t.draft_lands(&rt);
+    t.base_lands();
+    for n in 0..20 {
+        t.edit(&wiki, &format!("two's edit {n}"));
+    }
+    t.ui.global::<WikiState>().invoke_flush_draft();
+    let saved_at = wiki.0.borrow().generation();
+
+    t.switch(&rt, &t.one, false);
+    t.draft_lands(&rt);
+    t.base_lands();
+    assert!(!t.stored(&rt).contains("typed last"), "in memory alone so far");
+    // clicks that change no text
+    assert!(wiki.0.borrow().generation() < saved_at);
+    while wiki.0.borrow().generation() < saved_at {
+        wiki.0.borrow_mut().touch();
+    }
+    t.switch(&rt, &t.two, true);
+    t.open(&rt, &t.one);
+    assert!(t.stored(&rt).contains("typed last"));
+}
+
+/// What the engine has not confirmed stays in memory; what it has does not.
+#[test]
+fn a_wiki_draft_is_kept_until_its_own_save_is_confirmed() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let wiki = wire_wiki(&t.ui);
+    let g = t.ui.global::<WikiState>();
+    let back = |stored: &str| {
+        g.set_ws_id("b".into());
+        g.invoke_workspace_changed();
+        g.invoke_draft_loaded("".into());
+        g.set_ws_id("a".into());
+        g.invoke_workspace_changed();
+        g.invoke_draft_loaded(stored.into());
+        t.base_lands();
+        wiki.0.borrow().to_draft()
+    };
+    back("");
+    t.edit(&wiki, "first");
+    g.invoke_flush_draft();
+    let first = wiki.0.borrow().to_draft();
+    t.edit(&wiki, "second");
+    g.invoke_flush_draft();
+    let second = wiki.0.borrow().to_draft();
+    // the older save's answer says nothing about the newer
+    g.invoke_draft_stored("a".into(), first.as_str().into());
+    assert!(back(&first).contains("second"));
+    g.invoke_flush_draft();
+    g.invoke_draft_stored("a".into(), wiki.0.borrow().to_draft().into());
+    g.invoke_draft_stored("a".into(), second.into());
+    assert!(!back(&first).contains("second"), "stored: the store has the word");
+}
+
 /// Two wikis with the same revision and number of pages.
 #[test]
 fn a_republic_entered_reads_its_own_wiki_base() {

@@ -74,7 +74,7 @@ pub(crate) struct FaceState {
     /// generation it was taken at.
     draft: String,
     draft_at: std::time::Instant,
-    draft_gen: u64,
+    draft_gen: Option<u64>,
     /// A change is waiting for the 2 s window to close, and a timer is
     /// armed to save it there: without one, a member who types once and
     /// walks away has no next sync, and the window would never end.
@@ -91,7 +91,7 @@ pub(crate) struct FaceState {
     loading: bool,
     /// Its base has arrived.
     based: bool,
-    /// Drafts the engine could not take before a switch, by republic.
+    /// Drafts no save has confirmed yet, by republic.
     unsaved: std::collections::HashMap<String, String>,
 }
 
@@ -101,7 +101,7 @@ impl FaceState {
             raw_for: None,
             draft: String::new(),
             draft_at: std::time::Instant::now(),
-            draft_gen: 0,
+            draft_gen: Some(0),
             draft_pending: false,
             flush_armed: false,
             patch_gen: None,
@@ -836,18 +836,18 @@ fn sync_nav_menu(s: &WikiState<'_>, nav: &[WikiNavRow]) {
 /// moves an `Instant`.
 fn sync_draft(ui: &AppWindow, w: &wiki::Wiki, face: &mut FaceState, forced: bool) -> bool {
     let gen = w.generation();
-    if face.loading || gen == face.draft_gen {
+    if face.loading || face.draft_gen == Some(gen) {
         return false;
     }
     if !forced && face.draft_at.elapsed() < DRAFT_WINDOW {
         return true;
     }
-    face.draft_gen = gen;
+    face.draft_gen = Some(gen);
     let draft = w.to_draft();
     if draft != face.draft {
         face.draft = draft.clone();
         face.draft_at = std::time::Instant::now();
-        face.unsaved.remove(&face.ws);
+        face.unsaved.insert(face.ws.clone(), draft.clone());
         ui.invoke_wiki_draft_save(draft.into());
     }
     false
@@ -1407,7 +1407,7 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
             {
                 let f = &mut *la.borrow_mut();
                 // the engine is in the next republic already: kept until this one is back
-                if !f.loading && !f.ws.is_empty() && m.borrow().generation() != f.draft_gen {
+                if !f.loading && !f.ws.is_empty() && f.draft_gen != Some(m.borrow().generation()) {
                     let draft = m.borrow().to_draft();
                     if draft != f.draft {
                         f.unsaved.insert(f.ws.clone(), draft);
@@ -1415,6 +1415,9 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
                 }
                 f.ws = g.get_ws_id().into();
                 f.loading = true;
+                // the next model counts from the start again
+                f.draft_gen = None;
+                f.draft_pending = false;
                 f.based = false;
                 f.raw_for = None;
             }
@@ -1439,9 +1442,11 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
     }
     {
         let la = last.clone();
-        g.on_draft_unsaved(move |ws, draft| {
-            // one put aside at the switch is newer
-            la.borrow_mut().unsaved.entry(ws.into()).or_insert_with(|| draft.into());
+        g.on_draft_stored(move |ws, draft| {
+            let kept = &mut la.borrow_mut().unsaved;
+            if kept.get(ws.as_str()).is_some_and(|d| *d == draft.as_str()) {
+                kept.remove(ws.as_str());
+            }
         });
     }
     // the stored draft arrived: restore it, then rebase on the current
@@ -1456,7 +1461,7 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
             {
                 let mut w = m.borrow_mut();
                 let f = &mut *la.borrow_mut();
-                let unsaved = f.unsaved.remove(&f.ws);
+                let unsaved = f.unsaved.get(&f.ws).filter(|d| **d != draft.as_str()).cloned();
                 let _ = w.restore_draft(unsaved.as_deref().unwrap_or(&draft));
                 // against a base not here yet every edit would turn into a new page
                 if f.based {
@@ -1470,7 +1475,7 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
                     f.draft = draft.into();
                 } else {
                     f.draft = w.to_draft();
-                    f.draft_gen = w.generation();
+                    f.draft_gen = Some(w.generation());
                 }
             }
             sync_wiki(&ui, &m.borrow(), &mut la.borrow_mut());
@@ -2862,13 +2867,14 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
                 if let Some(b) = before {
                     let _ = b.await;
                 }
-                let Err(e) = w.execute(Command::WikiDraftSave { draft: draft.clone() }).await else { return };
+                let saved = w.execute(Command::WikiDraftSave { draft: draft.clone() }).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
-                    if matches!(e, molt_core::MoltError::OtherWorkspace) {
-                        ui.global::<WikiState>().invoke_draft_unsaved(ws.into(), draft.into());
-                    } else {
-                        ui.invoke_show_toast_error(error_toast(&ui, &e));
+                    match saved {
+                        Ok(_) => ui.global::<WikiState>().invoke_draft_stored(ws.into(), draft.into()),
+                        // kept for its republic's return
+                        Err(molt_core::MoltError::OtherWorkspace) => {}
+                        Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
                     }
                 });
             });
