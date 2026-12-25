@@ -221,6 +221,9 @@ export component KeyInput inherits TextInput {
 // what they read touch only itself and globals, or Slint panics (issue 6426).
 export component Editor inherits Rectangle {
     in-out property <string> text;
+    // whose text it is, where one field serves several: another one gets a
+    // new input even if both say the same
+    in property <string> draft;
     in property <color> ink: Theme.text;
     in property <length> font-size: Theme.fs-body;
     in property <string> font-family;
@@ -265,6 +268,10 @@ export component Editor inherits Rectangle {
             root.used = false;
             root.made += 1;
         }
+    }
+    changed draft => {
+        root.used = false;
+        root.made += 1;
     }
     property <int> echo: root.has-focus ? KeyFocus.ping : -1;
     changed echo => {
@@ -1636,6 +1643,7 @@ export component SkillModal inherits ConfirmModal {
 // fully readable and editable.
 export component AppArea inherits Rectangle {
     in-out property <string> text;
+    in property <string> draft; // see `Editor`
     in property <string> placeholder;
     in property <length> font-size: Theme.fs-body;
     // one caller-supplied menu item under cut/copy/paste ("" = none), so
@@ -1738,6 +1746,7 @@ export component AppArea inherits Rectangle {
                     seen-y: fl.absolute-position.y;
                     seen-h: fl.height;
                     text <=> root.text;
+                    draft: root.draft;
                     ink: Theme.text;
                     font-size: root.font-size;
                     single-line: false;

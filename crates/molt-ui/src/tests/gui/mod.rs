@@ -59,6 +59,7 @@ mod mirror;
 #[cfg(feature = "live-preview")]
 mod modals;
 mod org_clock;
+mod other_republic;
 #[cfg(feature = "live-preview")]
 mod pictures;
 mod poke;

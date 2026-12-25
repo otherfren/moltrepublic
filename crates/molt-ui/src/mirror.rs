@@ -613,6 +613,9 @@ pub(crate) fn apply_session(
             // its toast may name a file of it
             if !g.get_ws_id().is_empty() {
                 ui.invoke_clear_toast();
+                if ui.invoke_leave_republic() {
+                    ui.invoke_show_toast(ui.global::<Strings>().get_toast_republic_changed());
+                }
             }
             g.set_ws_id(ws);
             g.invoke_workspace_changed();
@@ -1404,6 +1407,7 @@ pub(crate) async fn push_surfaces(
 /// its posts count as weighed.
 pub(crate) fn land_surfaces(ui: &AppWindow, chat_ui: &Arc<Mutex<ChatUiState>>, b: &SurfacesBundle) {
     apply_surfaces(ui, b);
+    crate::actions::chat::take_place(ui, chat_ui);
     let toast = match (&b.talk, chat_ui.lock()) {
         (Some(feed), Ok(mut st)) => feed.land(&mut st.talk_seen),
         _ => None,
@@ -1418,6 +1422,8 @@ pub(crate) fn land_surfaces(ui: &AppWindow, chat_ui: &Arc<Mutex<ChatUiState>>, b
 /// whole model would recreate every main-view element on each engine event —
 /// and with it drop the keyboard focus out of the chat compose box mid-typing.
 pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
+    // first: what this asks the engine for is asked of this republic
+    ui.global::<WikiState>().set_shown_ws(b.workspace.as_str().into());
     // a mirror that completed brings a referenced file's bytes without
     // the wiki asking for them (wiki_files_and_images.md §3.4) - over both
     // FULL tables: a reference resolves off the shares, never off the page
@@ -1964,6 +1970,13 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::actions::diplomacy::apply(ui, b);
 }
 
+/// Read the session and the surfaces anew.
+pub(crate) async fn push_all(cx: &Ctx) {
+    let w = cx.wallet.unbound();
+    push_session(w, &cx.weak, &cx.last_settings, SessionScope::Full, &cx.chat_ui).await;
+    push_surfaces(w, &cx.weak, &cx.chat_ui).await;
+}
+
 /// The live-mirror task: the first full session + surfaces push, then a
 /// re-read on every engine event - session changes repaint the session
 /// (a run-scoped tick only its run), surface events re-read the surfaces,
@@ -1972,11 +1985,12 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
 pub(crate) fn spawn_mirror(ctx: &Ctx) {
     let Ctx {
         rt,
-        wallet: w,
+        wallet,
         weak,
         last_settings,
         chat_ui,
     } = ctx.clone();
+    let w = wallet.unbound().clone();
     rt.spawn(async move {
         let mut rx = w.subscribe();
         push_session(&w, &weak, &last_settings, SessionScope::Full, &chat_ui).await;
@@ -2133,13 +2147,10 @@ async fn reread_vault(wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, secr
     let weak2 = weak.clone();
     let id = secret_id.clone();
     let _ = slint::invoke_from_event_loop(move || {
-        let waiting = weak2
-            .upgrade()
-            .is_some_and(|ui| crate::actions::vault::should_reread(&ui, &id));
-        let _ = tx.send(waiting);
+        let _ = tx.send(weak2.upgrade().and_then(|ui| crate::actions::vault::reread(&ui, &id)));
     });
-    if rx.await.unwrap_or(false) {
-        crate::actions::vault::run_read(wallet, weak, secret_id).await;
+    if let Ok(Some(there)) = rx.await {
+        crate::actions::vault::run_read(&wallet.for_workspace(&there.workspace), weak, there, secret_id).await;
     }
 }
 

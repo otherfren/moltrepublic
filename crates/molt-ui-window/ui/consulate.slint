@@ -1406,6 +1406,7 @@ export component ConsulateDialogs inherits Rectangle {
                 height: 180px;
                 preferred-width: 0px;
                 text <=> Consulate.compose-text;
+                draft: Consulate.compose;
                 init => { self.focus-input(); }
                 ctrl-accepted => { compose.confirm-from-field(); }
             }
@@ -1416,6 +1417,7 @@ export component ConsulateDialogs inherits Rectangle {
                 height: 80px;
                 preferred-width: 0px;
                 text <=> Consulate.compose-json;
+                draft: Consulate.compose;
                 ctrl-accepted => { compose.confirm-from-field(); }
             }
         }

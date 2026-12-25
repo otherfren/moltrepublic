@@ -200,3 +200,35 @@ fn undo_stays_in_the_document_of_the_editor() {
     chord(&ui, false, "z");
     assert_eq!(g.get_raw().as_str(), "b");
 }
+
+/// Both drafts say the same, so the text never changes.
+#[test]
+fn undo_stays_in_the_channel_and_the_document() {
+    let (ui, _shown) = window(AppScreen::Main, (1200, 800));
+    surface(&ui, "chat", "today", vec![]);
+    wait(300);
+    let field = Handle::find_by_element_id(&ui, "AppWindow::chat-in").next().expect("the chat field");
+    click(&ui, &field);
+    wait(40);
+    write(&ui, "a");
+    press(&ui, Key::Backspace);
+    ui.set_selected_channel("topic:x".into());
+    chord(&ui, false, "z");
+    assert_eq!(ui.get_chat_draft(), "");
+    write(&ui, "b");
+    assert_eq!(ui.get_chat_draft(), "b", "it still has the focus");
+
+    let g = ui.global::<WikiState>();
+    surface(&ui, "memory", "brain", vec![]);
+    g.set_doc_open(true);
+    g.set_doc_path("a.md".into());
+    g.set_raw("same".into());
+    g.set_editing(true);
+    wait(300);
+    write(&ui, "x");
+    press(&ui, Key::Backspace);
+    assert_eq!(g.get_raw(), "same");
+    g.set_doc_path("b.md".into());
+    chord(&ui, false, "z");
+    assert_eq!(g.get_raw(), "same");
+}

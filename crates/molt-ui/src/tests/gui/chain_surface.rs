@@ -432,7 +432,7 @@ fn closing_shows_until_the_close_returns() {
     apply_strings(&o.ui, 0);
     let cx = Ctx {
         rt: o.rt.handle().clone(),
-        wallet: o.w.clone(),
+        wallet: o.w.clone().into(),
         weak: o.ui.as_weak(),
         last_settings: o.last.clone(),
         chat_ui: o.chat_ui.clone(),

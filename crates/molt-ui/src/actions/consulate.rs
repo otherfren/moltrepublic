@@ -865,7 +865,7 @@ fn close_secret(ui: &AppWindow) {
 fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
     let done = ui.global::<Strings>().get_toast_proposed();
     let Some(out) = sending(ui) else { return };
-    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -884,7 +884,7 @@ fn undecided() -> Option<String> {
 /// `ui_action` verb leads here (`docs_archive/security/mcp-security.md`).
 fn on_check(cx: &Ctx, ui: &AppWindow, cmd: Command, done: slint::SharedString) {
     let Some(out) = sending(ui) else { return };
-    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -1049,17 +1049,17 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.set_offered(molt_core::chain::CONSULATE_READY);
     let cx = ctx.clone();
     g.on_refresh(move || {
-        let (a, w, weak) = (ask(), cx.wallet.clone(), cx.weak.clone());
-        cx.rt.spawn(async move {
+        let (a, cx) = (ask(), cx.clone());
+        let (w, to) = (cx.wallet.at(&a.workspace), cx.weak.clone());
+        cx.rt.clone().spawn(async move {
             let v = read(&w, &a).await;
-            let to = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = to.upgrade() {
                     land(&ui, &a, v);
                 }
             });
             // the pass before published the rows as they were
-            crate::mirror::publish_ui_state(&w, &weak).await;
+            cx.publish().await;
         });
     });
     let cx = ctx.clone();
@@ -1098,7 +1098,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_reveal(move |key| {
         let Some(workspace) = revealing(&key) else { return };
-        let (w, weak, key) = (cx.wallet.clone(), cx.weak.clone(), key.to_string());
+        let (w, weak, key) = (cx.wallet.at(&workspace), cx.weak.clone(), key.to_string());
         cx.rt.spawn(async move {
             let res = w.execute(Command::ConsulateKeyReveal { key: key.clone() }).await;
             let _ = slint::invoke_from_event_loop(move || {

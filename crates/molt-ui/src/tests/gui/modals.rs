@@ -156,11 +156,12 @@ fn table() -> Vec<Dialog> {
                 let weak = ui.as_weak();
                 ui.on_vault_seal_confirm(move || {
                     if let Some(ui) = weak.upgrade() {
-                        crate::actions::vault::seal_issued(&ui);
-                        crate::actions::vault::seal_settled(&ui, true);
+                        let out = crate::actions::vault::seal_issued(&ui).expect("sent");
+                        crate::actions::vault::seal_settled(&ui, &out, Ok(molt_core::Reply::Ack));
                     }
                 });
                 ui.set_vt_seal_open(true);
+                crate::actions::vault::seal_opened(ui);
             }),
             up: Box::new(AppWindow::get_vt_seal_open),
             first: "keys",

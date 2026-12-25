@@ -1774,9 +1774,9 @@ export component AppWindow inherits Window {
     // the compose row's send: the own message is shown, wherever the reader was
     public function send-draft() {
         root.chat-stick = true;
-        root.send-chat(root.mv-draft, root.mv-quote-id);
-        root.mv-draft = "";
-        root.mv-quote-id = "";
+        root.send-chat(root.chat-draft, root.chat-quote);
+        root.chat-draft = "";
+        root.chat-quote = "";
     }
     callback propose(string, string);
     // an Organization change (charter / image / …): op, display title, and
@@ -2061,6 +2061,75 @@ export component AppWindow inherits Window {
             esc.focus();
         }
     }
+    // counts the openings a native picker may answer
+    out property <int> pick-seq;
+    changed mem-export-open => { root.pick-seq += 1; }
+    changed files-export-open => { root.pick-seq += 1; }
+    changed org-logo-modal-open => { root.pick-seq += 1; }
+    changed mp-img-open => { root.pick-seq += 1; }
+    // Another republic is on screen: every dialog about the one before
+    // closes. True when that dropped something typed.
+    public function leave-republic() -> bool {
+        root.pick-seq += 1;
+        root.left-text = root.mv-draft != ""
+            || (root.org-charter-modal-open && root.org-charter-draft != root.active-agenda)
+            || (root.org-name-modal-open && root.org-name-draft != root.active-workspace)
+            || (root.mp-desc-open && root.mp-desc-draft != root.mp-desc-was)
+            || (root.org-relays-modal-open && root.org-relay-add-draft != "")
+            || (root.nt-open && root.nt-draft != "")
+            || (root.vt-seal-open && root.vt-seal-text != "")
+            || (Board.ed-kind != "" && !Board.ed-readonly && (Board.ed-title != "" || Board.ed-a != ""))
+            || (Consulate.compose != 0 && (Consulate.compose-text != "" || Consulate.compose-json != ""));
+        root.mv-draft = "";
+        if (root.recover-link-open) {
+            root.close-recover-link();
+        }
+        root.override-ask-open = false;
+        root.confirm-close-open = false;
+        root.confirm-delmsg-open = false;
+        root.confirm-forget-open = false;
+        root.nt-open = false;
+        root.nt-draft = "";
+        root.org-logo-modal-open = false;
+        root.org-charter-modal-open = false;
+        root.org-name-modal-open = false;
+        root.org-retention-modal-open = false;
+        root.org-relays-modal-open = false;
+        root.org-relay-add-draft = "";
+        root.org-release-open = false;
+        root.org-bv2-modal-open = false;
+        root.org-branch-open = -1;
+        root.org-features-modal-open = false;
+        root.os-resync-member = "";
+        root.ob-ev-mode = "";
+        root.ob-ev-pass = "";
+        root.mp-img-open = false;
+        root.mp-desc-open = false;
+        root.charter-view-open = false;
+        root.mem-cs-confirm-open = false;
+        root.mem-cs-stack-open = false;
+        root.mem-export-open = false;
+        root.mem-export-dir = "";
+        root.files-export-open = false;
+        root.files-export-dir = "";
+        root.patch-view-open = false;
+        root.checksum-modal-open = false;
+        WikiState.schema-list-open = false;
+        WikiState.tag-modal-open = false;
+        WikiState.file-view-open = false;
+        WikiState.link-modal-open = false;
+        WikiState.file-modal-open = false;
+        Board.guard-on = false;
+        Board.ed-kind = "";
+        Board.discard-open = false;
+        Board.take-over-ask = false;
+        Board.join-open = false;
+        Purse.loss-open = false;
+        Purse.confirm-kind = 0;
+        root.wl-node-ack = false;
+        return root.left-text;
+    }
+    property <bool> left-text;
     function refocus() {
         if (root.any-modal-open) {
             KeyFocus.reclaim += 1;
@@ -2239,12 +2308,14 @@ export component AppWindow inherits Window {
     // a task chat's name (`task:`) is the engine's to give
     pure callback topic-reserved(string) -> bool;
     property <string> mv-draft;
+    // the chat's field and quote, each channel's own (Rust swaps them)
+    in-out property <string> chat-draft;
     // compose quote state: the id of the message the next send replies to
     // ("" = none); the scroll target stays a row index (chat-scroll-to).
     // Quoting ACROSS channels is allowed — it is one log, the quote is the
     // sanctioned cross-post.
-    property <string> mv-quote-id: "";
-    property <string> mv-quote-label;
+    in-out property <string> chat-quote: "";
+    in-out property <string> chat-quote-label;
     // one-shot scroll request: the ChatRow with this index brings itself
     // into view and resets it to -1
     property <int> chat-scroll-to: -1;
@@ -2498,6 +2569,7 @@ export component AppWindow inherits Window {
     in-out property <int> vt-grant-reader: 0;
     // the chosen seat itself: the list is sorted anew under the choice
     in-out property <string> vt-grant-who;
+    callback vault-seal-opened();
     callback vault-seal-confirm();
     callback vault-grant-confirm();
     callback vault-read(string /* secret-id */);
@@ -3023,6 +3095,8 @@ export component AppWindow inherits Window {
     in-out property <bool> open-has-seed: false;
     // the revealed phrase: filled by reveal-seed's answer, emptied on hide
     in-out property <string> open-seed;
+    // counts the selections: an answer to an earlier one is dropped
+    out property <int> open-seq;
     // LIVE binding into the list row (never assigned!) — the other open-*
     // fields are click-time copies, but encrypting/decrypting the selected
     // row must fold the seed/members groups immediately
@@ -3100,6 +3174,7 @@ export component AppWindow inherits Window {
     // locally, or a repaint would resurrect it.)
     function select-workspace(i: int, w: WorkspaceItem) {
         root.open-selected = i;
+        root.open-seq += 1;
         root.open-id = w.id;
         root.open-name = w.name;
         root.open-detail = w.detail;
@@ -3115,6 +3190,7 @@ export component AppWindow inherits Window {
 
     // Deselect the current row: the details panel folds back to its hint.
     function deselect-workspace() {
+        root.open-seq += 1;
         root.open-selected = -1;
         root.open-id = "";
         root.open-seed = "";
@@ -3840,8 +3916,6 @@ export component AppWindow inherits Window {
                                                 pending: c.unread;
                                                 quorum: c.note;
                                                 chosen => {
-                                                    // channel switches keep the compose
-                                                    // draft — only the filter changes
                                                     root.select-view("chat", "today");
                                                     root.select-channel(c.key);
                                                 }
@@ -6672,8 +6746,8 @@ export component AppWindow inherits Window {
                                                     }
                                                     quote-requested => {
                                                         if (l.id != "") {
-                                                            root.mv-quote-id = l.id;
-                                                            root.mv-quote-label = l.lead + ": " + l.text;
+                                                            root.chat-quote = l.id;
+                                                            root.chat-quote-label = l.lead + ": " + l.text;
                                                             chat-in.grab();
                                                         }
                                                     }
@@ -6809,7 +6883,7 @@ export component AppWindow inherits Window {
 
                             // replying? a quiet banner names the quoted
                             // message; × drops the quote again
-                            if root.mv-quote-id != "": Rectangle {
+                            if root.chat-quote != "": Rectangle {
                                 height: 26px * Theme.ui-scale;
                                 background: Theme.panel;
                                 border-radius: Theme.win95 ? 0px : 6px;
@@ -6826,7 +6900,7 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: root.mv-quote-label;
+                                        text: root.chat-quote-label;
                                         color: Theme.faint;
                                         font-size: Theme.fs-cap;
                                         vertical-alignment: center;
@@ -6849,7 +6923,7 @@ export component AppWindow inherits Window {
                                         qx-ta := TouchArea {
                                             mouse-cursor: MouseCursor.pointer;
                                             clicked => {
-                                                root.mv-quote-id = "";
+                                                root.chat-quote = "";
                                             }
                                         }
                                     }
@@ -6887,7 +6961,7 @@ export component AppWindow inherits Window {
                                     // placeholder and text share one baseline:
                                     // both centred in the box, so they cannot
                                     // drift apart at a bigger app font
-                                    if root.mv-draft == "": ch-ph := Text {
+                                    if root.chat-draft == "": ch-ph := Text {
                                         x: 12px;
                                         width: parent.width - 24px;
                                         height: parent.height;
@@ -6907,7 +6981,8 @@ export component AppWindow inherits Window {
                                         vertical-alignment: self.text-h <= self.height
                                             ? TextVerticalAlignment.center
                                             : TextVerticalAlignment.top;
-                                        text <=> root.mv-draft;
+                                        text <=> root.chat-draft;
+                                        draft: WikiState.shown-ws + " " + root.selected-channel;
                                         ink: Theme.text;
                                         font-size: Theme.fs-body;
                                         font-family: "Twemoji Mozilla";
@@ -7030,7 +7105,7 @@ export component AppWindow inherits Window {
                                             y: -54px;
                                             EmojiGrid {
                                                 emoji-picked(emoji) => {
-                                                    root.mv-draft += emoji;
+                                                    root.chat-draft += emoji;
                                                     compose-emoji.close();
                                                 }
                                             }
@@ -8958,6 +9033,7 @@ export component AppWindow inherits Window {
                                 root.vt-seal-kind = "text";
                                 root.vt-seal-text = "";
                                 root.vt-seal-open = true;
+                                root.vault-seal-opened();
                             }
                             grant-clicked(id, name) => {
                                 root.vt-grant-secret = id;

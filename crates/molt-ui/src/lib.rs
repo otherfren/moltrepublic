@@ -76,6 +76,7 @@ mod mcp_log_view;
 mod mirror;
 mod models;
 mod net_tor;
+mod node;
 mod notices;
 mod patchview;
 mod settings;

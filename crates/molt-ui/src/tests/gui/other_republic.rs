@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Another republic opens (an agent over MCP does it) while the old one's
+//! cards are still on screen: a button there never acts in the new one.
+
+use super::*;
+
+thread_local! {
+    static BACKEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+async fn session(w: &WalletHandle) -> SessionView {
+    match w.execute(Command::ReadSession).await.expect("a session") {
+        Reply::Session(s) => *s,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn until(w: &WalletHandle, what: &str, done: impl Fn(&SessionView) -> bool) {
+    for _ in 0..1000 {
+        if done(&session(w).await) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// Found a republic with one open proposal; its id.
+async fn found(w: &WalletHandle, name: &str) -> (String, molt_core::ProposalId) {
+    let start = Command::CreateStart { name: name.into(), member: "a".into(), threshold: 2, members: 3, relays: Vec::new() };
+    w.execute(start).await.expect("started");
+    let phrase = session(w).await.create.seed.clone();
+    w.execute(Command::ConfirmSeedBackup { phrase }).await.expect("confirmed");
+    until(w, "founded", |s| s.create.run.outcome == 1).await;
+    w.execute(Command::CreateFinish).await.expect("entered");
+    let payload = serde_json::json!({ "op": "set_charter", "value": "one" });
+    match w.execute(Command::Propose { surface: Surface::Organization, payload }).await.expect("proposed") {
+        Reply::Proposed { id, .. } => (session(w).await.active_workspace, id),
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn open_votes(w: &WalletHandle) -> usize {
+    let read = Command::ReadState { surface: Surface::Organization, channel: None, view: None };
+    match w.execute(read).await.expect("a state") {
+        Reply::State(s) => s.pending.len(),
+        other => panic!("{other:?}"),
+    }
+}
+
+struct Two {
+    _tmp: tempfile::TempDir,
+    w: WalletHandle,
+    ui: AppWindow,
+    cx: Ctx,
+    one: String,
+    two: String,
+    vote: i32,
+}
+
+/// Two republics with the same proposal number, `one` open and on screen.
+fn two(rt: &tokio::runtime::Runtime) -> Two {
+    if !BACKEND.with(|b| b.replace(true)) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
+    let tmp = tempfile::tempdir().expect("tmp");
+    let start = SessionView {
+        settings: SessionSettings { workspace_dir: tmp.path().join("w").display().to_string(), ..SessionSettings::default() },
+        config_path: tmp.path().join("node.toml").display().to_string(),
+        ..SessionView::default()
+    };
+    let w = molt_engine::__spawn_sim_founding(GroupConfig::demo(), start, true);
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    let cx = Ctx {
+        rt: rt.handle().clone(),
+        wallet: w.clone().into(),
+        weak: ui.as_weak(),
+        last_settings: Arc::new(Mutex::new(None)),
+        chat_ui: Arc::new(Mutex::new(ChatUiState::default())),
+    };
+    let (one, two, vote) = rt.block_on(async {
+        let (one, id) = found(&w, "one").await;
+        let (two, same) = found(&w, "two").await;
+        assert_eq!(id, same, "the same number in both");
+        w.execute(Command::OpenWorkspace { id: one.clone() }).await.expect("opened");
+        (one, two, i32::try_from(id.0).expect("small"))
+    });
+    crate::actions::workspace::wire(&ui, &cx);
+    crate::actions::org::wire(&ui, &cx);
+    crate::actions::chat::wire(&ui, &cx);
+    let t = Two { _tmp: tmp, w, ui, cx, one, two, vote };
+    t.show(rt);
+    t
+}
+
+impl Two {
+    /// What the mirror does after a change.
+    fn show(&self, rt: &tokio::runtime::Runtime) {
+        rt.block_on(mirror(&self.w, &self.ui, &self.cx.last_settings, &self.cx.chat_ui));
+        self.session_lands(rt);
+        let b = rt.block_on(gather_surfaces(&self.w, &self.cx.chat_ui)).expect("a bundle").1;
+        land_surfaces(&self.ui, &self.cx.chat_ui, &b);
+    }
+
+    /// Only the session has reached the window.
+    fn session_lands(&self, rt: &tokio::runtime::Runtime) {
+        let sv = rt.block_on(session(&self.w));
+        self.cx.chat_ui.lock().expect("the chat state").enter_workspace(&sv.active_workspace);
+        apply_session(&self.ui, &sv, false, &self.cx.chat_ui);
+    }
+
+    fn open(&self, rt: &tokio::runtime::Runtime, id: &str) {
+        rt.block_on(self.w.execute(Command::OpenWorkspace { id: id.to_string() })).expect("opened");
+    }
+
+    /// The member's own switch (`by_member`) or another operator's.
+    fn switch(&self, rt: &tokio::runtime::Runtime, id: &str, by_member: bool) {
+        if by_member {
+            self.ui.invoke_open_workspace(id.into());
+            rt.block_on(until(&self.w, "opened", |s| s.active_workspace == id));
+        } else {
+            self.open(rt, id);
+        }
+        self.show(rt);
+    }
+
+    /// Long enough for a command that would run.
+    fn wait_votes(&self, rt: &tokio::runtime::Runtime, want: usize) -> usize {
+        rt.block_on(async {
+            for _ in 0..50 {
+                if open_votes(&self.w).await == want {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            open_votes(&self.w).await
+        })
+    }
+}
+
+#[test]
+fn a_vote_on_the_old_card_never_lands_in_the_republic_opened_since() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.open(&rt, &t.two);
+    t.ui.invoke_withdraw(t.vote);
+    assert_eq!(t.wait_votes(&rt, 0), 1, "nothing of the switch on screen yet");
+    // the session is here, the cards are still the old ones
+    t.session_lands(&rt);
+    assert_eq!(crate::node::shown(&t.ui), t.one);
+    t.ui.invoke_withdraw(t.vote);
+    assert_eq!(t.wait_votes(&rt, 0), 1, "the old cards are still on screen");
+    // its own cards
+    t.show(&rt);
+    assert_eq!(crate::node::shown(&t.ui), t.two);
+    t.ui.invoke_withdraw(t.vote);
+    assert_eq!(t.wait_votes(&rt, 0), 0, "the card on screen is the one meant");
+    t.open(&rt, &t.one);
+    assert_eq!(rt.block_on(open_votes(&t.w)), 1, "the other one's stands");
+}
+
+#[test]
+fn a_chat_line_typed_in_one_republic_is_never_said_in_another() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let said = || {
+        rt.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let read = Command::ReadState { surface: Surface::Chat, channel: None, view: None };
+            format!("{:?}", t.w.execute(read).await.expect("the chat"))
+        })
+    };
+    t.open(&rt, &t.two);
+    t.ui.invoke_send_chat("meant for one".into(), "".into());
+    assert!(!said().contains("meant for one"));
+    t.show(&rt);
+    t.ui.invoke_send_chat("meant for two".into(), "".into());
+    assert!(said().contains("meant for two"));
+}
+
+/// One line in the toast, and the window reads the republic that is open.
+#[test]
+fn a_refusal_says_so_and_reads_anew() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    let read = Rc::new(std::cell::Cell::new(0));
+    let r = read.clone();
+    ui.global::<WikiState>().on_republic_moved(move || r.set(r.get() + 1));
+    for (lang, text) in [(0, "⚠ another republic is open"), (1, "⚠ Eine andere Republik ist offen")] {
+        ui.set_lang_index(lang);
+        apply_strings(&ui, lang);
+        assert_eq!(crate::i18n::error_toast(&ui, &molt_core::MoltError::OtherWorkspace), text);
+    }
+    assert_eq!(read.get(), 2);
+    let _ = crate::i18n::error_toast(&ui, &molt_core::MoltError::ShareGone);
+    assert_eq!(read.get(), 2, "no other refusal does");
+}
+
+/// The answer about one republic's wiki never lands in another's.
+#[test]
+fn a_late_wiki_answer_finds_its_own_wiki_only() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    let weak = ui.as_weak();
+    ui.global::<WikiState>().set_ws_id("a".into());
+    let asked = crate::wiki_bridge::wiki_of(&weak);
+    assert!(crate::wiki_bridge::still(&weak, &asked).is_some());
+    ui.global::<WikiState>().set_ws_id("b".into());
+    assert!(crate::wiki_bridge::still(&weak, &asked).is_none());
+}
+
+/// Every dialog about a republic closes when another is on screen.
+#[test]
+fn a_dialog_never_outlives_its_republic() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    for (to, by_member) in [(&t.two, false), (&t.one, true)] {
+        t.ui.set_org_charter_modal_open(true);
+        t.ui.set_files_export_open(true);
+        t.ui.set_files_export_dir("~/shared-with-one".into());
+        t.ui.set_mem_export_open(true);
+        t.ui.set_mem_export_dir("~/shared-with-one".into());
+        t.ui.set_mp_desc_open(true);
+        t.ui.set_mp_desc_draft("begun".into());
+        let picker = t.ui.get_pick_seq();
+        assert!(crate::app::picked_for(&t.ui.as_weak(), picker).is_some());
+        // the same republic read again closes nothing
+        t.show(&rt);
+        assert!(t.ui.get_org_charter_modal_open() && t.ui.get_files_export_open());
+        t.switch(&rt, to, by_member);
+        assert_eq!(t.ui.get_toast_text(), t.ui.global::<Strings>().get_toast_republic_changed());
+        assert!(!t.ui.get_org_charter_modal_open() && !t.ui.get_mp_desc_open());
+        assert!(!t.ui.get_files_export_open() && !t.ui.get_mem_export_open());
+        assert_eq!((t.ui.get_files_export_dir().as_str(), t.ui.get_mem_export_dir().as_str()), ("", ""));
+        assert!(crate::app::picked_for(&t.ui.as_weak(), picker).is_none(), "a late folder finds no dialog");
+        assert!(!t.ui.invoke_leave_republic(), "nothing typed is left");
+    }
+    t.ui.set_mp_desc_open(true);
+    t.ui.set_mp_desc_draft("begun".into());
+    assert!(t.ui.invoke_leave_republic(), "typed text is told");
+}
+
+/// A dialog added to the window says which it is: about a republic, closed
+/// by `leave-republic`, or named here.
+#[test]
+fn every_dialog_is_closed_or_named_as_the_nodes_own() {
+    let src = include_str!("../../../../molt-ui-window/ui/app.slint");
+    let cut = |from: &str, to: &str| {
+        let s = &src[src.find(from).expect(from)..];
+        s[..s.find(to).expect(to)].to_string()
+    };
+    let open = cut("any-modal-open: ", ";");
+    let leave = cut("public function leave-republic()", "return root.left-text;");
+    // the node's own, the start screens', or closed by their pane's own switch
+    let others = [
+        "confirm-quit-open", "confirm-leave-open", "confirm-leave-join-open", "confirm-abort-ritual-open", "confirm-delete-open",
+        "tor-reset-confirm-open", "backup-modal-open", "bk-restore-open", "ws-dir-modal-open", "decrypt-modal-open",
+        "relay-clearnet-modal-open", "skill-open", "wiki-model-modal-open", "cfg-s3-pt-url", "wizard-log-open", "purse-stage",
+        "Consulate.", "Diplomacy.", "vt-seal-open", "vt-grant-open", "modal-level",
+    ];
+    let mut seen = 0;
+    for line in open.split("||") {
+        let line = line.split("any-modal-open: ").last().expect("a term").trim().trim_start_matches('(');
+        let name = line.split([' ', ')', ';']).next().expect("a name");
+        let bare = name.trim_start_matches("root.");
+        seen += 1;
+        if others.iter().any(|o| bare.starts_with(o)) {
+            continue;
+        }
+        let closes = leave.contains(&format!("        {name} = ")) || (bare == "recover-link-open" && leave.contains("close-recover-link()"));
+        assert!(closes, "{name} stays open over a switch");
+    }
+    assert!(seen > 40, "the scan found {seen}");
+}
+
+#[test]
+fn a_chat_line_and_its_quote_wait_in_their_own_channel() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let field = |ui: &AppWindow| (ui.get_chat_draft().to_string(), ui.get_chat_quote().to_string());
+    let begun = ("for one".to_string(), "0a".to_string());
+    for by_member in [false, true] {
+        t.ui.set_chat_draft("for one".into());
+        t.ui.set_chat_quote("0a".into());
+        // a push of the same republic leaves it alone
+        t.show(&rt);
+        assert_eq!(field(&t.ui), begun);
+        t.switch(&rt, &t.two, by_member);
+        assert_eq!(field(&t.ui), Default::default(), "by the member: {by_member}");
+        t.ui.set_chat_draft("for two".into());
+        t.switch(&rt, &t.one, by_member);
+        assert_eq!(field(&t.ui), begun, "back again");
+        t.switch(&rt, &t.two, by_member);
+        assert_eq!(t.ui.get_chat_draft(), "for two");
+        t.ui.set_chat_draft("".into());
+        t.switch(&rt, &t.one, by_member);
+    }
+    t.ui.invoke_select_channel("topic:plan".into());
+    assert_eq!(field(&t.ui), Default::default(), "another channel");
+    t.ui.invoke_select_channel("group".into());
+    assert_eq!(field(&t.ui), begun);
+}
+
+#[test]
+fn a_refused_line_goes_back_to_its_own_field() {
+    use crate::actions::chat::{give_back, take_place, typed};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let at = (t.one.clone(), t.ui.get_selected_channel().to_string());
+    t.ui.set_chat_draft("sent".into());
+    let sent = typed(&t.ui);
+    t.ui.set_chat_draft("".into());
+    give_back(&t.ui, &t.cx.chat_ui, at.clone(), sent.clone());
+    assert_eq!(t.ui.get_chat_draft(), "sent");
+    t.ui.set_chat_draft("typed since".into());
+    give_back(&t.ui, &t.cx.chat_ui, at.clone(), sent.clone());
+    assert_eq!(t.ui.get_chat_draft(), "sent\ntyped since");
+    // the answer comes after the switch
+    t.ui.set_chat_draft("".into());
+    t.switch(&rt, &t.two, false);
+    give_back(&t.ui, &t.cx.chat_ui, at, sent);
+    assert_eq!(t.ui.get_chat_draft(), "", "nothing of it here");
+    t.switch(&rt, &t.one, false);
+    take_place(&t.ui, &t.cx.chat_ui);
+    assert_eq!(t.ui.get_chat_draft(), "sent");
+}
+
+/// Shared, it leaves for the republic's members.
+#[test]
+fn a_shared_support_dump_belongs_to_the_republic_on_screen() {
+    let dump = |share| Command::SupportDump { days: 2, share };
+    assert!(crate::node::of_node(&dump(false)));
+    assert!(!crate::node::of_node(&dump(true)));
+}
+
+type Wiki = (Rc<RefCell<crate::wiki::Wiki>>, Rc<RefCell<crate::wiki_bridge::FaceState>>);
+
+impl Two {
+    fn stored(&self, rt: &tokio::runtime::Runtime) -> String {
+        match rt.block_on(self.w.execute(Command::WikiDraftLoad)).expect("a draft") {
+            Reply::WikiDraft { draft } => draft,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What the load does on the event loop, which no test drains.
+    fn draft_lands(&self, rt: &tokio::runtime::Runtime) {
+        // a save on its way would run first
+        rt.block_on(tokio::time::sleep(std::time::Duration::from_millis(200)));
+        let stored = self.stored(rt);
+        self.ui.global::<WikiState>().invoke_draft_loaded(stored.into());
+    }
+
+    /// The approved page `a.md`, the same in both.
+    fn base_lands(&self) {
+        let g = self.ui.global::<WikiState>();
+        g.set_base_docs(ModelRc::new(VecModel::from(vec![WikiBase { path: "a.md".into(), content: "# A\n".into(), loaded: true }])));
+        g.set_base_rev(1);
+        g.set_base_count(1);
+        g.invoke_base_arrived();
+    }
+
+    fn edit(&self, wiki: &Wiki, text: &str) {
+        let g = self.ui.global::<WikiState>();
+        let id = g.get_nav_rows().iter().find(|r| r.label == "a.md").expect("the page").id;
+        g.invoke_nav_open(id);
+        if !g.get_editing() {
+            g.invoke_edit_toggle();
+        }
+        g.invoke_edited(text.into());
+        assert!(wiki.0.borrow().to_draft().contains(text));
+    }
+}
+
+/// Entering a republic saves nothing over its stored wiki draft, and what was
+/// typed last in the one left is there again.
+#[test]
+fn a_switch_never_costs_a_wiki_draft() {
+    for by_member in [false, true] {
+        let rt = rt();
+        let _guard = rt.enter();
+        let t = two(&rt);
+        t.open(&rt, &t.two);
+        rt.block_on(t.w.execute(Command::WikiDraftSave { draft: "two's own".into() })).expect("stored");
+        t.open(&rt, &t.one);
+        let wiki = wire_wiki(&t.ui);
+        crate::wiki_bridge::wire_wiki_draft(&t.ui, &t.cx);
+        t.ui.global::<WikiState>().set_ws_id("".into());
+        t.show(&rt);
+        t.draft_lands(&rt);
+        t.base_lands();
+        t.edit(&wiki, "saved text");
+        t.ui.global::<WikiState>().invoke_flush_draft();
+        // the window of the autosave is over, as after two seconds of rest
+        std::thread::sleep(std::time::Duration::from_millis(2_100));
+        t.switch(&rt, &t.two, by_member);
+        rt.block_on(tokio::time::sleep(std::time::Duration::from_millis(300)));
+        assert_eq!(t.stored(&rt), "two's own", "by the member: {by_member}");
+        t.draft_lands(&rt);
+
+        t.switch(&rt, &t.one, by_member);
+        t.draft_lands(&rt);
+        t.base_lands();
+        t.edit(&wiki, "typed last");
+        t.switch(&rt, &t.two, by_member);
+        t.draft_lands(&rt);
+        assert!(!wiki.0.borrow().to_draft().contains("typed last"));
+        assert_eq!(t.stored(&rt), "two's own");
+        t.switch(&rt, &t.one, by_member);
+        // before the base is read: the edit stays one, no new page
+        t.draft_lands(&rt);
+        t.base_lands();
+        let model = wiki.0.borrow();
+        assert!(model.to_draft().contains("typed last"), "by the member: {by_member}");
+        assert_eq!(model.changeset_counts().added, 0);
+    }
+}
+
+/// Two wikis with the same revision and number of pages.
+#[test]
+fn a_republic_entered_reads_its_own_wiki_base() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let _wiki = wire_wiki(&t.ui);
+    let g = t.ui.global::<WikiState>();
+    let asked = Rc::new(std::cell::Cell::new(0));
+    let n = asked.clone();
+    g.on_base_changed(move || n.set(n.get() + 1));
+    for (to, by_member) in [(&t.two, false), (&t.one, true)] {
+        g.set_base_docs(ModelRc::new(VecModel::from(vec![WikiBase { path: "left.md".into(), ..Default::default() }])));
+        asked.set(0);
+        t.show(&rt);
+        assert_eq!(asked.get(), 0, "the same revision is not read again");
+        t.switch(&rt, to, by_member);
+        assert_eq!(asked.get(), 1);
+        assert_eq!(g.get_base_docs().row_count(), 0, "no page of the one left");
+    }
+}

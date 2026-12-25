@@ -401,7 +401,7 @@ fn only_a_click_marks_a_withheld_discussion_read() {
     o.w = o.w.for_caller(molt_engine::Caller::Window);
     let ctx = Ctx {
         rt: o.rt.handle().clone(),
-        wallet: o.w.clone(),
+        wallet: o.w.clone().into(),
         weak: o.ui.as_weak(),
         last_settings: o.last.clone(),
         chat_ui: o.chat_ui.clone(),
@@ -449,7 +449,7 @@ fn a_member_who_opens_the_chat_looks_at_what_is_in_it() {
     let o = super::discussion::Opened::new(discussed_request);
     let ctx = Ctx {
         rt: o.rt.handle().clone(),
-        wallet: o.w.clone(),
+        wallet: o.w.clone().into(),
         weak: o.ui.as_weak(),
         last_settings: o.last.clone(),
         chat_ui: o.chat_ui.clone(),

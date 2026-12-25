@@ -413,6 +413,10 @@ fn handle_err_de(t: &str) -> &str {
 /// rendering (E2). Reads the language off the window, so it must run on
 /// the UI thread.
 pub(crate) fn error_toast(ui: &AppWindow, e: &molt_core::MoltError) -> slint::SharedString {
+    if matches!(e, molt_core::MoltError::OtherWorkspace) {
+        // the window shows a republic that is not open any more
+        ui.global::<crate::WikiState>().invoke_republic_moved();
+    }
     format!("⚠ {}", localize_error(ui.get_lang_index(), e)).into()
 }
 
@@ -1543,6 +1547,7 @@ lexicon! {
     ow_seed_note: "Every secret key of this workspace is derived deterministically from this seed. Never share it.", "Alle geheimen Schlüssel dieses Workspace werden deterministisch aus diesem Seed abgeleitet. Niemals weitergeben.";
     ow_copy: "Copy", "Kopieren";
     ow_hold_tip: "Hold to reveal", "Halten zum Anzeigen";
+    toast_republic_changed: "Another republic is open now - unfinished text discarded", "Eine andere Republik ist offen - angefangener Text verworfen";
     toast_copied: "Copied to clipboard", "In die Zwischenablage kopiert";
     del_ws_title: "Delete workspace?", "Workspace löschen?";
     del_ws_body: "This moves the republic's folder into the trash on this device - recoverable for 30 days, then purged. Type its name to confirm.", "Dies verschiebt den Ordner der Republik in den Papierkorb dieses Geräts - 30 Tage wiederherstellbar, danach entfernt. Tippe zur Bestätigung ihren Namen aus.";

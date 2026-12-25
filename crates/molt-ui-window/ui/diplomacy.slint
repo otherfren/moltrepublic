@@ -1324,6 +1324,7 @@ export component DiplomacyDialogs inherits Rectangle {
             Tall {
                 height: 180px;
                 text <=> Diplomacy.form-text;
+                draft: Diplomacy.form-pick;
                 init => { self.focus-input(); }
                 ctrl-accepted => { dlg.confirm-from-field(); }
             }
@@ -1333,6 +1334,7 @@ export component DiplomacyDialogs inherits Rectangle {
             Tall {
                 height: 80px;
                 text <=> Diplomacy.form-json;
+                draft: Diplomacy.form-pick;
                 ctrl-accepted => { dlg.confirm-from-field(); }
             }
         }
