@@ -88,6 +88,8 @@ pub(crate) struct Place {
 #[derive(Default)]
 pub(crate) struct ConsulateUi {
     pub(crate) workspace: String,
+    /// The session's republic, once it was named; surfaces of another are late.
+    pub(crate) session: Option<String>,
     pub(crate) lang: i32,
     pub(crate) mode: Option<ModeValue>,
     pub(crate) query: ListQuery,
@@ -100,6 +102,8 @@ pub(crate) struct ConsulateUi {
     pub(crate) list: Option<ListView>,
     /// The question `list` answers.
     pub(crate) listed: ListQuery,
+    /// Reading `list` anew failed since.
+    pub(crate) list_old: bool,
     pub(crate) failed: Failed,
     pub(crate) item: Option<ItemView>,
     pub(crate) gone: bool,
@@ -515,6 +519,7 @@ impl ConsulateUi {
         }
         *self = ConsulateUi {
             workspace: workspace.to_string(),
+            session: self.session.take(),
             lang: self.lang,
             asked: self.asked,
             landed: self.asked,
@@ -532,7 +537,8 @@ impl ConsulateUi {
         if self.query == query {
             return false;
         }
-        (self.query, self.landed, self.failed.list) = (query, self.asked, false);
+        (self.query, self.landed, self.retrying) = (query, self.asked, false);
+        self.failed.list = self.list_old && self.answered();
         true
     }
 
@@ -553,8 +559,9 @@ impl ConsulateUi {
         }
         (self.landed, self.retrying) = (gen, false);
         self.failed.list = v.failed.list;
+        self.list_old |= v.failed.list && self.answered();
         if let Some(list) = v.list {
-            (self.list, self.listed) = (Some(list), query.clone());
+            (self.list, self.listed, self.list_old) = (Some(list), query.clone(), false);
         }
         self.failed.keys = v.failed.keys;
         if let Some(keys) = v.keys {

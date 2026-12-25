@@ -55,6 +55,7 @@ pub(super) fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
     ui.set_selected_view(view.into());
     pane::wire_local(&ui);
     // each test its own state, whichever thread it gets
+    pane::with(|st| st.session = None);
     pane::apply(&ui, &bundle(lang, "other"));
     pane::with(|st| (st.places, st.secrets) = Default::default());
     pane::apply(&ui, &bundle(lang, "w"));
@@ -321,6 +322,76 @@ fn no_secret_is_lost_or_shown_in_another_republic() {
         g.invoke_close_secret();
     }
     assert_eq!(g.get_secret(), "");
+}
+
+fn session(ui: &AppWindow, workspace: &str) {
+    let sv = molt_core::SessionView { active_workspace: workspace.into(), ..Default::default() };
+    crate::mirror::apply_session(ui, &sv, false, &Default::default());
+}
+
+/// The session names the new republic before its surfaces are here.
+#[test]
+fn between_session_and_surfaces_nothing_of_the_old_republic_shows() {
+    let (ui, _shown) = screen("keys", 0);
+    let g = ui.global::<Consulate>();
+    session(&ui, "w");
+    pane::apply(&ui, &bundle(0, "w"));
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
+    give_out(&ui, "w", KEY, "first");
+    g.invoke_open_form(4, KEY.into());
+    let out = pane::sending(&ui).expect("sent");
+    let old = pane::ask();
+    session(&ui, "w3");
+    assert_eq!((g.get_secret().as_str(), g.get_secret_label().as_str(), g.get_form()), ("", "", 0));
+    assert_eq!((g.get_rows().row_count(), g.get_keys().row_count()), (0, 0));
+    give_out(&ui, "w", &"cd".repeat(16), "second");
+    pane::land(&ui, &old, only_list(page(0, 0)));
+    ui.invoke_clear_toast();
+    pane::settled(&ui, &out, Ok(Reply::Ack), "Proposed".into());
+    assert_eq!((g.get_secret().as_str(), g.get_rows().row_count(), ui.get_toast_text().as_str()), ("", 0, ""));
+    // surfaces of the old republic that were still on their way
+    pane::apply(&ui, &bundle(0, "w"));
+    assert_eq!(g.get_secret(), "");
+    pane::apply(&ui, &bundle(0, "w3"));
+    assert_eq!(g.get_secret(), "");
+    session(&ui, "");
+    assert_eq!(g.get_secret(), "");
+    session(&ui, "w");
+    for secret in ["first", "second"] {
+        assert_eq!(g.get_secret().as_str(), secret);
+        g.invoke_close_secret();
+    }
+}
+
+/// While the release was on its way its reason went; it is refused.
+#[test]
+fn a_refused_release_does_not_come_back_once_its_reason_is_gone() {
+    use molt_core::check::CheckState;
+    let refused = || Err(molt_core::MoltError::Consulate(molt_core::consulate::ConsulateRefusal::StoreBehind));
+    let held = |check| {
+        let mut row = item_row(1, ItemState::Waiting, Tile::Waiting);
+        row.check = Some(check);
+        with_item(page(0, 0), row)
+    };
+    let not_read = || Views { failed: Failed { item: true, ..Failed::default() }, ..only_list(page(0, 0)) };
+    for (meanwhile, stays) in [(held(CheckState::Ok), false), (not_read(), false), (held(CheckState::Rejected), true)] {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        g.invoke_select(id(1).into());
+        land(&ui, held(CheckState::Rejected));
+        g.invoke_ask_release();
+        let out = pane::sending(&ui).expect("sent");
+        land(&ui, meanwhile);
+        assert_eq!(g.get_release_ask().as_str(), id(1), "its answer is still out");
+        pane::settled(&ui, &out, refused(), "".into());
+        assert_eq!(!g.get_release_ask().is_empty(), stays);
+        if stays {
+            assert_eq!(pane::to_release(&ui), Some(id(1)));
+            // looked at once more right before sending
+            pane::with(|st| st.failed.item = true);
+            assert_eq!((pane::to_release(&ui), g.get_release_ask().as_str()), (None, ""));
+        }
+    }
 }
 
 #[test]
@@ -1209,6 +1280,35 @@ mod on_screen {
         }
     }
 
+    /// The failure stays with the list it happened to.
+    #[test]
+    fn a_failure_is_still_said_after_a_look_elsewhere() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        for rows in [Vec::new(), vec![item_row(1, ItemState::Waiting, Tile::Waiting)]] {
+            let says = if rows.is_empty() { "Could not be read" } else { "Not up to date - reading failed" };
+            g.invoke_to_desk(1);
+            land(&ui, only_list(list(rows, 0, 1)));
+            assert!(!text(&ui, says));
+            land(&ui, failed(true, false, false));
+            assert!(text(&ui, says));
+            g.invoke_to_desk(0);
+            settle();
+            assert!(!text(&ui, says) && g.get_empty() == 1, "another question");
+            g.invoke_to_desk(1);
+            settle();
+            assert!(text(&ui, says), "nothing newer is here");
+            // the other one failing as well changes nothing
+            g.invoke_to_desk(0);
+            land(&ui, failed(true, false, false));
+            g.invoke_to_desk(1);
+            settle();
+            assert!(text(&ui, says));
+        }
+        land(&ui, only_list(page(0, 0)));
+        assert!(!text(&ui, "Not up to date - reading failed"));
+    }
+
     #[test]
     fn an_open_request_the_search_does_not_find_says_so() {
         let (ui, _shown) = screen("requests", 0);
@@ -1234,31 +1334,41 @@ mod on_screen {
     /// The list of a comparison is open while another version comes in.
     #[test]
     fn a_version_that_comes_in_takes_no_ones_place_in_the_open_list() {
+        use slint::platform::Key;
         let (ui, _shown) = screen("requests", 0);
         voting(&ui);
         let g = ui.global::<Consulate>();
+        let three = || {
+            let mut v = two(false);
+            v.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item").versions.push(version("v3", Role::Answer, Some("a third")));
+            v
+        };
         g.invoke_select(id(1).into());
-        land(&ui, two(false));
+        land(&ui, three());
         g.invoke_compare();
         settle();
-        of_type(&ui, "AppDropdown").pop().expect("the second choice").invoke_accessible_expand_action();
-        settle();
-        let choice = |ui: &AppWindow| {
-            Handle::find_by_element_type_name(ui, "Rectangle")
-                .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::ListItem))
-                .filter(|e| e.accessible_label().is_some_and(|l| l.starts_with("Answer ")))
-                .collect::<Vec<_>>()
+        let pair = || pane::with(|st| st.pair.clone()).expect("a comparison");
+        assert_eq!(pair(), ["v1", "v2"]);
+        let open = || {
+            of_type(&ui, "AppDropdown").pop().expect("the second choice").invoke_accessible_expand_action();
+            settle();
         };
-        assert_eq!(choice(&ui).len(), 2);
-        let mut more = two(false);
-        more.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item").versions.insert(1, version("v3", Role::Answer, Some("in between")));
+        open();
+        super::super::press(&ui, Key::DownArrow);
+        let mut more = three();
+        more.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item").versions.insert(1, version("v4", Role::Answer, Some("in between")));
         land(&ui, more);
-        assert_eq!(choice(&ui).len(), 3);
-        choice(&ui)[1].invoke_accessible_default_action();
-        assert_eq!(pane::with(|st| st.pair.clone()), Some(["v1".to_string(), "v2".to_string()]));
+        super::super::press(&ui, Key::Return);
+        settle();
+        assert_eq!(pair(), ["v1", "v3"]);
+        assert!(text(&ui, "+ a third") && !text(&ui, "+ in between"));
         // the new one can be chosen as well
-        g.invoke_compare_with(1, 2);
-        assert_eq!(pane::with(|st| st.pair.clone()), Some(["v1".to_string(), "v3".to_string()]));
+        open();
+        super::super::press(&ui, Key::DownArrow);
+        super::super::press(&ui, Key::Return);
+        settle();
+        assert_eq!(pair(), ["v1", "v4"]);
+        assert!(text(&ui, "+ in between"));
     }
 
     /// Nothing scrolls sideways: every control ends inside its column.

@@ -624,6 +624,8 @@ Sample data:
 - **Dialogs.** An answer closes only the opening it was sent from, and only if
   nothing was typed since. A new secret has a dialog of its own, in its own
   republic; it waits there, while the program runs, until it was closed.
+  What belongs to a republic leaves the screen as soon as the session changes to
+  another, before that one's data is read.
 - **Side by side.** Where list, request and answer each have their least width
   (310, 370 and 464 px at normal font size, growing with it) they stand in
   three columns, else the details lie below the list. Selection, version, draft
