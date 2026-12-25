@@ -2736,6 +2736,8 @@ lexicon! {
     dp_more_hints: "More reasons: {}", "Weitere Gründe: {}";
     dp_fewer_hints: "Fewer", "Weniger";
     dp_c_checking: "Connection is being checked", "Verbindung wird überprüft";
+    dp_c_unsure: "Connection uncertain", "Verbindung unklar";
+    dp_c_unsure_why: "This seat cannot tell whether the connection still works.", "Dieser Sitz kann nicht sagen, ob die Verbindung noch funktioniert.";
     dp_check_conn: "Check connection", "Verbindung prüfen";
     dp_check_body: "The partner does not know our new key: nothing reaches it. This proposes to end the connection. Unsent messages are cancelled. Then connect anew with a new link.", "Der Partner kennt unseren neuen Schlüssel nicht: nichts erreicht ihn. Das schlägt vor, die Verbindung zu beenden. Nicht gesendete Nachrichten werden abgebrochen. Danach mit neuem Link neu verbinden.";
     dp_end_propose: "Propose to end it", "Trennung vorschlagen";

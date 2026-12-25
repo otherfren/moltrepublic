@@ -439,29 +439,38 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
                   │ External content
                   │ Could you check the report by Friday?
                   │                              [Propose reply…]
+
+  Conversations   │ Northlight   2  10:35 │ Could you check …      10:35
+                  │   Could you check …   │         We will by Friday …
+                  │ Agora           09:18 │         Delivered      10:41
+                  │   What is the …       │            [Propose message…]
 ```
 
 - **Folders:** search, partner filter, order and pages of 50 work alike. Search
   covers the start of the texts. The outbox adds the delivery state. A message
   still voted on is in none of them, only under **Proposals**; a vote to take one
   back also stands with its message.
-- **Conversations:** the partners by their last message, beside the history with
-  the chosen one, the oldest message first; in a narrow window one after the
-  other. At its end the history follows new messages, elsewhere it stands still
+- **Conversations:** the partners by their last message, then by name and id (an
+  ended one without a message is left out), beside the history with the chosen one,
+  the oldest message first; in a narrow window one after the other. At its end the history follows new messages, elsewhere it stands still
   and offers them. A preview marks nothing as read. Each conversation keeps its
   place, its choice and its drafts, per republic, until the app closes.
 - **Small window:** a row takes two lines; where the height is short too, the list
-  and what was chosen in it stand in turn. Tab and Return choose a row.
+  and what was chosen in it stand in turn.
+- **Keyboard:** Tab reaches every row, button and divider, Enter or Space chooses,
+  once per press. A dialog keeps Tab, Escape closes it.
 - **Writing:** a reply, and a message written from a partner, go to that partner
   only. From the folders a partner has to be chosen when there are several. A
   draft belongs to the partner chosen while it was written; one written before
   that goes along with the first choice, a JSON part only where that partner has
   none waiting. Two partners of one name carry the start
   of their id.
-- **Setup:** until a partner is active, the empty folders and the address book
-  list four steps, read from the state of the DAO: key, profile, signed card,
-  first partner. Each leads to what can be done now. Which seats have not signed
-  the card is not known and not said.
+- **Setup:** until a first connection is decided and confirmed, the empty folders
+  and the address book list four steps, read from the state of the DAO: key,
+  profile, signed card, first partner. Each leads to what can be done now. Later
+  only a missing one of the first three is listed; after an end the empty folders
+  lead to the address book. Nothing is listed while Diplomacy is off. Which seats
+  have not signed the card is not known and not said.
 - **Progress:** one of our messages shows vote, final, signed, sent, delivered.
   Only a receipt makes it delivered. "2 online, 3 needed" counts seats, not
   signatures.
@@ -472,10 +481,16 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   never fills it in and says whether it is the partner's, its previous or our own.
   When its numbers or the relays shown change meanwhile, the comparison starts
   over.
-- **A partner that lost our key:** until this seat knows what the others know, the
-  contact and its messages say "Connection is being checked" and no end is
-  offered. After that **Check connection** explains what an end costs and proposes
-  it.
+- **A partner that may not know our key** (`relink`), by `checked`:
+  - `running`: the contact and its messages say "Connection is being checked"; no
+    end is offered.
+  - `unknown`: they say "Connection uncertain" and that this seat cannot tell. An
+    end is offered as for an active partner, never advised.
+  - `done`: **Check connection** explains what an end costs and proposes it.
+
+  For `waiting_partner` the same holds on `running`, in its own words, and on
+  `unknown`; on `done` an end is offered. The member MCP can propose an end
+  whatever `checked` says.
 - **What a dialog showed:** right before a contact or an end is proposed, the state,
   numbers, relays and the check are read again; if any differs, nothing is
   proposed. An answer that comes late touches only the dialog that asked.

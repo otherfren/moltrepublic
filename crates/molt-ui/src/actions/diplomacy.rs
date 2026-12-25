@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::future::Future;
 
-use molt_core::diplomacy::{ContactState, History, KeyReason, ModeValue, LIMIT_BYTES};
+use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::{Command, MoltError, Reply};
 use slint::ComponentHandle;
@@ -13,7 +13,7 @@ use slint::ComponentHandle;
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
 use crate::dialog::Sent;
-use crate::diplomacy::{can_end, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
+use crate::diplomacy::{can_end, is_dead, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -773,7 +773,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             4 => set(l.dp_limit, &name),
             5 => {
                 let Some(c) = st.contact(about).filter(|c| can_end(c)) else { return false };
-                let dead = c.state == ContactState::Relink;
+                let dead = is_dead(c);
                 let (title, body) = if dead { (l.dp_check_conn, l.dp_check_body) } else { (l.dp_end, l.dp_end_body) };
                 set(&format!("{title} - {name}"), body);
             }

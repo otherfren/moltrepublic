@@ -436,6 +436,7 @@ fn state_word(l: &Lexicon, m: &MessageView, line: Line, seats: &Seats, now: u64)
     match line {
         Line::Dead => return (l.dp_st_relink.to_string(), 4),
         Line::Checking => return (l.dp_c_checking.to_string(), 1),
+        Line::Unsure => return (l.dp_c_unsure.to_string(), 1),
         Line::Open => {}
     }
     let (word, tone) = match m.state {
@@ -464,6 +465,8 @@ enum Line {
     Open,
     /// The partner may have lost our key.
     Checking,
+    /// This seat cannot find out by itself.
+    Unsure,
     /// It has.
     Dead,
 }
@@ -473,15 +476,20 @@ enum Line {
 fn line_of(c: &ContactView) -> Line {
     match (c.state, c.checked) {
         (ContactState::Relink, StateCheck::Done) => Line::Dead,
-        (ContactState::Relink, _) => Line::Checking,
+        (ContactState::Relink, StateCheck::Running) => Line::Checking,
+        (ContactState::Relink | ContactState::WaitingPartner, StateCheck::Unknown) => Line::Unsure,
         _ => Line::Open,
     }
 }
 
-/// Both may only be missing the partner's last word while that is unsure.
+/// Both may only be missing the partner's last word while that is asked for.
 pub(crate) fn can_end(c: &ContactView) -> bool {
-    let unsure = matches!(c.state, ContactState::Relink | ContactState::WaitingPartner) && c.checked != StateCheck::Done;
-    c.state != ContactState::Separated && !unsure
+    let asking = matches!(c.state, ContactState::Relink | ContactState::WaitingPartner) && c.checked == StateCheck::Running;
+    c.state != ContactState::Separated && !asking
+}
+
+pub(crate) fn is_dead(c: &ContactView) -> bool {
+    line_of(c) == Line::Dead
 }
 
 /// What a dialog on a partner or a draft was opened on.
@@ -542,6 +550,7 @@ fn stages_of(l: &Lexicon, m: &MessageView, line: Line) -> Vec<DiplomacyStage> {
 fn next_of(l: &Lexicon, m: &MessageView, line: Line, seats: &Seats) -> &'static str {
     use MessageState as S;
     match m.state {
+        _ if line == Line::Unsure => l.dp_c_unsure_why,
         _ if line != Line::Open => "",
         S::Received | S::Proposed | S::Delivered => "",
         S::Settling => l.dp_nx_final,
@@ -1212,7 +1221,11 @@ impl DiplomacyUi {
             _ => print(&l.dp_fp_new_of.replace("{a}", &(n + 1).to_string()).replace("{b}", &many.to_string()), f),
         }));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
-        let notes: Vec<String> = (line_of(c) == Line::Dead).then(|| l.dp_c_relink.to_string()).into_iter().collect();
+        let notes = match line_of(c) {
+            Line::Dead => vec![l.dp_c_relink.to_string()],
+            Line::Unsure => vec![l.dp_c_unsure_why.to_string()],
+            Line::Open | Line::Checking => Vec::new(),
+        };
         let mut limit_notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
         limit_notes.extend(c.limit_theirs.iter().map(|b| {
             l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))
@@ -1238,7 +1251,7 @@ impl DiplomacyUi {
             can_limit: self.is_on() && live,
             can_end: can_end(c),
             unlisted: many > 1 && c.checked == StateCheck::Done,
-            dead: line_of(c) == Line::Dead,
+            dead: is_dead(c),
             can_anew: c.state == ContactState::Separated && self.is_on() && self.setup().is_empty(),
             can_purge: c.state == ContactState::Separated && kept && !purged,
         })
@@ -1363,7 +1376,7 @@ impl DiplomacyUi {
         }
         let to = |id: &str| Some((l.dp_show_partner, format!("pick:{id}")));
         if let Some(c) = book.contacts.first() {
-            return (format!("{} - {}", one_line(&c.name), contact_word(l, c.state).0), to(&c.peer));
+            return (format!("{} - {}", one_line(&c.name), standing(l, c).0), to(&c.peer));
         }
         if let Some(d) = book.drafts.first() {
             let line = if d.common.is_empty() { format!("{} - {}", one_line(&d.external.name), l.dp_no_relay) } else { fill(l.dp_step_draft, &one_line(&d.external.name)) };
@@ -1606,5 +1619,9 @@ fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
 
 /// The one word for a contact, wherever it stands.
 fn standing(l: &Lexicon, c: &ContactView) -> (&'static str, i32) {
-    if line_of(c) == Line::Checking { (l.dp_c_checking, 2) } else { contact_word(l, c.state) }
+    match line_of(c) {
+        Line::Checking => (l.dp_c_checking, 2),
+        Line::Unsure => (l.dp_c_unsure, 1),
+        Line::Open | Line::Dead => contact_word(l, c.state),
+    }
 }
