@@ -230,6 +230,11 @@ component Details inherits VerticalLayout {
             enabled: Diplomacy.can-reply && Diplomacy.synced;
             clicked => { Diplomacy.open-form(13, Diplomacy.item.id); }
         }
+        if Diplomacy.dead-end != "": AppButton {
+            label: Strings.dp-check-conn;
+            primary: true;
+            clicked => { Diplomacy.open-form(5, Diplomacy.dead-end); }
+        }
         if Diplomacy.can-cancel: AppButton {
             label: Strings.dp-take-back;
             clicked => { Diplomacy.open-form(14, Diplomacy.item.id); }
@@ -523,9 +528,8 @@ component Administration inherits VerticalLayout {
             label: Strings.dp-limit;
             clicked => { Diplomacy.open-form(4, Diplomacy.partner.id); }
         }
-        if Diplomacy.can-end && !Diplomacy.many-prints: AppButton {
+        if Diplomacy.can-end && !Diplomacy.unlisted: AppButton {
             label: Strings.dp-end;
-            primary: Diplomacy.must-end;
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
         if Diplomacy.can-purge: AppButton {
@@ -564,6 +568,16 @@ component PartnerDetails inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         spacing: 8px;
+        if Diplomacy.dead: AppButton {
+            label: Strings.dp-check-conn;
+            primary: true;
+            clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
+        }
+        if Diplomacy.can-anew: AppButton {
+            label: Strings.dp-anew;
+            primary: true;
+            clicked => { Diplomacy.step("link"); }
+        }
         if Diplomacy.can-verify: AppButton {
             label: Diplomacy.partner.draft ? Strings.dp-propose-contact : Strings.dp-verify;
             primary: true;
@@ -594,8 +608,8 @@ component PartnerDetails inherits VerticalLayout {
             preferred-width: 0px;
         }
     }
-    if Diplomacy.many-prints: Banner { text: Strings.dp-fp-unlisted; }
-    if Diplomacy.many-prints && Diplomacy.can-end: HorizontalLayout {
+    if Diplomacy.unlisted: Banner { text: Strings.dp-fp-unlisted; }
+    if Diplomacy.unlisted && Diplomacy.can-end: HorizontalLayout {
         alignment: start;
         AppButton {
             label: Strings.dp-end;
@@ -849,7 +863,7 @@ export component DiplomacyDialogs inherits Rectangle {
         child-focus: self.f == 1 || self.f == 2 || self.f == 3 || self.f == 4 || self.f == 7 || self.f == 13;
         title: Diplomacy.form-title;
         body: Diplomacy.form-body;
-        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 11 ? Strings.dp-key-restart : Strings.oc-propose;
+        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : Strings.oc-propose;
         confirm-enabled: !Diplomacy.busy && !Diplomacy.form-bad
             && (self.f != 1 || Diplomacy.form-text != "")
             && (self.f != 2 || (Diplomacy.form-name != "" && Diplomacy.form-print != ""))

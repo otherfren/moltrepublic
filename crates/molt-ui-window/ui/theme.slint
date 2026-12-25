@@ -2846,6 +2846,11 @@ export global Strings {
     in property <string> dp-nx-cancelled;
     in property <string> dp-more-hints;
     in property <string> dp-fewer-hints;
+    in property <string> dp-c-checking;
+    in property <string> dp-check-conn;
+    in property <string> dp-check-body;
+    in property <string> dp-end-propose;
+    in property <string> dp-anew;
 }
 
 export global Board {
@@ -3351,7 +3356,9 @@ export global Diplomacy {
     in-out property <string> read-out-why;
     // it told of more than one new key
     in-out property <bool> many-prints;
-    in-out property <bool> must-end; // the chosen connection leads nowhere
+    in-out property <bool> unlisted; // and that is all of them
+    in-out property <bool> dead; // the chosen connection leads nowhere, for certain
+    in-out property <bool> can-anew;
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;
@@ -3392,6 +3399,7 @@ export global Diplomacy {
     in-out property <string> by;
     in-out property <[DiplomacyStage]> stages; // of one of ours still on its way or there
     in-out property <string> next; // what happens now
+    in-out property <string> dead-end; // the partner it cannot reach any more
     in-out property <[string]> item-waits; // what it alone waits for
     in-out property <string> answers; // the message it answers, "" = none
     in-out property <string> text;

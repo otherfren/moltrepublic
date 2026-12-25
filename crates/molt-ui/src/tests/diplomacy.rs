@@ -313,18 +313,28 @@ fn a_moot_vote_says_why_in_german() {
 
 #[test]
 fn a_message_says_how_it_stands() {
-    let st = state(facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]));
+    let mut st = state(facts(vec![contact(PEER, "Harbour", ContactState::Active)], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]));
     let now = 1_700_200_000;
-    let row = |m: &MessageView| st.row(m, now);
-    let r = row(&ours(1, MessageState::Signing, "a"));
+    let r = st.row(&ours(1, MessageState::Signing, "a"), now);
     assert_eq!((r.state.as_str(), r.tone, r.partner.as_str()), ("Waiting for signers - 1 online, 2 needed", 1, "Harbour"));
-    for state in [MessageState::Settling, MessageState::Signing, MessageState::Held] {
-        let mut m = ours(1, state, "a");
-        m.waits = vec![WaitView { why: WaitReason::Relink, seats: vec![], secs: None }];
-        assert_eq!((row(&m).state.as_str(), row(&m).tone), ("Cannot be sent - connect anew", 4), "{state:?}");
-        m.waits[0].why = WaitReason::Heads;
-        assert_ne!(row(&m).tone, 4, "it goes out later");
+    let mut stand = |s, checked| {
+        let c = &mut st.facts.book.as_mut().expect("book").contacts[0];
+        (c.state, c.checked) = (s, checked);
+        [MessageState::Settling, MessageState::Signing, MessageState::Held].map(|state| {
+            let r = st.row(&ours(1, state, "a"), now);
+            (r.state.to_string(), r.tone)
+        })
+    };
+    for r in stand(ContactState::Relink, StateCheck::Done) {
+        assert_eq!((r.0.as_str(), r.1), ("Cannot be sent - connect anew", 4));
     }
+    for open in [StateCheck::Unknown, StateCheck::Running] {
+        for r in stand(ContactState::Relink, open) {
+            assert_eq!((r.0.as_str(), r.1), ("Connection is being checked", 1));
+        }
+    }
+    assert!(stand(ContactState::Active, StateCheck::Running).iter().all(|r| r.1 != 4), "it goes out later");
+    let row = |m: &MessageView| st.row(m, now);
     let mut sent = ours(1, MessageState::Sending, "a");
     sent.unconfirmed_since = Some(now - 60);
     assert_eq!(row(&sent).state.as_str(), "Sending", "a receipt takes a while");
@@ -791,9 +801,11 @@ fn every_state_of_a_message_has_its_step() {
     assert_eq!(show(late).0, [0, 0, 0, 1, 2]);
     // a dead connection stops it where it stands
     for (s, marks) in [(S::Settling, vec![0, 3, 2, 2, 2]), (S::Signing, vec![0, 0, 3, 2, 2])] {
-        let mut m = ours(1, s, "a");
-        m.waits = vec![WaitView { why: WaitReason::Relink, seats: vec![], secs: None }];
-        assert_eq!(show(m), (marks, ""));
+        let mut st = state(facts(vec![contact(PEER, "Harbour", ContactState::Relink)], vec![], vec![]));
+        st.spots[INBOX].item = Some(ours(1, s, "a"));
+        let (stages, next, _) = st.progress();
+        assert_eq!((stages.iter().map(|s| s.state).collect::<Vec<_>>(), next), (marks, ""));
+        assert_eq!(st.dead_end(), PEER);
     }
 }
 
@@ -818,4 +830,35 @@ fn the_most_urgent_reason_comes_first() {
     m.waits = vec![wait(W::Fork)];
     st.spots[INBOX].item = Some(m);
     assert_eq!(st.progress().2, [l.dp_w_fork]);
+}
+
+/// Before this seat knows what the others do, nothing advises or offers an end.
+#[test]
+fn an_unchecked_connection_is_neither_dead_nor_ended() {
+    use {ContactState as C, StateCheck as K};
+    for (state_, checked, word, end, dead) in [
+        (C::Relink, K::Unknown, "Connection is being checked", false, false),
+        (C::Relink, K::Running, "Connection is being checked", false, false),
+        (C::Relink, K::Done, "End this connection, then connect anew", true, true),
+        (C::Active, K::Unknown, "Active", true, false),
+        (C::Active, K::Done, "Active", true, false),
+        (C::Separated, K::Done, "Ended by us", false, false),
+    ] {
+        let mut c = contact(PEER, "Harbour", state_);
+        c.checked = checked;
+        let mut st = state(facts(vec![c], vec![], vec![]));
+        st.chosen = PEER.into();
+        let got = st.chosen().expect("chosen");
+        assert_eq!((got.row.state.as_str(), got.can_end, got.dead, got.notes.is_empty()), (word, end, dead, !dead), "{state_:?} {checked:?}");
+        assert_eq!(st.contacts()[0].state.as_str(), word, "row and details");
+        assert_eq!(Ending::of(st.facts.book.as_ref().expect("book"), PEER).is_some(), end);
+    }
+    for (checked, unlisted) in [(K::Unknown, false), (K::Running, false), (K::Done, true)] {
+        let mut c = contact(PEER, "Harbour", C::VerifyAgain);
+        (c.checked, c.new_fingerprints) = (checked, vec!["1".into(), "2".into()]);
+        let mut st = state(facts(vec![c], vec![], vec![]));
+        st.chosen = PEER.into();
+        let got = st.chosen().expect("chosen");
+        assert_eq!((got.many, got.unlisted), (true, unlisted));
+    }
 }

@@ -610,13 +610,134 @@ mod on_screen {
             press(&ui, true, "Harbour");
             assert_eq!(Handle::find_by_accessible_label(&ui, word).count(), 2, "row and details");
             assert!(shown(&ui, why));
-            assert!(ui.global::<Diplomacy>().get_must_end());
+            assert!(ui.global::<Diplomacy>().get_dead());
             press(&ui, false, end);
             assert_eq!(ui.global::<Diplomacy>().get_form(), 5);
         }
         let (ui, _shown) = screen("contacts", 0);
         press(&ui, true, "Harbour");
-        assert!(!ui.global::<Diplomacy>().get_must_end());
+        assert!(!ui.global::<Diplomacy>().get_dead());
+    }
+
+    fn standing(state: ContactState, checked: StateCheck) -> Facts {
+        let c = ContactView { checked, ..contact(PEER, "Harbour", state) };
+        facts(vec![c], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), profile()])
+    }
+
+    #[test]
+    fn a_restored_seat_goes_from_checked_to_active_by_itself() {
+        for (lang, checking, active, ends) in [
+            (0, "Connection is being checked", "Active", ["End connection", "Check connection"]),
+            (1, "Verbindung wird überprüft", "Aktiv", ["Verbindung beenden", "Verbindung prüfen"]),
+        ] {
+            for checked in [StateCheck::Unknown, StateCheck::Running] {
+                let (ui, _shown) = screen_with("contacts", lang, standing(ContactState::Relink, checked));
+                press(&ui, true, "Harbour");
+                assert_eq!(Handle::find_by_accessible_label(&ui, checking).count(), 2, "row and details");
+                assert!(ends.iter().all(|e| !shown(&ui, e)));
+                // nor by any other way to that dialog
+                ui.global::<Diplomacy>().invoke_open_form(5, PEER.into());
+                assert_eq!(ui.global::<Diplomacy>().get_form(), 0);
+                // a message to it says the same
+                ui.invoke_select_view("diplomacy".into(), "outbox".into());
+                settle();
+                let m = ours(1, MessageState::Signing, "a");
+                ui.global::<Diplomacy>().invoke_select(hex(1).into());
+                land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
+                assert_eq!(Handle::find_by_accessible_label(&ui, checking).count(), 2, "row and details");
+                assert!(ends.iter().all(|e| !shown(&ui, e)));
+                pane::apply(&ui, &bundle(lang, "w", standing(ContactState::Active, StateCheck::Done)));
+                settle();
+                assert!(!shown(&ui, checking));
+                ui.invoke_select_view("diplomacy".into(), "contacts".into());
+                settle();
+                assert_eq!(Handle::find_by_accessible_label(&ui, active).count(), 2);
+            }
+        }
+    }
+
+    /// Presses the dialog's button. The engine answers with `fresh`; what it was
+    /// asked to do comes back.
+    fn propose_end(ui: &AppWindow, fresh: Facts) -> Vec<String> {
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (weak, log) = (ui.as_weak(), asked.clone());
+        ui.global::<Diplomacy>().on_confirm_form(move || {
+            let ui = weak.upgrade().expect("window");
+            let Some(s) = pane::confirm(&ui) else { return };
+            let book = fresh.book.clone().expect("book");
+            let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+            let res = rt.block_on(pane::run(&s, |cmd| {
+                let name: &'static str = (&cmd).into();
+                log.borrow_mut().push(name.to_string());
+                let book = Box::new(book.clone());
+                async move { Ok(if matches!(cmd, Command::DiplomacyContacts) { Reply::DiplomacyContacts(book) } else { Reply::Ack }) }
+            }));
+            pane::answered(&ui, &s, res);
+        });
+        press(ui, false, "Propose to end it");
+        asked.take()
+    }
+
+    #[test]
+    fn an_outdated_dialog_proposes_no_end() {
+        use {ContactState as C, StateCheck as K};
+        let gone = || facts(vec![], vec![], vec![profile()]);
+        for (at, button) in [(C::Relink, "Check connection"), (C::Active, "End connection")] {
+            let open = || {
+                let (ui, shown) = screen_with("contacts", 0, standing(at, K::Done));
+                let errors = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let e = errors.clone();
+                ui.on_toast_error_shown(move |t| e.borrow_mut().push(t.to_string()));
+                press(&ui, true, "Harbour");
+                press(&ui, false, button);
+                assert_eq!(ui.global::<Diplomacy>().get_form(), 5);
+                (ui, shown, errors)
+            };
+            let (ui, _shown, errors) = open();
+            assert_eq!(propose_end(&ui, standing(at, K::Done)), ["diplomacy_contacts", "diplomacy_separate"]);
+            assert!(errors.borrow().is_empty() && ui.global::<Diplomacy>().get_form() == 0);
+            let other = if at == C::Relink { C::Active } else { C::Relink };
+            let mut changed = vec![standing(other, K::Done), standing(C::EndedByPartner, K::Done), standing(C::Separated, K::Done), gone()];
+            changed.extend((at == C::Relink).then(|| standing(at, K::Running)));
+            for now in changed {
+                // the engine knows it first
+                let (ui, _shown, errors) = open();
+                assert_eq!(propose_end(&ui, now.clone()), ["diplomacy_contacts"], "{:?}", now.book);
+                let told = "Changed meanwhile - nothing proposed";
+                assert_eq!(errors.borrow().as_slice(), [told]);
+                let g = ui.global::<Diplomacy>();
+                assert_eq!((g.get_form(), g.get_busy()), (0, false));
+                // the window knows it first: the dialog is gone
+                let (ui, _shown, errors) = open();
+                pane::apply(&ui, &bundle(0, "w", now));
+                settle();
+                assert_eq!((ui.global::<Diplomacy>().get_form(), errors.borrow().as_slice()), (0, [told.to_string()].as_slice()));
+                assert!(!shown(&ui, "Propose to end it"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_that_cannot_leave_leads_to_the_check_and_an_end_to_a_new_link() {
+        let (ui, _shown) = screen_with("outbox", 0, standing(ContactState::Relink, StateCheck::Done));
+        let g = ui.global::<Diplomacy>();
+        let m = ours(1, MessageState::Signing, "a");
+        g.invoke_select(hex(1).into());
+        land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
+        assert_eq!(Handle::find_by_accessible_label(&ui, "Cannot be sent - connect anew").count(), 2);
+        press(&ui, false, "Check connection");
+        assert!(shown(&ui, "Check connection - Harbour") && any(&ui, |l| l.contains("Unsent messages are cancelled")));
+        assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacySeparate { peer, history: History::Keep }) if peer == PEER));
+        g.invoke_close_form();
+        pane::apply(&ui, &bundle(0, "w", standing(ContactState::Separated, StateCheck::Done)));
+        ui.invoke_select_view("diplomacy".into(), "contacts".into());
+        settle();
+        let made = Rc::new(std::cell::Cell::new(0));
+        let n = made.clone();
+        g.on_make_link(move || n.set(n.get() + 1));
+        press(&ui, true, "Harbour");
+        press(&ui, false, "Connect anew with a new link");
+        assert_eq!(made.get(), 1);
     }
 
     /// False keys can hide the true one, so the way out stands with the list.

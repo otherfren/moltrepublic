@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
+use molt_core::diplomacy::{ContactState, History, KeyReason, ModeValue, LIMIT_BYTES};
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{Command, MoltError, Reply};
@@ -13,7 +13,7 @@ use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
-use crate::diplomacy::{DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX};
+use crate::diplomacy::{DiplomacyUi, Ending, Query, Seats, Spot, Views, HISTORY, OUTBOX};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -60,7 +60,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     if entered {
         reset(ui);
     }
-    recheck(&g);
+    recheck(ui);
     let shown = ui.get_selected_surface() == "diplomacy";
     if shown {
         enter_view(ui, &ui.get_selected_view());
@@ -71,8 +71,13 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
-/// The partner's numbers changed under the open comparison: it starts over.
-fn recheck(g: &Diplomacy<'_>) {
+/// What the open dialog rests on changed: a comparison starts over, an end is
+/// not proposed.
+fn recheck(ui: &AppWindow) {
+    let g = &ui.global::<Diplomacy>();
+    if g.get_form() == 5 && !with(|st| matches!((&st.ending, &st.facts.book), (Some(e), Some(b)) if e.stands(b))) {
+        return outdated(ui);
+    }
     if !matches!(g.get_form(), 2 | 3) {
         return;
     }
@@ -222,6 +227,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let (stages, next, waits) = st.progress();
         sync_rows(&g.get_stages(), stages, |m| g.set_stages(m));
         g.set_next(next.into());
+        g.set_dead_end(st.dead_end().into());
         sync_strings(&g.get_item_waits(), &waits, |m| g.set_item_waits(m));
         g.set_by(item.and_then(|m| m.by.as_deref()).unwrap_or_default().into());
         g.set_answers(item.and_then(|m| m.reply_to.as_deref()).unwrap_or_default().into());
@@ -260,7 +266,9 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_verify(c.can_verify);
         g.set_can_limit(c.can_limit);
         g.set_can_end(c.can_end);
-        g.set_must_end(c.must_end);
+        g.set_unlisted(c.unlisted);
+        g.set_dead(c.dead);
+        g.set_can_anew(c.can_anew);
         g.set_can_purge(c.can_purge);
 
         g.set_own_print(st.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_deref()).unwrap_or_default().into());
@@ -493,7 +501,10 @@ fn close_form(g: &Diplomacy<'_>) {
     g.set_form_pick(0);
     g.set_form_bad(false);
     g.set_form_answered(false);
-    with(|st| st.about.clear());
+    with(|st| {
+        st.about.clear();
+        st.ending = None;
+    });
 }
 
 /// Fill a dialog and open it; `about` is a partner, a draft or a message.
@@ -519,7 +530,13 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             }
             3 => set(l.dp_verify, &name),
             4 => set(l.dp_limit, &name),
-            5 => set(&format!("{} - {name}", l.dp_end), l.dp_end_body),
+            5 => {
+                let Some(e) = st.facts.book.as_ref().and_then(|b| Ending::of(b, about)) else { return false };
+                let dead = e.state == ContactState::Relink;
+                let (title, body) = if dead { (l.dp_check_conn, l.dp_check_body) } else { (l.dp_end, l.dp_end_body) };
+                set(&format!("{title} - {name}"), body);
+                st.ending = Some(e);
+            }
             6 => set(&format!("{} - {name}", l.dp_delete), l.dp_delete_body),
             7 => {
                 set(l.dp_profile, "");
@@ -639,6 +656,67 @@ pub(crate) fn settled(ui: &AppWindow, workspace: &str, sent: i32, res: Result<Re
     }
 }
 
+/// The dialog's connection stands otherwise by now: nothing is proposed.
+fn outdated(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    g.set_busy(false);
+    close_form(&g);
+    ui.invoke_show_toast_error(with(|st| st.lex().dp_changed).into());
+}
+
+/// The open dialog, ready to send.
+pub(crate) struct Sending {
+    pub(crate) cmd: Command,
+    /// Asked again right before the command goes out.
+    ending: Option<Ending>,
+    form: i32,
+    workspace: String,
+}
+
+/// The dialog was confirmed; `None` = a field is wrong, or one is under way.
+pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
+    let g = ui.global::<Diplomacy>();
+    match form_command(&g) {
+        Ok(cmd) => sending(&g, cmd),
+        Err(()) => {
+            g.set_form_bad(true);
+            None
+        }
+    }
+}
+
+fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
+    if g.get_busy() {
+        return None;
+    }
+    g.set_busy(true);
+    let ending = matches!(cmd, Command::DiplomacySeparate { .. });
+    Some(with(|st| Sending { cmd, ending: st.ending.clone().filter(|_| ending), form: g.get_form(), workspace: st.workspace.clone() }))
+}
+
+/// `None`: the connection stands otherwise than when the dialog opened.
+pub(crate) async fn run<F>(s: &Sending, exec: impl Fn(Command) -> F) -> Option<Result<Reply, MoltError>>
+where
+    F: std::future::Future<Output = Result<Reply, MoltError>>,
+{
+    if let Some(e) = &s.ending {
+        match exec(Command::DiplomacyContacts).await {
+            Ok(Reply::DiplomacyContacts(b)) if e.stands(&b) => {}
+            Ok(_) => return None,
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(exec(s.cmd.clone()).await)
+}
+
+pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
+    match res {
+        Some(res) => settled(ui, &s.workspace, s.form, res),
+        None if with(|st| st.workspace == s.workspace) => outdated(ui),
+        None => {}
+    }
+}
+
 /// The one-time link; what is no link changes nothing.
 pub(crate) fn show_link(ui: &AppWindow, reply: Reply) {
     if let Reply::DiplomacyLink { link } = reply {
@@ -647,19 +725,13 @@ pub(crate) fn show_link(ui: &AppWindow, reply: Reply) {
 }
 
 /// Send a dialog's command; one at a time.
-fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
-    let g = ui.global::<Diplomacy>();
-    if g.get_busy() {
-        return;
-    }
-    g.set_busy(true);
-    let sent = g.get_form();
-    let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+fn send(cx: &Ctx, s: Sending) {
+    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
     cx.rt.spawn(async move {
-        let res = w.execute(cmd).await;
+        let res = run(&s, |cmd| w.execute(cmd)).await;
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                settled(&ui, &workspace, sent, res);
+                answered(&ui, &s, res);
             }
         });
     });
@@ -723,16 +795,17 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_confirm_form(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
-        let g = ui.global::<Diplomacy>();
-        match form_command(&g) {
-            Ok(cmd) => send(&cx, &ui, cmd),
-            Err(()) => g.set_form_bad(true),
+        if let Some(s) = confirm(&ui) {
+            send(&cx, s);
         }
     });
     let cx = ctx.clone();
     g.on_set_mode(move |to| {
         let Some(ui) = cx.weak.upgrade() else { return };
-        send(&cx, &ui, Command::DiplomacyMode { value: if to == 2 { ModeValue::Paused } else { ModeValue::On } });
+        let cmd = Command::DiplomacyMode { value: if to == 2 { ModeValue::Paused } else { ModeValue::On } };
+        if let Some(s) = sending(&ui.global::<Diplomacy>(), cmd) {
+            send(&cx, s);
+        }
     });
     let cx = ctx.clone();
     g.on_make_link(move || {

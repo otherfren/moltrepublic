@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, ContactState,
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
-    MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS, WaitReason, WaitView,
+    MessageView, MessagesView, ModeValue, OutsideText, StateCheck, PAGE_ROWS, WaitReason, WaitView,
 };
 use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
@@ -388,9 +388,11 @@ impl Seats {
 }
 
 /// A message state's word and tone (0 quiet, 1 waits, 2 running, 3 good, 4 bad).
-fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String, i32) {
-    if relinks(m) {
-        return (l.dp_st_relink.to_string(), 4);
+fn state_word(l: &Lexicon, m: &MessageView, line: Line, seats: &Seats, now: u64) -> (String, i32) {
+    match line {
+        Line::Dead => return (l.dp_st_relink.to_string(), 4),
+        Line::Checking => return (l.dp_c_checking.to_string(), 1),
+        Line::Open => {}
     }
     let (word, tone) = match m.state {
         MessageState::Received => (l.dp_st_received, 0),
@@ -412,12 +414,47 @@ fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String,
     (word.to_string(), tone)
 }
 
-fn relinks(m: &MessageView) -> bool {
-    m.waits.iter().any(|w| w.why == WaitReason::Relink)
+/// Whether one of ours that has not left can leave at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Open,
+    /// The partner may have lost our key.
+    Checking,
+    /// It has.
+    Dead,
+}
+
+/// The one reading of a contact that nothing reaches: certain only once this
+/// seat knows what the others do.
+fn line_of(c: &ContactView) -> Line {
+    match (c.state, c.checked) {
+        (ContactState::Relink, StateCheck::Done) => Line::Dead,
+        (ContactState::Relink, _) => Line::Checking,
+        _ => Line::Open,
+    }
+}
+
+/// A connection somebody is about to propose the end of, and how it stood.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ending {
+    pub(crate) peer: String,
+    pub(crate) state: ContactState,
+}
+
+impl Ending {
+    /// `None` where no end is offered.
+    pub(crate) fn of(book: &ContactsView, peer: &str) -> Option<Ending> {
+        let c = book.contacts.iter().find(|c| c.peer == peer)?;
+        (c.state != ContactState::Separated && line_of(c) != Line::Checking).then(|| Ending { peer: c.peer.clone(), state: c.state })
+    }
+
+    pub(crate) fn stands(&self, book: &ContactsView) -> bool {
+        Ending::of(book, &self.peer).as_ref() == Some(self)
+    }
 }
 
 /// The steps of one of our messages: none for a partner's or a cancelled one.
-fn stages_of(l: &Lexicon, m: &MessageView) -> Vec<DiplomacyStage> {
+fn stages_of(l: &Lexicon, m: &MessageView, line: Line) -> Vec<DiplomacyStage> {
     use MessageState as S;
     let all = [l.dp_sg_vote, l.dp_sg_final, l.dp_sg_signed, l.dp_sg_sent, l.dp_st_delivered];
     let at = match m.state {
@@ -433,7 +470,7 @@ fn stages_of(l: &Lexicon, m: &MessageView) -> Vec<DiplomacyStage> {
             return row.map(|(label, state)| DiplomacyStage { label: label.into(), state }).to_vec();
         }
     };
-    let now = if relinks(m) { 3 } else { 1 };
+    let now = if line == Line::Dead { 3 } else { 1 };
     let state = |n: usize| match n.cmp(&at) {
         std::cmp::Ordering::Less => 0,
         std::cmp::Ordering::Equal => now,
@@ -443,10 +480,10 @@ fn stages_of(l: &Lexicon, m: &MessageView) -> Vec<DiplomacyStage> {
 }
 
 /// What happens next with it, by itself or not ("" = nothing).
-fn next_of(l: &Lexicon, m: &MessageView, seats: &Seats) -> &'static str {
+fn next_of(l: &Lexicon, m: &MessageView, line: Line, seats: &Seats) -> &'static str {
     use MessageState as S;
     match m.state {
-        _ if relinks(m) => "",
+        _ if line != Line::Open => "",
         S::Received | S::Proposed | S::Delivered => "",
         S::Settling => l.dp_nx_final,
         S::Signing if seats.signers().0 < seats.signers().1 => l.dp_nx_seats,
@@ -517,7 +554,11 @@ pub(crate) struct Chosen {
     pub(crate) can_verify: bool,
     pub(crate) can_limit: bool,
     pub(crate) can_end: bool,
-    pub(crate) must_end: bool,
+    /// Several new numbers, and no other is under way.
+    pub(crate) unlisted: bool,
+    /// Nothing reaches it any more.
+    pub(crate) dead: bool,
+    pub(crate) can_anew: bool,
     pub(crate) can_purge: bool,
 }
 
@@ -596,6 +637,8 @@ pub(crate) struct DiplomacyUi {
     pub(crate) about: String,
     /// The numbers the partner of the open dialog had when it was opened.
     pub(crate) compared: Vec<String>,
+    /// What the open dialog would end.
+    pub(crate) ending: Option<Ending>,
     /// The partners the writing dialog offers.
     pub(crate) write_to: Vec<String>,
 }
@@ -693,7 +736,7 @@ impl DiplomacyUi {
 
     pub(crate) fn row(&self, m: &MessageView, now: u64) -> DiplomacyRow {
         let l = self.lex();
-        let (state, tone) = state_word(&l, m, &self.seats, now);
+        let (state, tone) = state_word(&l, m, self.line(m), &self.seats, now);
         DiplomacyRow {
             id: m.id.as_str().into(),
             outgoing: m.external.is_none(),
@@ -730,6 +773,22 @@ impl DiplomacyUi {
 
     fn is_on(&self) -> bool {
         self.facts.mode == Some(ModeValue::On)
+    }
+
+    /// From the address book, so that a message and its partner say the same.
+    fn line(&self, m: &MessageView) -> Line {
+        use MessageState as S;
+        if !matches!(m.state, S::Settling | S::Held | S::Signing) {
+            return Line::Open;
+        }
+        let unknown = || if m.waits.iter().any(|w| w.why == WaitReason::Relink) { Line::Checking } else { Line::Open };
+        self.contact(&m.peer).map_or_else(unknown, line_of)
+    }
+
+    /// The partner the selected message cannot reach any more ("" = it can).
+    pub(crate) fn dead_end(&self) -> String {
+        let item = self.spot().and_then(|s| s.item.as_ref());
+        item.filter(|m| self.line(m) == Line::Dead).map(|m| m.peer.clone()).unwrap_or_default()
     }
 
     fn contact(&self, peer: &str) -> Option<&ContactView> {
@@ -811,7 +870,7 @@ impl DiplomacyUi {
             _ => print(&l.dp_fp_new_of.replace("{a}", &(n + 1).to_string()).replace("{b}", &many.to_string()), f),
         }));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
-        let notes: Vec<String> = (c.state == ContactState::Relink).then(|| l.dp_c_relink_why.to_string()).into_iter().collect();
+        let notes: Vec<String> = (line_of(c) == Line::Dead).then(|| l.dp_c_relink_why.to_string()).into_iter().collect();
         let mut limit_notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
         limit_notes.extend(c.limit_theirs.iter().map(|b| {
             l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))
@@ -835,8 +894,10 @@ impl DiplomacyUi {
             can_write: self.can_write(&c.peer),
             can_verify: self.is_on() && c.state == ContactState::VerifyAgain,
             can_limit: self.is_on() && live,
-            can_end: c.state != ContactState::Separated,
-            must_end: c.state == ContactState::Relink,
+            can_end: self.facts.book.as_ref().is_some_and(|b| Ending::of(b, &c.peer).is_some()),
+            unlisted: many > 1 && c.checked == StateCheck::Done,
+            dead: line_of(c) == Line::Dead,
+            can_anew: c.state == ContactState::Separated && self.is_on() && self.setup().is_empty(),
             can_purge: c.state == ContactState::Separated && kept && !purged,
         })
     }
@@ -1001,7 +1062,7 @@ impl DiplomacyUi {
         let Some(m) = self.spot().and_then(|s| s.item.as_ref()) else { return Default::default() };
         let (l, said) = (self.lex(), self.hints());
         let waits = m.waits.iter().filter_map(|w| wait_line(&l, w)).filter(|w| !said.contains(w)).collect();
-        (stages_of(&l, m), next_of(&l, m, &self.seats), waits)
+        (stages_of(&l, m, self.line(m)), next_of(&l, m, self.line(m), &self.seats), waits)
     }
 
     /// What the next key waits for.
@@ -1202,6 +1263,6 @@ fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
 }
 
 fn contact_row(l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
-    let (state, tone) = contact_word(l, c.state);
+    let (state, tone) = if line_of(c) == Line::Checking { (l.dp_c_checking, 2) } else { contact_word(l, c.state) };
     DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: one_line(&c.name).into(), state: state.into(), tone }
 }
