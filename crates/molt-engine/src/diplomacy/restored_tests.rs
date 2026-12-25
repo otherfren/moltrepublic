@@ -86,6 +86,27 @@ fn a_half_filled_store_does_not_say_relink_for_sure() {
     assert_eq!(seen.last(), Some(&(ContactState::Active, StateCheck::Done)), "{seen:?}");
 }
 
+/// The window reads the contacts again when they were compared.
+#[test]
+fn a_finished_comparison_is_told() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.d.reopen_seat(2);
+    let (mut last, mut changes) = (contact_at(&a, 2).checked, 0);
+    for _ in 0..100 {
+        let mut rx = a.d.seats[2].0.subscribe_events();
+        a.pass(10);
+        let told = std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, molt_core::Event::SessionChanged { .. }));
+        let now = contact_at(&a, 2).checked;
+        assert!(told || now == last, "{last:?} to {now:?} in silence");
+        changes += usize::from(now != last);
+        last = now;
+    }
+    assert!(changes > 0 && last == StateCheck::Done);
+}
+
 /// One that was away has a full store of long ago.
 #[test]
 fn a_seat_that_was_away_compares_again() {

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement, WaitReason, WaitView,
+    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, StateCheck, Statement as DaoStatement, WaitReason, WaitView,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -64,6 +64,8 @@ pub(crate) struct DaoRt {
     key: Option<(u32, String)>,
     /// The waits as last told to the window, in minutes.
     waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
+    /// The same of how far the contacts were compared.
+    checked: StateCheck,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(super) sent: Option<Vec<Vec<u8>>>,
@@ -428,11 +430,13 @@ impl State {
         })
     }
 
-    /// The window reads again when a wait changes; of its time only the minutes.
+    /// The window reads again when a wait or the comparison changes; of a wait's
+    /// time only the minutes.
     fn dao_tell_waits(&mut self) {
         let waits = self.dip_waits().into_iter().map(|w| (w.why, w.seats, w.secs.map(|s| s.div_ceil(60)))).collect();
-        if self.dao.waits != waits {
-            self.dao.waits = waits;
+        let checked = self.dip_checked();
+        if self.dao.waits != waits || self.dao.checked != checked {
+            (self.dao.waits, self.dao.checked) = (waits, checked);
             self.emit_session(crate::SessionScope::Full);
         }
     }
@@ -683,6 +687,7 @@ impl State {
             // a displaced enabling vote; the file stays for its return
             (self.dao.open, self.dao.key) = (None, None);
             self.dao.waits.clear();
+            self.dao.checked = StateCheck::Unknown;
             return;
         }
         self.dao_open(now);
