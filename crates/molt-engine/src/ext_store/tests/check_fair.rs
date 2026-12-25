@@ -24,7 +24,7 @@ impl World {
     }
 
     pub(super) fn again(&mut self, name: &str, caller: Caller, id: &str) -> Result<Reply, molt_core::MoltError> {
-        self.st(name).ask(caller, Command::CheckAgain { store: Book::Consulate, id: id.to_string() })
+        self.st(name).ask(caller, Command::CheckAgain { store: Book::Consulate, id: id.to_string(), beside: None })
     }
 
     /// The text goes out in a run of its own and gets no word.

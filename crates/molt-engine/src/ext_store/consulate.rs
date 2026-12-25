@@ -963,6 +963,10 @@ impl State {
                 closed_at: c.at,
                 deleted_at: f.now,
             };
+            let of = request_of(e).map(|r| r.key.clone());
+            if e.at(&REQUEST).is_some() {
+                o.texts_gone.push((of, *id));
+            }
             o.shelf.bury(id, tomb);
             o.changed = true;
             o.gone = true;

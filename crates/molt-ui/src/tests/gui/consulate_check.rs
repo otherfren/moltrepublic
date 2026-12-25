@@ -210,8 +210,8 @@ fn no_ui_action_releases_a_text_or_has_it_checked_again() {
     }
     // and the engine takes neither from a key that only reads or checks
     for cmd in [
-        Command::CheckRelease { store: molt_core::ext_store::Book::Consulate, id: id(1) },
-        Command::CheckAgain { store: molt_core::ext_store::Book::Consulate, id: id(1) },
+        Command::CheckRelease { store: molt_core::ext_store::Book::Consulate, id: id(1), beside: None },
+        Command::CheckAgain { store: molt_core::ext_store::Book::Consulate, id: id(1), beside: None },
     ] {
         for caller in [molt_engine::Caller::Read, molt_engine::Caller::Checker, molt_engine::Caller::Internal] {
             let refused = rt.block_on(node.w.for_caller(caller).execute(cmd.clone())).expect_err("refused");

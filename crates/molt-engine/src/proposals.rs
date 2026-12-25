@@ -2287,6 +2287,7 @@ impl State {
             moot: (p.state == ProposalState::Proposed)
                 .then(|| self.vote_moot(p.surface, &p.payload))
                 .flatten(),
+            precheck: self.dip_vote_checked(p),
             hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
             hold_overridden: self.restore_overridden(id),
             hold_heard_secs: (p.state == ProposalState::Proposed).then(|| self.restore_hold_heard_secs(id)).flatten(),

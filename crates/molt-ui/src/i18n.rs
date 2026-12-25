@@ -289,6 +289,7 @@ fn check_refusal_de(t: &str) -> &str {
         "only a rejected or failed text is released or checked again" => {
             "nur ein abgelehnter oder fehlgeschlagener Text lässt sich freigeben oder erneut prüfen"
         }
+        "what was shown has changed, look again" => "das Gezeigte hat sich geändert, bitte noch einmal ansehen",
         "this text waits for no check" => "dieser Text wartet auf keine Prüfung",
         t => t,
     }
@@ -1765,7 +1766,7 @@ lexicon! {
     wake_test_last: "Last test", "Letzter Test";
     field_check: "Check of texts from outside", "Vorprüfung von Texten von außen";
     check_hint: "Agents see nothing of a text from outside until the check says OK. The checker is a separate program with its own key and no tools, never the agent itself. It is a filter, no guarantee.", "Agenten sehen von einem Text von außen nichts, bis die Prüfung OK sagt. Der Prüfer ist ein eigenes Programm mit eigenem Schlüssel und ohne Werkzeuge, nie der Agent selbst. Er ist ein Filter, keine Garantie.";
-    check_covers: "Covers requests, partners' messages, names and descriptions, their discussion and the files shared there. Not covered: quotes elsewhere.", "Erfasst Anfragen, Nachrichten, Namen und Beschreibungen von Partnern, ihre Diskussion und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle.";
+    check_covers: "Covers requests, partners' messages, names and descriptions, the discussion of votes on them, on a partner or on an API key, and the files shared there. Not covered: quotes elsewhere.", "Erfasst Anfragen, Nachrichten, Namen und Beschreibungen von Partnern, die Diskussion der Abstimmungen über sie, über einen Partner oder einen API-Schlüssel und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle.";
     check_on: "Check texts from outside before agents see them", "Texte von außen prüfen, bevor Agenten sie sehen";
     field_check_command: "Check command", "Prüfbefehl";
     check_test_btn: "Test check", "Prüfung testen";

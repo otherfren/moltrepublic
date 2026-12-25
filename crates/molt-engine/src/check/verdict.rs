@@ -4,9 +4,9 @@
 //! text of both stores without a verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use molt_core::check::{check_digest, check_status, CheckItem, CheckResult, CheckState, JUDGED, NOT_WAITING};
+use molt_core::check::{check_digest, check_status, CheckItem, CheckResult, CheckState, BEING_SAVED, JUDGED, NOT_WAITING};
 use molt_core::consulate::is_revoked;
 use molt_core::ext_store::{Book, ExtRecord};
 use molt_core::wake::EXTERNAL_REASON;
@@ -31,9 +31,24 @@ const NOT_THE_CHECKER: &str = "only the checker's key";
 const NOT_THE_SEAT: &str = "only the window or the seat key";
 const UNKNOWN: &str = "no such text here";
 const OTHER_CONTENT: &str = "the digest is not this content's";
+const NOT_TOGETHER: &str = "what was shown has changed, look again";
 const NOT_RELEASABLE: &str = "only a rejected or failed text is released or checked again";
 
-/// A text the checker has: since when, and the digest it is to echo.
+/// Names one opening of a workspace.
+struct Opening([u8; 40]);
+
+impl Default for Opening {
+    fn default() -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let mut b = [0; 40];
+        // without randomness the count still tells the openings of this run apart
+        getrandom::getrandom(&mut b[..32]).ok();
+        b[32..].copy_from_slice(&COUNT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        Self(b)
+    }
+}
+
+/// A text the checker has: since when, and the digest of its content.
 struct Out {
     at: u64,
     digest: String,
@@ -43,6 +58,9 @@ struct Out {
 #[derive(Default)]
 pub(crate) struct Checks {
     pub(crate) file: Keeper,
+    /// What is handed out counts for this opening only: the same text can
+    /// stand in two workspaces.
+    opening: Opening,
     /// Each text that is out, whoever has it.
     served: BTreeMap<TextId, Out>,
     /// When a text that failed is due again.
@@ -65,6 +83,7 @@ pub(crate) struct Checks {
 impl Checks {
     /// Forgets what belongs to the workspace.
     pub(crate) fn reset_workspace(&mut self) {
+        self.opening = Opening::default();
         self.served.clear();
         self.rest.clear();
         self.last_key.clear();
@@ -73,6 +92,16 @@ impl Checks {
         self.shares_at = 0;
         self.pruned = false;
         self.runner.reset_workspace();
+    }
+}
+
+impl Checks {
+    /// The digest the checker gets for the content of `digest`, and echoes.
+    fn handed_out(&self, digest: &str) -> String {
+        let mut b = b"molt-check-handout-v1".to_vec();
+        b.extend_from_slice(&self.opening.0);
+        b.extend_from_slice(digest.as_bytes());
+        molt_core::ext_store::sha256_hex(&b)
     }
 }
 
@@ -463,13 +492,14 @@ impl State {
         let mut due = self.check_dues(now);
         for id in self.check_turns(&due) {
             // its file may not be readable now: the next one
-            if let Some(item) = self.check_item(&id) {
+            if let Some(mut item) = self.check_item(&id) {
                 let key = due.remove(&id).map(|t| t.client).unwrap_or_default();
                 if !self.check_spend(now, &key) {
                     break;
                 }
                 self.check.last_key = key;
                 self.check.served.insert(id, Out { at: now, digest: item.digest.clone() });
+                item.digest = self.check.handed_out(&item.digest);
                 return Ok(Reply::CheckItem { item: Some(Box::new(item)) });
             }
         }
@@ -491,12 +521,10 @@ impl State {
         out.map_or_else(|| self.checked_text(store, id).map(|(text, item)| (text, item.digest)), |o| Ok((text, o.digest.clone())))
     }
 
-    /// Keeps `word` on the content of `digest`: on the disk before anybody
-    /// hears of it, or not at all.
-    fn judge(&mut self, id: TextId, digest: String, word: Word) -> Result<Reply, MoltError> {
+    /// `word` on the content of `digest`.
+    fn word(&self, digest: String, word: Word) -> To {
         let owed = word != Word::Rejected && self.wake_armed(EXTERNAL_REASON);
-        let judged = Judged { digest, word, at: self.presence_now() };
-        self.check_change(id, To::Word { judged, owed, by: self.caller })
+        To::Word { judged: Judged { digest, word, at: self.presence_now() }, owed, by: self.caller }
     }
 
     /// `to` is on the disk.
@@ -537,7 +565,7 @@ impl State {
         let ready = self.store_ready(store, now);
         self.check_unanswered(now);
         let (hash, known) = self.digest_of(store, id)?;
-        if known != digest {
+        if self.check.handed_out(&known) != digest {
             return Err(MoltError::Check(OTHER_CONTENT));
         }
         if self.judged(&hash) {
@@ -557,7 +585,8 @@ impl State {
         if !self.text_open(&hash) {
             return Err(MoltError::Check(NOT_WAITING));
         }
-        self.judge(hash, known, if result == CheckResult::Ok { Word::Ok } else { Word::Rejected })
+        let to = self.word(known, if result == CheckResult::Ok { Word::Ok } else { Word::Rejected });
+        self.check_change(vec![(hash, to)])
     }
 
     /// Whether text `id` was rejected or failed.
@@ -565,44 +594,44 @@ impl State {
         self.session.settings.consulate_check && matches!(self.check_state(id, false), CheckState::Rejected | CheckState::Failed)
     }
 
-    /// [`molt_core::Command::CheckRelease`].
-    pub(crate) fn cmd_check_release(&mut self, store: Book, id: &str) -> Result<Reply, MoltError> {
+    /// The texts a member's word is about, with their digests: `id`, and
+    /// `beside` where both still stand in one row. All of them, or none.
+    fn meant(&self, store: Book, id: &str, beside: Option<&str>) -> Result<Vec<(TextId, String)>, MoltError> {
         self.require_seat()?;
-        let (text, item) = self.checked_text(store, id)?;
-        if !self.refused_or_failed(&text) {
-            return Err(MoltError::Check(NOT_RELEASABLE));
+        let mut out = Vec::new();
+        for id in std::iter::once(id).chain(beside) {
+            let (text, item) = self.checked_text(store, id)?;
+            if !self.refused_or_failed(&text) {
+                return Err(MoltError::Check(NOT_RELEASABLE));
+            }
+            if self.check.file.is_changing(&text) {
+                return Err(MoltError::Check(BEING_SAVED));
+            }
+            out.push((text, item.digest));
         }
-        let done = self.judge(text, item.digest, Word::Released)?;
-        for beside in self.words_beside(&text) {
-            if let Some(item) = self.check_item(&beside) {
-                self.judge(beside, item.digest, Word::Released).ok();
+        if let [(a, _), (b, _)] = out.as_slice() {
+            if store != Book::Diplomacy || !self.dip_stand_together(&a.1, &b.1) {
+                return Err(MoltError::Check(NOT_TOGETHER));
             }
         }
-        Ok(done)
+        Ok(out)
+    }
+
+    /// [`molt_core::Command::CheckRelease`].
+    pub(crate) fn cmd_check_release(&mut self, store: Book, id: &str, beside: Option<&str>) -> Result<Reply, MoltError> {
+        let texts = self.meant(store, id, beside)?;
+        let to = |(text, digest)| (text, self.word(digest, Word::Released));
+        let changes = texts.into_iter().map(to).collect();
+        self.check_change(changes)
     }
 
     /// [`molt_core::Command::CheckAgain`].
-    pub(crate) fn cmd_check_again(&mut self, store: Book, id: &str) -> Result<Reply, MoltError> {
-        self.require_seat()?;
-        let (text, _) = self.checked_text(store, id)?;
-        if !self.refused_or_failed(&text) {
-            return Err(MoltError::Check(NOT_RELEASABLE));
-        }
-        if !self.text_open(&text) {
+    pub(crate) fn cmd_check_again(&mut self, store: Book, id: &str, beside: Option<&str>) -> Result<Reply, MoltError> {
+        let texts = self.meant(store, id, beside)?;
+        if !texts.iter().all(|(text, _)| self.text_open(text)) {
             return Err(MoltError::Check(NOT_WAITING));
         }
-        let done = self.check_change(text, To::Again { by: self.caller })?;
-        for beside in self.words_beside(&text) {
-            self.check_change(beside, To::Again { by: self.caller }).ok();
-        }
-        Ok(done)
-    }
-
-    /// A partner's card and the name we gave it stand in one row: a member's
-    /// word on one is about the other too, where that did not pass either.
-    fn words_beside(&self, id: &TextId) -> Vec<TextId> {
-        let beside = if id.0 == Book::Diplomacy { self.dip_words_beside(&id.1) } else { Vec::new() };
-        beside.into_iter().map(|i| (Book::Diplomacy, i)).filter(|i| self.refused_or_failed(i)).collect()
+        self.check_change(texts.into_iter().map(|(text, _)| (text, To::Again { by: self.caller })).collect())
     }
 
     /// Notes card `id` as one whose wake waits for a check.

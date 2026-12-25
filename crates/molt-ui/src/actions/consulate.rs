@@ -1073,13 +1073,13 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_check_again(move || {
         let (Some(ui), Some(id)) = (cx.weak.upgrade(), undecided()) else { return };
-        on_check(&cx, &ui, Command::CheckAgain { store: Book::Consulate, id }, ui.global::<Strings>().get_cs_asked_again());
+        on_check(&cx, &ui, Command::CheckAgain { store: Book::Consulate, id, beside: None }, ui.global::<Strings>().get_cs_asked_again());
     });
     let cx = ctx.clone();
     g.on_confirm_release(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
         if let Some(id) = to_release(&ui) {
-            on_check(&cx, &ui, Command::CheckRelease { store: Book::Consulate, id }, ui.global::<Strings>().get_cs_released());
+            on_check(&cx, &ui, Command::CheckRelease { store: Book::Consulate, id, beside: None }, ui.global::<Strings>().get_cs_released());
         }
     });
     let cx = ctx.clone();

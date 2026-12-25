@@ -152,6 +152,15 @@ export struct TalkLine {
     when: string,
 }
 
+// How a partner's text stands with the pre-check.
+export struct DiplomacyCheck {
+    id: string, // what a member's word on it is about: one text, or two of a row
+    line: string, // "" = nothing to say
+    unseen: bool, // agents do not see the text
+    may-release: bool,
+    may-check-again: bool,
+}
+
 // A Diplomacy vote's own part ("" = hidden line).
 export struct DiplomacyCard {
     fingerprint: string, // computed by this seat
@@ -161,6 +170,7 @@ export struct DiplomacyCard {
     json: string,
     hidden: bool, // what is voted on holds characters not shown
     outside-hidden: bool, // so do the partner's words
+    check: DiplomacyCheck, // of the name up for the vote
 }
 
 // A pending proposal on a gated surface, with its approval progress.
@@ -3472,15 +3482,6 @@ export global Consulate {
 // ---------------------------------------------------------------------------
 // Diplomacy: messages with partner DAOs, the address book and the DAO key.
 // ---------------------------------------------------------------------------
-
-// How a partner's text stands with the pre-check.
-export struct DiplomacyCheck {
-    id: string, // what a member's word on it is about
-    line: string, // "" = nothing to say
-    unseen: bool, // agents do not see the text
-    may-release: bool,
-    may-check-again: bool,
-}
 
 export struct DiplomacyRow {
     id: string,

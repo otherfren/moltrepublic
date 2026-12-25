@@ -426,7 +426,7 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let ws = common::session(&a).await.active_workspace.clone();
     a.execute(Command::CloseWorkspace).await.expect("closed");
     eventually("its end", || async { runs() == Some(false) }).await;
-    a.execute(Command::PatchSettings { patch: json!({ "consulate_check_command": "true" }) }).await.expect("a quick one");
+    a.execute(Command::PatchSettings { patch: json!({ "consulate_check_command": "sleep 60" }) }).await.expect("a silent one");
     a.execute(Command::OpenWorkspace { id: ws }).await.expect("opened");
     let stale = ask("tools/call", next.clone()).await;
     assert_eq!(stale["error"]["code"], -32001, "{stale}");
@@ -437,12 +437,13 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let row = |id: &Value| { let id = id.clone(); async move { said(&call(at, Via::Http, SEAT, "consulate_list", json!({ "search": id })).await)["rows"][0].clone() } };
     assert_eq!(row(&json!(id)).await["check"], "ok", "the word outlived the seat");
     assert_eq!(row(&two["id"]).await["withheld"], true);
-    let text = |t: &str| molt_core::ext_store::ExtText(t.to_string());
     let id = two["id"].as_str().expect("an id");
-    let digest = molt_core::check::check_digest(molt_core::ext_store::Book::Consulate, id, Some(&text("zebra-marker again")), None, Some(&text("two")));
+    let handed = said(&call(at, Via::Line, CHECK, "check_next", json!({})).await);
+    assert_eq!(handed["id"], id, "{handed}");
+    let digest = handed["digest"].as_str().expect("a digest");
     a.execute(Command::PatchSettings { patch: json!({ "consulate_check": false }) }).await.expect("off");
     let word = |digest: &str| json!({ "store": "consulate", "id": id, "digest": digest, "result": "OK" });
-    let late = call(at, Via::Line, CHECK, "check_submit", word(&digest)).await;
+    let late = call(at, Via::Line, CHECK, "check_submit", word(digest)).await;
     assert_eq!(late["result"]["structuredContent"], json!({ "code": "not_waiting" }), "{late}");
     let wrong = call(at, Via::Line, CHECK, "check_submit", word(&"0".repeat(64))).await;
     assert!(wrong["result"]["isError"] == json!(true) && wrong["result"]["structuredContent"].is_null(), "{wrong}");
