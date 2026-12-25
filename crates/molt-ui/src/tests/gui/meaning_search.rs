@@ -449,6 +449,7 @@ mod rendered {
         frame();
         click(&ui, &check());
         assert_eq!(*toggled.borrow(), [true]);
+        ui.set_wiki_semantic(true); // the engine agreed
         ui.set_wiki_model_ready(false);
         ui.set_wiki_agent_search(false);
         frame();
