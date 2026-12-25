@@ -56,7 +56,7 @@ pub(super) fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
     pane::wire_local(&ui);
     // each test its own state, whichever thread it gets
     pane::apply(&ui, &bundle(lang, "other"));
-    pane::with(|st| st.places.clear());
+    pane::with(|st| (st.places, st.secrets) = Default::default());
     pane::apply(&ui, &bundle(lang, "w"));
     let shown = show_headless(&ui);
     settle();
@@ -188,9 +188,13 @@ fn a_refusal_keeps_the_draft() {
     g.invoke_write(1);
     g.set_compose_text("yes".into());
     let refused = molt_core::MoltError::Consulate(molt_core::consulate::ConsulateRefusal::StoreBehind);
-    pane::settled(&ui, "w", (1, 0), Err(refused));
+    let out = pane::sending(&ui).expect("sent");
+    assert!(g.get_busy() && pane::sending(&ui).is_none());
+    pane::settled(&ui, &out, Err(refused), "".into());
+    assert!(!g.get_busy());
     assert_eq!((g.get_compose(), g.get_compose_text().as_str()), (1, "yes"));
-    pane::settled(&ui, "w", (1, 0), Ok(Reply::Ack));
+    let out = pane::sending(&ui).expect("sent");
+    pane::settled(&ui, &out, Ok(Reply::Ack), "".into());
     assert_eq!((g.get_compose(), g.get_compose_text().as_str()), (0, ""));
 }
 
@@ -212,12 +216,119 @@ fn a_follow_up_is_bound_to_the_requests_key() {
     assert!(g.get_compose_key_fixed());
 }
 
+fn waiting(n: u32) -> Views {
+    with_item(page(0, 0), item_row(n, ItemState::Waiting, Tile::Waiting))
+}
+
+/// The answer to A comes while B is being written.
+#[test]
+fn a_late_answer_leaves_the_dialog_opened_since_alone() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    g.invoke_select(id(1).into());
+    land(&ui, waiting(1));
+    g.invoke_write(1);
+    g.set_compose_text("to A".into());
+    let a = pane::sending(&ui).expect("sent");
+    g.invoke_close_compose();
+    g.invoke_select(id(2).into());
+    land(&ui, waiting(2));
+    g.invoke_write(1);
+    assert!(!g.get_busy(), "B waits for nothing");
+    g.set_compose_text("to A".into());
+    let b = pane::sending(&ui).expect("sent");
+    pane::settled(&ui, &a, Ok(Reply::Ack), "".into());
+    assert_eq!((g.get_compose(), g.get_compose_text().as_str(), g.get_busy()), (1, "to A", true));
+    pane::settled(&ui, &b, Ok(Reply::Ack), "".into());
+    assert_eq!((g.get_compose(), g.get_compose_text().as_str(), g.get_busy()), (0, "", false));
+}
+
+#[test]
+fn what_was_typed_after_sending_is_not_lost() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    g.invoke_write(3);
+    g.set_compose_text("one".into());
+    let out = pane::sending(&ui).expect("sent");
+    g.set_compose_text("one more".into());
+    pane::settled(&ui, &out, Ok(Reply::Ack), "".into());
+    assert_eq!((g.get_compose(), g.get_compose_text().as_str(), g.get_busy()), (3, "one more", false));
+}
+
+/// The same for the question whether to release a text.
+#[test]
+fn a_late_release_answer_leaves_the_next_question_open() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    let held = |n| {
+        let mut row = item_row(n, ItemState::Waiting, Tile::Waiting);
+        row.check = Some(molt_core::check::CheckState::Rejected);
+        with_item(page(0, 0), row)
+    };
+    g.invoke_select(id(1).into());
+    land(&ui, held(1));
+    g.invoke_ask_release();
+    let a = pane::sending(&ui).expect("sent");
+    g.invoke_close_release();
+    g.invoke_select(id(2).into());
+    land(&ui, held(2));
+    g.invoke_ask_release();
+    pane::settled(&ui, &a, Ok(Reply::Ack), "".into());
+    assert_eq!(g.get_release_ask().as_str(), id(2));
+}
+
+fn give_out(ui: &AppWindow, workspace: &str, key: &str, secret: &str) {
+    let reply = Reply::ConsulateKey { key: key.to_string(), secret: KeyText(secret.into()) };
+    pane::show_secret(ui, workspace, key, Ok(reply));
+}
+
+/// The secret of one key comes while another is about to be revoked.
+#[test]
+fn a_late_secret_does_not_rename_what_is_revoked() {
+    let (ui, _shown) = screen("keys", 0);
+    let g = ui.global::<Consulate>();
+    let mut two = keys();
+    two.keys.push(KeyView { key: "cd".repeat(16), desc: "press".to_string(), ..two.keys[0].clone() });
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(two.clone()), ..Views::default() });
+    assert_eq!(pane::revealing(KEY).as_deref(), Some("w"));
+    assert!(pane::revealing(&two.keys[1].key).is_none(), "one at a time");
+    g.invoke_open_form(4, two.keys[1].key.as_str().into());
+    let named = g.get_form_name();
+    give_out(&ui, "w", KEY, "invented");
+    assert!(g.get_secret_label().contains("shop"));
+    g.invoke_close_secret();
+    assert_eq!((g.get_form(), g.get_form_name()), (4, named));
+    assert!(g.get_form_name().contains("press"));
+}
+
+#[test]
+fn no_secret_is_lost_or_shown_in_another_republic() {
+    let (ui, _shown) = screen("keys", 0);
+    let g = ui.global::<Consulate>();
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
+    give_out(&ui, "w", KEY, "first");
+    give_out(&ui, "w", &"cd".repeat(16), "second");
+    assert_eq!(g.get_secret().as_str(), "first");
+    assert!(pane::revealing(KEY).is_none(), "the one on screen first");
+    pane::apply(&ui, &bundle(0, "w3"));
+    assert_eq!((g.get_secret().as_str(), g.get_secret_label().as_str()), ("", ""));
+    give_out(&ui, "w", &"ef".repeat(16), "third");
+    assert_eq!(g.get_secret(), "");
+    assert_eq!(ui.get_toast_text().as_str(), "A new API key waits in the republic it belongs to");
+    pane::apply(&ui, &bundle(0, "w"));
+    for secret in ["first", "second", "third"] {
+        assert_eq!(g.get_secret().as_str(), secret);
+        g.invoke_close_secret();
+    }
+    assert_eq!(g.get_secret(), "");
+}
+
 #[test]
 fn a_secret_leaves_the_model_with_its_dialog() {
     let (ui, _shown) = screen("keys", 0);
     let g = ui.global::<Consulate>();
     land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
-    pane::show_secret(&ui, Reply::ConsulateKey { key: KEY.to_string(), secret: KeyText("invented".into()) });
+    give_out(&ui, "w", KEY, "invented");
     settle();
     ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
     settle();
@@ -1037,6 +1148,140 @@ mod on_screen {
         land(&ui, Views { keys: Some(other), ..only_list(page(0, 0)) });
         super::super::press(&ui, Key::Return);
         assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+    }
+
+    /// The rows and counts of the question before are not the new one's.
+    #[test]
+    fn a_new_question_shows_nothing_of_the_one_before() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        g.invoke_turn(0);
+        land(&ui, only_list(page(0, 0)));
+        g.invoke_turn(1);
+        land(&ui, only_list(page(50, 1)));
+        assert_eq!(g.get_rows().row_count(), 50);
+        g.invoke_to_desk(1);
+        settle();
+        assert_eq!((g.get_rows().row_count(), g.get_empty()), (0, 1), "loading");
+        assert!(!g.get_counted() && !g.get_listed() && g.get_range() == "" && g.get_pages() == 1);
+        g.invoke_turn(1);
+        assert_eq!(pane::with(|st| st.query.page), 0, "no page is counted from the old one");
+        land(&ui, only_list(page(0, 0)));
+        assert!(g.get_rows().row_count() == 50 && g.get_counted());
+    }
+
+    #[test]
+    fn an_answer_from_before_the_question_changed_twice_does_not_land() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, only_list(page(0, 0)));
+        let old = pane::ask();
+        g.set_search("shop".into());
+        g.invoke_asked();
+        let _ = pane::ask();
+        g.set_search("".into());
+        g.invoke_asked();
+        let new = pane::ask();
+        pane::land(&ui, &old, only_list(list(vec![item_row(7, ItemState::Waiting, Tile::Waiting)], 0, 1)));
+        assert_ne!(g.get_rows().row_count(), 1);
+        pane::land(&ui, &new, only_list(list(vec![item_row(8, ItemState::Waiting, Tile::Waiting)], 0, 1)));
+        assert_eq!(g.get_rows().row_data(0).expect("row").id.as_str(), id(8));
+    }
+
+    #[test]
+    fn an_empty_view_that_was_not_read_anew_says_so() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        for desk in [1, 2, 0] {
+            g.invoke_to_desk(desk);
+            land(&ui, Views { keys: Some(keys()), ..only_list(list(Vec::new(), 0, 1)) });
+            assert!(g.get_empty() > 4);
+            land(&ui, failed(true, false, false));
+            assert!(text(&ui, "Could not be read") && g.get_empty() == 2, "{desk}");
+            super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Try again").next().expect("retry"));
+            settle();
+            assert_eq!(g.get_empty(), 1, "asked again, not nothing");
+        }
+    }
+
+    #[test]
+    fn an_open_request_the_search_does_not_find_says_so() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, only_list(page(0, 0)));
+        g.invoke_select(id(1).into());
+        land(&ui, with_item(page(0, 0), item_row(1, ItemState::Waiting, Tile::Waiting)));
+        assert_eq!(g.get_left(), "");
+        g.set_search("other".into());
+        g.invoke_asked();
+        let one = |n| list(vec![item_row(n, ItemState::Waiting, Tile::Waiting)], 0, 1);
+        land(&ui, with_item(one(2), item_row(1, ItemState::Waiting, Tile::Waiting)));
+        assert!(text(&ui, "Not in the current results: #00000001"), "{}", g.get_left());
+        land(&ui, with_item(list(Vec::new(), 0, 1), item_row(1, ItemState::Waiting, Tile::Waiting)));
+        assert!(text(&ui, "Not in the current results: #00000001"));
+        land(&ui, with_item(one(1), item_row(1, ItemState::Waiting, Tile::Waiting)));
+        assert_eq!(g.get_left(), "");
+        // it may be on another page
+        land(&ui, with_item(page(2, 0), item_row(1, ItemState::Waiting, Tile::Waiting)));
+        assert_eq!(g.get_left(), "");
+    }
+
+    /// The list of a comparison is open while another version comes in.
+    #[test]
+    fn a_version_that_comes_in_takes_no_ones_place_in_the_open_list() {
+        let (ui, _shown) = screen("requests", 0);
+        voting(&ui);
+        let g = ui.global::<Consulate>();
+        g.invoke_select(id(1).into());
+        land(&ui, two(false));
+        g.invoke_compare();
+        settle();
+        of_type(&ui, "AppDropdown").pop().expect("the second choice").invoke_accessible_expand_action();
+        settle();
+        let choice = |ui: &AppWindow| {
+            Handle::find_by_element_type_name(ui, "Rectangle")
+                .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::ListItem))
+                .filter(|e| e.accessible_label().is_some_and(|l| l.starts_with("Answer ")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(choice(&ui).len(), 2);
+        let mut more = two(false);
+        more.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item").versions.insert(1, version("v3", Role::Answer, Some("in between")));
+        land(&ui, more);
+        assert_eq!(choice(&ui).len(), 3);
+        choice(&ui)[1].invoke_accessible_default_action();
+        assert_eq!(pane::with(|st| st.pair.clone()), Some(["v1".to_string(), "v2".to_string()]));
+        // the new one can be chosen as well
+        g.invoke_compare_with(1, 2);
+        assert_eq!(pane::with(|st| st.pair.clone()), Some(["v1".to_string(), "v3".to_string()]));
+    }
+
+    /// Nothing scrolls sideways: every control ends inside its column.
+    #[test]
+    fn a_comparison_fits_the_narrowest_column() {
+        let (ui, _shown) = screen("requests", 1);
+        voting(&ui);
+        let g = ui.global::<Consulate>();
+        g.invoke_select(id(1).into());
+        let mut many = full();
+        let i = many.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item");
+        i.versions.extend((3..15).map(|n| version(&format!("v{n}"), Role::Answer, Some("noch eine"))));
+        land(&ui, many);
+        g.invoke_pick_version("v14".into());
+        g.invoke_compare();
+        for (scale, from) in [(1.0, 1100), (1.5, 1650)] {
+            let narrow = (from..from + 600).step_by(20).find(|w| {
+                sized(&ui, *w, 900, scale);
+                of_type(&ui, "Grip").len() == 2
+            });
+            let w = narrow.expect("three columns") as f32;
+            let left = of_type(&ui, "Grip").iter().map(|g| g.absolute_position().x).fold(0.0, f32::max);
+            for label in ["Vergleich beenden", "Anzeigen: Antwort 13", "Anzeigen: Antwort 14"] {
+                let e = Handle::find_by_accessible_label(&ui, label).find(|e| e.size().width > 0.0).unwrap_or_else(|| panic!("{label} at {w}"));
+                let (x, right) = (e.absolute_position().x, e.absolute_position().x + e.size().width);
+                assert!(x > left && right <= w, "{label} ends at {right} of {w}");
+            }
+        }
     }
 
     /// The vote may come up right where "Show" was clicked.

@@ -76,12 +76,27 @@ impl ConsulateUi {
         let Some(at) = self.version.as_deref().and_then(|v| self.version_index(v)) else { return };
         let Some(versions) = self.item.as_ref().map(|i| &i.versions).filter(|v| v.len() > 1) else { return };
         let (a, b) = if at == 0 { (0, 1) } else { (at - 1, at) };
-        self.pair = Some([versions[a].version.clone(), versions[b].version.clone()]);
+        let pair = [versions[a].version.clone(), versions[b].version.clone()];
+        self.pair_ids = versions.iter().map(|v| v.version.clone()).collect();
+        self.pair = Some(pair);
     }
 
-    /// Take the version at `at` as side 0 or 1.
+    /// What can be compared: the ids and their names.
+    pub(crate) fn pair_names(&mut self) -> Vec<String> {
+        if self.pair.is_none() {
+            return Vec::new();
+        }
+        let versions = self.item.iter().flat_map(|i| &i.versions);
+        let new: Vec<_> = versions.map(|v| &v.version).filter(|v| !self.pair_ids.contains(v)).cloned().collect();
+        self.pair_ids.extend(new);
+        let rows = self.version_rows();
+        let name = |id: &String| rows.iter().find(|r| r.id == id).map_or_else(|| "-".to_string(), |r| format!("{} · {}", r.name, r.by));
+        self.pair_ids.iter().map(name).collect()
+    }
+
+    /// Take the version at `at` of [`Self::pair_names`] as side 0 or 1.
     pub(crate) fn compare_with(&mut self, side: usize, at: usize) {
-        let id = self.item.as_ref().and_then(|i| i.versions.get(at)).map(|v| v.version.clone());
+        let id = self.pair_ids.get(at).filter(|id| self.version_index(id).is_some()).cloned();
         if let (Some(slot), Some(id)) = (self.pair.as_mut().and_then(|p| p.get_mut(side)), id) {
             *slot = id;
         }

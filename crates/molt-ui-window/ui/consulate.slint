@@ -399,6 +399,15 @@ component DiffLines inherits VerticalLayout {
     }
 }
 
+component ShowWhole inherits HorizontalLayout {
+    in property <ConsulateVersionRow> v;
+    alignment: start;
+    AppButton {
+        label: Strings.cs-show + ": " + root.v.name;
+        clicked => { Consulate.pick-version(root.v.id); }
+    }
+}
+
 // Two versions, for reading only: no vote stands beside them.
 component CompareColumn inherits Column {
     title: Strings.cs-compare;
@@ -418,19 +427,14 @@ component CompareColumn inherits Column {
     }
     HorizontalLayout {
         alignment: start;
-        spacing: 8px;
         AppButton {
             label: Strings.cs-compare-end;
             clicked => { Consulate.close-compare(); }
         }
-        // the whole of each, as it was written
-        for v[i] in Consulate.versions: HorizontalLayout {
-            if i == Consulate.cmp-a || i == Consulate.cmp-b: AppButton {
-                label: Strings.cs-show + ": " + v.name;
-                clicked => { Consulate.pick-version(v.id); }
-            }
-        }
     }
+    // the whole of each, as it was written
+    ShowWhole { v: Consulate.cmp-one; }
+    ShowWhole { v: Consulate.cmp-two; }
     if Consulate.cmp-loading: Banner { text: Strings.cs-loading; font-size: Theme.fs-cap; }
     if !Consulate.cmp-loading && Consulate.cmp-same: VaultNote { text: Strings.cs-same; }
     if Consulate.cmp-cut: Banner { text: Strings.cs-cut; font-size: Theme.fs-cap; }
@@ -1079,6 +1083,12 @@ component RequestsView inherits VerticalLayout {
                 at <=> Consulate.detail-y;
                 pad: 14px;
                 if Consulate.left != "": Banner { text: Consulate.left; font-size: Theme.fs-cap; }
+                if Consulate.item-stale: EmptyView {
+                    padding: 0px;
+                    text: Strings.cm-stale;
+                    action: Strings.cm-retry;
+                    acted => { Consulate.retry(); }
+                }
                 if Consulate.gone: VaultNote { text: Strings.cs-expired; }
                 if Consulate.selected == "" && Consulate.rows.length > 0: VaultNote { text: Strings.cs-choose; }
                 if Consulate.selected != "" && !Consulate.present && !Consulate.gone: EmptyView {
@@ -1414,14 +1424,14 @@ export component ConsulateDialogs inherits Rectangle {
         body: Strings.cs-release-body;
         confirm-label: Strings.cs-release-btn;
         confirm-enabled: !Consulate.busy;
-        dismissed => { Consulate.release-ask = ""; }
+        dismissed => { Consulate.close-release(); }
         confirmed => { Consulate.confirm-release(); }
     }
     // only its button closes it: a click beside it would lose the secret
     if Consulate.secret != "": ConfirmModal {
         dialog-width: 560px;
         fixed-warning: Strings.cs-once;
-        title: Consulate.form-name;
+        title: Consulate.secret-label;
         cancel-label: "";
         alt-label: Strings.vt-copy;
         confirm-label: Strings.cs-close;

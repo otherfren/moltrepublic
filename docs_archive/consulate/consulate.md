@@ -616,7 +616,13 @@ Sample data:
 - **Missing data** is never shown as nothing: loading, not readable (with a
   retry), not synchronised, no hits (with a reset that keeps the order), and
   only then the empty view and its next step. A failed refresh keeps the rows
-  and says they are old.
+  and says they are old; an empty view then reads as not readable. Rows, counts
+  and pages appear only with the answer to the question on screen. Details that
+  could not be read anew say so, count as hidden from agents and offer neither
+  release nor another check.
+- **Dialogs.** An answer closes only the opening it was sent from, and only if
+  nothing was typed since. A new secret has a dialog of its own, in its own
+  republic; it waits there, while the program runs, until it was closed.
 - **Side by side.** Where list, request and answer each have their least width
   (310, 370 and 464 px at normal font size, growing with it) they stand in
   three columns, else the details lie below the list. Selection, version, draft
@@ -638,10 +644,12 @@ Sample data:
 - **Versions** are a list with kind, author, state and whether this seat's vote
   is missing; a choice brings its vote. Votes on no version stand apart. Two
   versions can be compared line by line, text and JSON apart; no vote is
-  offered meanwhile. A long comparison is cut and says so.
+  offered meanwhile. A long comparison is cut and says so. A version that comes
+  in meanwhile goes to the end of the choice.
 - **Discussion and vote** show the exact proposal, votes with reasons and the
   threshold. "Back to list" and Esc restore filter, sort, page, scroll,
   selection and focus; if the request left the filter, a short note says why.
+  A search says so only where all its hits fit on one page.
 - **States to show:** not synchronised (voting paused), seats online and needed,
   files pending, file not available, expired, paused.
 

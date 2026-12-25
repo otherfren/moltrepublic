@@ -2459,6 +2459,9 @@ lexicon! {
     cs_jump_back: "Previous view", "Vorherige Ansicht";
     cs_valid: "Valid", "Gültig";
     cs_way: "Direction", "Richtung";
+    cs_not_found: "Not in the current results: {}", "Nicht in den aktuellen Treffern: {}";
+    cs_ck_unknown: "Check not known - counts as hidden from agents", "Prüfung nicht bekannt - gilt als für Agenten verborgen";
+    cs_secret_waits: "A new API key waits in the republic it belongs to", "Ein neuer API-Key wartet in seiner Republik";
     cs_changed: "Changed meanwhile - nothing was sent", "Inzwischen geändert - nichts gesendet";
     cs_none_mine: "Nothing needs you right now", "Aktuell ist keine Aktion von dir nötig";
     cs_none_closed: "Nothing is closed yet", "Noch nichts abgeschlossen";

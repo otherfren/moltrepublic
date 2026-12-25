@@ -3,7 +3,7 @@
 //! to rows, the selected entry and the key cards. Pure; the window wiring is
 //! `actions/consulate.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::check::CheckState;
 use molt_core::consulate::client::{ExternalAnswer, ExternalStatus};
@@ -15,6 +15,7 @@ use molt_core::ext_store::Role;
 use molt_core::{MoltError, ProposalState};
 use serde_json::Value;
 
+use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::ProposalRowData;
@@ -103,6 +104,8 @@ pub(crate) struct ConsulateUi {
     pub(crate) item: Option<ItemView>,
     pub(crate) gone: bool,
     pub(crate) keys: Option<KeysView>,
+    /// Asked again after a read that failed.
+    pub(crate) retrying: bool,
     /// The open cards of the surface.
     pub(crate) pending: Vec<ProposalRowData>,
     pub(crate) threshold: usize,
@@ -115,6 +118,9 @@ pub(crate) struct ConsulateUi {
     pub(crate) picked: bool,
     /// The two versions being compared.
     pub(crate) pair: Option<[String; 2]>,
+    /// The versions to choose from: a later one goes to the end, so that no
+    /// place in an open list changes its meaning.
+    pub(crate) pair_ids: Vec<String>,
     pub(crate) comparison: Option<versions::Comparison>,
     /// Where the list and the details go back to once the rows are here.
     pub(crate) scroll: Option<(f32, f32)>,
@@ -125,6 +131,20 @@ pub(crate) struct ConsulateUi {
     /// What the open dialog writes about, and its key choice.
     pub(crate) about: String,
     pub(crate) send_ids: Vec<String>,
+    pub(crate) dialogs: Dialogs,
+    /// Keys whose secret was asked for.
+    pub(crate) revealing: BTreeSet<String>,
+    /// Secrets not acknowledged yet, of every republic; the first of this one
+    /// is on screen.
+    pub(crate) secrets: Vec<Secret>,
+}
+
+/// A secret the engine gave out; it does so once.
+pub(crate) struct Secret {
+    pub(crate) workspace: String,
+    /// The key's short id and name.
+    pub(crate) label: String,
+    pub(crate) secret: molt_core::consulate::KeyText,
 }
 
 /// Text from outside, or from another seat, as the window may draw it:
@@ -499,8 +519,20 @@ impl ConsulateUi {
             asked: self.asked,
             landed: self.asked,
             places: std::mem::take(&mut self.places),
+            dialogs: std::mem::take(&mut self.dialogs),
+            secrets: std::mem::take(&mut self.secrets),
             ..ConsulateUi::default()
         };
+        true
+    }
+
+    /// Another question: what was asked before it lands no more, even if the
+    /// member comes back to it.
+    pub(crate) fn want(&mut self, query: ListQuery) -> bool {
+        if self.query == query {
+            return false;
+        }
+        (self.query, self.landed, self.failed.list) = (query, self.asked, false);
         true
     }
 
@@ -519,7 +551,7 @@ impl ConsulateUi {
         if gen <= self.landed || *query != self.query {
             return false;
         }
-        self.landed = gen;
+        (self.landed, self.retrying) = (gen, false);
         self.failed.list = v.failed.list;
         if let Some(list) = v.list {
             (self.list, self.listed) = (Some(list), query.clone());
@@ -556,19 +588,34 @@ impl ConsulateUi {
         self.list.is_some() && self.listed == self.query
     }
 
+    fn missing(&self) -> Empty {
+        if self.failed.list && !self.retrying { Empty::Failed } else { Empty::Loading }
+    }
+
+    /// The list, if it answers what is asked now.
+    pub(crate) fn answer(&self) -> Option<&ListView> {
+        self.list.as_ref().filter(|_| self.answered())
+    }
+
+    /// The details are those of an earlier read: what they say of the check
+    /// may no longer hold.
+    pub(crate) fn outdated(&self) -> bool {
+        self.failed.item && self.item.is_some()
+    }
+
     pub(crate) fn empty(&self) -> Empty {
         let Some(list) = self.list.as_ref() else {
-            return if self.failed.list { Empty::Failed } else { Empty::Loading };
+            return self.missing();
         };
-        if !self.answered() && self.failed.list {
-            return Empty::Failed;
+        if !self.answered() {
+            return self.missing();
         }
         if !list.rows.is_empty() {
             return Empty::No;
         }
         let q = &self.query;
-        if !self.answered() {
-            Empty::Loading
+        if self.failed.list {
+            self.missing()
         } else if !list.synced {
             Empty::Behind
         } else if narrow(q) || q.key.is_some() || q.direction.is_some() || !q.search.trim().is_empty() {
@@ -706,10 +753,41 @@ impl ConsulateUi {
         answer.is_some_and(|v| any_hides([&v.text, &v.json]))
     }
 
+    /// The search is the engine's: its word on an entry is only known where
+    /// one page holds every hit.
+    fn not_found(&self, id: &str) -> bool {
+        let all = |v: &&ListView| v.pages <= 1 && !self.failed.list;
+        !self.query.search.trim().is_empty() && self.answer().filter(all).is_some_and(|v| v.rows.iter().all(|r| r.id != id))
+    }
+
+    /// The selected entry's row. Outdated, it counts as withheld and offers
+    /// no word on the check.
+    pub(crate) fn item_row(&self) -> ConsulateRow {
+        let Some(i) = self.item.as_ref() else { return ConsulateRow::default() };
+        let l = self.lex();
+        let mut r = row(&l, &i.row, self.threshold);
+        if self.outdated() && !r.outgoing {
+            (r.check, r.unseen, r.may_release, r.may_check_again) = (l.cs_ck_unknown.into(), true, false, false);
+        }
+        r
+    }
+
+    /// The selected request, if a member's word on its check is asked for.
+    pub(crate) fn undecided(&self) -> Option<String> {
+        let row = &self.item.as_ref().filter(|_| !self.outdated())?.row;
+        asks_member(row).then(|| row.id.clone())
+    }
+
+    /// The secret to show: of this republic, the oldest.
+    pub(crate) fn secret(&self) -> Option<&Secret> {
+        self.secrets.iter().find(|s| s.workspace == self.workspace)
+    }
+
     /// The note once the selected entry left the filter.
     pub(crate) fn left(&self) -> String {
         match self.item.as_ref() {
             Some(i) if !in_filter(&self.query, i) => fill(self.lex().cs_left, &short(&i.row.id)),
+            Some(i) if self.not_found(&i.row.id) => fill(self.lex().cs_not_found, &short(&i.row.id)),
             _ => String::new(),
         }
     }

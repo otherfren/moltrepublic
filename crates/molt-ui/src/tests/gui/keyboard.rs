@@ -333,6 +333,7 @@ fn a_pane_title_stands_level_with_the_controls_beside_it() {
     wait(300);
     let mid = |e: &Handle| e.absolute_position().y + e.size().height / 2.0;
     let title = Handle::find_by_element_id(&ui, "PaneHeader::ph-title").next().expect("the title");
-    let button = Handle::find_by_accessible_label(&ui, "Propose message…").next().expect("the button");
+    let label = format!("{}…", ui.global::<Strings>().get_cs_new_message());
+    let button = Handle::find_by_accessible_label(&ui, &label).next().expect("the button");
     assert!((mid(&title) - mid(&button)).abs() <= 1.0, "{} {}", mid(&title), mid(&button));
 }

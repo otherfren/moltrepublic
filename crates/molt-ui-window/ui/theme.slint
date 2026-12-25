@@ -2670,6 +2670,9 @@ export global Strings {
     in property <string> cs-seen-note;
     in property <string> cs-ck-off;
     in property <string> cs-choose;
+    in property <string> cs-not-found;
+    in property <string> cs-ck-unknown;
+    in property <string> cs-secret-waits;
     in property <string> cs-changed;
     in property <string> cs-none-mine;
     in property <string> cs-none-closed;
@@ -3278,6 +3281,7 @@ export global Consulate {
     in-out property <string> release;
     // the request whose release is being confirmed
     in-out property <string> release-ask;
+    in-out property <bool> item-stale; // the details are of an earlier read
     in-out property <string> version-line;
     in-out property <string> version-by;
     in-out property <string> version-state;
@@ -3294,6 +3298,8 @@ export global Consulate {
     in-out property <[string]> cmp-names;
     in-out property <int> cmp-a;
     in-out property <int> cmp-b;
+    in-out property <ConsulateVersionRow> cmp-one; // the two chosen: id and name
+    in-out property <ConsulateVersionRow> cmp-two;
     in-out property <bool> cmp-loading;
     in-out property <bool> cmp-same;
     in-out property <bool> cmp-cut;
@@ -3346,6 +3352,7 @@ export global Consulate {
     in-out property <bool> form-bad;
     // shown once; empty as soon as its dialog closes
     in-out property <string> secret;
+    in-out property <string> secret-label; // whose it is
 
     callback refresh();
     callback asked(); // the filter, the search or the order changed
@@ -3356,6 +3363,7 @@ export global Consulate {
     callback sort-by(string);
     callback turn(int);
     callback select(string);
+    callback close-release();
     callback step-row(int); // select the next (1) or the one before (-1)
     callback pick-version(string);
     callback show-vote(string /* on that version, "" = as shown */);

@@ -3202,7 +3202,7 @@ export component AppWindow inherits Window {
         } else if (Consulate.secret != "") {
             // only its button closes it: it cannot be shown again
         } else if (Consulate.release-ask != "") {
-            Consulate.release-ask = "";
+            Consulate.close-release();
         } else if (Consulate.compose != 0) {
             Consulate.close-compose();
         } else if (Consulate.form != 0) {

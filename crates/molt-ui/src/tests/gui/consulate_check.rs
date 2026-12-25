@@ -12,6 +12,7 @@ use super::consulate::{land, only_list, screen, with_item};
 use super::wake::wake_node;
 use super::*;
 use crate::settings::{apply_settings_fields, check_warning, form_draft, save_draft, settings_draft_differs};
+use crate::consulate::{Failed, Views};
 use crate::Consulate;
 
 type Handle = i_slint_backend_testing::ElementHandle;
@@ -103,6 +104,42 @@ fn a_release_asked_for_a_request_that_changed_is_not_sent() {
     assert_eq!(ui.get_toast_text().as_str(), "Changed meanwhile - nothing was sent");
     press(&ui, slint::platform::Key::Return);
     assert_eq!(done.get(), 0);
+}
+
+/// Details that were not read anew say nothing of the check, and nothing is
+/// decided on them.
+#[test]
+fn outdated_details_never_count_as_passed_and_release_nothing() {
+    let not_read = |check| {
+        let mut row = item_row(1, ItemState::Waiting, Tile::Waiting);
+        row.check = Some(check);
+        Views { failed: Failed { item: true, ..Failed::default() }, ..only_list(list(vec![row], 0, 1)) }
+    };
+    for (lang, passed, unknown, stale, release) in [
+        (0, "Automatic check passed", "Check not known - counts as hidden from agents", "Not up to date - reading failed", "Release for my agent"),
+        (1, "Automatische Prüfung bestanden", "Prüfung nicht bekannt - gilt als für Agenten verborgen", "Nicht aktuell - Abruf fehlgeschlagen", "Für meinen Agenten freigeben"),
+    ] {
+        let (ui, _shown) = stands(lang, Some(CheckState::Ok), false);
+        let g = ui.global::<Consulate>();
+        land(&ui, not_read(CheckState::Waiting));
+        let got = texts(&ui);
+        assert!(!got.iter().any(|t| t.contains(passed)), "{got:?}");
+        assert!(got.iter().any(|t| t == unknown) && got.iter().any(|t| t == stale), "{got:?}");
+        // asked again: still not known
+        g.invoke_retry();
+        assert!(!texts(&ui).iter().any(|t| t.contains(passed)));
+
+        put(&ui, Some(CheckState::Rejected), false, ItemState::Waiting);
+        click(&ui, &button(&ui, release).expect("the button"));
+        assert_eq!(g.get_release_ask().as_str(), id(1));
+        land(&ui, not_read(CheckState::Ok));
+        assert_eq!(g.get_release_ask(), "");
+        assert!(button(&ui, release).is_none());
+        g.invoke_ask_release();
+        assert_eq!(g.get_release_ask(), "");
+        put(&ui, Some(CheckState::Rejected), false, ItemState::Waiting);
+        assert!(button(&ui, release).is_some() && !texts(&ui).iter().any(|t| t == stale));
+    }
 }
 
 /// A message of the DAO about such a request is no client's text itself.
