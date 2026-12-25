@@ -149,18 +149,22 @@ component Details inherits VerticalLayout {
             label: Strings.dp-reply;
             primary: true;
             enabled: Diplomacy.can-reply && Diplomacy.synced;
+            target: Diplomacy.item.id;
             clicked => { Diplomacy.open-form(13, Diplomacy.item.id); }
         }
         if Diplomacy.can-cancel: AppButton {
             label: Strings.dp-take-back;
+            target: Diplomacy.item.id;
             clicked => { Diplomacy.open-form(14, Diplomacy.item.id); }
         }
         if !Diplomacy.history: AppButton {
             label: Strings.dp-history;
+            target: Diplomacy.item.id;
             clicked => { Diplomacy.open-history("", Diplomacy.item.id); }
         }
         if Diplomacy.answers != "": AppButton {
             label: Strings.dp-show-original;
+            target: Diplomacy.item.id;
             clicked => { Diplomacy.open-history("", Diplomacy.answers); }
         }
     }
@@ -456,27 +460,33 @@ component PartnerDetails inherits VerticalLayout {
         if Diplomacy.can-verify: AppButton {
             label: Diplomacy.partner.draft ? Strings.dp-propose-contact : Strings.dp-verify;
             primary: true;
+            target: Diplomacy.partner.id + (Diplomacy.partner.draft ? "+" : "");
             clicked => { Diplomacy.open-form(Diplomacy.partner.draft ? 2 : 3, Diplomacy.partner.id); }
         }
         if Diplomacy.can-write: AppButton {
             label: Strings.dp-new-message;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.open-form(13, Diplomacy.partner.id); }
         }
         if !Diplomacy.partner.draft: AppButton {
             label: Strings.dp-history;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.open-history(Diplomacy.partner.id, ""); }
         }
         if Diplomacy.can-limit: AppButton {
             label: Strings.dp-limit;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.open-form(4, Diplomacy.partner.id); }
         }
         if Diplomacy.can-end && !Diplomacy.many-prints: AppButton {
             label: Strings.dp-end;
             primary: Diplomacy.must-end;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
         if Diplomacy.can-purge: AppButton {
             label: Strings.dp-delete;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.open-form(6, Diplomacy.partner.id); }
         }
     }
@@ -498,6 +508,7 @@ component PartnerDetails inherits VerticalLayout {
         alignment: start;
         AppButton {
             label: Strings.dp-end;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
     }
@@ -668,6 +679,7 @@ component OurPane inherits PanePanel {
             spacing: 8px;
             AppButton {
                 label: Diplomacy.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
+                target: Diplomacy.mode;
                 clicked => { Diplomacy.set-mode(Diplomacy.mode == 2 ? 1 : 2); }
             }
             AppButton {

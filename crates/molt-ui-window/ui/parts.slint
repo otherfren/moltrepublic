@@ -1028,11 +1028,8 @@ export component ChatRow inherits Rectangle {
             spacing: 4px;
             for g in root.line.segs: VerticalLayout {
                 if !g.code: TextInput {
-                    changed has-focus => {
-                        if (self.has-focus) {
-                            KeyFocus.held = false;
-                        }
-                    }
+                    property <int> echo: self.has-focus ? KeyFocus.ping : -1;
+                    changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
                     text: g.text;
                     read-only: true;
                     single-line: false;
@@ -1049,11 +1046,8 @@ export component ChatRow inherits Rectangle {
             }
         }
         if root.line.deleted-by == "" && root.line.segs.length == 0 && !(root.line.has-file && root.line.text == ""): TextInput {
-            changed has-focus => {
-                if (self.has-focus) {
-                    KeyFocus.held = false;
-                }
-            }
+            property <int> echo: self.has-focus ? KeyFocus.ping : -1;
+            changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
             text: root.line.text;
             read-only: true;
             single-line: false;
@@ -1926,6 +1920,7 @@ export component DecisionTable inherits Rectangle {
                             emoji: "💬";
                             tooltip: Strings.pc-discuss;
                             tooltip-left: true;
+                            target: r.id;
                             clicked => {
                                 root.discuss(r.id);
                             }
@@ -1938,6 +1933,7 @@ export component DecisionTable inherits Rectangle {
                             emoji: "⤵️";
                             tooltip: Strings.mem-rescue;
                             tooltip-left: true;
+                            target: r.proposed;
                             clicked => {
                                 root.rescue(r.proposed);
                             }
@@ -2058,6 +2054,7 @@ export component ProposalCard inherits Rectangle {
                 pad: 8px;
                 emoji: "👁️";
                 label: Strings.pc-show-patch;
+                target: root.p.id;
                 clicked => {
                     root.view-patch();
                 }
@@ -2313,6 +2310,7 @@ export component ProposalCard inherits Rectangle {
                     pad: 0px;
                     emoji: "💾";
                     tooltip: Strings.pc-img-save;
+                    target: root.p.id;
                     clicked => {
                         root.save-image();
                     }
@@ -2473,6 +2471,7 @@ export component ProposalCard inherits Rectangle {
                 label: Strings.mv-approve;
                 primary: true;
                 enabled: root.p.my-vote == 0 && root.p.blocked == "";
+                target: root.p.id;
                 clicked => {
                     root.approve();
                 }
@@ -2504,6 +2503,7 @@ export component ProposalCard inherits Rectangle {
             if !root.read-only && root.p.can-override: AppButton {
                 emoji: "⚠️";
                 label: Strings.pc-override-hold;
+                target: root.p.id;
                 clicked => {
                     root.override-hold();
                 }
@@ -2512,6 +2512,7 @@ export component ProposalCard inherits Rectangle {
                 emoji: "👎";
                 label: Strings.mv-decline;
                 enabled: root.p.my-vote != 2;
+                target: root.p.id;
                 clicked => {
                     root.decline();
                 }
@@ -2522,6 +2523,7 @@ export component ProposalCard inherits Rectangle {
                 && (root.read-only || root.p.superseded): AppButton {
                 emoji: "⤵️";
                 label: Strings.mem-rescue;
+                target: root.p.id;
                 clicked => {
                     root.rescue-patch();
                 }
@@ -2529,6 +2531,7 @@ export component ProposalCard inherits Rectangle {
             if !root.read-only && root.p.board-op: AppButton {
                 emoji: "📋";
                 label: Strings.bd-on-board;
+                target: root.p.id;
                 clicked => {
                     root.show-board();
                 }
@@ -2536,6 +2539,7 @@ export component ProposalCard inherits Rectangle {
             if root.p.request != "" && !root.request-shown: AppButton {
                 emoji: "📨";
                 label: root.p.dip-op ? Strings.dp-open : Strings.cs-open-request;
+                target: root.p.id;
                 clicked => {
                     root.open-request();
                 }
@@ -2545,6 +2549,7 @@ export component ProposalCard inherits Rectangle {
             if !root.read-only && root.p.mine: AppButton {
                 emoji: "↩️";
                 label: Strings.pc-withdraw;
+                target: root.p.id;
                 clicked => {
                     root.withdraw();
                 }
@@ -2552,6 +2557,7 @@ export component ProposalCard inherits Rectangle {
             if !root.compact: AppButton {
                 emoji: "💬";
                 label: root.p.unread > 0 ? "\{Strings.pc-discuss} (\{root.p.unread})" : Strings.pc-discuss;
+                target: root.p.id;
                 clicked => {
                     root.discuss();
                 }
@@ -3389,8 +3395,10 @@ export component BusyModal inherits Rectangle {
         }
     }
     property <int> reclaim: KeyFocus.reclaim;
-    changed reclaim => { bm-kb.focus(); }
-    init => { bm-kb.focus(); }
+    // see ConfirmModal
+    in property <int> level;
+    changed reclaim => { if (root.level == KeyFocus.level) { bm-kb.focus(); } }
+    init => { if (root.level >= KeyFocus.level) { bm-kb.focus(); } }
     bm-card := Rectangle {
         // scaled with the fonts, never wider than the window
         width: min(root.dialog-width * Theme.ui-scale, root.width - 48px);

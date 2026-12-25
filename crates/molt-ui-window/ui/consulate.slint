@@ -260,11 +260,13 @@ component RequestColumn inherits Column {
         if Consulate.item.may-check-again: AppButton {
             label: Strings.cs-check-again;
             enabled: !Consulate.busy;
+            target: Consulate.item.id;
             clicked => { Consulate.check-again(); }
         }
         AppButton {
             label: Strings.cs-release-btn;
             enabled: !Consulate.busy;
+            target: Consulate.item.id;
             clicked => { Consulate.ask-release(); }
         }
     }
@@ -288,6 +290,7 @@ component AnswerColumn inherits Column {
             pad: 10px;
             label: "‹";
             enabled: Consulate.version-prev;
+            target: Consulate.item.id;
             clicked => { Consulate.version(-1); }
         }
         AppButton {
@@ -295,6 +298,7 @@ component AnswerColumn inherits Column {
             pad: 10px;
             label: "›";
             enabled: Consulate.version-next;
+            target: Consulate.item.id;
             clicked => { Consulate.version(1); }
         }
     }
@@ -357,11 +361,13 @@ component Details inherits VerticalLayout {
         AppButton {
             emoji: "💬";
             label: Strings.cs-st-discussion;
+            target: Consulate.item.id;
             clicked => { Consulate.discuss(); }
         }
         if !Consulate.item.outgoing: AppButton {
             label: Strings.cs-follow-up;
             enabled: Consulate.synced;
+            target: Consulate.item.id;
             clicked => { Consulate.follow-up(); }
         }
         if !Consulate.item.outgoing: AppButton {
@@ -377,16 +383,19 @@ component Details inherits VerticalLayout {
             label: Strings.cs-propose-answer;
             primary: true;
             enabled: Consulate.synced;
+            target: Consulate.item.id;
             clicked => { Consulate.write(1); }
         }
         AppButton {
             label: Strings.cs-propose-approach;
             enabled: Consulate.synced;
+            target: Consulate.item.id;
             clicked => { Consulate.write(2); }
         }
         AppButton {
             label: Strings.cs-discard;
             enabled: Consulate.synced;
+            target: Consulate.item.id;
             clicked => { Consulate.write(4); }
         }
     }
@@ -679,18 +688,22 @@ component KeyCard inherits Rectangle {
             if root.k.to-reveal: AppButton {
                 label: Strings.cs-reveal;
                 primary: true;
+                target: root.k.id;
                 clicked => { Consulate.reveal(root.k.id); }
             }
             AppButton {
                 label: Strings.cs-edit;
+                target: root.k.id;
                 clicked => { Consulate.open-form(2, root.k.id); }
             }
             AppButton {
                 label: Strings.cs-renew-short;
+                target: root.k.id;
                 clicked => { Consulate.open-form(3, root.k.id); }
             }
             AppButton {
                 label: Strings.cs-revoke-short;
+                target: root.k.id;
                 clicked => { Consulate.open-form(4, root.k.id); }
             }
         }
@@ -732,6 +745,7 @@ component KeysPane inherits VerticalLayout {
             }
             AppButton {
                 label: Consulate.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
+                target: Consulate.mode;
                 clicked => { Consulate.set-mode(Consulate.mode == 2 ? 1 : 2); }
             }
             AppButton {
