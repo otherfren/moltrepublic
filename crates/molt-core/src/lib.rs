@@ -11435,6 +11435,9 @@ pub enum MoltError {
     /// The named workspace is not in the local list.
     #[error("unknown workspace `{0}`")]
     UnknownWorkspace(String),
+    /// The command was meant for a workspace that is not the open one.
+    #[error("another republic is open")]
+    OtherWorkspace,
     /// The workspace is already open (locally or by another process).
     #[error("workspace is busy: {0}")]
     WorkspaceBusy(String),
