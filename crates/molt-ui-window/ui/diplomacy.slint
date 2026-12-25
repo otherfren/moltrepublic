@@ -686,6 +686,7 @@ component VoteOpen inherits VerticalLayout {
     Actions {
         AppButton {
             label: Strings.dp-open-votes;
+            target: Diplomacy.partner.id;
             clicked => { Diplomacy.step("vote"); }
         }
     }
