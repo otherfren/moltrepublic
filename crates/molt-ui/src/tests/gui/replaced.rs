@@ -37,7 +37,8 @@ fn a_mouse_press_votes_only_on_the_proposal_it_went_down_on() {
 #[test]
 fn a_press_right_after_the_change_does_not_count() {
     let (ui, _shown) = window(AppScreen::Main, (1200, 800));
-    let rows = surface(&ui, "organization", "pending", vec![card(1)]);
+    let rows = ModelRc::from(surface(&ui, "organization", "pending", vec![card(1)]));
+    let put = |c| crate::models::sync_model(&rows, vec![c], crate::models::proposal_row_eq, |_| panic!("in place"));
     let (votes, v) = counter();
     ui.on_approve(move |id| v.set(id as u32));
     let at = middle(&labeled(&ui, "Approve"));
@@ -45,19 +46,59 @@ fn a_press_right_after_the_change_does_not_count() {
     // the pointer arrives
     button_at(&ui, at, true);
     wait(50);
-    rows.set_row_data(0, card(2));
+    put(card(2));
     button_at(&ui, at, false);
     assert_eq!(votes.get(), 0, "held back");
     wait(400);
-    rows.set_row_data(0, card(3));
+    put(card(3));
     wait(150);
     click(&ui, &labeled(&ui, "Approve"));
     assert_eq!(votes.get(), 0, "just changed");
     wait(400);
     // only the wording changes
-    rows.set_row_data(0, ProposalRow { text: "said otherwise".into(), ..card(3) });
+    put(ProposalRow { text: "said otherwise".into(), ..card(3) });
     click(&ui, &labeled(&ui, "Approve"));
     assert_eq!(votes.replace(0), 3, "the same proposal");
+}
+
+/// A clock that always goes wakes every button ten times a second.
+#[test]
+fn the_clock_of_the_targets_rests_when_nothing_changes() {
+    let (ui, _shown) = window(AppScreen::Main, (1200, 800));
+    let rows = ModelRc::from(surface(&ui, "organization", "pending", vec![card(1)]));
+    let put = |c| crate::models::sync_model(&rows, vec![c], crate::models::proposal_row_eq, |_| panic!("in place"));
+    let ticks = |ms: u64| {
+        let before = ui.get_target_clock();
+        (0..ms / 50).for_each(|_| wait(50));
+        ui.get_target_clock() - before
+    };
+    ticks(1000);
+    assert_eq!(ticks(3000), 0, "idle");
+    put(card(2));
+    assert_eq!((ticks(1000), ticks(3000)), (5, 0), "a row became another");
+    put(card(2));
+    assert_eq!(ticks(1000), 0, "the same row again");
+    ui.global::<WikiState>().set_shown_ws("b".into());
+    assert_eq!((ticks(1000), ticks(3000)), (5, 0), "another republic");
+}
+
+/// What a target names of a global wakes the clock.
+#[test]
+fn the_clock_knows_every_global_a_target_names() {
+    let sources = super::keyboard::slint_sources();
+    let app = &sources.iter().find(|(f, _)| f == "app.slint").expect("app").1;
+    let aims = app.split_once("property <string> aims:").and_then(|(_, a)| a.split_once(';')).expect("aims").0;
+    let mut seen = 0;
+    for (file, src) in &sources {
+        for line in src.lines().filter(|l| l.trim_start().starts_with("target: ")) {
+            for word in line.split(|c: char| !(c.is_alphanumeric() || "-.".contains(c))) {
+                let global = ["Consulate.", "Diplomacy.", "Board.", "Purse.", "WikiState.", "root.selected-"].iter().any(|g| word.starts_with(g));
+                seen += usize::from(global);
+                assert!(!global || aims.contains(word), "{file}: {word}");
+            }
+        }
+    }
+    assert!(seen > 30, "{seen}");
 }
 
 #[test]

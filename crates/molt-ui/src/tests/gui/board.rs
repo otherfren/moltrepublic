@@ -1840,6 +1840,7 @@ fn execution_starts_in_priority_and_closure_needs_a_draft() {
     assert_eq!(of(&ui, "PriorityRow", "t2").len(), 1);
     click(&ui, &of(&ui, "PriorityRow", "t2")[0]);
     assert!(buttons(&ui, "Close as done").is_empty());
+    targets_settled();
     click(&ui, &buttons(&ui, "Edit")[0]);
     assert!(buttons(&ui, "Close as done").is_empty(), "await the engine's offer");
     land_dry_run(&ui, &view_packages());

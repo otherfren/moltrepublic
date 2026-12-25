@@ -119,6 +119,7 @@ impl Drop for Shown {
 /// Show `ui` on the testing backend; the returned guard hides it again
 /// when the test is done with it. The ONLY way a GUI test shows a window.
 fn show_headless(ui: &AppWindow) -> Shown {
+    crate::models::watch(ui);
     ui.show().expect("show headless");
     Shown(ui.clone_strong())
 }
@@ -211,6 +212,12 @@ fn click(ui: &AppWindow, area: &i_slint_backend_testing::ElementHandle) {
         position: at,
         button: slint::platform::PointerEventButton::Left,
     });
+}
+
+/// Until a press on something that just became another one counts (`Press`).
+#[cfg(feature = "live-preview")]
+fn targets_settled() {
+    (0..5).for_each(|_| i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(110)));
 }
 
 /// The left button goes down (or up) at the centre of `area`.

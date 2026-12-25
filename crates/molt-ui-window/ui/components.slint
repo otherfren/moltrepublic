@@ -42,8 +42,16 @@ export global KeyFocus {
     out property <bool> multi;
     in-out property <int> ping;
     in-out property <int> pong;
-    // tenths of a second, for `Press` and `Editor`
+    // tenths of a second, for `Press` and `Editor`; it goes for half a
+    // second after what a target can hang on changed (`wake`)
     in-out property <int> clock;
+    in-out property <int> ticks-left;
+    public function wake() {
+        root.ticks-left = 5;
+    }
+    public pure function settled(since: int) -> bool {
+        return root.ticks-left == 0 || root.clock - since > 2;
+    }
     // where a text input stood at the last ping; `placed`: it said so
     out property <bool> placed;
     out property <length> top;
@@ -248,7 +256,7 @@ export component Editor inherits Rectangle {
     out property <int> edition;
     property <int> since: -9;
     public pure function settled() -> bool {
-        return KeyFocus.clock - root.since > 2;
+        return KeyFocus.settled(root.since);
     }
     property <int> me;
     // the text as last typed
@@ -277,6 +285,7 @@ export component Editor inherits Rectangle {
             root.edition += 1;
             if (root.text != "") {
                 root.since = KeyFocus.clock;
+                KeyFocus.wake();
             }
         }
     }
@@ -284,6 +293,7 @@ export component Editor inherits Rectangle {
         root.used = false;
         root.edition += 1;
         root.since = KeyFocus.clock;
+        KeyFocus.wake();
     }
     property <int> echo: root.has-focus ? KeyFocus.ping : -1;
     changed echo => {
@@ -375,16 +385,14 @@ export component Press inherits TouchArea {
     public pure function same() -> bool {
         return root.aimed() && root.down == root.target;
     }
-    // what appears where nothing was is new, not changed
+    // what appears where nothing was is new, not changed; with the clock at
+    // rest the change is an old one
     function look() {
-        if (root.seen != root.target) {
-            root.since = root.seen == "" ? root.since : KeyFocus.clock;
-            root.seen = root.target;
+        if ((root.seen != "" && root.seen != root.target) || (root.place != "" && root.place != WikiState.shown-ws)) {
+            root.since = KeyFocus.clock;
         }
-        if (root.place != WikiState.shown-ws) {
-            root.since = root.place == "" ? root.since : KeyFocus.clock;
-            root.place = WikiState.shown-ws;
-        }
+        root.seen = root.target;
+        root.place = WikiState.shown-ws;
     }
     init => {
         root.seen = root.target;
@@ -398,7 +406,7 @@ export component Press inherits TouchArea {
         if (ev.kind == PointerEventKind.down) {
             root.down = root.target;
             root.down-place = WikiState.shown-ws;
-            root.steady = KeyFocus.clock - root.since > 2;
+            root.steady = KeyFocus.settled(root.since);
         }
         root.pointer(ev);
     }

@@ -41,6 +41,7 @@ pub fn run_app(
 ) -> Result<(), slint::PlatformError> {
     let wallet = wallet.for_caller(molt_engine::Caller::Window);
     let ui = AppWindow::new()?;
+    crate::models::watch(&ui);
     // the settings footer shows the full config.toml location: directory
     // greyed, file name in text color. Absolutize a relative discovery path
     // (e.g. "config.toml" found in the cwd) so it reads as a full path.

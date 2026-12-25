@@ -555,7 +555,7 @@ fn the_panes_have_no_key_scope_of_their_own() {
     }
 }
 
-fn slint_sources() -> Vec<(String, String)> {
+pub(super) fn slint_sources() -> Vec<(String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../molt-ui-window/ui");
     std::fs::read_dir(dir)
         .expect("the window sources")
