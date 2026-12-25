@@ -526,6 +526,8 @@ both verified red-without/green-with).
   module 61.0 MB. 2026-12-14 (v0.1.12): 40m46s. 2026-12-16 (v0.1.13, test suite beside it):
   43m54s. 2026-12-24 (v0.2.0, test suite beside it): 68m13s, window
   rustc peak 20.1 GiB RSS, generated module 81.1 MB.
+  2026-12-25 (v0.2.1, alone): 49m42s, generated module 92.0 MB; beside the
+  window tests it ran out of memory.
   That cost is paid ONLY when
   a `.slint` file changes; GUI-logic edits (`molt-ui`) rebuild in ~2 s at <1 GiB.
   A SIGKILL during the window compile is the kernel OOM-killer. Three things
