@@ -886,11 +886,6 @@ impl KeyRuns {
         self.drop_parts(|p| !doubted(p));
     }
 
-    /// This seat has the share of `run`, or what makes it.
-    pub(crate) fn holds(&self, run: &Hash) -> bool {
-        self.finals.contains(run) || self.is_unread(run) || self.part(*run).is_some()
-    }
-
     fn is_unread(&self, run: &Hash) -> bool {
         self.unread.iter().any(|s| s.run == *run)
     }

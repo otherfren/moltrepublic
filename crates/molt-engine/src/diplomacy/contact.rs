@@ -412,8 +412,28 @@ impl State {
     /// partners' answers to it.
     pub(super) fn dip_checked(&self) -> StateCheck {
         let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dao.key().is_some()) else { return StateCheck::Unknown };
-        let level = !self.dao_chain_waits() && !self.chain_behind() && self.dao_key_waiting().is_none();
-        if level && self.ext_compared(o) { StateCheck::Done } else { StateCheck::Running }
+        let level = self.dao_in_touch() && !self.dao_chain_waits() && !self.chain_asking() && self.dao.level() && self.dao_key_waiting().is_none();
+        match self.ext_compared(o) {
+            Some(true) if level => StateCheck::Done,
+            None if level => StateCheck::Unknown,
+            _ => StateCheck::Running,
+        }
+    }
+
+    /// What comparing cannot tell this seat of `c`: whether the others hold the
+    /// key it knows, or what it said to a key the chain names no more. That is
+    /// taken in nowhere now, and a store from that time has our own word by it.
+    fn dip_unsure(&self, o: &Open<Diplomacy>, c: &Contact, state: ContactState) -> bool {
+        if state != ContactState::WaitingPartner {
+            let live = matches!(state, ContactState::Active | ContactState::VerifyAgain);
+            return live && self.dip_key_for(o, c).is_some_and(|(gen, _)| self.dao.unknown_of(gen));
+        }
+        let (g, list) = (self.dip_group(), &self.chain.diplomacy.group);
+        let first = |op: &str, f: &dyn Fn(&serde_json::Value) -> bool| list.iter().position(|(_, p)| p.get("op").and_then(serde_json::Value::as_str) == Some(op) && f(p));
+        let older = || c.rev > 1 || first("contact", &|p| p.get("peer").and_then(serde_json::Value::as_str) == Some(&c.peer)) < first("key_set", &|_| true);
+        let ix = o.shelf.index();
+        let was_here = || ix.own_about(&c.nonce).filter_map(|id| ix.own(id)).any(|t| !self.dao_is_ours(t.said.from()));
+        g.keys.first().is_some_and(|(gen, _)| *gen > 1) && older() && !was_here()
     }
 
     /// Nobody is told to end a connection over what may only be missing here.
@@ -1091,8 +1111,7 @@ impl State {
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| live && *b != limit);
                 ContactView {
                 state,
-                // it may have answered a key this seat cannot know
-                checked: if state == ContactState::WaitingPartner && checked == StateCheck::Done && self.dao.lacks_older() { StateCheck::Unknown } else { checked },
+                checked: if checked == StateCheck::Done && o.is_some_and(|o| self.dip_unsure(o, &c, state)) { StateCheck::Unknown } else { checked },
                 talk: o.map(|o| TalkView { last: self.dip_last(o, &c.peer, &open_votes), unread: self.dip_conn(o, &c).and_then(|conn| unread.get(&conn).copied()).unwrap_or(0) }),
                 fingerprint: fingerprint(&c.pk),
                 new_fingerprints: new.iter().map(|k| fingerprint(k)).collect(),

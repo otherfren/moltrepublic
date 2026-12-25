@@ -5,10 +5,11 @@
 
 use molt_core::diplomacy::{ContactState, ContactView, StateCheck};
 use molt_core::Reply;
+use serde_json::json;
 
 use super::contact_tests::{connected, Dao};
 use super::drive_tests::runtime;
-use super::message_tests::talk;
+use super::message_tests::{say, talk};
 use super::rekey_tests::{renew, verify};
 
 pub(super) fn contact_at(d: &Dao, seat: usize) -> ContactView {
@@ -33,8 +34,15 @@ fn ends_nothing(seen: &[(ContactState, StateCheck)]) {
     assert!(!seen.contains(&(ContactState::Relink, StateCheck::Done)), "{seen:?}");
 }
 
+fn said_of(d: &Dao, seat: usize) -> (ContactState, StateCheck) {
+    let c = contact_at(d, seat);
+    (c.state, c.checked)
+}
+
 /// The share of the key before went with the old device, not by a branch
-/// choice: the other seats still tell the partner of the new key.
+/// choice: the other seats still tell the partner of the new key. This one
+/// cannot know that they do. The store is as v0.2.0 wrote it: nothing in it
+/// tells a share that was never here from one that was dropped.
 #[test]
 fn a_restored_seat_does_not_take_its_own_loss_for_everybodys() {
     let rt = runtime();
@@ -47,21 +55,25 @@ fn a_restored_seat_does_not_take_its_own_loss_for_everybodys() {
             a.pass(600);
             assert_eq!(contact_at(&a, 2).state, ContactState::Active);
             renew(&mut a, 2);
+            let k = a.d.seats[2].0.active.as_ref().expect("open").handle.load_dao_keys_blocking().expect("store");
+            assert_eq!((k.slots.len(), k.floor, k.silent, k.lost_to, k.lost), (1, 2, 0, 0, false), "as v0.2.0 left it");
         } else {
             renew(&mut a, 2);
             a.d.new_device(2);
         }
         let mut seen = watch(&mut a, 300);
         a.d.reopen();
-        seen.extend(watch(&mut a, 300));
+        seen.extend(watch(&mut a, 1_000));
         ends_nothing(&seen);
-        let of = |i: usize| (contact_at(&a, i).state, contact_at(&a, i).knows_old_key);
-        assert_eq!((of(2), of(0)), ((ContactState::Active, true), (ContactState::Active, true)), "{restored_first}: {seen:?}");
+        assert!(contact_at(&a, 2).knows_old_key && contact_at(&a, 0).knows_old_key);
+        assert_eq!(said_of(&a, 2), (ContactState::Active, StateCheck::Unknown), "{restored_first}: {seen:?}");
+        assert_eq!(said_of(&a, 0), (ContactState::Active, StateCheck::Done));
 
         talk(&mut a, &mut b, 2);
         verify(&mut b);
         talk(&mut a, &mut b, 6);
-        assert_eq!((contact_at(&a, 2).state, contact_at(&a, 2).knows_old_key), (ContactState::Active, false));
+        assert!(!contact_at(&a, 2).knows_old_key);
+        assert_eq!(said_of(&a, 2), (ContactState::Active, StateCheck::Done));
     }
 }
 
@@ -81,7 +93,7 @@ fn a_half_filled_store_does_not_say_relink_for_sure() {
     }
     a.d.new_device(2);
     assert_ne!(contact_at(&a, 2).checked, StateCheck::Done, "nobody was heard yet");
-    let seen = watch(&mut a, 900);
+    let seen = watch(&mut a, 7_000);
     ends_nothing(&seen);
     assert_eq!(seen.last(), Some(&(ContactState::Active, StateCheck::Done)), "{seen:?}");
 }
@@ -139,5 +151,99 @@ fn a_lost_connection_is_said_once_it_was_compared() {
     assert_eq!(of(&a, 0), (ContactState::Relink, StateCheck::Done));
     a.d.new_device(2);
     // the partner's only word went to a key that nothing here proves
-    assert_eq!(watch(&mut a, 1_000).last(), Some(&(ContactState::WaitingPartner, StateCheck::Unknown)));
+    assert_eq!(watch(&mut a, 7_000).last(), Some(&(ContactState::WaitingPartner, StateCheck::Unknown)));
+}
+
+/// Three requests in vain are not the end: the record is asked for again.
+#[test]
+fn a_record_still_asked_for_leaves_the_comparison_open() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.pass(1_000);
+    say(&mut b, "Hello");
+    a.d.lossy = vec![2];
+    talk(&mut a, &mut b, 2);
+    let seen: Vec<_> = watch(&mut a, 1_500).into_iter().map(|s| s.1).skip_while(|c| *c == StateCheck::Done).collect();
+    assert!(!seen.is_empty() && seen.iter().all(|c| *c == StateCheck::Running), "{seen:?}");
+    assert_eq!(watch(&mut a, 7_000).last().map(|s| s.1), Some(StateCheck::Done), "it ends");
+}
+
+/// The seat goes on beating without a relay.
+#[test]
+fn an_outage_voids_the_comparison() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.pass(1_000);
+    assert_eq!(contact_at(&a, 2).checked, StateCheck::Done);
+    a.d.seats[2].0.dao.deaf = true;
+    let seen = watch(&mut a, 600);
+    assert_eq!((seen[20].1, seen[35].1, seen[59].1), (StateCheck::Done, StateCheck::Running, StateCheck::Running));
+    a.d.seats[2].0.dao.deaf = false;
+    a.d.lossy = vec![];
+    a.pass(1);
+    assert_eq!(contact_at(&a, 2).checked, StateCheck::Running, "what it heard before is void");
+    assert_eq!(watch(&mut a, 1_000).last().map(|s| s.1), Some(StateCheck::Done));
+}
+
+/// One seat claims a longer chain and is gone.
+#[test]
+fn a_lone_claim_holds_the_comparison_up_for_a_while() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.pass(1_000);
+    let head = a.d.b.blocks.last().expect("tip").height;
+    a.d.seats[2].0.chain.peer_heights.extend([("b".to_string(), head + 3)]);
+    let seen = watch(&mut a, 700);
+    assert_eq!((seen[5].1, seen[69].1), (StateCheck::Running, StateCheck::Done));
+}
+
+#[test]
+fn an_unread_key_store_compares_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.pass(1_000);
+    assert_eq!(contact_at(&a, 1).checked, StateCheck::Done);
+    a.d.seats[1].0.dao_jam();
+    assert_eq!(contact_at(&a, 1).checked, StateCheck::Running, "a step waits");
+    a.pass(20);
+    assert_eq!(contact_at(&a, 1).checked, StateCheck::Done);
+    a.d.seats[1].0.dao_shut();
+    a.pass(20);
+    assert_eq!(contact_at(&a, 1).checked, StateCheck::Running, "nothing was read");
+}
+
+/// Only a connection from before the keys this seat knows may have been
+/// answered without it.
+#[test]
+fn a_new_contact_of_a_restored_seat_is_certain() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = connected();
+    let ask = |a: &mut Dao, n: u8| {
+        let hex = |k: u8| format!("{k:02x}{n:062x}");
+        a.decide(json!({ "op": "contact", "peer": format!("{n:016x}"), "rev": 1, "pk": hex(1), "name": "P", "nonce": hex(2), "relays": ["ws://relay.example"] }));
+        a.pass(60);
+    };
+    ask(&mut a, 1);
+    renew(&mut a, 2);
+    renew(&mut a, 3);
+    a.d.new_device(2);
+    a.pass(600);
+    ask(&mut a, 2);
+    a.pass(7_000);
+    let of = |i: usize, n: u8| match a.d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
+        Reply::DiplomacyContacts(v) => v.contacts.iter().find(|c| c.peer == format!("{n:016x}")).map(|c| (c.state, c.checked)),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(of(2, 1), Some((ContactState::WaitingPartner, StateCheck::Unknown)));
+    assert_eq!(of(2, 2), Some((ContactState::WaitingPartner, StateCheck::Done)));
+    assert_eq!([of(0, 1), of(0, 2)], [Some((ContactState::WaitingPartner, StateCheck::Done)); 2], "it was here all along");
 }

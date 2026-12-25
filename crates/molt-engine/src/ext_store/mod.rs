@@ -274,8 +274,10 @@ impl<B: Rules> Open<B> {
         }
     }
 
-    /// This seat was away: what it heard before says nothing of now.
+    /// This seat was away: what it heard before says nothing of now, and it
+    /// asks what it missed.
     pub(crate) fn forget_heard(&mut self) {
+        (self.summary_due, self.again) = (0, AGAIN);
         self.heard.clear();
     }
 
@@ -429,11 +431,16 @@ impl State {
         self.ext.started.map_or(0, |at| at.elapsed().as_secs())
     }
 
-    /// The store holds all that enough others listed since this seat started
-    /// or was away. Stricter than `synced`, which stays set for good.
-    pub(crate) fn ext_compared<B: Rules>(&self, o: &Open<B>) -> bool {
+    /// Whether the store holds what enough others listed since this seat
+    /// started or was away; `None`: it has no room for the rest. Stricter than
+    /// `synced`, which stays set for good.
+    pub(crate) fn ext_compared<B: Rules>(&self, o: &Open<B>) -> Option<bool> {
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
-        o.shelf.meta.synced && o.sync.compared(o.heard.iter()) >= need
+        let (done, short) = o.sync.compared(o.heard.iter(), |id, from| o.full.contains_key(&(*id, from.to_string())));
+        if !o.shelf.meta.synced || done + short < need {
+            return Some(false);
+        }
+        (done >= need).then_some(true)
     }
 
     /// The store is open and holds what the others listed.
