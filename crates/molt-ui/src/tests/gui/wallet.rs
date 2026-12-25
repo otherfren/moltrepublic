@@ -902,6 +902,7 @@ fn a_selected_receipt_lapses_when_its_row_shows_another() {
     press(&ui, slint::platform::Key::Return);
     assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
     // a new choice in the same row counts
+    super::targets_settled();
     click(&ui, &one(&ui, "+ 2 XMR"));
     settle();
     assert!(shown(&ui, COPY));

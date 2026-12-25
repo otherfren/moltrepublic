@@ -210,7 +210,11 @@ pub fn run_app(
     // --- live-mirror: re-read and re-render on every engine change ---
     spawn_mirror(&ctx);
 
-    ui.run()
+    let ran = ui.run();
+    // dropped with a menu open, Slint gives the focus back to an input whose
+    // parent is gone and panics, before the node has closed
+    std::mem::forget(ui);
+    ran
 }
 
 /// Every error toast also lands in the error log.

@@ -150,6 +150,14 @@ fn a_right_click_on_a_poke_site_opens_the_menu() {
         poke_menu_open(&ui, &label).is_some(),
         "right-click opened no menu carrying {label:?}"
     );
+    close_menu(&ui);
+}
+
+/// Slint panics where a window goes with its menu open (`run_app` keeps it).
+#[cfg(feature = "live-preview")]
+fn close_menu(ui: &AppWindow) {
+    ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+    super::targets_settled();
 }
 
 /// The SAME right-click, on the site the operator actually uses:
@@ -275,6 +283,16 @@ fn the_clipped_presence_pill_still_opens_its_poke_menu() {
         poke_menu_open(&ui, &label).is_some(),
         "right-click on the presence pill opened no menu"
     );
+    super::targets_settled();
+    // an operator's agent leaves the chat, the menu still open
+    ui.set_selected_surface("organization".into());
+    super::targets_settled();
+    ui.set_selected_surface("chat".into());
+    super::targets_settled();
+    let pill = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "MemberPill").next().expect("the pill");
+    right_click(&ui, &pill, 0.5);
+    assert!(poke_menu_open(&ui, &label).is_some());
+    close_menu(&ui);
 }
 
 /// The poke gate lives in ONE place (`Poke.can`, theme.slint) because
