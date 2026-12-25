@@ -603,6 +603,13 @@ Sample data:
   the status filter does not. A request counts once. "Discarded" counts only
   discard decisions; withdrawn ones are filterable and in no tile, their number
   is in the member MCP.
+- **Categories** (`pick`, counted in `picks`). My vote is missing; check needed:
+  open, its text rejected or not checkable; without an answer: open, no open vote
+  on an answer (an approach alone is none, a request being withdrawn is left
+  out); for me: any of these, each request once; closed: done, discarded or
+  ended. Counted before paging; key, direction and search affect the counts, the
+  status filter and the category do not. An MCP caller searches no withheld
+  text, so no count tells of one.
 - **List.** Header click sorts. Filter, search and sort apply before paging. The
   splitter moves; list and details scroll separately.
 - **Live updates** keep the selection by request id and move neither focus nor
