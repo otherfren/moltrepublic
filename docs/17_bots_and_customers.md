@@ -17,7 +17,7 @@ uncertain Telegram send is never repeated by itself; agents over MCP and the win
 | Mixed builds | an optional feature with a capability of every seat |
 
 **Machine key.** Every door sees the API key, so it proves access, not who reported. The bridge makes an
-Ed25519 key that never leaves it; `molt-bridge identity` prints the public half, the vote on the bot names it.
+Ed25519 key that never leaves it; `molt-bridge identity` prints the public half as 64 hex digits, the vote on the bot names it.
 Redemptions, contacts, events and reports carry its signature; no member and no door can make one up.
 
 ## On the chain
@@ -97,6 +97,7 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 | `POST /v1/bridge/events` | up to 32, a result each: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
 | `GET /v1/bridge/actions?bot=&after=` | released replies before their end, by customer and sequence, without texts, at most 100 a page |
 | `GET /v1/bridge/actions/{id}` | one with text, every report, and state, generation, hold and `until` of now; the call before each part, on a poll budget of its own |
+| `GET /v1/bridge/actions/{id}/files/{sha256}` | a file of a released reply; uploads for events by `POST /v1/files`. Each file is a part in `begun` |
 | `POST /v1/bridge/receipts` | the reports; a repeat is accepted, a contradiction kept and shown |
 
 `capabilities.bridge_protocols` names the versions; without a common one the call ends. Limits count per customer (open, per
@@ -108,7 +109,9 @@ clients keep their share.
 - A reply is released by the rule for answers. Replies of one customer go out in the order of their blocks; one that is
   `uncertain` holds the later ones.
 - **Reports:** `begun` with number and digests of the parts, fixed for good; per part `accepted`, `refused` or `uncertain`; at the
-  end `done`, or `cancelled`, `expired`, `customer_left`. Without a stored `begun` nothing is sent.
+  end `done`, or `cancelled`, `expired`, `customer_left`. Without a stored `begun` nothing is sent, and a
+  part only once the DAO stored a result for every part before it. So after the loss of a machine at most one part is in
+  doubt: the first without a result.
 - **Before the messenger is called** the attempt is on the bridge's disk, and so is a refusal that is only temporary. An attempt
   without any result after a restart is `uncertain`.
 - `uncertain` stops it. The operator resolves it at the bot's present bridge, also for parts an earlier machine began; a
