@@ -484,7 +484,8 @@ mod on_screen {
         let g = ui.global::<Consulate>();
         land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
         for _ in 0..2 {
-            super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Key").next().expect("the header"));
+            let header = Handle::find_by_accessible_label(&ui, "Key").find(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Combobox));
+            super::super::click(&ui, &header.expect("the header"));
         }
         let order = (g.get_sort(), g.get_ascending());
         assert_eq!((order.0.as_str(), order.1), ("key", true));
@@ -993,6 +994,49 @@ mod on_screen {
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
         super::super::click(&ui, &approve());
         assert_eq!(*voted.borrow(), [5, 6], "read, then clicked");
+    }
+
+    /// What had the focus is gone with its card: Enter meets nothing.
+    #[test]
+    fn enter_does_not_act_on_what_took_the_place_of_the_focused_one() {
+        use super::super::keyboard::tab_to;
+        use i_slint_backend_testing::AccessibleRole;
+        use slint::platform::Key;
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        let voted = voting(&ui);
+        g.invoke_select(id(1).into());
+        land(&ui, two(false));
+        to_the_vote(&ui, "Decline");
+        tab_to(&ui, AccessibleRole::Button, "Decline");
+        land(&ui, two(true));
+        settle();
+        assert_eq!(g.get_cards().row_data(0).expect("card").id, 6);
+        super::super::press(&ui, Key::Return);
+        assert!(voted.borrow().is_empty(), "{:?}", voted.borrow());
+        // the same for the versions and the keys
+        g.invoke_pick_version("v1".into());
+        settle();
+        let line = of_type(&ui, "VersionLine").remove(1).accessible_label().expect("label");
+        g.set_detail_y(0.0);
+        settle();
+        tab_to(&ui, AccessibleRole::ListItem, &line);
+        let mut turned = two(false);
+        turned.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item").versions.insert(1, version("v3", Role::Answer, Some("new")));
+        land(&ui, turned);
+        super::super::press(&ui, Key::Return);
+        assert_eq!(pane::with(|st| st.version.clone()).as_deref(), Some("v1"));
+        ui.set_selected_view("keys".into());
+        land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
+        tab_to(&ui, AccessibleRole::Button, "Revoke…");
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        g.on_open_form(move |form, key| o.borrow_mut().push((form, key.to_string())));
+        let mut other = keys();
+        other.keys[0].key = "cd".repeat(16);
+        land(&ui, Views { keys: Some(other), ..only_list(page(0, 0)) });
+        super::super::press(&ui, Key::Return);
+        assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
     }
 
     /// The vote may come up right where "Show" was clicked.
