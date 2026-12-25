@@ -101,7 +101,7 @@ struct Row {
     /// Asked for [`TRIES`] times, and the last answer is overdue. Stays while
     /// both sides hold the same.
     spent: bool,
-    /// It came and found no room, and was not asked for since.
+    /// It came and could not be kept, and was not asked for since.
     short: bool,
 }
 
@@ -232,11 +232,21 @@ impl Sync {
         self.peers.get(from).map_or(true, |p| gen > p.top)
     }
 
-    /// A record of `id` came and there was no room, whoever sent it: asking in
-    /// vain is not what keeps it away.
-    pub(crate) fn no_room(&mut self, id: &Hash) {
+    /// A record of `id` came and this seat could not keep it, whoever sent it:
+    /// asking in vain is not what keeps it away.
+    pub(crate) fn turned_away(&mut self, id: &Hash) {
         for row in self.peers.values_mut().filter_map(|p| p.diff.get_mut(id)) {
             row.refuse();
+        }
+    }
+
+    /// A frame of this seat reached nobody, and nothing says which: what it
+    /// asked lately or is still asking counts as not asked.
+    pub(crate) fn unheard(&mut self, now: u64) {
+        for row in self.peers.values_mut().flat_map(|p| p.diff.values_mut()) {
+            if !row.spent || now < row.asked.saturating_add(ASK_MORE_SECS) {
+                (row.asks, row.spent) = (0, false);
+            }
         }
     }
 
@@ -555,7 +565,7 @@ mod tests {
         s.listing("p", (1, BTreeMap::from([(id, [1; 16])])), 1, &BTreeSet::new(), |_| Mine::None);
         assert_eq!(s.compared([&p].into_iter(), |_, _| true), (0, 1));
         assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 0));
-        s.no_room(&id);
+        s.turned_away(&id);
         assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 1));
         assert_eq!(s.next_want(2, 8, |_| 1, 8, |_, _| false).len(), 1);
         assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 0), "it may come now");

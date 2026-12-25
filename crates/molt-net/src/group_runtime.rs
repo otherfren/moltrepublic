@@ -1315,6 +1315,7 @@ async fn control_loop(
             if mls.evicted() {
                 return;
             }
+            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if mls.reserve_refused() {
                 continue;
             }

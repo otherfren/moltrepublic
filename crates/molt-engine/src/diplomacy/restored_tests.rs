@@ -278,11 +278,27 @@ fn a_share_given_up_too_early_is_no_lost_connection() {
     assert_eq!(said_of(&a, 0), (ContactState::Active, StateCheck::Done));
 }
 
+/// What `seat` lists now.
+fn list_of(d: &Dao, seat: usize) -> Vec<Vec<u8>> {
+    let shelf = &d.d.seats[seat].0.dip.ext.open.as_ref().expect("open").shelf;
+    molt_net::ext_frames::summary_frames(molt_core::ext_store::Book::Diplomacy, shelf.meta.gen, &shelf.rows()).expect("frames")
+}
+
+/// Ten seconds in which seat 2 hears of the others' chains and of nothing else.
+fn still_heard(d: &mut Dao) {
+    d.d.now += 10;
+    let (now, st) = (d.d.now, &mut d.d.seats[2].0);
+    for from in ["a", "b"] {
+        crate::chain::membership_tests::heard(st, from, now, now);
+        st.chain.head_reports += 1;
+        st.chain.peer_head_n.insert(from.to_string(), st.chain.head_reports);
+    }
+    d.d.beat();
+}
+
 /// What the others said before the outage, once more.
 #[test]
 fn a_repeated_list_restores_no_certainty() {
-    use molt_core::ext_store::Book;
-    use molt_net::ext_frames::summary_frames;
     let rt = runtime();
     let _guard = rt.enter();
     for outage in [600, 5_000] {
@@ -290,28 +306,16 @@ fn a_repeated_list_restores_no_certainty() {
         talk(&mut a, &mut b, 2);
         a.pass(1_000);
         assert_eq!(contact_at(&a, 2).checked, StateCheck::Done);
-        let lists: Vec<_> = (0..2)
-            .map(|i| {
-                let shelf = &a.d.seats[i].0.dip.ext.open.as_ref().expect("open").shelf;
-                summary_frames(Book::Diplomacy, shelf.meta.gen, &shelf.rows()).expect("frames")
-            })
-            .collect();
+        let lists = [list_of(&a, 0), list_of(&a, 1)];
         a.d.away = vec![0, 1];
         a.d.seats[2].0.dao.deaf = true;
         watch(&mut a, outage);
         a.d.seats[2].0.dao.deaf = false;
         for _ in 0..20 {
-            a.d.now += 10;
-            for (from, frames) in ["a", "b"].iter().zip(&lists) {
-                let (now, st) = (a.d.now, &mut a.d.seats[2].0);
-                crate::chain::membership_tests::heard(st, from, now, now);
-                st.chain.head_reports += 1;
-                st.chain.peer_head_n.insert((*from).to_string(), st.chain.head_reports);
-                for f in frames {
-                    st.cmd_net_ext_frame(from, f).expect("ack");
-                }
+            for (from, f) in ["a", "b"].iter().zip(&lists).flat_map(|(from, l)| l.iter().map(move |f| (from, f))) {
+                a.d.seats[2].0.cmd_net_ext_frame(from, f).expect("ack");
             }
-            a.d.beat();
+            still_heard(&mut a);
             assert_eq!(contact_at(&a, 2).checked, StateCheck::Running, "{outage}");
         }
         a.d.away.clear();
@@ -337,4 +341,80 @@ fn a_lone_claim_does_not_keep_a_record_away() {
     assert_eq!(has(&a), 0);
     let seen = watch(&mut a, 3_000);
     assert_eq!((has(&a), seen.last().map(|s| s.1)), (1, Some(StateCheck::Done)));
+}
+
+fn texts_at(d: &Dao, seat: usize) -> usize {
+    d.d.seats[seat].0.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count()
+}
+
+/// Compared, and then a message is stored at the others alone.
+fn one_behind() -> (Dao, Dao) {
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.pass(1_000);
+    assert_eq!(contact_at(&a, 2).checked, StateCheck::Done);
+    say(&mut b, "Hello");
+    a.d.lossy = vec![2];
+    talk(&mut a, &mut b, 2);
+    assert_eq!((texts_at(&a, 0), texts_at(&a, 2)), (1, 0));
+    (a, b)
+}
+
+/// The others are heard, but no relay takes what this seat asks.
+#[test]
+fn a_question_nobody_got_is_not_asked_in_vain() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = one_behind();
+    a.d.lossy.clear();
+    a.d.mute = vec![2];
+    let seen = watch(&mut a, 8_000);
+    assert!(seen.iter().all(|s| s.1 == StateCheck::Running), "{seen:?}");
+    a.d.mute.clear();
+    let seen = watch(&mut a, 8_000);
+    assert_eq!((texts_at(&a, 2), seen.last().map(|s| s.1)), (1, Some(StateCheck::Done)));
+}
+
+/// What comes while the disk takes nothing was not received.
+#[test]
+fn a_store_that_cannot_write_has_compared_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = one_behind();
+    super::message_tests::disk(&a, 2, false);
+    // its next number finds no disk
+    a.pass(1_000);
+    a.d.lossy.clear();
+    let seen = watch(&mut a, 8_000);
+    super::message_tests::disk(&a, 2, true);
+    assert_eq!(texts_at(&a, 2), 0, "turned away");
+    assert!(seen.iter().all(|s| s.1 == StateCheck::Running), "{seen:?}");
+    a.pass(10);
+    let first = contact_at(&a, 2).checked;
+    assert!(first != StateCheck::Done || texts_at(&a, 2) == 1, "{first:?}");
+    let seen = watch(&mut a, 8_000);
+    assert_eq!((texts_at(&a, 2), seen.last().map(|s| s.1)), (1, Some(StateCheck::Done)));
+}
+
+/// An hour without a list, and then one from before the last.
+#[test]
+fn an_older_list_replaces_no_comparison() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = list_of(&a, 0);
+    a.pass(2_000);
+    a.d.away = vec![0, 1];
+    for _ in 0..370 {
+        still_heard(&mut a);
+    }
+    assert_eq!(contact_at(&a, 2).checked, StateCheck::Done);
+    for f in &old {
+        a.d.seats[2].0.cmd_net_ext_frame("a", f).expect("ack");
+    }
+    still_heard(&mut a);
+    assert_eq!(contact_at(&a, 2).checked, StateCheck::Running);
+    a.d.away.clear();
+    assert_eq!(watch(&mut a, 1_000).last().map(|s| s.1), Some(StateCheck::Done));
 }
