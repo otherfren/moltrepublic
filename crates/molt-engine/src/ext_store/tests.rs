@@ -849,7 +849,8 @@ fn marks_go_before_own_records_but_not_all() {
         _ => None,
     });
     let order: String = sent.map(|r| if matches!(r, ExtRecord::Mark(_)) { 'm' } else { 'o' }).collect();
-    assert!(order.starts_with("mmmommmommmooooooooo"), "{order}");
+    // a request, its intake and this seat's mark on it, thrice marks between
+    assert!(order.starts_with("mmmommmommmmoomoom"), "{order}");
     assert_eq!(order.matches('o').count(), 12, "{order}");
 }
 
