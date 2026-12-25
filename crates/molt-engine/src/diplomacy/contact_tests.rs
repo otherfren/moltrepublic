@@ -160,20 +160,24 @@ pub(super) fn said(parcel: &Parcel) -> Vec<Statement> {
 /// `b` takes `a`'s link and both decide.
 pub(super) fn connected() -> (Dao, Dao) {
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    connect(&mut a, &mut b);
+    (a, b)
+}
+
+pub(super) fn connect(a: &mut Dao, b: &mut Dao) {
     let link = a.link();
     let draft = b.import(&link);
     let vote = b.propose(&draft);
     b.decide(vote);
     b.pass(120);
-    a.hear(&mut b);
+    a.hear(b);
     let draft = a.view().drafts.remove(0);
     let vote = a.propose(&draft);
     a.decide(vote);
     a.pass(120);
-    b.hear(&mut a);
+    b.hear(a);
     b.pass(120);
-    a.hear(&mut b);
-    (a, b)
+    a.hear(b);
 }
 
 #[test]

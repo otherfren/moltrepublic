@@ -16,7 +16,7 @@ use molt_core::diplomacy::{
     Mode, ModeValue, Outside, Profile, Said, StateCheck, Statement, TalkView, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
 use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, MemberSecret, Side};
-use molt_core::{MoltError, Reply, Surface};
+use molt_core::{ChainChange, MoltError, Reply, Surface};
 use molt_net::dip_frames::{Hash, SignKind};
 use molt_storage::{identity_sign, identity_verify};
 use sha2::{Digest, Sha256};
@@ -428,12 +428,24 @@ impl State {
             let live = matches!(state, ContactState::Active | ContactState::VerifyAgain);
             return live && self.dip_key_for(o, c).is_some_and(|(gen, _)| self.dao.unknown_of(gen));
         }
-        let (g, list) = (self.dip_group(), &self.chain.diplomacy.group);
-        let first = |op: &str, f: &dyn Fn(&serde_json::Value) -> bool| list.iter().position(|(_, p)| p.get("op").and_then(serde_json::Value::as_str) == Some(op) && f(p));
-        let older = || c.rev > 1 || first("contact", &|p| p.get("peer").and_then(serde_json::Value::as_str) == Some(&c.peer)) < first("key_set", &|_| true);
+        let g = self.dip_group();
+        let is = |p: &serde_json::Value, op: &str| p.get("op").and_then(serde_json::Value::as_str) == Some(op);
+        let ours = |p: &serde_json::Value| is(p, "contact") && p.get("peer").and_then(serde_json::Value::as_str) == Some(&c.peer);
+        let list = &self.chain.diplomacy.group;
+        let listed = c.rev == 1 && list.iter().find(|(_, p)| is(p, "key_set") || ours(p)).is_some_and(|(_, p)| is(p, "key_set"));
+        // a change took the place of the entry; the block that made it may still be here
+        let oldest = g.keys.first().map(|(gen, _)| *gen);
+        let names = |p: &serde_json::Value| is(p, "key_set") && p.get("gen").and_then(serde_json::Value::as_u64) == oldest.map(u64::from);
+        let blocks: Vec<_> = self.chain.blocks.iter().filter_map(|b| match &b.change {
+            ChainChange::Applied { surface: Surface::Diplomacy, payload, .. } => Some(payload),
+            _ => None,
+        }).collect();
+        let made = blocks.iter().position(|p| ours(p) && p.get("rev") == Some(&1.into()));
+        let key = blocks.iter().rposition(|p| names(p));
+        let younger = listed || made.is_some_and(|at| key.map_or(true, |k| k < at));
         let ix = o.shelf.index();
         let was_here = || ix.own_about(&c.nonce).filter_map(|id| ix.own(id)).any(|t| !self.dao_is_ours(t.said.from()));
-        g.keys.first().is_some_and(|(gen, _)| *gen > 1) && older() && !was_here()
+        g.keys.first().is_some_and(|(gen, _)| *gen > 1) && !younger && !was_here()
     }
 
     /// Nobody is told to end a connection over what may only be missing here.

@@ -370,6 +370,12 @@ impl Rules for Diplomacy {
         st.diplomacy_enabled()
     }
 
+    /// Once caught up, one seat's claim of a longer chain counts for a while
+    /// only.
+    fn chain_waits(st: &State, o: &Open<Self>) -> bool {
+        if o.shelf.meta.synced { st.chain_asking() || st.dao_behind() } else { st.chain_behind() }
+    }
+
     fn runtime(st: &State) -> &ExtRuntime<Self> {
         &st.dip.ext
     }

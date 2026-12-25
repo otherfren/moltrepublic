@@ -98,6 +98,10 @@ pub(crate) trait Rules: Sized + 'static {
     fn place(st: &State, o: &mut Open<Self>, rec: &Self::Rec, now: u64, local: bool) -> Verdict;
     /// After the roots were judged.
     fn swept(_: &State, _: &mut Open<Self>, _: u64) {}
+    /// Nothing is asked for while blocks may be missing here.
+    fn chain_waits(st: &State, _: &Open<Self>) -> bool {
+        st.chain_behind()
+    }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
         false
@@ -860,7 +864,7 @@ impl State {
 
     fn ext_next_want<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         // keys and epochs come with the chain
-        if self.chain_behind() {
+        if B::chain_waits(self, o) {
             return false;
         }
         let shelf = &o.shelf;
@@ -977,10 +981,13 @@ impl State {
                 Err(_) => o.note(now, from, "form"),
             },
             Accepted::Summary { gen, rows, .. } => {
-                o.heard.insert(from.to_string());
+                let news = o.sync.is_news(from, gen);
                 let (shelf, refused) = (&o.shelf, &o.refused);
                 let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
                 let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine::<B>(shelf, refused, id));
+                if news && differs.is_some() {
+                    o.heard.insert(from.to_string());
+                }
                 if shelf.meta.synced && shelf.meta.unheard.contains(from) {
                     Self::ext_give_up(o, from);
                 }
@@ -1035,6 +1042,7 @@ impl State {
             Verdict::No(why) => o.note(now, &w.from, why),
             Verdict::Full(why) => {
                 o.note(now, &w.from, why);
+                o.sync.no_room(&w.root);
                 if opens {
                     // its other half need not wait
                     o.waiting.list.retain(|x| x.root != w.root || x.from != w.from);

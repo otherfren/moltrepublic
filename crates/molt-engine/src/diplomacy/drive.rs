@@ -62,7 +62,8 @@ pub(crate) struct DaoRt {
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
-    /// Generations whose share a block took from this seat since it started.
+    /// Generations whose share the chain took from every seat, as this one saw
+    /// since it started: their key was given up, or is not on the chain.
     dropped: BTreeSet<u32>,
     /// The waits as last told to the window, in minutes.
     waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
@@ -338,6 +339,10 @@ impl State {
         self.dip_group().own_keys.contains(key) || self.dao_removed().any(named)
     }
 
+    fn dao_names(&self, run: &Hash) -> bool {
+        self.chain.diplomacy.group.iter().any(|(_, p)| self.dao_entry_run(p).as_ref() == Some(run))
+    }
+
     fn dao_entry_run(&self, p: &serde_json::Value) -> Option<Hash> {
         match serde_json::from_value(p.clone()) {
             Ok(DiplomacyOp::KeySet(k)) => self.dao_run_of(&k),
@@ -378,7 +383,7 @@ impl State {
     /// and for fewer this seat waits only so long at each height of its own.
     /// Each has its own time, or a false claim made early would use up that of
     /// a true one.
-    fn dao_behind(&self) -> bool {
+    pub(super) fn dao_behind(&self) -> bool {
         let m = self.replica.as_ref().map_or(1, |r| usize::from(r.rule_m));
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let (at, claims) = &self.dao.claimed;
@@ -769,7 +774,10 @@ impl State {
         let gone: Vec<(u32, Hash)> = o.finals.iter().filter(|(gen, run)| over(**gen, run)).map(|(g, r)| (*g, *r)).collect();
         for (gen, run) in gone {
             o.finals.remove(&gen);
-            self.dao.dropped.insert(gen);
+            // else this seat alone found that no partner needs it
+            if facts.dropped.is_some_and(|d| gen < d) || !self.dao_names(&run) {
+                self.dao.dropped.insert(gen);
+            }
             o.shares.remove(&gen);
             o.runs.ended(&run);
             o.signer.set_key(gen, None);
