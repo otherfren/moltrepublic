@@ -217,7 +217,7 @@ every node whose agents read requests:
 | Answer | Meaning |
 |---|---|
 | `withholding_enforced: false` | switched off here: agents read everything |
-| `configured: false` | nothing is checked, so agents see no client text at all |
+| `configured: false` | nothing is checked, so agents get no new client text |
 | `last_observed_run: unavailable` | the last run gave no word: [below](#when-it-does-not-work) |
 | `last_observed_run: unknown` | no run since the DAO was opened or the check was changed |
 | error `not_found` | an older version: it cannot tell |
