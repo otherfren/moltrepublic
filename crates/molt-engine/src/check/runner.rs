@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use molt_core::check::{check_digest, CheckItem, CheckResult};
+use molt_core::consulate::client::LastRun;
 use molt_core::consulate::had_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
@@ -37,6 +38,14 @@ const TEST_SECS: u64 = 60;
 
 /// The run under way.
 struct Run {
+    /// It runs the command that is set, not another a member tries.
+    own: bool,
+    /// Tells it from the others.
+    seq: u64,
+    /// It got a text.
+    given: bool,
+    /// It said a word on one of its own, whatever became of it.
+    spoke: bool,
     /// It asked for one.
     asked: bool,
     /// It said a word on one.
@@ -73,6 +82,10 @@ pub(crate) struct Runner {
     job: Arc<Job>,
     /// None once the workspace it began for was left.
     run: Option<Run>,
+    /// The runs so far.
+    seq: u64,
+    /// The last sign of the checker that is set.
+    last: LastRun,
     /// The command a member wants tried next.
     test: Option<String>,
     tested_at: Option<u64>,
@@ -93,7 +106,38 @@ impl Runner {
     pub(super) fn reset_workspace(&mut self) {
         self.cancel();
         self.test = None;
+        self.last = LastRun::Unknown;
         self.retry_now();
+    }
+
+    pub(crate) fn last(&self) -> LastRun {
+        self.last
+    }
+
+    /// Another checker, or the same under another switch: nothing is known.
+    pub(super) fn forget_last(&mut self) {
+        self.last = LastRun::Unknown;
+    }
+
+    /// A text went out: to which run, whose end will tell; none to a checker
+    /// that connects by itself.
+    pub(super) fn note_given(&mut self) -> Option<u64> {
+        let r = self.run.as_mut()?;
+        r.given = true;
+        Some(r.seq)
+    }
+
+    /// A word on a text that `run` was given.
+    pub(super) fn note_spoke(&mut self, run: Option<u64>) {
+        self.last = LastRun::Ok;
+        if let Some(r) = self.run.as_mut().filter(|r| Some(r.seq) == run) {
+            r.spoke = true;
+        }
+    }
+
+    /// One that connects by itself let its time run out.
+    pub(super) fn note_unanswered(&mut self) {
+        self.last = LastRun::Unavailable;
     }
 
     /// Ends the run under way, which then says nothing about any text.
@@ -120,7 +164,7 @@ impl Runner {
         self.mute > 0
     }
 
-    pub(super) fn is_test(&self) -> bool {
+    pub(crate) fn is_test(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.test.is_some())
     }
 
@@ -135,8 +179,12 @@ impl Runner {
     }
 
     pub(super) fn note_sample(&mut self, word: CheckResult) {
-        if let Some(t) = self.run.as_mut().and_then(|r| r.test.as_mut()) {
-            t.word = Some(word);
+        let Some(r) = self.run.as_mut() else { return };
+        let Some(t) = r.test.as_mut() else { return };
+        t.word = Some(word);
+        r.spoke = true;
+        if r.own {
+            self.last = LastRun::Ok;
         }
     }
 
@@ -262,6 +310,10 @@ impl State {
 
     fn check_ended(&mut self, outcome: &str, now: u64) {
         let Some(run) = self.check.runner.run.take() else { return };
+        // one that asked and got nothing shows nothing of the model
+        if run.own && !run.spoke && (run.given || !run.asked || run.test.is_some()) {
+            self.check.runner.last = LastRun::Unavailable;
+        }
         let exit = outcome.strip_prefix("exit ").unwrap_or(outcome);
         if let Some(test) = run.test {
             self.session.check_test = match test.word {
@@ -311,12 +363,14 @@ impl State {
             tracing::info!(waiting, "check=spawned");
             self.session.settings.consulate_check_command.trim().to_string()
         };
+        let own = cmd == self.session.settings.consulate_check_command.trim();
         let r = &mut self.check.runner;
+        r.seq += 1;
         #[cfg(test)]
         {
             r.runs += 1;
         }
-        r.run = Some(Run { asked: false, judged: false, test: testing.then(Sample::new) });
+        r.run = Some(Run { own, seq: r.seq, given: false, spoke: false, asked: false, judged: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());

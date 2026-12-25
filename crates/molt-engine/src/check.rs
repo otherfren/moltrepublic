@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
+use molt_core::consulate::client::TextPrecheck;
 use molt_core::consulate::had_key;
 use molt_core::{ChannelRef, MessageId, ProposalId, ProposalRecord, Surface, UiSnapshot};
 use molt_net::ext_frames::Hash;
@@ -88,6 +89,17 @@ impl State {
             id = hash_of(m.about.as_ref()?);
         }
         Some(CheckState::NotChecked)
+    }
+
+    /// What a client is told of the check. Whether texts are withheld is asked
+    /// of the gate every read goes through, with a request nobody has.
+    pub(crate) fn precheck_report(&self) -> TextPrecheck {
+        TextPrecheck {
+            supported: true,
+            configured: self.check_ready(),
+            withholding_enforced: self.check_of(&Hash::default()).is_some_and(|c| !c.passes()),
+            last_observed_run: self.check.runner.last(),
+        }
     }
 
     /// Whether a text the agent may read stands behind `request`: only then

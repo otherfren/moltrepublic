@@ -98,7 +98,15 @@ fn answered(ask: &ExternalAsk) -> ExternalAnswer {
             ExternalAnswer::Message { id: ID.into(), about: None, text: Some(ExtText("news".into())), json: None, available_until: 9 }
         }
         ExternalAsk::Confirm { .. } => ExternalAnswer::Confirmed { id: ID.into() },
+        ExternalAsk::Capabilities => serde_json::from_value(example("protection active")).map(ExternalAnswer::Capabilities).expect("an example"),
     }
+}
+
+/// The body both projects agreed on.
+fn example(name: &str) -> Value {
+    let all: Value = serde_json::from_str(include_str!("../../../molt-core/tests/capabilities.json")).expect("json");
+    let one = all["examples"].as_array().expect("examples").iter().find(|e| e["name"] == name).expect("an example");
+    one["body"].clone()
 }
 
 fn fake() -> (Ask, Arc<Seen>) {
@@ -211,6 +219,7 @@ async fn every_route_leads_to_its_call() {
         ("GET", "/v1/queue".to_string(), "Queue"),
         ("POST", format!("/v1/queue/{ID}/confirm"), "Confirm"),
         ("GET", format!("/v1/messages/{ID}"), "Message"),
+        ("GET", "/v1/capabilities".to_string(), "Capabilities"),
     ] {
         let g = send(at, method, &path, "").await;
         assert_eq!(g.status, 200, "{path}");
@@ -232,6 +241,25 @@ async fn every_route_leads_to_its_call() {
     assert_eq!(send(at, "GET", "/v1/queue?key=a", "").await.status, 400);
     assert_eq!(send(at, "GET", "/v1/queue", "{}").await.status, 400, "no body here");
     assert!(seen.asks().is_empty());
+}
+
+/// What an older build says to the route is what this one says to any unknown.
+#[tokio::test]
+async fn the_refusals_are_those_of_the_shared_examples() {
+    let (at, seen) = up().await;
+    assert_eq!(send(at, "GET", "/v1/unknown", "").await.body, example("older node without the route"));
+    let bad = request("GET", "/v1/capabilities", "", "").replace(&good(), "mrk_wrong");
+    let g = got(&raw(at, bad.as_bytes(), false).await);
+    assert_eq!((g.status, g.body), (401, example("bad key")));
+    for (code, http, name) in [
+        (Code::Paused, 503, "switched off by the DAO"),
+        (Code::NotSynced, 503, "catching up"),
+        (Code::RateLimited, 429, "too many calls"),
+    ] {
+        seen.refuse(Some(code));
+        let g = send(at, "GET", "/v1/capabilities", "").await;
+        assert_eq!((g.status, g.body), (http, example(name)));
+    }
 }
 
 #[tokio::test]
@@ -493,6 +521,7 @@ async fn both_doors_give_one_body() {
         ("GET", "/v1/queue".to_string(), "", "queue_list", json!({})),
         ("GET", format!("/v1/messages/{ID}"), "", "message_read", id.clone()),
         ("POST", format!("/v1/queue/{ID}/confirm"), "", "queue_confirm", id),
+        ("GET", "/v1/capabilities".to_string(), "", "capabilities_read", json!({})),
     ];
     for refuse in [None, Some(Code::NotFound), Some(Code::RateLimited)] {
         seen.refuse(refuse);
@@ -523,7 +552,7 @@ async fn no_member_tool_is_listed() {
     let names: Vec<&str> = g.body["result"]["tools"].as_array().expect("tools").iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         names,
-        ["request_submit", "request_cancel", "request_status", "request_result", "queue_list", "message_read", "queue_confirm"]
+        ["request_submit", "request_cancel", "request_status", "request_result", "queue_list", "message_read", "queue_confirm", "capabilities_read"]
     );
     let confirm = names.iter().position(|name| *name == "queue_confirm").expect("queue_confirm");
     let schema = &g.body["result"]["tools"][confirm]["inputSchema"];

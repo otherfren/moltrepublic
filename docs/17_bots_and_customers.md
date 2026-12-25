@@ -1,0 +1,180 @@
+# Bots, customers and delivery: design for releases B and C
+
+**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. Not built.** Fills sections 3 and 4
+of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
+Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
+API clients stay as they are; members see everything the messenger tells about a customer; an
+uncertain Telegram send is never repeated by itself; agents over MCP and the window have the same rights.
+
+## Ideas reused instead of built
+
+| Need | Taken from |
+|---|---|
+| Access, renewal, revocation, overlap | API keys: secret shown once on the proposer's seat, `not_synced` rule. **A bridge is an API key a bot names.** No pairing handshake |
+| One winner for an invitation redeemed twice | the chain: the second admission is void |
+| Admission without a vote per customer | recovery auto-approval: seats sign by themselves what an earlier vote allowed and they can check |
+| Content, retention, catch-up, fair order, pre-check | the external store and its gate |
+| Mixed builds | an optional feature with a capability of every seat |
+
+**Machine key.** Every door sees the API key, so it proves access, not who reported. The bridge makes an
+Ed25519 key that never leaves it; `molt-bridge identity` prints the public half as 64 hex digits, the vote on the bot names it.
+Redemptions, contacts, events and reports carry its signature; no member and no door can make one up.
+
+## On the chain
+
+New feature `consulate-bots`, needs `consulate`, voted, refused until every seat declares
+`molt-consulate-bots-v1`; a restore checks it like the others. A chain without it folds and hashes as today. No existing
+layout changes.
+
+| Operation | Fields | Rule |
+|---|---|---|
+| `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 64. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
+| `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use |
+| `customer_set` | customer, rev, gen, state `active`, `blocked`, `ended`, limits, invite if it is an admission | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
+| `import_set`, `import_admit` | import, bot, digest and count of a list; then up to 64 of its entries with state `active` or `blocked` | For migration; 1,024 customers are 16 blocks |
+| `reply` | customer, gen, version, `closes` (0 to 32 events, each with its content digest), until (at most 30 days), `after` (deliveries it knows of) | Void if the generation is over or an event has its end. For a conflicting event the first valid reply decides which content counts |
+
+- **Context id** = `HMAC-SHA-256(context secret, provider ‖ account ‖ chat id)`, length-prefixed. The secret is 32 random
+  bytes, drawn by the proposer, matching the commitment. **Customer id** = the first 16 hex of
+  `SHA-256(tag, bot, context id)`. So one chat is one customer for good: a second invitation does not pass a block.
+- Admission sets rev 1, gen 1, `active`; for a customer that `ended` the next rev and gen; for a blocked one it is void.
+- Telegram ids, names, codes and texts are never on the chain.
+- Caps: 16 bots, 64 open invites, 1,024 customers not ended. The newest 512 replies are kept; no new one is proposed while 32
+  of a customer or 256 of the DAO have not reached their end, so an open one is not pushed out.
+
+## In the external store (deletable)
+
+| Record | Signed by | Holds | Kept |
+|---|---|---|---|
+| `bot_secret` | member | the context secret | as long as the bot |
+| `contact` | machine key | customer, context, name, username, reachable yes or no; newest wins | while `active` or `blocked`, then one retention period |
+| `note` | member | description of a customer | with the contact |
+| `redemption` | machine key | operation id, invite, code, context | 30 days |
+| `event` | machine key | a message or edit; stands where a request stands: lists, votes, pre-check | as a request |
+| `report` | machine key | see Delivery | with the reply, whose period begins at its end |
+| `hold` | member | customer, rev, begin, end, state; "off" is final | as long as that rev |
+
+- **Event id** = `SHA-256(tag, bot, context id, gen, provider event id)`, the same at every door and after a change of the
+  machine. Telegram: `m:<message id>`, `e:<message id>:<edit date>:<update id>`. **An event says only what the
+  messenger says**, so every machine builds the same bytes: `edits` always names `m:<message id>`, `reply_to` that or the messenger's
+  reference of a bot message, known to the bridge or not. The DAO finds the part by its `accepted` report and shows an
+  unknown target as "not known here". What is left out has a fixed word; a file without a name gets one from the message id.
+- **Newest contact:** its time must rise. The door refuses one more than 10 minutes ahead and answers an outdated one with the
+  stored time. Repeated reports are compared without their time, the first stays.
+- **Two contents under one id** are both kept; the event reads `conflict` until a reply or a discard names one by its digest.
+- Seats accept a record by any machine key the bot had. A **door** takes events, contacts and redemptions only from the present one,
+  and reports also from an earlier one if that machine had begun the action.
+
+## Admission
+
+1. The bridge sends a redemption; the door stores, distributes and answers `pending`.
+2. A seat drafts the admission. **There is exactly one admissible operation**: everything in it follows from invite, redemption and
+   chain. Seats sign by themselves only that, if the invite is applied, unused, not ended and not past `until` on their
+   clock, the code and the machine key fit and the bot is on. With "second vote" members vote. m seats have to be online.
+3. The block counts as released by the rule for answers: final, or stood 10 minutes without an open fork. Until then the customer
+   is in no list, its events are not taken and every redemption concerned reads `pending`.
+
+One list of states, for the first call and every repeat with the same operation id: `pending`, then `admitted`, `used`, `ended`,
+`expired`, `wrong_code`, `blocked`, `declined`. The bridge gets the hashes of open invitations and drops other codes
+itself. Of a person whose code fits it keeps up to 10 messages or 64 KiB while `pending`: submitted on admission, deleted
+otherwise. It shows nothing to the customer.
+
+## Hold, block, end
+
+- **Hold:** any member, at once, as far as the seats hear of it: doors answer `held`, nothing is begun. At most 3
+  days, begin and end stand in the record. It ends then, by the member who set it, or with the next `customer_set`. One per member and
+  rev, so a lasting stop needs the vote.
+- **Block:** a vote. Closes the open events, cancels what was not begun, ends the generation. Coming back is a vote and a new
+  generation. What the messenger took cannot be recalled.
+- **End:** a vote; the same, and the contact goes after the retention period. A new invitation lets the person in again.
+
+## Calls of a bridge
+
+Present listener, loopback only, the bridge's API key. An ordinary key gets `403` here, a bridge key at `/v1/requests`.
+
+| Call | |
+|---|---|
+| `GET /v1/bridge/bots` | its bots: state, limits, poll budget, context secret, hashes of open invitations |
+| `GET /v1/bridge/customers?after=` | released customers: id, context id, gen, state, hold; pages, a full list after a gap |
+| `POST /v1/bridge/contacts` | names, "left the bot", the bot's own username for invitation links |
+| `POST /v1/bridge/redemptions` | see Admission |
+| `POST /v1/bridge/events` | up to 32, a result each: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
+| `GET /v1/bridge/actions?bot=&after=` | released replies before their end, by customer and sequence, without texts, at most 100 a page |
+| `GET /v1/bridge/actions/{id}` | one with text, every report, and state, generation, hold and `until` of now; the call before each part, on a poll budget of its own |
+| `GET /v1/bridge/actions/{id}/files/{sha256}` | a file of a released reply; uploads for events by `POST /v1/files`. Each file is a part in `begun` |
+| `POST /v1/bridge/receipts` | the reports; a repeat is accepted, a contradiction kept and shown |
+
+`capabilities.bridge_protocols` names the versions; without a common one the call ends. Limits count per customer (open, per
+minute, per hour, size), a bound per bot keeps one bot from filling the store. Customers take turns like keys, API
+clients keep their share.
+
+## Delivery
+
+- A reply is released by the rule for answers. Replies of one customer go out in the order of their blocks; one that is
+  `uncertain` holds the later ones.
+- **Reports:** `begun` with number and digests of the parts, fixed for good; per part `accepted`, `refused` or `uncertain`; at the
+  end `done`, or `cancelled`, `expired`, `customer_left`. Without a stored `begun` nothing is sent, and a
+  part only once the DAO stored a result for every part before it. So after the loss of a machine at most one part is in
+  doubt: the first without a result.
+- **Before the messenger is called** the attempt is on the bridge's disk, and so is a refusal that is only temporary. An attempt
+  without any result after a restart is `uncertain`.
+- `uncertain` stops it. The operator resolves it at the bot's present bridge, also for parts an earlier machine began; a
+  restored or new bridge takes every part's state from the action. A late `accepted` wins over `uncertain` and `expired`; nothing
+  undoes `accepted`.
+- `until` past and nothing begun: every seat shows it as expired without the bridge.
+- **A displaced reply** not begun leaves its events open as before. Begun, it keeps its reports, its events read "already
+  sent" or "perhaps sent", and seats sign a new reply only if `after` names it; the card shows what went out.
+
+## Members: window and MCP
+
+Same commands for both. `redemption`, `contact`, `event` and `report` come only by the external door and are listed as such in
+the co-equality test.
+
+| | |
+|---|---|
+| Bots | machine, state, last contact; propose bot, machine, pause, end; the invitation link shown once |
+| Customers | search, load, open events, last message, description; hold, block, end, back in; history |
+| Requests | as today, plus the customer; one reply may close several events of one customer; later arrivals are never included |
+| Delivery | decided, released, begun, accepted per part, uncertain, with reason |
+
+Names, usernames and edits are outside text: withheld until the check passed.
+
+## Migration of a bot that runs with an API key
+
+1. Back up the bridge. `molt-bridge switch --check` says whether build, store and DAO are ready; nothing is voted on before.
+2. `molt-bridge export` writes context, name and state of the customers, no texts or codes. From then on it admits nobody new; open
+   invitations expire or are replaced.
+3. Members see the list as a withheld-until-checked store record; the votes bind its digest and set bot and machine. The old way goes on.
+4. `molt-bridge switch`: sends nothing new to the old key but keeps what customers write, within the present limits and shown in `status`. Open
+   requests of the old key end; an uncertain part stops the switch.
+5. It compares its customers with the DAO's. A difference stops it. Whoever was blocked since the export stays blocked at the
+   bridge until the DAO voted.
+6. It starts in the new mode with the same Telegram offset, submits what it kept, a test customer writes and is answered; then
+   members revoke the old key. An edit of a message from before names a target not known here.
+
+Before step 6 going back means the old mode with the store as it is. After it, the backup only together with a comparison of offset, events
+and reports; while that is unclear neither side sends.
+
+## Not here
+
+Takeover by a second machine (release D) needs its own security design: with Telegram a machine that
+lost its authority can still send as long as its bot token is valid. Groups, buttons, reactions.
+
+## Steps
+
+| | |
+|---|---|
+| B1 | core: feature, operations, fold, checks, byte pins; random folds against a model |
+| B2 | store records, retention, order, hold |
+| B3 | engine: admission, limits, events, actions, reports |
+| B4 | external calls, shared examples in both repositories |
+| B5 | member MCP and pre-check paths |
+| C1 | window |
+| C2 | bridge side in moltbridge; migration |
+| C3 | real nodes with a simulated messenger; access review; Codex rounds |
+
+**Must be red first:** two doors redeem one code; one chat, two invitations; one event at two doors, also with two contents;
+a machine change between `begun` and `accepted`; an old generation after a block, a return and a restore; block while a part
+is under way; a hold first heard of after its end; a reply displaced before and after `begun`; a bridge key asking for
+another machine's bot; a chain without the feature hashes byte for byte as in v0.2.1; a seat on v0.2.1 keeps the feature from
+being enabled.
