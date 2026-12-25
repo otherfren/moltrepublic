@@ -8,7 +8,7 @@ import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, Diplomacy
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
-import { Tone, Kept, Banner, Content, Labeled, KeyButton, EmptyView } from "communication.slint";
+import { Tone, Kept, Banner, Content, Labeled, KeyButton, EmptyView, Grip } from "communication.slint";
 
 // The widths header and rows share.
 global Cols {
@@ -93,22 +93,6 @@ component Card inherits Rectangle {
     border-width: Theme.border-w;
     border-color: Theme.line;
     clip: true;
-}
-
-// The edge between a list and its details.
-component Grip inherits Rectangle {
-    callback dragged(length);
-    Rectangle {
-        width: 40px;
-        height: 4px;
-        border-radius: Theme.win95 ? 0px : 2px;
-        background: ta.pressed || ta.has-hover ? Theme.accent : Theme.line;
-    }
-    ta := TouchArea {
-        mouse-cursor: row-resize;
-        // the grip moves with the edge, so the drift settles to zero
-        moved => { root.dragged(self.mouse-y - self.pressed-y); }
-    }
 }
 
 component Mark inherits Text {
@@ -445,7 +429,7 @@ component Mail inherits Rectangle {
         y: root.list-h;
         width: parent.width;
         height: root.grip;
-        dragged(by) => { Diplomacy.split = root.top-h(root.list-h + by) / max(1px, root.height - root.grip); }
+        shift(by) => { Diplomacy.split = root.top-h(root.list-h + by) / max(1px, root.height - root.grip); }
     }
     if !root.one || root.alone: Card {
         x: 0px;
@@ -821,7 +805,7 @@ component PartnersPane inherits VerticalLayout {
             y: book.list-h;
             width: parent.width;
             height: book.grip;
-            dragged(by) => { Diplomacy.split = book.top-h(book.list-h + by) / max(1px, book.height - book.grip); }
+            shift(by) => { Diplomacy.split = book.top-h(book.list-h + by) / max(1px, book.height - book.grip); }
         }
         if !book.one || book.alone: Card {
             x: 0px;

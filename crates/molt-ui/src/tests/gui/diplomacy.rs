@@ -605,8 +605,8 @@ mod on_screen {
     #[test]
     fn a_partner_that_lost_our_key_says_the_way_out() {
         for (lang, word, why, end) in [
-            (0, "End this connection, then connect anew", "Partner does not know our new key", "End connection…"),
-            (1, "Diese Verbindung beenden, dann neu verbinden", "Partner kennt unseren neuen Schlüssel nicht", "Verbindung beenden…"),
+            (0, "Partner does not know our new key", "End this connection, then connect anew", "End connection…"),
+            (1, "Partner kennt unseren neuen Schlüssel nicht", "Diese Verbindung beenden, dann neu verbinden", "Verbindung beenden…"),
         ] {
             let (ui, _shown) = screen_with("contacts", lang, facts(vec![contact(PEER, "Harbour", ContactState::Relink)], vec![], vec![]));
             press(&ui, true, "Harbour");
@@ -1602,12 +1602,18 @@ let word = g.get_item().state;
         for l in ["Antwort vorschlagen…", "Verlauf", "Original zeigen", "Nachricht vorschlagen…", "Neueste zuerst"] {
             at(&ui, l);
         }
-        assert!(!shown(&ui, "text 5"));
+        assert!(!shown(&ui, "text 0"));
         press(&ui, false, "‹ Nachrichten");
-        assert!(shown(&ui, "text 5") && g.get_selected().is_empty());
-        let (ui, _shown) = small("contacts", known());
+        assert_eq!(g.get_selected().as_str(), "");
+        assert!(shown(&ui, "text 0"));
+        let mut f = known();
+        f.group = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), key_set(), profile()]).group;
+        let (ui, _shown) = small("contacts", f);
         press(&ui, true, "Harbour");
-        for l in ["Nachricht vorschlagen…", "Verbindung beenden…", "Größenlimit…"] {
+        at(&ui, "Nachricht vorschlagen…");
+        ui.global::<Diplomacy>().set_partner_y(-450.0);
+        settle();
+        for l in ["Verbindung beenden…", "Größenlimit…"] {
             at(&ui, l);
         }
         press(&ui, false, "‹ Partner");
@@ -1631,13 +1637,9 @@ let word = g.get_item().state;
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: k.into() });
             settle();
         };
-        for _ in 0..200 {
-            if g.get_form() != 0 {
-                escape(&ui);
-            }
-            if !g.get_selected().is_empty() {
-                break;
-            }
+        // the search field stands before the list
+        press(&ui, false, "Search");
+        for _ in 0..6 {
             key(slint::platform::Key::Tab);
             key(slint::platform::Key::Return);
         }
