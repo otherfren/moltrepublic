@@ -36,6 +36,8 @@ const NOT_RELEASABLE: &str = "only a rejected or failed text is released or chec
 struct Out {
     at: u64,
     digest: String,
+    /// A run has it, not a checker that connects by itself.
+    to_run: bool,
 }
 
 /// What this seat remembers of the check beside its verdicts.
@@ -130,6 +132,7 @@ impl State {
             return;
         }
         self.check.runner.cancel();
+        self.check.runner.forget_last();
         // a new command is tried at once
         self.check.runner.retry_now();
         self.check.served.clear();
@@ -322,8 +325,11 @@ impl State {
         let waiting = self.check_waiting();
         let mut failed = 0_u32;
         for id in over {
-            self.check.served.remove(&id);
+            let out = self.check.served.remove(&id);
             if waiting.contains_key(&id) {
+                if out.is_some_and(|o| !o.to_run) {
+                    self.check.runner.note_unanswered();
+                }
                 self.check_failed(id, now);
                 failed += 1;
             }
@@ -393,7 +399,8 @@ impl State {
                     break;
                 }
                 self.check.last_key = key;
-                self.check.served.insert(id, Out { at: now, digest: item.digest.clone() });
+                let to_run = self.check.runner.note_given();
+                self.check.served.insert(id, Out { at: now, digest: item.digest.clone(), to_run });
                 return Ok(Reply::CheckItem { item: Some(Box::new(item)) });
             }
         }
@@ -459,6 +466,7 @@ impl State {
                 return Err(MoltError::Check(OTHER_CONTENT));
             }
             self.check.runner.note_sample(result);
+            self.check.runner.note_spoke();
             return Ok(Reply::Ack);
         }
         let now = self.presence_now();
@@ -467,6 +475,9 @@ impl State {
         let (hash, known) = self.digest_of(store, id)?;
         if known != digest {
             return Err(MoltError::Check(OTHER_CONTENT));
+        }
+        if self.check.served.contains_key(&hash) {
+            self.check.runner.note_spoke();
         }
         if self.judged(&hash) {
             return Err(MoltError::Check(JUDGED));

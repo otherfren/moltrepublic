@@ -1,0 +1,164 @@
+{
+  "about": [
+    "Contract A1: what GET /v1/capabilities answers and how a bridge reads it.",
+    "The same file, byte for byte, in both repositories; change both:",
+    "https://github.com/otherfren/moltrepublic crates/molt-core/tests/capabilities.json",
+    "https://github.com/otherfren/moltbridge crates/molt-bridge/tests/capabilities.json"
+  ],
+  "examples": [
+    {
+      "name": "protection active",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "on", "checker": "working", "consulate": "active"}
+    },
+    {
+      "name": "no run seen yet",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "unknown"}, "bridge_protocols": []},
+      "reads": {"protection": "on", "checker": "no_run_yet", "consulate": "active"}
+    },
+    {
+      "name": "checker missing",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": false, "withholding_enforced": true, "last_observed_run": "unknown"}, "bridge_protocols": []},
+      "reads": {"protection": "on", "checker": "not_set_up", "consulate": "active"}
+    },
+    {
+      "name": "model unavailable",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "unavailable"}, "bridge_protocols": []},
+      "reads": {"protection": "on", "checker": "unavailable", "consulate": "active"}
+    },
+    {
+      "name": "check switched off",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": false, "last_observed_run": "unknown"}, "bridge_protocols": []},
+      "reads": {"protection": "off", "consulate": "active"}
+    },
+    {
+      "name": "paused",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "paused", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "on", "checker": "working", "consulate": "paused"}
+    },
+    {
+      "name": "switched off by the DAO",
+      "from_this_version": true,
+      "status": 503,
+      "body": {"error": "paused", "message": "paused", "retry_after_seconds": 3600},
+      "reads": {"protection": "unknown", "why": "paused"}
+    },
+    {
+      "name": "catching up",
+      "from_this_version": true,
+      "status": 503,
+      "body": {"error": "not_synced", "message": "not synchronised", "retry_after_seconds": 60},
+      "reads": {"protection": "unknown", "why": "not_synced"}
+    },
+    {
+      "name": "bad key",
+      "from_this_version": true,
+      "status": 401,
+      "body": {"error": "invalid_key", "message": "invalid API key"},
+      "reads": {"protection": "unknown", "why": "invalid_key"}
+    },
+    {
+      "name": "too many calls",
+      "from_this_version": true,
+      "status": 429,
+      "body": {"error": "rate_limited", "message": "too many calls", "retry_after_seconds": 60},
+      "reads": {"protection": "unknown", "why": "rate_limited"}
+    },
+    {
+      "name": "older node without the route",
+      "from_this_version": false,
+      "status": 404,
+      "body": {"error": "not_found", "message": "not found"},
+      "reads": {"protection": "unknown", "why": "not_reported"}
+    },
+    {
+      "name": "a new field in a known schema",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": [], "later": [1]},
+      "reads": {"protection": "on", "checker": "working", "consulate": "active"}
+    },
+    {
+      "name": "unknown schema",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 2, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "unknown", "why": "unknown_schema"}
+    },
+    {
+      "name": "unknown schema of another shape",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 2, "nodes": []},
+      "reads": {"protection": "unknown", "why": "unknown_schema"}
+    },
+    {
+      "name": "another scope",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "dao", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "a word this schema does not have",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": true, "last_observed_run": "probably"}, "bridge_protocols": []},
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "a check the node does not support but enforces",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": false, "configured": true, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "a missing field",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "a word where a truth value belongs",
+      "from_this_version": false,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": true, "withholding_enforced": "true", "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "malformed reply",
+      "from_this_version": false,
+      "status": 200,
+      "raw": "{\"schema_version\":1,\"scope\":\"local_node\",",
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "a list",
+      "from_this_version": false,
+      "status": 200,
+      "raw": "[1,\"local_node\",\"active\"]",
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    },
+    {
+      "name": "a page of something else",
+      "from_this_version": false,
+      "status": 200,
+      "raw": "<html>hello</html>",
+      "reads": {"protection": "unknown", "why": "unreadable"}
+    }
+  ]
+}

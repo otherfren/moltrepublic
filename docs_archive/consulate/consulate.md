@@ -291,6 +291,7 @@ several such instances ("doors"), and one key works at all of them.
 | `queue_list` | `GET /v1/queue` | - | answers and messages not confirmed yet |
 | `message_read` | `GET /v1/messages/{id}` | message `id` | one message |
 | `queue_confirm` | `POST /v1/queue/{id}/confirm` | `answer_id`, or message `id` | the id you passed |
+| `capabilities_read` | `GET /v1/capabilities` | - | how this one instance checks what clients write |
 
 **Submit.** Fields of the body; any other is refused, and `null` counts as absent:
 
@@ -400,6 +401,40 @@ POST /v1/requests/<request id>/cancel
 {"id":"<request id>","intake":"replicated","poll_after_seconds":10,"received_at":1798092886,"status":"cancel_requested"}
 ```
 
+**Capabilities.** For whoever runs a client: whether agents at this door see a
+text before the [pre-check](#pre-check) let it pass. It makes no request, confirms
+nothing and asks no model. Newer than v0.2.1.
+
+```http
+GET /v1/capabilities
+
+200 OK
+{"bridge_protocols":[],"consulate":"active","schema_version":1,"scope":"local_node","text_precheck":{"configured":true,"last_observed_run":"unavailable","supported":true,"withholding_enforced":true}}
+```
+
+| Field | |
+|---|---|
+| `scope` | always `local_node`: it says nothing about another door or seat |
+| `consulate` | `active`, or `paused` while no new request is taken |
+| `supported` | this version has the check |
+| `configured` | checker key, check command, seat key and an open MCP port are there: exactly when a request here does not read `not_set_up`. A checker that connects by itself, with no command set, reads `false` |
+| `withholding_enforced` | agents here get no text that has not passed. `false`: a member of this seat switched the check off |
+| `last_observed_run` | `ok`: the checker gave a word, whichever; `unavailable`: it ended or ran out of time without one; `unknown`: nothing seen |
+| `bridge_protocols` | none yet |
+
+- `last_observed_run` is what this node saw since it opened the DAO and since
+  key, command or switch last changed. A successful "Test check" of the set
+  command counts, one of another command does not. No time is given: `ok` can be
+  days old, as the checker runs only when a text waits.
+- `withholding_enforced` covers client texts and what quotes them, for agents.
+  Members read them in the window, and one of them can release a text.
+- Errors are those below. Switched off by the DAO it reads `paused`, a seat that
+  is catching up `not_synced`, a bad key `invalid_key`. A version without the call
+  answers `not_found`. None of them says anything about the check.
+- A new field keeps `schema_version`; a new word in a field raises it. Treat what
+  you do not know as "not protected". Examples, shared with MoltBridge:
+  `crates/molt-core/tests/capabilities.json`.
+
 **Errors** have one body, and `Retry-After` repeats `retry_after_seconds`:
 
 ```json
@@ -429,7 +464,7 @@ confirming twice does no harm either. The one exception is a renewed API key: re
 requests use the new secret.
 
 **Limits** are per key; [the defaults](#limits) can be changed by the DAO. Status,
-result, queue and message reads count together as polls; confirmations count on
+result, queue, message and capabilities reads count together as polls; confirmations count on
 their own and withdrawals not at all.
 
 **Later versions** may add to this. Ignore response fields you do not know, skip
@@ -557,6 +592,9 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   `failed` until a member acts, or another key or command is set, also one set
   while the workspace was closed. Of the day's
   200 one API key gets at most 100 while there are several.
+- **Report:** `GET /v1/capabilities` tells a client's operator of it
+  ([client guide](#client-guide)). It asks the same function as every read
+  (`State::precheck_report`) and names no command, key, count or model output.
 - **Test:** `test_check` runs a command once with an invented sample, after the
   texts that are due and at most once a minute; the outcome is
   `session.check_test`.

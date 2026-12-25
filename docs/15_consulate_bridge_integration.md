@@ -10,13 +10,13 @@ This plan covers the MoltRepublic work required by the [MoltBridge roadmap](http
 
 | Release | Outcome in MoltRepublic | Roadmap | Prerequisite |
 |---|---|---|---|
-| A · Compatibility | An API client can check local protection | 1.1-B, 1.1-F | Existing Consulate |
+| A · Compatibility (built) | An API client can check local protection | 1.1-B, 1.1-F | Existing Consulate |
 | B · Bots and customers | The DAO manages machines, bots and customer relationships | 2-A, 2-B | Shared contract and activation across nodes |
 | C · Actions and migration | Members can track decisions through delivery and migrate existing bots | 2-B, 2-C, 4 | B and tested delivery rules |
 | D · Takeover | A standby takes over after reconciliation and valid authorization | 3-A to 3-C | C, quorum procedure and Vault policy |
 | E · Operations and expansion | Compatibility checks cover more providers and platforms | 4 and 5 | C for one bridge, D for automatic takeover |
 
-**Recommended order.** Ship A independently. Try B with synthetic data and a new test bot. Enable real customers on a paired bridge only after the text delivery work in C. Single-bridge trials with more providers can run alongside D.
+**Recommended order.** Try B with synthetic data and a new test bot. Enable real customers on a paired bridge only after the text delivery work in C. Single-bridge trials with more providers can run alongside D.
 
 ### Existing constraints
 
@@ -28,40 +28,10 @@ This plan covers the MoltRepublic work required by the [MoltBridge roadmap](http
 
 ## 2. Release A · Query local protection
 
-### Contract A1
-
-Propose an authenticated, read-only `GET /v1/capabilities` using existing key checks and polling limits. The call creates no request and confirms no queue entries. For example, a node with a configured checker whose last observed run failed because the service was unavailable could return:
-
-```json
-{
-  "schema_version": 1,
-  "scope": "local_node",
-  "consulate": "active",
-  "text_precheck": {
-    "supported": true,
-    "configured": true,
-    "withholding_enforced": true,
-    "last_observed_run": "unavailable"
-  },
-  "bridge_protocols": []
-}
-```
-
-| Field or observation | Interpretation by MoltBridge |
-|---|---|
-| `configured` | Local configuration meets prerequisites. Model availability is a separate observation. |
-| `withholding_enforced` | Local agent reads withhold unchecked content. Derive this value from the active read policy. |
-| `last_observed_run` | Last known observation. Return `unknown` without reliable evidence. Agree on the source and maximum age before adding a timestamp. |
-| `scope: local_node` | Other nodes that read requests need separate verification. |
-| Missing route, unknown schema or invalid reply | Protection unknown. Do not automatically enable real customer traffic. |
-| Invalid key, pause, backlog or connection failure | Report the cause separately. These failures say nothing about support for the check. |
-
-- [ ] Define the request and response in `molt-core`. Derive the fields from existing checks in `molt-engine`. Avoid calling the model on every status query.
-- [ ] Add REST and the corresponding external MCP tool in `molt-mcp/src/external`. Document existing errors for rejected keys, paused operation and incomplete synchronization.
-- [ ] Limit the reply to necessary fields. Omit checker commands, paths, keys, customer data and internal model responses.
-- [ ] Test examples for an older node, missing setup, model outage, active protection and a paused Consulate in both projects. Extend [setup instructions](../docs_archive/consulate/precheck_setup.md) with verification for each reading node.
-
-**Acceptance A.** Use marked text and JSON fields to test actual read paths before release, after rejection and after an edit. Include search, threads, drafts and answers. A positive local result while a second node lacks configuration must never produce a DAO-wide confirmation in the bridge. Existing API keys retain their behavior.
+Built: `GET /v1/capabilities` and the MCP tool `capabilities_read`. Specification:
+[client guide](../docs_archive/consulate/consulate.md#client-guide), "Capabilities"; how to look at
+each reading node: [setup](../docs_archive/consulate/precheck_setup.md). Examples shared with
+MoltBridge: `crates/molt-core/tests/capabilities.json`. `bridge_protocols` stays empty until B.
 
 ## 3. Release B · Bots and customer relationships
 
@@ -199,7 +169,6 @@ Review a separate design for failures, quorum rules and Vault releases before im
 
 | Package | Starting points in the code | Evidence required for completion |
 |---|---|---|
-| A1 | `molt-core/src/consulate/client.rs`, `molt-engine/src/check`, `molt-mcp/src/external` | Local report matches actual visibility |
 | B1–B2 | `molt-core/src/consulate.rs`, `molt-engine/src/chain/consulate.rs`, `molt-storage` | Load old data, pair once, enforce revocation |
 | B3–B4 | `molt-engine/src/consulate`, `molt-engine/src/ext_store`, `molt-mcp/src/external` | Two endpoints, concurrent redemption and fair limits |
 | C1–C3 | `molt-engine`, `molt-mcp/src/consulate.rs`, `molt-ui`, `molt-ui-window` | Shared commands, partial delivery, migration and rollback |
@@ -210,10 +179,9 @@ All code paths in this table are relative to `crates/`. Before starting each pac
 
 ### First joint decisions
 
-1. What can one node guarantee about its text checks, and how can the operator verify other nodes?
-2. Which minimum versions must participating nodes support before the DAO enables new decisions?
-3. Which identities and expiry dates belong in permanent decisions and which belong only in temporary storage?
-4. How can invitation redemption remain unique across disconnected endpoints, and how long must duplicates remain detectable after restore?
-5. Which providers actually allow safe automatic takeover after revocation?
+1. Which minimum versions must participating nodes support before the DAO enables new decisions?
+2. Which identities and expiry dates belong in permanent decisions and which belong only in temporary storage?
+3. How can invitation redemption remain unique across disconnected endpoints, and how long must duplicates remain detectable after restore?
+4. Which providers actually allow safe automatic takeover after revocation?
 
-**First implementation step.** Agree on A1 replies and errors. Write a failing contract test in MoltRepublic and the corresponding test in MoltBridge before adding the route. Record both tested revisions, skipped scenarios and remaining limits for each release. After partial delivery, archive the executed plan per project convention and keep only outstanding items in `docs/`.
+**Each release.** Agree on replies and errors first, as shared examples with a failing test in both projects. Record both tested revisions, skipped scenarios and remaining limits for each release. After partial delivery, archive the executed plan per project convention and keep only outstanding items in `docs/`.

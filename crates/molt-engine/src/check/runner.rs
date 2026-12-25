@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use molt_core::check::{check_digest, CheckItem, CheckResult};
+use molt_core::consulate::client::LastRun;
 use molt_core::consulate::had_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
@@ -37,6 +38,12 @@ const TEST_SECS: u64 = 60;
 
 /// The run under way.
 struct Run {
+    /// It runs the command that is set, not another a member tries.
+    own: bool,
+    /// It got a text.
+    given: bool,
+    /// It said a word on one, whatever became of it.
+    spoke: bool,
     /// It asked for one.
     asked: bool,
     /// It said a word on one.
@@ -73,6 +80,8 @@ pub(crate) struct Runner {
     job: Arc<Job>,
     /// None once the workspace it began for was left.
     run: Option<Run>,
+    /// The last sign of the checker that is set.
+    last: LastRun,
     /// The command a member wants tried next.
     test: Option<String>,
     tested_at: Option<u64>,
@@ -93,7 +102,37 @@ impl Runner {
     pub(super) fn reset_workspace(&mut self) {
         self.cancel();
         self.test = None;
+        self.last = LastRun::Unknown;
         self.retry_now();
+    }
+
+    pub(crate) fn last(&self) -> LastRun {
+        self.last
+    }
+
+    /// Another checker, or the same under another switch: nothing is known.
+    pub(super) fn forget_last(&mut self) {
+        self.last = LastRun::Unknown;
+    }
+
+    /// A text of its own time went out; `true`: to a run, whose end will tell.
+    pub(super) fn note_given(&mut self) -> bool {
+        self.run.as_mut().map(|r| r.given = true).is_some()
+    }
+
+    /// The checker said a word on a text it was given.
+    pub(super) fn note_spoke(&mut self) {
+        if self.run.as_ref().map_or(true, |r| r.own) {
+            self.last = LastRun::Ok;
+        }
+        if let Some(r) = self.run.as_mut() {
+            r.spoke = true;
+        }
+    }
+
+    /// One that connects by itself let its time run out.
+    pub(super) fn note_unanswered(&mut self) {
+        self.last = LastRun::Unavailable;
     }
 
     /// Ends the run under way, which then says nothing about any text.
@@ -262,6 +301,10 @@ impl State {
 
     fn check_ended(&mut self, outcome: &str, now: u64) {
         let Some(run) = self.check.runner.run.take() else { return };
+        // one that asked and got nothing shows nothing of the model
+        if run.own && !run.spoke && (run.given || !run.asked || run.test.is_some()) {
+            self.check.runner.last = LastRun::Unavailable;
+        }
         let exit = outcome.strip_prefix("exit ").unwrap_or(outcome);
         if let Some(test) = run.test {
             self.session.check_test = match test.word {
@@ -311,12 +354,13 @@ impl State {
             tracing::info!(waiting, "check=spawned");
             self.session.settings.consulate_check_command.trim().to_string()
         };
+        let own = cmd == self.session.settings.consulate_check_command.trim();
         let r = &mut self.check.runner;
         #[cfg(test)]
         {
             r.runs += 1;
         }
-        r.run = Some(Run { asked: false, judged: false, test: testing.then(Sample::new) });
+        r.run = Some(Run { own, given: false, spoke: false, asked: false, judged: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());

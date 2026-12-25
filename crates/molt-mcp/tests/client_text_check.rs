@@ -292,6 +292,19 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let share = uploads().await.remove(0);
     let keep = json!({ "surface": "files", "payload": { "op": "persist", "id": share.id.to_string() } });
 
+    // what a client is told of the check, over both its ways in
+    let told = || async {
+        let (status, rest) = http(port, &client, "GET", "/v1/capabilities", "").await;
+        assert_eq!(status, 200, "{rest}");
+        let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "capabilities_read", "arguments": {} } });
+        let tool = http(port, &client, "POST", "/mcp", &rpc.to_string()).await.1;
+        assert_eq!(serde_json::from_str::<Value>(tool["result"]["content"][0]["text"].as_str().expect("text")).expect("json"), rest);
+        assert_eq!((&rest["scope"], &rest["consulate"]), (&json!("local_node"), &json!("active")));
+        let c = &rest["text_precheck"];
+        (c["withholding_enforced"] == true, c["configured"] == true, c["last_observed_run"].as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(told().await, (true, false, "unknown".into()));
+
     // not set up: withheld all the same
     let row = said(&call(at, Via::Http, SEAT, "consulate_list", json!({})).await)["rows"][0].clone();
     assert_eq!((&row["check"], &row["withheld"]), (&json!("not_set_up"), &json!(true)), "{row}");
@@ -376,6 +389,8 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let done = call(at, Via::Line, CHECK, "check_submit", verdict(&item["digest"], "OK")).await;
     assert_eq!(done["result"]["isError"], false, "{done}");
 
+    assert_eq!(told().await, (true, true, "ok".into()));
+
     let twice = call(at, Via::Http, CHECK, "check_submit", verdict(&item["digest"], "OK")).await;
     assert_eq!((&twice["result"]["isError"], &twice["result"]["structuredContent"]), (&json!(true), &json!({ "code": "already_judged" })), "{twice}");
 
@@ -435,6 +450,10 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
     let id = two["id"].as_str().expect("an id");
     let digest = molt_core::check::check_digest(molt_core::ext_store::Book::Consulate, id, Some(&text("zebra-marker again")), None, Some(&text("two")));
     a.execute(Command::PatchSettings { patch: json!({ "consulate_check": false }) }).await.expect("off");
+    let unchecked = call(at, Via::Http, SEAT, "consulate_read", json!({ "id": id })).await;
+    assert!(unchecked.to_string().contains("zebra-marker again"), "{unchecked}");
+    eventually("a serves", || async { http(port, &client, "GET", "/v1/queue", "").await.0 == 200 }).await;
+    assert!(!told().await.0, "agents read it, and the client is told so");
     let word = |digest: &str| json!({ "store": "consulate", "id": id, "digest": digest, "result": "OK" });
     let late = call(at, Via::Line, CHECK, "check_submit", word(&digest)).await;
     assert_eq!(late["result"]["structuredContent"], json!({ "code": "not_waiting" }), "{late}");

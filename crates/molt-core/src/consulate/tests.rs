@@ -727,6 +727,21 @@ fn client_bodies_are_pinned() {
     );
 }
 
+/// The examples MoltBridge tests against as well.
+#[test]
+fn a_report_has_the_shape_both_projects_agreed_on() {
+    use super::client::{Capabilities, CAPABILITIES_SCHEMA};
+    let all: Value = serde_json::from_str(include_str!("../../tests/capabilities.json")).expect("json");
+    let ours = |e: &&Value| e["from_this_version"] == true && e["status"] == 200;
+    let reports: Vec<&Value> = all["examples"].as_array().expect("examples").iter().filter(ours).collect();
+    assert!(reports.len() >= 6);
+    for e in reports {
+        let read: Capabilities = serde_json::from_value(e["body"].clone()).expect("reads");
+        assert_eq!(read.schema_version, CAPABILITIES_SCHEMA);
+        assert_eq!(ExternalAnswer::Capabilities(read).body(), e["body"], "{}", e["name"]);
+    }
+}
+
 /// Everything a fold can keep passes, at every step on the way to the full
 /// group, and one entry over any bound does not.
 #[test]
