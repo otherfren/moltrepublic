@@ -16,6 +16,11 @@ use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
 
+/// The partners' messages this seat has not opened.
+pub(super) fn unread(o: &Open<Diplomacy>) -> impl Iterator<Item = &Hash> {
+    o.shelf.index().all_messages().filter(|root| o.shelf.root(root).is_some_and(|e| e.life.unread))
+}
+
 impl State {
     /// The DAOs that came by a link and are no contacts.
     pub(super) fn dip_drafts(&self, o: &Open<Diplomacy>) -> Vec<(String, Signed)> {
@@ -71,10 +76,8 @@ impl State {
             let since = o.shelf.root(root).map_or(0, |e| e.life.since);
             out.push((*root, WakeAction::Partner { news, id, since }));
         };
-        for root in ix.all_messages() {
-            if o.shelf.root(root).is_some_and(|e| e.life.unread) {
-                add(root, PartnerNews::Message, hex::encode(root));
-            }
+        for root in unread(o) {
+            add(root, PartnerNews::Message, hex::encode(root));
         }
         for (_, c) in &g.contacts {
             let Some(conn) = self.dip_conn(o, c) else { continue };

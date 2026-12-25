@@ -13,7 +13,7 @@ use base64::Engine as _;
 use molt_core::diplomacy::{
     agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
     ContactState, ContactView, ContactsView, DiplomacyOp, DiplomacyRefusal, DraftView, History, KeyInit, KeyReason, Limit, LimitTerms, Message,
-    Mode, ModeValue, Outside, Profile, Said, StateCheck, Statement, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
+    Mode, ModeValue, Outside, Profile, Said, StateCheck, TalkView, Statement, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
 use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, MemberSecret, Side};
 use molt_core::{MoltError, Reply, Surface};
@@ -1061,7 +1061,11 @@ impl State {
         let drafts = o.filter(|_| key.is_some()).map(|o| drafts(o)).unwrap_or_default();
         let peers = group.iter().filter(|(_, p)| p.get("op").and_then(serde_json::Value::as_str) == Some("contact"));
         let peers = peers.filter_map(|(id, p)| Some((*id, contact_of(group, p.get("peer")?.as_str()?)?)));
-        let checked = self.dip_checked();
+        let mut unread: BTreeMap<String, usize> = BTreeMap::new();
+        for conn in o.into_iter().flat_map(|o| super::news::unread(o).filter_map(|r| o.shelf.index().inbound(r)?.said.conn())) {
+            *unread.entry(conn.to_string()).or_default() += 1;
+        }
+        let (checked, open_votes) = (self.dip_checked(), self.dip_open_votes());
         let contacts = peers
             .map(|(id, c)| {
                 let new = o.map(|o| self.dip_announced(o, &c)).unwrap_or_default();
@@ -1089,7 +1093,7 @@ impl State {
                 state,
                 // it may have answered a key this seat cannot know
                 checked: if state == ContactState::WaitingPartner && checked == StateCheck::Done && self.dao.lacks_older() { StateCheck::Unknown } else { checked },
-                talk: None,
+                talk: o.map(|o| TalkView { last: self.dip_last(o, &c.peer, &open_votes), unread: self.dip_conn(o, &c).and_then(|conn| unread.get(&conn).copied()).unwrap_or(0) }),
                 fingerprint: fingerprint(&c.pk),
                 new_fingerprints: new.iter().map(|k| fingerprint(k)).collect(),
                 knows_old_key: live && our_fingerprint.is_none() && key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
