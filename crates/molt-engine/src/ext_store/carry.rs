@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! How the files of a store's records reach the other seats
+//! (`docs/16_external_files.md`, "Between the seats"): the seat that took one
+//! in publishes it, the others fetch it into its place on their disk, and who
+//! misses a piece asks. Nothing here holds more than a piece in memory.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use molt_core::ext_store::Book;
+use molt_core::{Command, ExtSource, MessageId, PublishJob};
+use molt_net::ext_frames::Hash;
+use molt_net::file_plane::{ext_file_key, fetch_series_v2_with, FetchOpts, Manifest, PieceSink, SeriesExpect, FETCH_QUIET};
+use molt_net::ritual_net::GroupChannel;
+use molt_storage::ext_blobs::{BlobPart, ExtBlobs};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::files::{FileId, Wanted};
+use super::shelf::hash_of;
+use super::{Open, Rules};
+use crate::diplomacy::Diplomacy;
+use crate::{Envelope, State};
+
+/// Files of one store fetched at once.
+const FETCHES: usize = 2;
+/// A fetch without a new piece for so long makes way for another file.
+const STALL_SECS: u64 = 600;
+/// After a failed fetch.
+const RETRY_SECS: u64 = 60;
+/// How far back the relays are read; older pieces are asked for.
+const LOOK_BACK_SECS: u64 = 24 * 60 * 60;
+/// Without a new piece for so long a fetch asks, and again as often: the
+/// publisher sends one every 15 s or so.
+const ASK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 90 });
+/// A seat answers for the same file at most so often.
+const ANSWER_SECS: u64 = if cfg!(test) { 2 } else { 60 };
+/// After this without a want its count starts anew.
+const WANT_EPISODE_SECS: u64 = 600;
+
+/// How a fetch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    /// Whole on the disk, and its hash is right.
+    Whole,
+    Failed,
+}
+
+/// What the task and the beat both see.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The pieces that are on the disk.
+    here: BTreeSet<u32>,
+    end: Option<End>,
+}
+
+type Shared = Arc<Mutex<Seen>>;
+
+fn look<T>(s: &Shared, f: impl FnOnce(&mut Seen) -> T) -> T {
+    f(&mut s.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// A running fetch; it ends when this is dropped.
+struct Fetch {
+    task: Option<tokio::task::AbortHandle>,
+    seen: Shared,
+    held: u32,
+    moved_at: u64,
+}
+
+impl Drop for Fetch {
+    fn drop(&mut self) {
+        if let Some(t) = &self.task {
+            t.abort();
+        }
+    }
+}
+
+/// The wants of one seat for one file.
+struct Asked {
+    at: u64,
+    times: usize,
+}
+
+/// The files of one store on their way.
+#[derive(Default)]
+pub(super) struct Carry {
+    running: BTreeMap<FileId, Fetch>,
+    /// When a file may be tried again, and in which order the turns went.
+    tried: BTreeMap<FileId, (u64, u64)>,
+    turns: u64,
+    wants: BTreeMap<(MessageId, String), Asked>,
+    answered: BTreeMap<MessageId, u64>,
+}
+
+impl Carry {
+    /// What the running fetches brought since the last beat.
+    fn news(&mut self, clock: u64) -> Vec<(FileId, u32, Option<End>)> {
+        let mut out = Vec::new();
+        for (id, f) in &mut self.running {
+            let (held, end) = look(&f.seen, |s| (u32::try_from(s.here.len()).unwrap_or(u32::MAX), s.end));
+            if held != f.held {
+                (f.held, f.moved_at) = (held, clock);
+            } else if end.is_none() {
+                continue;
+            }
+            out.push((id.clone(), held, end));
+        }
+        for (id, _, _) in out.iter().filter(|(_, _, end)| end.is_some()) {
+            self.running.remove(id);
+        }
+        out
+    }
+
+    /// The fetches to start now: those never tried first, in the order given,
+    /// then the one whose turn is longest ago. One that stands still makes way.
+    fn turn(&mut self, wanted: &[Wanted], clock: u64) -> Vec<Wanted> {
+        let ids: BTreeSet<&FileId> = wanted.iter().map(|w| &w.id).collect();
+        self.running.retain(|id, _| ids.contains(id));
+        self.tried.retain(|id, _| ids.contains(id));
+        let mut next: Vec<&Wanted> = wanted
+            .iter()
+            .filter(|w| !self.running.contains_key(&w.id) && self.tried.get(&w.id).map_or(true, |(at, _)| clock >= *at))
+            .collect();
+        next.sort_by_key(|w| self.tried.get(&w.id).map_or(0, |(_, turn)| *turn));
+        let mut free = FETCHES.saturating_sub(self.running.len());
+        while free < next.len().min(FETCHES) {
+            let still = |f: &Fetch| clock.saturating_sub(f.moved_at) >= STALL_SECS;
+            let Some(id) = self.running.iter().find(|(_, f)| still(f)).map(|(id, _)| id.clone()) else { break };
+            self.running.remove(&id);
+            free += 1;
+        }
+        next.into_iter().take(free).cloned().collect()
+    }
+
+    fn started(&mut self, id: &FileId, task: Option<tokio::task::AbortHandle>, seen: Shared, clock: u64) {
+        self.turns += 1;
+        self.tried.insert(id.clone(), (clock.saturating_add(RETRY_SECS), self.turns));
+        self.running.insert(id.clone(), Fetch { task, seen, held: 0, moved_at: clock });
+    }
+
+    /// Whether this seat answers `asker` now: the first in `line` at its first
+    /// want, the next one at the second as well, and so on, for a seat may miss
+    /// the file itself.
+    fn answers(&mut self, me: &str, asker: &str, line: &[String], id: MessageId, clock: u64) -> bool {
+        self.wants.retain(|_, w| clock.saturating_sub(w.at) < WANT_EPISODE_SECS);
+        self.answered.retain(|_, at| clock.saturating_sub(*at) < ANSWER_SECS);
+        let w = self.wants.entry((id, asker.to_string())).or_insert(Asked { at: clock, times: 0 });
+        (w.at, w.times) = (clock, w.times.saturating_add(1));
+        let place = line.iter().filter(|n| *n != asker).position(|n| n == me);
+        let turn = place.is_some_and(|p| p < w.times);
+        turn && self.answered.insert(id, clock).is_none()
+    }
+}
+
+/// A file as it lands piece by piece.
+struct Sink {
+    part: Mutex<BlobPart>,
+    held: Vec<u32>,
+    seen: Shared,
+    /// Pieces of an earlier run do not make up the file.
+    stale: Arc<AtomicBool>,
+}
+
+impl PieceSink for Sink {
+    fn put(&mut self, index: u32, payload: &[u8]) -> std::io::Result<()> {
+        self.part.get_mut().unwrap_or_else(PoisonError::into_inner).put(index, payload)?;
+        look(&self.seen, |s| s.here.insert(index));
+        Ok(())
+    }
+
+    fn held(&self) -> Vec<u32> {
+        self.held.clone()
+    }
+
+    fn digest(&self, _size: u64) -> Option<[u8; 32]> {
+        let sum = || self.part.lock().unwrap_or_else(PoisonError::into_inner).digest().ok();
+        // 50 MB from the disk
+        let threads = tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor());
+        let sum = match threads {
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(sum),
+            _ => sum(),
+        };
+        // the caller only asks when all pieces are here
+        self.stale.store(!self.held.is_empty(), Ordering::SeqCst);
+        Some(sum.unwrap_or_default())
+    }
+}
+
+/// The ranges to ask for. Until the manifest is here every piece counts as
+/// missing; those on the disk are only asked for again once it disowns them.
+fn to_ask(missing: Vec<(u32, u32)>, here: &BTreeSet<u32>, count: u32) -> Vec<(u32, u32)> {
+    if !missing.iter().any(|(_, last)| *last >= count) {
+        return missing;
+    }
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for i in missing.into_iter().flat_map(|(a, b)| a..=b).filter(|i| !here.contains(i)) {
+        match out.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(i) => *last = i,
+            _ => out.push((i, i)),
+        }
+    }
+    out
+}
+
+/// One file to fetch, with all a task needs.
+struct Job {
+    channel: GroupChannel,
+    blobs: ExtBlobs,
+    want: Wanted,
+    from: u64,
+    scope: u64,
+    ask: mpsc::Sender<Envelope>,
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
+    tokio::task::spawn_blocking(f).await.map_err(std::io::Error::other)?
+}
+
+async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
+    let Job { channel, blobs, want, from, scope, ask } = job;
+    let (id, series) = (want.id.clone(), want.series());
+    let (store, name) = (blobs.clone(), want.name.clone());
+    let (sha256, size) = (id.sha256.clone(), id.size);
+    let opened = blocking(move || {
+        let mut part = store.resume(&name, &sha256, size)?;
+        let held = part.held()?;
+        Ok((part, held))
+    });
+    let (part, held) = opened.await.map_err(|e| e.to_string())?;
+    let count = Manifest::piece_count_for(id.size);
+    look(&seen, |s| s.here = held.iter().copied().collect());
+    if held.len() == usize::try_from(count).unwrap_or(usize::MAX) {
+        return blocking(move || part.finish()).await.map_err(|e| e.to_string());
+    }
+    let stale = Arc::new(AtomicBool::new(false));
+    let mut sink = Sink { part: Mutex::new(part), held, seen: seen.clone(), stale: stale.clone() };
+    let (mut quiet_since, mut had) = (Instant::now(), 0usize);
+    let gone = stale.clone();
+    let mut on_quiet = move |missing: Vec<(u32, u32)>| {
+        if gone.load(Ordering::SeqCst) {
+            return false;
+        }
+        let (have, ranges) = look(&seen, |s| (s.here.len(), to_ask(missing, &s.here, count)));
+        if have != had {
+            (had, quiet_since) = (have, Instant::now());
+        } else if quiet_since.elapsed() >= ASK_EVERY && !ranges.is_empty() {
+            quiet_since = Instant::now();
+            crate::try_send_internal(&ask, Command::NetPieceWantSend { id: series, ranges, generation: Some(scope) });
+        }
+        true
+    };
+    let expect = SeriesExpect { count, size: id.size, root: None, content: Some(id.sha256.clone()) };
+    let opts = FetchOpts { quiet: FETCH_QUIET.min(ASK_EVERY), ceiling: None, on_quiet: Some(&mut on_quiet) };
+    let key = ext_file_key(&want.key, &hash_of(&id.sha256));
+    let done = fetch_series_v2_with(&channel, &key, from, &expect, &mut sink, opts).await;
+    let part = sink.part.into_inner().unwrap_or_else(PoisonError::into_inner);
+    match done {
+        Ok(_) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
+        Err(e) => {
+            drop(part);
+            if stale.load(Ordering::SeqCst) {
+                blocking(move || blobs.remove(&want.name)).await.map_err(|e| e.to_string())?;
+            }
+            Err(e.to_string())
+        }
+    }
+}
+
+impl Wanted {
+    /// The series it travels as.
+    pub(super) fn series(&self) -> MessageId {
+        MessageId(molt_net::file_plane::ext_file_series(&self.key, &hash_of(&self.id.sha256)))
+    }
+
+    fn job(&self, book: Book, ranges: Vec<(u32, u32)>) -> PublishJob {
+        PublishJob {
+            series: self.series().to_string(),
+            key: ext_file_key(&self.key, &hash_of(&self.id.sha256)).to_vec(),
+            path: String::new(),
+            count: Manifest::piece_count_for(self.id.size),
+            size: self.id.size,
+            root: String::new(),
+            ranges,
+            next: 0,
+            started_at: crate::now_secs(),
+            stored: false,
+            wiki_base: false,
+            vault: None,
+            ext: Some(ExtSource { book, file: self.name.clone(), sha256: self.id.sha256.clone() }),
+            expires_at: None,
+        }
+    }
+}
+
+impl State {
+    /// Takes over what came in and starts what is still to fetch.
+    pub(super) fn ext_files_carry<B: Rules>(&self, o: &mut Open<B>, clock: u64) {
+        let Some(book) = o.files.as_mut() else { return };
+        for (id, held, end) in book.carry.news(clock) {
+            o.changed = true;
+            o.touched.extend(book.landed(&id, held, end == Some(End::Whole)));
+        }
+        let wanted = book.wanted();
+        for want in book.carry.turn(&wanted, clock) {
+            let (Some(ask), Some(channel)) = (self.cmd_tx.upgrade(), self.nostr_file_channel()) else { return };
+            let seen = Shared::default();
+            let id = want.id.clone();
+            tracing::info!(size = id.size, "store_file=fetching");
+            let from = crate::now_secs().saturating_sub(LOOK_BACK_SECS);
+            let job = Job { channel, blobs: book.blobs.clone(), want, from, scope: self.net_scope, ask };
+            let theirs = seen.clone();
+            let task = tokio::spawn(async move {
+                let done = fetch(job, theirs.clone()).await;
+                let end = match done {
+                    Ok(()) => End::Whole,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "store_file=not_fetched");
+                        End::Failed
+                    }
+                };
+                look(&theirs, |s| s.end = Some(end));
+            });
+            book.carry.started(&id, Some(task.abort_handle()), seen, clock);
+        }
+    }
+
+    /// Publishes the files of the record `rec`, whole here, to the other seats:
+    /// once, by the seat that took them in. The job outlives a restart.
+    pub(crate) fn ext_files_publish<B: Rules>(&self, o: &Open<B>, rec: &Hash) {
+        let Some(book) = o.files.as_ref() else { return };
+        for w in book.of_record(rec) {
+            if let Some(layout) = Manifest::layout_for(Manifest::piece_count_for(w.id.size)) {
+                self.spawn_enqueue_publish(w.job(B::BOOK, molt_net::trickle::whole_series_ranges(layout)));
+            }
+        }
+    }
+
+    /// A seat misses pieces of a file: who holds it whole answers in turn, past
+    /// the switches and limits for shared files. `false`: no such file.
+    pub(crate) fn serve_ext_files(&mut self, from: &str, id: MessageId, ranges: &[(u32, u32)]) -> bool {
+        self.serve_files_of::<super::Consulate>(from, id, ranges) || self.serve_files_of::<Diplomacy>(from, id, ranges)
+    }
+
+    fn serve_files_of<B: Rules>(&mut self, from: &str, id: MessageId, ranges: &[(u32, u32)]) -> bool {
+        let job = self.with_ext::<B, _>(|st, o| {
+            let book = o.files.as_mut()?;
+            let (w, whole) = book.of_series(id)?;
+            let me = st.member();
+            let mut line: Vec<String> = st.roster().into_iter().filter(|n| *n == me || st.member_online(n)).collect();
+            line.sort_unstable();
+            let layout = Manifest::layout_for(Manifest::piece_count_for(w.id.size))?;
+            let ranges = crate::net::files::bounded_want_ranges(ranges, layout.top);
+            let answers = whole && !ranges.is_empty() && book.carry.answers(&me, from, &line, id, st.ext_clock());
+            Some(answers.then(|| w.job(B::BOOK, ranges)))
+        });
+        let Some(Some(job)) = job else { return false };
+        if let Some(job) = job {
+            self.spawn_enqueue_publish(job);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "carry_tests.rs"]
+mod tests;

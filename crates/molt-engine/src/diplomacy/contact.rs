@@ -22,7 +22,7 @@ use molt_storage::{identity_sign, identity_verify};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::book::{arrivals, content, inbound, invite, own, own_by, receipt, Diplomacy, SKEW_SECS};
+use super::book::{arrivals, content, inbound, invite, is_held, own, own_by, receipt, Diplomacy, SKEW_SECS};
 use super::group::{Decided, Group, Party};
 use super::index::Told;
 use super::inbox_key::{self, held};
@@ -193,13 +193,17 @@ pub(super) fn refused(r: DiplomacyRefusal) -> MoltError {
     MoltError::Diplomacy(r)
 }
 
-pub(super) fn not_put(e: NotPut, refusal: DiplomacyRefusal) -> MoltError {
-    refused(match e {
-        NotPut::Refused(_) => refusal,
-        NotPut::Full(_) => DiplomacyRefusal::Full,
-        NotPut::Disk => DiplomacyRefusal::NotWritten,
-        NotPut::Incomplete | NotPut::NotOpen => DiplomacyRefusal::StoreBehind,
-    })
+impl State {
+    pub(super) fn not_put(&self, e: NotPut, refusal: DiplomacyRefusal) -> MoltError {
+        refused(match e {
+            NotPut::Refused(_) => refusal,
+            NotPut::Full(_) => DiplomacyRefusal::Full,
+            NotPut::Disk => DiplomacyRefusal::NotWritten,
+            NotPut::Incomplete | NotPut::NotOpen => DiplomacyRefusal::StoreBehind,
+            NotPut::FilesUnready => DiplomacyRefusal::FilesUnready(self.ext_files_unready().unwrap_or_default()),
+            NotPut::FileMissing => DiplomacyRefusal::FileMissing,
+        })
+    }
 }
 
 fn next(rev: u32) -> Result<u32, MoltError> {
@@ -870,7 +874,7 @@ impl State {
         if matches!(t.said.said(), Said::Message { id, .. } if o.shelf.index().message(t.said.conn().unwrap_or_default(), id) != Some(root)) {
             return None;
         }
-        let stored = |root: &Hash| o.shelf.root(root).is_some_and(|e| e.records().any(|h| matches!(h.rec, DipRecord::Inbound(_)) && o.shelf.on_disk(&h.hash)));
+        let stored = |root: &Hash| o.shelf.root(root).is_some_and(|e| e.records().any(|h| matches!(h.rec, DipRecord::Inbound(_)) && o.shelf.on_disk(&h.hash) && o.is_whole(e, &h.rec)));
         // the partner sends the card that comes with these no more
         let card_of = match t.said.said() {
             Said::Rekey { key, .. } => Some(key.as_str()),
@@ -934,6 +938,8 @@ impl State {
         if d.cancelled || self.dip_gate(d.id) != Gate::Due || !self.dip_open(o, c) {
             return None;
         }
+        // who signs has seen it leave whole
+        o.shelf.root(&hash_of(&d.message.id)).filter(|e| is_held(o, e))?;
         self.dip_message(o, c, &d.message)
     }
 
@@ -1214,7 +1220,7 @@ impl State {
         let token = MemberSecret(hex::encode(*token));
         let link = link_text(&card, &token).ok_or(refused(DiplomacyRefusal::NoCard))?;
         let i = self.dip_invite(token, None, now)?;
-        self.ext_put::<Diplomacy>(vec![DipRecord::Invite(i)]).map_err(|e| not_put(e, DiplomacyRefusal::Full))?;
+        self.ext_put::<Diplomacy>(vec![DipRecord::Invite(i)]).map_err(|e| self.not_put(e, DiplomacyRefusal::Full))?;
         tracing::info!("diplomacy_link=made");
         Ok(Reply::DiplomacyLink { link })
     }
@@ -1241,7 +1247,7 @@ impl State {
         let arrival = self.dip_arrival(card.digest.clone(), Some(root), now).ok_or_else(bad)?;
         let inbound = Inbound { stmt: card.stmt.clone(), sig: card.sig.clone(), new_sig: None, text: None, json: None };
         let records = vec![DipRecord::Invite(i), DipRecord::Inbound(inbound), DipRecord::Arrival(arrival)];
-        self.ext_put::<Diplomacy>(records).map_err(|e| not_put(e, DiplomacyRefusal::BadLink))?;
+        self.ext_put::<Diplomacy>(records).map_err(|e| self.not_put(e, DiplomacyRefusal::BadLink))?;
         tracing::info!(card = %&card.digest[..8], "diplomacy_link=imported");
         Ok(Reply::DiplomacyDraft(Box::new(self.dip_draft(self.dip_store()?, s.from(), &card))))
     }

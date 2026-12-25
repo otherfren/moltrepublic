@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::files::Attached;
 use super::shelf::{hash_of, json_len, len64, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST};
 use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
@@ -124,6 +125,17 @@ impl StoreRecord for ExtRecord {
             _ => return None,
         }
         Some(stub)
+    }
+
+    fn attached<'a>(&'a self, group: &'a str) -> Option<Attached<'a>> {
+        // a client learns nothing from naming a file only members have
+        let (group, ours, salt, files) = match self {
+            Self::Request(r) => (r.key.as_str(), false, &r.salt, &r.files),
+            Self::Message(m) => (m.key.as_str(), true, &m.salt, &m.files),
+            Self::Content(c) => (group, true, &c.salt, &c.files),
+            _ => return None,
+        };
+        (!files.is_empty()).then_some(Attached { group, ours, salt, files })
     }
 
     fn payer(&self) -> Option<&str> {
@@ -318,6 +330,18 @@ pub(crate) fn confirmed<'a>(e: &'a Entry, version: &str) -> Option<&'a Confirm> 
 /// Whether `version` can be put to the vote, or sent, as `role`.
 pub(crate) fn holds_version(e: &Entry, role: Role, version: &str) -> bool {
     contents(e).any(|(_, c)| c.role == role && c.version == version)
+}
+
+/// Whether the request or message itself is here with all its files; a draft
+/// counts only where it is voted on or leaves.
+pub(crate) fn is_held(o: &Open, e: &Entry) -> bool {
+    let main = |h: &&Held<ExtRecord>| matches!(h.rec, ExtRecord::Request(_) | ExtRecord::Message(_));
+    live(e).filter(main).all(|h| o.is_whole(e, &h.rec))
+}
+
+/// Whether `version` is here with all its files.
+pub(crate) fn has_version(o: &Open, e: &Entry, version: &str) -> bool {
+    live(e).any(|h| matches!(&h.rec, ExtRecord::Content(c) if c.version == version) && o.is_whole(e, &h.rec))
 }
 
 /// Which end holds where several apply, whatever came first here: the
@@ -1009,7 +1033,8 @@ impl State {
             request: hex::encode(id),
             by: f.me.clone(),
             n: old.map_or(0, |m| m.n),
-            stored: true,
+            // of a closed one nobody asks any more
+            stored: e.life.closed.is_some() || is_held(o, e),
             ack: e.life.acked,
             closed: e.life.closed,
             released: e.life.released.clone(),
@@ -1019,7 +1044,8 @@ impl State {
             return;
         }
         let own = intakes(e).any(|i| i.via == f.me);
-        let first = old.is_none() && !own && intakes(e).next().is_some();
+        let news = old.is_none() || mark.stored && old.is_some_and(|m| !m.stored);
+        let first = news && !own && intakes(e).next().is_some();
         mark.n = mark.n.saturating_add(1);
         mark.sig = identity_sign(sk, &mark.signed_bytes(&self.republic_id()));
         let rec = ExtRecord::Mark(mark);
@@ -1143,7 +1169,10 @@ impl State {
             Ok(ConsulateOp::Answer(v)) => (v.request, v.key, Some((Role::Answer, v.version))),
             Ok(ConsulateOp::Discard(d)) => (d.request, d.key, None),
             Ok(ConsulateOp::Message(m)) => {
-                let why = self.ext_message_blocker(&m.id, &m.key)?;
+                let Some(why) = self.ext_message_blocker(&m.id, &m.key) else {
+                    let o = self.ext.open.as_ref()?;
+                    return (!is_held(o, o.shelf.root(&hash_of(&m.id))?)).then_some(ConsulateRefusal::FilesAwaited);
+                };
                 return Some(if self.ext_awaits(&m.id) { ConsulateRefusal::ContentAwaited } else { why });
             }
             _ => return None,
@@ -1154,7 +1183,8 @@ impl State {
         let (role, version) = version?;
         let held = self.ext_caught_up()?.root(&hash_of(&request))?;
         if holds_version(held, role, &version) {
-            return None;
+            let o = self.ext.open.as_ref()?;
+            return (!is_held(o, held) || !has_version(o, held, &version)).then_some(ConsulateRefusal::FilesAwaited);
         }
         let otherwise = contents(held).any(|(_, c)| c.version == version);
         Some(if otherwise { ConsulateRefusal::VersionUnknown } else { ConsulateRefusal::ContentAwaited })

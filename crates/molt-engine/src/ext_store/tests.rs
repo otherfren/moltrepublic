@@ -34,6 +34,7 @@ mod check_fair;
 mod check_files;
 mod check_life;
 mod check_turns;
+mod files;
 mod life;
 mod messages;
 mod outbox;

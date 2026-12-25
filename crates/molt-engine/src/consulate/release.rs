@@ -14,7 +14,7 @@ use molt_core::{ChainBlock, ChainChange, ProposalState, SupersededKind, Surface}
 use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
-use crate::ext_store::consulate::{closed_by_off, holds_version, is_decision, is_message, marks, vouchers, Entry, Waited};
+use crate::ext_store::consulate::{closed_by_off, has_version, holds_version, is_held, is_decision, is_message, marks, vouchers, Entry, Waited};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -124,9 +124,12 @@ impl State {
         }
     }
 
-    /// The content that would leave is here.
-    fn can_leave(e: &Entry) -> bool {
-        is_message(e) || e.life.version.as_ref().map_or(true, |v| holds_version(e, Role::Answer, v))
+    /// The content that would leave is here, with its files.
+    fn can_leave(o: &Open, e: &Entry) -> bool {
+        if is_message(e) {
+            return is_held(o, e);
+        }
+        e.life.version.as_ref().map_or(true, |v| holds_version(e, Role::Answer, v) && has_version(o, e, v))
     }
 
     /// Due for `secs`, but its text did not come.
@@ -188,7 +191,7 @@ impl State {
                 }
             }
         }
-        let lacking = due.iter().filter(|id| o.shelf.root(id).is_some_and(|e| !Self::can_leave(e)));
+        let lacking = due.iter().filter(|id| o.shelf.root(id).is_some_and(|e| !Self::can_leave(o, e)));
         let since = |id: &Hash| o.release.textless.get(id).copied().unwrap_or(passed);
         o.release.textless = lacking.map(|id| (*id, since(id))).collect();
         self.let_out(o, due, now);
@@ -233,7 +236,7 @@ impl State {
     fn let_out(&self, o: &mut Open, due: Vec<Hash>, now: u64) {
         let mut before = Vec::new();
         for id in due {
-            let Some(e) = o.shelf.root(&id).filter(|e| Self::can_leave(e)) else { continue };
+            let Some(e) = o.shelf.root(&id).filter(|e| Self::can_leave(o, e)) else { continue };
             let version = if is_message(e) { Some(hex::encode(id)) } else { e.life.version.clone() };
             let at = self.left_at(e, version.as_deref(), now);
             before.push((id, e.life.clone()));

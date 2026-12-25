@@ -14,7 +14,7 @@ use molt_core::consulate::view::{
 };
 use molt_core::consulate::{decision_of, key_of, ConsulateRefusal, Discard, Mode, Send, VersionVote};
 use molt_core::ext_store::{
-    content_digest, message_id, version_id, ClosedKind, Content, ExtRecord, ExtText, Message, Role, CONTENT_MAX,
+    content_digest, message_id, version_id, ClosedKind, Content, ExtRecord, ExtText, FileView, Message, Role, CONTENT_MAX,
 };
 use molt_core::{ChannelRef, ChatMessage, MoltError, ProposalRecord, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
@@ -163,6 +163,7 @@ impl<'a> Look<'a> {
             withheld,
             check_stopped: self.st.check_stopped(id),
             preview: msg.filter(|_| !withheld).and_then(|m| part(m.text.as_ref(), m.json.as_ref())),
+            files: look_files(self.st, e, |r| matches!(r, ExtRecord::Message(_)), withheld),
             external: request_of(e).map(|r| External {
                 untrusted: true,
                 via_key: r.key.chars().take(4).collect(),
@@ -170,10 +171,18 @@ impl<'a> Look<'a> {
                 idempotency_key: shown(Some(&r.idem)),
                 text: shown(r.text.as_ref()),
                 json: shown(r.json.as_ref()),
+                files: look_files(self.st, e, |r| matches!(r, ExtRecord::Request(_)), withheld),
             }),
             id: name,
         }
     }
+}
+
+/// The files of the first record of `e` that is `of` these.
+fn look_files(st: &State, e: &Entry, of: impl Fn(&ExtRecord) -> bool, withheld: bool) -> Vec<FileView> {
+    let named = |ours| !withheld && (ours || st.reads_file_names());
+    let rec = e.records().map(|h| &h.rec).find(|r| of(r));
+    st.ext.open.as_ref().zip(rec).map(|(o, rec)| o.file_views(e, rec, named)).unwrap_or_default()
 }
 
 /// The categories of one row. Nothing here is withheld from anybody: it is
@@ -346,6 +355,7 @@ impl State {
                     at: c.at,
                     text,
                     json,
+                    files: look_files(self, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version), row.withheld),
                     decided: decided == Some(&c.version),
                     fetched: confirmed(e, &c.version).is_some(),
                 }

@@ -359,6 +359,30 @@ pub fn vault_base_series(commitment: &str) -> [u8; MSG_ID_LEN] {
     id
 }
 
+/// **The key of a record's files** (`docs/16_external_files.md`):
+/// `R = HKDF-SHA256(ikm = the record's salt, info = "molt-ext-files-v1")`. Who has
+/// `R` opens the files and learns nothing of the salt.
+#[must_use]
+pub fn ext_files_key(salt: &[u8; 32]) -> [u8; 32] {
+    hkdf32(salt, b"molt-ext-files-v1")
+}
+
+/// A file's content key: `K = HKDF-SHA256(ikm = R, info = its SHA-256)`.
+#[must_use]
+pub fn ext_file_key(files_key: &[u8; 32], sha256: &[u8; 32]) -> [u8; 32] {
+    hkdf32(files_key, sha256)
+}
+
+/// The series a file travels as between the seats of one DAO: the head of
+/// `HKDF-SHA256(ikm = R, info = "molt-ext-series-v1" ‖ its SHA-256)`.
+#[must_use]
+pub fn ext_file_series(files_key: &[u8; 32], sha256: &[u8; 32]) -> [u8; MSG_ID_LEN] {
+    let whole = hkdf32(files_key, &[b"molt-ext-series-v1".as_slice(), sha256].concat());
+    let mut id = [0u8; MSG_ID_LEN];
+    id.copy_from_slice(&whole[..MSG_ID_LEN]);
+    id
+}
+
 /// Frame one piece: header + payload, zero-padded to the uniform block.
 pub fn frame_piece(index: u32, count: u32, payload: &[u8]) -> Result<Vec<u8>, NetError> {
     if payload.len() > PIECE_PAYLOAD_LEN {
@@ -1553,6 +1577,19 @@ mod tests {
         assert_ne!(Some(vault_payload_series(&hash)), wiki_base_series(&hash));
         assert_ne!(vault_payload_key(&seed, &hash), wiki_base_key(&seed, &hash));
         assert_ne!(vault_payload_key(&seed, &hash), vault_payload_key(&[8u8; 32], &hash));
+    }
+
+    /// Every seat derives the same from the record; pinned against a second
+    /// implementation (Python `hmac`).
+    #[test]
+    fn the_keys_of_a_records_files_are_pinned() {
+        let (salt, sha) = ([7u8; 32], [9u8; 32]);
+        let r = ext_files_key(&salt);
+        assert_eq!(hex::encode(r), "67be93a06e0798b17452ee07923a08cef10944c7659b71b5e1190441adca539d");
+        assert_eq!(hex::encode(ext_file_key(&r, &sha)), "cbd215280fbb09ea0784726f560d06b17ce9c290c1ae56361066a551dd92bdc4");
+        assert_eq!(hex::encode(ext_file_series(&r, &sha)), "b31007f187a7edc4d861db7671bb98f7");
+        assert_ne!(ext_file_series(&r, &sha), ext_file_series(&r, &[8u8; 32]));
+        assert_ne!(ext_file_key(&ext_files_key(&[6u8; 32]), &sha), ext_file_key(&r, &sha));
     }
 
     /// The folded vault base is a third family: never a payload's or the

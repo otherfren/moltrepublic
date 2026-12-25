@@ -106,6 +106,7 @@ pub(super) fn inbound(n: u32, text: &str) -> MessageView {
         waits: vec![],
         text: None,
         json: None,
+        files: vec![],
         external: Some(OutsideText { untrusted: true, text: Some(ExtText(text.to_string())), json: None }),
         precheck: Checked::default(),
     }

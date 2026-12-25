@@ -14,6 +14,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::files::Attached;
+
 /// Roots a store takes from peers.
 pub(crate) const ROOTS_MAX: u64 = 12_000;
 /// Bytes of record files.
@@ -71,6 +73,10 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     /// What it can add to the life of its root.
     fn beside(&self) -> u64 {
         0
+    }
+    /// Its files, if it has any; `group`: that of its root.
+    fn attached<'a>(&'a self, _group: &'a str) -> Option<Attached<'a>> {
+        None
     }
     /// Where its room comes from when `payer` pays.
     fn room(&self, _payer: &str) -> Room {
@@ -380,6 +386,9 @@ pub(crate) struct Shelf<R: StoreRecord, X, K> {
     /// The step on its way: what it writes and removes.
     flight: Option<(Files, BTreeSet<Hash>)>,
     index: R::Index,
+    /// Roots with files, and those where that changed.
+    filed: BTreeSet<Hash>,
+    refiled: BTreeSet<Hash>,
     /// Records that may not be on the disk yet, by the step that puts them there.
     fresh: BTreeMap<Hash, u64>,
     /// Steps taken, and the last durable one.
@@ -419,6 +428,8 @@ where
             dirty: false,
             flight: None,
             index: R::Index::default(),
+            filed: BTreeSet::new(),
+            refiled: BTreeSet::new(),
             fresh: BTreeMap::new(),
             steps: 0,
             durable: 0,
@@ -476,6 +487,20 @@ where
     fn reindex(&mut self, id: &Hash) {
         let records = self.roots.get(id).into_iter().flat_map(|r| r.slots.values()).map(|h| &h.rec);
         R::index(&mut self.index, id, &mut { records });
+        let files = self.roots.get(id).is_some_and(|r| r.slots.values().any(|h| h.rec.attached(&r.group).is_some()));
+        let had = if files { !self.filed.insert(*id) } else { self.filed.remove(id) };
+        if files || had {
+            self.refiled.insert(*id);
+        }
+    }
+
+    /// The roots whose files may be others than at the last call.
+    pub(super) fn take_filed(&mut self) -> BTreeSet<Hash> {
+        std::mem::take(&mut self.refiled)
+    }
+
+    pub(super) fn has_files(&self) -> bool {
+        !self.filed.is_empty()
     }
 
     /// Whether this record is here and survives a crash.
@@ -807,6 +832,7 @@ where
             let now = inert(&h.rec, h.inert);
             if now != h.inert {
                 (h.inert, root.saved, self.dirty) = (now, None, true);
+                self.refiled.extend(self.filed.get(id));
             }
         }
     }

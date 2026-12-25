@@ -296,7 +296,8 @@ struct Turn {
 }
 
 /// Which unfinished job the tick serves: a wanted base or vault range
-/// first, then any other range job (someone waits for exactly those
+/// first, then the files of records from outside (a vote or a client waits
+/// for them), then any other range job (someone waits for exactly those
 /// pieces), then whole-series jobs; within a group the one after `last` -
 /// round-robin, so one large series never starves the rest.
 fn pick_job(jobs: &[PublishJob], last: Option<&str>) -> Option<PublishJob> {
@@ -306,6 +307,10 @@ fn pick_job(jobs: &[PublishJob], last: Option<&str>) -> Option<PublishJob> {
         .collect();
     let group: Vec<&PublishJob> = if open.iter().any(|j| priority(j)) {
         open.iter().copied().filter(|j| priority(j)).collect()
+    } else if open.iter().any(|j| j.ext.is_some()) {
+        let ext = || open.iter().copied().filter(|j| j.ext.is_some());
+        let wanted: Vec<&PublishJob> = ext().filter(|j| !is_whole(j)).collect();
+        if wanted.is_empty() { ext().collect() } else { wanted }
     } else if open.iter().any(|j| !is_whole(j)) {
         open.iter().copied().filter(|j| !is_whole(j)).collect()
     } else {
@@ -527,6 +532,9 @@ async fn tick_job<S: StateStore>(
         };
         return publish_held_piece(chan, store, &job, manifests, day, source).await;
     }
+    if let Some(of) = &job.ext {
+        return publish_held_piece(chan, store, &job, manifests, day, HeldSource::File { of, size: job.size }).await;
+    }
     // K6: this holder's own folded wiki base. Every piece is decrypted
     // from the sealed file for exactly this publish - the knowledge base
     // never exists in plaintext on disk, the way a shared file does.
@@ -611,6 +619,8 @@ enum HeldSource<'a> {
     Vault { file: &'a str, hash: &'a str },
     /// The folded vault base and its commitment.
     VaultBase { hash: &'a str },
+    /// A file of a record from outside.
+    File { of: &'a molt_core::ExtSource, size: u64 },
 }
 
 impl HeldSource<'_> {
@@ -619,6 +629,7 @@ impl HeldSource<'_> {
             HeldSource::WikiBase => store.wiki_base_piece(index).await,
             HeldSource::Vault { file, .. } => store.vault_piece(file, index).await,
             HeldSource::VaultBase { .. } => store.vault_base_piece(index).await,
+            HeldSource::File { of, size } => store.ext_piece(of, *size, index).await,
         }
     }
 }
@@ -627,6 +638,7 @@ impl HeldSource<'_> {
 /// The manifest is built once from the holder's own sealed copy and cached
 /// like any other series'; a source that is not here yet HOLDS the job
 /// rather than dropping it, because the very next cut or fetch may bring it.
+/// A file goes with its record: its job goes too, and who still wants it asks.
 async fn publish_held_piece<S: StateStore>(
     chan: &GroupChannel,
     store: &S,
@@ -644,6 +656,10 @@ async fn publish_held_piece<S: StateStore>(
             let mut whole = sha2::Sha256::new();
             for i in 0..job.count {
                 let Some(piece) = source.piece(store, i).await else {
+                    if matches!(source, HeldSource::File { .. }) {
+                        drop_job(store, series, "the file is gone".into()).await;
+                        return Err(Hold::Failed);
+                    }
                     tracing::debug!(series = %series, gate = "not held", "file trickle: waiting");
                     return Err(Hold::Gated);
                 };
@@ -662,9 +678,14 @@ async fn publish_held_piece<S: StateStore>(
             }
             // a vault payload's hash is known here, so a damaged copy is
             // never published under it
-            if let HeldSource::Vault { hash, .. } | HeldSource::VaultBase { hash } = source {
+            let named = match source {
+                HeldSource::WikiBase => None,
+                HeldSource::Vault { hash, .. } | HeldSource::VaultBase { hash } => Some(hash),
+                HeldSource::File { of, .. } => Some(of.sha256.as_str()),
+            };
+            if let Some(hash) = named {
                 if hex::encode(whole.finalize()) != hash {
-                    drop_job(store, series, "the vault payload does not match its hash".into()).await;
+                    drop_job(store, series, "the held source does not match its hash".into()).await;
                     return Err(Hold::Failed);
                 }
             }
@@ -683,6 +704,11 @@ async fn publish_held_piece<S: StateStore>(
         Ok(Some(meta)) => meta,
         Ok(None) => {
             let Some(slice) = source.piece(store, index).await else {
+                if matches!(source, HeldSource::File { .. }) {
+                    manifests.remove(&series);
+                    drop_job(store, series, "the file is gone".into()).await;
+                    return Err(Hold::Failed);
+                }
                 return Err(Hold::Gated);
             };
             match frame_piece(index, manifest.count, &slice) {
@@ -819,6 +845,7 @@ mod tests {
             stored: false,
             wiki_base: false,
             vault: None,
+            ext: None,
             expires_at: None,
         };
         let whole = whole_series_ranges(Manifest::layout_for(3).expect("layout"));
@@ -833,6 +860,17 @@ mod tests {
         let base = PublishJob { wiki_base: true, ..job("d", vec![(0, 0)]) };
         let ranged = vec![job("b", vec![(1, 1)]), base];
         assert_eq!(pick_job(&ranged, Some("d")).map(|j| j.series), Some("d".into()), "the base first");
+        // a file from outside goes ahead of mirrors, behind the base
+        let ext = |j: PublishJob| PublishJob {
+            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new() }),
+            ..j
+        };
+        let first = ext(PublishJob { ranges: whole_series_ranges(Manifest::layout_for(3).expect("layout")), ..job("e", vec![]) });
+        let mirrors = vec![job("b", vec![(1, 1)]), first.clone()];
+        assert_eq!(pick_job(&mirrors, Some("e")).map(|j| j.series), Some("e".into()));
+        let wanted = vec![first.clone(), ext(job("f", vec![(1, 1)]))];
+        assert_eq!(pick_job(&wanted, Some("f")).map(|j| j.series), Some("f".into()), "a wanted piece first");
+        assert_eq!(pick_job(&[ranged[1].clone(), first], None).map(|j| j.series), Some("d".into()));
     }
 
     /// The range walk: positions map onto indices in range order.

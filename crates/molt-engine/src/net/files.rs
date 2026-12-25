@@ -612,6 +612,7 @@ impl State {
             stored,
             wiki_base: false,
             vault: None,
+            ext: None,
             expires_at: self.share_relay_deadline(id),
         };
         tokio::spawn(async move {
@@ -662,6 +663,10 @@ impl State {
         }
         if !self.want_heard(from, id, true) {
             tracing::debug!(%from, %id, "piece_want=rested");
+            return Ok(Reply::Ack);
+        }
+        // every seat holds the files of records from outside as well
+        if self.serve_ext_files(from, id, &ranges) {
             return Ok(Reply::Ack);
         }
         if self.serve_vault_base_pieces(from, id, &ranges) {

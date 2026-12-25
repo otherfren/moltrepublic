@@ -689,11 +689,11 @@ fn settings_and_the_switch_are_votes() {
     assert_eq!(refused, "consulate: not enabled", "off leaves the switch and a revoke");
 }
 
-/// No limit is put up or shown that this build cannot send.
+/// A limit counts the files; no secret is drawn for one that cannot be.
 #[test]
-fn a_request_is_no_larger_than_this_build_sends() {
-    const MAX: u32 = molt_core::ext_store::CONTENT_MAX;
-    let over = "consulate: bytes: 1024 to 65536";
+fn a_limit_leaves_room_for_files() {
+    const MAX: u32 = molt_core::consulate::BYTES_MAX;
+    let over = "consulate: bytes: 1024 to 50000000";
     let mut s = Seat::new();
     let (key, _) = s.key();
     let own = KeyLimits { bytes: Some(MAX + 1), ..KeyLimits::default() };
@@ -706,8 +706,8 @@ fn a_request_is_no_larger_than_this_build_sends() {
         assert_eq!(s.refusal(cmd), over);
     }
     assert_eq!(s.sealed(), 0, "no secret for a refused card");
-    assert_eq!(s.view().settings.limits.bytes, MAX, "the default");
-    // a block that says more is valid and shown as what holds
+    assert_eq!(s.view().settings.limits.bytes, molt_core::ext_store::CONTENT_MAX, "the default");
+    let (own, all) = (KeyLimits { bytes: Some(MAX), ..own }, Limits { bytes: MAX, ..all });
     let mut record = s.st.consulate_key(&key).expect("held");
     (record.rev, record.limits) = (2, own);
     let settings = Settings { rev: 1, limits: all, ..Settings::default() };

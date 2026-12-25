@@ -35,7 +35,9 @@ const OPEN: std::ops::RangeInclusive<u32> = 1..=100;
 /// The smallest limit on a request's bytes.
 pub const BYTES_MIN: u32 = 1_024;
 // wider than a build can send: narrowing it later would split the chain
-const BYTES: std::ops::RangeInclusive<u32> = BYTES_MIN..=50_000_000;
+/// The highest one: [`crate::ext_store::FILES_BYTES_MAX`].
+pub const BYTES_MAX: u32 = 50_000_000;
+const BYTES: std::ops::RangeInclusive<u32> = BYTES_MIN..=BYTES_MAX;
 const SUBMITS: std::ops::RangeInclusive<u32> = 1..=1_000;
 const POLLS: std::ops::RangeInclusive<u32> = 1..=6_000;
 
@@ -78,13 +80,14 @@ pub struct KeyLimits {
 }
 
 impl KeyLimits {
-    /// The limits that hold for this key under the DAO's; no request is
-    /// larger than this build's [`crate::ext_store::CONTENT_MAX`].
+    /// The limits that hold for this key under the DAO's. Its bytes count text,
+    /// JSON and files; text and JSON stay within
+    /// [`crate::ext_store::CONTENT_MAX`] whatever they say.
     #[must_use]
     pub fn over(&self, dao: &Limits) -> Limits {
         Limits {
             open: self.open.unwrap_or(dao.open),
-            bytes: self.bytes.unwrap_or(dao.bytes).min(crate::ext_store::CONTENT_MAX),
+            bytes: self.bytes.unwrap_or(dao.bytes),
             per_min: self.per_min.unwrap_or(dao.per_min),
             per_hour: self.per_hour.unwrap_or(dao.per_hour),
             polls_per_min: self.polls_per_min.unwrap_or(dao.polls_per_min),
@@ -335,6 +338,15 @@ pub enum ConsulateRefusal {
     /// The store is full.
     #[error("store full")]
     StoreFull,
+    /// Seats whose build takes no files, by name.
+    #[error("no files yet - older build: {0}")]
+    FilesUnready(String),
+    /// Not all of its files are here yet.
+    #[error("files still on their way")]
+    FilesAwaited,
+    /// It names a file that did not come in here.
+    #[error("file not uploaded")]
+    FileMissing,
     /// The disk did not take it.
     #[error("store not written")]
     NotWritten,

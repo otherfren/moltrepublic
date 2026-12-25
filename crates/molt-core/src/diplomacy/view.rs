@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::ModeValue;
 use crate::check::Checked;
-use crate::ext_store::{put_all, tagged, ExtText};
+use crate::ext_store::{put_all, tagged, ExtText, FileView};
 
 const GROUPS: usize = 12;
 
@@ -451,6 +451,9 @@ pub struct MessageView {
     /// Our JSON, as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<ExtText>,
+    /// The files of one of ours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileView>,
     /// The partner's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<OutsideText>,

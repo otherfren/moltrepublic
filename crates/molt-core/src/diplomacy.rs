@@ -522,6 +522,15 @@ pub enum DiplomacyRefusal {
     /// The text of the message is not on this seat.
     #[error("the text is not here yet")]
     NoContent,
+    /// Seats whose build takes no files, by name.
+    #[error("no files yet - older build: {0}")]
+    FilesUnready(String),
+    /// Not all of its files are here yet.
+    #[error("files still on their way")]
+    FilesAwaited,
+    /// It names a file that did not come in here.
+    #[error("file not uploaded")]
+    FileMissing,
     /// Too many undelivered ones for this partner.
     #[error("too many undelivered messages")]
     Undelivered,

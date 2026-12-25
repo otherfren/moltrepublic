@@ -20,6 +20,7 @@ use super::inbox_key;
 use super::index::{Index, Told};
 use super::message::Votes;
 use crate::ext_store::consulate::preview;
+use crate::ext_store::files::{whole_bytes, Attached};
 use crate::ext_store::shelf::{hash_of, json_len, len64, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST, MARK_COST, PARTNER, TEXTS};
 use crate::ext_store::{ExtRuntime, Open, Rules, Verdict};
 use crate::State;
@@ -192,6 +193,11 @@ impl StoreRecord for DipRecord {
         }
     }
 
+    fn attached<'a>(&'a self, _group: &'a str) -> Option<Attached<'a>> {
+        let Self::Content(c) = self else { return None };
+        (!c.files.is_empty()).then_some(Attached { group: &c.peer, ours: true, salt: &c.salt, files: &c.files })
+    }
+
     fn account(&self, owner: &str) -> String {
         match self {
             Self::Content(c) => texts_of(&c.by),
@@ -296,6 +302,11 @@ pub(super) fn content(e: &Entry) -> Option<&DipContent> {
         DipRecord::Content(c) => Some(c),
         _ => None,
     }
+}
+
+/// Whether what a message says is here with all its files.
+pub(super) fn is_held(o: &Open<Diplomacy>, e: &Entry) -> bool {
+    e.records().all(|h| o.is_whole(e, &h.rec))
 }
 
 /// The record of those parts, to read them in full.
@@ -805,8 +816,7 @@ impl State {
                 if !receipted && !found.iter().any(|a| now < a.at.saturating_add(term)) {
                     return Err(Verdict::Wait);
                 }
-                let bytes = [&i.text, &i.json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>();
-                if local && u32::try_from(bytes).map_or(true, |b| b > self.dip_takes(o, c, now)) {
+                if local && whole_bytes(i.text.as_ref(), i.json.as_ref(), &[]) > u64::from(self.dip_takes(o, c, now)) {
                     return Err(Verdict::Never("over the limit"));
                 }
                 if local && self.dip_day_full(o, conn, now) {
@@ -1127,7 +1137,7 @@ impl State {
             root: hex::encode(id),
             by: me.clone(),
             n: old.map_or(0, |m| m.n),
-            stored: true,
+            stored: is_held(o, e),
             sent: sent.or(old.and_then(|m| m.sent)),
             released: false,
             held_gen: self.dao.held_gen(),
