@@ -143,6 +143,14 @@ pub struct TalkView {
     /// The newest message of its history, with the start of its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<MessageView>,
+    /// Messages of the partner that this seat has not opened.
+    #[serde(default, skip_serializing_if = "none_of")]
+    pub unread: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn none_of(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A contact.

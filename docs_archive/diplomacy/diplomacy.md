@@ -401,7 +401,7 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 
 | Tool | Effect |
 |---|---|
-| `diplomacy_contacts` | contacts, drafts, key, shares, switch, limits, what this seat waits for |
+| `diplomacy_contacts` | contacts with the last message and the unread ones of each, drafts, key, shares, switch, limits, what this seat waits for |
 | `diplomacy_link_create`, `diplomacy_link_import` | invitation links |
 | `diplomacy_contact_propose` | new contact; a contact's new key, name or relays |
 | `diplomacy_list`, `diplomacy_read` | inbox, outbox, history; one message |
