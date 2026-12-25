@@ -61,7 +61,7 @@ pub(crate) fn take_place(ui: &AppWindow, chat_ui: &Mutex<ChatUiState>) {
 /// A refused line goes back where it was typed, before what was typed since.
 pub(crate) fn give_back(ui: &AppWindow, chat_ui: &Mutex<ChatUiState>, at: Place, mut back: Typed) {
     let Ok(mut st) = chat_ui.lock() else { return };
-    let here = st.typed_at.as_ref().is_none_or(|p| *p == at);
+    let here = !st.typed_at.as_ref().is_some_and(|p| *p != at);
     let since = if here { typed(ui) } else { st.typed.remove(&at).unwrap_or_default() };
     if !since.text.is_empty() {
         back.text = format!("{}\n{}", back.text, since.text);
