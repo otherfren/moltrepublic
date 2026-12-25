@@ -6,6 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use molt_core::check::CheckState;
 use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
     OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
@@ -16,6 +17,7 @@ use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
+use super::check::blank;
 use super::book::{arrived, content, content_hash, inbound, inbound_hash, Diplomacy};
 use super::contact::{is_delivered, not_put, refused, Gate};
 use super::group::{Decided, Party};
@@ -169,7 +171,7 @@ impl State {
 
     /// Whether a reply of ours to message `to` of `peer` stands, `but` left out:
     /// not taken back, or delivered before that.
-    fn dip_answered(&self, o: &Open<Diplomacy>, peer: &str, to: &str, but: Option<&str>) -> bool {
+    pub(super) fn dip_answered(&self, o: &Open<Diplomacy>, peer: &str, to: &str, but: Option<&str>) -> bool {
         let stands = |d: &Decided| but != Some(d.message.id.as_str()) && (!d.cancelled || is_delivered(o, &d.message.id));
         self.dip_group().replies_to(peer, to).any(stands)
     }
@@ -214,6 +216,11 @@ impl State {
         let Said::Message { id, reply_to, .. } = t.said.said() else { return None };
         let i = inbound(e)?;
         let (text, json) = preview(i.text.clone(), i.json.clone());
+        let precheck = self.dip_message_checked(root, party);
+        let mut external = Some(OutsideText { untrusted: true, text, json });
+        if precheck.withheld {
+            blank(&mut external);
+        }
         Some(MessageView {
             id: hex::encode(root),
             peer: party.contact().peer.clone(),
@@ -227,7 +234,8 @@ impl State {
             waits: Vec::new(),
             text: None,
             json: None,
-            external: Some(OutsideText { untrusted: true, text, json }),
+            external,
+            precheck,
         })
     }
 
@@ -267,7 +275,8 @@ impl State {
             _ => Vec::new(),
         };
         let since = signed.filter(|_| state == MessageState::Sending).and_then(|r| o.shelf.root(r)).map(|e| e.life.since);
-        let (text, json) = if self.dip_shows(o, root, open) { preview(c.text.clone(), c.json.clone()) } else { (None, None) };
+        let precheck = self.dip_own_checked(o, &c.peer, c.reply_to.as_deref());
+        let (text, json) = if !precheck.withheld && self.dip_shows(o, root, open) { preview(c.text.clone(), c.json.clone()) } else { (None, None) };
         Some(MessageView {
             id: c.id.clone(),
             peer: c.peer.clone(),
@@ -282,6 +291,7 @@ impl State {
             text,
             json,
             external: None,
+            precheck,
         })
     }
 
@@ -354,6 +364,9 @@ impl State {
         let e = o.shelf.root(&root).filter(|_| hex::encode(root) == id).ok_or_else(unknown)?;
         let row = self.dip_inbox_row(o, &root).or_else(|| self.dip_outbox_row(o, &root, &self.dip_open_votes()));
         let mut row = row.ok_or_else(unknown)?;
+        if row.precheck.withheld {
+            return Ok(Reply::DiplomacyMessage(Box::new(row)));
+        }
         if !self.dip_shows(o, &root, &self.dip_open_votes()) {
             return Err(refused(DiplomacyRefusal::NoContent));
         }
@@ -362,6 +375,9 @@ impl State {
             Some(DipRecord::Content(c)) => (row.text, row.json) = (c.text, c.json),
             Some(DipRecord::Inbound(i)) => row.external = Some(OutsideText { untrusted: true, text: i.text, json: i.json }),
             _ => return Err(refused(DiplomacyRefusal::NoContent)),
+        }
+        if row.external.is_some() {
+            self.dip_note_read(&root, row.precheck.check.map_or(true, CheckState::passes));
         }
         if let Some(o) = self.dip.ext.open.as_mut().filter(|o| o.shelf.root(&root).is_some_and(|e| e.life.unread)) {
             o.shelf.edit(&root, |l| l.unread = false);

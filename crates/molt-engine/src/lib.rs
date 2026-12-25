@@ -2507,7 +2507,7 @@ pub(crate) struct State {
     /// The operator a running [`Command::AsOperator`] names on the chat
     /// message it posts.
     pub(crate) chat_operator: Option<molt_core::ChatOperator>,
-    /// The check of client text.
+    /// The check of text from outside.
     pub(crate) check: check::verdict::Checks,
     /// Who gave the running command.
     pub(crate) caller: Caller,

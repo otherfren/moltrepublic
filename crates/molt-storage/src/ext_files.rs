@@ -297,7 +297,7 @@ impl OpenedWorkspace {
         self.write_ext(&rel, "store keys", KEYS_SEGMENT, KEYS_CAP, keys)
     }
 
-    /// What this seat's check of client text keeps, opaque here; `None` when
+    /// What this seat's check of text from outside keeps, opaque here; `None` when
     /// there is none. Beside the index: neither its size nor an older build
     /// knows of it.
     ///

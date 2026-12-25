@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::future::Future;
 
 use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
-use molt_core::ext_store::{ExtText, MemberSecret};
+use molt_core::ext_store::{Book, ExtText, MemberSecret};
 use molt_core::{Command, MoltError, Reply};
 use slint::ComponentHandle;
 
@@ -109,11 +109,19 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
+/// The dialog that asks whether to release a text; reached by hand alone, like
+/// the Consulate's.
+const RELEASE: i32 = 15;
+
 /// What the open dialog rests on changed: a comparison starts over with what is
 /// there now, an end is not proposed.
 fn recheck(ui: &AppWindow) {
     let g = &ui.global::<Diplomacy>();
     let form = g.get_form();
+    // nothing is left to release
+    if form == RELEASE && !with(|st| st.dialogs.busy() || st.undecided(&st.about)) {
+        return outdated(ui, true);
+    }
     // what is under way was checked on its way out
     if !matches!(form, 2 | 3 | 5) || with(|st| st.dialogs.busy()) {
         return;
@@ -825,6 +833,12 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
                 st.draft_of = Some(of);
             }
             14 => set(l.dp_take_back, st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default().as_str()),
+            RELEASE => {
+                if !st.undecided(about) {
+                    return false;
+                }
+                set(l.cs_release_title, l.cs_release_body);
+            }
             _ => return false,
         }
         st.about = about.to_string();
@@ -881,6 +895,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
             }
             14 => Command::DiplomacyCancel { id: about },
+            RELEASE => Command::CheckRelease { store: Book::Diplomacy, id: about },
             _ => return Err(()),
         })
     })
@@ -987,6 +1002,12 @@ pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, Mo
                 Reply::DiplomacyDraft(d) if close => show_partner(ui, &d.draft),
                 Reply::DiplomacyDraft(_) => ui.invoke_show_toast(with(|st| st.lex().dp_link_imported).into()),
                 _ if s.form == 11 => {}
+                _ if matches!(s.cmd, Command::CheckRelease { .. } | Command::CheckAgain { .. }) => {
+                    let l = with(|st| st.lex());
+                    let again = matches!(s.cmd, Command::CheckAgain { .. });
+                    ui.invoke_show_toast(if again { l.cs_asked_again } else { l.cs_released }.into());
+                    g.invoke_refresh();
+                }
                 _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
             }
             render(ui);
@@ -1098,6 +1119,13 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.on_confirm_form(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
         if let Some(s) = confirm(&ui) {
+            send(&cx, s);
+        }
+    });
+    let cx = ctx.clone();
+    g.on_check_again(move |id| {
+        let Some(ui) = cx.weak.upgrade().filter(|_| with(|st| st.undecided(&id))) else { return };
+        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id: id.to_string() }) {
             send(&cx, s);
         }
     });

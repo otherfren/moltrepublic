@@ -563,14 +563,19 @@ impl State {
     }
 
     /// The last write of the store failed: it takes nothing now.
-    pub(crate) fn ext_write_failed(&self) -> bool {
-        self.ext.open.as_ref().is_some_and(|o| o.write_failed)
+    pub(crate) fn ext_write_failed<B: Rules>(&self) -> bool {
+        B::runtime(self).open.as_ref().is_some_and(|o| o.write_failed)
     }
 
     /// Judges a new head before a client reads between two beats. `false`:
     /// the last write failed, and the beat tries again.
     pub(crate) fn ext_ready_for_client(&mut self, now: u64) -> bool {
-        self.with_ext::<Consulate, _>(|st, o| {
+        self.ext_ready::<Consulate>(now)
+    }
+
+    /// The same for either store.
+    pub(crate) fn ext_ready<B: Rules>(&mut self, now: u64) -> bool {
+        self.with_ext::<B, _>(|st, o| {
             Self::ext_written(o, false);
             if o.write_failed {
                 return false;

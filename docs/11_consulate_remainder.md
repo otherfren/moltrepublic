@@ -7,8 +7,6 @@
 
 - Files. They need the file plane, with holding mandatory: over REST a multipart
   upload and a separate download, over MCP base64 in the call.
-- Pre-check of partner texts, what is left of the pre-check:
-  [plan](13_client_text_precheck_remainder.md).
 - Later: answer proofs a client can check.
 - Store sync with very many records nobody supplies: see
   [Diplomacy](12_diplomacy_remainder.md), it is the same code.

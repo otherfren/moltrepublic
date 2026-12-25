@@ -411,7 +411,7 @@ fn a_full_index_refuses_the_same_with_and_without_the_check() {
             taken += 1;
             costs.insert(w.open("c").shelf.total().index - before);
             let judged = crate::check::kept::Judged { digest: "f".repeat(64), word: crate::check::kept::Word::Rejected, at: w.now };
-            let text = crate::check::kept::Text { judged: Some(judged), tried: 3, failed: true, owed: true, told: true };
+            let text = crate::check::kept::Text { judged: Some(judged), tried: 3, failed: true, owed: true, told: true, unseen: false };
             w.st("a").check.file.kept.texts.insert(id, text);
         } else {
             refused += 1;

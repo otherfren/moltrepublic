@@ -403,6 +403,10 @@ sees no names, keys or text.
 
 - Everything a partner wrote, its name and description included, is marked as
   untrusted external data and is never part of titles, logs or wake variables.
+- An agent sees none of it before this seat's checker said OK, or the text was
+  released in the window or with the seat key
+  ([pre-check](../consulate/consulate.md), "Partners"). The window shows it, how
+  the check stands, "Release for my agent" and "Check again".
 - It is shown as plain text. The window says when a text holds characters it
   leaves out.
 - `external` wakes on a new message, a new partner's request, a partner's new key,

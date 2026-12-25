@@ -9,18 +9,18 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use molt_core::check::BEING_SAVED;
 use molt_core::ext_store::Book;
 use molt_core::{MoltError, Reply};
-use molt_net::ext_frames::Hash;
 use molt_storage::StorageError;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::shares::Origins;
-use super::Caller;
+use super::{Caller, TextId};
+use crate::ext_store::shelf::hash_of;
 use crate::State;
 
 pub(super) const NOT_KEPT: &str = "not saved, try again";
 
-/// How a client's text was judged.
+/// How a text from outside was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Word {
@@ -39,7 +39,7 @@ pub(crate) struct Judged {
     pub(crate) at: u64,
 }
 
-/// One request's text.
+/// One text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Text {
@@ -52,6 +52,20 @@ pub(crate) struct Text {
     /// The agent's wake for it is still owed, or was given.
     pub(crate) owed: bool,
     pub(crate) told: bool,
+    /// A member opened it while agents could not read it: it is news to them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unseen: bool,
+}
+
+/// What a partner calls itself, by its key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Partner {
+    /// Its card's words now, by their id.
+    pub(crate) words: String,
+    /// Others went before them and never passed: what was said of the partner
+    /// may quote these.
+    pub(crate) replaced: bool,
 }
 
 /// The file.
@@ -63,7 +77,10 @@ pub(crate) struct Kept {
     /// The republic had the Consulate, and an API key, at some time.
     pub(crate) opened: bool,
     pub(crate) keyed: bool,
-    /// The first of these, by its id.
+    /// It had a DAO key: partners could write to it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) partnered: bool,
+    /// The first API key, by its id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) first_key: Option<String>,
     /// The lowest height above which the chain once was another: what it
@@ -76,14 +93,36 @@ pub(crate) struct Kept {
     pub(crate) checker: String,
     /// By request id.
     pub(crate) texts: BTreeMap<String, Text>,
+    /// The partners', by message root or by the id of their words.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) partner_texts: BTreeMap<String, Text>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) partners: BTreeMap<String, Partner>,
     /// By share id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shares: Origins,
 }
 
 impl Kept {
-    pub(crate) fn text(&self, id: &Hash) -> Option<&Text> {
-        self.texts.get(&hex::encode(id))
+    pub(crate) fn text(&self, id: &TextId) -> Option<&Text> {
+        let of = match id.0 {
+            Book::Consulate => &self.texts,
+            Book::Diplomacy => &self.partner_texts,
+        };
+        of.get(&hex::encode(id.1))
+    }
+
+    pub(super) fn entry(&mut self, id: &TextId) -> &mut Text {
+        let of = match id.0 {
+            Book::Consulate => &mut self.texts,
+            Book::Diplomacy => &mut self.partner_texts,
+        };
+        of.entry(hex::encode(id.1)).or_default()
+    }
+
+    /// Every text of both stores.
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Text> {
+        self.texts.values_mut().chain(self.partner_texts.values_mut())
     }
 }
 
@@ -98,17 +137,18 @@ pub(super) enum To {
 
 /// A change that somebody waits for.
 pub(super) struct Change {
-    pub(super) id: Hash,
+    pub(super) id: TextId,
     pub(super) to: To,
     pub(super) reply: Option<oneshot::Sender<Result<Reply, MoltError>>>,
 }
 
 impl Change {
     fn apply(&self, kept: &mut Kept) {
-        let text = kept.texts.entry(hex::encode(self.id)).or_default();
+        let text = kept.entry(&self.id);
+        let unseen = text.unseen;
         *text = match &self.to {
-            To::Word { judged, owed, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, ..Text::default() },
-            To::Again { .. } => Text { told: text.told, ..Text::default() },
+            To::Word { judged, owed, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, unseen, ..Text::default() },
+            To::Again { .. } => Text { told: text.told, unseen, ..Text::default() },
         };
     }
 }
@@ -150,12 +190,12 @@ impl Keeper {
     }
 
     /// Changes text `id` likewise.
-    pub(crate) fn edit_text(&mut self, id: &Hash, f: impl FnOnce(&mut Text)) {
-        self.edit(|k| f(k.texts.entry(hex::encode(id)).or_default()));
+    pub(crate) fn edit_text(&mut self, id: &TextId, f: impl FnOnce(&mut Text)) {
+        self.edit(|k| f(k.entry(id)));
     }
 
     /// A word on `id` is on its way to the disk.
-    pub(super) fn is_changing(&self, id: &Hash) -> bool {
+    pub(super) fn is_changing(&self, id: &TextId) -> bool {
         let saving = self.saving.iter().flat_map(|s| &s.changes);
         self.waiting.iter().chain(saving).any(|c| c.id == *id)
     }
@@ -190,7 +230,7 @@ impl Keeper {
 
 impl State {
     /// Hands `to` to the writer; the caller hears once it is on the disk.
-    pub(super) fn check_change(&mut self, id: Hash, to: To) -> Result<Reply, MoltError> {
+    pub(super) fn check_change(&mut self, id: TextId, to: To) -> Result<Reply, MoltError> {
         if self.check.file.is_changing(&id) {
             return Err(MoltError::Check(BEING_SAVED));
         }
@@ -232,19 +272,31 @@ impl State {
         }
     }
 
-    /// Drops what was kept of requests that are gone.
+    /// Drops what was kept of texts that are gone.
     pub(super) fn check_prune(&mut self) {
-        let Some(shelf) = self.ext.open.as_ref().map(|o| &o.shelf).filter(|s| s.meta.synced) else {
+        let behind = self.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced) || self.dip.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced);
+        if behind {
             // it may lose some until it has caught up
             self.check.pruned = false;
             return;
-        };
+        }
         if std::mem::replace(&mut self.check.pruned, true) {
             return;
         }
-        let gone = |id: &String| shelf.root(&crate::ext_store::shelf::hash_of(id)).is_none();
-        if self.check.file.kept.texts.keys().any(gone) {
-            self.check.file.edit(|k| k.texts.retain(|id, _| !gone(id)));
+        let kept = &self.check.file.kept;
+        let gone = |id: &&String| self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&hash_of(id)).is_none());
+        let requests: Vec<String> = kept.texts.keys().filter(gone).cloned().collect();
+        let (mut texts, mut keys) = (Vec::new(), Vec::new());
+        if let Some((held, partners)) = self.dip_texts_held() {
+            texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id))).cloned());
+            keys.extend(kept.partners.keys().filter(|pk| !partners.contains(*pk)).cloned());
+        }
+        if !(requests.is_empty() && texts.is_empty() && keys.is_empty()) {
+            self.check.file.edit(|k| {
+                requests.iter().for_each(|id| drop(k.texts.remove(id)));
+                texts.iter().for_each(|id| drop(k.partner_texts.remove(id)));
+                keys.iter().for_each(|pk| drop(k.partners.remove(pk)));
+            });
         }
     }
 
@@ -267,7 +319,7 @@ impl State {
             if kept {
                 c.apply(&mut self.check.file.kept);
                 self.check_changed(&c.id, &c.to);
-                // its request may have gone meanwhile
+                // its text may have gone meanwhile
                 self.check.pruned = false;
             }
             if let Some(reply) = c.reply {

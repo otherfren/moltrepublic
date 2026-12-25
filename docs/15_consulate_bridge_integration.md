@@ -22,7 +22,7 @@ This plan covers the MoltRepublic work required by the [MoltBridge roadmap](http
 
 - The [external contract](../crates/molt-core/src/consulate/client.rs) covers keys, requests, results, messages, the queue and confirmations. The [engine](../crates/molt-engine/src/consulate/client.rs) includes the key in the request ID. In paired mode the customer event must retain its identity when the authenticating machine changes.
 - The [REST routes](../crates/molt-mcp/src/external/rest.rs) use the existing local listener. Keep loopback as the default. Before adding remote endpoints, agree how to authenticate the transport and verify the DAO identity.
-- The [text pre-check](../docs_archive/consulate/client_text_precheck.md) protects designated agent read paths. A human member may have different rights in the window. Telegram can proceed independently of the [remaining Diplomacy work](13_client_text_precheck_remainder.md).
+- The [text pre-check](../docs_archive/consulate/client_text_precheck.md) protects designated agent read paths. A human member may have different rights in the window.
 - The [Vault](../docs_archive/vault/vault_threshold_disclosure.md) supports elected members as readers. An active machine needs separate time-limited permissions.
 - MoltBridge owns provider protocols, the local database, transport selection, storage reserve, backups, CLI and service packages. The projects release independently and share versioned protocol examples. Private Rust crates stay in their respective repositories.
 

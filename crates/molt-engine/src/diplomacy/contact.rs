@@ -26,6 +26,7 @@ use super::book::{arrivals, content, inbound, invite, own, own_by, receipt, Dipl
 use super::group::{Decided, Group, Party};
 use super::index::Told;
 use super::inbox_key::{self, held};
+use super::check::worse;
 use super::sign;
 use crate::chain::finality::AppliedAt;
 use crate::ext_store::shelf::hash_of;
@@ -101,6 +102,8 @@ fn in_grace(taken: Option<u64>, now: u64) -> bool {
 
 /// A card with its signature.
 pub(super) struct Signed {
+    /// The key it is of.
+    pub(super) pk: String,
     pub(super) digest: String,
     pub(super) card: Card,
     /// The statement, hex.
@@ -144,7 +147,7 @@ fn signed_card(o: &Open<Diplomacy>, root: &Hash) -> Option<Signed> {
     let (t, e) = (o.shelf.index().told(root)?, o.shelf.root(root)?);
     let Said::Card(card) = t.said.said() else { return None };
     let (stmt, sig) = own(e).map(|d| (&d.stmt, &d.sig)).or_else(|| inbound(e).map(|i| (&i.stmt, &i.sig)))?;
-    Some(Signed { digest: t.digest.clone(), card: card.clone(), stmt: stmt.clone(), sig: sig.clone() })
+    Some(Signed { pk: t.said.from().to_string(), digest: t.digest.clone(), card: card.clone(), stmt: stmt.clone(), sig: sig.clone() })
 }
 
 /// Every partner's newest card, with its key.
@@ -219,7 +222,7 @@ fn read_link(text: &str) -> Option<(Statement, Signed, MemberSecret)> {
     let s = Statement::from_bytes(stmt).ok()?;
     let Said::Card(card) = s.said() else { return None };
     let sig = hex::encode(sig);
-    let signed = Signed { digest: s.digest(), card: card.clone(), stmt: hex::encode(stmt), sig };
+    let signed = Signed { pk: s.from().to_string(), digest: s.digest(), card: card.clone(), stmt: hex::encode(stmt), sig };
     identity_verify(s.from(), stmt, &signed.sig).then_some((s, signed, MemberSecret(hex::encode(token))))
 }
 
@@ -1080,13 +1083,15 @@ impl State {
     }
 
     fn dip_draft(&self, o: &Open<Diplomacy>, pk: &str, c: &Signed) -> DraftView {
+        let precheck = self.dip_card_checked(pk, &c.card);
         DraftView {
             draft: c.digest.clone(),
             imported: token_to(o, pk).is_some(),
             fingerprint: fingerprint(pk),
             our_fingerprint: self.dip_addressed(o, pk),
             common: self.dip_common(&c.card),
-            external: outside(&c.card),
+            external: outside(&c.card, precheck.withheld),
+            precheck,
         }
     }
 
@@ -1129,6 +1134,8 @@ impl State {
                 };
                 let live = !matches!(state, ContactState::Separated | ContactState::EndedByPartner);
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| live && *b != limit);
+                let card = o.and_then(|o| self.dip_card_of(o, &c, now));
+                let [of_card, of_name] = self.dip_contact_checked(&c, live, card.as_ref().map(|s| (s.pk.as_str(), &s.card)));
                 ContactView {
                 state,
                 checked: if checked == StateCheck::Done && o.is_some_and(|o| self.dip_unsure(o, &c, state)) { StateCheck::Unknown } else { checked },
@@ -1140,9 +1147,10 @@ impl State {
                 limit: live.then_some(limit),
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
-                external: o.and_then(|o| self.dip_card_of(o, &c, now)).map(|c| outside(&c.card)),
+                external: card.map(|s| outside(&s.card, of_card.withheld)),
                 peer: c.peer,
-                name: c.name,
+                name: if of_name.withheld { String::new() } else { c.name },
+                precheck: worse(of_card, of_name),
                 relays: c.relays,
             }})
             .collect();
@@ -1323,6 +1331,7 @@ pub(super) enum Gate {
     Gone,
 }
 
-fn outside(c: &Card) -> Outside {
-    Outside { untrusted: true, name: c.name.clone(), desc: c.desc.clone() }
+fn outside(c: &Card, withheld: bool) -> Outside {
+    let shown = |t: &String| if withheld { String::new() } else { t.clone() };
+    Outside { untrusted: true, name: shown(&c.name), desc: shown(&c.desc) }
 }

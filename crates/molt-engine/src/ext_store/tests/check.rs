@@ -512,7 +512,7 @@ fn no_frame_and_no_block_carries_a_verdict() {
     w.run(SUMMARY_SECS + 100);
     w.lose_store("b");
     w.run(130);
-    assert!(w.st("b").check.file.kept.text(&hash_of(&x.id)).is_none());
+    assert!(w.st("b").check.file.kept.text(&(Book::Consulate, hash_of(&x.id))).is_none());
     assert!(w.same_rows(), "it moves no digest the seats compare");
     let has = |bytes: &[u8]| [x.digest.as_bytes(), &hex::decode(&x.digest).expect("hex")[..]].iter().any(|d| bytes.windows(d.len()).any(|b| b == *d));
     assert!(!w.log.iter().any(|(_, f)| has(f)));

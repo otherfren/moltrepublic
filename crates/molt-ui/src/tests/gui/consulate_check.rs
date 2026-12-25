@@ -269,7 +269,7 @@ fn the_agent_tab_says_what_the_check_is_and_what_is_missing() {
     ui.set_screen(AppScreen::Settings);
     ui.global::<Consulate>().set_offered(true);
     let all = texts(&ui).join("\n");
-    assert!(all.contains("Not set up: agents see no client text") && all.contains("Last test: OK"), "{all}");
+    assert!(all.contains("Not set up: agents see no text from outside") && all.contains("Last test: OK"), "{all}");
     sv.check_status = "ready".to_string();
     apply_session(&ui, &sv, true, &chat_ui);
     ui.set_screen(AppScreen::Settings);
