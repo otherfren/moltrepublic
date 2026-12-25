@@ -52,6 +52,8 @@ const FRAMES_PER_MIN: u32 = 240;
 pub(crate) struct DaoRt {
     open: Option<Box<Open>>,
     retry_at: u64,
+    /// The last try to read the key store failed.
+    unread: bool,
     /// Since when a relay is connected.
     heard: Option<u64>,
     /// None was on the last beat.
@@ -601,6 +603,11 @@ impl State {
         }))
     }
 
+    /// The DAO's key is known, or the next beats read it.
+    pub(super) fn dao_key_may_come(&self) -> bool {
+        self.dao.key.is_some() || self.dao.open.is_none() && !self.dao.unread && self.identity_sk.is_some()
+    }
+
     fn dao_open(&mut self, now: u64) {
         if self.dao.open.is_some() || now < self.dao.retry_at || self.identity_sk.is_none() {
             return;
@@ -615,10 +622,12 @@ impl State {
             Ok(keys) => keys,
             Err(e) => {
                 tracing::warn!(error = %e, "dao_key_store=unavailable");
+                self.dao.unread = true;
                 self.dao.retry_at = now.saturating_add(RETRY_SECS);
                 return;
             }
         };
+        self.dao.unread = false;
         let held: BTreeMap<u32, Hash> = keys.slots.iter().filter(|s| s.is_final).map(|s| (s.generation, s.run)).collect();
         let facts = self.dao_facts(&|gen, run| held.get(&gen) == Some(run), None);
         let m = self.replica.as_ref().map_or(0, |r| r.rule_m);

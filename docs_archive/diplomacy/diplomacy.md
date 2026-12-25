@@ -298,7 +298,8 @@ released like a message (1.4).
   (one seat's claim of a longer one counts for ten minutes); a final key block; and
   a key store that is read and up to date. A question no relay took was not asked, a
   record the disk or the store turned away was not received, and an older list ends the
-  comparison with that seat until its next. Until then it is `running`, and a message
+  comparison with that seat until its next. Until then, and before the stores are
+  open, it is `running`, and a message
   is refused as "store behind". It ends by itself, also with a record nobody gives,
   though that can take an hour or two; a seat alone stays at `running`.
 - **What a seat cannot know is `unknown`.** It lacks its share of the key the partner
@@ -310,7 +311,7 @@ released like a message (1.4).
   names: its answer to an older key is taken in nowhere any more. After a change of
   that contact the block that made it says when it was asked; once a checkpoint has cut
   that away, it stays `unknown`. And where the store has no room for the rest: that
-  outranks "in vain".
+  outranks "in vain". And while a store cannot be opened.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.

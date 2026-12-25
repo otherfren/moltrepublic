@@ -411,7 +411,10 @@ impl State {
     /// Whether this seat knows what the others know of our key and of the
     /// partners' answers to it.
     pub(super) fn dip_checked(&self) -> StateCheck {
-        let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dao.key().is_some()) else { return StateCheck::Unknown };
+        let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dao.key().is_some()) else {
+            let coming = self.active.is_some() && self.dip.ext.may_open() && self.dao_key_may_come();
+            return if coming { StateCheck::Running } else { StateCheck::Unknown };
+        };
         let level = self.dao_in_touch() && !self.dao_chain_waits() && !self.chain_asking() && self.dao.level() && self.dao_key_waiting().is_none();
         match self.ext_compared(o) {
             Some(true) if level => StateCheck::Done,

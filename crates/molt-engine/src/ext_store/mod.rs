@@ -385,6 +385,13 @@ pub(crate) struct ExtRuntime<B: Rules = Consulate> {
     pub(crate) congested: bool,
 }
 
+impl<B: Rules> ExtRuntime<B> {
+    /// It is open, or the next beat opens it: no try failed.
+    pub(crate) fn may_open(&self) -> bool {
+        self.open.is_some() || self.retry_at == 0
+    }
+}
+
 impl<B: Rules> Default for ExtRuntime<B> {
     fn default() -> Self {
         Self {
