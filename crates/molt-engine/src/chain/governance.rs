@@ -1959,11 +1959,15 @@ impl State {
     /// every heard seat showed a head at or below its own since, at most
     /// twice that.
     pub(crate) fn chain_behind(&self) -> bool {
+        self.chain_asking() || self.chain_lag().peers_ahead > 0
+    }
+
+    /// The ask alone.
+    pub(crate) fn chain_asking(&self) -> bool {
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        let asking = self.chain.catchup_from.is_some_and(|f| f > head)
+        self.chain.catchup_from.is_some_and(|f| f > head)
             && self.presence_now().saturating_sub(self.chain.catchup_since) < 2 * super::sync::HEAD_ANSWER_SECS
-            && !self.heard_below_since_ask(head + 1);
-        asking || self.chain_lag().peers_ahead > 0
+            && !self.heard_below_since_ask(head + 1)
     }
 
     /// Keep an approval beyond head+2 met while behind, one per (proposal,

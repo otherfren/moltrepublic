@@ -95,6 +95,12 @@ struct Row {
     /// Asked for in vain with the same records on both sides: no longer a
     /// difference to tell anybody of.
     old: bool,
+    /// The same without the hourly fresh start: with many peers a row waits
+    /// longer than that for its turn.
+    asks: u8,
+    /// Asked for [`TRIES`] times, and the last answer is overdue. Stays while
+    /// both sides hold the same.
+    spent: bool,
 }
 
 struct Peer {
@@ -187,7 +193,7 @@ impl Sync {
                 continue;
             }
             let before = old.and_then(|p| p.diff.get(&id)).filter(|r| r.theirs == theirs && r.mine == here);
-            let mut row = before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0, old: false });
+            let mut row = before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0, old: false, asks: 0, spent: false });
             row.old |= row.tries >= TELL_TRIES;
             if now.saturating_sub(row.asked) >= TRIES_RESET_SECS {
                 row.tries = 0;
@@ -238,22 +244,33 @@ impl Sync {
                 let here = mine(id);
                 if here != row.mine {
                     // something came: the rest may too
-                    (row.mine, row.tries) = (here, row.tries.min(1));
+                    (row.mine, row.tries, row.asks, row.spent) = (here, row.tries.min(1), row.asks.min(1), false);
                 }
                 here != Mine::Settled && here != Mine::Digest(row.theirs)
             });
             let given_up = |id: &Hash, row: &Row| row.tries >= self.tries(row.mine) && !self.waits(row, now) && !full(id, from);
             p.met |= p.diff.iter().all(|(id, row)| given_up(id, row));
+            for row in p.diff.values_mut() {
+                row.spent |= row.asks >= TRIES && !self.waits(row, now);
+            }
         }
         self.peers = peers;
         self.peers.values().filter(|p| p.met).count()
     }
 
-    /// How many of `heard` last listed nothing that this seat lacks and still
-    /// gets.
-    pub(crate) fn compared<'a>(&self, heard: impl Iterator<Item = &'a String>) -> usize {
-        let vain = |r: &Row| r.old || r.tries >= self.tries(r.mine);
-        heard.filter_map(|m| self.peers.get(m)).filter(|p| p.diff.values().all(vain)).count()
+    /// Of `heard`: how many listed nothing that may still come, and how many
+    /// more only what there is no room for.
+    pub(crate) fn compared<'a>(&self, heard: impl Iterator<Item = &'a String>, full: impl Fn(&Hash, &str) -> bool) -> (usize, usize) {
+        let (mut done, mut short) = (0, 0);
+        for (from, p) in heard.filter_map(|m| Some((m, self.peers.get(m)?))) {
+            let mut open = p.diff.iter().filter(|(_, r)| !r.spent).peekable();
+            if open.peek().is_none() {
+                done += 1;
+            } else if open.all(|(id, _)| full(id, from)) {
+                short += 1;
+            }
+        }
+        (done, short)
     }
 
     /// The roots `from` listed that are not here; `None`: it listed nothing
@@ -316,7 +333,7 @@ impl Sync {
             }
             for id in &ids {
                 if let Some(row) = p.diff.get_mut(id) {
-                    (row.tries, row.asked) = (row.tries.saturating_add(1), now);
+                    (row.tries, row.asks, row.asked) = (row.tries.saturating_add(1), row.asks.saturating_add(1), now);
                 }
             }
             self.turns += 1;
@@ -468,5 +485,44 @@ impl Sync {
     #[cfg(test)]
     pub(crate) fn queued_for(&self, asker: &str) -> usize {
         self.serves.get(asker).map_or(0, |s| s.items.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody gives what all of them list; each is asked in its turn.
+    #[test]
+    fn a_comparison_ends_however_many_peers_there_are() {
+        for peers in [1_u8, 2, 6, 12] {
+            let (mut s, id) = (Sync::default(), [7; 32]);
+            let names: BTreeSet<String> = (0..peers).map(|n| format!("p{n}")).collect();
+            let (mut now, mut asked, mut ended) = (1_000_000, 0, None);
+            for beat in 0..100_000_u64 {
+                now += 1;
+                if beat % 900 == 0 {
+                    for from in &names {
+                        s.listing(from, (now, BTreeMap::from([(id, [1; 16])])), now, &BTreeSet::new(), |_| Mine::None);
+                    }
+                }
+                s.settle(now, |_| Mine::None, |_, _| false);
+                if s.compared(names.iter(), |_, _| false) == (names.len(), 0) {
+                    ended = Some(beat);
+                    break;
+                }
+                asked += s.next_want(now, 8, |_| 1, 8, |_, _| false).len();
+            }
+            assert!(ended.is_some() && asked >= usize::from(peers) * usize::from(TRIES), "{peers} peers: {ended:?} after {asked}");
+        }
+    }
+
+    #[test]
+    fn what_finds_no_room_is_neither_here_nor_coming() {
+        let (mut s, id, p) = (Sync::default(), [7; 32], "p".to_string());
+        s.listing("p", (1, BTreeMap::from([(id, [1; 16])])), 1, &BTreeSet::new(), |_| Mine::None);
+        s.settle(2, |_| Mine::None, |_, _| true);
+        assert_eq!(s.compared([&p].into_iter(), |_, _| true), (0, 1));
+        assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 0));
     }
 }

@@ -191,18 +191,19 @@ impl State {
     pub(super) fn dip_last(&self, o: &Open<Diplomacy>, peer: &str, open: &Votes) -> Option<MessageView> {
         let (g, ix) = (self.dip_group(), o.shelf.index());
         let party = g.peer(peer)?;
-        let mut theirs: Option<(u64, Reverse<&Hash>)> = None;
+        let mut theirs: Option<(u64, Reverse<Hash>)> = None;
         let conn = self.dip_conn(o, party.contact());
         for (dated, root) in conn.iter().flat_map(|c| ix.latest(c)) {
-            let at = o.shelf.root(root).map(arrived)?;
+            let at = o.shelf.root(&root).map(arrived)?;
             theirs = theirs.max(Some((at, Reverse(root))));
             if dated {
                 break;
             }
         }
-        let theirs = theirs.and_then(|(_, Reverse(root))| self.dip_inbox_row_of(o, root, &party));
-        let mut ours = ix.latest_contents(peer).filter_map(|r| self.dip_outbox_row(o, r, open));
-        let ours = ours.find(|r| r.state != MessageState::Proposed);
+        let theirs = theirs.and_then(|(_, Reverse(root))| self.dip_inbox_row_of(o, &root, &party));
+        // looked up before a row is made: many may be up for a vote
+        let shown = |id: &str| is_delivered(o, id) || g.message(id).is_some() || !open.contains_key(id) && ix.own_message(id).is_some();
+        let ours = ix.latest_contents(peer).find(|r| shown(&hex::encode(r))).and_then(|r| self.dip_outbox_row(o, &r, open));
         theirs.into_iter().chain(ours).max_by(|a, b| a.at.cmp(&b.at).then_with(|| b.id.cmp(&a.id)))
     }
 

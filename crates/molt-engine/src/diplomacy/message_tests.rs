@@ -581,15 +581,15 @@ fn a_receipt_names_what_it_acknowledges() {
     assert_eq!((r.from(), r.to(), r.conn()), (y.as_str(), Some(x.as_str()), Some(c.as_str())));
 }
 
-/// 29 more partners with `each` messages, and as many deleted ones as are kept.
-fn full_book(a: &mut Dao, each: usize) {
+/// `partners` more with `each` messages, and as many deleted ones as are kept.
+fn full_book(a: &mut Dao, partners: usize, each: usize) {
     use crate::ext_store::shelf::{StoreRecord, Tomb, TOMBS_MAX};
     use molt_core::diplomacy::{connection, Card};
     use molt_core::ext_store::{Arrival, DipMark, DipRecord, DipStatement, Inbound, Receipt, Sent, Side};
     let key = a.view().key.expect("a key");
     let hex_of = |kind: u8, i: usize| format!("{kind:02x}{i:062x}");
     let mut said = Vec::new();
-    for i in 0..29_usize {
+    for i in 0..partners {
         let (pk, ours, theirs) = (hex_of(1, i), hex_of(2, i), hex_of(3, i));
         a.apply(json!({ "op": "contact", "peer": format!("{i:016x}"), "rev": 1, "pk": pk, "name": "P", "nonce": ours, "relays": ["ws://relay.example"] }));
         let card = Card {
@@ -624,7 +624,7 @@ fn full_book(a: &mut Dao, each: usize) {
             let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: None, json: None });
             let id = StoreRecord::root(&rec);
             o.shelf.open_root(rec, "b", "", 3, true).expect("room");
-            let kind = super::book::End::Heard { peer: format!("{:016x}", i % 29), receipt: Some(sig.clone()) };
+            let kind = super::book::End::Heard { peer: format!("{:016x}", i % partners), receipt: Some(sig.clone()) };
             let (owner, group) = ("a".to_string(), String::new());
             o.shelf.bury(&id, Tomb { id: hex::encode(id), owner, retry: hex_of(6, i), group, kind, closed_at: now, deleted_at: now });
         }
@@ -663,7 +663,7 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, _b) = connected();
-    full_book(&mut a, 173);
+    full_book(&mut a, 29, 173);
     let now = a.d.now;
     let hex_of = |kind: u8, i: usize| format!("{kind:02x}{i:062x}");
     let st = a.seat();
@@ -856,7 +856,7 @@ fn the_last_message_is_one_that_counts() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, _b) = connected();
-    full_book(&mut a, 2);
+    full_book(&mut a, 29, 2);
     let (key, now) = (a.view().key.expect("a key"), a.d.now);
     let hex_of = |kind: u8, i: usize| format!("{kind:02x}{i:062x}");
     let conn = connection(&hex_of(2, 0), &hex_of(3, 0));
@@ -887,12 +887,77 @@ fn the_last_message_is_one_that_counts() {
     put(6, "the same second", now, Some(now + 90));
 }
 
+/// Texts still voted on are passed over, not made into rows.
+#[test]
+fn many_proposals_make_no_rows() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let first = say(&mut a, "First offer");
+    talk(&mut a, &mut b, 3);
+    say(&mut b, "The answer");
+    talk(&mut a, &mut b, 2);
+    let second = say(&mut a, "Second offer");
+    for n in 0..20 {
+        put_up(&mut a, &format!("proposal {n}"), None);
+    }
+    super::message::ROWS.set(0);
+    let Ok(Reply::DiplomacyContacts(v)) = a.seat().cmd_diplomacy_contacts() else { panic!("a view") };
+    let last = v.contacts[0].talk.as_ref().and_then(|t| t.last.as_ref()).expect("a message");
+    assert_eq!((&last.id, super::message::ROWS.get()), (&second, 2), "one of each side");
+
+    // the newest goes: the one before stands
+    let root = crate::ext_store::shelf::hash_of(&second);
+    for d in 0..3 {
+        a.d.seats[d].0.with_ext::<super::Diplomacy, _>(|_, o| o.shelf.discard(&root));
+    }
+    let left = last_fits(&a, 0).remove(0).expect("a message");
+    assert!(left.id != second && left.id != first && left.state == MessageState::Received);
+
+    // connected anew: each connection has its own
+    let old = a.view().contacts.remove(0);
+    a.decide(json!({ "op": "separate", "peer": old.peer, "history": "keep" }));
+    a.pass(60);
+    let pk = a.seat().dip_group().ended[0].contact.pk.clone();
+    a.decide(json!({ "op": "contact", "peer": "ab".repeat(8), "rev": 1, "pk": pk, "name": "P", "nonce": "cd".repeat(32), "relays": ["ws://relay.example"] }));
+    a.pass(60);
+    let of: Vec<_> = last_fits(&a, 0).iter().map(|m| m.as_ref().map(|m| m.id.clone())).collect();
+    assert_eq!(of.iter().flatten().collect::<Vec<_>>(), [&left.id]);
+    assert_eq!(of.len(), 2);
+}
+
+/// Far more than a store takes, to see how the cost grows.
+#[test]
+#[ignore = "a measurement"]
+fn the_contacts_of_a_hundred_partners() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for (partners, each) in [(100, 10), (100, 100), (10, 1_000)] {
+        let (mut a, _b) = connected();
+        crate::ext_store::shelf::ROOMY.set(true);
+        full_book(&mut a, partners, each);
+        let st = a.seat();
+        super::message::ROWS.set(0);
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            st.cmd_diplomacy_contacts().expect("a view");
+        }
+        let all = start.elapsed() / 10;
+        let o = st.dip.ext.open.as_ref().expect("open");
+        let start = std::time::Instant::now();
+        let unread = (0..10).map(|_| super::news::unread(o).count()).max();
+        println!("{partners} partners, {} messages: {all:?}, of it unread {:?} ({unread:?}), {} rows", o.shelf.index().all_messages().count(), start.elapsed() / 10, super::message::ROWS.get() / 10);
+    }
+    crate::ext_store::shelf::ROOMY.set(false);
+}
+
 #[test]
 fn many_messages_cost_the_contacts_nothing() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, _b) = connected();
-    full_book(&mut a, 100);
+    full_book(&mut a, 29, 100);
     let st = a.seat();
     super::message::ROWS.set(0);
     let Ok(Reply::DiplomacyContacts(v)) = st.cmd_diplomacy_contacts() else { panic!("a view") };

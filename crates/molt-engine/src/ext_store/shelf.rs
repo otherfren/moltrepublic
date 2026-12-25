@@ -384,6 +384,12 @@ pub(crate) struct Shelf<R: StoreRecord, X, K> {
     saved_tombs: Option<Arc<Vec<u8>>>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stores of this thread take whatever comes, for a measurement.
+    pub(crate) static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Why a record finds no room.
 pub(crate) type Full = &'static str;
 
@@ -626,6 +632,10 @@ where
     /// `local` keeps a tenth back: what this seat takes from a client, its
     /// peers must have room for.
     fn fits(&self, seat: &str, group: &str, add: Load, local: bool, room: Room) -> Result<(), Full> {
+        #[cfg(test)]
+        if ROOMY.get() {
+            return Ok(());
+        }
         if room != Room::All {
             return self.fits_part(seat, add, local, room);
         }

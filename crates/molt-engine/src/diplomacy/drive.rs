@@ -62,6 +62,8 @@ pub(crate) struct DaoRt {
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
+    /// Generations whose share a block took from this seat since it started.
+    dropped: BTreeSet<u32>,
     /// The waits as last told to the window, in minutes.
     waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
     /// The same of how far the contacts were compared.
@@ -91,19 +93,25 @@ impl DaoRt {
         self.open.as_deref().and_then(usable).unwrap_or(0)
     }
 
-    /// This device lacks shares of older keys. A partner's word to such a key is
-    /// not taken in here any more.
-    pub(super) fn lacks_older(&self) -> bool {
-        self.open.as_deref().is_some_and(|o| o.lost_up_to > 0)
-    }
-
     /// After a branch choice: this key of ours can tell nobody of a new one, as
-    /// its shares went by a block that is no more. A share this seat has lost by
-    /// itself says nothing of the others.
+    /// its shares went by a block that is no more. Only where this seat saw that:
+    /// a share it lacks says nothing of the others.
     pub(super) fn cut_off(&self, known: u32) -> bool {
         let Some((o, (gen, _))) = self.open.as_deref().zip(self.key.as_ref()) else { return false };
-        let dropped = known > o.lost_up_to && !o.finals.contains_key(&known);
-        dropped && (known < *gen || o.displaced)
+        let lacks = known > o.lost_up_to && !o.finals.contains_key(&known);
+        lacks && if known < *gen { self.dropped.contains(&known) } else { o.displaced }
+    }
+
+    /// This seat lacks its share of an older key and does not know why.
+    pub(super) fn unknown_of(&self, known: u32) -> bool {
+        let Some((o, (gen, _))) = self.open.as_deref().zip(self.key.as_ref()) else { return true };
+        known < *gen && !o.finals.contains_key(&known) && !self.cut_off(known)
+    }
+
+    /// The store is read, follows the chain, and no step waits for it.
+    pub(super) fn level(&self) -> bool {
+        let gen = self.key.as_ref().map(|(gen, _)| *gen);
+        self.open.as_deref().is_some_and(|o| !o.stale && o.todo.is_empty() && o.told.current.map(|(gen, _)| gen) == gen)
     }
 }
 
@@ -176,8 +184,7 @@ struct Open {
     tx: VecDeque<DipFrame>,
     /// Frames seen of each seat in this minute.
     seen: (u64, BTreeMap<u16, u32>),
-    /// What this seat lacks of the shares up to this generation says nothing of
-    /// the others: its store was lost, or a key was final without it.
+    /// The store was lost once, with the shares up to this generation.
     lost_up_to: u32,
     /// The members chose a branch without a key this store has seen.
     displaced: bool,
@@ -378,6 +385,11 @@ impl State {
         let since = |seat: &String| claims.get(seat).filter(|_| *at == head);
         let counts = |seat| since(seat).map_or(true, |since| self.dao_running() < since.saturating_add(CLAIM_SECS));
         self.peers_ahead().count() >= m || self.peers_ahead().any(counts)
+    }
+
+    /// A relay was there within [`AWAY_SECS`].
+    pub(super) fn dao_in_touch(&self) -> bool {
+        self.dao.level.hears_at.is_some_and(|at| self.presence_now() <= at.saturating_add(AWAY_SECS))
     }
 
     /// No signature stands on a chain that may change.
@@ -609,9 +621,6 @@ impl State {
         let pins = Pins::new(&keys);
         // a loss alone sets both alike
         let (lost_up_to, displaced) = (keys.silent, keys.lost_to > keys.silent && keys.lost_to > newest);
-        // a key was final and this device never had it: the seat was restored
-        let without = keys.floor < newest && keys.slots.iter().all(|s| s.generation != newest);
-        let lost_up_to = lost_up_to.max(if without { newest } else { 0 });
         let Some(todo) = self.dao_env(&table, now, |env| runs.open(keys, facts.past, env)) else { return };
         #[cfg(test)]
         {
@@ -742,11 +751,7 @@ impl State {
         let new = facts.keys.iter().filter(|k| Some(k.0) >= since.map(|(gen, _)| gen) && Some(**k) != since);
         for (gen, run) in new.copied() {
             o.told.current = Some((gen, run));
-            let without = !o.runs.holds(&run);
             self.dao_step(o, now, |runs, env| runs.key_final(gen, run, env));
-            if without {
-                o.lost_up_to = o.lost_up_to.max(gen);
-            }
             if o.stale {
                 return;
             }
@@ -764,6 +769,7 @@ impl State {
         let gone: Vec<(u32, Hash)> = o.finals.iter().filter(|(gen, run)| over(**gen, run)).map(|(g, r)| (*g, *r)).collect();
         for (gen, run) in gone {
             o.finals.remove(&gen);
+            self.dao.dropped.insert(gen);
             o.shares.remove(&gen);
             o.runs.ended(&run);
             o.signer.set_key(gen, None);
@@ -1031,6 +1037,16 @@ impl State {
 
 #[cfg(test)]
 impl State {
+    /// The store is not to be had, as after a write that failed.
+    pub(super) fn dao_shut(&mut self) {
+        (self.dao.open, self.dao.retry_at) = (None, u64::MAX);
+    }
+
+    /// A step waits for a busy store.
+    pub(super) fn dao_jam(&mut self) {
+        self.dao.open.as_mut().expect("open").todo.push_back(Out::End { run: [9; 32], given_up: true });
+    }
+
     pub(super) fn dao_is_open(&self) -> bool {
         self.dao.open.is_some()
     }

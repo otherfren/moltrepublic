@@ -289,15 +289,20 @@ released like a message (1.4).
   the new one. Open links end at once. The contact says so: end the connection, then connect anew. Until
   then no message and no limit can be proposed to that partner. A message decided
   before cannot be sent; propose it again on the new connection.
-- **Only what is known is advised.** That a partner cannot learn of our new key is
-  said to end a connection only once this seat has compared its store with
-  min(m, n-1) others since it started or was away, on a chain that is level and
-  whose key block is final (`checked`: `done`). Until then it says "being
-  checked", and a message is refused as "store behind". No time passes for an
-  answer: a seat alone stays at `running`. A seat restored on another device
-  never had the older shares; that says nothing of the others. What a partner
-  said to a key that is gone does not reach it either: it shows that contact as
-  `waiting_partner` with `checked`: `unknown`, while the other seats say `relink`.
+- **Only what is known is advised.** Ending a connection because the partner cannot
+  learn of our new key is advised only at `checked`: `done`. That needs, since this
+  seat started or was five minutes without a relay: the lists of min(m, n-1)
+  others, with every difference here or asked for six times in vain; a level chain
+  (one seat's claim of a longer one counts for ten minutes); a final key block; and
+  a key store that is read and up to date. Until then it is `running`, and a message
+  is refused as "store behind". It ends by itself, also with a record nobody gives,
+  though that can take an hour or two; a seat alone stays at `running`.
+- **What a seat cannot know is `unknown`.** It lacks its share of the key the partner
+  knows and did not see a block take it: restored on another device, a lost store,
+  or a restart after a branch choice. The others may still hold theirs. The same
+  for a partner that has not answered here, asked before the oldest key the chain
+  names: its answer to an older key is taken in nowhere any more. And where the
+  store has no room for the rest.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.

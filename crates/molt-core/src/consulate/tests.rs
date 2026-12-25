@@ -784,6 +784,15 @@ fn a_group_a_fold_made_always_passes() {
     assert!(check_group(&[]).is_err(), "a fold leaves no empty group");
 }
 
+/// An older engine refuses a field it does not know.
+#[test]
+fn a_query_without_a_category_reads_as_before() {
+    use super::view::ListQuery;
+    let q = serde_json::to_value(ListQuery::default()).expect("json");
+    let old = ["filter", "key", "my_vote", "direction", "search", "sort", "ascending", "page", "page_size"];
+    assert!(q.as_object().expect("an object").keys().all(|k| old.contains(&k.as_str())), "{q}");
+}
+
 /// An older caller names no category, an older engine counts none.
 #[test]
 fn categories_are_optional_on_both_sides() {

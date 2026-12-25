@@ -114,6 +114,7 @@ pub struct ListQuery {
     /// Only what waits for this seat's vote.
     pub my_vote: bool,
     /// One category; beside `filter` and `my_vote` all have to fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pick: Option<Pick>,
     /// Requests or messages only.
     pub direction: Option<Direction>,
