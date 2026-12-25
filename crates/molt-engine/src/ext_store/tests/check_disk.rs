@@ -421,3 +421,86 @@ fn a_full_index_refuses_the_same_with_and_without_the_check() {
     assert!(taken > 0 && refused > 0, "{taken} taken, {refused} refused");
     assert_eq!(costs.len(), 1, "{costs:?}");
 }
+
+/// The shell began, the command did not.
+#[test]
+fn a_command_that_is_not_there_told_nobody() {
+    let mut w = World::new(&ABC);
+    w.woken();
+    w.st("a").session.settings.wake_external_daily_max = 100;
+    let (_, item) = w.one();
+    w.st("a").session.settings.poke_wake_command = "/nonexistent/agent".to_string();
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert_eq!(w.wakes("a"), ["external"]);
+    assert_eq!(w.st("a").session.wake_last, "exit 127");
+    w.reopen("a");
+    w.st("a").session.settings.poke_wake_command = "false".to_string();
+    w.now += DAY;
+    w.run(1);
+    w.check_beat("a");
+    assert_eq!(w.wakes("a"), ["external"], "still owed");
+    w.now += DAY;
+    w.run(1);
+    w.check_beat("a");
+    assert!(w.wakes("a").is_empty(), "that one ran, however it ended");
+}
+
+/// The command was put right while the workspace was closed.
+#[test]
+fn another_checker_at_opening_starts_afresh() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    for _ in 0..crate::check::runner::TRIES {
+        assert_eq!(w.wordless("a").as_ref(), Some(&id));
+        w.now += 3_600;
+        w.run(1);
+    }
+    w.check_beat("a");
+    w.st("a").check_flush();
+    w.reopen("a");
+    assert_eq!(w.next("a"), None, "the same one");
+    let file = w.handle("a").__ext_checks_on_disk(BOOK).expect("read").expect("a file");
+    let file = String::from_utf8(file).expect("text");
+    let s = &w.st("a").session.settings;
+    assert!(file.contains("\"checker\":\""));
+    let bare = molt_core::ext_store::sha256_hex(s.mcp_check_token.as_bytes());
+    assert!(!file.contains(&s.mcp_check_token) && !file.contains(&s.consulate_check_command) && !file.contains(&bare));
+    w.st("a").session.settings.mcp_check_token = "n".repeat(32);
+    w.reopen("a");
+    assert_eq!(w.next("a").map(|i| i.id), Some(id));
+}
+
+/// What is said of a request goes with it, from the disk too.
+#[test]
+fn a_word_goes_with_its_request() {
+    let mut w = World::new(&ABC);
+    let (id, item) = w.one();
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    let known = |w: &mut World| {
+        let file = w.handle("a").__ext_checks_on_disk(BOOK).expect("read").expect("a file");
+        String::from_utf8(file).expect("text").contains(&id)
+    };
+    assert!(known(&mut w));
+    let payload = discard(&w, &id);
+    w.commit(payload);
+    w.run(3);
+    w.finalize();
+    w.pass_secs(400);
+    w.skip(RETENTION + 10);
+    w.run(10);
+    w.check_beat("a");
+    w.st("a").check_flush();
+    assert!(!known(&mut w), "nothing else was changed");
+    // one that went while the seat was away
+    w.st("a").check.file.edit(|k| {
+        k.texts.insert(id.clone(), crate::check::kept::Text::default());
+    });
+    w.st("a").check_flush();
+    assert!(known(&mut w));
+    w.reopen("a");
+    w.check_beat("a");
+    w.st("a").check_flush();
+    assert!(!known(&mut w));
+}

@@ -4,7 +4,6 @@
 //! the wake's rest and budget. It gets nothing but its own command line; the
 //! texts it reads with its key.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,7 +12,6 @@ use molt_core::check::{check_digest, CheckItem, CheckResult};
 use molt_core::consulate::had_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
-use molt_net::ext_frames::Hash;
 
 use super::process::Job;
 use crate::wake::check::{check_command, CheckEnv};
@@ -39,8 +37,6 @@ const TEST_SECS: u64 = 60;
 
 /// The run under way.
 struct Run {
-    /// The texts it was given.
-    served: BTreeSet<Hash>,
     /// It asked for one.
     asked: bool,
     /// It said a word on one.
@@ -144,28 +140,9 @@ impl Runner {
         }
     }
 
-    /// A member wants `id` checked again, at once and by this run too.
-    pub(super) fn ask_again(&mut self, id: &Hash) {
-        self.retry_now();
-        if let Some(r) = self.run.as_mut() {
-            r.served.remove(id);
-        }
-    }
-
-    /// Whether the run under way was given this text.
-    pub(super) fn gave(&self, id: &Hash) -> bool {
-        self.run.as_ref().is_some_and(|r| r.served.contains(id))
-    }
-
     pub(super) fn note_asked(&mut self) {
         if let Some(r) = self.run.as_mut() {
             r.asked = true;
-        }
-    }
-
-    pub(super) fn note_served(&mut self, id: Hash) {
-        if let Some(r) = self.run.as_mut() {
-            r.served.insert(id);
         }
     }
 
@@ -233,6 +210,7 @@ impl State {
         self.check_unanswered(now);
         self.retry_count();
         self.check_history();
+        self.check_prune();
         self.note_shares(now);
         self.check_switched();
         self.check_wakes();
@@ -268,29 +246,15 @@ impl State {
             self.emit_session(crate::SessionScope::Full);
             return;
         }
-        let waiting = self.check_waiting();
+        // what it was given is out until its own time is over
         let mute = !run.asked;
-        if mute {
-            self.check_mute(waiting.keys());
-        }
-        let mut failed = 0_u32;
-        for id in run.served {
-            // its word is on the way to the disk
-            if self.check.file.is_changing(&id) {
-                continue;
-            }
-            self.check_settled(&id);
-            if waiting.contains_key(&id) {
-                self.check_failed(id, now);
-                failed += 1;
-            }
-        }
+        let failed = if mute { self.check_mute() } else { 0 };
         if !run.judged {
             let r = &mut self.check.runner;
             r.mute = if mute { r.mute.saturating_add(1) } else { 0 };
             r.not_before = now.saturating_add(pause(r.mute));
         }
-        if failed > 0 || (mute && !waiting.is_empty()) {
+        if failed > 0 {
             tracing::warn!(failed, mute, exit, "check=failed");
             self.emit_session(crate::SessionScope::Full);
         }
@@ -326,7 +290,7 @@ impl State {
         {
             r.runs += 1;
         }
-        r.run = Some(Run { served: BTreeSet::new(), asked: false, judged: false, test: testing.then(Sample::new) });
+        r.run = Some(Run { asked: false, judged: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());

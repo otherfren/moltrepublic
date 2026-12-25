@@ -34,6 +34,8 @@ const START_REST_SECS: u64 = 30;
 const START_REST_MAX_SECS: u64 = 1_800;
 #[cfg(test)]
 const NO_SPAWN: &str = "\0";
+/// A command that runs so long got going.
+const BEGAN: Duration = Duration::from_secs(5);
 
 /// Wake lines kept for the chat (runtime only).
 const LINES_KEEP: usize = 200;
@@ -579,14 +581,13 @@ fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool, 
         .stderr(stderr)
         .spawn()
     {
-        Ok(child) => {
-            started.store(true, Ordering::SeqCst);
-            child
-        }
+        Ok(child) => child,
         Err(e) => return WakeEnd::of(format!("error: {e}")),
     };
     let tail = child.stderr.take().map(tail_reader);
-    let deadline = Instant::now() + timeout;
+    let began = Instant::now();
+    let deadline = began + timeout;
+    let mut told = false;
     let outcome = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -600,10 +601,20 @@ fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool, 
                 let _ = child.wait();
                 break "timeout".to_string();
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                if !told && began.elapsed() >= BEGAN {
+                    told = true;
+                    started.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Err(e) => break format!("error: {e}"),
         }
     };
+    // so the shell says that it could not start the command
+    if !told && !matches!(outcome.as_str(), "exit 126" | "exit 127") {
+        started.store(true, Ordering::SeqCst);
+    }
     let stderr = tail.map(Tail::take).unwrap_or_default();
     WakeEnd { outcome, check: String::new(), stderr }
 }

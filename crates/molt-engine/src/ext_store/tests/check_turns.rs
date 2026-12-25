@@ -23,6 +23,8 @@ impl World {
     fn run_ends(&mut self) {
         self.st("a").check.runner.await_idle();
         self.check_beat("a");
+        self.now += 120;
+        self.check_beat("a");
         self.now += 3_600;
         self.run(1);
     }
@@ -209,4 +211,82 @@ fn a_test_waits_for_the_texts_and_a_minute() {
     assert_eq!(w.checks("a"), 0);
     w.now += 1;
     assert_eq!((w.checks("a"), w.tested().as_str()), (1, "exit 0"));
+}
+
+/// A checker beside the run took it just before the run ended.
+#[test]
+fn a_text_that_is_out_fails_by_its_own_time_alone() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    let item = w.out();
+    w.st("a").check.runner.await_idle();
+    w.check_beat("a");
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    assert_eq!(w.checks("a"), 0, "it is still out");
+    w.now += 119;
+    w.check_beat("a");
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    w.submit_word("a", &item, CheckResult::Ok).expect("in time");
+    assert_eq!(w.state_of("a", &id), CheckState::Ok);
+}
+
+/// Nor does a run that asks for nothing speak for a text somebody else has.
+#[test]
+fn a_silent_run_says_nothing_about_what_is_out() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    let item = w.next("a").expect("one");
+    let two = w.marked("a", 2);
+    w.run(3);
+    assert_eq!(w.checks("a"), 1);
+    assert_eq!((w.state_of("a", &item.id), w.state_of("a", &two)), (CheckState::Waiting, CheckState::Failed));
+}
+
+/// Overdue is overdue, also between two beats.
+#[test]
+fn a_word_after_the_last_tries_time_is_refused_without_a_beat() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    for _ in 1..TRIES {
+        w.out();
+        w.run_ends();
+    }
+    let item = w.out();
+    w.st("a").check.runner.await_idle();
+    let late = w.now + 120;
+    w.st("a").presence.clock_override = Some(late);
+    let refused = body(w.submit_word("a", &item, CheckResult::Ok));
+    assert_eq!(molt_core::check::refusal_code(&refused), Some("not_waiting"), "{refused}");
+}
+
+/// No word could be taken, so none is asked for.
+#[test]
+fn nothing_goes_out_while_the_store_cannot_be_written() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.marked("a", 2);
+    w.run(3);
+    let item = w.next("a").expect("one");
+    w.open("a").write_failed = true;
+    assert_eq!((w.next("a"), w.checks("a")), (None, 0));
+    let refused = body(w.submit_word("a", &item, CheckResult::Ok));
+    assert!(refused.contains("not saved, try again") && molt_core::check::refusal_code(&refused).is_none(), "{refused}");
+    // nor does its time count against the text
+    w.now += 200;
+    w.check_beat("a");
+    w.open("a").write_failed = false;
+    assert_eq!(w.state_of("a", &item.id), CheckState::Waiting);
+    assert!(w.next("a").is_some());
+    w.open("a").shelf.meta.synced = false;
+    let refused = body(w.submit_word("a", &item, CheckResult::Ok));
+    assert!(refused.contains("not saved, try again"), "{refused}");
+    w.open("a").shelf.meta.synced = true;
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
 }

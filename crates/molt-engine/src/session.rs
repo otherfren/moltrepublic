@@ -1955,7 +1955,7 @@ impl State {
         self.adopt_wiki_base(stored_wiki_base);
         // fired time conditionals survive a restart: each fires once
         self.wake.adopt_saved(fired_waits, self.presence_now());
-        self.check.file.adopt(checks);
+        self.check_adopt(checks);
         self.consulate_keys_load(consulate_keys);
         self.board_draft = board_draft;
         self.wiki_draft = wiki_draft;

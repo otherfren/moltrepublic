@@ -488,6 +488,7 @@ impl State {
         if gone {
             // its thread leaves the views now and the disk on the next round
             self.compacted_at = 0;
+            self.check.pruned = false;
         }
         let cards = self.settle_request_cards();
         if self.ext.open.as_mut().is_some_and(|o| std::mem::take(&mut o.changed)) || cards {
@@ -526,6 +527,11 @@ impl State {
             st.ext_plan_summary(o, now);
         });
         true
+    }
+
+    /// The last write of the store failed: it takes nothing now.
+    pub(crate) fn ext_write_failed(&self) -> bool {
+        self.ext.open.as_ref().is_some_and(|o| o.write_failed)
     }
 
     /// Judges a new head before a client reads between two beats. `false`:

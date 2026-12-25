@@ -511,7 +511,8 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   it, so `read_mirror.used` still counts its bytes. A persisted file outlives its
   message, so its origin is noted locally; one of unknown origin is withheld
   where the Consulate ever was, unless the chain kept it before the first API
-  key.
+  key. After a branch choice only what lies at or below the fork counts as
+  before; a seat that saw a key its chain does not have counts nothing.
 - **Notice and toast:** where the Consulate ever was an MCP client gets
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.
@@ -539,9 +540,13 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
 - **Runner:** `[consulate] check_command` runs while a text is due: one run at a
   time, 120 s, a pause of 60 s after a failure that doubles to an hour, for the
   text and, after runs that asked for no text, for all. `check_next` keeps the
-  same pauses. A text handed out is reserved for 120 s, whoever took it.
+  same pauses. A text handed out is reserved for 120 s, whoever took it, and
+  fails when they are over, not when a run ends. While the store has a failed
+  write nothing goes out, no time counts and a verdict is refused with
+  `not saved, try again`.
 - **Fair use:** the API keys take turns. A text without a word three times stays
-  `failed` until a member acts, or another key or command is set. Of the day's
+  `failed` until a member acts, or another key or command is set, also one set
+  while the workspace was closed. Of the day's
   200 one API key gets at most 100 while there are several.
 - **Test:** `test_check` runs a command once with an invented sample, after the
   texts that are due and at most once a minute; the outcome is
@@ -557,8 +562,9 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   anything after a kill or a forced stop of the node. It inherits the node's environment as
   the wake command does, without the `MOLT_WAKE_*` names; its output is closed.
 - **Wake:** after OK, a release or the switch going off, for what this opened,
-  once each. It stays owed until the agent's process has started, over a restart
-  too. A vote on a message that follows up a request wakes
+  once each. It stays owed until the agent's command got going (it ran 5 s, or
+  ended with anything but 126 or 127), over a restart too; a workspace closed
+  before that was noted wakes a second time. A vote on a message that follows up a request wakes
   and is listed once that request passed.
 
 ### Member view

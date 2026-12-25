@@ -135,6 +135,10 @@ fn decode_index(plain: &[u8]) -> Option<ExtIndex> {
 }
 
 impl OpenedWorkspace {
+    pub(crate) fn mark_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(hkdf32(&self.key[..], "molt-mark-key", b""))
+    }
+
     fn write_ext(&self, rel: &str, what: &'static str, segment: u64, cap: u64, plain: &[u8]) -> Result<(), StorageError> {
         let frame = encode_frame(&file_key(&self.key, rel), &self.id, segment, 0, plain)?;
         writable_state_frame(what, &frame, cap)?;
@@ -380,6 +384,14 @@ impl StorageHandle {
     /// As there, or the writer is gone.
     pub fn reset_ext_blocking(&self, book: Book) -> Result<(), StorageError> {
         self.ext_blocking(move |ws| ws.reset_ext(book))
+    }
+
+    /// A hash of `parts` that says nothing without this workspace's key.
+    #[must_use]
+    pub fn keyed_mark(&self, parts: &[&[u8]]) -> String {
+        let mut all = Vec::new();
+        parts.iter().for_each(|p| put_bytes(&mut all, p));
+        hex::encode(hkdf32(&self.mark_key[..], "molt-mark", &all))
     }
 
     /// [`OpenedWorkspace::write_ext_checks`] without waiting; `done` is called

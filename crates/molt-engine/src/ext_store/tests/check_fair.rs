@@ -36,6 +36,8 @@ impl World {
         let id = self.next(name).map(|i| i.id);
         self.st(name).check.runner.await_idle();
         self.st(name).check_tick();
+        self.now += 120;
+        self.check_beat(name);
         self.st(name).check.runner.await_idle();
         id
     }

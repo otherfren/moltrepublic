@@ -26,7 +26,7 @@ impl World {
         };
         let now = self.now;
         self.seats[i].st.wake.adopt_saved(ws.0, now);
-        self.seats[i].st.check.file.adopt(ws.1);
+        self.seats[i].st.check_adopt(ws.1);
         self.run(3);
     }
 

@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use super::shares::Origins;
 use crate::State;
 
-const NOT_KEPT: &str = "not saved, try again";
+pub(super) const NOT_KEPT: &str = "not saved, try again";
 
 /// How a client's text was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +62,9 @@ pub(crate) struct Kept {
     /// The republic had the Consulate, and an API key, at some time.
     pub(crate) opened: bool,
     pub(crate) keyed: bool,
+    /// By which checker the failures below arose: a keyed hash.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) checker: String,
     /// By request id.
     pub(crate) texts: BTreeMap<String, Text>,
     /// By share id.
@@ -198,9 +201,6 @@ impl State {
             return;
         }
         let Some(active) = self.active.as_ref() else { return };
-        if let Some(shelf) = self.ext.open.as_ref().map(|o| &o.shelf).filter(|s| s.meta.synced) {
-            f.kept.texts.retain(|id, _| shelf.root(&crate::ext_store::shelf::hash_of(id)).is_some());
-        }
         let changes = std::mem::take(&mut f.waiting);
         let mut next = f.kept.clone();
         changes.iter().for_each(|c| c.apply(&mut next));
@@ -223,6 +223,22 @@ impl State {
         }
     }
 
+    /// Drops what was kept of requests that are gone.
+    pub(super) fn check_prune(&mut self) {
+        let Some(shelf) = self.ext.open.as_ref().map(|o| &o.shelf).filter(|s| s.meta.synced) else {
+            // it may lose some until it has caught up
+            self.check.pruned = false;
+            return;
+        };
+        if std::mem::replace(&mut self.check.pruned, true) {
+            return;
+        }
+        let gone = |id: &String| shelf.root(&crate::ext_store::shelf::hash_of(id)).is_none();
+        if self.check.file.kept.texts.keys().any(gone) {
+            self.check.file.edit(|k| k.texts.retain(|id, _| !gone(id)));
+        }
+    }
+
     /// Takes over what the writer finished. `wait`: until nothing is on its
     /// way.
     pub(crate) fn check_settle(&mut self, wait: bool) {
@@ -242,6 +258,8 @@ impl State {
             if kept {
                 c.apply(&mut self.check.file.kept);
                 self.check_changed(&c.id, &c.to);
+                // its request may have gone meanwhile
+                self.check.pruned = false;
             }
             if let Some(reply) = c.reply {
                 let _ = reply.send(if kept { Ok(Reply::Ack) } else { Err(MoltError::Check(NOT_KEPT)) });
