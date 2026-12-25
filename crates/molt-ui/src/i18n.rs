@@ -1918,6 +1918,8 @@ lexicon! {
     dm_title: "Delete message?", "Nachricht löschen?";
     dm_body: "The text disappears for everyone and only a deletion notice remains - a replicated tombstone addressed by message id, kept in the event log.", "Der Text verschwindet für alle, nur ein Lösch-Hinweis bleibt - ein replizierter Tombstone, per Nachrichten-ID adressiert und im Event-Log gehalten.";
     dm_confirm: "Delete", "Löschen";
+    grip: "Divider", "Trennlinie";
+    nav_fold: "Sidebar", "Seitenleiste";
     mv_close_ws: "Close workspace", "Workspace schließen";
     close_ws_title: "Close workspace?", "Workspace schließen?";
     close_ws_body: "You'll return to the start screen. Closing cleanly persists the group and transport state, so reopening resumes the live mesh where you left off.", "Du kehrst zum Startbildschirm zurück. Ein sauberes Schließen sichert den Gruppen- und Transport-Zustand, sodass das erneute Öffnen das Live-Mesh dort fortsetzt, wo du aufgehört hast.";

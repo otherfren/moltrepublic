@@ -646,7 +646,7 @@ mod on_screen {
                 press(&ui, true, "Harbour");
                 assert!(all.iter().all(|f| shown(&ui, f)));
                 assert_eq!((shown(&ui, many), shown(&ui, unlisted)), (n > 1, n > 1), "{n}");
-                assert_eq!(Handle::find_by_accessible_label(&ui, end).count(), 1);
+                assert_eq!(Handle::find_by_accessible_label(&ui, end).filter(|e| e.type_name().is_some_and(|t| t == "Text")).count(), 1);
                 if n > 1 {
                     let y = |l: &str| Handle::find_by_accessible_label(&ui, l).next().expect("shown").absolute_position().y;
                     assert!(y(&all[1]) < y(unlisted) && y(unlisted) < y(end), "at hand below the list");

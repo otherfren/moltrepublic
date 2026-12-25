@@ -293,7 +293,7 @@ fn a_held_restore_card_offers_the_override() {
     let lines = Handle::find_by_accessible_label(&ui, "held: seat still active").filter(|e| e.size().width > 0.0);
     assert_eq!(lines.count(), 2, "both cards name the hold");
     let buttons: Vec<Handle> = Handle::find_by_accessible_label(&ui, "The running device will be removed")
-        .filter(|e| e.size().width > 0.0)
+        .filter(|e| e.size().width > 0.0 && e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
         .collect();
     assert_eq!(buttons.len(), 1, "only the card not yet lifted offers it");
     super::click(&ui, &buttons[0]);

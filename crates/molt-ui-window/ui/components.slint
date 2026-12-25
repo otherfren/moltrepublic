@@ -29,6 +29,102 @@ export component HoverTip inherits Rectangle {
     }
 }
 
+// Which key scope holds the keyboard. Slint drops the focus silently when the
+// focused element goes away; the window pings the holder and takes the focus
+// back once nobody answers. Whatever else takes it sets `held = false`.
+export global KeyFocus {
+    in-out property <bool> held;
+    in-out property <int> ping;
+    in-out property <int> pong;
+    // bumped: the open dialog takes the focus
+    in-out property <int> reclaim;
+}
+
+export component KeyScope inherits FocusScope {
+    focus-on-click: false;
+    property <int> echo: self.has-focus ? KeyFocus.ping : -1;
+    changed echo => {
+        if (root.has-focus) {
+            KeyFocus.pong = KeyFocus.ping;
+        }
+    }
+    focus-changed-event => {
+        KeyFocus.held = self.has-focus;
+        if (self.has-focus) {
+            KeyFocus.pong = KeyFocus.ping;
+        }
+    }
+}
+
+// The last Tab stop of a dialog: Tab reaching it goes back to the start.
+export component TabTail inherits KeyScope {
+    callback wrapped();
+    width: 0;
+    height: 0;
+    focus-gained(reason) => {
+        if (reason == FocusReason.tab-navigation) {
+            root.wrapped();
+        }
+    }
+}
+
+// Keyboard access for a hand-drawn control: lay it over the control. Tab
+// stops here, the ring shows it, Enter/Space presses, with `arrows` the
+// arrow keys step (Up/Left -1, Down/Right +1). It never takes the pointer.
+export component KeyStop inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> arrows;
+    in property <color> ring: Theme.accent;
+    out property <bool> has-focus: ks.has-focus;
+    callback pressed();
+    callback step(int);
+    ks := KeyScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (!root.enabled) {
+                return reject;
+            }
+            if (ev.text == Key.Return || ev.text == " ") {
+                // a held key presses once
+                if (!ev.repeat) {
+                    root.pressed();
+                }
+                return accept;
+            }
+            if (root.arrows && (ev.text == Key.UpArrow || ev.text == Key.LeftArrow)) {
+                root.step(-1);
+                return accept;
+            }
+            if (root.arrows && (ev.text == Key.DownArrow || ev.text == Key.RightArrow)) {
+                root.step(1);
+                return accept;
+            }
+            reject
+        }
+    }
+    if ks.has-focus && root.enabled: key-ring := Rectangle {
+        border-width: 2px;
+        border-color: root.ring;
+        border-radius: Theme.radius;
+    }
+}
+
+// The keys of a splitter grip: `moved` is how far one arrow press drags it.
+export component GripKeys inherits KeyStop {
+    // where the edge stands, 0..1
+    in property <float> share;
+    callback moved(length);
+    accessible-role: slider;
+    accessible-label: Strings.grip;
+    accessible-value: Math.round(root.share * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-action-increment => { root.moved(24px); }
+    accessible-action-decrement => { root.moved(-24px); }
+    arrows: true;
+    step(d) => { root.moved(d * 24px); }
+}
+
 // Primary / secondary button. In Win95 it gets a raised bevel (white top-left)
 // that inverts to black when pressed. Set `tooltip` for a hover hint.
 export component AppButton inherits Rectangle {
@@ -61,6 +157,14 @@ export component AppButton inherits Rectangle {
     // (see SettingsTab and Strings.set-tab-*-floor).
     in property <bool> wrap-label: false;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.label != "" ? root.label : root.tooltip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
 
     // the box follows the font: a fixed height cuts the label off as soon
     // as the operator raises the app font size
@@ -125,6 +229,13 @@ export component AppButton inherits Rectangle {
                 // this is a no-op there
                 horizontal-alignment: center;
                 wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
+            }
+        }
+        KeyStop {
+            enabled: root.enabled;
+            ring: root.primary ? Theme.text : Theme.accent;
+            pressed => {
+                root.clicked();
             }
         }
         ta := TouchArea {
@@ -221,6 +332,11 @@ export component AppField inherits Rectangle {
             vertical-alignment: center;
             single-line: true;
             read-only: root.read-only;
+            changed has-focus => {
+                if (self.has-focus) {
+                    KeyFocus.held = false;
+                }
+            }
             input-type: root.secret ? InputType.password
                 : (root.numeric ? InputType.number : InputType.text);
             accepted => {
@@ -242,9 +358,32 @@ export component AppDropdown inherits Rectangle {
     in-out property <int> current-index: 0;
     callback changed(int);
 
+    // what a screen reader calls it: the caption beside it
+    in property <string> name;
+    // the row the arrow keys mark while the list is open
+    property <int> marked;
+
     pure function row-enabled(i: int) -> bool {
         root.enabled.length == 0 || root.enabled[i]
     }
+    function open-list() {
+        root.marked = root.current-index;
+        pop.show();
+    }
+    function pick(i: int) {
+        if (i >= 0 && i < root.model.length && root.row-enabled(i)) {
+            root.current-index = i;
+            root.changed(i);
+            pop.close();
+        }
+    }
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.model[root.current-index];
+    accessible-expandable: true;
+    accessible-expanded: pop.is-open;
+    accessible-action-default => { root.open-list(); }
+    accessible-action-expand => { root.open-list(); }
 
     height: 38px * Theme.ui-scale;
     background: Theme.panel;
@@ -269,15 +408,38 @@ export component AppDropdown inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    KeyStop {
+        arrows: true;
+        pressed => { root.open-list(); }
+        step(d) => { root.open-list(); }
+    }
     ta := TouchArea {
         clicked => {
-            pop.show();
+            root.open-list();
         }
     }
     pop := PopupWindow {
         x: 0;
         y: parent.height + 2px;
         width: root.width;
+        forward-focus: list-keys;
+        list-keys := FocusScope {
+            focus-on-click: false;
+            key-pressed(ev) => {
+                if (ev.text == Key.UpArrow) {
+                    root.marked = max(0, root.marked - 1);
+                } else if (ev.text == Key.DownArrow) {
+                    root.marked = min(root.model.length - 1, root.marked + 1);
+                } else if (ev.text == Key.Return || ev.text == " ") {
+                    if (!ev.repeat) {
+                        root.pick(root.marked);
+                    }
+                } else if (ev.text == Key.Escape || ev.text == Key.Tab || ev.text == Key.Backtab) {
+                    pop.close();
+                }
+                accept
+            }
+        }
         Rectangle {
             background: Theme.panel;
             border-width: Theme.border-w;
@@ -290,14 +452,11 @@ export component AppDropdown inherits Rectangle {
                     height: 30px * Theme.ui-scale;
                     accessible-role: list-item;
                     accessible-label: opt;
-                    accessible-action-default => {
-                        if (root.row-enabled(i)) {
-                            root.current-index = i;
-                            root.changed(i);
-                            pop.close();
-                        }
-                    }
+                    accessible-item-selected: i == root.current-index;
+                    accessible-action-default => { root.pick(i); }
                     border-radius: Theme.win95 ? 0px : 4px;
+                    border-width: i == root.marked ? 2px : 0px;
+                    border-color: Theme.accent;
                     background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
                     HorizontalLayout {
                         padding-left: 10px;
@@ -318,13 +477,7 @@ export component AppDropdown inherits Rectangle {
                         }
                     }
                     row-ta := TouchArea {
-                        clicked => {
-                            if (root.row-enabled(i)) {
-                                root.current-index = i;
-                                root.changed(i);
-                                pop.close();
-                            }
-                        }
+                        clicked => { root.pick(i); }
                     }
                 }
             }
@@ -411,6 +564,20 @@ export component AppCheck inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     callback toggled(bool);
+    function flip() {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.flip();
+        }
+    }
     height: 28px * Theme.ui-scale;
 
     // on a layer, not the root: see AppButton
@@ -444,12 +611,13 @@ export component AppCheck inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        KeyStop {
+            enabled: root.enabled;
+            pressed => { root.flip(); }
+        }
         ta := TouchArea {
             enabled: root.enabled;
-            clicked => {
-                root.checked = !root.checked;
-                root.toggled(root.checked);
-            }
+            clicked => { root.flip(); }
         }
     }
 }
@@ -786,6 +954,27 @@ export component FixedWarning inherits Text {
     preferred-width: 0;
 }
 
+// The grip on a dialog's right edge.
+component WidthGrip inherits Rectangle {
+    in property <float> share;
+    callback dragged(length);
+    width: 8px;
+    Rectangle {
+        width: 3px;
+        height: 40px;
+        border-radius: Theme.win95 ? 0px : 1.5px;
+        background: ta.pressed || ta.has-hover ? Theme.accent : Theme.line;
+    }
+    GripKeys {
+        share: root.share;
+        moved(by) => { root.dragged(by); }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.col-resize;
+        moved => { root.dragged(self.mouse-x - self.pressed-x); }
+    }
+}
+
 // The one confirm-dialog skeleton every modal shares: dimmed scrim (click
 // dismisses), a centred dialog with title + body, an optional extra-content
 // slot (`@children`) and the Cancel/Confirm row. Escape handling stays with
@@ -827,13 +1016,23 @@ export component ConfirmModal inherits Rectangle {
     // never route focus here; a child field that holds the focus keeps its
     // own Return (`confirm-from-field` above) while its Escape bubbles to
     // the window's handler, which closes the same flag.
-    kb := FocusScope {
+    // Tab stays inside: `tail` stands behind the last control and hands over
+    // to `kb`, Shift+Tab from `kb` starts again at the end.
+    kb := KeyScope {
         width: 0;
         height: 0;
         key-pressed(event) => {
+            // the Enter that opened the dialog, still held, must not confirm it
+            if (event.text == Key.Return && event.repeat) {
+                return accept;
+            }
             if (event.text == Key.Return && root.confirm-enabled) {
                 root.confirmed();
                 return accept;
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                // rejected on purpose: the focus walk steps back from here
+                tail.focus();
             }
             if (event.text == Key.Escape) {
                 root.dismissed();
@@ -842,6 +1041,8 @@ export component ConfirmModal inherits Rectangle {
             reject
         }
     }
+    property <int> reclaim: KeyFocus.reclaim;
+    changed reclaim => { kb.focus(); }
     // opt-in for a dialog a click opened: the rest of a double or triple
     // click lands on it, so it ignores the pointer until the pointer moves
     // away from where it first met it by Slint's double-click radius
@@ -964,28 +1165,18 @@ export component ConfirmModal inherits Rectangle {
                 scroll-y: cm-body.viewport-y;
             }
         }
-        if root.width-grip: cm-wgrip := Rectangle {
+        if root.width-grip: cm-wgrip := WidthGrip {
             x: parent.width - 8px;
-            width: 8px;
             height: parent.height;
-            Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 3px;
-                height: 40px;
-                border-radius: Theme.win95 ? 0px : 1.5px;
-                background: wgrip-ta.pressed || wgrip-ta.has-hover ? Theme.accent : Theme.line;
-            }
+            share: cm-card.width / root.width;
             // the card stays centred: twice the drift keeps the edge under
             // the pointer, so the drift settles to zero
-            wgrip-ta := TouchArea {
-                mouse-cursor: MouseCursor.col-resize;
-                moved => {
-                    root.grown = max(0px, min(root.width - 48px - root.dialog-width, cm-card.width - root.dialog-width + 2 * (self.mouse-x - self.pressed-x)));
-                }
+            dragged(by) => {
+                root.grown = max(0px, min(root.width - 48px - root.dialog-width, cm-card.width - root.dialog-width + 2 * by));
             }
         }
     }
+    tail := TabTail { wrapped => { kb.focus(); } }
     if !root.armed: TouchArea {
         pointer-event(ev) => {
             if (!root.seen) {
@@ -1153,6 +1344,11 @@ export component AppArea inherits Rectangle {
                     single-line: false;
                     wrap: word-wrap;
                     read-only: root.read-only;
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            KeyFocus.held = false;
+                        }
+                    }
                 }
             }
         }
@@ -1176,6 +1372,10 @@ export component AppArea inherits Rectangle {
         }
         // current height + pointer drift: the grip moves with the edge, so
         // the drift settles to zero (the splitter idiom)
+        GripKeys {
+            share: root.height / root.grip-max;
+            moved(by) => { root.chosen = root.clamp-h(root.height + by); }
+        }
         grip-ta := TouchArea {
             mouse-cursor: MouseCursor.row-resize;
             moved => {

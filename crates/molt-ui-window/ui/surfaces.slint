@@ -22,7 +22,7 @@
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, GripKeys } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
 // ---------------------------------------------------------------------------
@@ -73,6 +73,8 @@ export component PaneHeader inherits VerticalLayout {
     // a real pane (the vault) carries no mock badge
     in property <bool> mock: true;
     spacing: 5px;
+    // level with the taller controls a row puts beside it
+    alignment: center;
     HorizontalLayout {
         spacing: 10px;
         // fixed clip box, like the nav rows: an oversized emoji glyph must
@@ -91,7 +93,7 @@ export component PaneHeader inherits VerticalLayout {
                 vertical-alignment: center;
             }
         }
-        Text {
+        ph-title := Text {
             text: root.title;
             color: Theme.text;
             font-size: Theme.fs-h2;
@@ -1823,6 +1825,11 @@ export component MemoryPane inherits VerticalLayout {
                                             reject
                                         }
                                         TextInput {
+                                            changed has-focus => {
+                                                if (self.has-focus) {
+                                                    KeyFocus.held = false;
+                                                }
+                                            }
                                             width: 100%;
                                             height: 100%;
                                             text: r.label;
@@ -2023,6 +2030,11 @@ export component MemoryPane inherits VerticalLayout {
                                             reject
                                         }
                                         rin := TextInput {
+                                            changed has-focus => {
+                                                if (self.has-focus) {
+                                                    KeyFocus.held = false;
+                                                }
+                                            }
                                             width: 100%;
                                             height: 100%;
                                             text: r.label;
@@ -2066,6 +2078,13 @@ export component MemoryPane inherits VerticalLayout {
                     border-radius: Theme.win95 ? 0px : 2px;
                     background: sta.pressed || sta.has-hover ? Theme.accent : Theme.line;
                 }
+                function drag(by: length) {
+                    root.split = srow.clamp-nav(srow.nav-w + by) / max(srow.avail, 1px);
+                }
+                GripKeys {
+                    share: root.split;
+                    moved(by) => { parent.drag(by); }
+                }
                 sta := TouchArea {
                     mouse-cursor: MouseCursor.col-resize;
                     moved => {
@@ -2077,7 +2096,7 @@ export component MemoryPane inherits VerticalLayout {
                         // (A width frozen at press time double-corrects:
                         // every event undershoots by the already-applied
                         // delta and the splitter oscillates.)
-                        root.split = srow.clamp-nav(srow.nav-w + (self.mouse-x - self.pressed-x)) / max(srow.avail, 1px);
+                        parent.drag(self.mouse-x - self.pressed-x);
                     }
                 }
             }
@@ -2961,6 +2980,7 @@ export component WaitPicker inherits VerticalLayout {
     if !root.read-only && root.adds.length > 1: HorizontalLayout {
         alignment: start;
         AppDropdown {
+            name: root.adds[0];
             width: 300px * Theme.ui-scale;
             model: root.adds;
             current-index: 0;
@@ -3002,6 +3022,7 @@ component BoardFilterBar inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         AppDropdown {
+            name: Strings.bd-filter;
             width: 170px * Theme.ui-scale;
             height: 28px * Theme.ui-scale;
             model: [Strings.bd-show-everything, Strings.bd-show-mine, Strings.bd-show-problem, Strings.bd-show-human];

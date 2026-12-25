@@ -40,6 +40,8 @@ mod founding_fold;
 mod graph;
 #[cfg(feature = "live-preview")]
 mod lab;
+#[cfg(feature = "live-preview")]
+mod keyboard;
 mod layout;
 #[cfg(feature = "live-preview")]
 mod link_relays;
