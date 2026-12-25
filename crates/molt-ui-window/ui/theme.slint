@@ -2899,6 +2899,24 @@ export global Strings {
     in property <string> dp-fp-wrong;
     in property <string> dp-changed;
     in property <string> dp-look-again;
+    in property <string> dp-name-propose;
+    in property <string> dp-name-body;
+    in property <string> dp-name-rule;
+    in property <string> dp-relays-propose;
+    in property <string> dp-relays-body;
+    in property <string> dp-relays-pick;
+    in property <string> dp-relay-now;
+    in property <string> dp-relay-ours;
+    in property <string> dp-relay-few;
+    in property <string> dp-relay-gone;
+    in property <string> dp-relay-none;
+    in property <string> dp-relay-stuck;
+    in property <string> dp-same;
+    in property <string> dp-no-card;
+    in property <string> dp-vote-open;
+    in property <string> dp-open-votes;
+    in property <string> dp-n-relay-new;
+    in property <string> dp-n-relay-gone;
     in property <string> dp-sg-vote;
     in property <string> dp-sg-final;
     in property <string> dp-sg-signed;
@@ -3517,6 +3535,14 @@ export struct DiplomacyTalk {
     draft: bool, // something written here waits
 }
 
+// A relay a contact can be met at.
+export struct DiplomacyRelay {
+    url: string,
+    note: string, // what speaks for it, or why it cannot be chosen
+    on: bool,
+    can: bool,
+}
+
 // A step of one of our messages.
 export struct DiplomacyStage {
     label: string,
@@ -3650,6 +3676,10 @@ export global Diplomacy {
     in-out property <bool> can-limit;
     in-out property <bool> can-end;
     in-out property <bool> can-purge;
+    // why its name or relays cannot be put to the vote now ("" = they can)
+    in-out property <string> name-why;
+    in-out property <string> relays-why;
+    in-out property <bool> voted; // a vote on it is open
 
     // ---- our DAO ----
     in-out property <string> key-line;
@@ -3667,7 +3697,8 @@ export global Diplomacy {
 
     // 0 nothing · 1 import a link · 2 propose a contact · 3 verify a new key · 4 limit
     // 5 end · 6 delete the history · 7 profile · 8 make the key · 9 renew it · 10 it is stolen
-    // 11 give up shares · 12 off · 13 write · 14 take back
+    // 11 give up shares · 12 off · 13 write · 14 take back · 15 a contact's name
+    // 16 its relays
     in-out property <int> form;
     in-out property <string> form-title;
     in-out property <string> form-body;
@@ -3678,7 +3709,9 @@ export global Diplomacy {
     in-out property <string> form-fit; // what the typed number is
     in-out property <bool> form-fits;
     in-out property <string> form-note; // changed under the dialog
-    in-out property <string> form-relays; // the vote names these
+    in-out property <[DiplomacyRelay]> form-relays; // the vote names the chosen ones
+    in-out property <string> form-block; // why it cannot be proposed as it stands
+    in-out property <bool> form-voted; // a vote on the same contact is open
     in-out property <string> form-text;
     in-out property <string> form-json;
     in-out property <string> form-number;
@@ -3713,6 +3746,8 @@ export global Diplomacy {
     callback set-mode(int /* 1 on · 2 paused */);
     callback step(string /* a milestone's action */);
     callback print-typed();
+    callback form-edited(); // the name
+    callback pick-relay(string); // on or off
     callback recipient-picked(); // another partner to write to
     callback open-talk(string /* partner, "" = back to the list */);
     callback to-end();
