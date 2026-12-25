@@ -55,8 +55,12 @@ layout changes.
 | `hold` | member | customer, rev, begin, end, state; "off" is final | as long as that rev |
 
 - **Event id** = `SHA-256(tag, bot, context id, gen, provider event id)`, the same at every door and after a change of the
-  machine. Telegram: `m:<message id>`, `e:<message id>:<edit date>:<update id>`. `edits` and `reply_to` name event ids or a
-  part of a reply; an unknown target is left out, not refused.
+  machine. Telegram: `m:<message id>`, `e:<message id>:<edit date>:<update id>`. **An event says only what the
+  messenger says**, so every machine builds the same bytes: `edits` always names `m:<message id>`, `reply_to` that or the messenger's
+  reference of a bot message, known to the bridge or not. The DAO finds the part by its `accepted` report and shows an
+  unknown target as "not known here". What is left out has a fixed word; a file without a name gets one from the message id.
+- **Newest contact:** its time must rise. The door refuses one more than 10 minutes ahead and answers an outdated one with the
+  stored time. Repeated reports are compared without their time, the first stays.
 - **Two contents under one id** are both kept; the event reads `conflict` until a reply or a discard names one by its digest.
 - Seats accept a record by any machine key the bot had. A **door** takes events, contacts and redemptions only from the present one,
   and reports also from an earlier one if that machine had begun the action.
@@ -146,7 +150,7 @@ Names, usernames and edits are outside text: withheld until the check passed.
 5. It compares its customers with the DAO's. A difference stops it. Whoever was blocked since the export stays blocked at the
    bridge until the DAO voted.
 6. It starts in the new mode with the same Telegram offset, submits what it kept, a test customer writes and is answered; then
-   members revoke the old key. An edit of a message from before is an event without a reference.
+   members revoke the old key. An edit of a message from before names a target not known here.
 
 Before step 6 going back means the old mode with the store as it is. After it, the backup only together with a comparison of offset, events
 and reports; while that is unclear neither side sends.
