@@ -282,7 +282,7 @@ impl Surface {
             ],
             Surface::Consulate => &[("requests", "Requests"), ("keys", "Keys"), ("proposals", "Proposals")],
             Surface::Diplomacy => {
-                &[("inbox", "Inbox"), ("outbox", "Outbox"), ("proposals", "Proposals"), ("contacts", "Contacts")]
+                &[("inbox", "Inbox"), ("outbox", "Outbox"), ("talks", "Conversations"), ("proposals", "Proposals"), ("contacts", "Contacts")]
             }
         }
     }
@@ -12405,7 +12405,7 @@ mod tests {
         assert_eq!(DIPLOMACY_CAP, "molt-diplomacy-v1");
         assert!(d.is_gated() && d.is_charter_feature() && !d.is_founding_feature());
         assert_eq!(d.is_implemented(), DIPLOMACY_READY);
-        assert_eq!(d.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["inbox", "outbox", "proposals", "contacts"]);
+        assert_eq!(d.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["inbox", "outbox", "talks", "proposals", "contacts"]);
         assert!(!Surface::CHECKPOINT_V7_SURFACES.contains(&d) && !Surface::LEGACY_FEATURES.contains(&d.as_str()));
         let keys = ["diplomacy".to_string()];
         let refused = Err("diplomacy: enable it by a later vote".to_string());

@@ -404,32 +404,59 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 ## Window
 
 ```text
-                  │ Inbox                 4 unread  [New message]
+                  │ Inbox                 4 unread  [Propose message…]
                   │ [Search …]  [Partner ▾]  [Newest first]
 ▸ Inbox           │ Date       Partner        Message            State
   Outbox          │ 10:42      Agora          What is the …      Received
-  Proposals       │▸10:35      Northlight     Could you check …  Received
-  Contacts        │ 09:18      Meridian       We confirm the …   Received
+  Conversations   │▸10:35      Northlight     Could you check …  Received
+  Proposals       │ 09:18      Meridian       We confirm the …   Received
+  Contacts        │
                   │                              1-50 of 124  ‹ 1 / 3 ›
                   ├────────────────────────────────────────────────────
                   │ Northlight · 10:35         [History]
-                  │ From outside - not verified
+                  │ External content
                   │ Could you check the report by Friday?
-                  │                              [Propose reply]
+                  │                              [Propose reply…]
 ```
 
 - **Folders:** search, partner filter, order and pages of 50 work alike. Search
   covers the start of the texts. The outbox adds the delivery state. A message
   still voted on is in none of them, only under **Proposals**; a vote to take one
   back also stands with its message.
-- **Waiting:** a line says when this seat waits by design, for whom and for how long
+- **Conversations:** the partners by their last message, beside the history with
+  the chosen one, the oldest message first; in a narrow window one after the
+  other. At its end the history follows new messages, elsewhere it stands still
+  and offers them. A preview marks nothing as read. Each conversation keeps its
+  place, its choice and its drafts, per republic, until the app closes.
+- **Writing:** a reply, and a message written from a partner, go to that partner
+  only. From the folders a partner has to be chosen when there are several. Two
+  partners of one name carry the start of their id.
+- **Setup:** until a partner is active, the empty folders and the address book
+  list four steps, read from the state of the DAO: key, profile, signed card,
+  first partner. Each leads to what can be done now. Which seats have not signed
+  the card is not known and not said.
+- **Progress:** one of our messages shows vote, final, signed, sent, delivered.
+  Only a receipt makes it delivered. "2 online, 3 needed" counts seats, not
+  signatures.
+- **Nothing listed** says why: loading, failed, still catching up, no matches, no
+  partner. A blocked action says its reason beside it.
+- **Checking a number:** the member types what the partner read out; the dialog
+  never fills it in and says whether it is the partner's, its previous or our own.
+  When the partner's numbers change meanwhile, the comparison starts over.
+- **A partner that lost our key:** until this seat knows what the others know, the
+  contact and its messages say "Connection is being checked" and no end is
+  offered. After that **Check connection** explains what an end costs and proposes
+  it. Right before the proposal the state is read again; if it differs from the one
+  the dialog opened with, nothing is proposed.
+- **Waiting:** the most urgent reason stands, the others open on demand. A line says when this seat waits by design, for whom and for how long
   at most: after a start it signs nothing before it has heard where the others
   stand, or for ten minutes, longer after an outage; a new key needs a step of every seat.
 - **History:** both directions with one partner, opened at the selected message.
 - **Vote cards:** a message card shows the exact text and JSON, and for a reply the
   original. A contact card shows the partner's number and relays. Without the
   text this seat cannot approve.
-- **Address book:** partners with state, number, limit and relays; under "Our DAO"
+- **Address book:** a partner's overview, its identity and connection, its
+  administration; under "Our DAO"
   the key with its number and seats, the profile and the switch. The own number
   also stands beside a new link.
 - **Only over the member MCP so far:** renaming a contact, and changing its relays

@@ -79,7 +79,7 @@ fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
 }
 
 fn land(ui: &AppWindow, v: Views) {
-    pane::land(ui, &pane::ask(), v);
+    pane::land(ui, &pane::ask(ui), v);
     settle();
 }
 
@@ -180,7 +180,7 @@ fn a_republic_switch_clears_the_pane() {
     g.invoke_open_form(13, "".into());
     g.set_form_text("draft".into());
     pane::apply(&ui, &bundle(0, "w3", Facts::default()));
-    assert!(!g.get_writable());
+    assert_ne!(g.get_write_why().as_str(), "");
     assert_eq!((g.get_rows().row_count(), g.get_contacts().row_count()), (0, 0));
     assert_eq!((g.get_search().as_str(), g.get_form(), g.get_form_text().as_str()), ("", 0, ""));
 }
@@ -213,7 +213,7 @@ fn a_reply_goes_to_its_sender_and_names_the_message() {
     let g = ui.global::<Diplomacy>();
     g.invoke_select(hex(3).into());
     land(&ui, with_item(mail(0, 0), inbound(3, "may we?")));
-    assert!(g.get_can_reply());
+    assert_eq!(g.get_reply_why().as_str(), "");
     g.invoke_open_form(13, hex(3).into());
     assert_eq!(g.get_form_claims().as_str(), "Partner wrote: may we?");
     g.set_form_text("yes".into());
@@ -225,7 +225,7 @@ fn a_reply_goes_to_its_sender_and_names_the_message() {
     }
     g.invoke_close_form();
     // a new one names nothing, and only partners that take one are offered
-    assert!(g.get_writable());
+    assert_eq!(g.get_write_why().as_str(), "");
     g.invoke_open_form(13, "".into());
     assert_eq!(g.get_form_names().iter().map(|n| n.to_string()).collect::<Vec<_>>(), ["Harbour"]);
     g.set_form_text("hello".into());
@@ -336,7 +336,7 @@ mod on_screen {
         super::super::click(&ui, &row);
         let g = ui.global::<Diplomacy>();
         assert_eq!(g.get_selected().as_str(), hex(1));
-        land(&ui, Views { list: Some(page(vec![m.clone()], 0, 1)), item: Some(Ok(m)), unread: Some(Default::default()) });
+        land(&ui, Views { list: Some(page(vec![m.clone()], 0, 1)), item: Some(Ok(m)), unread: Some(Default::default()), ..Views::default() });
         assert_eq!(Handle::find_by_accessible_label(&ui, text).count(), 2, "list and details, as written");
         assert_eq!(Handle::find_by_accessible_label(&ui, "External content").count(), 2, "row and details");
         assert_eq!(g.get_unread().as_str(), "");
@@ -454,7 +454,7 @@ mod on_screen {
         land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
         assert_eq!(Handle::find_by_accessible_label(&ui, "we agree").count(), 2, "list and details");
         assert!(shown(&ui, "Take back the message to Harbour") && shown(&ui, "Approve"));
-        assert!(!shown(&ui, "Take back"), "asked already");
+        assert!(!shown(&ui, "Propose taking back…"), "asked already");
     }
 
     #[test]
@@ -558,7 +558,7 @@ mod on_screen {
         assert_eq!((g.get_book_y(), g.get_chosen().as_str()), (-300.0, "0000000000000000"));
         g.invoke_pick("0000000000000005".into());
         settle();
-        for label in ["Neue Nachricht", "Verlauf", "Größenlimit", "Verbindung beenden", "Link einlesen", "Unsere DAO"] {
+        for label in ["Nachricht vorschlagen…", "Verlauf", "Größenlimit…", "Verbindung beenden…", "Link einlesen", "Unsere DAO"] {
             let e = Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}"));
             let right = e.absolute_position().x + e.size().width;
             assert!(right <= 1000.0, "{label} ends at {right}");
@@ -603,8 +603,8 @@ mod on_screen {
     #[test]
     fn a_partner_that_lost_our_key_says_the_way_out() {
         for (lang, word, why, end) in [
-            (0, "End this connection, then connect anew", "Partner does not know our new key", "End connection"),
-            (1, "Diese Verbindung beenden, dann neu verbinden", "Partner kennt unseren neuen Schlüssel nicht", "Verbindung beenden"),
+            (0, "End this connection, then connect anew", "Partner does not know our new key", "End connection…"),
+            (1, "Diese Verbindung beenden, dann neu verbinden", "Partner kennt unseren neuen Schlüssel nicht", "Verbindung beenden…"),
         ] {
             let (ui, _shown) = screen_with("contacts", lang, facts(vec![contact(PEER, "Harbour", ContactState::Relink)], vec![], vec![]));
             press(&ui, true, "Harbour");
@@ -627,8 +627,8 @@ mod on_screen {
     #[test]
     fn a_restored_seat_goes_from_checked_to_active_by_itself() {
         for (lang, checking, active, ends) in [
-            (0, "Connection is being checked", "Active", ["End connection", "Check connection"]),
-            (1, "Verbindung wird überprüft", "Aktiv", ["Verbindung beenden", "Verbindung prüfen"]),
+            (0, "Connection is being checked", "Active", ["End connection…", "Check connection…"]),
+            (1, "Verbindung wird überprüft", "Aktiv", ["Verbindung beenden…", "Verbindung prüfen…"]),
         ] {
             for checked in [StateCheck::Unknown, StateCheck::Running] {
                 let (ui, _shown) = screen_with("contacts", lang, standing(ContactState::Relink, checked));
@@ -682,7 +682,7 @@ mod on_screen {
     fn an_outdated_dialog_proposes_no_end() {
         use {ContactState as C, StateCheck as K};
         let gone = || facts(vec![], vec![], vec![profile()]);
-        for (at, button) in [(C::Relink, "Check connection"), (C::Active, "End connection")] {
+        for (at, button) in [(C::Relink, "Check connection…"), (C::Active, "End connection…")] {
             let open = || {
                 let (ui, shown) = screen_with("contacts", 0, standing(at, K::Done));
                 let errors = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -725,7 +725,7 @@ mod on_screen {
         g.invoke_select(hex(1).into());
         land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
         assert_eq!(Handle::find_by_accessible_label(&ui, "Cannot be sent - connect anew").count(), 2);
-        press(&ui, false, "Check connection");
+        press(&ui, false, "Check connection…");
         assert!(shown(&ui, "Check connection - Harbour") && any(&ui, |l| l.contains("Unsent messages are cancelled")));
         assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacySeparate { peer, history: History::Keep }) if peer == PEER));
         g.invoke_close_form();
@@ -748,13 +748,13 @@ mod on_screen {
                 0,
                 "Several new numbers - the partner must read out its own, enter only a matching one",
                 "Number not listed? End this connection, then connect anew.",
-                "End connection",
+                "End connection…",
             ),
             (
                 1,
                 "Mehrere neue Nummern - der Partner muss seine vorlesen, nur eine gleiche eingeben",
                 "Nummer nicht dabei? Diese Verbindung beenden, dann neu verbinden.",
-                "Verbindung beenden",
+                "Verbindung beenden…",
             ),
         ] {
             for n in [1, 2, 4] {
@@ -875,7 +875,7 @@ mod on_screen {
             for want in ["DAO key: Next", "Profile for partners: Later", "Signed contact card: Later", "First active partner: Later"] {
                 assert!(shown(&ui, want), "{view} {want}");
             }
-            press(&ui, false, "Create key");
+            press(&ui, false, "Create key…");
             assert_eq!(g.get_form(), 8);
             g.invoke_close_form();
             // the vote is open: to its card
@@ -963,6 +963,336 @@ let word = g.get_item().state;
         }
     }
 
+    /// The command each press on the dialog's button would send.
+    fn sent(ui: &AppWindow) -> Rc<std::cell::RefCell<Vec<(String, String, Option<String>)>>> {
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (weak, to) = (ui.as_weak(), log.clone());
+        ui.global::<Diplomacy>().on_confirm_form(move || {
+            let ui = weak.upgrade().expect("window");
+            let Some(s) = pane::confirm(&ui) else { return };
+            match &s.cmd {
+                Command::DiplomacyMessage { peer, text, reply_to, .. } => {
+                    to.borrow_mut().push((peer.clone(), text.as_ref().map(|t| t.0.clone()).unwrap_or_default(), reply_to.clone()));
+                }
+                other => panic!("{other:?}"),
+            }
+            pane::answered(&ui, &s, Some(Ok(Reply::Ack)));
+        });
+        log
+    }
+
+    const PROPOSE: &str = "Propose to the DAO";
+    const WRITE: &str = "Propose message…";
+
+    fn escape(ui: &AppWindow) {
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+        settle();
+    }
+
+    /// Two partners of one name.
+    fn twins() -> Facts {
+        let talk = |peer: &str, n: u32, text: &str| {
+            let m = MessageView { peer: peer.into(), at: 1_700_000_000 + u64::from(n), ..inbound(n, text) };
+            ContactView { talk: Some(TalkView { last: Some(m), unread: 0 }), ..contact(peer, "Harbour", ContactState::Active) }
+        };
+        let group = vec![contact_op(PEER, 1, 2, "Harbour"), contact_op(OTHER, 1, 4, "Harbour"), profile()];
+        facts(vec![talk(PEER, 1, "from a"), talk(OTHER, 2, "from b")], vec![], group)
+    }
+
+    const A: &str = "Harbour #aaaaaaaa";
+    const B: &str = "Harbour #bbbbbbbb";
+
+    fn listed(rows: Vec<MessageView>, at: usize, pages: usize, total: usize) -> Views {
+        Views { list: Some(MessagesView { total, ..page(rows, at, pages) }), ..Views::default() }
+    }
+
+    #[test]
+    fn a_draft_goes_to_its_partner_only() {
+        let (ui, _shown) = screen_with("talks", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        let log = sent(&ui);
+        assert_eq!(g.get_talks().iter().map(|t| t.name.to_string()).collect::<Vec<_>>(), [B, A], "the last one spoken in first");
+        press(&ui, true, A);
+        press(&ui, false, WRITE);
+        type_text(&ui, "for a");
+        escape(&ui);
+        assert!(shown(&ui, "Draft"));
+        press(&ui, true, B);
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "", "nothing of the other partner's");
+        assert!(shown(&ui, B) && g.get_form_fixed());
+        type_text(&ui, "for b");
+        press(&ui, false, PROPOSE);
+        assert_eq!(log.take(), [(OTHER.to_string(), "for b".to_string(), None)]);
+        // a reply is a draft of its own
+        let m = MessageView { peer: OTHER.into(), ..inbound(2, "from b") };
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "", "sent, so it is gone");
+        type_text(&ui, "more");
+        escape(&ui);
+        g.invoke_select(hex(2).into());
+        land(&ui, with_item(listed(vec![m.clone()], 0, 1, 1), m));
+        press(&ui, false, "Propose reply…");
+        assert_eq!(g.get_form_text().as_str(), "");
+        type_text(&ui, "yes");
+        // another republic opens under the dialog
+        pane::apply(&ui, &bundle(0, "w2", twins()));
+        settle();
+        assert_eq!((g.get_form(), g.get_talk().as_str()), (0, ""));
+        press(&ui, true, B);
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "");
+        escape(&ui);
+        pane::apply(&ui, &bundle(0, "w", twins()));
+        settle();
+        assert_eq!(g.get_talk().as_str(), OTHER, "as it was left");
+        press(&ui, false, "Propose reply…");
+        assert_eq!(g.get_form_text().as_str(), "yes");
+        press(&ui, false, PROPOSE);
+        press(&ui, true, A);
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "for a");
+        press(&ui, false, PROPOSE);
+        assert_eq!(log.take(), [(OTHER.to_string(), "yes".to_string(), Some(hex(2))), (PEER.to_string(), "for a".to_string(), None)]);
+        press(&ui, true, B);
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "more");
+    }
+
+    /// From a list of all partners nobody is chosen for the member.
+    #[test]
+    fn a_message_to_one_of_several_partners_needs_a_choice() {
+        let (ui, _shown) = screen_with("inbox", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        let log = sent(&ui);
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_names().iter().map(|n| n.to_string()).collect::<Vec<_>>(), ["Choose a partner", A, B]);
+        type_text(&ui, "hello");
+        press(&ui, false, PROPOSE);
+        assert!(log.borrow().is_empty() && g.get_form() == 13);
+        assert!(pane::form_command(&g).is_err());
+        g.set_form_pick(2);
+        settle();
+        press(&ui, false, PROPOSE);
+        assert_eq!(log.take(), [(OTHER.to_string(), "hello".to_string(), None)]);
+    }
+
+    /// Closed while it is under way: what was sent is not offered again.
+    #[test]
+    fn a_sent_message_leaves_no_draft_behind() {
+        for switch in [false, true] {
+            let (ui, _shown) = screen_with("talks", 0, twins());
+            let g = ui.global::<Diplomacy>();
+            press(&ui, true, A);
+            press(&ui, false, WRITE);
+            type_text(&ui, "once");
+            let s = pane::confirm(&ui).expect("ready");
+            assert!(pane::confirm(&ui).is_none(), "one at a time");
+            escape(&ui);
+            assert!(shown(&ui, "Draft"));
+            if switch {
+                pane::apply(&ui, &bundle(0, "w2", twins()));
+            }
+            pane::answered(&ui, &s, Some(Ok(Reply::Ack)));
+            pane::apply(&ui, &bundle(0, "w", twins()));
+            settle();
+            assert!(!shown(&ui, "Draft"));
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form_text().as_str(), "");
+        }
+    }
+
+    #[test]
+    fn a_refused_message_keeps_its_draft() {
+        let (ui, _shown) = screen_with("talks", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        press(&ui, true, A);
+        press(&ui, false, WRITE);
+        type_text(&ui, "hello");
+        pane::settled(&ui, "w", 13, Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::NotActive)));
+        assert_eq!((g.get_form(), g.get_form_text().as_str()), (13, "hello"));
+    }
+
+    fn talk_page(range: std::ops::Range<u32>, at: usize, pages: usize, total: usize) -> Views {
+        listed(range.map(|n| inbound(n, &format!("text {n}"))).collect(), at, pages, total)
+    }
+
+    #[test]
+    fn a_conversation_follows_at_its_end_and_stands_still_elsewhere() {
+        let (ui, _shown) = screen_with("talks", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        press(&ui, true, A);
+        let q = |ui: &AppWindow| { let _ = pane::ask(ui); pane::with(|st| st.spot().map(|s| s.query.clone()).expect("open")) };
+        assert_eq!((q(&ui).page, q(&ui).oldest_first, q(&ui).peer.as_deref()), (usize::MAX, true, Some(PEER)));
+        land(&ui, talk_page(50..90, 1, 2, 90));
+        let end = |n: f32| -(n * 32.0 - g.get_list_room());
+        assert!((g.get_list_y() - end(40.0)).abs() < 1.0, "{} {}", g.get_list_y(), end(40.0));
+        land(&ui, talk_page(50..91, 1, 2, 91));
+        assert!((g.get_list_y() - end(41.0)).abs() < 1.0 && !g.get_news());
+        // reading further up
+        g.set_list_y(-64.0);
+        settle();
+        assert_eq!(q(&ui).page, 1);
+        land(&ui, talk_page(50..92, 1, 2, 92));
+        assert_eq!((g.get_list_y(), g.get_news()), (-64.0, true));
+        // left and come back to
+        press(&ui, true, B);
+        land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
+        assert!(!g.get_news());
+        press(&ui, true, A);
+        assert_eq!((g.get_list_y(), g.get_page()), (-64.0, 2));
+        press(&ui, false, "New messages");
+        assert_eq!(q(&ui).page, usize::MAX);
+        land(&ui, talk_page(50..92, 1, 2, 92));
+        assert!((g.get_list_y() - end(42.0)).abs() < 1.0 && !g.get_news());
+        // an older page
+        press(&ui, false, "‹");
+        assert_eq!(q(&ui).page, 0);
+        land(&ui, talk_page(0..50, 0, 2, 92));
+        assert_eq!((g.get_page(), g.get_news()), (1, false));
+        // also from a last page that fits the window
+        press(&ui, true, B);
+        land(&ui, talk_page(50..52, 1, 2, 52));
+        press(&ui, false, "‹");
+        assert_eq!(q(&ui).page, 0);
+    }
+
+    #[test]
+    fn an_original_opens_and_back_returns_to_the_place() {
+        let (ui, _shown) = screen_with("talks", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        press(&ui, true, A);
+        let m = MessageView { reply_to: Some(hex(3)), ..ours(80, MessageState::Delivered, "yes") };
+        g.invoke_select(hex(80).into());
+        land(&ui, with_item(talk_page(50..90, 1, 2, 90), m));
+        g.set_list_y(-320.0);
+        settle();
+        press(&ui, false, "Show original");
+        assert!(g.get_history());
+        assert_eq!(pane::with(|st| st.spot().and_then(|s| s.query.around.clone())), Some(hex(3)));
+        land(&ui, with_item(talk_page(0..50, 0, 2, 90), inbound(3, "may we?")));
+        assert_eq!(g.get_selected().as_str(), hex(3));
+        press(&ui, false, "‹ Back to list");
+        assert_eq!((g.get_history(), g.get_talk().as_str(), g.get_selected().as_str(), g.get_list_y(), g.get_page()), (false, PEER, hex(80).as_str(), -320.0, 2));
+    }
+
+    /// The old connection and the new one are two conversations.
+    #[test]
+    fn a_deleted_history_and_a_new_connection_are_told_apart() {
+        let mut f = twins();
+        let (ui, _shown) = screen_with("talks", 0, f.clone());
+        let g = ui.global::<Diplomacy>();
+        press(&ui, true, A);
+        let m = inbound(1, "from a");
+        g.invoke_select(hex(1).into());
+        land(&ui, with_item(listed(vec![m.clone()], 0, 1, 1), m));
+        press(&ui, false, WRITE);
+        type_text(&ui, "late");
+        escape(&ui);
+        let c = &mut f.book.as_mut().expect("book").contacts[0];
+        (c.state, c.talk) = (ContactState::Separated, Some(TalkView { last: None, unread: 0 }));
+        pane::apply(&ui, &bundle(0, "w", f.clone()));
+        let gone = Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::Void(VoidReason::UnknownMessage)));
+        land(&ui, Views { item: Some(gone), ..listed(vec![], 0, 1, 0) });
+        assert!(shown(&ui, "No messages here") && shown(&ui, "No longer here") && !shown(&ui, "from a"));
+        assert!(shown(&ui, "Ended by us"), "why nothing can be written");
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form(), 0);
+        press(&ui, true, B);
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "");
+        assert!(!shown(&ui, A), "without messages and not open");
+    }
+
+    #[test]
+    fn a_narrow_window_shows_list_and_conversation_in_turn() {
+        for (lang, back) in [(0, "‹ Back to list"), (1, "‹ Zurück zur Liste")] {
+            let (ui, _shown) = screen_with("talks", lang, twins());
+            let g = ui.global::<Diplomacy>();
+            ui.window().set_size(slint::PhysicalSize::new(1000, 700));
+            settle();
+            let row = |l: &str| Handle::find_by_accessible_label(&ui, l).any(|e| e.accessible_role() == Some(Role::ListItem));
+            assert!(row(A) && row(B) && !shown(&ui, back));
+            press(&ui, true, A);
+            land(&ui, talk_page(0..30, 0, 1, 30));
+            assert!(!row(A) && !row(B) && shown(&ui, "text 29"));
+            for e in ["Show partner", "Partner zeigen", WRITE, "Nachricht vorschlagen…"].iter().filter_map(|l| Handle::find_by_accessible_label(&ui, l).last()) {
+                assert!(e.absolute_position().x + e.size().width <= 1000.0);
+            }
+            press(&ui, false, back);
+            assert!(row(A) && row(B) && g.get_talk().is_empty());
+            ui.window().set_size(slint::PhysicalSize::new(1400, 1000));
+            settle();
+            press(&ui, true, B);
+            assert!(row(A) && row(B) && !shown(&ui, back), "side by side");
+        }
+    }
+
+    #[test]
+    fn nothing_listed_says_why_and_leads_on() {
+        let none = |synced| Views { list: Some(MessagesView { synced, total: 0, ..page(vec![], 0, 1) }), ..Views::default() };
+        for (lang, [loading, failed, retry, behind, hits, reset, got, sent, write]) in [
+            (0, ["Loading", "Could not be read", "Try again", "Still catching up - entries can be missing", "No matches", "Reset filters", "No message received yet", "No message sent yet", WRITE]),
+            (1, ["Wird geladen", "Abruf fehlgeschlagen", "Erneut versuchen", "Wird noch abgeglichen - Einträge können fehlen", "Keine Treffer", "Filter zurücksetzen", "Noch keine Nachricht eingegangen", "Noch keine Nachricht gesendet", "Nachricht vorschlagen…"]),
+        ] {
+            let (ui, _shown) = screen("inbox", lang);
+            let g = ui.global::<Diplomacy>();
+            let asked = Rc::new(std::cell::Cell::new(0));
+            let n = asked.clone();
+            g.on_refresh(move || n.set(n.get() + 1));
+            assert!(shown(&ui, loading));
+            land(&ui, Views { failed: true, ..Views::default() });
+            assert!(shown(&ui, failed) && !shown(&ui, got));
+            press(&ui, false, retry);
+            assert_eq!(asked.get(), 1);
+            assert!(shown(&ui, loading));
+            land(&ui, none(false));
+            assert!(shown(&ui, behind) && !shown(&ui, got));
+            land(&ui, none(true));
+            assert!(shown(&ui, got));
+            assert!(!any(&ui, |l| ["Choose a message", "Nachricht wählen"].contains(&l)), "nothing to choose from");
+            g.set_oldest_first(true);
+            g.set_search("x".into());
+            g.set_partner_index(1);
+            g.invoke_asked();
+            pane::with(|st| st.spot_mut().expect("inbox").query.page = 2);
+            land(&ui, none(true));
+            assert!(shown(&ui, hits));
+            press(&ui, false, reset);
+            assert_eq!((g.get_search().as_str(), g.get_partner_index(), g.get_oldest_first()), ("", 0, true));
+            assert_eq!(pane::with(|st| st.spot().expect("inbox").query.clone()), crate::diplomacy::Query { oldest_first: true, ..Default::default() });
+            ui.invoke_select_view("diplomacy".into(), "outbox".into());
+            settle();
+            land(&ui, none(true));
+            assert!(shown(&ui, sent));
+            press(&ui, false, write);
+            assert_eq!(g.get_form(), 13);
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_done_says_why_beside_it() {
+        let mut paused = known();
+        paused.mode = Some(ModeValue::Paused);
+        let alone = facts(vec![contact(PEER, "Harbour", ContactState::Separated)], vec![], vec![profile()]);
+        for (f, why) in [(paused, "Paused - nothing is sent"), (alone, "No active partner")] {
+            let (ui, _shown) = screen_with("outbox", 0, f);
+            let g = ui.global::<Diplomacy>();
+            land(&ui, Views { list: Some(MessagesView { total: 0, ..page(vec![], 0, 1) }), ..Views::default() });
+            assert_eq!(g.get_write_why().as_str(), why);
+            assert!(shown(&ui, why));
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form(), 0);
+        }
+        let (ui, _shown) = screen_with("inbox", 0, facts(vec![contact(PEER, "Harbour", ContactState::EndedByPartner)], vec![], vec![profile()]));
+        let g = ui.global::<Diplomacy>();
+        g.invoke_select(hex(3).into());
+        land(&ui, with_item(mail(0, 0), inbound(3, "may we?")));
+        assert!(shown(&ui, "Ended by the partner"));
+        press(&ui, false, "Propose reply…");
+        assert_eq!(g.get_form(), 0);
+    }
+
     /// The number is typed by hand, compared, and typed again when the
     /// partner's numbers change under the dialog.
     #[test]
@@ -978,9 +1308,9 @@ let word = g.get_item().state;
         let n = sent.clone();
         g.on_confirm_form(move || n.set(n.get() + 1));
         press(&ui, true, "Harbour");
-        press(&ui, false, "Verify new key");
+        press(&ui, false, "Verify new key…");
         assert_eq!((g.get_form(), g.get_form_print().as_str()), (3, ""), "no number is taken over");
-        press(&ui, false, "Propose change");
+        press(&ui, false, "Propose to the DAO");
         assert_eq!(sent.get(), 0, "nothing was compared");
         type_text(&ui, &fingerprint(&hex(2)));
         assert!(shown(&ui, "✕ That is the number of its previous key"));
@@ -996,18 +1326,18 @@ let word = g.get_item().state;
         settle();
         assert_eq!(g.get_form_print().as_str(), "");
         assert!(shown(&ui, "Its numbers changed - ask the partner again"));
-        press(&ui, false, "Propose change");
+        press(&ui, false, "Propose to the DAO");
         assert_eq!(sent.get(), 0);
         type_text(&ui, &fingerprint(&hex(4)));
-        press(&ui, false, "Propose change");
+        press(&ui, false, "Propose to the DAO");
         assert_eq!(sent.get(), 1);
     }
 
     #[test]
     fn a_partners_details_are_in_three_parts() {
         for (lang, parts) in [
-            (0, ["New message", "Identity and connection", "Number of its key", "Administration", "End connection"]),
-            (1, ["Neue Nachricht", "Identität und Verbindung", "Nummer seines Schlüssels", "Verwaltung", "Verbindung beenden"]),
+            (0, ["Propose message…", "Identity and connection", "Number of its key", "Administration", "End connection…"]),
+            (1, ["Nachricht vorschlagen…", "Identität und Verbindung", "Nummer seines Schlüssels", "Verwaltung", "Verbindung beenden…"]),
         ] {
             let (ui, _shown) = screen("contacts", lang);
             press(&ui, true, "Harbour");
@@ -1022,7 +1352,7 @@ let word = g.get_item().state;
         press(&ui, true, "Lighthouse");
         assert_eq!(Handle::find_by_accessible_label(&ui, "External content").count(), 2, "row and details");
         assert!(any(&ui, |l| l == "Calls itself Lighthouse\nwe trade"));
-        press(&ui, false, "Propose contact");
+        press(&ui, false, "Propose contact…");
         assert_eq!(ui.global::<Diplomacy>().get_form(), 2);
         assert!(shown(&ui, "Ask the partner for the number of its key"));
     }
@@ -1111,7 +1441,7 @@ let word = g.get_item().state;
         settle();
         assert!(shown(&ui, "Key not created"));
         assert!(shown(&ui, "This seat holds no share\n1 of 2 seats known to hold a share - 2 needed"));
-        press(&ui, false, "New attempt by vote");
+        press(&ui, false, "New attempt by vote…");
         let g = ui.global::<Diplomacy>();
         assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacyKeyInit { reason: KeyReason::First })));
     }
@@ -1156,7 +1486,7 @@ let word = g.get_item().state;
             (10, "", "Key stolen"),
             (11, "", "Start over"),
             (12, "", "Diplomacy: switch off"),
-            (13, PEER, "New message"),
+            (13, PEER, "Propose message"),
         ] {
             g.invoke_open_form(form, about.into());
             settle();
@@ -1176,24 +1506,24 @@ let word = g.get_item().state;
     #[test]
     fn german_is_complete() {
         let english = [
-            "Inbox", "New message", "Newest first", "All partners", "Date", "Message", "Received", "Propose reply", "History",
+            "Inbox", "Propose message", "Newest first", "All partners", "Date", "Message", "Received", "Propose reply", "History",
             "Unread", "Partners", "Our DAO", "Create link - works once", "Import link", "Active", "Number of its key", "Size limit",
             "End connection", "DAO key", "Renew key", "Key stolen", "Edit profile", "Pause", "Switch off", "Address book",
         ];
         let (ui, _shown) = screen("inbox", 1);
         ui.global::<Diplomacy>().invoke_select(hex(1).into());
         land(&ui, with_item(mail(0, 0), inbound(1, "a")));
-        for want in ["Eingang", "Neue Nachricht", "Empfangen", "Antwort vorschlagen", "Verlauf", "Externer Inhalt"] {
+        for want in ["Eingang", "Nachricht vorschlagen…", "Empfangen", "Antwort vorschlagen…", "Verlauf", "Externer Inhalt"] {
             assert!(shown(&ui, want), "{want}");
         }
         assert!(!any(&ui, move |l| english.contains(&l)));
         ui.invoke_select_view("diplomacy".into(), "contacts".into());
         settle();
         press(&ui, true, "Harbour");
-        assert!(shown(&ui, "Verbindung beenden") && shown(&ui, "Nummer seines Schlüssels"));
+        assert!(shown(&ui, "Verbindung beenden…") && shown(&ui, "Nummer seines Schlüssels"));
         assert!(!any(&ui, move |l| english.contains(&l)));
         press(&ui, false, "Unsere DAO");
-        assert!(shown(&ui, "Schlüssel gestohlen") || shown(&ui, "Schlüssel erstellen"));
+        assert!(shown(&ui, "Schlüssel gestohlen…") || shown(&ui, "Schlüssel erstellen…"));
         assert!(!any(&ui, move |l| english.contains(&l)));
     }
 
@@ -1205,7 +1535,7 @@ let word = g.get_item().state;
         m.reply_to = Some(hex(2));
         ui.global::<Diplomacy>().invoke_select(hex(1).into());
         land(&ui, with_item(mail(0, 0), m));
-        for label in ["Antwort vorschlagen", "Verlauf", "Original zeigen", "Neue Nachricht", "Neueste zuerst"] {
+        for label in ["Antwort vorschlagen…", "Verlauf", "Original zeigen", "Nachricht vorschlagen…", "Neueste zuerst"] {
             let e = Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}"));
             let right = e.absolute_position().x + e.size().width;
             assert!(right <= 1000.0, "{label} ends at {right}");

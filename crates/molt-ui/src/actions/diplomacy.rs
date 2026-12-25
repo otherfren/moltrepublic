@@ -3,22 +3,22 @@
 //! thread; every push and every answer re-renders the `Diplomacy` global.
 
 use std::cell::RefCell;
+use std::future::Future;
 
 use molt_core::diplomacy::{ContactState, History, KeyReason, ModeValue, LIMIT_BYTES};
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{Command, MoltError, Reply};
-use molt_engine::WalletHandle;
 use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
-use crate::diplomacy::{DiplomacyUi, Ending, Query, Seats, Spot, Views, HISTORY, OUTBOX};
+use crate::diplomacy::{DiplomacyUi, Ending, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, SurfacesBundle};
-use crate::{AppWindow, Diplomacy, Strings, Theme};
+use crate::{AppWindow, Diplomacy, DiplomacyTalk, Strings, Theme};
 
 /// A list row's height, as `diplomacy.slint` draws it.
 const ROW: f32 = 32.0;
@@ -41,11 +41,21 @@ pub(crate) struct Ask {
     selected: String,
 }
 
+impl Ask {
+    pub(crate) fn of(st: &DiplomacyUi) -> Ask {
+        let (query, selected) = st.spot().map(|s| (s.query.clone(), s.selected.clone())).unwrap_or_default();
+        Ask { gen: st.asked, workspace: st.workspace.clone(), at: st.at(), query, selected }
+    }
+}
+
 /// The mirror's entry: the switch, the partners, the open cards and who can
 /// be reached.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Diplomacy>();
     g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
+    if with(|st| st.workspace != b.workspace) {
+        put_by(&g);
+    }
     let entered = with(|st| {
         st.lang = b.lang;
         let entered = st.enter(&b.workspace);
@@ -113,6 +123,22 @@ fn step(ui: &AppWindow, act: &str) {
         ("form", n) => open_form(ui, n.parse().unwrap_or_default(), ""),
         ("link", _) => g.invoke_make_link(),
         ("import", _) => open_form(ui, 1, ""),
+        ("write", to) => open_form(ui, 13, to),
+        ("book", _) => {
+            g.set_tab(0);
+            view("contacts");
+        }
+        ("reset", _) => reset_filter(ui),
+        ("retry", _) => {
+            with(|st| {
+                st.book_failed = false;
+                if let Some(s) = st.spot_mut() {
+                    (s.failed, s.item_failed) = (false, false);
+                }
+            });
+            render(ui);
+            g.invoke_refresh();
+        }
         _ => {}
     }
 }
@@ -132,6 +158,7 @@ fn reset(ui: &AppWindow) {
     g.set_hints_open(false);
     g.set_book_y(0.0);
     g.set_partner_y(0.0);
+    g.set_talks_y(0.0);
     g.set_channel("".into());
     g.set_busy(false);
     close_form(&g);
@@ -192,7 +219,26 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_mode(mode_index(st.facts.mode));
         g.set_synced(st.synced());
         g.set_key_loss(st.facts.loss(st.lang, (st.seats.m, st.seats.all.len())).into());
-        g.set_writable(st.facts.book.iter().flat_map(|b| &b.contacts).any(|c| st.can_write(&c.peer)));
+        let talking = st.at() == Some(TALK);
+        g.set_talking(talking);
+        g.set_talk(st.talks.peer.as_str().into());
+        let talks = st.talk_rows(now);
+        g.set_talk_row(talks.iter().find(|t| t.id == st.talks.peer.as_str()).cloned().unwrap_or_else(|| DiplomacyTalk {
+            name: st.facts.name_of(&st.talks.peer).into(),
+            ..DiplomacyTalk::default()
+        }));
+        sync_rows(&g.get_talks(), talks, |m| g.set_talks(m));
+        g.set_news(talking && st.spot().is_some_and(|s| s.news));
+        g.set_write_why(st.write_why(talking.then_some(st.talks.peer.as_str())).into());
+        let empty = st.empty();
+        g.set_empty(empty.text.into());
+        g.set_empty_label(empty.label.into());
+        g.set_empty_act(empty.act.into());
+        g.set_empty_steps(empty.steps);
+        g.set_stale(st.spot().is_some_and(|s| s.failed && s.list.as_ref().is_some_and(|v| !v.rows.is_empty())));
+        g.set_item_failed(st.spot().is_some_and(|s| s.item_failed && s.item.is_none()));
+        g.set_booked(st.facts.book.is_some());
+        g.set_book_failed(st.book_failed);
         g.set_unread(match st.unread.len() {
             0 => "".into(),
             1 => l.dp_unread_1.into(),
@@ -235,7 +281,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_text(text.into());
         g.set_json(json.into());
         g.set_hidden_chars(st.body_hides());
-        g.set_can_reply(st.can_reply());
+        g.set_reply_why(item.map_or("", |m| st.write_why(Some(&m.peer))).into());
         g.set_form_answered(st.answers_again());
         g.set_can_cancel(st.can_cancel());
         let cards = st.cards().iter().map(to_proposal_row).collect();
@@ -291,11 +337,17 @@ pub(crate) fn render(ui: &AppWindow) {
 }
 
 /// The next refresh's question.
-pub(crate) fn ask() -> Ask {
+pub(crate) fn ask(ui: &AppWindow) -> Ask {
+    let end = at_end(ui);
     with(|st| {
+        if let Some(s) = st.spot_mut().filter(|_| end.is_some()) {
+            s.follow = s.to_end || end == Some(true);
+            if s.follow {
+                s.query.page = usize::MAX;
+            }
+        }
         st.asked += 1;
-        let (query, selected) = st.spot().map(|s| (s.query.clone(), s.selected.clone())).unwrap_or_default();
-        Ask { gen: st.asked, workspace: st.workspace.clone(), at: st.at(), query, selected }
+        Ask::of(st)
     })
 }
 
@@ -305,9 +357,53 @@ pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
     if !landed {
         return;
     }
+    recheck(ui);
     render(ui);
     if jump {
         reveal(ui);
+    } else if with(|st| st.at() == Some(TALK) && st.spot().is_some_and(|s| s.follow && !s.failed)) {
+        show_end(ui);
+    }
+}
+
+/// Whether the conversation on screen stands at its last message; `None` =
+/// none does.
+fn at_end(ui: &AppWindow) -> Option<bool> {
+    let g = ui.global::<Diplomacy>();
+    with(|st| {
+        let s = st.spot().filter(|_| st.at() == Some(TALK))?;
+        let Some(v) = s.list.as_ref() else { return Some(s.to_end) };
+        let all = height(ui, v.rows.len());
+        // a turned page is not here yet
+        let here = s.query.page >= v.page;
+        Some(here && v.page + 1 >= v.pages && g.get_list_room() - g.get_list_y() + height(ui, 1) / 2.0 >= all)
+    })
+}
+
+fn height(ui: &AppWindow, rows: usize) -> f32 {
+    // no list has 2^24 rows
+    #[allow(clippy::cast_precision_loss)]
+    let rows = rows as f32;
+    rows * ROW * ui.global::<Theme>().get_ui_scale()
+}
+
+fn show_end(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    let rows = with(|st| st.spot().and_then(|s| s.list.as_ref()).map_or(0, |v| v.rows.len()));
+    g.set_list_y(-(height(ui, rows) - g.get_list_room()).max(0.0));
+    let y = g.get_list_y();
+    with(|st| {
+        if let Some(s) = st.spot_mut() {
+            s.end_y = Some(y);
+        }
+    });
+}
+
+/// The pager came or went: what stood at the end still does.
+fn resized(ui: &AppWindow) {
+    let y = ui.global::<Diplomacy>().get_list_y();
+    if with(|st| st.at() == Some(TALK) && st.spot().is_some_and(|s| s.follow && s.end_y == Some(y))) {
+        show_end(ui);
     }
 }
 
@@ -320,19 +416,20 @@ fn reveal(ui: &AppWindow) {
         Some((rows.iter().position(|m| m.id == s.selected)?, rows.len()))
     });
     let Some((at, rows)) = found else { return };
-    let row = ROW * ui.global::<Theme>().get_ui_scale();
-    // no list has 2^24 rows
-    #[allow(clippy::cast_precision_loss)]
-    let (top, all) = (at.saturating_sub(2) as f32 * row, rows as f32 * row);
+    let (top, all) = (height(ui, at.saturating_sub(2)), height(ui, rows));
     g.set_list_y(-top.min((all - g.get_list_room()).max(0.0)));
 }
 
-async fn read(w: &WalletHandle, a: &Ask) -> Views {
+/// As many reads for one partner as for a hundred.
+pub(crate) async fn read<F>(a: &Ask, exec: impl Fn(Command) -> F) -> Views
+where
+    F: Future<Output = Result<Reply, MoltError>>,
+{
     let mut v = Views::default();
     if let Some(at) = a.at {
         // first: reading it takes its mark off
         if !a.selected.is_empty() {
-            v.item = match w.execute(Command::DiplomacyRead { id: a.selected.clone() }).await {
+            v.item = match exec(Command::DiplomacyRead { id: a.selected.clone() }).await {
                 Ok(Reply::DiplomacyMessage(m)) => Some(Ok(*m)),
                 Err(e) => Some(Err(e)),
                 _ => None,
@@ -347,11 +444,16 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
             around: q.around,
             page: q.page,
         };
-        if let Ok(Reply::DiplomacyList(m)) = w.execute(list).await {
-            v.list = Some(*m);
+        match exec(list).await {
+            Ok(Reply::DiplomacyList(m)) => v.list = Some(*m),
+            _ => v.failed = true,
         }
     }
-    if let Ok(Reply::Actions { actions }) = w.execute(Command::ReadActions).await {
+    match exec(Command::DiplomacyContacts).await {
+        Ok(Reply::DiplomacyContacts(b)) => v.book = Some(*b),
+        _ => v.book_failed = true,
+    }
+    if let Ok(Reply::Actions { actions }) = exec(Command::ReadActions).await {
         let id = |a| match a {
             WakeAction::Partner { news: PartnerNews::Message, id, .. } => Some(id),
             _ => None,
@@ -364,21 +466,23 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
 /// The filter row changed: the first page of the new question.
 pub(crate) fn asked(ui: &AppWindow) {
     let g = ui.global::<Diplomacy>();
+    g.set_list_y(0.0);
     with(|st| {
         let (_, ids, _) = st.partners();
         let picked = usize::try_from(g.get_partner_index()).ok().and_then(|i| ids.get(i)).filter(|p| !p.is_empty()).cloned();
-        let history = st.in_history;
+        let talk = st.at() == Some(TALK);
+        let history = st.in_history || talk;
         if let Some(s) = st.spot_mut() {
+            (s.to_end, s.known) = (talk, 0);
             s.query = Query {
                 peer: if history { s.query.peer.take() } else { picked },
                 search: g.get_search().to_string(),
-                oldest_first: g.get_oldest_first(),
+                oldest_first: talk || g.get_oldest_first(),
                 around: None,
                 page: 0,
             };
         }
     });
-    g.set_list_y(0.0);
     render(ui);
     g.invoke_refresh();
 }
@@ -402,7 +506,7 @@ pub(crate) fn turn(ui: &AppWindow, by: i32) {
 
 fn choose(s: &mut Spot, id: &str) {
     s.selected = id.to_string();
-    (s.item, s.trouble) = (None, String::new());
+    (s.item, s.trouble, s.item_failed) = (None, String::new(), false);
 }
 
 pub(crate) fn select(ui: &AppWindow, id: &str) {
@@ -417,6 +521,43 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
         render(ui);
         g.invoke_refresh();
     }
+}
+
+/// The conversation with `peer` as it was left, at its end at first; "" goes
+/// back to the list.
+pub(crate) fn open_talk(ui: &AppWindow, peer: &str) {
+    let g = ui.global::<Diplomacy>();
+    leave(&g);
+    with(|st| {
+        st.talks.peer = peer.to_string();
+        if !peer.is_empty() {
+            st.talks.spots.entry(peer.to_string()).or_insert_with(|| Spot {
+                query: Query { peer: Some(peer.to_string()), oldest_first: true, ..Query::default() },
+                to_end: true,
+                ..Spot::default()
+            });
+        }
+    });
+    show_spot(&g);
+    render(ui);
+    g.invoke_refresh();
+}
+
+fn to_end(ui: &AppWindow) {
+    with(|st| {
+        if let Some(s) = st.spot_mut() {
+            s.to_end = true;
+        }
+    });
+    ui.global::<Diplomacy>().invoke_refresh();
+}
+
+/// Drops the search and the filter; the order stays.
+fn reset_filter(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    g.set_search("".into());
+    g.set_partner_index(0);
+    asked(ui);
 }
 
 /// The conversation with `peer`, at a message of it.
@@ -482,6 +623,22 @@ pub(crate) fn pick(ui: &AppWindow, id: &str) {
     }
 }
 
+/// Keeps what was written for its partner, and only for that one.
+fn put_by(g: &Diplomacy<'_>) {
+    if g.get_form() != 13 {
+        return;
+    }
+    let (text, json) = (g.get_form_text().to_string(), g.get_form_json().to_string());
+    with(|st| {
+        let Some(of) = st.draft_of.clone() else { return };
+        if text.is_empty() && json.is_empty() {
+            st.talks.drafts.remove(&of);
+        } else {
+            st.talks.drafts.insert(of, (text, json));
+        }
+    });
+}
+
 fn close_form(g: &Diplomacy<'_>) {
     g.set_form(0);
     for set in [
@@ -499,11 +656,14 @@ fn close_form(g: &Diplomacy<'_>) {
         set(g, "".into());
     }
     g.set_form_pick(0);
+    g.set_form_fixed(false);
+    g.set_form_pick_first(false);
     g.set_form_bad(false);
     g.set_form_answered(false);
     with(|st| {
         st.about.clear();
         st.ending = None;
+        st.draft_of = None;
     });
 }
 
@@ -550,25 +710,34 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             11 => set(l.dp_key_restart, l.dp_key_restart_body),
             12 => set(l.dp_t_off, l.dp_off_body),
             13 => {
-                // `about`: "" = a new message, a partner, or the message answered
-                let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| m.peer.clone());
-                let known = st.facts.book.iter().flat_map(|b| &b.contacts).map(|c| c.peer.clone());
-                st.write_to = known.filter(|p| st.can_write(p)).collect();
-                let to = answered.as_deref().unwrap_or(about);
-                let Some(at) = (if to.is_empty() { Some(0) } else { st.write_to.iter().position(|p| p == to) }) else { return false };
-                if st.write_to.is_empty() {
+                // `about`: "" = to whom is still open, a partner, or the message answered
+                let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| (m.peer.clone(), crate::diplomacy::start_of(m)));
+                let to = answered.as_ref().map(|(p, _)| p.as_str()).or(Some(about).filter(|a| !a.is_empty())).map(str::to_string);
+                let (ids, names) = st.recipients(to.as_deref());
+                if ids.is_empty() {
                     return false;
                 }
-                let names: Vec<String> = st.write_to.iter().map(|p| st.facts.name_of(p)).collect();
+                let filter = st.spot().and_then(|s| s.query.peer.clone());
+                let at = ids.iter().position(|p| Some(p) == filter.as_ref()).unwrap_or(0);
                 sync_strings(&g.get_form_names(), &names, |m| g.set_form_names(m));
                 g.set_form_pick(i32::try_from(at).unwrap_or(0));
-                if answered.is_some() {
-                    set(l.dp_reply, names.get(at).map(String::as_str).unwrap_or_default());
-                    let said = st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default();
-                    g.set_form_claims(format!("{}: {said}", l.dp_partner_wrote).into());
-                } else {
-                    set(l.dp_new_message, "");
+                g.set_form_pick_first(ids.len() > 1);
+                g.set_form_fixed(to.is_some());
+                let name = if to.is_some() { names[0].as_str() } else { "" };
+                match &answered {
+                    Some((_, said)) => {
+                        set(l.dp_reply, name);
+                        g.set_form_claims(format!("{}: {said}", l.dp_partner_wrote).into());
+                    }
+                    None => set(l.dp_new_message, name),
                 }
+                st.write_to = ids;
+                let of = (to.unwrap_or_default(), if answered.is_some() { about.to_string() } else { String::new() });
+                if let Some((text, json)) = st.talks.drafts.get(&of) {
+                    g.set_form_text(text.as_str().into());
+                    g.set_form_json(json.as_str().into());
+                }
+                st.draft_of = Some(of);
             }
             14 => set(l.dp_take_back, st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default().as_str()),
             _ => return false,
@@ -619,7 +788,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
             11 => Command::DiplomacyKeyRestart { confirm: true },
             12 => Command::DiplomacyMode { value: ModeValue::Off },
             13 => {
-                let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).ok_or(())?.clone();
+                let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).filter(|p| !p.is_empty()).ok_or(())?.clone();
                 let reply_to = (!about.is_empty() && !st.write_to.contains(&about)).then_some(about);
                 Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
             }
@@ -671,6 +840,8 @@ pub(crate) struct Sending {
     ending: Option<Ending>,
     form: i32,
     workspace: String,
+    /// Whose draft it sends, and that draft.
+    draft: Option<((String, String), (String, String))>,
 }
 
 /// The dialog was confirmed; `None` = a field is wrong, or one is under way.
@@ -691,13 +862,20 @@ fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
     }
     g.set_busy(true);
     let ending = matches!(cmd, Command::DiplomacySeparate { .. });
-    Some(with(|st| Sending { cmd, ending: st.ending.clone().filter(|_| ending), form: g.get_form(), workspace: st.workspace.clone() }))
+    let written = (g.get_form_text().to_string(), g.get_form_json().to_string());
+    Some(with(|st| Sending {
+        cmd,
+        ending: st.ending.clone().filter(|_| ending),
+        form: g.get_form(),
+        workspace: st.workspace.clone(),
+        draft: st.draft_of.clone().map(|of| (of, written)),
+    }))
 }
 
 /// `None`: the connection stands otherwise than when the dialog opened.
 pub(crate) async fn run<F>(s: &Sending, exec: impl Fn(Command) -> F) -> Option<Result<Reply, MoltError>>
 where
-    F: std::future::Future<Output = Result<Reply, MoltError>>,
+    F: Future<Output = Result<Reply, MoltError>>,
 {
     if let Some(e) = &s.ending {
         match exec(Command::DiplomacyContacts).await {
@@ -710,6 +888,9 @@ where
 }
 
 pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
+    if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
+        with(|st| st.drop_draft(&s.workspace, of, sent));
+    }
     match res {
         Some(res) => settled(ui, &s.workspace, s.form, res),
         None if with(|st| st.workspace == s.workspace) => outdated(ui),
@@ -754,7 +935,11 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     g.on_back(move || f(()));
     let f = on(ui, |ui, ()| close_history(ui));
     g.on_close_history(move || f(()));
-    let f = on(ui, |ui, ()| close_form(&ui.global::<Diplomacy>()));
+    let f = on(ui, |ui, ()| {
+        put_by(&ui.global::<Diplomacy>());
+        close_form(&ui.global::<Diplomacy>());
+        render(ui);
+    });
     g.on_close_form(move || f(()));
     let f = on(ui, |ui, ()| print_typed(&ui.global::<Diplomacy>()));
     g.on_print_typed(move || f(()));
@@ -762,6 +947,11 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     let f = on(ui, |ui, ()| ui.global::<Diplomacy>().set_link("".into()));
     g.on_close_link(move || f(()));
     g.on_turn(on(ui, turn));
+    g.on_open_talk(on(ui, |ui, peer: slint::SharedString| open_talk(ui, &peer)));
+    let f = on(ui, |ui, ()| to_end(ui));
+    g.on_to_end(move || f(()));
+    let f = on(ui, |ui, ()| resized(ui));
+    g.on_resized(move || f(()));
     g.on_discuss_card(on(ui, discuss));
     g.on_entered(on(ui, |ui, view: slint::SharedString| entered(ui, &view)));
     g.on_select(on(ui, |ui, id: slint::SharedString| select(ui, &id)));
@@ -779,9 +969,10 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
     let cx = ctx.clone();
     g.on_refresh(move || {
-        let (a, w, weak) = (ask(), cx.wallet.clone(), cx.weak.clone());
+        let Some(a) = cx.weak.upgrade().map(|ui| ask(&ui)) else { return };
+        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
         cx.rt.spawn(async move {
-            let v = read(&w, &a).await;
+            let v = read(&a, |cmd| w.execute(cmd)).await;
             let to = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = to.upgrade() {

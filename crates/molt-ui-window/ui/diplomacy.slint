@@ -4,11 +4,11 @@
 // book and the DAO key. What a partner wrote is plain text here, marked as
 // from outside, never markup or a link.
 
-import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyStep } from "theme.slint";
+import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyStep, DiplomacyTalk } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
-import { Tone, Kept, Banner, Content, Labeled } from "communication.slint";
+import { Tone, Kept, Banner, Content, Labeled, KeyButton, EmptyView } from "communication.slint";
 
 // The widths header and rows share.
 global Cols {
@@ -16,6 +16,7 @@ global Cols {
     out property <length> at: 122px * Theme.ui-scale;
     out property <length> partner: 150px * Theme.ui-scale;
     out property <length> state: 230px * Theme.ui-scale;
+    out property <length> talk-state: 140px * Theme.ui-scale;
     out property <length> gap: 10px;
     out property <length> row: 32px * Theme.ui-scale;
 }
@@ -90,7 +91,7 @@ component Row inherits Rectangle {
             accessible-label: root.r.unread ? Strings.dp-unread : root.r.outgoing ? Strings.dp-ours : Strings.cs-outside;
         }
         Cell { width: Cols.at; text: root.r.at; }
-        Cell { width: Cols.partner; text: root.r.partner; }
+        if !Diplomacy.talking: Cell { width: Cols.partner; text: root.r.partner; }
         Text {
             horizontal-stretch: 1;
             min-width: 0px;
@@ -103,7 +104,7 @@ component Row inherits Rectangle {
             overflow: elide;
         }
         HorizontalLayout {
-            width: Cols.state;
+            width: Diplomacy.talking ? Cols.talk-state : Cols.state;
             spacing: 6px;
             Dot { tone: root.r.tone; }
             Cell {
@@ -176,7 +177,7 @@ component SetupList inherits VerticalLayout {
         }
         if s.label != "" && (root.links || s.act != "link"): VerticalLayout {
             alignment: center;
-            AppButton {
+            KeyButton {
                 label: s.label;
                 primary: s.state == 1;
                 clicked => { Diplomacy.step(s.act); }
@@ -184,7 +185,7 @@ component SetupList inherits VerticalLayout {
         }
         if s.alt-label != "" && root.links: VerticalLayout {
             alignment: center;
-            AppButton {
+            KeyButton {
                 label: s.alt-label;
                 clicked => { Diplomacy.step(s.alt-act); }
             }
@@ -224,22 +225,22 @@ component Details inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         spacing: 8px;
-        if !Diplomacy.item.outgoing: AppButton {
-            label: Strings.dp-reply;
+        if !Diplomacy.item.outgoing: KeyButton {
+            label: Strings.dp-reply + "…";
             primary: true;
-            enabled: Diplomacy.can-reply && Diplomacy.synced;
+            enabled: Diplomacy.reply-why == "";
             clicked => { Diplomacy.open-form(13, Diplomacy.item.id); }
         }
         if Diplomacy.dead-end != "": AppButton {
-            label: Strings.dp-check-conn;
+            label: Strings.dp-check-conn + "…";
             primary: true;
             clicked => { Diplomacy.open-form(5, Diplomacy.dead-end); }
         }
         if Diplomacy.can-cancel: AppButton {
-            label: Strings.dp-take-back;
+            label: Strings.dp-take-back + "…";
             clicked => { Diplomacy.open-form(14, Diplomacy.item.id); }
         }
-        if !Diplomacy.history: AppButton {
+        if !Diplomacy.history && !Diplomacy.talking: AppButton {
             label: Strings.dp-history;
             clicked => { Diplomacy.open-history("", Diplomacy.item.id); }
         }
@@ -248,10 +249,8 @@ component Details inherits VerticalLayout {
             clicked => { Diplomacy.open-history("", Diplomacy.answers); }
         }
     }
-    if !Diplomacy.item.outgoing: Banner {
-        text: Strings.cs-outside;
-        font-size: Theme.fs-cap;
-    }
+    if !Diplomacy.item.outgoing && Diplomacy.reply-why != "": VaultNote { text: Diplomacy.reply-why; }
+    if !Diplomacy.item.outgoing: VaultNote { text: Strings.cs-outside; }
     Content {
         text: Diplomacy.text;
         json: Diplomacy.json;
@@ -264,6 +263,122 @@ component Details inherits VerticalLayout {
         withdraw => { root.withdraw(p.id); }
         discuss => { Diplomacy.discuss-card(p.id); }
         request-shown: true;
+    }
+}
+
+// A list of messages above the chosen one.
+component Mail inherits Rectangle {
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
+    property <length> grip: 10px;
+    property <length> low: 90px * Theme.ui-scale;
+    pure function top-h(want: length) -> length {
+        return max(root.low, min(root.height - root.low - root.grip, want));
+    }
+    property <length> list-h: root.top-h(Diplomacy.split * (root.height - root.grip));
+    Card {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.list-h;
+        VerticalLayout {
+            HorizontalLayout {
+                height: 28px * Theme.ui-scale;
+                padding-left: 8px;
+                padding-right: 14px;
+                spacing: Cols.gap;
+                Rectangle { width: Cols.mark; }
+                Head { width: Cols.at; text: Strings.dp-col-when; }
+                if !Diplomacy.talking: Head { width: Cols.partner; text: Strings.dp-col-partner; }
+                Head {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: Strings.dp-col-message;
+                }
+                Head { width: Diplomacy.talking ? Cols.talk-state : Cols.state; text: Strings.cs-col-state; }
+            }
+            Rectangle { height: Theme.border-w; background: Theme.line; }
+            Kept {
+                vertical-stretch: 1;
+                at <=> Diplomacy.list-y;
+                init => { Diplomacy.list-room = self.height; }
+                changed height => { Diplomacy.list-room = self.height; Diplomacy.resized(); }
+                if Diplomacy.stale: EmptyView {
+                    text: Strings.cm-stale;
+                    action: Strings.cm-retry;
+                    acted => { Diplomacy.step("retry"); }
+                }
+                if Diplomacy.empty != "": EmptyView {
+                    text: Diplomacy.empty;
+                    action: Diplomacy.empty-label;
+                    acted => { Diplomacy.step(Diplomacy.empty-act); }
+                }
+                if Diplomacy.empty-steps: SetupList { }
+                for r in Diplomacy.rows: Row {
+                    r: r;
+                    selected: r.id == Diplomacy.selected;
+                }
+            }
+            if Diplomacy.rows.length > 0: HorizontalLayout {
+                padding: 4px;
+                padding-right: 14px;
+                spacing: 12px;
+                Cell {
+                    horizontal-stretch: 1;
+                    horizontal-alignment: right;
+                    text: Diplomacy.range;
+                }
+                if Diplomacy.pages > 1: PagerRow {
+                    page: Diplomacy.page;
+                    pages: Diplomacy.pages;
+                    paged(d) => { Diplomacy.turn(d); }
+                }
+            }
+        }
+    }
+    Grip {
+        x: 0px;
+        y: root.list-h;
+        width: parent.width;
+        height: root.grip;
+        dragged(by) => { Diplomacy.split = root.top-h(root.list-h + by) / max(1px, root.height - root.grip); }
+    }
+    Card {
+        x: 0px;
+        y: root.list-h + root.grip;
+        width: parent.width;
+        height: parent.height - self.y;
+        Kept {
+            at <=> Diplomacy.detail-y;
+            pad: 14px;
+            if Diplomacy.selected == "" && Diplomacy.rows.length > 0: VaultNote { text: Strings.dp-pick; }
+            if Diplomacy.selected != "" && !Diplomacy.present && Diplomacy.trouble == "": EmptyView {
+                padding: 0px;
+                text: Diplomacy.item-failed ? Strings.cm-failed : Strings.cm-loading;
+                action: Diplomacy.item-failed ? Strings.cm-retry : "";
+                acted => { Diplomacy.step("retry"); }
+            }
+            if Diplomacy.trouble != "": VaultNote { text: Diplomacy.trouble; }
+            if Diplomacy.present: Details {
+                approve(id) => { root.approve(id); }
+                decline(id) => { root.decline(id); }
+                withdraw(id) => { root.withdraw(id); }
+            }
+            // its votes stay in reach without the text
+            if !Diplomacy.present: VerticalLayout {
+                spacing: 10px;
+                for p in Diplomacy.cards: ProposalCard {
+                    p: p;
+                    approve => { root.approve(p.id); }
+                    decline => { root.decline(p.id); }
+                    withdraw => { root.withdraw(p.id); }
+                    discuss => { Diplomacy.discuss-card(p.id); }
+                    request-shown: true;
+                }
+            }
+        }
     }
 }
 
@@ -292,11 +407,12 @@ component MessagesPane inherits VerticalLayout {
             text: Diplomacy.unread;
             color: Theme.accent;
         }
+        if Diplomacy.write-why != "": Cell { text: Diplomacy.write-why; }
         VerticalLayout {
             alignment: center;
-            AppButton {
-                label: Strings.dp-new-message;
-                enabled: Diplomacy.synced && Diplomacy.writable;
+            KeyButton {
+                label: Strings.dp-new-message + "…";
+                enabled: Diplomacy.write-why == "";
                 clicked => { Diplomacy.open-form(13, ""); }
             }
         }
@@ -327,107 +443,11 @@ component MessagesPane inherits VerticalLayout {
             }
         }
     }
-    area := Rectangle {
+    Mail {
         vertical-stretch: 1;
-        property <length> grip: 10px;
-        property <length> low: 90px * Theme.ui-scale;
-        pure function top-h(want: length) -> length {
-            return max(area.low, min(area.height - area.low - area.grip, want));
-        }
-        property <length> list-h: area.top-h(Diplomacy.split * (area.height - area.grip));
-        Card {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: area.list-h;
-            VerticalLayout {
-                HorizontalLayout {
-                    height: 28px * Theme.ui-scale;
-                    padding-left: 8px;
-                    padding-right: 14px;
-                    spacing: Cols.gap;
-                    Rectangle { width: Cols.mark; }
-                    Head { width: Cols.at; text: Strings.dp-col-when; }
-                    Head { width: Cols.partner; text: Strings.dp-col-partner; }
-                    Head {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        preferred-width: 0px;
-                        text: Strings.dp-col-message;
-                    }
-                    Head { width: Cols.state; text: Strings.cs-col-state; }
-                }
-                Rectangle { height: Theme.border-w; background: Theme.line; }
-                Kept {
-                    vertical-stretch: 1;
-                    at <=> Diplomacy.list-y;
-                    init => { Diplomacy.list-room = self.height; }
-                    changed height => { Diplomacy.list-room = self.height; }
-                    if Diplomacy.loaded && Diplomacy.rows.length == 0: VerticalLayout {
-                        if Diplomacy.steps.length == 0 || Diplomacy.history: VerticalLayout {
-                            padding: 12px;
-                            VaultNote { text: Strings.cs-empty; }
-                        }
-                        if Diplomacy.steps.length > 0 && !Diplomacy.history: SetupList { }
-                    }
-                    for r in Diplomacy.rows: Row {
-                        r: r;
-                        selected: r.id == Diplomacy.selected;
-                    }
-                }
-                if Diplomacy.rows.length > 0: HorizontalLayout {
-                    padding: 4px;
-                    padding-right: 14px;
-                    spacing: 12px;
-                    Cell {
-                        horizontal-stretch: 1;
-                        horizontal-alignment: right;
-                        text: Diplomacy.range;
-                    }
-                    if Diplomacy.pages > 1: PagerRow {
-                        page: Diplomacy.page;
-                        pages: Diplomacy.pages;
-                        paged(d) => { Diplomacy.turn(d); }
-                    }
-                }
-            }
-        }
-        Grip {
-            x: 0px;
-            y: area.list-h;
-            width: parent.width;
-            height: area.grip;
-            dragged(by) => { Diplomacy.split = area.top-h(area.list-h + by) / max(1px, area.height - area.grip); }
-        }
-        Card {
-            x: 0px;
-            y: area.list-h + area.grip;
-            width: parent.width;
-            height: parent.height - self.y;
-            Kept {
-                at <=> Diplomacy.detail-y;
-                pad: 14px;
-                if Diplomacy.selected == "": VaultNote { text: Strings.cs-pick; }
-                if Diplomacy.trouble != "": VaultNote { text: Diplomacy.trouble; }
-                if Diplomacy.present: Details {
-                    approve(id) => { root.approve(id); }
-                    decline(id) => { root.decline(id); }
-                    withdraw(id) => { root.withdraw(id); }
-                }
-                // its votes stay in reach without the text
-                if !Diplomacy.present: VerticalLayout {
-                    spacing: 10px;
-                    for p in Diplomacy.cards: ProposalCard {
-                        p: p;
-                        approve => { root.approve(p.id); }
-                        decline => { root.decline(p.id); }
-                        withdraw => { root.withdraw(p.id); }
-                        discuss => { Diplomacy.discuss-card(p.id); }
-                        request-shown: true;
-                    }
-                }
-            }
-        }
+        approve(id) => { root.approve(id); }
+        decline(id) => { root.decline(id); }
+        withdraw(id) => { root.withdraw(id); }
     }
 }
 
@@ -525,15 +545,15 @@ component Administration inherits VerticalLayout {
         alignment: start;
         spacing: 8px;
         if Diplomacy.can-limit: AppButton {
-            label: Strings.dp-limit;
+            label: Strings.dp-limit + "…";
             clicked => { Diplomacy.open-form(4, Diplomacy.partner.id); }
         }
         if Diplomacy.can-end && !Diplomacy.unlisted: AppButton {
-            label: Strings.dp-end;
+            label: Strings.dp-end + "…";
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
         if Diplomacy.can-purge: AppButton {
-            label: Strings.dp-delete;
+            label: Strings.dp-delete + "…";
             clicked => { Diplomacy.open-form(6, Diplomacy.partner.id); }
         }
     }
@@ -569,7 +589,7 @@ component PartnerDetails inherits VerticalLayout {
         alignment: start;
         spacing: 8px;
         if Diplomacy.dead: AppButton {
-            label: Strings.dp-check-conn;
+            label: Strings.dp-check-conn + "…";
             primary: true;
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
@@ -579,12 +599,12 @@ component PartnerDetails inherits VerticalLayout {
             clicked => { Diplomacy.step("link"); }
         }
         if Diplomacy.can-verify: AppButton {
-            label: Diplomacy.partner.draft ? Strings.dp-propose-contact : Strings.dp-verify;
+            label: (Diplomacy.partner.draft ? Strings.dp-propose-contact : Strings.dp-verify) + "…";
             primary: true;
             clicked => { Diplomacy.open-form(Diplomacy.partner.draft ? 2 : 3, Diplomacy.partner.id); }
         }
         if Diplomacy.can-write: AppButton {
-            label: Strings.dp-new-message;
+            label: Strings.dp-new-message + "…";
             clicked => { Diplomacy.open-form(13, Diplomacy.partner.id); }
         }
         if !Diplomacy.partner.draft: AppButton {
@@ -612,7 +632,7 @@ component PartnerDetails inherits VerticalLayout {
     if Diplomacy.unlisted && Diplomacy.can-end: HorizontalLayout {
         alignment: start;
         AppButton {
-            label: Strings.dp-end;
+            label: Strings.dp-end + "…";
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
     }
@@ -643,6 +663,7 @@ component PartnersPane inherits VerticalLayout {
             enabled: Diplomacy.setup == "" && Diplomacy.mode == 1;
             clicked => { Diplomacy.open-form(1, ""); }
         }
+        if Diplomacy.mode == 2: Cell { text: Strings.dp-paused; }
         if Diplomacy.links != "": Cell { text: Diplomacy.links; }
     }
     book := Rectangle {
@@ -661,7 +682,12 @@ component PartnersPane inherits VerticalLayout {
             Kept {
                 at <=> Diplomacy.book-y;
                 if Diplomacy.steps.length > 0: SetupList { links: false; }
-                if Diplomacy.contacts.length == 0 && Diplomacy.steps.length == 0: VerticalLayout {
+                if !Diplomacy.booked || Diplomacy.book-failed: EmptyView {
+                    text: !Diplomacy.book-failed ? Strings.cm-loading : Diplomacy.booked ? Strings.cm-stale : Strings.cm-failed;
+                    action: Diplomacy.book-failed ? Strings.cm-retry : "";
+                    acted => { Diplomacy.step("retry"); }
+                }
+                if Diplomacy.booked && Diplomacy.contacts.length == 0 && Diplomacy.steps.length == 0: VerticalLayout {
                     padding: 12px;
                     VaultNote { text: Strings.dp-no-partners; }
                 }
@@ -686,7 +712,7 @@ component PartnersPane inherits VerticalLayout {
             Kept {
                 at <=> Diplomacy.partner-y;
                 pad: 14px;
-                if !Diplomacy.chosen-present: VaultNote { text: Strings.cs-pick; }
+                if !Diplomacy.chosen-present && Diplomacy.contacts.length > 0: VaultNote { text: Strings.dp-pick-partner; }
                 if Diplomacy.chosen-present: PartnerDetails { copy(text) => { root.copy(text); } }
             }
         }
@@ -737,20 +763,20 @@ component OurPane inherits PanePanel {
             alignment: start;
             spacing: 8px;
             if Diplomacy.key-create: AppButton {
-                label: Diplomacy.key-running ? Strings.dp-key-again : Strings.dp-key-create;
+                label: (Diplomacy.key-running ? Strings.dp-key-again : Strings.dp-key-create) + "…";
                 primary: !Diplomacy.key-running;
                 clicked => { Diplomacy.open-form(8, ""); }
             }
             if Diplomacy.key-renew: AppButton {
-                label: Strings.dp-key-renew;
+                label: Strings.dp-key-renew + "…";
                 clicked => { Diplomacy.open-form(9, ""); }
             }
             if Diplomacy.key-renew: AppButton {
-                label: Strings.dp-key-stolen;
+                label: Strings.dp-key-stolen + "…";
                 clicked => { Diplomacy.open-form(10, ""); }
             }
             if Diplomacy.key-trouble != "": AppButton {
-                label: Strings.dp-key-restart;
+                label: Strings.dp-key-restart + "…";
                 clicked => { Diplomacy.open-form(11, ""); }
             }
         }
@@ -764,7 +790,7 @@ component OurPane inherits PanePanel {
         HorizontalLayout {
             alignment: start;
             AppButton {
-                label: Strings.dp-profile-edit;
+                label: Strings.dp-profile-edit + "…";
                 clicked => { Diplomacy.open-form(7, ""); }
             }
         }
@@ -780,7 +806,7 @@ component OurPane inherits PanePanel {
                 clicked => { Diplomacy.set-mode(Diplomacy.mode == 2 ? 1 : 2); }
             }
             AppButton {
-                label: Strings.cs-off-short;
+                label: Strings.cs-off-short + "…";
                 clicked => { Diplomacy.open-form(12, ""); }
             }
         }
@@ -834,6 +860,173 @@ component BookPane inherits VerticalLayout {
     if Diplomacy.tab == 1: OurPane { copy(text) => { root.copy(text); } }
 }
 
+component TalkRow inherits Rectangle {
+    in property <DiplomacyTalk> t;
+    in property <bool> selected;
+    accessible-role: list-item;
+    accessible-label: t.name;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { Diplomacy.open-talk(root.t.id); }
+    height: 52px * Theme.ui-scale;
+    background: root.selected ? Theme.accent-soft : ta.has-hover ? Theme.raised : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Diplomacy.open-talk(root.t.id); }
+    }
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: root.t.name;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: root.t.unread != "" ? 700 : 400;
+                overflow: elide;
+            }
+            if root.t.draft: Cell { text: Strings.dp-draft; color: Theme.warn; }
+            if root.t.unread != "": Cell { text: root.t.unread; color: Theme.accent; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            if root.t.outside: Text {
+                text: "🌐";
+                font-family: "Twemoji Mozilla";
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+                accessible-label: Strings.cs-outside;
+            }
+            if !root.t.outside: Dot { tone: root.t.tone; }
+            Cell {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: root.t.text == "" ? root.t.state : root.t.outside ? root.t.text : root.t.state + " · " + root.t.text;
+            }
+            if root.t.at != "": Cell { text: root.t.at; }
+        }
+    }
+}
+
+component TalksPane inherits VerticalLayout {
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        PaneHeader {
+            horizontal-stretch: 1;
+            glyph: "🤝";
+            title: Strings.dp-talks;
+            mock: false;
+        }
+        if Diplomacy.unread != "": Cell {
+            text: Diplomacy.unread;
+            color: Theme.accent;
+        }
+    }
+    Hints { }
+    body := Rectangle {
+        vertical-stretch: 1;
+        // one after the other where both do not fit
+        property <bool> narrow: self.width < 820px * Theme.ui-scale;
+        property <length> side: self.narrow ? self.width : 270px * Theme.ui-scale;
+        property <length> from: self.narrow ? 0px : self.side + 10px;
+        if !body.narrow || Diplomacy.talk == "": Card {
+            x: 0px;
+            y: 0px;
+            width: body.side;
+            height: parent.height;
+            Kept {
+                at <=> Diplomacy.talks-y;
+                if !Diplomacy.booked: EmptyView {
+                    text: Diplomacy.book-failed ? Strings.cm-failed : Strings.cm-loading;
+                    action: Diplomacy.book-failed ? Strings.cm-retry : "";
+                    acted => { Diplomacy.step("retry"); }
+                }
+                if Diplomacy.booked && Diplomacy.talks.length == 0: EmptyView {
+                    text: Strings.dp-no-active;
+                    action: Strings.dp-to-book;
+                    acted => { Diplomacy.step("book"); }
+                }
+                for t in Diplomacy.talks: TalkRow {
+                    t: t;
+                    selected: t.id == Diplomacy.talk;
+                }
+            }
+        }
+        if !body.narrow && Diplomacy.talk == "" && Diplomacy.talks.length > 0: VaultNote {
+            x: body.from + 14px;
+            y: 14px;
+            text: Strings.dp-pick-talk;
+        }
+        if Diplomacy.talk != "": VerticalLayout {
+            x: body.from;
+            y: 0px;
+            width: body.width - body.from;
+            height: body.height;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                if body.narrow: KeyButton {
+                    label: "‹ " + Strings.cs-back;
+                    clicked => { Diplomacy.open-talk(""); }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: Diplomacy.talk-row.name;
+                    color: Theme.text;
+                    font-size: Theme.fs-h2;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if Diplomacy.write-why != "": Cell { text: Diplomacy.write-why; }
+                AppButton {
+                    label: Strings.dp-show-partner;
+                    clicked => { Diplomacy.step("pick:" + Diplomacy.talk); }
+                }
+                KeyButton {
+                    label: Strings.dp-new-message + "…";
+                    enabled: Diplomacy.write-why == "";
+                    clicked => { Diplomacy.open-form(13, Diplomacy.talk); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                AppField {
+                    horizontal-stretch: 1;
+                    min-width: 90px;
+                    placeholder: Strings.cs-search;
+                    text <=> Diplomacy.search;
+                    edited => { Diplomacy.asked(); }
+                }
+                if Diplomacy.news: KeyButton {
+                    height: 38px * Theme.ui-scale;
+                    label: Strings.dp-news;
+                    primary: true;
+                    clicked => { Diplomacy.to-end(); }
+                }
+            }
+            Mail {
+                vertical-stretch: 1;
+                approve(id) => { root.approve(id); }
+                decline(id) => { root.decline(id); }
+                withdraw(id) => { root.withdraw(id); }
+            }
+        }
+    }
+}
+
 export component DiplomacyPane inherits VerticalLayout {
     in property <string> view;
     callback approve(int);
@@ -842,7 +1035,13 @@ export component DiplomacyPane inherits VerticalLayout {
     callback copy(string);
     changed view => { Diplomacy.entered(root.view); }
     if root.view == "contacts" && !Diplomacy.history: BookPane { copy(text) => { root.copy(text); } }
-    if root.view != "contacts" || Diplomacy.history: MessagesPane {
+    if root.view == "talks" && !Diplomacy.history: TalksPane {
+        vertical-stretch: 1;
+        approve(id) => { root.approve(id); }
+        decline(id) => { root.decline(id); }
+        withdraw(id) => { root.withdraw(id); }
+    }
+    if (root.view != "contacts" && root.view != "talks") || Diplomacy.history: MessagesPane {
         view: root.view;
         approve(id) => { root.approve(id); }
         decline(id) => { root.decline(id); }
@@ -863,13 +1062,14 @@ export component DiplomacyDialogs inherits Rectangle {
         child-focus: self.f == 1 || self.f == 2 || self.f == 3 || self.f == 4 || self.f == 7 || self.f == 13;
         title: Diplomacy.form-title;
         body: Diplomacy.form-body;
-        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : Strings.oc-propose;
+        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : Strings.cm-propose;
         confirm-enabled: !Diplomacy.busy && !Diplomacy.form-bad
             && (self.f != 1 || Diplomacy.form-text != "")
             && (self.f != 2 || (Diplomacy.form-name != "" && Diplomacy.form-print != ""))
             && (self.f != 3 || Diplomacy.form-print != "")
             && (self.f != 4 || Diplomacy.form-number != "")
             && (self.f != 7 || Diplomacy.form-name != "")
+            && (self.f != 13 || !Diplomacy.form-pick-first || Diplomacy.form-pick > 0)
             && (self.f != 13 || Diplomacy.form-text != "" || Diplomacy.form-json != "");
         dismissed => { Diplomacy.close-form(); }
         confirmed => { Diplomacy.confirm-form(); }
@@ -938,7 +1138,7 @@ export component DiplomacyDialogs inherits Rectangle {
                 ctrl-accepted => { dlg.confirm-from-field(); }
             }
         }
-        if dlg.f == 13 && Diplomacy.form-claims == "": Labeled {
+        if dlg.f == 13 && !Diplomacy.form-fixed: Labeled {
             label: Strings.dp-col-partner;
             AppDropdown {
                 height: 34px * Theme.ui-scale;

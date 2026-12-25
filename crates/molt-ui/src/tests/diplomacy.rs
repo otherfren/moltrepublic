@@ -840,6 +840,8 @@ fn an_unchecked_connection_is_neither_dead_nor_ended() {
         (C::Relink, K::Unknown, "Connection is being checked", false, false),
         (C::Relink, K::Running, "Connection is being checked", false, false),
         (C::Relink, K::Done, "End this connection, then connect anew", true, true),
+        (C::WaitingPartner, K::Unknown, "Waiting for the partner's approval", false, false),
+        (C::WaitingPartner, K::Done, "Waiting for the partner's approval", true, false),
         (C::Active, K::Unknown, "Active", true, false),
         (C::Active, K::Done, "Active", true, false),
         (C::Separated, K::Done, "Ended by us", false, false),
@@ -861,4 +863,59 @@ fn an_unchecked_connection_is_neither_dead_nor_ended() {
         let got = st.chosen().expect("chosen");
         assert_eq!((got.many, got.unlisted), (true, unlisted));
     }
+}
+
+#[test]
+fn conversations_stand_by_their_last_message() {
+    use ContactState as C;
+    let talk = |peer: &str, name: &str, state, last: Option<(u32, u64)>| {
+        let last = last.map(|(n, at)| MessageView { at, peer: peer.into(), ..ours(n, MessageState::Sending, "a") });
+        ContactView { talk: Some(TalkView { last, unread: usize::from(peer == "02") * 3 }), ..contact(peer, name, state) }
+    };
+    let all = vec![
+        talk("01", "Quiet", C::Active, None),
+        talk("02", "Early", C::Active, Some((2, 10))),
+        talk("03", "Same", C::Active, Some((3, 20))),
+        talk("04", "Same", C::Active, Some((4, 20))),
+        talk("05", "Gone", C::Separated, None),
+        talk("06", "Kept", C::Separated, Some((6, 5))),
+        contact("07", "Unknown", C::Active),
+    ];
+    let mut st = state(facts(all.clone(), vec![], vec![]));
+    let rows = st.talk_rows(100);
+    assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["04", "03", "02", "06", "01", "07"]);
+    assert_eq!(rows.iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["Sending", "Sending", "Sending", "Ended by us", "Active", "Active"]);
+    assert_eq!(rows.iter().map(|r| r.unread.as_str()).collect::<Vec<_>>(), ["", "", "3", "", "", ""]);
+    assert_ne!(rows[0].name, rows[1].name, "two partners of one name");
+    st.facts.book.as_mut().expect("book").contacts.reverse();
+    assert_eq!(st.talk_rows(100), rows, "whatever order they come in");
+}
+
+/// Previews open nothing, and many partners cost no more reads than one.
+#[test]
+fn the_overview_reads_no_message_and_asks_once() {
+    let asked = |n: u32| {
+        let peers = (0..n).map(|k| contact(&format!("{k:016x}"), "a", ContactState::Active)).collect();
+        let mut st = state(facts(peers, vec![], vec![]));
+        st.view = "talks".into();
+        let log = std::cell::RefCell::new(Vec::new());
+        let ask = crate::actions::diplomacy::Ask::of(&st);
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let v = rt.block_on(crate::actions::diplomacy::read(&ask, |cmd| {
+            let name: &'static str = (&cmd).into();
+            log.borrow_mut().push(name);
+            async move { Err::<molt_core::Reply, _>(molt_core::MoltError::Engine("a".into())) }
+        }));
+        assert!(v.book_failed);
+        log.into_inner()
+    };
+    assert_eq!(asked(1), ["diplomacy_contacts", "read_actions"]);
+    assert_eq!(asked(64), asked(1));
+}
+
+#[test]
+fn votes_name_two_partners_of_one_name_apart() {
+    let group = vec![(1, contact_op(PEER, 1, 2, "Harbour")), (2, contact_op(OTHER, 1, 4, "Harbour"))];
+    assert_eq!(op_title(0, &message_op(1, None), &group).as_deref(), Some("Message to Harbour #aaaaaaaa"));
+    assert_eq!(op_title(0, &message_op(1, None), &group[..1]).as_deref(), Some("Message to Harbour"));
 }

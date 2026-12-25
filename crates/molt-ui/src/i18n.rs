@@ -2497,7 +2497,7 @@ lexicon! {
     cs_n_secret: "New secret - the old one works for {} h", "Neues Geheimnis - das alte gilt noch {} h";
     // Diplomacy
     feat_diplomacy: "Diplomacy", "Diplomatie";
-    dp_new_message: "New message", "Neue Nachricht";
+    dp_new_message: "Propose message", "Nachricht vorschlagen";
     dp_reply: "Propose reply", "Antwort vorschlagen";
     dp_hidden_chars: "Contains invisible characters not shown here", "Enthält unsichtbare Zeichen, die hier fehlen";
     dp_other_reply: "Another reply is already approved", "Eine andere Antwort ist schon angenommen";
@@ -2553,7 +2553,7 @@ lexicon! {
     dp_show_original: "Show original", "Original zeigen";
     dp_history: "History", "Verlauf";
     dp_history_with: "History with {}", "Verlauf mit {}";
-    dp_take_back: "Take back", "Zurücknehmen";
+    dp_take_back: "Propose taking back", "Rücknahme vorschlagen";
     dp_paused: "Paused - nothing is sent", "Pausiert - nichts wird gesendet";
     dp_gone: "No longer here", "Nicht mehr hier";
     dp_waits_final: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
@@ -2700,4 +2700,15 @@ lexicon! {
     dp_check_body: "The partner does not know our new key: nothing reaches it. This proposes to end the connection. Unsent messages are cancelled. Then connect anew with a new link.", "Der Partner kennt unseren neuen Schlüssel nicht: nichts erreicht ihn. Das schlägt vor, die Verbindung zu beenden. Nicht gesendete Nachrichten werden abgebrochen. Danach mit neuem Link neu verbinden.";
     dp_end_propose: "Propose to end it", "Trennung vorschlagen";
     dp_anew: "Connect anew with a new link", "Mit neuem Link neu verbinden";
+    dp_none_got: "No message received yet", "Noch keine Nachricht eingegangen";
+    dp_none_sent: "No message sent yet", "Noch keine Nachricht gesendet";
+    dp_no_talk: "No messages here", "Keine Nachrichten hier";
+    dp_no_active: "No active partner", "Kein aktiver Partner";
+    dp_to_book: "Open address book", "Adressbuch öffnen";
+    dp_pick: "Choose a message", "Nachricht wählen";
+    dp_pick_partner: "Choose a partner", "Partner wählen";
+    dp_talks: "Conversations", "Gespräche";
+    dp_pick_talk: "Choose a conversation", "Gespräch wählen";
+    dp_news: "New messages", "Neue Nachrichten";
+    dp_draft: "Draft", "Entwurf";
 }
