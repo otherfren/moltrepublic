@@ -835,3 +835,22 @@ fn a_click_on_a_live_button_leaves_the_field_its_focus() {
     type_char(&ui, "b");
     assert_eq!(ui.get_ws_dir_draft(), "ab");
 }
+
+/// The press itself takes the row away: no crash, and Escape still works.
+#[test]
+fn a_row_may_go_away_under_its_own_press() {
+    let (ui, _shown) = main_nav();
+    let rows = surface(&ui, "organization", "pending", vec![card(1), card(2)]);
+    let r = rows.clone();
+    ui.on_approve(move |_| while r.row_count() > 0 { r.remove(0); });
+    tab_to(&ui, AccessibleRole::Button, "Approve");
+    press(&ui, Key::Return);
+    wait(600);
+    assert_eq!(rows.row_count(), 0);
+    ui.set_confirm_forget_open(true);
+    wait(40);
+    press(&ui, Key::Escape);
+    wait(40);
+    assert!(!ui.get_confirm_forget_open());
+    tab_to(&ui, AccessibleRole::Button, "Close workspace");
+}

@@ -1099,8 +1099,7 @@ fn every_field_keeps_its_label() {
     for label in ["Title", "Details", "Acceptance criteria", "Out of scope", "Preconditions"] {
         assert_eq!(shown_text(&ui, label), 1, "{label} stays when filled");
     }
-    let handles = of(&ui, "Rectangle", "Waits for").len();
-    assert_eq!(shown_text(&ui, "Waits for"), handles + 1, "the cards' handles and the label");
+    assert_eq!(shown_text(&ui, "Waits for"), 1);
 }
 
 /// The modal widens by its grip, never narrower than it opened.

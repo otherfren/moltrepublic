@@ -69,10 +69,13 @@ export global KeyFocus {
 
 export component KeyScope inherits FocusScope {
     focus-on-click: false;
+    // while it has the focus, with every ping
+    callback beat();
     property <int> echo: self.has-focus ? KeyFocus.ping : -1;
     changed echo => {
         if (root.has-focus) {
             KeyFocus.pong = KeyFocus.ping;
+            root.beat();
         }
     }
     focus-changed-event => {
@@ -114,10 +117,11 @@ export component KeyStop inherits Rectangle {
             KeyFocus.let-go += 1;
         }
     }
-    changed target => { root.check-target(); }
     callback pressed();
     callback step(int);
     ks := KeyScope {
+        // no `changed target`: Slint panics when that binding outlives its row
+        beat => { root.check-target(); }
         enabled: root.enabled;
         focus-gained(reason) => {
             // the window or a popup handing the focus back is no new choice
