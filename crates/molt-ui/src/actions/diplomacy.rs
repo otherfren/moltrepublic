@@ -60,6 +60,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     if entered {
         reset(ui);
     }
+    recheck(&g);
     let shown = ui.get_selected_surface() == "diplomacy";
     if shown {
         enter_view(ui, &ui.get_selected_view());
@@ -70,11 +71,60 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
+/// The partner's numbers changed under the open comparison: it starts over.
+fn recheck(g: &Diplomacy<'_>) {
+    if !matches!(g.get_form(), 2 | 3) {
+        return;
+    }
+    let changed = with(|st| {
+        let now = st.candidates(&st.about);
+        std::mem::replace(&mut st.compared, now.clone()) != now
+    });
+    if changed {
+        g.set_form_print("".into());
+        g.set_form_note(with(|st| st.lex().dp_fp_changed).into());
+    }
+    print_typed(g);
+}
+
+fn print_typed(g: &Diplomacy<'_>) {
+    let typed = g.get_form_print();
+    let (line, fits) = with(|st| st.fit(&typed));
+    g.set_form_fit(line.into());
+    g.set_form_fits(fits);
+}
+
+/// A milestone's action.
+fn step(ui: &AppWindow, act: &str) {
+    let g = ui.global::<Diplomacy>();
+    let view = |v: &str| ui.invoke_select_view("diplomacy".into(), v.into());
+    match act.split_once(':').unwrap_or((act, "")) {
+        ("vote", _) => view("proposals"),
+        ("dao", _) => {
+            g.set_tab(1);
+            view("contacts");
+        }
+        ("pick", id) => show_partner(ui, id),
+        ("form", n) => open_form(ui, n.parse().unwrap_or_default(), ""),
+        ("link", _) => g.invoke_make_link(),
+        ("import", _) => open_form(ui, 1, ""),
+        _ => {}
+    }
+}
+
+/// The address book at this partner or draft.
+fn show_partner(ui: &AppWindow, id: &str) {
+    ui.global::<Diplomacy>().set_tab(0);
+    pick(ui, id);
+    ui.invoke_select_view("diplomacy".into(), "contacts".into());
+}
+
 /// Another republic: nothing typed or filtered here belongs to it. A link on
 /// screen stays - it cannot be shown again.
 fn reset(ui: &AppWindow) {
     let g = ui.global::<Diplomacy>();
     g.set_tab(0);
+    g.set_hints_open(false);
     g.set_book_y(0.0);
     g.set_partner_y(0.0);
     g.set_channel("".into());
@@ -143,7 +193,9 @@ pub(crate) fn render(ui: &AppWindow) {
             1 => l.dp_unread_1.into(),
             n => l.dp_unread_n.replacen("{}", &n.to_string(), 1).into(),
         });
-        sync_strings(&g.get_waits(), &st.waits(), |m| g.set_waits(m));
+        let hints = st.hints();
+        g.set_more_hints(l.dp_more_hints.replacen("{}", &hints.len().saturating_sub(1).to_string(), 1).into());
+        sync_strings(&g.get_hints(), &hints, |m| g.set_hints(m));
         sync_strings(&g.get_key_waits(), &st.key_waits(), |m| g.set_key_waits(m));
         sync_strings(&g.get_settling(), &st.facts.settling, |m| g.set_settling(m));
 
@@ -167,6 +219,10 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_present(item.is_some());
         g.set_trouble(spot.map(|s| s.trouble.as_str()).unwrap_or_default().into());
         g.set_item(item.map(|m| st.row(m, now)).unwrap_or_default());
+        let (stages, next, waits) = st.progress();
+        sync_rows(&g.get_stages(), stages, |m| g.set_stages(m));
+        g.set_next(next.into());
+        sync_strings(&g.get_item_waits(), &waits, |m| g.set_item_waits(m));
         g.set_by(item.and_then(|m| m.by.as_deref()).unwrap_or_default().into());
         g.set_answers(item.and_then(|m| m.reply_to.as_deref()).unwrap_or_default().into());
         let (text, json) = st.body();
@@ -181,6 +237,7 @@ pub(crate) fn render(ui: &AppWindow) {
 
         sync_rows(&g.get_contacts(), st.contacts(), |m| g.set_contacts(m));
         g.set_setup(st.setup().into());
+        sync_rows(&g.get_steps(), st.steps(), |m| g.set_steps(m));
         g.set_links(st.links().into());
         let chosen = st.chosen();
         g.set_chosen(st.chosen.as_str().into());
@@ -195,6 +252,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_read_out(number);
         g.set_read_out_why(why.into());
         sync_strings(&g.get_notes(), &c.notes, |m| g.set_notes(m));
+        sync_strings(&g.get_limit_notes(), &c.limit_notes, |m| g.set_limit_notes(m));
         g.set_relays(c.relays.into());
         g.set_no_relay(c.no_relay);
         g.set_limit(c.limit.into());
@@ -424,6 +482,8 @@ fn close_form(g: &Diplomacy<'_>) {
         Diplomacy::set_form_claims,
         Diplomacy::set_form_name,
         Diplomacy::set_form_print,
+        Diplomacy::set_form_fit,
+        Diplomacy::set_form_note,
         Diplomacy::set_form_text,
         Diplomacy::set_form_json,
         Diplomacy::set_form_number,
@@ -497,6 +557,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             _ => return false,
         }
         st.about = about.to_string();
+        st.compared = st.candidates(about);
         g.set_form_answered(st.answers_again());
         true
     });
@@ -567,8 +628,7 @@ pub(crate) fn settled(ui: &AppWindow, workspace: &str, sent: i32, res: Result<Re
             }
             match reply {
                 Reply::DiplomacyDraft(d) => {
-                    with(|st| st.chosen = d.draft);
-                    g.set_tab(0);
+                    show_partner(ui, &d.draft);
                 }
                 _ if sent == 11 => {}
                 _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
@@ -624,6 +684,9 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     g.on_close_history(move || f(()));
     let f = on(ui, |ui, ()| close_form(&ui.global::<Diplomacy>()));
     g.on_close_form(move || f(()));
+    let f = on(ui, |ui, ()| print_typed(&ui.global::<Diplomacy>()));
+    g.on_print_typed(move || f(()));
+    g.on_step(on(ui, |ui, act: slint::SharedString| step(ui, &act)));
     let f = on(ui, |ui, ()| ui.global::<Diplomacy>().set_link("".into()));
     g.on_close_link(move || f(()));
     g.on_turn(on(ui, turn));

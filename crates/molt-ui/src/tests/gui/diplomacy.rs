@@ -732,6 +732,169 @@ mod on_screen {
         }
     }
 
+    /// Selecting, typing and clicking as a member does.
+    fn type_text(ui: &AppWindow, text: &str) {
+        for c in text.chars() {
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: c.into() });
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: c.into() });
+        }
+        settle();
+    }
+
+    #[test]
+    fn an_empty_dao_is_led_to_its_first_partner() {
+        let mut f = facts(vec![], vec![], vec![]);
+        if let Some(b) = f.book.as_mut() {
+            (b.key, b.own_fingerprint, b.card) = (None, None, false);
+        }
+        for view in ["inbox", "contacts"] {
+            let (ui, _shown) = screen_with(view, 0, f.clone());
+            let g = ui.global::<Diplomacy>();
+            land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
+            for want in ["DAO key: Next", "Profile for partners: Later", "Signed contact card: Later", "First active partner: Later"] {
+                assert!(shown(&ui, want), "{view} {want}");
+            }
+            press(&ui, false, "Create key");
+            assert_eq!(g.get_form(), 8);
+            g.invoke_close_form();
+            // the vote is open: to its card
+            let mut voted = f.clone();
+            voted.open = vec![key_init(1, KeyReason::First)];
+            pane::apply(&ui, &bundle(0, "w", voted));
+            settle();
+            press(&ui, false, "To the vote");
+            assert_eq!(ui.get_selected_view().as_str(), "proposals");
+        }
+        // a seat is missing: to the key's progress
+        let mut making = f.clone();
+        making.group = vec![(1, key_init(1, KeyReason::First))];
+        let (ui, _shown) = screen_with("inbox", 0, making);
+        land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
+        assert!(shown(&ui, "Key being created - missing: bob"));
+        press(&ui, false, "Show progress");
+        assert_eq!((ui.get_selected_view().as_str(), ui.global::<Diplomacy>().get_tab()), ("contacts", 1));
+        assert!(shown(&ui, "bob · offline"));
+        // a link either way; the address book has the buttons of its own
+        let ready = facts(vec![], vec![], vec![profile()]);
+        for (view, n) in [("inbox", 1), ("contacts", 1)] {
+            let (ui, _shown) = screen_with(view, 0, ready.clone());
+            land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
+            for b in ["Create link - works once", "Import link"] {
+                assert_eq!(Handle::find_by_accessible_label(&ui, b).count(), n, "{view} {b}");
+            }
+            press(&ui, false, "Import link");
+            let g = ui.global::<Diplomacy>();
+            assert_eq!(g.get_form(), 1);
+            pane::settled(&ui, "w", 1, Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse")))));
+            pane::apply(&ui, &bundle(0, "w", facts(vec![], vec![draft("d1", "Lighthouse")], vec![profile()])));
+            settle();
+            assert_eq!((ui.get_selected_view().as_str(), g.get_chosen().as_str(), g.get_chosen_present()), ("contacts", "d1", true));
+            assert!(shown(&ui, "Compare the number and propose: Lighthouse"));
+        }
+        // met: the list is gone
+        let (ui, _shown) = screen_with("contacts", 0, facts(vec![contact(PEER, "Harbour", ContactState::Active)], vec![], vec![profile()]));
+        assert!(!any(&ui, |l| l.starts_with("First active partner")));
+    }
+
+    /// What was reached falls away again when the state goes back.
+    #[test]
+    fn an_unconfirmed_message_is_never_shown_as_delivered() {
+        for (lang, done, none, late) in [
+            (0, "Delivered: Done", "Delivered: Later", "Unconfirmed since "),
+            (1, "Zugestellt: Erledigt", "Zugestellt: Später", "Unbestätigt seit "),
+        ] {
+            let (ui, _shown) = screen("outbox", lang);
+            let g = ui.global::<Diplomacy>();
+            let show = |m: MessageView| {
+                g.invoke_select(m.id.as_str().into());
+                land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
+            };
+            show(ours(1, MessageState::Delivered, "a"));
+            assert!(shown(&ui, done));
+            let mut m = ours(1, MessageState::Sending, "a");
+            m.unconfirmed_since = Some(1_700_000_000);
+            show(m);
+            assert!(shown(&ui, none) && !shown(&ui, done));
+let word = g.get_item().state;
+            assert!(word.starts_with(late), "{word}");
+            assert_eq!(Handle::find_by_accessible_label(&ui, &word).count(), 2, "row and details");
+            assert!(!any(&ui, |l| l == "Delivered" || l == "Zugestellt" || l.starts_with('✓') && l.contains("elivered")));
+            show(ours(1, MessageState::Cancelled, "a"));
+            assert!(!shown(&ui, done) && !shown(&ui, none));
+        }
+    }
+
+    #[test]
+    fn the_first_reason_stands_and_the_others_open() {
+        let mut f = known();
+        f.mode = Some(ModeValue::Paused);
+        if let Some(b) = f.book.as_mut() {
+            b.waits = vec![WaitView { why: WaitReason::Relay, seats: vec![], secs: None }];
+        }
+        for view in ["inbox", "contacts"] {
+            let (ui, _shown) = screen_with(view, 0, f.clone());
+            let other = "No relay connected - nothing is signed";
+            assert!(shown(&ui, "Paused - nothing is sent") && !shown(&ui, other));
+            press(&ui, false, "More reasons: 1");
+            assert!(shown(&ui, other));
+            press(&ui, false, "Fewer");
+            assert!(!shown(&ui, other));
+        }
+    }
+
+    /// The number is typed by hand, compared, and typed again when the
+    /// partner's numbers change under the dialog.
+    #[test]
+    fn a_new_number_is_compared_and_compared_again_when_it_changes() {
+        let with = |keys: &[u32]| {
+            let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
+            c.new_fingerprints = keys.iter().map(|k| fingerprint(&hex(*k))).collect();
+            facts(vec![c], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), profile()])
+        };
+        let (ui, _shown) = screen_with("contacts", 0, with(&[3]));
+        let g = ui.global::<Diplomacy>();
+        let sent = Rc::new(std::cell::Cell::new(0));
+        let n = sent.clone();
+        g.on_confirm_form(move || n.set(n.get() + 1));
+        press(&ui, true, "Harbour");
+        press(&ui, false, "Verify new key");
+        assert_eq!((g.get_form(), g.get_form_print().as_str()), (3, ""), "no number is taken over");
+        press(&ui, false, "Propose change");
+        assert_eq!(sent.get(), 0, "nothing was compared");
+        type_text(&ui, &fingerprint(&hex(2)));
+        assert!(shown(&ui, "✕ That is the number of its previous key"));
+        g.set_form_print("".into());
+        settle();
+        type_text(&ui, &fingerprint(&hex(3)));
+        assert!(shown(&ui, "✓ Matches the partner's key"));
+        // a push that changes nothing keeps it
+        pane::apply(&ui, &bundle(0, "w", with(&[3])));
+        settle();
+        assert_eq!(g.get_form_print().as_str(), fingerprint(&hex(3)));
+        pane::apply(&ui, &bundle(0, "w", with(&[3, 4])));
+        settle();
+        assert_eq!(g.get_form_print().as_str(), "");
+        assert!(shown(&ui, "Its numbers changed - ask the partner again"));
+        press(&ui, false, "Propose change");
+        assert_eq!(sent.get(), 0);
+        type_text(&ui, &fingerprint(&hex(4)));
+        press(&ui, false, "Propose change");
+        assert_eq!(sent.get(), 1);
+    }
+
+    #[test]
+    fn a_partners_details_are_in_three_parts() {
+        for (lang, parts) in [
+            (0, ["New message", "Identity and connection", "Number of its key", "Administration", "End connection"]),
+            (1, ["Neue Nachricht", "Identität und Verbindung", "Nummer seines Schlüssels", "Verwaltung", "Verbindung beenden"]),
+        ] {
+            let (ui, _shown) = screen("contacts", lang);
+            press(&ui, true, "Harbour");
+            let y = parts.map(|l| Handle::find_by_accessible_label(&ui, l).last().unwrap_or_else(|| panic!("{l}")).absolute_position().y);
+            assert!(y.is_sorted(), "{y:?}");
+        }
+    }
+
     #[test]
     fn a_draft_is_marked_as_from_outside() {
         let (ui, _shown) = screen("contacts", 0);
@@ -750,7 +913,7 @@ mod on_screen {
             b.key = None;
         }
         let (ui, _shown) = screen_with("contacts", 0, f);
-        assert!(shown(&ui, "No DAO key yet"));
+        assert!(shown(&ui, "DAO key: Next"));
         press(&ui, false, "Our DAO");
         for want in [
             "Key being created - missing: bob",

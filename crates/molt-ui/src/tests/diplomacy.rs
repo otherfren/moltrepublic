@@ -315,7 +315,7 @@ fn a_message_says_how_it_stands() {
     let now = 1_700_200_000;
     let row = |m: &MessageView| st.row(m, now);
     let r = row(&ours(1, MessageState::Signing, "a"));
-    assert_eq!((r.state.as_str(), r.tone, r.partner.as_str()), ("Waiting for signers - 1 of 2 online", 1, "Harbour"));
+    assert_eq!((r.state.as_str(), r.tone, r.partner.as_str()), ("Waiting for signers - 1 online, 2 needed", 1, "Harbour"));
     for state in [MessageState::Settling, MessageState::Signing, MessageState::Held] {
         let mut m = ours(1, state, "a");
         m.waits = vec![WaitView { why: WaitReason::Relink, seats: vec![], secs: None }];
@@ -357,7 +357,7 @@ fn every_wait_reads_in_both_languages() {
 fn signing_needs_two_seats_even_where_one_decides() {
     let mut st = state(facts(vec![], vec![], vec![]));
     st.seats = Seats { m: 1, all: vec![("alice".into(), true), ("bob".into(), true)] };
-    assert_eq!(st.row(&ours(1, MessageState::Signing, "a"), 0).state.as_str(), "Waiting for signers - 2 of 2 online");
+    assert_eq!(st.row(&ours(1, MessageState::Signing, "a"), 0).state.as_str(), "Waiting for signers - 2 online, 2 needed");
 }
 
 #[test]
@@ -412,8 +412,8 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     let mut st = state(facts(vec![c], vec![], vec![]));
     st.chosen = PEER.into();
     let c = st.chosen().expect("chosen");
-    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Number of its key", "Number of its new key"]);
-    assert_eq!(c.notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
+    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Number of its previous key", "Number of its new key"]);
+    assert_eq!(c.limit_notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
     assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
 }
 
@@ -660,4 +660,160 @@ fn an_unknown_partner_has_a_number() {
     assert_eq!(f.name_of(PEER), "#aaaaaaaa");
     assert_eq!(contact_word(&Lexicon::de(), ContactState::EndedByPartner).0, "Vom Partner beendet");
     assert_eq!(vote(1, message_op(1, None)).state, ProposalState::Proposed);
+}
+
+/// Each milestone as (state, note, action).
+fn steps(f: &Facts) -> Vec<(i32, String, String)> {
+    state(f.clone()).steps().iter().map(|s| (s.state, s.note.to_string(), s.act.to_string())).collect()
+}
+
+fn no_key() -> Facts {
+    let mut f = facts(vec![], vec![], vec![]);
+    if let Some(b) = f.book.as_mut() {
+        (b.key, b.own_fingerprint, b.card) = (None, None, false);
+    }
+    f
+}
+
+fn profile_op() -> Value {
+    value(DiplomacyOp::Profile(Profile { rev: 1, name: "Port".into(), desc: "b".into(), logo: false }))
+}
+
+#[test]
+fn the_way_to_the_first_partner_is_derived_from_what_is_there() {
+    let at = |f: &Facts, n: usize| {
+        let (state, note, act) = steps(f).remove(n);
+        (state, note.is_empty(), act)
+    };
+    let mut f = no_key();
+    assert_eq!(steps(&f).iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2, 2, 2]);
+    assert_eq!((at(&f, 0).2.as_str(), at(&f, 1).2.as_str()), ("form:8", "form:7"));
+    assert_eq!((at(&f, 2), at(&f, 3)), ((2, true, String::new()), (2, true, String::new())));
+    f.open = vec![key_init(1, KeyReason::First), profile_op()];
+    assert_eq!((at(&f, 0).2.as_str(), at(&f, 1).2.as_str()), ("vote", "vote"));
+    f.open.clear();
+    f.group = vec![(1, key_init(1, KeyReason::First)), (2, profile_op())];
+    let (_, line, act) = steps(&f).remove(0);
+    assert_eq!((line.as_str(), act.as_str()), ("Key being created - missing: bob, carol", "dao"));
+    if let Some(b) = f.book.as_mut() {
+        b.key = Some(hex(1));
+    }
+    f.group.push((3, key_set()));
+    let all = steps(&f);
+    assert_eq!(all.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 0, 1, 2]);
+    assert_eq!(all[2].1, "The seats sign it by themselves - 1 online, 2 needed", "no seat is named: who signed is not known");
+    if let Some(b) = f.book.as_mut() {
+        b.card = true;
+    }
+    assert_eq!(at(&f, 3), (1, false, "link".into()));
+    f.mode = Some(ModeValue::Paused);
+    assert_eq!(steps(&f)[3].1, "Paused - nothing is sent");
+    f.mode = Some(ModeValue::Off);
+    assert!(steps(&f).is_empty());
+    assert!(steps(&Facts::default()).is_empty(), "nothing is known yet");
+}
+
+#[test]
+fn a_partner_on_the_way_is_the_next_step_and_an_active_one_ends_the_list() {
+    use ContactState as C;
+    let group = || vec![profile_op(), key_set()];
+    let last = |f: &Facts| steps(f).pop().map(|(_, note, act)| (note, act)).unwrap_or_default();
+    let mut d = draft("d1", "Lighthouse");
+    let f = facts(vec![], vec![d.clone()], group());
+    assert_eq!(last(&f), ("Compare the number and propose: Lighthouse".into(), "pick:d1".into()));
+    d.common.clear();
+    let mut f = facts(vec![], vec![d], group());
+    assert_eq!(last(&f), ("Lighthouse - No common relay".into(), "pick:d1".into()));
+    f.open = vec![contact_op(PEER, 1, 3, "Lighthouse")];
+    assert_eq!(last(&f).1, "vote");
+    for (s, note) in [(C::Settling, "Harbour - Decided - not final yet"), (C::WaitingPartner, "Harbour - Waiting for the partner's approval")] {
+        assert_eq!(last(&facts(vec![contact(PEER, "Harbour", s)], vec![], group())), (note.into(), format!("pick:{PEER}")));
+    }
+    for s in [C::Active, C::VerifyAgain, C::Relink, C::EndedByPartner, C::Separated] {
+        let mut f = facts(vec![contact(PEER, "Harbour", s)], vec![], group());
+        assert!(steps(&f).is_empty(), "{s:?}");
+        if let Some(b) = f.book.as_mut() {
+            b.card = false;
+        }
+        assert_eq!(steps(&f).len(), 1, "only what is missing again");
+    }
+}
+
+#[test]
+fn a_typed_number_is_named_for_what_it_is() {
+    let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
+    c.new_fingerprints = [3, 4].map(|n| fingerprint(&hex(n))).to_vec();
+    c.our_fingerprint = Some(fingerprint(&hex(9)));
+    let mut st = state(facts(vec![c], vec![draft("d1", "Mill")], vec![]));
+    for (about, n, want) in [
+        (PEER, 3, ("Matches the partner's key", true)),
+        (PEER, 4, ("Matches the partner's key", true)),
+        (PEER, 2, ("That is the number of its previous key", false)),
+        (PEER, 1, ("That is our own number", false)),
+        (PEER, 9, ("That is our own number", false)),
+        (PEER, 7, ("Matches no number of this partner", false)),
+        ("d1", 3, ("Matches the partner's key", true)),
+        ("d1", 2, ("Matches no number of this partner", false)),
+    ] {
+        st.about = about.into();
+        let (line, fits) = st.fit(&fingerprint(&hex(n)).replace(' ', "-"));
+        assert_eq!((line.as_str(), fits), want, "{about} {n}");
+    }
+    assert_eq!(st.fit("123"), (String::new(), false), "still being typed");
+}
+
+#[test]
+fn every_state_of_a_message_has_its_step() {
+    use MessageState as S;
+    let mut st = state(facts(vec![], vec![], vec![]));
+    let mut show = |m: MessageView| {
+        st.spots[INBOX].item = Some(m);
+        let (stages, next, _) = st.progress();
+        (stages.iter().map(|s| s.state).collect::<Vec<_>>(), next)
+    };
+    for (s, marks, next) in [
+        (S::Proposed, vec![1, 2, 2, 2, 2], ""),
+        (S::Settling, vec![0, 1, 2, 2, 2], "Goes out by itself once the decision is final"),
+        (S::Signing, vec![0, 0, 1, 2, 2], "Goes on once enough seats are online"),
+        (S::Sending, vec![0, 0, 0, 1, 2], "Sent again until the partner confirms it"),
+        (S::Delivered, vec![0, 0, 0, 0, 0], ""),
+        (S::Held, vec![0, 0, 3, 2], "Goes on once Diplomacy is resumed"),
+        (S::Cancelled, vec![], "Is not sent any more"),
+        (S::Received, vec![], ""),
+    ] {
+        assert_eq!(show(ours(1, s, "a")), (marks, next), "{s:?}");
+    }
+    // only a receipt makes it delivered, however long it is under way
+    let mut late = ours(1, S::Sending, "a");
+    late.unconfirmed_since = Some(1);
+    assert_eq!(show(late).0, [0, 0, 0, 1, 2]);
+    // a dead connection stops it where it stands
+    for (s, marks) in [(S::Settling, vec![0, 3, 2, 2, 2]), (S::Signing, vec![0, 0, 3, 2, 2])] {
+        let mut m = ours(1, s, "a");
+        m.waits = vec![WaitView { why: WaitReason::Relink, seats: vec![], secs: None }];
+        assert_eq!(show(m), (marks, ""));
+    }
+}
+
+#[test]
+fn the_most_urgent_reason_comes_first() {
+    use WaitReason as W;
+    let wait = |why| WaitView { why, seats: vec![], secs: None };
+    let mut f = facts(vec![], vec![], vec![]);
+    f.mode = Some(ModeValue::Paused);
+    if let Some(b) = f.book.as_mut() {
+        b.waits = [W::Heads, W::Behind, W::Relay].map(wait).to_vec();
+    }
+    let mut st = state(f);
+    st.spots[INBOX].list = Some(MessagesView { synced: false, ..page(vec![], 0, 1) });
+    let l = Lexicon::en();
+    assert_eq!(st.hints(), [l.dp_paused, l.dp_w_relay, l.dp_w_behind, l.dp_w_heads, l.cs_unsynced]);
+    // a message says only what is not said above it
+    let mut m = ours(1, MessageState::Signing, "a");
+    m.waits = vec![wait(W::Relay)];
+    st.spots[INBOX].item = Some(m.clone());
+    assert!(st.progress().2.is_empty());
+    m.waits = vec![wait(W::Fork)];
+    st.spots[INBOX].item = Some(m);
+    assert_eq!(st.progress().2, [l.dp_w_fork]);
 }

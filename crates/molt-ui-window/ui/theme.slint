@@ -2808,6 +2808,44 @@ export global Strings {
     in property <string> dp-t-purge;
     in property <string> dp-n-new-key;
     in property <string> dp-n-unsent;
+    in property <string> dp-step-key;
+    in property <string> dp-step-card;
+    in property <string> dp-step-partner;
+    in property <string> dp-step-done;
+    in property <string> dp-step-next;
+    in property <string> dp-step-later;
+    in property <string> dp-step-voting;
+    in property <string> dp-step-card-note;
+    in property <string> dp-step-draft;
+    in property <string> dp-step-link;
+    in property <string> dp-to-vote;
+    in property <string> dp-progress;
+    in property <string> dp-show-partner;
+    in property <string> dp-profile-set;
+    in property <string> dp-sec-identity;
+    in property <string> dp-sec-admin;
+    in property <string> dp-fp-before;
+    in property <string> dp-fp-new-of;
+    in property <string> dp-fp-changed;
+    in property <string> dp-fp-fits;
+    in property <string> dp-fp-is-before;
+    in property <string> dp-fp-is-ours;
+    in property <string> dp-fp-wrong;
+    in property <string> dp-changed;
+    in property <string> dp-sg-vote;
+    in property <string> dp-sg-final;
+    in property <string> dp-sg-signed;
+    in property <string> dp-sg-sent;
+    in property <string> dp-sg-now;
+    in property <string> dp-sg-stopped;
+    in property <string> dp-nx-final;
+    in property <string> dp-nx-sign;
+    in property <string> dp-nx-seats;
+    in property <string> dp-nx-sending;
+    in property <string> dp-nx-held;
+    in property <string> dp-nx-cancelled;
+    in property <string> dp-more-hints;
+    in property <string> dp-fewer-hints;
 }
 
 export global Board {
@@ -3282,6 +3320,23 @@ export struct DiplomacySeat {
     tone: int,
 }
 
+// A step of one of our messages.
+export struct DiplomacyStage {
+    label: string,
+    state: int, // 0 done · 1 now · 2 later · 3 stopped
+}
+
+// A milestone on the way to the first partner.
+export struct DiplomacyStep {
+    title: string,
+    note: string,
+    state: int, // 0 done · 1 next · 2 later
+    label: string, // its action ("" = none)
+    act: string,
+    alt-label: string,
+    alt-act: string,
+}
+
 export global Diplomacy {
     // this build offers the feature in the feature lists
     in-out property <bool> offered;
@@ -3304,8 +3359,11 @@ export global Diplomacy {
     in-out property <bool> writable; // some partner takes a message now
     // decided, not final yet: the titles
     in-out property <[string]> settling;
-    // what this seat, and the next key, wait for by design
-    in-out property <[string]> waits;
+    // why nothing moves, the most urgent first
+    in-out property <[string]> hints;
+    in-out property <string> more-hints;
+    in-out property <bool> hints-open;
+    // what the next key waits for by design
     in-out property <[string]> key-waits;
 
     // ---- the list: what is asked for ----
@@ -3332,6 +3390,9 @@ export global Diplomacy {
     in-out property <string> trouble; // why it is not shown
     in-out property <DiplomacyRow> item;
     in-out property <string> by;
+    in-out property <[DiplomacyStage]> stages; // of one of ours still on its way or there
+    in-out property <string> next; // what happens now
+    in-out property <[string]> item-waits; // what it alone waits for
     in-out property <string> answers; // the message it answers, "" = none
     in-out property <string> text;
     in-out property <string> json;
@@ -3346,6 +3407,7 @@ export global Diplomacy {
     in-out property <int> tab; // 0 partners · 1 our DAO
     in-out property <[DiplomacyContactRow]> contacts;
     in-out property <string> setup; // what is missing before a partner can be met
+    in-out property <[DiplomacyStep]> steps; // to the first partner, none once met
     in-out property <string> links;
     in-out property <length> book-y;
     in-out property <length> partner-y;
@@ -3356,6 +3418,7 @@ export global Diplomacy {
     in-out property <bool> claims-hidden-chars;
     in-out property <[DiplomacyPrint]> prints;
     in-out property <[string]> notes;
+    in-out property <[string]> limit-notes;
     in-out property <string> relays;
     in-out property <bool> no-relay;
     in-out property <string> limit;
@@ -3389,6 +3452,9 @@ export global Diplomacy {
     in-out property <bool> form-answered; // the message has a decided reply
     in-out property <string> form-name;
     in-out property <string> form-print;
+    in-out property <string> form-fit; // what the typed number is
+    in-out property <bool> form-fits;
+    in-out property <string> form-note; // changed under the dialog
     in-out property <string> form-text;
     in-out property <string> form-json;
     in-out property <string> form-number;
@@ -3416,4 +3482,6 @@ export global Diplomacy {
     callback make-link();
     callback close-link();
     callback set-mode(int /* 1 on · 2 paused */);
+    callback step(string /* a milestone's action */);
+    callback print-typed();
 }

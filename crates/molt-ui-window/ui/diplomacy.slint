@@ -4,7 +4,7 @@
 // book and the DAO key. What a partner wrote is plain text here, marked as
 // from outside, never markup or a link.
 
-import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow } from "theme.slint";
+import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyStep } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
@@ -116,6 +116,82 @@ component Row inherits Rectangle {
     }
 }
 
+// Why nothing moves: the most urgent reason, the others on demand.
+component Hints inherits VerticalLayout {
+    spacing: 4px;
+    for t[i] in Diplomacy.hints: VerticalLayout {
+        if i == 0 || Diplomacy.hints-open: Banner { text: t; }
+    }
+    if Diplomacy.hints.length > 1: HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: Diplomacy.hints-open ? Strings.dp-fewer-hints : Diplomacy.more-hints;
+            clicked => { Diplomacy.hints-open = !Diplomacy.hints-open; }
+        }
+    }
+}
+
+component Stages inherits HorizontalLayout {
+    alignment: start;
+    spacing: 6px;
+    for s[i] in Diplomacy.stages: HorizontalLayout {
+        spacing: 6px;
+        if i > 0: Cell { text: "→"; }
+        Text {
+            text: (s.state == 0 ? "✓ " : s.state == 1 ? "● " : s.state == 3 ? "✕ " : "○ ") + s.label;
+            color: s.state == 0 ? Theme.good : s.state == 1 ? Theme.text : s.state == 3 ? Theme.bad : Theme.faint;
+            font-size: Theme.fs-cap;
+            font-weight: s.state == 1 || s.state == 3 ? 700 : 400;
+            accessible-label: s.label + ": " + (s.state == 0 ? Strings.dp-step-done : s.state == 1 ? Strings.dp-sg-now : s.state == 3 ? Strings.dp-sg-stopped : Strings.dp-step-later);
+        }
+    }
+}
+
+// The way to the first partner, with what can be done now.
+component SetupList inherits VerticalLayout {
+    in property <bool> links: true; // the buttons for a link are not beside it
+    padding: 12px;
+    spacing: 10px;
+    for s in Diplomacy.steps: HorizontalLayout {
+        spacing: 10px;
+        Text {
+            width: 16px * Theme.ui-scale;
+            text: s.state == 0 ? "✓" : s.state == 1 ? "●" : "○";
+            font-family: "DejaVu Sans Mono";
+            color: s.state == 0 ? Theme.good : s.state == 1 ? Theme.accent : Theme.faint;
+            font-size: Theme.fs-body;
+            vertical-alignment: center;
+            accessible-label: s.title + ": " + (s.state == 0 ? Strings.dp-step-done : s.state == 1 ? Strings.dp-step-next : Strings.dp-step-later);
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: s.title;
+                color: s.state == 2 ? Theme.dim : Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: s.state == 1 ? 700 : 400;
+            }
+            if s.note != "": VaultNote { text: s.note; preferred-width: 0px; }
+        }
+        if s.label != "" && (root.links || s.act != "link"): VerticalLayout {
+            alignment: center;
+            AppButton {
+                label: s.label;
+                primary: s.state == 1;
+                clicked => { Diplomacy.step(s.act); }
+            }
+        }
+        if s.alt-label != "" && root.links: VerticalLayout {
+            alignment: center;
+            AppButton {
+                label: s.alt-label;
+                clicked => { Diplomacy.step(s.alt-act); }
+            }
+        }
+    }
+}
+
 component Details inherits VerticalLayout {
     callback approve(int);
     callback decline(int);
@@ -142,6 +218,9 @@ component Details inherits VerticalLayout {
             text: Diplomacy.by == "" ? Diplomacy.item.at : Diplomacy.item.at + " · " + Diplomacy.by;
         }
     }
+    if Diplomacy.stages.length > 0: Stages { }
+    if Diplomacy.next != "": VaultNote { text: Diplomacy.next; }
+    for t in Diplomacy.item-waits: Banner { text: t; font-size: Theme.fs-cap; }
     HorizontalLayout {
         alignment: start;
         spacing: 8px;
@@ -217,9 +296,7 @@ component MessagesPane inherits VerticalLayout {
             }
         }
     }
-    if Diplomacy.mode == 2: Banner { text: Strings.dp-paused; }
-    for t in Diplomacy.waits: Banner { text: t; }
-    if !Diplomacy.synced: Banner { text: Strings.cs-unsynced; }
+    Hints { }
     HorizontalLayout {
         spacing: 8px;
         AppField {
@@ -276,15 +353,18 @@ component MessagesPane inherits VerticalLayout {
                     Head { width: Cols.state; text: Strings.cs-col-state; }
                 }
                 Rectangle { height: Theme.border-w; background: Theme.line; }
-                if Diplomacy.loaded && Diplomacy.rows.length == 0: VerticalLayout {
-                    padding: 12px;
-                    VaultNote { text: Strings.cs-empty; }
-                }
                 Kept {
                     vertical-stretch: 1;
                     at <=> Diplomacy.list-y;
                     init => { Diplomacy.list-room = self.height; }
                     changed height => { Diplomacy.list-room = self.height; }
+                    if Diplomacy.loaded && Diplomacy.rows.length == 0: VerticalLayout {
+                        if Diplomacy.steps.length == 0 || Diplomacy.history: VerticalLayout {
+                            padding: 12px;
+                            VaultNote { text: Strings.cs-empty; }
+                        }
+                        if Diplomacy.steps.length > 0 && !Diplomacy.history: SetupList { }
+                    }
                     for r in Diplomacy.rows: Row {
                         r: r;
                         selected: r.id == Diplomacy.selected;
@@ -424,6 +504,37 @@ component CurrentNumber inherits OurNumber {
     hint: Strings.dp-fp-tell;
 }
 
+component Heading inherits Text {
+    color: Theme.text;
+    font-size: Theme.fs-body;
+    font-weight: 700;
+}
+
+component Administration inherits VerticalLayout {
+    spacing: 10px;
+    Rectangle { height: Theme.border-w; background: Theme.line; }
+    Heading { text: Strings.dp-sec-admin; }
+    if Diplomacy.limit != "": VaultNote { text: Strings.dp-limit + ": " + Diplomacy.limit; }
+    for n in Diplomacy.limit-notes: Banner { text: n; font-size: Theme.fs-cap; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if Diplomacy.can-limit: AppButton {
+            label: Strings.dp-limit;
+            clicked => { Diplomacy.open-form(4, Diplomacy.partner.id); }
+        }
+        if Diplomacy.can-end && !Diplomacy.many-prints: AppButton {
+            label: Strings.dp-end;
+            primary: Diplomacy.must-end;
+            clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
+        }
+        if Diplomacy.can-purge: AppButton {
+            label: Strings.dp-delete;
+            clicked => { Diplomacy.open-form(6, Diplomacy.partner.id); }
+        }
+    }
+}
+
 component PartnerDetails inherits VerticalLayout {
     callback copy(string);
     spacing: 10px;
@@ -466,20 +577,10 @@ component PartnerDetails inherits VerticalLayout {
             label: Strings.dp-history;
             clicked => { Diplomacy.open-history(Diplomacy.partner.id, ""); }
         }
-        if Diplomacy.can-limit: AppButton {
-            label: Strings.dp-limit;
-            clicked => { Diplomacy.open-form(4, Diplomacy.partner.id); }
-        }
-        if Diplomacy.can-end && !Diplomacy.many-prints: AppButton {
-            label: Strings.dp-end;
-            primary: Diplomacy.must-end;
-            clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
-        }
-        if Diplomacy.can-purge: AppButton {
-            label: Strings.dp-delete;
-            clicked => { Diplomacy.open-form(6, Diplomacy.partner.id); }
-        }
     }
+    for n in Diplomacy.notes: Banner { text: n; font-size: Theme.fs-cap; }
+    Rectangle { height: Theme.border-w; background: Theme.line; }
+    Heading { text: Strings.dp-sec-identity; }
     if Diplomacy.many-prints: Banner { text: Strings.dp-fp-many; }
     for p in Diplomacy.prints: VerticalLayout {
         spacing: 2px;
@@ -508,9 +609,8 @@ component PartnerDetails inherits VerticalLayout {
         hint: Diplomacy.read-out-why;
         copy(text) => { root.copy(text); }
     }
-    if Diplomacy.limit != "": VaultNote { text: Strings.dp-limit + ": " + Diplomacy.limit; }
-    for n in Diplomacy.notes: Banner { text: n; font-size: Theme.fs-cap; }
     if Diplomacy.relays != "": VaultNote { text: Strings.dp-relays + ":\n" + Diplomacy.relays; }
+    if !Diplomacy.partner.draft: Administration { }
 }
 
 component PartnersPane inherits VerticalLayout {
@@ -531,7 +631,6 @@ component PartnersPane inherits VerticalLayout {
         }
         if Diplomacy.links != "": Cell { text: Diplomacy.links; }
     }
-    if Diplomacy.setup != "": Banner { text: Diplomacy.setup; }
     book := Rectangle {
         vertical-stretch: 1;
         property <length> grip: 10px;
@@ -547,7 +646,8 @@ component PartnersPane inherits VerticalLayout {
             height: book.list-h;
             Kept {
                 at <=> Diplomacy.book-y;
-                if Diplomacy.contacts.length == 0: VerticalLayout {
+                if Diplomacy.steps.length > 0: SetupList { links: false; }
+                if Diplomacy.contacts.length == 0 && Diplomacy.steps.length == 0: VerticalLayout {
                     padding: 12px;
                     VaultNote { text: Strings.dp-no-partners; }
                 }
@@ -582,12 +682,7 @@ component PartnersPane inherits VerticalLayout {
 component Section inherits VerticalLayout {
     in property <string> title;
     spacing: 8px;
-    Text {
-        text: root.title;
-        color: Theme.text;
-        font-size: Theme.fs-body;
-        font-weight: 700;
-    }
+    Heading { text: root.title; }
     @children
 }
 
@@ -716,8 +811,7 @@ component BookPane inherits VerticalLayout {
             }
         }
     }
-    if Diplomacy.mode == 2: Banner { text: Strings.dp-paused; }
-    for t in Diplomacy.waits: Banner { text: t; }
+    Hints { }
     DiplomacySettling { }
     if Diplomacy.tab == 0: PartnersPane {
         vertical-stretch: 1;
@@ -791,8 +885,16 @@ export component DiplomacyDialogs inherits Rectangle {
             AppField {
                 text <=> Diplomacy.form-print;
                 init => { if (dlg.f == 3) { self.focus-input(); } }
+                edited => { Diplomacy.print-typed(); }
                 accepted => { dlg.confirm-from-field(); }
             }
+            if Diplomacy.form-fit != "": Text {
+                text: (Diplomacy.form-fits ? "✓ " : "✕ ") + Diplomacy.form-fit;
+                color: Diplomacy.form-fits ? Theme.good : Theme.bad;
+                font-size: Theme.fs-cap;
+                wrap: word-wrap;
+            }
+            if Diplomacy.form-note != "": Banner { text: Diplomacy.form-note; font-size: Theme.fs-cap; }
         }
         if dlg.f == 4: Labeled {
             label: Strings.dp-limit-kb;
