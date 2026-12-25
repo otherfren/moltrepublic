@@ -29,7 +29,7 @@ use crate::models::{
     workspace_item_eq,
 };
 use crate::net_tor::{net_health_pill, tor_test_detail, tor_test_tone, tor_verdict_copy_for};
-use crate::settings::{apply_settings_fields, check_warning, settings_draft_differs};
+use crate::settings::{apply_settings_fields, check_warning, form_is_due};
 use crate::surfaces::{
     chain_row, files_row_visible, gather_surfaces, page_of, page_slice, to_decided_row,
     to_proposal_row, ChatUiState,
@@ -493,8 +493,7 @@ pub(crate) async fn publish_ui_state(wallet: &WalletHandle, weak: &slint::Weak<A
 }
 
 /// Read the shared session and push it into the Slint properties on the UI
-/// thread. `last_settings` remembers the previously applied settings so the
-/// draft form is only refreshed when they really changed.
+/// thread. `last_settings` keeps the settings as applied.
 pub(crate) async fn push_session(
     wallet: &WalletHandle,
     weak: &slint::Weak<AppWindow>,
@@ -534,31 +533,19 @@ pub(crate) async fn push_session(
             tracing::debug!(from = %before, to = %st.workspace, gen = st.generation, "ui: workspace switch");
         }
     }
-    let (changed, prev) = {
-        // POISON-TOLERANT, like every other lock site here. A panic in some
-        // other callback must not stop the live mirror for the rest of the
-        // session: this cache only decides whether the settings FORM is
-        // refreshed, and reading a possibly-stale copy is a redraw, while
-        // panicking here ends the task that redraws anything at all.
-        let mut last = last_settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = last.clone();
-        let changed = prev.as_ref() != Some(&sv.settings);
-        if changed {
-            *last = Some(sv.settings.clone());
-        }
-        (changed, prev)
-    };
+    // POISON-TOLERANT, like every other lock site here: a panic in some other
+    // callback must not end the task that redraws anything at all.
+    *last_settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sv.settings.clone());
     let weak2 = weak.clone();
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
             // Draft protection: a settings change arriving while the user has
             // unsaved edits open (an external config reload, an MCP save) must
-            // not wipe what they typed. The notice/leave-guard tells them; the
-            // draft stays until they Save or discard.
-            let editing = ui.get_screen() == AppScreen::Settings
-                && prev.is_some_and(|p| settings_draft_differs(&p, &ui));
-            apply_session(&ui, &sv, changed && !editing, &chat_ui_for_apply);
+            // not wipe what they typed; the draft stays until they Save or
+            // discard.
+            let due = form_is_due(&ui, &sv.settings);
+            apply_session(&ui, &sv, due, &chat_ui_for_apply);
         }
     });
     // gui_over_mcp.md: publish what this pass rendered (queued behind the

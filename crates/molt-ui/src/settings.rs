@@ -4,16 +4,18 @@
 //! dirty check behind the leave guard, the MiB quota rendering and the
 //! ordered three-door save.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use molt_core::{Command, SessionSettings};
 use molt_engine::WalletHandle;
+use slint::ComponentHandle as _;
 use tokio::runtime::Handle;
 
 use crate::alerts::{sound_index, sound_name};
 use crate::i18n::error_toast;
 use crate::net_tor::{mode_index, mode_name, net_index, net_name};
-use crate::AppWindow;
+use crate::{AppScreen, AppWindow};
 
 /// The directory the workspace-folder browse dialog should start in, given
 /// the modal's hand-editable draft: the draft — its leading `~` expanded the
@@ -220,44 +222,124 @@ pub(crate) const NOT_OF_THE_FORM: [&str; 13] = [
     "wiki_agent_search", "wiki_semantic", "wiki_model_dir",
 ];
 
-/// What `draft` changes of `live`.
-fn draft_patch(live: &SessionSettings, draft: &SessionSettings) -> serde_json::Value {
-    let fields = |s: &SessionSettings| match serde_json::to_value(s) {
-        Ok(serde_json::Value::Object(m)) => m,
-        _ => serde_json::Map::new(),
-    };
-    let (old, mut new) = (fields(live), fields(draft));
-    // a save without a change is a save too: the port stays in
-    new.retain(|k, v| k == "mcp_port" || (old.get(k) != Some(v) && !NOT_OF_THE_FORM.contains(&k.as_str())));
-    // the secrets do not serialize
-    for (name, old, now) in [
-        ("mcp_token", &live.mcp_token, &draft.mcp_token),
-        ("mcp_read_token", &live.mcp_read_token, &draft.mcp_read_token),
-        ("mcp_check_token", &live.mcp_check_token, &draft.mcp_check_token),
-        ("s3_secret_key", &live.s3_secret_key, &draft.s3_secret_key),
-    ] {
-        if old != now {
-            new.insert(name.to_string(), now.as_str().into());
-        }
-    }
-    serde_json::Value::Object(new)
+/// What the form was filled from, and how it showed that: what differs from
+/// `shown` is a member's edit.
+#[derive(Clone)]
+pub(crate) struct Loaded {
+    from: SessionSettings,
+    shown: SessionSettings,
 }
 
-/// Saves the settings draft with ONE command: the engine checks all of it
-/// before any of it holds.
+impl Loaded {
+    pub(crate) fn shown(&self) -> &SessionSettings {
+        &self.shown
+    }
+}
+
+thread_local! {
+    /// Of the window beside it.
+    static LOADED: RefCell<Option<(slint::Weak<AppWindow>, Loaded)>> = const { RefCell::new(None) };
+}
+
+fn set_loaded(ui: &AppWindow, l: Loaded) {
+    LOADED.with(|c| *c.borrow_mut() = Some((ui.as_weak(), l)));
+}
+
+fn filled(ui: &AppWindow) -> Option<Loaded> {
+    let same = |w: &slint::Weak<AppWindow>| w.upgrade().is_some_and(|w| std::ptr::eq(w.window(), ui.window()));
+    LOADED.with(|c| c.borrow().as_ref().filter(|(w, _)| same(w)).map(|(_, l)| l.clone()))
+}
+
+/// What the form of `ui` was filled with; the defaults before the first time.
+pub(crate) fn loaded(ui: &AppWindow) -> Loaded {
+    filled(ui).unwrap_or_else(|| Loaded { from: SessionSettings::default(), shown: SessionSettings::default() })
+}
+
+/// The settings by name, the secrets included, which do not serialize.
+fn fields(s: &SessionSettings) -> serde_json::Map<String, serde_json::Value> {
+    let Ok(serde_json::Value::Object(mut m)) = serde_json::to_value(s) else { return serde_json::Map::new() };
+    for (name, secret) in [
+        ("mcp_token", &s.mcp_token),
+        ("mcp_read_token", &s.mcp_read_token),
+        ("mcp_check_token", &s.mcp_check_token),
+        ("s3_secret_key", &s.s3_secret_key),
+        ("wallet_daemon_login", &s.wallet_daemon_login),
+    ] {
+        m.insert(name.to_string(), secret.as_str().into());
+    }
+    m
+}
+
+/// The member's edits in `draft`.
+fn edits(shown: &SessionSettings, draft: &SessionSettings) -> serde_json::Map<String, serde_json::Value> {
+    let (old, mut new) = (fields(shown), fields(draft));
+    new.retain(|k, v| old.get(k) != Some(v) && !NOT_OF_THE_FORM.contains(&k.as_str()));
+    new
+}
+
+/// Whether the form of `ui` holds unsaved edits.
+pub(crate) fn form_edited(ui: &AppWindow) -> bool {
+    filled(ui).is_some_and(|l| settings_draft_differs(&l.shown, ui))
+}
+
+/// Whether the form is to be filled with `live`: it changed, and no edit
+/// would be lost. An edit that is saved is none any more.
+pub(crate) fn form_is_due(ui: &AppWindow, live: &SessionSettings) -> bool {
+    let Some(mut l) = filled(ui) else { return true };
+    if ui.get_screen() == AppScreen::Settings {
+        let now = fields(live);
+        let mut landed = edits(&l.shown, &read_settings_draft(ui, &l.shown));
+        landed.retain(|k, v| now.get(k) == Some(v));
+        if !landed.is_empty() {
+            for s in [&mut l.from, &mut l.shown] {
+                let mut all = fields(s);
+                all.extend(landed.clone());
+                if let Ok(with) = serde_json::from_value(all.into()) {
+                    *s = with;
+                }
+            }
+            set_loaded(ui, l.clone());
+        }
+        if form_edited(ui) {
+            return false;
+        }
+    }
+    l.from != *live
+}
+
+/// Saves the member's edits with ONE command: the engine checks all of it
+/// before any of it holds. One that was changed elsewhere since the form was
+/// filled refuses the save.
 pub(crate) async fn save_draft(
     w: &WalletHandle,
     wake: String,
+    loaded: &Loaded,
     mut settings: SessionSettings,
 ) -> Result<(), molt_core::MoltError> {
-    settings.poke_wake_command = wake.trim().to_string();
+    if wake != loaded.shown.poke_wake_command {
+        settings.poke_wake_command = wake.trim().to_string();
+    }
     let live = match w.execute(Command::ReadSession).await? {
-        molt_core::Reply::Session(s) => s.settings,
+        molt_core::Reply::Session(s) => fields(&s.settings),
         _ => return Err(molt_core::MoltError::Engine("no session".to_string())),
     };
-    w.execute(Command::PatchSettings { patch: draft_patch(&live, &settings) }).await?;
+    let mut patch = edits(&loaded.shown, &settings);
+    patch.retain(|k, v| live.get(k) != Some(v));
+    let from = fields(&loaded.from);
+    let both: Vec<&str> = patch.keys().filter(|k| live.get(*k) != from.get(*k)).map(String::as_str).collect();
+    if !both.is_empty() {
+        return Err(molt_core::MoltError::Settings(format!("{CHANGED_ELSEWHERE}{}", both.join(", "))));
+    }
+    if patch.is_empty() {
+        // a save without a change is answered like any other
+        patch.extend(live.get_key_value("mcp_port").map(|(k, v)| (k.clone(), v.clone())));
+    }
+    w.execute(Command::PatchSettings { patch: patch.into() }).await?;
     Ok(())
 }
+
+/// The refusal of [`save_draft`]; the names follow.
+pub(crate) const CHANGED_ELSEWHERE: &str = "nothing saved, changed elsewhere meanwhile: ";
 
 /// [`save_draft`] fire-and-forget, an error as a toast.
 pub(crate) fn issue_draft(
@@ -265,12 +347,13 @@ pub(crate) fn issue_draft(
     wallet: &WalletHandle,
     weak: &slint::Weak<AppWindow>,
     wake: String,
+    loaded: Loaded,
     settings: SessionSettings,
 ) {
     let w = wallet.clone();
     let weak = weak.clone();
     rt.spawn(async move {
-        if let Err(e) = save_draft(&w, wake, settings).await {
+        if let Err(e) = save_draft(&w, wake, &loaded, settings).await {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.invoke_show_toast_error(error_toast(&ui, &e));
@@ -325,6 +408,7 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_network_index(net_index(&s.anonymity));
     ui.set_cfg_tor_mode_index(mode_index(&s.tor_mode));
     ui.set_cfg_tor_port(s.tor_port as i32);
+    set_loaded(ui, Loaded { from: s.clone(), shown: read_settings_draft(ui, s) });
 }
 
 /// Why the checker of client texts gets nothing now; "" = it does.

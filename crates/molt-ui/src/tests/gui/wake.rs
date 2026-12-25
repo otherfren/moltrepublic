@@ -13,7 +13,7 @@ pub(super) struct Node {
 }
 
 impl Node {
-    fn mirror(&self, rt: &tokio::runtime::Runtime) {
+    pub(super) fn mirror(&self, rt: &tokio::runtime::Runtime) {
         rt.block_on(mirror(&self.w, &self.ui, &self.last, &self.chat_ui));
     }
 

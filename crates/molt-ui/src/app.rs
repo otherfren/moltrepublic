@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use crate::i18n::error_toast;
 use crate::mirror::{push_surfaces, spawn_mirror};
 use crate::net_tor::tor_mode_enabled;
-use crate::settings::issue_draft;
+use crate::settings::{issue_draft, Loaded};
 use crate::surfaces::ChatUiState;
 use crate::wiki_bridge::{
     wire_patch_view, wire_wiki, wire_wiki_draft, wire_wiki_export,
@@ -139,9 +139,7 @@ pub fn run_app(
     // may repeat, the workspace id disambiguates (the same DAO opened twice
     // locally is a supported setup).
 
-    // The previously applied session settings: the mirror uses it to refresh
-    // the settings draft only on real changes, the leave-guard to detect a
-    // dirty draft.
+    // The session settings as last applied.
     let last_settings: Arc<Mutex<Option<SessionSettings>>> = Arc::new(Mutex::new(None));
 
     // Chat-bus UI state (selected channel, proposal
@@ -247,8 +245,8 @@ impl Ctx {
     }
 
     /// [`issue_draft`]: the settings draft in one command.
-    pub(crate) fn issue_draft(&self, wake: String, settings: SessionSettings) {
-        issue_draft(&self.rt, &self.wallet, &self.weak, wake, settings);
+    pub(crate) fn issue_draft(&self, wake: String, loaded: Loaded, settings: SessionSettings) {
+        issue_draft(&self.rt, &self.wallet, &self.weak, wake, loaded, settings);
     }
 
     /// Re-read and re-push the surfaces after a UI-local change the engine

@@ -2,6 +2,8 @@
 //! The check of client texts in the window: its settings, how a text stands,
 //! and the member's word, which no MCP key can give.
 
+use serde_json::json;
+
 use molt_core::check::CheckState;
 use molt_core::consulate::view::{Direction, ItemState, Tile};
 
@@ -9,7 +11,7 @@ use super::super::consulate::{id, item_row, list};
 use super::consulate::{land, only_list, screen, with_item};
 use super::wake::wake_node;
 use super::*;
-use crate::settings::{apply_settings_fields, check_warning, read_settings_draft, save_draft, settings_draft_differs};
+use crate::settings::{apply_settings_fields, check_warning, loaded, read_settings_draft, save_draft, settings_draft_differs};
 use crate::Consulate;
 
 type Handle = i_slint_backend_testing::ElementHandle;
@@ -232,7 +234,7 @@ fn a_save_carries_the_check() {
     ui.set_cfg_consulate_check_command("/srv/check.sh".into());
     ui.set_cfg_mcp_check_token("a-key-of-its-own".into());
     assert!(settings_draft_differs(&stored, ui));
-    rt.block_on(save_draft(&node.w, String::new(), read_settings_draft(ui, &stored))).expect("saved");
+    rt.block_on(save_draft(&node.w, String::new(), &loaded(ui), read_settings_draft(ui, &stored))).expect("saved");
     let now = settings();
     assert_eq!(
         (now.consulate_check, now.consulate_check_command.as_str(), now.mcp_check_token.as_str()),
@@ -258,10 +260,10 @@ fn a_refused_save_leaves_the_check_as_it_was() {
     ui.set_cfg_mcp_token("a-new-key".into());
     ui.set_cfg_poke_enabled(!stored.poke_enabled);
     let twolines = "one\ntwo".to_string();
-    rt.block_on(save_draft(&node.w, twolines, read_settings_draft(ui, &stored))).expect_err("no command");
+    rt.block_on(save_draft(&node.w, twolines, &loaded(ui), read_settings_draft(ui, &stored))).expect_err("no command");
     assert_eq!(settings(), stored);
     ui.set_cfg_mcp_check_token("a-new-key".into());
-    rt.block_on(save_draft(&node.w, String::new(), read_settings_draft(ui, &stored))).expect_err("no key of its own");
+    rt.block_on(save_draft(&node.w, String::new(), &loaded(ui), read_settings_draft(ui, &stored))).expect_err("no key of its own");
     assert_eq!(settings(), stored);
 }
 
@@ -434,4 +436,148 @@ fn a_toast_says_whether_it_is_a_fixed_text_and_goes_with_its_workspace() {
     o.rt.block_on(o.w.execute(Command::CloseWorkspace)).expect("closed");
     show();
     assert_eq!(toast().0, "");
+}
+
+/// The settings form in front of a real node, saved with its button.
+struct Form {
+    rt: tokio::runtime::Runtime,
+    node: super::wake::Node,
+    _tmp: tempfile::TempDir,
+}
+
+impl Form {
+    fn open(first: serde_json::Value) -> Self {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let rt = rt();
+        let guard = rt.enter();
+        let node = wake_node(tmp.path(), &rt);
+        crate::actions::settings::wire(&node.ui, &node.ctx(&rt));
+        node.ui.set_screen(AppScreen::Settings);
+        drop(guard);
+        let form = Self { rt, node, _tmp: tmp };
+        form.patch(first);
+        apply_settings_fields(&form.node.ui, &form.live());
+        form
+    }
+
+    fn live(&self) -> SessionSettings {
+        match self.rt.block_on(self.node.w.execute(Command::ReadSession)) {
+            Ok(Reply::Session(s)) => s.settings,
+            other => panic!("a session: {other:?}"),
+        }
+    }
+
+    /// From elsewhere: MCP or the file.
+    fn patch(&self, patch: serde_json::Value) {
+        self.rt.block_on(self.node.w.execute(Command::PatchSettings { patch })).expect("taken");
+        self.node.mirror(&self.rt);
+    }
+
+    fn save(&self, landed: impl Fn(&SessionSettings) -> bool) -> SessionSettings {
+        self.node.ui.invoke_save_settings();
+        for _ in 0..500 {
+            let live = self.live();
+            if landed(&live) {
+                return live;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the save did not land");
+    }
+}
+
+/// What was changed elsewhere while the form was open stays, whichever
+/// field it is.
+#[test]
+fn a_save_sends_only_what_was_edited_in_the_form() {
+    let form = Form::open(json!({ "consulate_check": false }));
+    let old = form.live();
+    form.node.ui.set_cfg_s3_bucket("mine".into());
+    form.patch(json!({
+        "consulate_check": true, "consulate_check_command": "/srv/check.sh", "mcp_check_token": "a-key-of-its-own",
+        "mcp_port": old.mcp_port + 7, "poke_wake_command": "/srv/wake.sh", "s3_max_bytes": 500_000_000,
+        "wake_on": ["poked"], "s3_secret_key": "other",
+    }));
+    let there = form.live();
+    let now = form.save(|s| s.s3_bucket == "mine");
+    assert!(now.consulate_check);
+    assert_eq!(now, SessionSettings { s3_bucket: "mine".to_string(), ..there });
+}
+
+/// A list written by hand in another order is not an edit of the form.
+#[test]
+fn a_field_the_form_shows_its_own_way_is_not_edited() {
+    let form = Form::open(json!({ "wake_on": ["board", "poked"] }));
+    form.node.ui.set_cfg_s3_bucket("mine".into());
+    form.patch(json!({ "wake_on": ["wait_due"] }));
+    assert_eq!(form.save(|s| s.s3_bucket == "mine").wake_on, ["wait_due"]);
+}
+
+/// Once the edits are saved the form shows what else changed meanwhile;
+/// until then it keeps what was typed.
+#[test]
+fn the_form_follows_once_its_edits_are_saved() {
+    let form = Form::open(json!({ "consulate_check": false }));
+    let ui = &form.node.ui;
+    let follow = || {
+        let live = form.live();
+        let due = crate::settings::form_is_due(ui, &live);
+        if due {
+            apply_settings_fields(ui, &live);
+        }
+        due
+    };
+    assert!(!follow(), "nothing new");
+    ui.set_cfg_s3_bucket("mine".into());
+    form.patch(json!({ "consulate_check": true }));
+    assert!(!follow() && !ui.get_cfg_consulate_check());
+    form.save(|s| s.s3_bucket == "mine");
+    // typed while the save ran, and the saved field changed elsewhere since
+    ui.set_cfg_s3_access("AK".into());
+    assert!(!follow());
+    form.patch(json!({ "s3_bucket": "theirs" }));
+    assert!(!follow());
+    let now = form.save(|s| s.s3_access_key == "AK");
+    assert_eq!((now.s3_bucket.as_str(), now.consulate_check), ("theirs", true));
+    assert!(follow());
+    assert_eq!((ui.get_cfg_s3_bucket().as_str(), ui.get_cfg_consulate_check()), ("theirs", true));
+    assert!(!follow());
+}
+
+/// Save without an edit is answered like any other.
+#[test]
+fn a_save_without_an_edit_changes_nothing() {
+    let form = Form::open(json!({ "consulate_check": false }));
+    form.patch(json!({ "consulate_check": true, "mcp_port": 4_711 }));
+    let there = form.live();
+    let at = loaded(&form.node.ui);
+    let draft = read_settings_draft(&form.node.ui, at.shown());
+    form.rt.block_on(save_draft(&form.node.w, String::new(), &at, draft)).expect("saved");
+    assert_eq!(form.live(), there);
+}
+
+/// Neither side wins unseen: a key revoked elsewhere stays revoked.
+#[test]
+fn a_field_changed_on_both_sides_refuses_the_save() {
+    let form = Form::open(json!({ "mcp_check_token": "a-key-of-its-own" }));
+    let ui = &form.node.ui;
+    ui.set_cfg_mcp_check_token("mine".into());
+    ui.set_cfg_s3_bucket("mine".into());
+    form.patch(json!({ "mcp_check_token": "" }));
+    let there = form.live();
+    let save = || {
+        let at = loaded(ui);
+        let draft = read_settings_draft(ui, at.shown());
+        form.rt.block_on(save_draft(&form.node.w, String::new(), &at, draft))
+    };
+    let refused = save().expect_err("both changed it");
+    assert_eq!(form.live(), there, "nothing is saved");
+    for (lang, word) in [(0, "changed elsewhere"), (1, "anderswo geändert")] {
+        let said = crate::i18n::localize_error(lang, &refused);
+        assert!(said.contains(word) && said.contains("mcp_check_token") && !said.contains("mine"), "{said}");
+    }
+    // the same on both sides is no conflict
+    ui.set_cfg_mcp_check_token("".into());
+    save().expect("saved");
+    assert_eq!(form.live(), SessionSettings { s3_bucket: "mine".to_string(), ..there });
 }

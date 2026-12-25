@@ -336,7 +336,10 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
         E::Settings(t) if t == "consulate.port: taken by mcp.port" => {
             "Einstellungen: consulate.port: von mcp.port belegt".to_string()
         }
-        E::Settings(t) => format!("Einstellungen: {t}"),
+        E::Settings(t) => match t.strip_prefix(crate::settings::CHANGED_ELSEWHERE) {
+            Some(names) => format!("Einstellungen: nichts gespeichert, inzwischen anderswo geändert: {names}"),
+            None => format!("Einstellungen: {t}"),
+        },
         E::UnknownWorkspace(w) => format!("Unbekannter Workspace `{w}`"),
         E::WorkspaceBusy(t) => format!("Workspace ist belegt: {t}"),
         E::WorkspaceEncrypted(w) => format!("Workspace `{w}` ist versiegelt - erst entsiegeln"),
