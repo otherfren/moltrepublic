@@ -13,7 +13,7 @@ use base64::Engine as _;
 use molt_core::diplomacy::{
     agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
     ContactState, ContactView, ContactsView, DiplomacyOp, DiplomacyRefusal, DraftView, History, KeyInit, KeyReason, Limit, LimitTerms, Message,
-    Mode, ModeValue, Outside, Profile, Said, StateCheck, Statement, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
+    Mode, ModeValue, Outside, Profile, Said, StateCheck, Statement, TalkView, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
 use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, MemberSecret, Side};
 use molt_core::{MoltError, Reply, Surface};
@@ -223,6 +223,11 @@ fn read_link(text: &str) -> Option<(Statement, Signed, MemberSecret)> {
     identity_verify(s.from(), stmt, &signed.sig).then_some((s, signed, MemberSecret(hex::encode(token))))
 }
 
+/// The number of the key a link was made with.
+pub fn link_fingerprint(link: &MemberSecret) -> Option<String> {
+    read_link(&link.0).map(|(s, _, _)| fingerprint(s.from()))
+}
+
 /// A statement as the signer names it.
 pub(super) fn named(kind: SignKind, s: &Statement) -> sign::Statement {
     sign::Statement { kind, reference: hash_of(&s.reference()) }
@@ -406,6 +411,19 @@ impl State {
     /// Nothing we say reaches it any more: the connection has to be made anew.
     pub(super) fn dip_relinks(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
         self.dip_lost(o, c) || self.dip_key_for(o, c).is_some_and(|(gen, _)| self.dao.cut_off(gen))
+    }
+
+    /// Whether this seat knows what the others know of our key and of the
+    /// partners' answers to it.
+    pub(super) fn dip_checked(&self) -> StateCheck {
+        let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dao.key().is_some()) else { return StateCheck::Unknown };
+        let level = !self.dao_chain_waits() && !self.chain_behind() && self.dao_key_waiting().is_none();
+        if level && self.ext_compared(o) { StateCheck::Done } else { StateCheck::Running }
+    }
+
+    /// Nobody is told to end a connection over what may only be missing here.
+    pub(super) fn dip_relink_refusal(&self) -> DiplomacyRefusal {
+        if self.dip_checked() == StateCheck::Done { DiplomacyRefusal::Relink } else { DiplomacyRefusal::StoreBehind }
     }
 
     /// The keys that sign now: the current one, and the one before for
@@ -1048,6 +1066,11 @@ impl State {
         let drafts = o.filter(|_| key.is_some()).map(|o| drafts(o)).unwrap_or_default();
         let peers = group.iter().filter(|(_, p)| p.get("op").and_then(serde_json::Value::as_str) == Some("contact"));
         let peers = peers.filter_map(|(id, p)| Some((*id, contact_of(group, p.get("peer")?.as_str()?)?)));
+        let mut unread: BTreeMap<String, usize> = BTreeMap::new();
+        for conn in o.into_iter().flat_map(|o| super::news::unread(o).filter_map(|r| o.shelf.index().inbound(r)?.said.conn())) {
+            *unread.entry(conn.to_string()).or_default() += 1;
+        }
+        let (checked, open_votes) = (self.dip_checked(), self.dip_open_votes());
         let contacts = peers
             .map(|(id, c)| {
                 let new = o.map(|o| self.dip_announced(o, &c)).unwrap_or_default();
@@ -1073,8 +1096,9 @@ impl State {
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| live && *b != limit);
                 ContactView {
                 state,
-                checked: StateCheck::Unknown,
-                talk: None,
+                // it may have answered a key this seat cannot know
+                checked: if state == ContactState::WaitingPartner && checked == StateCheck::Done && self.dao.lacks_older() { StateCheck::Unknown } else { checked },
+                talk: o.map(|o| TalkView { last: self.dip_last(o, &c.peer, &open_votes), unread: self.dip_conn(o, &c).and_then(|conn| unread.get(&conn).copied()).unwrap_or(0) }),
                 fingerprint: fingerprint(&c.pk),
                 new_fingerprints: new.iter().map(|k| fingerprint(k)).collect(),
                 knows_old_key: live && our_fingerprint.is_none() && key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
@@ -1210,7 +1234,7 @@ impl State {
         let g = self.dip_group();
         let c = g.contacts.iter().map(|(_, c)| c).find(|c| c.peer == peer).ok_or(refused(DiplomacyRefusal::Void(VoidReason::UnknownContact)))?;
         if self.dip_relinks(o, c) {
-            return Err(refused(DiplomacyRefusal::Relink));
+            return Err(refused(self.dip_relink_refusal()));
         }
         if !self.dip_open(o, c) {
             return Err(refused(DiplomacyRefusal::NotActive));

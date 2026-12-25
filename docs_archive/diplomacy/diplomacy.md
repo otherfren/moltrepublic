@@ -289,6 +289,15 @@ released like a message (1.4).
   the new one. Open links end at once. The contact says so: end the connection, then connect anew. Until
   then no message and no limit can be proposed to that partner. A message decided
   before cannot be sent; propose it again on the new connection.
+- **Only what is known is advised.** That a partner cannot learn of our new key is
+  said to end a connection only once this seat has compared its store with
+  min(m, n-1) others since it started or was away, on a chain that is level and
+  whose key block is final (`checked`: `done`). Until then it says "being
+  checked", and a message is refused as "store behind". No time passes for an
+  answer: a seat alone stays at `running`. A seat restored on another device
+  never had the older shares; that says nothing of the others. What a partner
+  said to a key that is gone does not reach it either: it shows that contact as
+  `waiting_partner` with `checked`: `unknown`, while the other seats say `relink`.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.
@@ -392,7 +401,7 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 
 | Tool | Effect |
 |---|---|
-| `diplomacy_contacts` | contacts, drafts, key, shares, switch, limits, what this seat waits for |
+| `diplomacy_contacts` | contacts with the last message and the unread ones of each, drafts, key, shares, switch, limits, what this seat waits for |
 | `diplomacy_link_create`, `diplomacy_link_import` | invitation links |
 | `diplomacy_contact_propose` | new contact; a contact's new key, name or relays |
 | `diplomacy_list`, `diplomacy_read` | inbox, outbox, history; one message |
@@ -404,36 +413,73 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 ## Window
 
 ```text
-                  │ Inbox                 4 unread  [New message]
+                  │ Inbox                 4 unread  [Propose message…]
                   │ [Search …]  [Partner ▾]  [Newest first]
 ▸ Inbox           │ Date       Partner        Message            State
   Outbox          │ 10:42      Agora          What is the …      Received
-  Proposals       │▸10:35      Northlight     Could you check …  Received
-  Contacts        │ 09:18      Meridian       We confirm the …   Received
+  Conversations   │▸10:35      Northlight     Could you check …  Received
+  Proposals       │ 09:18      Meridian       We confirm the …   Received
+  Contacts        │
                   │                              1-50 of 124  ‹ 1 / 3 ›
                   ├────────────────────────────────────────────────────
                   │ Northlight · 10:35         [History]
-                  │ From outside - not verified
+                  │ External content
                   │ Could you check the report by Friday?
-                  │                              [Propose reply]
+                  │                              [Propose reply…]
 ```
 
 - **Folders:** search, partner filter, order and pages of 50 work alike. Search
   covers the start of the texts. The outbox adds the delivery state. A message
   still voted on is in none of them, only under **Proposals**; a vote to take one
   back also stands with its message.
-- **Waiting:** a line says when this seat waits by design, for whom and for how long
+- **Conversations:** the partners by their last message, beside the history with
+  the chosen one, the oldest message first; in a narrow window one after the
+  other. At its end the history follows new messages, elsewhere it stands still
+  and offers them. A preview marks nothing as read. Each conversation keeps its
+  place, its choice and its drafts, per republic, until the app closes.
+- **Small window:** a row takes two lines; where the height is short too, the list
+  and what was chosen in it stand in turn. Tab and Return choose a row.
+- **Writing:** a reply, and a message written from a partner, go to that partner
+  only. From the folders a partner has to be chosen when there are several. A
+  draft belongs to the partner chosen while it was written; one written before
+  that goes along with the first choice. Two partners of one name carry the start
+  of their id.
+- **Setup:** until a partner is active, the empty folders and the address book
+  list four steps, read from the state of the DAO: key, profile, signed card,
+  first partner. Each leads to what can be done now. Which seats have not signed
+  the card is not known and not said.
+- **Progress:** one of our messages shows vote, final, signed, sent, delivered.
+  Only a receipt makes it delivered. "2 online, 3 needed" counts seats, not
+  signatures.
+- **Nothing listed** says why: loading, failed, still catching up, no matches, no
+  partner. A blocked action says its reason beside it. What could not be read
+  again stays and says so. Another partner in the filter drops list and choice.
+- **Checking a number:** the member types what the partner read out; the dialog
+  never fills it in and says whether it is the partner's, its previous or our own.
+  When its numbers or the relays shown change meanwhile, the comparison starts
+  over.
+- **A partner that lost our key:** until this seat knows what the others know, the
+  contact and its messages say "Connection is being checked" and no end is
+  offered. After that **Check connection** explains what an end costs and proposes
+  it.
+- **What a dialog showed:** right before a contact or an end is proposed, the state,
+  numbers, relays and the check are read again; if any differs, nothing is
+  proposed. An answer that comes late touches only the dialog that asked.
+- **Waiting:** the most urgent reason stands, the others open on demand. A line says when this seat waits by design, for whom and for how long
   at most: after a start it signs nothing before it has heard where the others
   stand, or for ten minutes, longer after an outage; a new key needs a step of every seat.
 - **History:** both directions with one partner, opened at the selected message.
 - **Vote cards:** a message card shows the exact text and JSON, and for a reply the
   original. A contact card shows the partner's number and relays. Without the
   text this seat cannot approve.
-- **Address book:** partners with state, number, limit and relays; under "Our DAO"
-  the key with its number and seats, the profile and the switch. The own number
-  also stands beside a new link.
+- **Address book:** a partner's overview, its identity and connection, its
+  administration; under "Our DAO"
+  the key with its number and seats, the profile and the switch. A new link
+  shows the number of the key that made it, also after that key was renewed, and
+  only in its own republic, until somebody closes it.
 - **Only over the member MCP so far:** renaming a contact, and changing its relays
-  alone. The window proposes a contact with all common relays.
+  alone. The window proposes a contact with all common relays and lists them; for
+  a new number it does not, the vote card does.
 
 ## Known limits
 

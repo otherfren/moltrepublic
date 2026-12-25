@@ -954,6 +954,7 @@ async fn two_daos_connect_over_a_relay() {
     let (x, y) = (tmp.path().join("a"), tmp.path().join("b"));
     let (a, b) = tokio::join!(with_key(&x, &url, &ADA, "Ada"), with_key(&y, &url, &BEN, "Ben"));
     let Reply::DiplomacyLink { link } = a[2].execute(Command::DiplomacyLinkCreate).await.expect("a link") else { panic!() };
+    assert_eq!(super::link_fingerprint(&link), contacts(&a[0]).await.own_fingerprint);
     let Reply::DiplomacyDraft(draft) = b[0].execute(Command::DiplomacyLinkImport { link }).await.expect("a draft") else { panic!() };
     decide(&b, *draft).await;
     common::eventually("the draft at the inviting DAO", 300, || async { !contacts(&a[0]).await.drafts.is_empty() }).await;

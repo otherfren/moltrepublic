@@ -143,6 +143,14 @@ pub struct TalkView {
     /// The newest message of its history, with the start of its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<MessageView>,
+    /// Messages of the partner that this seat has not opened.
+    #[serde(default, skip_serializing_if = "none_of")]
+    pub unread: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn none_of(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A contact.
@@ -509,7 +517,7 @@ mod tests {
         assert_eq!((c.checked, &c.talk), (StateCheck::Unknown, &None));
         assert_eq!(serde_json::to_value(&c).expect("json")["checked"], "unknown");
         c.checked = StateCheck::Running;
-        c.talk = Some(TalkView { last: None });
+        c.talk = Some(TalkView { last: None, unread: 0 });
         let json = serde_json::to_value(&c).expect("json");
         assert_eq!((&json["checked"], &json["talk"]), (&serde_json::json!("running"), &serde_json::json!({})));
         assert_eq!(serde_json::from_value::<ContactView>(json).expect("read back"), c);

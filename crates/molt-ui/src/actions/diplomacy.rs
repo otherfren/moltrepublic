@@ -3,25 +3,23 @@
 //! thread; every push and every answer re-renders the `Diplomacy` global.
 
 use std::cell::RefCell;
+use std::future::Future;
 
-use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
+use molt_core::diplomacy::{ContactState, History, KeyReason, ModeValue, LIMIT_BYTES};
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{Command, MoltError, Reply};
-use molt_engine::WalletHandle;
 use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
-use crate::diplomacy::{DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX};
+use crate::diplomacy::{can_end, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, SurfacesBundle};
-use crate::{AppWindow, Diplomacy, Strings, Theme};
+use crate::{AppWindow, Diplomacy, DiplomacyTalk, Strings};
 
-/// A list row's height, as `diplomacy.slint` draws it.
-const ROW: f32 = 32.0;
 
 thread_local! {
     static STATE: RefCell<DiplomacyUi> = RefCell::new(DiplomacyUi::default());
@@ -41,15 +39,36 @@ pub(crate) struct Ask {
     selected: String,
 }
 
+impl Ask {
+    #[cfg(test)]
+    pub(crate) fn selected(&self) -> &str {
+        &self.selected
+    }
+
+    pub(crate) fn of(st: &DiplomacyUi) -> Ask {
+        let (query, selected) = st.spot().map(|s| (s.query.clone(), s.selected.clone())).unwrap_or_default();
+        Ask { gen: st.asked, workspace: st.workspace.clone(), at: st.at(), query, selected }
+    }
+}
+
 /// The mirror's entry: the switch, the partners, the open cards and who can
 /// be reached.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Diplomacy>();
     g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
+    if with(|st| st.workspace != b.workspace) {
+        put_by(&g);
+    }
     let entered = with(|st| {
         st.lang = b.lang;
         let entered = st.enter(&b.workspace);
+        let before = st.facts.book.take();
         st.facts = b.diplomacy.clone();
+        st.book_failed = false;
+        if st.facts.book.is_none() && before.is_some() && st.facts.mode.is_some_and(|m| m != ModeValue::Off) {
+            // it could not be read this time
+            (st.facts.book, st.book_failed) = (before, true);
+        }
         st.seats = Seats {
             m: b.org_stats.threshold,
             all: b.members.iter().map(|m| (m.name.clone(), m.name == b.member || m.state == 0)).collect(),
@@ -60,6 +79,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     if entered {
         reset(ui);
     }
+    recheck(ui);
     let shown = ui.get_selected_surface() == "diplomacy";
     if shown {
         enter_view(ui, &ui.get_selected_view());
@@ -70,15 +90,97 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
-/// Another republic: nothing typed or filtered here belongs to it. A link on
-/// screen stays - it cannot be shown again.
+/// What the open dialog rests on changed: a comparison starts over with what is
+/// there now, an end is not proposed.
+fn recheck(ui: &AppWindow) {
+    let g = &ui.global::<Diplomacy>();
+    let form = g.get_form();
+    // what is under way was checked on its way out
+    if !matches!(form, 2 | 3 | 5) || with(|st| st.busy()) {
+        return;
+    }
+    let Some((was, now)) = with(|st| {
+        let was = st.basis.clone()?;
+        let now = Basis::of(st.facts.book.as_ref()?, &was.about);
+        Some((was, now))
+    }) else {
+        return;
+    };
+    if now.as_ref() != Some(&was) {
+        let Some(now) = now.filter(|now| form != 5 && now.state == was.state) else { return outdated(ui, true) };
+        let numbers = (&now.fingerprint, &now.new) != (&was.fingerprint, &was.new);
+        g.set_form_print("".into());
+        g.set_form_note(with(|st| if numbers { st.lex().dp_fp_changed } else { st.lex().dp_look_again }).into());
+        with(|st| st.basis = Some(now));
+        show_relays(g);
+    }
+    print_typed(g);
+}
+
+/// The relays a contact is proposed with. For a new number the engine takes
+/// what its card has: the address book holds only those voted on before.
+fn show_relays(g: &Diplomacy<'_>) {
+    let draft = with(|st| st.basis.as_ref().filter(|b| b.state.is_none()).map(|b| b.relays.join("\n")));
+    g.set_form_relays(crate::consulate::plain(&draft.unwrap_or_default()).into());
+}
+
+fn print_typed(g: &Diplomacy<'_>) {
+    let typed = g.get_form_print();
+    let (line, fits) = with(|st| st.fit(&typed));
+    g.set_form_fit(line.into());
+    g.set_form_fits(fits);
+}
+
+/// A milestone's action.
+fn step(ui: &AppWindow, act: &str) {
+    let g = ui.global::<Diplomacy>();
+    let view = |v: &str| ui.invoke_select_view("diplomacy".into(), v.into());
+    match act.split_once(':').unwrap_or((act, "")) {
+        ("vote", _) => view("proposals"),
+        ("dao", _) => {
+            g.set_tab(1);
+            view("contacts");
+        }
+        ("pick", id) => show_partner(ui, id),
+        ("form", n) => open_form(ui, n.parse().unwrap_or_default(), ""),
+        ("link", _) => g.invoke_make_link(),
+        ("import", _) => open_form(ui, 1, ""),
+        ("write", to) => open_form(ui, 13, to),
+        ("book", _) => {
+            g.set_tab(0);
+            view("contacts");
+        }
+        ("reset", _) => reset_filter(ui),
+        ("retry", _) => {
+            with(|st| {
+                st.book_failed = false;
+                if let Some(s) = st.spot_mut() {
+                    (s.failed, s.item_failed) = (false, false);
+                }
+            });
+            render(ui);
+            g.invoke_refresh();
+        }
+        _ => {}
+    }
+}
+
+/// The address book at this partner or draft.
+fn show_partner(ui: &AppWindow, id: &str) {
+    ui.global::<Diplomacy>().set_tab(0);
+    pick(ui, id);
+    ui.invoke_select_view("diplomacy".into(), "contacts".into());
+}
+
+/// Another republic: nothing typed or filtered here belongs to it.
 fn reset(ui: &AppWindow) {
     let g = ui.global::<Diplomacy>();
     g.set_tab(0);
+    g.set_hints_open(false);
     g.set_book_y(0.0);
     g.set_partner_y(0.0);
+    g.set_talks_y(0.0);
     g.set_channel("".into());
-    g.set_busy(false);
     close_form(&g);
     show_spot(&g);
 }
@@ -137,13 +239,34 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_mode(mode_index(st.facts.mode));
         g.set_synced(st.synced());
         g.set_key_loss(st.facts.loss(st.lang, (st.seats.m, st.seats.all.len())).into());
-        g.set_writable(st.facts.book.iter().flat_map(|b| &b.contacts).any(|c| st.can_write(&c.peer)));
+        let talking = st.at() == Some(TALK);
+        g.set_talking(talking);
+        g.set_talk(st.talks.peer.as_str().into());
+        let talks = st.talk_rows(now);
+        g.set_talk_row(talks.iter().find(|t| t.id == st.talks.peer.as_str()).cloned().unwrap_or_else(|| DiplomacyTalk {
+            name: st.facts.name_of(&st.talks.peer).into(),
+            ..DiplomacyTalk::default()
+        }));
+        sync_rows(&g.get_talks(), talks, |m| g.set_talks(m));
+        g.set_news(talking && st.spot().is_some_and(|s| s.news));
+        g.set_write_why(st.write_why(st.spot().and_then(|s| s.query.peer.as_deref())).into());
+        let empty = st.empty();
+        g.set_empty(empty.text.into());
+        g.set_empty_label(empty.label.into());
+        g.set_empty_act(empty.act.into());
+        g.set_empty_steps(empty.steps);
+        g.set_stale(st.spot().is_some_and(|s| s.failed && s.list.as_ref().is_some_and(|v| !v.rows.is_empty())));
+        g.set_item_failed(st.spot().is_some_and(|s| s.item_failed));
+        g.set_booked(st.facts.book.is_some());
+        g.set_book_failed(st.book_failed);
         g.set_unread(match st.unread.len() {
             0 => "".into(),
             1 => l.dp_unread_1.into(),
             n => l.dp_unread_n.replacen("{}", &n.to_string(), 1).into(),
         });
-        sync_strings(&g.get_waits(), &st.waits(), |m| g.set_waits(m));
+        let hints = st.hints();
+        g.set_more_hints(l.dp_more_hints.replacen("{}", &hints.len().saturating_sub(1).to_string(), 1).into());
+        sync_strings(&g.get_hints(), &hints, |m| g.set_hints(m));
         sync_strings(&g.get_key_waits(), &st.key_waits(), |m| g.set_key_waits(m));
         sync_strings(&g.get_settling(), &st.facts.settling, |m| g.set_settling(m));
 
@@ -167,13 +290,18 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_present(item.is_some());
         g.set_trouble(spot.map(|s| s.trouble.as_str()).unwrap_or_default().into());
         g.set_item(item.map(|m| st.row(m, now)).unwrap_or_default());
+        let (stages, next, waits) = st.progress();
+        sync_rows(&g.get_stages(), stages, |m| g.set_stages(m));
+        g.set_next(next.into());
+        g.set_dead_end(st.dead_end().into());
+        sync_strings(&g.get_item_waits(), &waits, |m| g.set_item_waits(m));
         g.set_by(item.and_then(|m| m.by.as_deref()).unwrap_or_default().into());
         g.set_answers(item.and_then(|m| m.reply_to.as_deref()).unwrap_or_default().into());
         let (text, json) = st.body();
         g.set_text(text.into());
         g.set_json(json.into());
         g.set_hidden_chars(st.body_hides());
-        g.set_can_reply(st.can_reply());
+        g.set_reply_why(item.map_or("", |m| st.write_why(Some(&m.peer))).into());
         g.set_form_answered(st.answers_again());
         g.set_can_cancel(st.can_cancel());
         let cards = st.cards().iter().map(to_proposal_row).collect();
@@ -181,6 +309,7 @@ pub(crate) fn render(ui: &AppWindow) {
 
         sync_rows(&g.get_contacts(), st.contacts(), |m| g.set_contacts(m));
         g.set_setup(st.setup().into());
+        sync_rows(&g.get_steps(), st.steps(), |m| g.set_steps(m));
         g.set_links(st.links().into());
         let chosen = st.chosen();
         g.set_chosen(st.chosen.as_str().into());
@@ -195,6 +324,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_read_out(number);
         g.set_read_out_why(why.into());
         sync_strings(&g.get_notes(), &c.notes, |m| g.set_notes(m));
+        sync_strings(&g.get_limit_notes(), &c.limit_notes, |m| g.set_limit_notes(m));
         g.set_relays(c.relays.into());
         g.set_no_relay(c.no_relay);
         g.set_limit(c.limit.into());
@@ -202,9 +332,16 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_verify(c.can_verify);
         g.set_can_limit(c.can_limit);
         g.set_can_end(c.can_end);
-        g.set_must_end(c.must_end);
+        g.set_unlisted(c.unlisted);
+        g.set_dead(c.dead);
+        g.set_can_anew(c.can_anew);
         g.set_can_purge(c.can_purge);
 
+        st.own_key();
+        let link = st.talks.links.first();
+        g.set_link(link.map(|i| i.link.0.as_str()).unwrap_or_default().into());
+        g.set_link_print(link.map(|i| i.print.as_str()).unwrap_or_default().into());
+        g.set_link_renewed(link.is_some_and(|i| st.renewed(i)));
         g.set_own_print(st.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_deref()).unwrap_or_default().into());
         g.set_old_print(st.facts.book.as_ref().and_then(|b| b.old_fingerprint.as_deref()).unwrap_or_default().into());
         let key = st.key();
@@ -225,23 +362,79 @@ pub(crate) fn render(ui: &AppWindow) {
 }
 
 /// The next refresh's question.
-pub(crate) fn ask() -> Ask {
+pub(crate) fn ask(ui: &AppWindow) -> Ask {
+    let end = at_end(ui);
     with(|st| {
+        if let Some(s) = st.spot_mut().filter(|_| end.is_some()) {
+            if s.to_end || end == Some(true) {
+                s.follow = true;
+                s.query.page = usize::MAX;
+            } else {
+                s.hold();
+                s.follow = false;
+            }
+        }
         st.asked += 1;
-        let (query, selected) = st.spot().map(|s| (s.query.clone(), s.selected.clone())).unwrap_or_default();
-        Ask { gen: st.asked, workspace: st.workspace.clone(), at: st.at(), query, selected }
+        Ask::of(st)
     })
 }
 
 /// Take a refresh's answer and render it.
 pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
+    if at_end(ui) == Some(false) {
+        with(|st| st.spot_mut().map(Spot::hold));
+    }
     let (landed, jump) = with(|st| if st.workspace == a.workspace { st.land(a.gen, a.at, &a.query, &a.selected, v) } else { (false, false) });
     if !landed {
         return;
     }
+    recheck(ui);
     render(ui);
     if jump {
         reveal(ui);
+    } else if with(|st| st.at() == Some(TALK) && st.spot().is_some_and(|s| s.follow && !s.failed)) {
+        show_end(ui);
+    }
+}
+
+/// Whether the conversation on screen stands at its last message; `None` =
+/// none does.
+fn at_end(ui: &AppWindow) -> Option<bool> {
+    let g = ui.global::<Diplomacy>();
+    with(|st| {
+        let s = st.spot().filter(|_| st.at() == Some(TALK))?;
+        let Some(v) = s.list.as_ref() else { return Some(s.to_end) };
+        let all = height(ui, v.rows.len());
+        // a turned page is not here yet
+        let here = s.query.page >= v.page;
+        Some(here && v.page + 1 >= v.pages && g.get_list_room() - g.get_list_y() + height(ui, 1) / 2.0 >= all)
+    })
+}
+
+fn height(ui: &AppWindow, rows: usize) -> f32 {
+    // no list has 2^24 rows
+    #[allow(clippy::cast_precision_loss)]
+    let rows = rows as f32;
+    rows * ui.global::<Diplomacy>().get_row_h()
+}
+
+fn show_end(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    let rows = with(|st| st.spot().and_then(|s| s.list.as_ref()).map_or(0, |v| v.rows.len()));
+    g.set_list_y(-(height(ui, rows) - g.get_list_room()).max(0.0));
+    let y = g.get_list_y();
+    with(|st| {
+        if let Some(s) = st.spot_mut() {
+            s.end_y = Some(y);
+        }
+    });
+}
+
+/// The pager came or went: what stood at the end still does.
+fn resized(ui: &AppWindow) {
+    let y = ui.global::<Diplomacy>().get_list_y();
+    if with(|st| st.at() == Some(TALK) && st.spot().is_some_and(|s| s.follow && s.end_y == Some(y))) {
+        show_end(ui);
     }
 }
 
@@ -254,19 +447,20 @@ fn reveal(ui: &AppWindow) {
         Some((rows.iter().position(|m| m.id == s.selected)?, rows.len()))
     });
     let Some((at, rows)) = found else { return };
-    let row = ROW * ui.global::<Theme>().get_ui_scale();
-    // no list has 2^24 rows
-    #[allow(clippy::cast_precision_loss)]
-    let (top, all) = (at.saturating_sub(2) as f32 * row, rows as f32 * row);
+    let (top, all) = (height(ui, at.saturating_sub(2)), height(ui, rows));
     g.set_list_y(-top.min((all - g.get_list_room()).max(0.0)));
 }
 
-async fn read(w: &WalletHandle, a: &Ask) -> Views {
+/// As many reads for one partner as for a hundred.
+pub(crate) async fn read<F>(a: &Ask, exec: impl Fn(Command) -> F) -> Views
+where
+    F: Future<Output = Result<Reply, MoltError>>,
+{
     let mut v = Views::default();
     if let Some(at) = a.at {
         // first: reading it takes its mark off
         if !a.selected.is_empty() {
-            v.item = match w.execute(Command::DiplomacyRead { id: a.selected.clone() }).await {
+            v.item = match exec(Command::DiplomacyRead { id: a.selected.clone() }).await {
                 Ok(Reply::DiplomacyMessage(m)) => Some(Ok(*m)),
                 Err(e) => Some(Err(e)),
                 _ => None,
@@ -281,11 +475,16 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
             around: q.around,
             page: q.page,
         };
-        if let Ok(Reply::DiplomacyList(m)) = w.execute(list).await {
-            v.list = Some(*m);
+        match exec(list).await {
+            Ok(Reply::DiplomacyList(m)) => v.list = Some(*m),
+            _ => v.failed = true,
         }
     }
-    if let Ok(Reply::Actions { actions }) = w.execute(Command::ReadActions).await {
+    match exec(Command::DiplomacyContacts).await {
+        Ok(Reply::DiplomacyContacts(b)) => v.book = Some(*b),
+        _ => v.book_failed = true,
+    }
+    if let Ok(Reply::Actions { actions }) = exec(Command::ReadActions).await {
         let id = |a| match a {
             WakeAction::Partner { news: PartnerNews::Message, id, .. } => Some(id),
             _ => None,
@@ -298,21 +497,29 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
 /// The filter row changed: the first page of the new question.
 pub(crate) fn asked(ui: &AppWindow) {
     let g = ui.global::<Diplomacy>();
+    g.set_list_y(0.0);
     with(|st| {
         let (_, ids, _) = st.partners();
         let picked = usize::try_from(g.get_partner_index()).ok().and_then(|i| ids.get(i)).filter(|p| !p.is_empty()).cloned();
-        let history = st.in_history;
+        let talk = st.at() == Some(TALK);
+        let history = st.in_history || talk;
         if let Some(s) = st.spot_mut() {
+            (s.to_end, s.known) = (talk, 0);
+            if !history && s.query.peer != picked {
+                // nothing of the last partner's stands under another name
+                choose(s, "");
+                (s.list, s.detail_y) = (None, 0.0);
+            }
             s.query = Query {
                 peer: if history { s.query.peer.take() } else { picked },
                 search: g.get_search().to_string(),
-                oldest_first: g.get_oldest_first(),
+                oldest_first: talk || g.get_oldest_first(),
                 around: None,
                 page: 0,
             };
         }
     });
-    g.set_list_y(0.0);
+    g.set_detail_y(with(|st| st.spot().map_or(0.0, |s| s.detail_y)));
     render(ui);
     g.invoke_refresh();
 }
@@ -336,7 +543,7 @@ pub(crate) fn turn(ui: &AppWindow, by: i32) {
 
 fn choose(s: &mut Spot, id: &str) {
     s.selected = id.to_string();
-    (s.item, s.trouble) = (None, String::new());
+    (s.item, s.trouble, s.item_failed) = (None, String::new(), false);
 }
 
 pub(crate) fn select(ui: &AppWindow, id: &str) {
@@ -351,6 +558,43 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
         render(ui);
         g.invoke_refresh();
     }
+}
+
+/// The conversation with `peer` as it was left, at its end at first; "" goes
+/// back to the list.
+pub(crate) fn open_talk(ui: &AppWindow, peer: &str) {
+    let g = ui.global::<Diplomacy>();
+    leave(&g);
+    with(|st| {
+        st.talks.peer = peer.to_string();
+        if !peer.is_empty() {
+            st.talks.spots.entry(peer.to_string()).or_insert_with(|| Spot {
+                query: Query { peer: Some(peer.to_string()), oldest_first: true, ..Query::default() },
+                to_end: true,
+                ..Spot::default()
+            });
+        }
+    });
+    show_spot(&g);
+    render(ui);
+    g.invoke_refresh();
+}
+
+fn to_end(ui: &AppWindow) {
+    with(|st| {
+        if let Some(s) = st.spot_mut() {
+            s.to_end = true;
+        }
+    });
+    ui.global::<Diplomacy>().invoke_refresh();
+}
+
+/// Drops the search and the filter; the order stays.
+fn reset_filter(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    g.set_search("".into());
+    g.set_partner_index(0);
+    asked(ui);
 }
 
 /// The conversation with `peer`, at a message of it.
@@ -416,6 +660,40 @@ pub(crate) fn pick(ui: &AppWindow, id: &str) {
     }
 }
 
+/// Keeps what was written for its partner, and only for that one.
+fn put_by(g: &Diplomacy<'_>) {
+    if g.get_form() != 13 {
+        return;
+    }
+    let (text, json) = (g.get_form_text().to_string(), g.get_form_json().to_string());
+    with(|st| {
+        let Some(of) = st.draft_of.clone() else { return };
+        if text.is_empty() && json.is_empty() {
+            st.talks.drafts.remove(&of);
+        } else {
+            st.talks.drafts.insert(of, (text, json));
+        }
+    });
+}
+
+/// Another recipient was chosen: what was written stays with the one before,
+/// or goes along if there was none.
+fn recipient(g: &Diplomacy<'_>) {
+    if g.get_form() != 13 {
+        return;
+    }
+    put_by(g);
+    let typed = (g.get_form_text().to_string(), g.get_form_json().to_string());
+    let there = with(|st| {
+        let to = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).cloned()?;
+        st.readdress(&to, typed)
+    });
+    if let Some((text, json)) = there {
+        g.set_form_text(text.into());
+        g.set_form_json(json.into());
+    }
+}
+
 fn close_form(g: &Diplomacy<'_>) {
     g.set_form(0);
     for set in [
@@ -424,6 +702,9 @@ fn close_form(g: &Diplomacy<'_>) {
         Diplomacy::set_form_claims,
         Diplomacy::set_form_name,
         Diplomacy::set_form_print,
+        Diplomacy::set_form_fit,
+        Diplomacy::set_form_note,
+        Diplomacy::set_form_relays,
         Diplomacy::set_form_text,
         Diplomacy::set_form_json,
         Diplomacy::set_form_number,
@@ -431,9 +712,17 @@ fn close_form(g: &Diplomacy<'_>) {
         set(g, "".into());
     }
     g.set_form_pick(0);
+    g.set_form_fixed(false);
+    g.set_form_pick_first(false);
     g.set_form_bad(false);
     g.set_form_answered(false);
-    with(|st| st.about.clear());
+    with(|st| {
+        st.about.clear();
+        st.basis = None;
+        st.draft_of = None;
+        st.dialog = 0;
+    });
+    g.set_busy(with(|st| st.busy()));
 }
 
 /// Fill a dialog and open it; `about` is a partner, a draft or a message.
@@ -459,7 +748,12 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             }
             3 => set(l.dp_verify, &name),
             4 => set(l.dp_limit, &name),
-            5 => set(&format!("{} - {name}", l.dp_end), l.dp_end_body),
+            5 => {
+                let Some(c) = st.contact(about).filter(|c| can_end(c)) else { return false };
+                let dead = c.state == ContactState::Relink;
+                let (title, body) = if dead { (l.dp_check_conn, l.dp_check_body) } else { (l.dp_end, l.dp_end_body) };
+                set(&format!("{title} - {name}"), body);
+            }
             6 => set(&format!("{} - {name}", l.dp_delete), l.dp_delete_body),
             7 => {
                 set(l.dp_profile, "");
@@ -473,34 +767,52 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             11 => set(l.dp_key_restart, l.dp_key_restart_body),
             12 => set(l.dp_t_off, l.dp_off_body),
             13 => {
-                // `about`: "" = a new message, a partner, or the message answered
-                let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| m.peer.clone());
-                let known = st.facts.book.iter().flat_map(|b| &b.contacts).map(|c| c.peer.clone());
-                st.write_to = known.filter(|p| st.can_write(p)).collect();
-                let to = answered.as_deref().unwrap_or(about);
-                let Some(at) = (if to.is_empty() { Some(0) } else { st.write_to.iter().position(|p| p == to) }) else { return false };
-                if st.write_to.is_empty() {
+                // `about`: "" = to whom is still open, a partner, or the message answered
+                let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| (m.peer.clone(), crate::diplomacy::start_of(m)));
+                // whose messages are shown names the partner, or being the only one
+                let named = || {
+                    let shown = st.spot().and_then(|s| s.query.peer.clone());
+                    shown.or_else(|| st.recipients(None).0.into_iter().next().filter(|p| !p.is_empty()))
+                };
+                let to = answered.as_ref().map(|(p, _)| p.clone()).or(Some(about.to_string()).filter(|a| !a.is_empty())).or_else(named);
+                let (ids, names) = st.recipients(to.as_deref());
+                if ids.is_empty() {
                     return false;
                 }
-                let names: Vec<String> = st.write_to.iter().map(|p| st.facts.name_of(p)).collect();
                 sync_strings(&g.get_form_names(), &names, |m| g.set_form_names(m));
-                g.set_form_pick(i32::try_from(at).unwrap_or(0));
-                if answered.is_some() {
-                    set(l.dp_reply, names.get(at).map(String::as_str).unwrap_or_default());
-                    let said = st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default();
-                    g.set_form_claims(format!("{}: {said}", l.dp_partner_wrote).into());
-                } else {
-                    set(l.dp_new_message, "");
+                g.set_form_pick_first(ids.len() > 1);
+                g.set_form_fixed(to.is_some());
+                let name = if to.is_some() { names[0].as_str() } else { "" };
+                match &answered {
+                    Some((_, said)) => {
+                        set(l.dp_reply, name);
+                        g.set_form_claims(format!("{}: {said}", l.dp_partner_wrote).into());
+                    }
+                    None => set(l.dp_new_message, name),
                 }
+                st.write_to = ids;
+                let of = (to.unwrap_or_default(), if answered.is_some() { about.to_string() } else { String::new() });
+                if let Some((text, json)) = st.talks.drafts.get(&of) {
+                    g.set_form_text(text.as_str().into());
+                    g.set_form_json(json.as_str().into());
+                }
+                st.draft_of = Some(of);
             }
             14 => set(l.dp_take_back, st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default().as_str()),
             _ => return false,
         }
         st.about = about.to_string();
+        st.basis = st.facts.book.as_ref().and_then(|b| Basis::of(b, about));
         g.set_form_answered(st.answers_again());
         true
     });
     if ready {
+        with(|st| {
+            st.openings += 1;
+            st.dialog = st.openings;
+        });
+        g.set_busy(false);
+        show_relays(&g);
         g.set_form(form);
     }
 }
@@ -516,7 +828,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 draft: about,
                 fingerprint: g.get_form_print().to_string(),
                 name: Some(g.get_form_name().trim().to_string()),
-                relays: Vec::new(),
+                relays: st.basis.as_ref().map(|b| b.relays.clone()).unwrap_or_default(),
             },
             3 => Command::DiplomacyContactPropose {
                 draft: about,
@@ -541,7 +853,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
             11 => Command::DiplomacyKeyRestart { confirm: true },
             12 => Command::DiplomacyMode { value: ModeValue::Off },
             13 => {
-                let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).ok_or(())?.clone();
+                let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).filter(|p| !p.is_empty()).ok_or(())?.clone();
                 let reply_to = (!about.is_empty() && !st.write_to.contains(&about)).then_some(about);
                 Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
             }
@@ -551,55 +863,145 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
     })
 }
 
-/// The engine's word on a dialog of `workspace`: accepted closes it, a
-/// refusal keeps what was typed.
-pub(crate) fn settled(ui: &AppWindow, workspace: &str, sent: i32, res: Result<Reply, MoltError>) {
+/// What a dialog rested on is otherwise by now: nothing is proposed. `open`:
+/// it is the one on screen.
+fn outdated(ui: &AppWindow, open: bool) {
+    if open {
+        close_form(&ui.global::<Diplomacy>());
+    }
+    ui.invoke_show_toast_error(with(|st| st.lex().dp_changed).into());
+}
+
+/// The open dialog, ready to send.
+pub(crate) struct Sending {
+    pub(crate) cmd: Command,
+    /// Asked again right before the command goes out.
+    basis: Option<Basis>,
+    form: i32,
+    /// Its number, and what stood in its fields.
+    dialog: u64,
+    fields: Vec<String>,
+    workspace: String,
+    /// Whose draft it sends, and that draft.
+    draft: Option<((String, String), (String, String))>,
+}
+
+/// The dialog was confirmed; `None` = a field is wrong, or one is under way.
+pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
     let g = ui.global::<Diplomacy>();
-    if with(|st| st.workspace != workspace) {
+    match form_command(&g) {
+        Ok(cmd) => sending(&g, cmd),
+        Err(()) => {
+            g.set_form_bad(true);
+            None
+        }
+    }
+}
+
+fn fields(g: &Diplomacy<'_>) -> Vec<String> {
+    let texts = [g.get_form_text(), g.get_form_json(), g.get_form_name(), g.get_form_print(), g.get_form_number()];
+    texts.iter().map(|t| t.to_string()).chain([g.get_form_pick().to_string()]).collect()
+}
+
+fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
+    let out = with(|st| {
+        let free = !st.busy();
+        if free {
+            st.out.push(st.dialog);
+        }
+        free
+    });
+    if !out {
+        return None;
+    }
+    g.set_busy(true);
+    // so that an older version does not outlive what is sent
+    put_by(g);
+    let rests = matches!(cmd, Command::DiplomacySeparate { .. } | Command::DiplomacyContactPropose { .. });
+    let written = (g.get_form_text().to_string(), g.get_form_json().to_string());
+    Some(with(|st| Sending {
+        cmd,
+        basis: st.basis.clone().filter(|_| rests),
+        form: g.get_form(),
+        dialog: st.dialog,
+        fields: fields(g),
+        workspace: st.workspace.clone(),
+        draft: st.draft_of.clone().map(|of| (of, written)),
+    }))
+}
+
+/// `None`: what the dialog showed is otherwise by now.
+pub(crate) async fn run<F>(s: &Sending, exec: impl Fn(Command) -> F) -> Option<Result<Reply, MoltError>>
+where
+    F: Future<Output = Result<Reply, MoltError>>,
+{
+    if let Some(b) = &s.basis {
+        match exec(Command::DiplomacyContacts).await {
+            Ok(Reply::DiplomacyContacts(now)) if b.stands(&now) => {}
+            Ok(_) => return None,
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(exec(s.cmd.clone()).await)
+}
+
+/// The engine's word on what a dialog sent. Accepted closes that dialog, unless
+/// it was written in since; a refusal keeps what was typed.
+pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
+    let g = ui.global::<Diplomacy>();
+    let own = with(|st| {
+        st.out.retain(|n| *n != s.dialog);
+        s.dialog != 0 && st.dialog == s.dialog
+    });
+    g.set_busy(with(|st| st.busy()));
+    if own {
+        put_by(&g);
+    }
+    if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
+        with(|st| st.drop_draft(&s.workspace, of, sent));
+    }
+    if with(|st| st.workspace != s.workspace) {
         return;
     }
-    g.set_busy(false);
     match res {
-        Ok(reply) => {
-            // only the dialog that asked, not one opened since
-            if g.get_form() == sent {
+        None => outdated(ui, own),
+        Some(Ok(reply)) => {
+            let close = own && fields(&g) == s.fields;
+            if close {
                 close_form(&g);
             }
             match reply {
-                Reply::DiplomacyDraft(d) => {
-                    with(|st| st.chosen = d.draft);
-                    g.set_tab(0);
-                }
-                _ if sent == 11 => {}
+                Reply::DiplomacyDraft(d) if close => show_partner(ui, &d.draft),
+                Reply::DiplomacyDraft(_) => ui.invoke_show_toast(with(|st| st.lex().dp_link_imported).into()),
+                _ if s.form == 11 => {}
                 _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
             }
             render(ui);
         }
-        Err(e) => ui.invoke_show_toast_error(error_toast(ui, &e)),
+        Some(Err(e)) => {
+            ui.invoke_show_toast_error(error_toast(ui, &e));
+            recheck(ui);
+        }
     }
 }
 
-/// The one-time link; what is no link changes nothing.
-pub(crate) fn show_link(ui: &AppWindow, reply: Reply) {
-    if let Reply::DiplomacyLink { link } = reply {
-        ui.global::<Diplomacy>().set_link(link.0.as_str().into());
+/// A new link, shown in its own republic only.
+pub(crate) fn issue(ui: &AppWindow, workspace: &str, link: &MemberSecret, print: &str) {
+    if with(|st| st.issue(workspace, link.clone(), print.to_string())) {
+        render(ui);
+    } else {
+        ui.invoke_show_toast(with(|st| st.lex().dp_link_elsewhere).into());
     }
 }
 
 /// Send a dialog's command; one at a time.
-fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
-    let g = ui.global::<Diplomacy>();
-    if g.get_busy() {
-        return;
-    }
-    g.set_busy(true);
-    let sent = g.get_form();
-    let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+fn send(cx: &Ctx, s: Sending) {
+    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
     cx.rt.spawn(async move {
-        let res = w.execute(cmd).await;
+        let res = run(&s, |cmd| w.execute(cmd)).await;
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                settled(&ui, &workspace, sent, res);
+                answered(&ui, &s, res);
             }
         });
     });
@@ -622,11 +1024,32 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     g.on_back(move || f(()));
     let f = on(ui, |ui, ()| close_history(ui));
     g.on_close_history(move || f(()));
-    let f = on(ui, |ui, ()| close_form(&ui.global::<Diplomacy>()));
+    let f = on(ui, |ui, ()| {
+        put_by(&ui.global::<Diplomacy>());
+        close_form(&ui.global::<Diplomacy>());
+        render(ui);
+    });
     g.on_close_form(move || f(()));
-    let f = on(ui, |ui, ()| ui.global::<Diplomacy>().set_link("".into()));
+    let f = on(ui, |ui, ()| print_typed(&ui.global::<Diplomacy>()));
+    g.on_print_typed(move || f(()));
+    g.on_step(on(ui, |ui, act: slint::SharedString| step(ui, &act)));
+    let f = on(ui, |ui, ()| recipient(&ui.global::<Diplomacy>()));
+    g.on_recipient_picked(move || f(()));
+    let f = on(ui, |ui, ()| {
+        with(|st| {
+            if !st.talks.links.is_empty() {
+                st.talks.links.remove(0);
+            }
+        });
+        render(ui);
+    });
     g.on_close_link(move || f(()));
     g.on_turn(on(ui, turn));
+    g.on_open_talk(on(ui, |ui, peer: slint::SharedString| open_talk(ui, &peer)));
+    let f = on(ui, |ui, ()| to_end(ui));
+    g.on_to_end(move || f(()));
+    let f = on(ui, |ui, ()| resized(ui));
+    g.on_resized(move || f(()));
     g.on_discuss_card(on(ui, discuss));
     g.on_entered(on(ui, |ui, view: slint::SharedString| entered(ui, &view)));
     g.on_select(on(ui, |ui, id: slint::SharedString| select(ui, &id)));
@@ -644,9 +1067,10 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
     let cx = ctx.clone();
     g.on_refresh(move || {
-        let (a, w, weak) = (ask(), cx.wallet.clone(), cx.weak.clone());
+        let Some(a) = cx.weak.upgrade().map(|ui| ask(&ui)) else { return };
+        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
         cx.rt.spawn(async move {
-            let v = read(&w, &a).await;
+            let v = read(&a, |cmd| w.execute(cmd)).await;
             let to = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = to.upgrade() {
@@ -660,26 +1084,30 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_confirm_form(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
-        let g = ui.global::<Diplomacy>();
-        match form_command(&g) {
-            Ok(cmd) => send(&cx, &ui, cmd),
-            Err(()) => g.set_form_bad(true),
+        if let Some(s) = confirm(&ui) {
+            send(&cx, s);
         }
     });
     let cx = ctx.clone();
     g.on_set_mode(move |to| {
         let Some(ui) = cx.weak.upgrade() else { return };
-        send(&cx, &ui, Command::DiplomacyMode { value: if to == 2 { ModeValue::Paused } else { ModeValue::On } });
+        let cmd = Command::DiplomacyMode { value: if to == 2 { ModeValue::Paused } else { ModeValue::On } };
+        if let Some(s) = sending(&ui.global::<Diplomacy>(), cmd) {
+            send(&cx, s);
+        }
     });
     let cx = ctx.clone();
     g.on_make_link(move || {
-        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+        let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
         cx.rt.spawn(async move {
             let res = w.execute(Command::DiplomacyLinkCreate).await;
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else { return };
                 match res {
-                    Ok(reply) => show_link(&ui, reply),
+                    Ok(Reply::DiplomacyLink { link }) => {
+                        issue(&ui, &workspace, &link, &molt_engine::link_fingerprint(&link).unwrap_or_default());
+                    }
+                    Ok(_) => {}
                     Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
                 }
             });

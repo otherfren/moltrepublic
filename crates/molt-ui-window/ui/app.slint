@@ -1933,6 +1933,9 @@ export component AppWindow inherits Window {
         root.chat-stick = true;
     }
     in property <string> selected-view: "today";
+    // the view the nav marks: a partner's history lies over the one it was opened from
+    out property <string> nav-view: root.selected-surface == "diplomacy" && Diplomacy.history && root.selected-view != "proposals"
+        ? "talks" : root.selected-view;
     // sidebar mode: expanded (labels) or collapsed to an icon rail. Toggled
     // by clicking the vertical divider on the sidebar's right edge. Off the
     // main screen the sidebar carries no navigation, so the default is the
@@ -3683,7 +3686,7 @@ export component AppWindow inherits Window {
                                                 // highlight itself. Standing in for a
                                                 // listed channel is how a topic could be
                                                 // on screen while the nav said "Gruppe".
-                                                selected: v.key == root.selected-view
+                                                selected: v.key == root.nav-view
                                                     && (s.key != "chat" || v.key != "today"
                                                         || root.selected-channel == "group"
                                                         || !root.selected-channel-listed);
@@ -3694,6 +3697,9 @@ export component AppWindow inherits Window {
                                                 alert-total: v.key == "pending" || (s.key == "wallet" && v.key == "status") ? s.pending-count : 0;
                                                 chosen => {
                                                     root.mv-draft = "";
+                                                    if (s.key == "diplomacy" && Diplomacy.history) {
+                                                        Diplomacy.close-history();
+                                                    }
                                                     root.select-view(s.key, v.key);
                                                     // entering ANY chat view resets the
                                                     // channel filter (the Gruppe row

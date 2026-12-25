@@ -3,11 +3,12 @@
 //! Messages as members see them: writing, taking back, the two folders, and
 //! the end of a connection.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
-    OutsideText, Purge, Said, Separate, VoidReason, WaitReason, PAGE_ROWS,
+    OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
 };
 use molt_core::ext_store::{DipContent, DipRecord, ExtText, CONTENT_MAX};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
@@ -28,6 +29,12 @@ use crate::State;
 /// Undelivered messages to one partner: the chain keeps
 /// [`molt_core::diplomacy::MESSAGES_KEPT`] of all, and drops the oldest.
 const UNDELIVERED_MAX: usize = 32;
+
+#[cfg(test)]
+thread_local! {
+    /// Rows made on this thread.
+    pub(super) static ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Message ids and the versions named for each.
 pub(super) type Votes = BTreeMap<String, BTreeSet<String>>;
@@ -83,7 +90,7 @@ impl State {
             return Err(refused(DiplomacyRefusal::EndedByPartner));
         }
         if self.dip_relinks(o, c) {
-            return Err(refused(DiplomacyRefusal::Relink));
+            return Err(refused(self.dip_relink_refusal()));
         }
         if !self.dip_link(o, c).active {
             return Err(refused(DiplomacyRefusal::NotActive));
@@ -174,10 +181,36 @@ impl State {
     }
 
     fn dip_inbox_row(&self, o: &Open<Diplomacy>, root: &Hash) -> Option<MessageView> {
-        let (t, e) = (o.shelf.index().inbound(root)?, o.shelf.root(root)?);
-        let Said::Message { id, reply_to, .. } = t.said.said() else { return None };
+        let t = o.shelf.index().inbound(root)?;
         let g = self.dip_group();
         let party = g.parties().find(|p| self.dip_conn_fits(o, p.contact(), &t.said).is_ok())?;
+        self.dip_inbox_row_of(o, root, &party)
+    }
+
+    /// The last row of the history with `peer`, looked up from its end.
+    pub(super) fn dip_last(&self, o: &Open<Diplomacy>, peer: &str, open: &Votes) -> Option<MessageView> {
+        let (g, ix) = (self.dip_group(), o.shelf.index());
+        let party = g.peer(peer)?;
+        let mut theirs: Option<(u64, Reverse<&Hash>)> = None;
+        let conn = self.dip_conn(o, party.contact());
+        for (dated, root) in conn.iter().flat_map(|c| ix.latest(c)) {
+            let at = o.shelf.root(root).map(arrived)?;
+            theirs = theirs.max(Some((at, Reverse(root))));
+            if dated {
+                break;
+            }
+        }
+        let theirs = theirs.and_then(|(_, Reverse(root))| self.dip_inbox_row_of(o, root, &party));
+        let mut ours = ix.latest_contents(peer).filter_map(|r| self.dip_outbox_row(o, r, open));
+        let ours = ours.find(|r| r.state != MessageState::Proposed);
+        theirs.into_iter().chain(ours).max_by(|a, b| a.at.cmp(&b.at).then_with(|| b.id.cmp(&a.id)))
+    }
+
+    fn dip_inbox_row_of(&self, o: &Open<Diplomacy>, root: &Hash, party: &Party<'_>) -> Option<MessageView> {
+        #[cfg(test)]
+        ROWS.set(ROWS.get() + 1);
+        let (t, e) = (o.shelf.index().inbound(root)?, o.shelf.root(root)?);
+        let Said::Message { id, reply_to, .. } = t.said.said() else { return None };
         let i = inbound(e)?;
         let (text, json) = preview(i.text.clone(), i.json.clone());
         Some(MessageView {
@@ -206,6 +239,8 @@ impl State {
 
     /// `open`: the messages up for a vote.
     fn dip_outbox_row(&self, o: &Open<Diplomacy>, root: &Hash, open: &Votes) -> Option<MessageView> {
+        #[cfg(test)]
+        ROWS.set(ROWS.get() + 1);
         let c = content(o.shelf.root(root)?)?;
         let g = self.dip_group();
         let party = g.peer(&c.peer)?;
@@ -224,7 +259,8 @@ impl State {
         };
         let waits = match state {
             MessageState::Settling | MessageState::Held | MessageState::Signing if self.dip_relinks(o, party.contact()) => {
-                vec![wait(WaitReason::Relink, Vec::new(), None)]
+                let sure = self.dip_checked() == StateCheck::Done;
+                vec![wait(if sure { WaitReason::Relink } else { WaitReason::Store }, Vec::new(), None)]
             }
             MessageState::Signing => self.dip_sign_wait().into_iter().collect(),
             _ => Vec::new(),

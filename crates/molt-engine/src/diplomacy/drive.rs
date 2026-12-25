@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement, WaitReason, WaitView,
+    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, StateCheck, Statement as DaoStatement, WaitReason, WaitView,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -64,6 +64,8 @@ pub(crate) struct DaoRt {
     key: Option<(u32, String)>,
     /// The waits as last told to the window, in minutes.
     waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
+    /// The same of how far the contacts were compared.
+    checked: StateCheck,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(super) sent: Option<Vec<Vec<u8>>>,
@@ -87,6 +89,12 @@ impl DaoRt {
     pub(super) fn held_gen(&self) -> u32 {
         let usable = |o: &Open| o.shares.iter().rfind(|(_, s)| s.usable()).map(|(gen, _)| *gen);
         self.open.as_deref().and_then(usable).unwrap_or(0)
+    }
+
+    /// This device lacks shares of older keys. A partner's word to such a key is
+    /// not taken in here any more.
+    pub(super) fn lacks_older(&self) -> bool {
+        self.open.as_deref().is_some_and(|o| o.lost_up_to > 0)
     }
 
     /// After a branch choice: this key of ours can tell nobody of a new one, as
@@ -168,7 +176,8 @@ struct Open {
     tx: VecDeque<DipFrame>,
     /// Frames seen of each seat in this minute.
     seen: (u64, BTreeMap<u16, u32>),
-    /// The store was lost once, with the shares up to this generation.
+    /// What this seat lacks of the shares up to this generation says nothing of
+    /// the others: its store was lost, or a key was final without it.
     lost_up_to: u32,
     /// The members chose a branch without a key this store has seen.
     displaced: bool,
@@ -421,11 +430,13 @@ impl State {
         })
     }
 
-    /// The window reads again when a wait changes; of its time only the minutes.
+    /// The window reads again when a wait or the comparison changes; of a wait's
+    /// time only the minutes.
     fn dao_tell_waits(&mut self) {
         let waits = self.dip_waits().into_iter().map(|w| (w.why, w.seats, w.secs.map(|s| s.div_ceil(60)))).collect();
-        if self.dao.waits != waits {
-            self.dao.waits = waits;
+        let checked = self.dip_checked();
+        if self.dao.waits != waits || self.dao.checked != checked {
+            (self.dao.waits, self.dao.checked) = (waits, checked);
             self.emit_session(crate::SessionScope::Full);
         }
     }
@@ -442,7 +453,11 @@ impl State {
             if level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
                 // at the start all that was heard since the workspace opened counts
                 let heads = level.hears_at.map_or(0, |_| reports);
+                let away = level.hears_at.is_some();
                 *level = Level { heads, secs: level.secs, ..Level::default() };
+                if let Some(o) = self.dip.ext.open.as_mut().filter(|_| away) {
+                    o.forget_heard();
+                }
             }
             let more = level.beat.map_or(0, |at| now.saturating_sub(at));
             level.secs = level.secs.saturating_add(more);
@@ -594,6 +609,9 @@ impl State {
         let pins = Pins::new(&keys);
         // a loss alone sets both alike
         let (lost_up_to, displaced) = (keys.silent, keys.lost_to > keys.silent && keys.lost_to > newest);
+        // a key was final and this device never had it: the seat was restored
+        let without = keys.floor < newest && keys.slots.iter().all(|s| s.generation != newest);
+        let lost_up_to = lost_up_to.max(if without { newest } else { 0 });
         let Some(todo) = self.dao_env(&table, now, |env| runs.open(keys, facts.past, env)) else { return };
         #[cfg(test)]
         {
@@ -669,6 +687,7 @@ impl State {
             // a displaced enabling vote; the file stays for its return
             (self.dao.open, self.dao.key) = (None, None);
             self.dao.waits.clear();
+            self.dao.checked = StateCheck::Unknown;
             return;
         }
         self.dao_open(now);
@@ -723,7 +742,11 @@ impl State {
         let new = facts.keys.iter().filter(|k| Some(k.0) >= since.map(|(gen, _)| gen) && Some(**k) != since);
         for (gen, run) in new.copied() {
             o.told.current = Some((gen, run));
+            let without = !o.runs.holds(&run);
             self.dao_step(o, now, |runs, env| runs.key_final(gen, run, env));
+            if without {
+                o.lost_up_to = o.lost_up_to.max(gen);
+            }
             if o.stale {
                 return;
             }

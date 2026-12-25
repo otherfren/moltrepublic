@@ -100,6 +100,30 @@ fn search_says_nothing_about_a_withheld_text() {
     }
 }
 
+/// Nor do the counts.
+#[test]
+fn no_count_tells_of_a_withheld_text() {
+    use molt_core::consulate::view::{ListView, Pick, Picks};
+    let mut w = World::new(&ABC);
+    w.marked("a", 1);
+    w.run(3);
+    let mut list = |caller: Caller, search: &str| -> ListView {
+        let query = ListQuery { search: search.into(), pick: Some(Pick::NoAnswer), ..ListQuery::default() };
+        match w.st("a").ask(caller, Command::ConsulateList { query }).expect("a list") {
+            Reply::ConsulateList(v) => *v,
+            other => panic!("{other:?}"),
+        }
+    };
+    let one = Some(Picks { mine: 1, no_answer: 1, ..Picks::default() });
+    assert_eq!(list(Caller::Window, MARK).picks, one);
+    for caller in OTHERS {
+        let (hit, none) = (list(caller, MARK), list(caller, "nowhere"));
+        assert_eq!((hit.picks, hit.total, hit.tiles), (none.picks, none.total, none.tiles), "{caller:?}");
+        assert_eq!(hit.picks, Some(Picks::default()));
+        assert_eq!(list(caller, "").picks, one, "the row itself is no secret");
+    }
+}
+
 impl World {
     /// `text` of seat `b` in `channel`, as it lands at `a`.
     pub(super) fn say(&mut self, n: u8, channel: ChannelRef, text: &str) -> MessageId {

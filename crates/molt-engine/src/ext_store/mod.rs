@@ -274,6 +274,11 @@ impl<B: Rules> Open<B> {
         }
     }
 
+    /// This seat was away: what it heard before says nothing of now.
+    pub(crate) fn forget_heard(&mut self) {
+        self.heard.clear();
+    }
+
     pub(crate) fn take_news(&mut self) -> BTreeSet<Hash> {
         std::mem::take(&mut self.news)
     }
@@ -422,6 +427,13 @@ impl State {
             return secs;
         }
         self.ext.started.map_or(0, |at| at.elapsed().as_secs())
+    }
+
+    /// The store holds all that enough others listed since this seat started
+    /// or was away. Stricter than `synced`, which stays set for good.
+    pub(crate) fn ext_compared<B: Rules>(&self, o: &Open<B>) -> bool {
+        let need = self.threshold().min(self.roster().len().saturating_sub(1));
+        o.shelf.meta.synced && o.sync.compared(o.heard.iter()) >= need
     }
 
     /// The store is open and holds what the others listed.

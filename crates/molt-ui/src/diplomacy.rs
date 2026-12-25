@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, ContactState,
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
-    MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS, WaitReason, WaitView,
+    MessageView, MessagesView, ModeValue, OutsideText, StateCheck, PAGE_ROWS, WaitReason, WaitView,
 };
+use molt_core::ext_store::MemberSecret;
 use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
 use serde_json::Value;
@@ -18,7 +19,7 @@ use crate::consulate::{hides, one_line, plain, short};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
-use crate::{DiplomacyContactRow, DiplomacyPrint, DiplomacyRow, DiplomacySeat};
+use crate::{DiplomacyContactRow, DiplomacyPrint, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk};
 
 /// How long a message may be under way before its row says since when.
 const PATIENCE_SECS: u64 = 86_400;
@@ -92,6 +93,13 @@ impl Facts {
         name_of(&self.group, peer)
     }
 
+    /// The name we voted on, told apart from another partner of that name.
+    fn label(&self, c: &ContactView) -> String {
+        let name = one_line(&c.name);
+        let twin = self.book.iter().flat_map(|b| &b.contacts).any(|o| o.peer != c.peer && one_line(&o.name) == name);
+        if twin { format!("{name} {}", short(&c.peer)) } else { name }
+    }
+
     /// [`key_loss`] of the open DAO ("" = it has no key).
     pub(crate) fn loss(&self, lang: i32, rule: (usize, usize)) -> String {
         if signing_keys(&self.group).is_empty() { String::new() } else { key_loss(lang, Some(rule)) }
@@ -116,7 +124,12 @@ pub(crate) fn warn_restore(row: &mut ProposalRowData, p: &ProposalView, loss: &s
 }
 
 fn name_of(group: &[(u64, Value)], peer: &str) -> String {
-    contact_of(group, peer).map_or_else(|| short(peer), |c| one_line(&c.name))
+    let Some(name) = contact_of(group, peer).map(|c| one_line(&c.name)) else { return short(peer) };
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let twin = |v: &Value| {
+        text(v, "op").as_deref() == Some("contact") && text(v, "peer").as_deref() != Some(peer) && text(v, "name").is_some_and(|n| one_line(&n) == name)
+    };
+    if group.iter().any(|(_, v)| twin(v)) { format!("{name} {}", short(peer)) } else { name }
 }
 
 fn fill(template: &str, value: &str) -> String {
@@ -377,24 +390,31 @@ impl Seats {
         self.all.iter().filter(|(_, on)| *on).count()
     }
 
+    /// Seats online, and how many it takes to sign.
+    fn signers(&self) -> (usize, usize) {
+        (self.online(), usize::from(threshold(u8::try_from(self.m).unwrap_or(u8::MAX))))
+    }
+
     fn missing(&self) -> String {
         self.all.iter().filter(|(_, on)| !on).map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
     }
 }
 
 /// A message state's word and tone (0 quiet, 1 waits, 2 running, 3 good, 4 bad).
-fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String, i32) {
-    if m.waits.iter().any(|w| w.why == WaitReason::Relink) {
-        return (l.dp_st_relink.to_string(), 4);
+fn state_word(l: &Lexicon, m: &MessageView, line: Line, seats: &Seats, now: u64) -> (String, i32) {
+    match line {
+        Line::Dead => return (l.dp_st_relink.to_string(), 4),
+        Line::Checking => return (l.dp_c_checking.to_string(), 1),
+        Line::Open => {}
     }
     let (word, tone) = match m.state {
         MessageState::Received => (l.dp_st_received, 0),
         MessageState::Proposed => (l.cs_st_vote, 2),
         MessageState::Settling => (l.dp_st_settling, 2),
         MessageState::Signing => {
-            let need = usize::from(threshold(u8::try_from(seats.m).unwrap_or(u8::MAX)));
-            let word = l.dp_st_signing.replace("{a}", &seats.online().to_string()).replace("{b}", &need.to_string());
-            return (word, if seats.online() < need { 1 } else { 2 });
+            let (on, need) = seats.signers();
+            let word = l.dp_st_signing.replace("{a}", &on.to_string()).replace("{b}", &need.to_string());
+            return (word, if on < need { 1 } else { 2 });
         }
         MessageState::Sending => match m.unconfirmed_since {
             Some(t) if now.saturating_sub(t) >= PATIENCE_SECS => return (fill(l.dp_st_unconfirmed, &stamp_label(t)), 1),
@@ -405,6 +425,101 @@ fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String,
         MessageState::Held => (l.dp_st_held, 1),
     };
     (word.to_string(), tone)
+}
+
+/// Whether one of ours that has not left can leave at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Open,
+    /// The partner may have lost our key.
+    Checking,
+    /// It has.
+    Dead,
+}
+
+/// The one reading of a contact that nothing reaches: certain only once this
+/// seat knows what the others do.
+fn line_of(c: &ContactView) -> Line {
+    match (c.state, c.checked) {
+        (ContactState::Relink, StateCheck::Done) => Line::Dead,
+        (ContactState::Relink, _) => Line::Checking,
+        _ => Line::Open,
+    }
+}
+
+/// Both may only be missing the partner's last word while that is unsure.
+pub(crate) fn can_end(c: &ContactView) -> bool {
+    let unsure = matches!(c.state, ContactState::Relink | ContactState::WaitingPartner) && c.checked != StateCheck::Done;
+    c.state != ContactState::Separated && !unsure
+}
+
+/// What a dialog on a partner or a draft was opened on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Basis {
+    pub(crate) about: String,
+    /// `None`: a draft.
+    pub(crate) state: Option<ContactState>,
+    pub(crate) checked: StateCheck,
+    pub(crate) fingerprint: String,
+    pub(crate) new: Vec<String>,
+    pub(crate) relays: Vec<String>,
+}
+
+impl Basis {
+    pub(crate) fn of(book: &ContactsView, about: &str) -> Option<Basis> {
+        if let Some(d) = book.drafts.iter().find(|d| d.draft == about) {
+            let (about, fingerprint, relays) = (d.draft.clone(), d.fingerprint.clone(), d.common.clone());
+            return Some(Basis { about, state: None, checked: StateCheck::Done, fingerprint, new: Vec::new(), relays });
+        }
+        let c = book.contacts.iter().find(|c| c.peer == about)?;
+        let (about, fingerprint, relays) = (c.peer.clone(), c.fingerprint.clone(), c.relays.clone());
+        Some(Basis { about, state: Some(c.state), checked: c.checked, fingerprint, new: c.new_fingerprints.clone(), relays })
+    }
+
+    pub(crate) fn stands(&self, book: &ContactsView) -> bool {
+        Basis::of(book, &self.about).as_ref() == Some(self)
+    }
+}
+
+/// The steps of one of our messages: none for a partner's or a cancelled one.
+fn stages_of(l: &Lexicon, m: &MessageView, line: Line) -> Vec<DiplomacyStage> {
+    use MessageState as S;
+    let all = [l.dp_sg_vote, l.dp_sg_final, l.dp_sg_signed, l.dp_sg_sent, l.dp_st_delivered];
+    let at = match m.state {
+        S::Received | S::Cancelled => return Vec::new(),
+        S::Proposed => 0,
+        S::Settling => 1,
+        S::Signing => 2,
+        S::Sending => 3,
+        S::Delivered => all.len(),
+        // whether it was signed before the pause is not said
+        S::Held => {
+            let row = [(l.dp_sg_vote, 0), (l.dp_sg_final, 0), (l.dp_st_held, 3), (l.dp_st_delivered, 2)];
+            return row.map(|(label, state)| DiplomacyStage { label: label.into(), state }).to_vec();
+        }
+    };
+    let now = if line == Line::Dead { 3 } else { 1 };
+    let state = |n: usize| match n.cmp(&at) {
+        std::cmp::Ordering::Less => 0,
+        std::cmp::Ordering::Equal => now,
+        std::cmp::Ordering::Greater => 2,
+    };
+    all.iter().enumerate().map(|(n, label)| DiplomacyStage { label: (*label).into(), state: state(n) }).collect()
+}
+
+/// What happens next with it, by itself or not ("" = nothing).
+fn next_of(l: &Lexicon, m: &MessageView, line: Line, seats: &Seats) -> &'static str {
+    use MessageState as S;
+    match m.state {
+        _ if line != Line::Open => "",
+        S::Received | S::Proposed | S::Delivered => "",
+        S::Settling => l.dp_nx_final,
+        S::Signing if seats.signers().0 < seats.signers().1 => l.dp_nx_seats,
+        S::Signing => l.dp_nx_sign,
+        S::Sending => l.dp_nx_sending,
+        S::Held => l.dp_nx_held,
+        S::Cancelled => l.dp_nx_cancelled,
+    }
 }
 
 /// A message's parts as they are signed: ours, or the partner's.
@@ -438,11 +553,22 @@ pub(crate) fn contact_word(l: &Lexicon, s: ContactState) -> (&'static str, i32) 
         ContactState::WaitingPartner => (l.dp_c_waiting, 2),
         ContactState::Active => (l.dp_c_active, 3),
         ContactState::VerifyAgain => (l.dp_c_verify, 1),
-        ContactState::Relink => (l.dp_c_relink, 4),
+        ContactState::Relink => (l.dp_c_relink_why, 4),
         ContactState::EndedByPartner => (l.dp_c_ended, 1),
         ContactState::Separated => (l.dp_c_separated, 0),
     }
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Empty {
+    pub(crate) text: String,
+    pub(crate) label: String,
+    pub(crate) act: String,
+    pub(crate) steps: bool,
+}
+
+/// A milestone's line and its action, as a label and what `step` takes.
+type StepNow = (String, Option<(&'static str, String)>);
 
 /// The chosen partner or draft on screen.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -458,12 +584,17 @@ pub(crate) struct Chosen {
     pub(crate) notes: Vec<String>,
     pub(crate) relays: String,
     pub(crate) limit: String,
+    pub(crate) limit_notes: Vec<String>,
     pub(crate) no_relay: bool,
     pub(crate) can_write: bool,
     pub(crate) can_verify: bool,
     pub(crate) can_limit: bool,
     pub(crate) can_end: bool,
-    pub(crate) must_end: bool,
+    /// Several new numbers, and no other is under way.
+    pub(crate) unlisted: bool,
+    /// Nothing reaches it any more.
+    pub(crate) dead: bool,
+    pub(crate) can_anew: bool,
     pub(crate) can_purge: bool,
 }
 
@@ -506,6 +637,67 @@ pub(crate) struct Spot {
     pub(crate) trouble: String,
     pub(crate) list_y: f32,
     pub(crate) detail_y: f32,
+    /// The last read of the list, and of the message, failed.
+    pub(crate) failed: bool,
+    pub(crate) item_failed: bool,
+    /// A conversation: goes to its end with the next answer.
+    pub(crate) to_end: bool,
+    /// It was at its end when it was last asked for.
+    pub(crate) follow: bool,
+    /// Where that put the list.
+    pub(crate) end_y: Option<f32>,
+    /// Messages there when its end was last on screen.
+    pub(crate) known: usize,
+    /// More have come since.
+    pub(crate) news: bool,
+    /// The last question and the page its answer turned it into: a second one
+    /// asked before that still counts.
+    pub(crate) same: Option<(Query, Query)>,
+}
+
+impl Spot {
+    /// Whether `q` still asks for what is to be shown here.
+    fn asks(&self, q: &Query) -> bool {
+        *q == self.query || self.same.as_ref().is_some_and(|(was, now)| was == q && *now == self.query)
+    }
+
+    /// From here on `query` stands for the page it got.
+    fn became(&mut self, q: &Query, page: usize) {
+        self.query.page = page;
+        self.query.around = None;
+        self.same = Some((q.clone(), self.query.clone()));
+    }
+
+    /// Somebody reads further up by now: the page stays, and nothing follows.
+    pub(crate) fn hold(&mut self) {
+        if self.follow && !self.to_end {
+            self.follow = false;
+            // unless the page was turned
+            if let Some(page) = self.list.as_ref().map(|v| v.page).filter(|_| self.query.page == usize::MAX) {
+                let was = self.query.clone();
+                self.became(&was, page);
+            }
+        }
+    }
+}
+
+/// An invitation link and the number of the key it was made with.
+pub(crate) struct Issued {
+    pub(crate) link: MemberSecret,
+    pub(crate) print: String,
+    /// That was our key while this was here.
+    pub(crate) current: bool,
+}
+
+/// The conversations of one republic, each with its place; a draft belongs to
+/// one partner and the message it answers ("" = none).
+#[derive(Default)]
+pub(crate) struct Talks {
+    pub(crate) peer: String,
+    pub(crate) spots: BTreeMap<String, Spot>,
+    pub(crate) drafts: BTreeMap<(String, String), (String, String)>,
+    /// Links nobody has put away yet; the first one is on screen.
+    pub(crate) links: Vec<Issued>,
 }
 
 /// The answer to one refresh.
@@ -514,11 +706,15 @@ pub(crate) struct Views {
     pub(crate) list: Option<MessagesView>,
     pub(crate) item: Option<Result<MessageView, MoltError>>,
     pub(crate) unread: Option<BTreeSet<String>>,
+    pub(crate) book: Option<ContactsView>,
+    pub(crate) failed: bool,
+    pub(crate) book_failed: bool,
 }
 
 pub(crate) const INBOX: usize = 0;
 pub(crate) const OUTBOX: usize = 1;
 pub(crate) const HISTORY: usize = 2;
+pub(crate) const TALK: usize = 3;
 
 /// The pane's UI-local state between pushes.
 #[derive(Default)]
@@ -534,17 +730,77 @@ pub(crate) struct DiplomacyUi {
     pub(crate) in_history: bool,
     pub(crate) spots: [Spot; 3],
     pub(crate) unread: BTreeSet<String>,
+    pub(crate) talks: Talks,
+    /// Those of the other republics opened in this run.
+    pub(crate) shelved: BTreeMap<String, Talks>,
+    pub(crate) book_failed: bool,
     /// The chosen contact's `peer`, or a draft's id.
     pub(crate) chosen: String,
     pub(crate) asked: u64,
     pub(crate) landed: u64,
     /// What the open dialog is about: a partner, a draft or a message.
     pub(crate) about: String,
+    pub(crate) basis: Option<Basis>,
     /// The partners the writing dialog offers.
     pub(crate) write_to: Vec<String>,
+    /// Whose draft the writing dialog holds.
+    pub(crate) draft_of: Option<(String, String)>,
+    /// Every dialog opened in this run has its number; 0 = none is open.
+    pub(crate) openings: u64,
+    pub(crate) dialog: u64,
+    /// Those whose command has no answer yet.
+    pub(crate) out: Vec<u64>,
 }
 
 impl DiplomacyUi {
+    /// The dialog on screen waits for its answer.
+    pub(crate) fn busy(&self) -> bool {
+        self.out.contains(&self.dialog)
+    }
+
+    /// What was written to `peer`, or to nobody yet.
+    pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<(String, String)> {
+        let was = self.draft_of.clone().filter(|(p, _)| p != peer)?;
+        let of = (peer.to_string(), was.1.clone());
+        let mut there = self.talks.drafts.get(&of).cloned().unwrap_or_default();
+        if was.0.is_empty() {
+            self.talks.drafts.remove(&was);
+            for (old, new) in [(&mut there.0, typed.0), (&mut there.1, typed.1)] {
+                if !old.is_empty() && !new.is_empty() {
+                    old.push_str("\n\n");
+                }
+                old.push_str(&new);
+            }
+        }
+        self.draft_of = Some(of);
+        Some(there)
+    }
+
+    /// A link of `workspace` is here; `false` = another republic is on screen.
+    pub(crate) fn issue(&mut self, workspace: &str, link: MemberSecret, print: String) -> bool {
+        let here = self.workspace == workspace;
+        let talks = if here { &mut self.talks } else { self.shelved.entry(workspace.to_string()).or_default() };
+        talks.links.push(Issued { link, print, current: false });
+        self.own_key();
+        here
+    }
+
+    /// Notes which links were made with the key of now.
+    pub(crate) fn own_key(&mut self) {
+        let own = self.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_ref());
+        for i in &mut self.talks.links {
+            i.current |= own == Some(&i.print);
+        }
+    }
+
+    /// Another key has followed the one `i` was made with.
+    pub(crate) fn renewed(&self, i: &Issued) -> bool {
+        self.facts.book.as_ref().is_some_and(|b| {
+            let other = b.own_fingerprint.as_ref().is_some_and(|own| *own != i.print);
+            other && (i.current || b.old_fingerprint.as_ref() == Some(&i.print))
+        })
+    }
+
     pub(crate) fn lex(&self) -> Lexicon {
         Lexicon::of(self.lang)
     }
@@ -554,15 +810,29 @@ impl DiplomacyUi {
         if self.workspace == workspace {
             return false;
         }
+        let mut shelved = std::mem::take(&mut self.shelved);
+        shelved.insert(std::mem::take(&mut self.workspace), std::mem::take(&mut self.talks));
         *self = DiplomacyUi {
             workspace: workspace.to_string(),
+            talks: shelved.remove(workspace).unwrap_or_default(),
+            shelved,
             lang: self.lang,
             asked: self.asked,
             landed: self.asked,
             view: std::mem::take(&mut self.view),
+            openings: self.openings,
+            out: std::mem::take(&mut self.out),
             ..DiplomacyUi::default()
         };
         true
+    }
+
+    /// What was sent is no draft any more, unless it was changed since.
+    pub(crate) fn drop_draft(&mut self, workspace: &str, of: &(String, String), sent: &(String, String)) {
+        let talks = if self.workspace == workspace { Some(&mut self.talks) } else { self.shelved.get_mut(workspace) };
+        if let Some(t) = talks.filter(|t| t.drafts.get(of) == Some(sent)) {
+            t.drafts.remove(of);
+        }
     }
 
     /// The list on screen; `None` = the address book.
@@ -571,6 +841,7 @@ impl DiplomacyUi {
             _ if self.in_history => Some(HISTORY),
             "inbox" => Some(INBOX),
             "outbox" => Some(OUTBOX),
+            "talks" if !self.talks.peer.is_empty() => Some(TALK),
             _ => None,
         }
     }
@@ -584,52 +855,76 @@ impl DiplomacyUi {
     }
 
     pub(crate) fn spot(&self) -> Option<&Spot> {
-        self.spots.get(self.at()?)
+        match self.at()? {
+            TALK => self.talks.spots.get(&self.talks.peer),
+            at => self.spots.get(at),
+        }
     }
 
     pub(crate) fn spot_mut(&mut self) -> Option<&mut Spot> {
-        let at = self.at()?;
-        self.spots.get_mut(at)
+        match self.at()? {
+            TALK => self.talks.spots.get_mut(&self.talks.peer),
+            at => self.spots.get_mut(at),
+        }
     }
 
     pub(crate) fn synced(&self) -> bool {
         !self.spot().and_then(|s| s.list.as_ref()).is_some_and(|v| !v.synced)
     }
 
-    /// Takes the answer to refresh `gen`, unless a later one is here or the
-    /// question has changed. `true` in the second place: the page came by a
-    /// message, which has to be brought into view.
+    /// Takes the answer to refresh `gen`, unless a later one is here; of the list
+    /// and of the message what is still asked for. `true` in the second place:
+    /// the page came by a message, which has to be brought into view.
     pub(crate) fn land(&mut self, gen: u64, at: Option<usize>, query: &Query, selected: &str, v: Views) -> (bool, bool) {
-        if gen <= self.landed || at != self.at() || self.spot().is_some_and(|s| s.query != *query) {
+        if gen <= self.landed || at != self.at() {
             return (false, false);
         }
         self.landed = gen;
         if let Some(unread) = v.unread {
             self.unread = unread;
         }
+        self.book_failed = v.book_failed;
+        if let Some(book) = v.book {
+            self.facts.book = Some(book);
+        }
         let l = self.lex();
         let lang = self.lang;
         let Some(s) = self.spot_mut() else { return (true, false) };
         let mut jump = false;
-        if let Some(list) = v.list {
-            jump = s.query.around.take().is_some();
-            s.query.page = list.page;
-            s.list = Some(list);
+        if s.asks(query) {
+            s.failed = v.failed;
+            if let Some(list) = v.list {
+                jump = s.query.around.is_some();
+                if s.follow || list.total < s.known {
+                    s.known = list.total;
+                }
+                (s.to_end, s.news) = (false, list.total > s.known);
+                // the end is on another page by now
+                let away = query.page == usize::MAX && !s.follow && list.page != s.query.page;
+                match s.list.as_mut().filter(|_| away) {
+                    Some(old) => (old.total, old.pages) = (list.total, list.pages),
+                    None => {
+                        s.became(query, list.page);
+                        s.list = Some(list);
+                    }
+                }
+            }
         }
         if selected == s.selected {
             match v.item {
-                Some(Ok(item)) => (s.item, s.trouble) = (Some(item), String::new()),
+                Some(Ok(item)) => (s.item, s.trouble, s.item_failed) = (Some(item), String::new(), false),
                 // another failure keeps what is on screen
                 Some(Err(MoltError::Diplomacy(r))) => {
                     use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
-                    s.item = None;
+                    (s.item, s.item_failed) = (None, false);
                     s.trouble = match r {
                         D::NoContent => l.dp_text_missing.to_string(),
                         D::Void(V::UnknownMessage) => l.dp_gone.to_string(),
                         r => crate::i18n::localize_error(lang, &MoltError::Diplomacy(r)),
                     };
                 }
-                _ => {}
+                Some(Err(_)) => s.item_failed = true,
+                None => {}
             }
         }
         (true, jump)
@@ -637,7 +932,7 @@ impl DiplomacyUi {
 
     pub(crate) fn row(&self, m: &MessageView, now: u64) -> DiplomacyRow {
         let l = self.lex();
-        let (state, tone) = state_word(&l, m, &self.seats, now);
+        let (state, tone) = state_word(&l, m, self.line(m), &self.seats, now);
         DiplomacyRow {
             id: m.id.as_str().into(),
             outgoing: m.external.is_none(),
@@ -676,7 +971,23 @@ impl DiplomacyUi {
         self.facts.mode == Some(ModeValue::On)
     }
 
-    fn contact(&self, peer: &str) -> Option<&ContactView> {
+    /// From the address book, so that a message and its partner say the same.
+    fn line(&self, m: &MessageView) -> Line {
+        use MessageState as S;
+        if !matches!(m.state, S::Settling | S::Held | S::Signing) {
+            return Line::Open;
+        }
+        let unknown = || if m.waits.iter().any(|w| w.why == WaitReason::Relink) { Line::Checking } else { Line::Open };
+        self.contact(&m.peer).map_or_else(unknown, line_of)
+    }
+
+    /// The partner the selected message cannot reach any more ("" = it can).
+    pub(crate) fn dead_end(&self) -> String {
+        let item = self.spot().and_then(|s| s.item.as_ref());
+        item.filter(|m| self.line(m) == Line::Dead).map(|m| m.peer.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn contact(&self, peer: &str) -> Option<&ContactView> {
         self.facts.book.as_ref()?.contacts.iter().find(|c| c.peer == peer)
     }
 
@@ -687,11 +998,6 @@ impl DiplomacyUi {
     /// Whether a message to this partner can be proposed now.
     pub(crate) fn can_write(&self, peer: &str) -> bool {
         self.is_on() && self.contact(peer).is_some_and(|c| c.state == ContactState::Active)
-    }
-
-    pub(crate) fn can_reply(&self) -> bool {
-        let item = self.spot().and_then(|s| s.item.as_ref());
-        item.is_some_and(|m| m.external.is_some() && self.can_write(&m.peer))
     }
 
     pub(crate) fn can_cancel(&self) -> bool {
@@ -711,7 +1017,7 @@ impl DiplomacyUi {
     pub(crate) fn partners(&self) -> (Vec<String>, Vec<String>, usize) {
         let (mut names, mut ids) = (vec![self.lex().dp_all_partners.to_string()], vec![String::new()]);
         for c in self.facts.book.iter().flat_map(|b| &b.contacts) {
-            names.push(one_line(&c.name));
+            names.push(self.facts.label(c));
             ids.push(c.peer.clone());
         }
         let Some(want) = self.spot().and_then(|s| s.query.peer.as_ref()) else { return (names, ids, 0) };
@@ -728,7 +1034,103 @@ impl DiplomacyUi {
         let l = self.lex();
         let Some(book) = self.facts.book.as_ref() else { return Vec::new() };
         let drafts = book.drafts.iter().map(|d| draft_row(&l, d));
-        drafts.chain(book.contacts.iter().map(|c| contact_row(&l, c))).collect()
+        drafts.chain(book.contacts.iter().map(|c| self.contact_row(&l, c))).collect()
+    }
+
+    fn contact_row(&self, l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
+        let (state, tone) = standing(l, c);
+        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone }
+    }
+
+    /// The conversations, the last one spoken in first.
+    pub(crate) fn talk_rows(&self, now: u64) -> Vec<DiplomacyTalk> {
+        let l = self.lex();
+        let last = |c: &ContactView| c.talk.as_ref().and_then(|t| t.last.as_ref()).map(|m| (m.at, m.id.clone()));
+        let shown = |c: &&ContactView| c.state != ContactState::Separated || last(c).is_some() || c.peer == self.talks.peer;
+        let mut all: Vec<&ContactView> = self.facts.book.iter().flat_map(|b| &b.contacts).filter(shown).collect();
+        all.sort_by_cached_key(|c| (std::cmp::Reverse(last(c)), one_line(&c.name), c.peer.clone()));
+        let row = |c: &ContactView| {
+            let talk = c.talk.as_ref();
+            let m = talk.and_then(|t| t.last.as_ref());
+            let (word, tone) = match m {
+                Some(m) if c.state == ContactState::Active => state_word(&l, m, self.line(m), &self.seats, now),
+                _ => {
+                    let (word, tone) = standing(&l, c);
+                    (word.to_string(), tone)
+                }
+            };
+            DiplomacyTalk {
+                id: c.peer.as_str().into(),
+                name: self.facts.label(c).into(),
+                at: m.map(|m| stamp_label(m.at)).unwrap_or_default().into(),
+                text: m.map(start_of).unwrap_or_default().into(),
+                outside: m.is_some_and(|m| m.external.is_some()),
+                state: word.into(),
+                tone,
+                unread: talk.map(|t| t.unread).filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default().into(),
+                draft: self.talks.drafts.keys().any(|(p, _)| *p == c.peer),
+            }
+        };
+        all.into_iter().map(row).collect()
+    }
+
+    /// Why no message to `peer`, or to anybody, can be proposed ("" = it can).
+    pub(crate) fn write_why(&self, peer: Option<&str>) -> &'static str {
+        let l = self.lex();
+        let book = self.facts.book.as_ref();
+        match (peer.map(|p| self.contact(p)), book) {
+            (_, None) => if self.book_failed { l.cm_failed } else { l.cm_loading },
+            _ if self.facts.mode == Some(ModeValue::Paused) => l.dp_paused,
+            _ if !self.synced() => l.cm_behind,
+            (Some(Some(c)), _) if c.state == ContactState::Active => "",
+            (Some(Some(c)), _) => standing(&l, c).0,
+            (Some(None), _) => l.dp_no_active,
+            (None, Some(b)) => if b.contacts.iter().any(|c| c.state == ContactState::Active) { "" } else { l.dp_no_active },
+        }
+    }
+
+    /// Why nothing is listed and what leads on, as text, label and what `step`
+    /// takes; an unknown list is never called empty.
+    pub(crate) fn empty(&self) -> Empty {
+        let (l, Some(s)) = (self.lex(), self.spot()) else { return Empty::default() };
+        let say = |text: &str, label: &str, act: &str| Empty { text: text.into(), label: label.into(), act: act.into(), steps: false };
+        let Some(list) = s.list.as_ref().filter(|v| !(s.failed && v.rows.is_empty())) else {
+            return if s.failed { say(l.cm_failed, l.cm_retry, "retry") } else { say(l.cm_loading, "", "") };
+        };
+        let folder = matches!(self.at(), Some(INBOX | OUTBOX));
+        let write = format!("{}…", l.dp_new_message);
+        if !list.rows.is_empty() {
+            Empty::default()
+        } else if !list.synced {
+            say(l.cm_behind, "", "")
+        } else if !s.query.search.trim().is_empty() || (folder && s.query.peer.is_some()) {
+            say(l.cm_no_hits, l.cm_reset, "reset")
+        } else if !folder {
+            let peer = s.query.peer.as_deref().unwrap_or_default();
+            if self.can_write(peer) { say(l.dp_no_talk, &write, &format!("write:{peer}")) } else { say(l.dp_no_talk, "", "") }
+        } else if self.facts.book.is_none() {
+            // what leads on is in there
+            if self.book_failed { say(l.cm_failed, l.cm_retry, "retry") } else { say(l.cm_loading, "", "") }
+        } else if !self.steps().is_empty() {
+            Empty { steps: true, ..Empty::default() }
+        } else if self.write_why(None) == l.dp_no_active {
+            say(l.dp_no_active, l.dp_to_book, "book")
+        } else if self.at() == Some(OUTBOX) {
+            if self.is_on() { say(l.dp_none_sent, &write, "write:") } else { say(l.dp_none_sent, "", "") }
+        } else {
+            say(l.dp_none_got, "", "")
+        }
+    }
+
+    /// Whom the writing dialog may go to: the partner it is bound to, or every
+    /// one that takes a message. Two or more start with nobody chosen.
+    pub(crate) fn recipients(&self, to: Option<&str>) -> (Vec<String>, Vec<String>) {
+        let all = self.facts.book.iter().flat_map(|b| &b.contacts).filter(|c| self.can_write(&c.peer));
+        let mut out: Vec<_> = all.filter(|c| to.map_or(true, |p| p == c.peer)).map(|c| (c.peer.clone(), self.facts.label(c))).collect();
+        if out.len() > 1 {
+            out.insert(0, (String::new(), self.lex().dp_pick_partner.to_string()));
+        }
+        out.into_iter().unzip()
     }
 
     pub(crate) fn chosen(&self) -> Option<Chosen> {
@@ -747,34 +1149,42 @@ impl DiplomacyUi {
             });
         }
         let c = self.contact(&self.chosen)?;
-        let mut prints: Vec<_> = Some(&c.fingerprint).filter(|f| !f.is_empty()).map(|f| print(l.dp_fp, f)).into_iter().collect();
-        prints.extend(c.new_fingerprints.iter().map(|f| print(l.dp_fp_new, f)));
+        let many = c.new_fingerprints.len();
+        let voted = if many == 0 { l.dp_fp } else { l.dp_fp_before };
+        let mut prints: Vec<_> = Some(&c.fingerprint).filter(|f| !f.is_empty()).map(|f| print(voted, f)).into_iter().collect();
+        prints.extend(c.new_fingerprints.iter().enumerate().map(|(n, f)| match many {
+            1 => print(l.dp_fp_new, f),
+            _ => print(&l.dp_fp_new_of.replace("{a}", &(n + 1).to_string()).replace("{b}", &many.to_string()), f),
+        }));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
-        let mut notes: Vec<String> = (c.state == ContactState::Relink).then(|| l.dp_c_relink_why.to_string()).into_iter().collect();
-        notes.extend(c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))));
-        notes.extend(c.limit_theirs.iter().map(|b| {
+        let notes: Vec<String> = (line_of(c) == Line::Dead).then(|| l.dp_c_relink.to_string()).into_iter().collect();
+        let mut limit_notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
+        limit_notes.extend(c.limit_theirs.iter().map(|b| {
             l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))
         }));
         let kept = separation_of(&self.facts.group, &c.peer) == Some(History::Keep);
         let purged = self.facts.group.iter().any(|(_, p)| matches!(check(p), Ok(DiplomacyOp::Purge(x)) if x.peer == c.peer));
         Some(Chosen {
-            row: contact_row(&l, c),
+            row: self.contact_row(&l, c),
             claims: c.external.as_ref().map_or_else(String::new, |o| {
                 outside(if o.name == c.name { l.dp_calls } else { l.dp_calls_now }, &o.name, &o.desc)
             }),
             claims_hidden: c.external.as_ref().is_some_and(|o| hides(&o.name) || hides(&o.desc)),
             prints,
-            many: c.new_fingerprints.len() > 1,
+            many: many > 1,
             read_out: read_out(&l, self.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_ref()), c),
             notes,
             relays: plain(&c.relays.join("\n")),
             limit: c.limit.map(size).unwrap_or_default(),
+            limit_notes,
             no_relay: false,
             can_write: self.can_write(&c.peer),
             can_verify: self.is_on() && c.state == ContactState::VerifyAgain,
             can_limit: self.is_on() && live,
-            can_end: c.state != ContactState::Separated,
-            must_end: c.state == ContactState::Relink,
+            can_end: can_end(c),
+            unlisted: many > 1 && c.checked == StateCheck::Done,
+            dead: line_of(c) == Line::Dead,
+            can_anew: c.state == ContactState::Separated && self.is_on() && self.setup().is_empty(),
             can_purge: c.state == ContactState::Separated && kept && !purged,
         })
     }
@@ -795,16 +1205,151 @@ impl DiplomacyUi {
         .to_string()
     }
 
+    /// The numbers one of which a vote on this partner or draft has to name.
+    pub(crate) fn candidates(&self, about: &str) -> Vec<String> {
+        match (self.draft(about), self.contact(about)) {
+            (Some(d), _) => vec![d.fingerprint.clone()],
+            (_, Some(c)) if c.new_fingerprints.is_empty() => vec![c.fingerprint.clone()],
+            (_, Some(c)) => c.new_fingerprints.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What a typed number is, and whether it can be voted on. Nothing is said
+    /// of an unfinished one.
+    pub(crate) fn fit(&self, typed: &str) -> (String, bool) {
+        let l = self.lex();
+        let is = |f: &String| dip::same_fingerprint(typed, f);
+        let book = self.facts.book.as_ref();
+        let ours = book.is_some_and(|b| b.own_fingerprint.iter().chain(&b.old_fingerprint).any(is));
+        let ours = ours || self.contact(&self.about).and_then(|c| c.our_fingerprint.as_ref()).is_some_and(is);
+        if self.candidates(&self.about).iter().any(is) {
+            return (l.dp_fp_fits.to_string(), true);
+        }
+        let line = if ours {
+            l.dp_fp_is_ours
+        } else if self.contact(&self.about).is_some_and(|c| is(&c.fingerprint)) {
+            l.dp_fp_is_before
+        } else if typed.chars().filter(char::is_ascii_digit).count() >= 60 {
+            l.dp_fp_wrong
+        } else {
+            ""
+        };
+        (line.to_string(), false)
+    }
+
+    /// The open vote on such an operation.
+    fn votes_on(&self, is: impl Fn(&DiplomacyOp) -> bool) -> bool {
+        self.facts.open.iter().any(|v| check(v).is_ok_and(|op| is(&op)))
+    }
+
+    /// The milestones to the first partner. Once one was met only what is
+    /// missing again.
+    pub(crate) fn steps(&self) -> Vec<DiplomacyStep> {
+        let Some(book) = self.facts.book.as_ref().filter(|_| self.facts.mode.is_some_and(|m| m != ModeValue::Off)) else { return Vec::new() };
+        let l = self.lex();
+        let vote = || (l.dp_step_voting.to_string(), Some((l.dp_to_vote, "vote".to_string())));
+        let progress = |line: String| (line, Some((l.dp_progress, "dao".to_string())));
+        let key = || {
+            let k = self.key();
+            if self.votes_on(|op| matches!(op, DiplomacyOp::KeyInit(_) | DiplomacyOp::KeySet(_))) {
+                vote()
+            } else if !k.trouble.is_empty() {
+                progress(k.trouble)
+            } else if k.create.is_some() && !k.running {
+                (String::new(), Some((l.dp_key_create, "form:8".to_string())))
+            } else {
+                progress(k.line)
+            }
+        };
+        let profile = || match self.votes_on(|op| matches!(op, DiplomacyOp::Profile(_))) {
+            true => vote(),
+            false => (String::new(), Some((l.dp_profile_set, "form:7".to_string()))),
+        };
+        let has_profile = profile_of(&self.facts.group).is_some();
+        let card = || {
+            let (a, b) = self.seats.signers();
+            let line = l.dp_step_card_note.replace("{a}", &a.to_string()).replace("{b}", &b.to_string());
+            (if book.key.is_some() && has_profile { line } else { String::new() }, None)
+        };
+        let mut out: Vec<DiplomacyStep> = Vec::new();
+        let add = |out: &mut Vec<DiplomacyStep>, title: &str, done: bool, what: &dyn Fn() -> StepNow| {
+            let next = !done && out.iter().all(|s| s.state == 0);
+            let (note, act) = if done { Default::default() } else { what() };
+            let (label, act) = act.unwrap_or_default();
+            out.push(DiplomacyStep {
+                title: title.into(),
+                note: note.into(),
+                state: if done { 0 } else if next { 1 } else { 2 },
+                label: if act.starts_with("form:") { format!("{label}…") } else { label.to_string() }.into(),
+                act: act.into(),
+                ..DiplomacyStep::default()
+            });
+        };
+        add(&mut out, l.dp_step_key, book.key.is_some(), &key);
+        add(&mut out, l.dp_profile, has_profile, &profile);
+        add(&mut out, l.dp_step_card, book.card, &card);
+        if book.contacts.iter().any(|c| !matches!(c.state, ContactState::Settling | ContactState::WaitingPartner)) {
+            out.retain(|s| s.state == 1);
+            return out;
+        }
+        let ready = out.iter().all(|s| s.state == 0);
+        let partner = || self.partner_step(&l, book, ready);
+        add(&mut out, l.dp_step_partner, false, &partner);
+        if let Some(s) = out.last_mut().filter(|s| s.act == "link") {
+            (s.alt_label, s.alt_act) = (l.dp_link_import.into(), "import".into());
+        }
+        out
+    }
+
+    fn partner_step(&self, l: &Lexicon, book: &ContactsView, ready: bool) -> StepNow {
+        if self.votes_on(|op| matches!(op, DiplomacyOp::Contact(_))) {
+            return (l.dp_step_voting.to_string(), Some((l.dp_to_vote, "vote".to_string())));
+        }
+        let to = |id: &str| Some((l.dp_show_partner, format!("pick:{id}")));
+        if let Some(c) = book.contacts.first() {
+            return (format!("{} - {}", one_line(&c.name), contact_word(l, c.state).0), to(&c.peer));
+        }
+        if let Some(d) = book.drafts.first() {
+            let line = if d.common.is_empty() { format!("{} - {}", one_line(&d.external.name), l.dp_no_relay) } else { fill(l.dp_step_draft, &one_line(&d.external.name)) };
+            return (line, to(&d.draft));
+        }
+        match (ready, self.is_on()) {
+            (false, _) => Default::default(),
+            (true, false) => (l.dp_paused.to_string(), None),
+            _ => (if book.links == 0 { l.dp_step_link.to_string() } else { self.links() }, Some((l.dp_link_new, "link".to_string()))),
+        }
+    }
+
     fn wait_lines(&self, of_key: bool) -> Vec<String> {
         let l = self.lex();
         let all = self.facts.book.iter().flat_map(|b| &b.waits);
-        let ours = all.filter(|w| matches!(w.why, WaitReason::KeyFinal | WaitReason::KeyStart) == of_key);
-        ours.filter_map(|w| wait_line(&l, w)).collect()
+        let mut ours: Vec<_> = all.filter(|w| matches!(w.why, WaitReason::KeyFinal | WaitReason::KeyStart) == of_key).collect();
+        ours.sort_by_key(|w| urgency(w.why));
+        ours.into_iter().filter_map(|w| wait_line(&l, w)).collect()
     }
 
     /// What this seat waits for, before it signs or at all.
     pub(crate) fn waits(&self) -> Vec<String> {
         self.wait_lines(false)
+    }
+
+    /// Why nothing moves here, the most urgent first: what a member can end,
+    /// then what only takes time.
+    pub(crate) fn hints(&self) -> Vec<String> {
+        let l = self.lex();
+        let paused = (self.facts.mode == Some(ModeValue::Paused)).then(|| l.dp_paused.to_string());
+        let behind = (!self.synced()).then(|| l.cs_unsynced.to_string());
+        paused.into_iter().chain(self.waits()).chain(behind).collect()
+    }
+
+    /// The steps of the selected message, what comes next, and what it waits
+    /// for beyond [`Self::hints`].
+    pub(crate) fn progress(&self) -> (Vec<DiplomacyStage>, &'static str, Vec<String>) {
+        let Some(m) = self.spot().and_then(|s| s.item.as_ref()) else { return Default::default() };
+        let (l, said) = (self.lex(), self.hints());
+        let waits = m.waits.iter().filter_map(|w| wait_line(&l, w)).filter(|w| !said.contains(w)).collect();
+        (stages_of(&l, m, self.line(m)), next_of(&l, m, self.line(m), &self.seats), waits)
     }
 
     /// What the next key waits for.
@@ -919,6 +1464,16 @@ impl DiplomacyUi {
     }
 }
 
+fn urgency(why: WaitReason) -> u8 {
+    match why {
+        WaitReason::Relay => 0,
+        WaitReason::Fork => 1,
+        WaitReason::Behind => 2,
+        WaitReason::Store => 3,
+        _ => 4,
+    }
+}
+
 fn wait_line(l: &Lexicon, w: &WaitView) -> Option<String> {
     let mut line = match w.why {
         WaitReason::Heads => l.dp_w_heads,
@@ -994,7 +1549,7 @@ fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
     }
 }
 
-fn contact_row(l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
-    let (state, tone) = contact_word(l, c.state);
-    DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: one_line(&c.name).into(), state: state.into(), tone }
+/// The one word for a contact, wherever it stands.
+fn standing(l: &Lexicon, c: &ContactView) -> (&'static str, i32) {
+    if line_of(c) == Line::Checking { (l.dp_c_checking, 2) } else { contact_word(l, c.state) }
 }
