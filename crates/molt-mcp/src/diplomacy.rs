@@ -57,14 +57,14 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "diplomacy_contact_propose",
             command: "diplomacy_contact_propose",
             scope: Scope::Seat,
-            description: "Propose a draft as a contact, or a contact's new name and relays. Ask the partner for the number of its key, over another channel than the link; it stands under Our DAO in its window and is `own_fingerprint` in its diplomacy_contacts. If it made the link with its key before, that is its `old_fingerprint`, or `our_fingerprint` on its contact with us. Of several `new_fingerprints` only the one the partner reads out is right. Never copy it from this seat's diplomacy_contacts.",
+            description: "Propose a draft as a contact, or a contact's new name, relays or key. An open `vote` on it is no obstacle, but of two only the first one accepted counts. Ask the partner for the number of its key, over another channel than the link; it stands under Our DAO in its window and is `own_fingerprint` in its diplomacy_contacts. If it made the link with its key before, that is its `old_fingerprint`, or `our_fingerprint` on its contact with us. Of several `new_fingerprints` only the one the partner reads out is right. Never copy it from this seat's diplomacy_contacts.",
             schema: || json!({
                 "type": "object",
                 "properties": {
                     "draft": { "type": "string", "description": "`draft`, or `peer` of a contact (diplomacy_contacts)" },
                     "fingerprint": { "type": "string", "description": "60 digits, the number of the partner's key as the partner says it" },
                     "name": { "type": "string", "description": "what the members call it, at most 64 bytes; needed for a new contact, never copied from `external`" },
-                    "relays": { "type": "array", "items": { "type": "string" }, "description": "some of the draft's `common`; absent = all" }
+                    "relays": { "type": "array", "items": { "type": "string" }, "description": "1 to 4 of the draft's `common`, or of the `common` in the contact's `cards`; absent = all of them, so pass a contact's `relays` to change its name alone" }
                 },
                 "required": ["draft", "fingerprint"]
             }),
@@ -388,18 +388,20 @@ mod tests {
             unconfirmed_since: Some(1), waits: vec![wait()], text: Some(ExtText(t())), json: Some(ExtText(t())),
             external: Some(OutsideText { untrusted: true, text: Some(ExtText(t())), json: Some(ExtText(t())) }),
         };
-        let draft = || DraftView { draft: t(), imported: true, fingerprint: t(), our_fingerprint: Some(t()), common: vec![t()], external: outside() };
+        let others = || OtherRelays { count: 1, urls: vec![t()] };
+        let card = CardRelays { fingerprint: t(), common: vec![t()], others: others() };
+        let draft = || DraftView { draft: t(), imported: true, fingerprint: t(), our_fingerprint: Some(t()), common: vec![t()], others: others(), vote: Some(1), external: outside() };
         let contact = ContactView {
             peer: t(), name: t(), state: ContactState::Active, checked: StateCheck::Done, talk: Some(TalkView { last: Some(message()), unread: 1 }),
             fingerprint: t(), new_fingerprints: vec![t()], knows_old_key: true, our_fingerprint: Some(t()), limit: Some(1), limit_ours: Some(1),
-            limit_theirs: Some(1), relays: vec![t()], external: Some(outside()),
+            limit_theirs: Some(1), relays: vec![t()], cards: vec![card], vote: Some(1), external: Some(outside()),
         };
         let failed = KeyRunFailure { why: KeyRunFault::BadShare, seats: vec![t()] };
         let book = ContactsView {
             mode: ModeValue::On, key: Some(t()), own_fingerprint: Some(t()), old_fingerprint: Some(t()), key_trouble: Some(KeyTrouble::NoRoom),
             key_shares: Some(KeyShares { own: true, known: 1, needed: 1 }),
             key_run: Some(KeyRunView { gen: 1, joined: vec![t()], attested: vec![t()], vote: Some(1), failed: Some(failed), stuck: true }),
-            waits: vec![wait()], card: true, links: 1, drafts: vec![draft()], contacts: vec![contact],
+            waits: vec![wait()], synced: true, card: true, links: 1, drafts: vec![draft()], contacts: vec![contact],
         };
         vec![
             Reply::DiplomacyContacts(Box::new(book)),

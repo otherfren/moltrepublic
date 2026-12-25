@@ -382,6 +382,70 @@ fn relays_alone_make_one_card_a_day() {
     assert_eq!(rev(&mut a).relays.len(), 1, "after a day");
 }
 
+/// What the partner's card offers, what of it can be voted on, and the vote
+/// under way: all a member needs to change a contact.
+#[test]
+fn a_contact_shows_what_a_vote_can_change() {
+    const SECOND: &str = "ws://second.example";
+    let rt = runtime();
+    let _guard = rt.enter();
+    let reach = |d: &mut Dao, relays: &[&str]| {
+        let relays: Vec<String> = relays.iter().map(|r| r.to_string()).collect();
+        d.d.all(|st| {
+            for seat in super::drive_tests::ABC {
+                st.chain.member_relays.insert(seat.to_string(), relays.clone());
+            }
+        });
+    };
+    let as_window = |d: &mut Dao| {
+        d.seat().caller = crate::Caller::Window;
+        let v = d.view();
+        d.seat().caller = crate::Caller::Seat;
+        v
+    };
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    reach(&mut a, &[RELAY, SECOND]);
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "we trade", "logo": false }));
+    a.pass(900);
+    let draft = b.import(&a.link());
+    assert_eq!((draft.common.as_slice(), draft.others.count, draft.others.urls.len()), ([RELAY.to_string()].as_slice(), 1, 0), "no agent reads the partner's own text");
+    let shown = as_window(&mut b);
+    assert!(shown.synced);
+    assert_eq!((shown.drafts[0].others.urls.as_slice(), shown.drafts[0].vote), ([SECOND.to_string()].as_slice(), None));
+    let vote = b.propose(&draft);
+    let open = b.seat().proposals.iter().find(|(_, p)| p.payload == vote).map(|(id, _)| *id);
+    assert!(open.is_some() && b.view().drafts[0].vote == open);
+    b.decide(vote);
+
+    let c = b.view().contacts.remove(0);
+    assert_eq!((c.vote, c.cards.len(), c.cards[0].others.count, c.cards[0].others.urls.len()), (None, 1, 1, 0));
+    assert_eq!((&c.cards[0].fingerprint, &c.cards[0].common), (&c.fingerprint, &c.relays));
+    assert_eq!(as_window(&mut b).contacts[0].cards[0].others.urls, [SECOND]);
+    let put = |b: &mut Dao, name: Option<&str>, relays: &[&str]| {
+        let relays = relays.iter().map(|r| r.to_string()).collect();
+        b.seat().cmd_diplomacy_contact_propose(&c.peer, &c.fingerprint, name.map(str::to_string), relays)
+    };
+    assert_eq!(refusal(put(&mut b, None, &[SECOND])), DiplomacyRefusal::NoCommonRelay);
+
+    // its name alone, then its relays alone; a second open vote is no error
+    reach(&mut b, &[RELAY, SECOND]);
+    assert_eq!(b.view().contacts[0].cards[0].common, [RELAY, SECOND]);
+    put(&mut b, Some("Tower"), &[RELAY]).expect("put up");
+    let first = b.view().contacts[0].vote.expect("open");
+    put(&mut b, None, &[SECOND]).expect("put up");
+    assert_eq!(b.view().contacts[0].vote, Some(first));
+    let renamed = b.seat().proposals[&first].payload.clone();
+    b.decide(renamed);
+    let now = b.view().contacts.remove(0);
+    assert_eq!((now.name.as_str(), now.relays.as_slice(), now.vote), ("Tower", [RELAY.to_string()].as_slice(), None), "the other one is void");
+    put(&mut b, None, &[SECOND]).expect("put up");
+    let id = b.view().contacts[0].vote.expect("open");
+    let moved = b.seat().proposals[&id].payload.clone();
+    b.decide(moved);
+    let now = b.view().contacts.remove(0);
+    assert_eq!((now.name.as_str(), now.relays.as_slice()), ("Tower", [SECOND.to_string()].as_slice()));
+}
+
 /// The card changes only once the chain is what the others have.
 #[test]
 fn nothing_is_signed_beside_a_longer_chain() {

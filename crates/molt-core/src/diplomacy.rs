@@ -568,6 +568,12 @@ fn from_one(name: &str, v: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the members can call a partner so.
+#[must_use]
+pub fn is_name(name: &str) -> bool {
+    name_ok(name).is_ok()
+}
+
 fn name_ok(name: &str) -> Result<(), String> {
     if name.len() <= NAME_MAX && !name.trim().is_empty() && !name.chars().any(crate::operator::hidden) {
         return Ok(());

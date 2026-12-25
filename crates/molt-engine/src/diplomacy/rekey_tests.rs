@@ -235,6 +235,7 @@ fn a_partner_key_waits_for_our_vote() {
     let key = b.seat().dao.key().expect("a key").1.to_string();
     assert_eq!((c.state, c.fingerprint.as_str()), (ContactState::VerifyAgain, old.as_str()));
     assert_eq!(c.new_fingerprints, [fingerprint(&key)]);
+    assert_eq!(c.cards.iter().map(|k| &k.fingerprint).collect::<Vec<_>>(), [&c.new_fingerprints[0]], "a vote takes the new key's card");
     // on `knows_old_key` the older number is no use to the partner any more
     let r = a.seat().cmd_diplomacy_contact_propose(&c.peer, &old, None, Vec::new());
     assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
