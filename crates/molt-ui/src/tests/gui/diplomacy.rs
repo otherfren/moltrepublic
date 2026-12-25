@@ -55,6 +55,7 @@ fn screen_with(view: &str, lang: i32, f: Facts) -> (AppWindow, Shown) {
         gated: true,
         ..SurfaceTab::default()
     }])));
+    pane::with(|st| *st = Default::default());
     pane::wire_local(&ui);
     let weak = ui.as_weak();
     ui.on_select_view(move |surface, view| {
@@ -897,7 +898,8 @@ mod on_screen {
         assert!(shown(&ui, "bob · offline"));
         // a link either way; the address book has the buttons of its own
         let ready = facts(vec![], vec![], vec![profile()]);
-        for (view, n) in [("inbox", 1), ("contacts", 1)] {
+        // a KeyButton counts twice: itself and its label
+        for (view, n) in [("inbox", 2), ("contacts", 1)] {
             let (ui, _shown) = screen_with(view, 0, ready.clone());
             land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
             for b in ["Create link - works once", "Import link"] {
@@ -1075,6 +1077,36 @@ let word = g.get_item().state;
         settle();
         press(&ui, false, PROPOSE);
         assert_eq!(log.take(), [(OTHER.to_string(), "hello".to_string(), None)]);
+    }
+
+    /// Written before a partner was chosen: it never turns up addressed.
+    #[test]
+    fn a_draft_for_nobody_yet_is_not_handed_to_a_partner() {
+        let (ui, _shown) = screen_with("inbox", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        press(&ui, false, WRITE);
+        g.set_form_pick(2);
+        type_text(&ui, "for b");
+        escape(&ui);
+        g.set_partner_index(1);
+        g.invoke_asked();
+        press(&ui, false, WRITE);
+        assert_eq!((g.get_form_fixed(), g.get_form_text().as_str()), (true, ""), "the filter names the partner");
+        assert!(shown(&ui, A));
+        escape(&ui);
+        g.set_partner_index(0);
+        g.invoke_asked();
+        let mut f = twins();
+        f.book.as_mut().expect("book").contacts[1].state = ContactState::Separated;
+        pane::apply(&ui, &bundle(0, "w", f));
+        settle();
+        press(&ui, false, WRITE);
+        assert_eq!((g.get_form_fixed(), g.get_form_text().as_str()), (true, ""), "one partner is left");
+        escape(&ui);
+        pane::apply(&ui, &bundle(0, "w", twins()));
+        settle();
+        press(&ui, false, WRITE);
+        assert_eq!((g.get_form_pick(), g.get_form_text().as_str()), (0, "for b"), "kept, and asks for the partner");
     }
 
     /// Closed while it is under way: what was sent is not offered again.
@@ -1412,7 +1444,7 @@ let word = g.get_item().state;
                 (b.key, b.waits) = (None, vec![w]);
             }
             let (ui, _shown) = screen_with("contacts", 0, f.clone());
-            assert!(!shown(&ui, want));
+            assert_eq!(shown(&ui, want), by_line, "the setup says how far the key is");
             press(&ui, false, "Our DAO");
             assert!(shown(&ui, want), "{want}");
             assert_eq!(any(&ui, |l| l.contains("waiting for: bob")), !by_line, "{want}");
