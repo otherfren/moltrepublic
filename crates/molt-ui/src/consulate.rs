@@ -597,6 +597,13 @@ impl ConsulateUi {
         self.list.as_ref().filter(|_| self.answered())
     }
 
+    /// The same with its counts alone: status, category, order and page do
+    /// not change them.
+    pub(crate) fn counts(&self) -> Option<&ListView> {
+        let of = |q: &ListQuery| (q.key.clone(), q.direction, q.search.clone(), q.my_vote);
+        self.list.as_ref().filter(|_| of(&self.listed) == of(&self.query))
+    }
+
     /// The details are those of an earlier read: what they say of the check
     /// may no longer hold.
     pub(crate) fn outdated(&self) -> bool {

@@ -1163,11 +1163,16 @@ mod on_screen {
         g.invoke_to_desk(1);
         settle();
         assert_eq!((g.get_rows().row_count(), g.get_empty()), (0, 1), "loading");
-        assert!(!g.get_counted() && !g.get_listed() && g.get_range() == "" && g.get_pages() == 1);
+        assert!(g.get_range() == "" && g.get_pages() == 1);
+        assert_eq!((g.get_listed(), g.get_counted(), g.get_mine()), (true, true, 9), "no view changes the counts");
         g.invoke_turn(1);
         assert_eq!(pane::with(|st| st.query.page), 0, "no page is counted from the old one");
         land(&ui, only_list(page(0, 0)));
-        assert!(g.get_rows().row_count() == 50 && g.get_counted());
+        assert_eq!(g.get_rows().row_count(), 50);
+        // a search does
+        g.set_search("shop".into());
+        g.invoke_asked();
+        assert!(!g.get_counted() && !g.get_listed());
     }
 
     #[test]

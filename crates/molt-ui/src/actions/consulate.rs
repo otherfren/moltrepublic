@@ -136,7 +136,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_mode(mode_index(st.mode));
         let empty = st.empty();
         g.set_empty(empty as i32);
-        g.set_listed(st.answered());
+        g.set_listed(st.counts().is_some());
         g.set_keyed(st.keys.is_some());
         g.set_stale(st.stale());
         g.set_item_failed(st.failed.item && st.item.is_none() && !st.retrying);
@@ -145,14 +145,14 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_send_note(st.send_note().into());
         g.set_act_note(st.act_note().into());
         g.set_synced(st.synced());
-        let tiles = st.answer().map(|v| v.tiles).unwrap_or_default();
+        let tiles = st.counts().map(|v| v.tiles).unwrap_or_default();
         let n = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         g.set_waiting(n(tiles.waiting));
         g.set_discussion(n(tiles.discussion));
         g.set_done(n(tiles.done));
         g.set_discarded(n(tiles.discarded));
         g.set_all(n(tiles.waiting + tiles.discussion + tiles.done + tiles.discarded + tiles.ended));
-        let picks = st.answer().and_then(|v| v.picks);
+        let picks = st.counts().and_then(|v| v.picks);
         g.set_counted(picks.is_some());
         let picks = picks.unwrap_or_default();
         g.set_mine(n(picks.mine));

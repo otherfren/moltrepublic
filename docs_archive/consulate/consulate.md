@@ -616,8 +616,9 @@ Sample data:
 - **Missing data** is never shown as nothing: loading, not readable (with a
   retry), not synchronised, no hits (with a reset that keeps the order), and
   only then the empty view and its next step. A failed refresh keeps the rows
-  and says they are old; an empty view then reads as not readable. Rows, counts
-  and pages appear only with the answer to the question on screen. Details that
+  and says they are old; an empty view then reads as not readable. Rows and
+  pages appear only with the answer to the question on screen, counts with one
+  to the same search, key and direction. Details that
   could not be read anew say so, count as hidden from agents and offer neither
   release nor another check.
 - **Dialogs.** An answer closes only the opening it was sent from, and only if
