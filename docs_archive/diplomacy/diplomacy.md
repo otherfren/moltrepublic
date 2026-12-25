@@ -437,6 +437,8 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   other. At its end the history follows new messages, elsewhere it stands still
   and offers them. A preview marks nothing as read. Each conversation keeps its
   place, its choice and its drafts, per republic, until the app closes.
+- **Small window:** a row takes two lines; where the height is short too, the list
+  and what was chosen in it stand in turn. Tab and Return choose a row.
 - **Writing:** a reply, and a message written from a partner, go to that partner
   only. From the folders a partner has to be chosen when there are several. Two
   partners of one name carry the start of their id.

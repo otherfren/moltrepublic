@@ -966,8 +966,11 @@ let word = g.get_item().state;
         }
     }
 
-    /// The command each press on the dialog's button would send.
-    fn sent(ui: &AppWindow) -> Rc<std::cell::RefCell<Vec<(String, String, Option<String>)>>> {
+    /// To whom, what, in answer to which.
+    type Message = (String, String, Option<String>);
+
+    /// The messages the dialog's button would send.
+    fn sent(ui: &AppWindow) -> Rc<std::cell::RefCell<Vec<Message>>> {
         let log = Rc::new(std::cell::RefCell::new(Vec::new()));
         let (weak, to) = (ui.as_weak(), log.clone());
         ui.global::<Diplomacy>().on_confirm_form(move || {
