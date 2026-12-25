@@ -275,6 +275,9 @@ fn a_partner_key_waits_for_our_vote() {
         talk(&mut a, &mut b, 3);
     }
     assert!(!heard(&mut a));
+    assert_eq!(b.d.held(), [2; 3], "a link may still be out");
+    b.d.now += 16 * DAY;
+    b.pass(1_000);
     assert_eq!(b.d.held(), [1; 3]);
 }
 
@@ -348,6 +351,9 @@ fn an_end_is_told_with_the_key_the_partner_knows() {
     talk(&mut a, &mut b, 4);
     assert_eq!(contact(&mut b).state, ContactState::EndedByPartner);
     a.pass(120);
+    assert_eq!(a.d.held(), [2; 3], "a link may still be out");
+    a.d.now += 31 * DAY;
+    a.pass(1_000);
     assert_eq!(a.d.held(), [1; 3], "all is said");
 }
 
@@ -640,7 +646,7 @@ fn after_the_grace() -> (Dao, Dao, Vec<KeyShare>) {
         b.pass(120);
         talk(&mut a, &mut b, 2);
     }
-    assert_eq!((contact(&mut a).state, b.d.held()), (ContactState::Active, vec![1; 3]));
+    assert_eq!((contact(&mut a).state, b.d.held()), (ContactState::Active, vec![2; 3]));
     (a, b, old)
 }
 
@@ -1234,4 +1240,69 @@ fn a_late_vote_on_a_key_leads_to_the_next() {
     reads_out(&mut a, &mut b);
     delivers(&mut a, &mut b, "after");
     delivers(&mut b, &mut a, "after");
+}
+
+fn four() -> Dao {
+    Dao::of(super::drive_tests::Desk::of(&["a", "b", "c", "d"], 2, &[molt_core::diplomacy::DIPLOMACY_FEATURE]), "Ada")
+}
+
+/// A seat makes a link with the old key and is gone: enough others compare, and
+/// none of them can know of it.
+#[test]
+fn a_share_waits_for_links_nobody_heard_of() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = four();
+    let record = next_key(&mut a, 2);
+    a.d.seats[3].0.cmd_diplomacy_link_create().expect("a link");
+    a.d.away = vec![3];
+    a.decide(record);
+    a.pass(2_000);
+    assert_eq!(a.d.held()[..3], [2; 3]);
+    a.d.now += 20 * DAY;
+    a.pass(2_000);
+    assert_eq!(a.d.held()[..3], [2; 3]);
+    a.d.away.clear();
+    a.pass(2_000);
+    assert_eq!((a.view().links, a.d.held()), (1, vec![2; 4]), "the seat is back in time");
+    a.d.now += 11 * DAY;
+    a.pass(2_000);
+    assert_eq!((a.view().links, a.d.held()), (0, vec![1; 4]), "no link works any more");
+}
+
+/// Neither the chain nor a branch choice waits for a link.
+#[test]
+fn a_share_the_chain_takes_goes_at_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let first = a.d.b.clone();
+    renew(&mut a, 2);
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [2; 3]);
+    let second = a.d.b.clone();
+    a.decide(json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    a.pass(60);
+    assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);
+
+    choose(&mut a, second);
+    a.pass(60);
+    choose(&mut a, first);
+    a.pass(60);
+    assert!(a.d.held().iter().all(|n| *n == 0), "{:?}", a.d.held());
+}
+
+/// In a pause the new key gets no card. The last one of the old key ends.
+#[test]
+fn a_share_goes_in_a_pause_too() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.mode("paused");
+    renew(&mut a, 2);
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [2; 3]);
+    a.d.now += 60 * DAY;
+    a.pass(2_000);
+    assert_eq!(a.d.held(), [1; 3]);
 }

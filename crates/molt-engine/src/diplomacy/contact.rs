@@ -22,7 +22,7 @@ use molt_storage::{identity_sign, identity_verify};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::book::{arrivals, content, inbound, invite, own, own_by, receipt, Diplomacy};
+use super::book::{arrivals, content, inbound, invite, own, own_by, receipt, Diplomacy, SKEW_SECS};
 use super::group::{Decided, Group, Party};
 use super::index::Told;
 use super::inbox_key::{self, held};
@@ -1008,18 +1008,30 @@ impl State {
         g.ended.iter().filter(|e| e.history == History::Delete).filter_map(|e| wait(e.id)).collect()
     }
 
+    /// Until when a link with our key `before` can work, also one its seat told
+    /// nobody of. None is good that was made after the first card of `key`;
+    /// before there is one, none outlives the last card it can carry.
+    fn dip_links_end(&self, o: &Open<Diplomacy>, key: &str, before: &str) -> u64 {
+        let ix = o.shelf.index();
+        let ends = |id: &Hash| if let Said::Card(c) = ix.own(id)?.said.said() { Some(c.inbox_not_after) } else { None };
+        match Self::dip_key_since(o, key) {
+            Some(at) => at.saturating_add(SKEW_SECS + INVITE_SECS),
+            None => ix.own_cards_of(before).filter_map(ends).max().unwrap_or(0),
+        }
+    }
+
     /// A partner still knows us by the key before the one of `gen`, or did a
-    /// moment ago: what it sent to that key gets its receipt.
+    /// moment ago: what it sent to that key gets its receipt. Or one may come by
+    /// a link of that key.
     pub(super) fn dip_owes_handover(&self, gen: u32) -> bool {
         let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return true };
         let Some(set) = super::drive::key_set_of(&self.chain.diplomacy.group, gen) else { return true };
         let now = self.presence_now();
         let Some((_, before)) = self.dip_before(set.gen) else { return false };
-        let ix = o.shelf.index();
-        let link = |i: &Invite| i.key.as_ref() == Some(&before) && now < i.at.saturating_add(INVITE_SECS) && !self.dip_link_dead(o, i);
-        if ix.links.iter().filter_map(|id| invite(o.shelf.root(id)?)).any(link) {
+        if now < self.dip_links_end(o, set.key(), &before) {
             return true;
         }
+        let ix = o.shelf.index();
         self.dip_group().parties().any(|p| {
             let c = p.contact();
             let conn = self.dip_conn(o, c).unwrap_or_default();
