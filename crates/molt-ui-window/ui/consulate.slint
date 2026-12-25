@@ -5,15 +5,10 @@
 // as from outside, never markup or a link.
 
 import { Theme, Strings, Consulate, ConsulateRow, ConsulateKeyRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, AppCheck, ScrollHint, CodeBlock, ConfirmModal } from "components.slint";
-import { StatusPill, ProposalCard, PagerRow, SortHeader, HiddenNote } from "parts.slint";
+import { AppButton, AppField, AppArea, AppDropdown, AppCheck, ConfirmModal } from "components.slint";
+import { StatusPill, ProposalCard, PagerRow, SortHeader } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
-
-export global Tone {
-    pure public function of(t: int) -> color {
-        return t == 1 ? Theme.warn : t == 2 ? Theme.accent : t == 3 ? Theme.good : t == 4 ? Theme.bad : Theme.faint;
-    }
-}
+import { Tone, Kept, Banner, Content, Labeled } from "communication.slint";
 
 // One count that filters the list; a second click clears.
 component Tile inherits Rectangle {
@@ -166,56 +161,6 @@ component Row inherits Rectangle {
             overflow: elide;
         }
     }
-}
-
-// A scrolling body whose position lives in the global: it survives the pane.
-export component Kept inherits Rectangle {
-    in-out property <length> at;
-    in property <length> pad: 0px;
-    clip: true;
-    fl := Flickable {
-        width: 100%;
-        height: 100%;
-        viewport-width: self.width;
-        viewport-height: body.preferred-height;
-        viewport-y <=> root.at;
-        body := VerticalLayout {
-            padding: root.pad;
-            alignment: start;
-            @children
-        }
-    }
-    ScrollHint {
-        x: parent.width - 7px;
-        view-h: fl.height;
-        content-h: fl.viewport-height;
-        scroll-y: fl.viewport-y;
-    }
-}
-
-export component Banner inherits Text {
-    color: Theme.warn;
-    font-size: Theme.fs-body;
-    font-weight: 600;
-    wrap: word-wrap;
-}
-
-// A text and its JSON, one above the other.
-export component Content inherits VerticalLayout {
-    in property <string> text;
-    in property <string> json;
-    in property <bool> hidden; // they hold characters not shown
-    spacing: 8px;
-    alignment: start;
-    if root.text != "": Text {
-        text: root.text;
-        color: Theme.text;
-        font-size: Theme.fs-body;
-        wrap: word-wrap;
-        preferred-width: 0px;
-    }
-    if root.json != "": CodeBlock { text: root.json; }
-    if root.hidden: HiddenNote { }
 }
 
 component Column inherits Rectangle {
@@ -753,17 +698,6 @@ export component ConsulatePane inherits VerticalLayout {
         decline(id) => { root.decline(id); }
         withdraw(id) => { root.withdraw(id); }
     }
-}
-
-export component Labeled inherits VerticalLayout {
-    in property <string> label;
-    spacing: 4px;
-    Text {
-        text: root.label;
-        color: Theme.text;
-        font-size: Theme.fs-cap;
-    }
-    @children
 }
 
 component LimitField inherits Labeled {
