@@ -66,8 +66,8 @@ fn edit() -> Event {
         gen: 2,
         provider_event: "e:17:1798200060:900".into(),
         at: 1_798_200_060,
-        edits: Some(message().id()),
-        reply_to: Some(Target::Part { action: "55".repeat(32), part: 3 }),
+        edits: Some(event_id(BOT, &chat_id(), 2, "m:17")),
+        reply_to: Some(Target::Message { reference: "4711".into() }),
         text: None,
         omitted: Some("sticker".into()),
         files: vec![file],
@@ -139,6 +139,7 @@ fn made() -> Value {
             "code": hex::encode(CODE),
             "code_hash": code_hash(&CODE),
         },
+        "omitted_words": OMITTED,
         "signed": signed,
     })
 }
@@ -153,12 +154,12 @@ fn the_shared_vectors_hold() {
 
 #[test]
 fn the_vectors_pass_their_own_checks() {
-    redemption().check().expect("redemption");
+    redemption().check("telegram").expect("redemption");
     assert_eq!(redemption().code_hash(), Some(code_hash(&CODE)));
-    contact(Some("zoe_example"), true).check().expect("contact");
-    contact(None, false).check().expect("contact");
+    contact(Some("zoe_example"), true).check("telegram").expect("contact");
+    contact(None, false).check("telegram").expect("contact");
     for e in [message(), answered(), edit()] {
-        e.check().expect("event");
+        e.check("telegram").expect("event");
     }
     for r in reports() {
         r.check().expect("report");
@@ -219,15 +220,28 @@ fn a_bad_record_is_refused() {
         Event { text: Some(t("")), ..e.clone() },
         Event { text: Some(t(&"a".repeat(TEXT_MAX + 1))), ..e.clone() },
         Event { text: None, ..e.clone() },
+        Event { omitted: Some("a cat".into()), ..e.clone() },
+        Event { edits: Some(e.id()), ..e.clone() },
+        Event { edits: None, ..edit() },
+        Event { gen: 1, ..edit() },
+        Event { provider_event: "m:017".into(), ..e.clone() },
+        Event { provider_event: "x:17".into(), ..e.clone() },
+        Event { reply_to: Some(Target::Message { reference: String::new() }), ..e.clone() },
         Event { files: files(9), ..e.clone() },
     ];
     for b in bad {
-        assert!(b.check().is_err(), "{b:?}");
+        assert!(b.check("telegram").is_err(), "{b:?}");
     }
-    Event { text: None, files: files(8), ..e }.check().expect("files alone");
-    assert!(Contact { name: t(&"a".repeat(1_025)), ..contact(None, true) }.check().is_err());
-    assert!(contact(Some(""), true).check().is_err());
-    assert!(Redemption { code: KeyText("22".into()), ..redemption() }.check().is_err());
+    Event { text: None, files: files(8), ..e }.check("telegram").expect("files alone");
+    assert!(Contact { name: t(&"a".repeat(1_025)), ..contact(None, true) }.check("telegram").is_err());
+    for context in ["007", "+7", "0", "7.0", "one"] {
+        assert!(Contact { context: t(context), ..contact(None, true) }.check("telegram").is_err(), "{context}");
+        assert!(Redemption { context: t(context), ..redemption() }.check("telegram").is_err(), "{context}");
+        Contact { context: t(context), ..contact(None, true) }.check("other").expect("another messenger's");
+    }
+    Contact { context: t("-100"), ..contact(None, true) }.check("telegram").expect("a sign may stand");
+    assert!(contact(Some(""), true).check("telegram").is_err());
+    assert!(Redemption { code: KeyText("22".into()), ..redemption() }.check("telegram").is_err());
     let r = reports().remove(0);
     for step in [
         Step::Begun { parts: vec![] },
@@ -236,6 +250,14 @@ fn a_bad_record_is_refused() {
         Step::Refused { part: 0, reason: t(&"a".repeat(257)) },
     ] {
         assert!(Report { step, ..r.clone() }.check().is_err());
+    }
+}
+
+#[test]
+fn a_target_nobody_knows_is_accepted() {
+    let elsewhere = Target::Event { event: "99".repeat(32) };
+    for to in [elsewhere, Target::Message { reference: "1".into() }] {
+        Event { reply_to: Some(to), ..message() }.check("telegram").expect("shown as unknown");
     }
 }
 

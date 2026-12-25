@@ -13,7 +13,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::bots::{check_account, ImportState, CUSTOMERS_MAX};
-use super::bridge::{put_len, put_u64, NAME_MAX, USERNAME_MAX};
+use super::bridge::{check_context, put_len, put_u64, NAME_MAX, USERNAME_MAX};
 use super::hex_field;
 use crate::ext_store::{put_all, sha256_hex, tagged, ExtText};
 use crate::put_bytes;
@@ -63,10 +63,6 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ExtText>, D::Error>
     Option::deserialize(d)
 }
 
-fn telegram_chat(v: &str) -> bool {
-    v.parse::<i64>().is_ok_and(|n| n != 0 && n.to_string() == v)
-}
-
 impl Export {
     /// Reads a file and checks all of it, the digest too.
     ///
@@ -96,7 +92,7 @@ impl Export {
         }
         for (i, c) in self.customers.iter().enumerate() {
             let fault = |what: &str| Err(format!("customer {}: {what}", i + 1));
-            if !telegram_chat(&c.context.0) {
+            if check_context(&self.provider, &c.context.0).is_err() {
                 return fault("context");
             }
             if i > 0 && self.customers[i - 1].context.0.as_bytes() >= c.context.0.as_bytes() {
