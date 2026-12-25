@@ -199,6 +199,7 @@ pub(crate) fn asked(ui: &AppWindow) {
             filter: tile_of(g.get_filter()),
             key,
             my_vote: g.get_my_vote(),
+            pick: None,
             direction: way_of(g.get_way()),
             search: g.get_search().to_string(),
             sort: sort_of(&g.get_sort()),
