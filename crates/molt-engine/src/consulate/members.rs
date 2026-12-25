@@ -7,8 +7,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use molt_core::board_view::request_topic;
+use molt_core::check::CheckState;
 use molt_core::consulate::view::{
-    CardView, Direction, External, ItemRow, ItemState, ItemView, ListQuery, ListView, SeatView, SortBy, Tile, Tiles,
+    CardView, Direction, External, ItemRow, ItemState, ItemView, ListQuery, ListView, Pick, Picks, SeatView, SortBy, Tile, Tiles,
     VersionView, PAGE_DEFAULT, PAGE_MAX,
 };
 use molt_core::consulate::{decision_of, key_of, ConsulateRefusal, Discard, Mode, Send, VersionVote};
@@ -106,6 +107,19 @@ impl<'a> Look<'a> {
         }
     }
 
+    fn picks(&self, id: &Hash, r: &ItemRow) -> In {
+        let open = matches!(r.state, ItemState::Waiting | ItemState::Discussion | ItemState::Vote);
+        let request = open && r.direction == Direction::In;
+        let answer = |p: &ProposalRecord| p.state == ProposalState::Proposed && p.payload.get("op").and_then(Value::as_str) == Some("answer");
+        In {
+            my_vote: r.my_vote_missing,
+            check: request && matches!(r.check, Some(CheckState::Rejected | CheckState::Failed)),
+            // while the client withdraws no answer can be put up
+            no_answer: request && !r.withdrawal && !self.cards_of(id).iter().any(|(_, p)| answer(p)),
+            closed: matches!(r.tile, Tile::Done | Tile::Discarded | Tile::Ended),
+        }
+    }
+
     fn row(&self, id: &Hash, e: &Entry) -> ItemRow {
         let name = hex::encode(id);
         let (count, last) = self.threads.get(request_topic(&name).as_str()).copied().unwrap_or_default();
@@ -162,6 +176,44 @@ impl<'a> Look<'a> {
     }
 }
 
+/// The categories of one row. Nothing here is withheld from anybody: it is
+/// the row's own state and cards.
+#[derive(Clone, Copy)]
+struct In {
+    my_vote: bool,
+    check: bool,
+    no_answer: bool,
+    closed: bool,
+}
+
+impl In {
+    fn mine(self) -> bool {
+        self.my_vote || self.check || self.no_answer
+    }
+
+    fn has(self, pick: Pick) -> bool {
+        match pick {
+            Pick::Mine => self.mine(),
+            Pick::MyVote => self.my_vote,
+            Pick::Check => self.check,
+            Pick::NoAnswer => self.no_answer,
+            Pick::Closed => self.closed,
+        }
+    }
+
+    fn add_to(self, to: &mut Picks) {
+        for (yes, n) in [
+            (self.mine(), &mut to.mine),
+            (self.my_vote, &mut to.my_vote),
+            (self.check, &mut to.check),
+            (self.no_answer, &mut to.no_answer),
+            (self.closed, &mut to.closed),
+        ] {
+            *n = n.saturating_add(u32::from(yes));
+        }
+    }
+}
+
 fn found(r: &ItemRow, needle: &str) -> bool {
     let in_it = |t: &str| t.to_lowercase().contains(needle);
     let ext = r.external.as_ref();
@@ -199,9 +251,6 @@ impl State {
     /// [`molt_core::Command::ConsulateList`].
     pub(crate) fn cmd_consulate_list(&self, q: &ListQuery) -> Result<Reply, MoltError> {
         self.require_consulate()?;
-        if q.pick.is_some() {
-            return Err(MoltError::Engine("categories are not built yet".into()));
-        }
         let mut view = ListView {
             mode: self.consulate_mode(),
             synced: self.ext_synced(),
@@ -215,16 +264,24 @@ impl State {
         let Some(o) = self.ext.open.as_ref() else { return Ok(Reply::ConsulateList(Box::new(view))) };
         let look = Look::new(self);
         let needle = q.search.trim().to_lowercase();
-        let mut rows: Vec<ItemRow> = o
+        // what this caller is not shown is not searched, so not counted either
+        let mut rows: Vec<(ItemRow, In)> = o
             .shelf
             .roots()
-            .map(|(id, e)| look.row(id, e))
-            .filter(|r| q.key.as_ref().map_or(true, |k| r.key == *k))
-            .filter(|r| q.direction.map_or(true, |d| r.direction == d))
-            .filter(|r| !q.my_vote || r.my_vote_missing)
-            .filter(|r| needle.is_empty() || found(r, &needle))
+            .map(|(id, e)| (id, look.row(id, e)))
+            .filter(|(_, r)| q.key.as_ref().map_or(true, |k| r.key == *k))
+            .filter(|(_, r)| q.direction.map_or(true, |d| r.direction == d))
+            .filter(|(_, r)| needle.is_empty() || found(r, &needle))
+            .map(|(id, r)| {
+                let of = look.picks(id, &r);
+                (r, of)
+            })
             .collect();
-        for r in &rows {
+        let mut picks = Picks::default();
+        rows.iter().for_each(|(_, of)| of.add_to(&mut picks));
+        view.picks = Some(picks);
+        rows.retain(|(r, _)| !q.my_vote || r.my_vote_missing);
+        for (r, _) in &rows {
             match r.tile {
                 Tile::Waiting => view.tiles.waiting += 1,
                 Tile::Discussion => view.tiles.discussion += 1,
@@ -233,7 +290,8 @@ impl State {
                 Tile::Ended => view.tiles.ended += 1,
             }
         }
-        rows.retain(|r| q.filter.map_or(true, |t| r.tile == t));
+        rows.retain(|(r, of)| q.filter.map_or(true, |t| r.tile == t) && q.pick.map_or(true, |p| of.has(p)));
+        let mut rows: Vec<ItemRow> = rows.into_iter().map(|(r, _)| r).collect();
         rows.sort_by(|a, b| {
             let by = order(q.sort, a, b);
             (if q.ascending { by } else { by.reverse() }).then_with(|| a.id.cmp(&b.id))
