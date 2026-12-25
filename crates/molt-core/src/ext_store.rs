@@ -14,12 +14,12 @@ use crate::consulate::is_lower_hex;
 use crate::{put_bytes, put_count, MemberId};
 
 mod dip;
+mod files;
 pub use dip::*;
+pub use files::*;
 
 /// Text and JSON of one request or answer together, bytes.
 pub const CONTENT_MAX: u32 = 65_536;
-/// Files per record: none until the file plane carries them.
-pub const FILES_MAX: usize = 0;
 /// The longest idempotency key, characters.
 pub const IDEM_MAX: usize = 128;
 /// The most released versions one mark names.
@@ -742,9 +742,7 @@ fn parts_ok(text: Option<&ExtText>, json: Option<&ExtText>, files: &[ExtFile]) -
     if len(text).saturating_add(len(json)) > max {
         return Err(format!("content: at most {CONTENT_MAX} bytes"));
     }
-    if files.len() > FILES_MAX {
-        return Err("files: not supported".to_string());
-    }
+    files_ok(files, len(text).saturating_add(len(json)))?;
     if text.is_none() && json.is_none() && files.is_empty() {
         return Err("content: empty".to_string());
     }
