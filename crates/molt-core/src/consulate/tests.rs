@@ -730,7 +730,7 @@ fn client_bodies_are_pinned() {
 /// The examples MoltBridge tests against as well.
 #[test]
 fn a_report_has_the_shape_both_projects_agreed_on() {
-    use super::client::{Capabilities, CAPABILITIES_SCHEMA};
+    use super::client::{Capabilities, ExternalAnswer, CAPABILITIES_SCHEMA};
     let all: Value = serde_json::from_str(include_str!("../../tests/capabilities.json")).expect("json");
     let ours = |e: &&Value| e["from_this_version"] == true && e["status"] == 200;
     let reports: Vec<&Value> = all["examples"].as_array().expect("examples").iter().filter(ours).collect();
