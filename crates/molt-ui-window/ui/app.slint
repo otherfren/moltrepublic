@@ -2498,6 +2498,7 @@ export component AppWindow inherits Window {
     in-out property <int> vt-grant-reader: 0;
     // the chosen seat itself: the list is sorted anew under the choice
     in-out property <string> vt-grant-who;
+    callback vault-seal-opened();
     callback vault-seal-confirm();
     callback vault-grant-confirm();
     callback vault-read(string /* secret-id */);
@@ -3023,6 +3024,8 @@ export component AppWindow inherits Window {
     in-out property <bool> open-has-seed: false;
     // the revealed phrase: filled by reveal-seed's answer, emptied on hide
     in-out property <string> open-seed;
+    // counts the selections: an answer to an earlier one is dropped
+    out property <int> open-seq;
     // LIVE binding into the list row (never assigned!) — the other open-*
     // fields are click-time copies, but encrypting/decrypting the selected
     // row must fold the seed/members groups immediately
@@ -3100,6 +3103,7 @@ export component AppWindow inherits Window {
     // locally, or a repaint would resurrect it.)
     function select-workspace(i: int, w: WorkspaceItem) {
         root.open-selected = i;
+        root.open-seq += 1;
         root.open-id = w.id;
         root.open-name = w.name;
         root.open-detail = w.detail;
@@ -3115,6 +3119,7 @@ export component AppWindow inherits Window {
 
     // Deselect the current row: the details panel folds back to its hint.
     function deselect-workspace() {
+        root.open-seq += 1;
         root.open-selected = -1;
         root.open-id = "";
         root.open-seed = "";
@@ -8950,6 +8955,7 @@ export component AppWindow inherits Window {
                                 root.vt-seal-kind = "text";
                                 root.vt-seal-text = "";
                                 root.vt-seal-open = true;
+                                root.vault-seal-opened();
                             }
                             grant-clicked(id, name) => {
                                 root.vt-grant-secret = id;

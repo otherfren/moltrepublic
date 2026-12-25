@@ -5,13 +5,31 @@
 //! that wires both to the engine.
 
 use molt_core::vault::{SecretText, VAULT_PAYLOAD_MAX};
-use molt_core::{Command, Reply};
+use molt_core::{Command, MoltError, Reply};
 use slint::{ComponentHandle, Model};
 
 use crate::app::Ctx;
+use crate::dialog::{Dialogs, Sent};
 use crate::i18n::error_toast;
 use crate::models::sync_rows;
-use crate::{AppWindow, Strings, VaultDepositRow, VaultUnsealedRow};
+use crate::{AppWindow, Strings, VaultDepositRow, VaultUnsealedRow, WikiState};
+
+thread_local! {
+    static SESSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SEALS: std::cell::RefCell<Dialogs> = std::cell::RefCell::new(Dialogs::default());
+}
+
+/// The republic and vault session a question left from. Its answer may land
+/// in no other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) workspace: String,
+    session: u64,
+}
+
+pub(crate) fn asked(ui: &AppWindow) -> Asked {
+    Asked { workspace: ui.global::<WikiState>().get_ws_id().to_string(), session: SESSION.get() }
+}
 
 /// The seal dialog's draft as a `VaultSeal`; `None` while a field is
 /// empty or the text is over the cap (the dialog's confirm gate).
@@ -119,33 +137,62 @@ pub(crate) fn vault_read_waiting(ui: &AppWindow, secret_id: &str) -> bool {
 }
 
 /// `VaultReadable` re-reads only a read this session is waiting on.
-pub(crate) fn should_reread(ui: &AppWindow, secret_id: &str) -> bool {
-    vault_read_waiting(ui, secret_id)
+pub(crate) fn reread(ui: &AppWindow, secret_id: &str) -> Option<Asked> {
+    vault_read_waiting(ui, secret_id).then(|| asked(ui))
 }
 
-/// A seal left for the engine: no second confirm until it answers.
-pub(crate) fn seal_issued(ui: &AppWindow) {
-    ui.set_vt_seal_busy(true);
+/// A seal that left for the engine.
+#[derive(Debug)]
+pub(crate) struct SealOut {
+    asked: Asked,
+    sent: Sent,
 }
 
-/// The engine answered the seal: an accept wipes the draft and closes
-/// the dialog, a refusal leaves both for a retry. A reply after a
-/// workspace reset finds nothing in flight and touches nothing.
-pub(crate) fn seal_settled(ui: &AppWindow, ok: bool) {
-    if !ui.get_vt_seal_busy() {
-        return;
+/// Every field of the seal dialog.
+fn seal_draft(ui: &AppWindow) -> Vec<String> {
+    [ui.get_vt_seal_name(), ui.get_vt_seal_kind(), ui.get_vt_seal_text()].map(|s| s.to_string()).to_vec()
+}
+
+pub(crate) fn seal_opened(ui: &AppWindow) {
+    SEALS.with_borrow_mut(Dialogs::open);
+    show_busy(ui);
+}
+
+fn show_busy(ui: &AppWindow) {
+    ui.set_vt_seal_busy(SEALS.with_borrow(Dialogs::busy));
+}
+
+/// `None` while the last one from this dialog is still out.
+pub(crate) fn seal_issued(ui: &AppWindow) -> Option<SealOut> {
+    let sent = SEALS.with_borrow_mut(|d| d.send(seal_draft(ui)))?;
+    show_busy(ui);
+    Some(SealOut { asked: asked(ui), sent })
+}
+
+/// The engine answered the seal: an accept closes the dialog that sent it,
+/// a refusal leaves it for a retry.
+pub(crate) fn seal_settled(ui: &AppWindow, out: &SealOut, res: Result<Reply, MoltError>) {
+    let own = SEALS.with_borrow_mut(|d| d.answered(&out.sent, &seal_draft(ui)));
+    show_busy(ui);
+    match res {
+        Ok(_) if own => close_seal(ui),
+        Err(e) if asked(ui) == out.asked => ui.invoke_show_toast_error(error_toast(ui, &e)),
+        _ => {}
     }
+}
+
+fn close_seal(ui: &AppWindow) {
+    SEALS.with_borrow_mut(Dialogs::close);
+    ui.set_vt_seal_open(false);
     ui.set_vt_seal_busy(false);
-    if ok {
-        ui.set_vt_seal_text("".into());
-        ui.set_vt_seal_open(false);
-    }
+    ui.set_vt_seal_text("".into());
 }
 
 /// Reset the vault's session state (a workspace closed or switched):
 /// read texts live in UI memory only, and an open dialog must not
 /// confirm into another republic.
 pub(crate) fn reset_vault_session(ui: &AppWindow) {
+    SESSION.set(SESSION.get() + 1);
     ui.set_vault_focus("".into());
     ui.set_vault_rotation_warning("".into());
     ui.set_vault_rotation_details("".into());
@@ -153,9 +200,7 @@ pub(crate) fn reset_vault_session(ui: &AppWindow) {
     sync_rows(&ui.get_vault_unsealed(), Vec::new(), |m| {
         ui.set_vault_unsealed(m)
     });
-    ui.set_vt_seal_open(false);
-    ui.set_vt_seal_busy(false);
-    ui.set_vt_seal_text("".into());
+    close_seal(ui);
     ui.set_vt_seal_name("".into());
     ui.set_vt_grant_open(false);
     ui.set_vt_grant_secret("".into());
@@ -180,17 +225,36 @@ pub(crate) fn wire_local(ui: &AppWindow) {
 pub(crate) async fn run_read(
     wallet: &molt_engine::WalletHandle,
     weak: &slint::Weak<AppWindow>,
+    asked: Asked,
     secret_id: String,
 ) {
     let outcome = wallet.execute(read_command(&secret_id)).await;
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        match outcome {
-            Ok(reply) => {
-                apply_vault_read_reply(&ui, &reply);
-            }
-            Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+        if let Some(ui) = weak.upgrade() {
+            land_read(&ui, &asked, outcome);
+        }
+    });
+}
+
+/// A read's answer; one of another republic or an ended session is dropped.
+pub(crate) fn land_read(ui: &AppWindow, there: &Asked, outcome: Result<Reply, MoltError>) {
+    if asked(ui) != *there {
+        return;
+    }
+    match outcome {
+        Ok(reply) => {
+            apply_vault_read_reply(ui, &reply);
+        }
+        Err(e) => ui.invoke_show_toast_error(error_toast(ui, &e)),
+    }
+}
+
+pub(crate) fn wire_opened(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    ui.on_vault_seal_opened(move || {
+        if let Some(ui) = weak.upgrade() {
+            seal_opened(&ui);
         }
     });
 }
@@ -204,21 +268,19 @@ pub(crate) fn freeze_command(sid: &str, frozen: bool) -> Command {
 
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     wire_local(ui);
+    wire_opened(ui);
     {
         let cx = ctx.clone();
         ui.on_vault_seal_confirm(move || {
             let Some(ui) = cx.weak.upgrade() else { return };
             let Some(cmd) = seal_command(&ui) else { return };
-            seal_issued(&ui);
+            let Some(out) = seal_issued(&ui) else { return };
             let cx = cx.clone();
             cx.rt.clone().spawn(async move {
                 let outcome = cx.wallet.execute(cmd).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = cx.weak.upgrade() else { return };
-                    if let Err(e) = &outcome {
-                        ui.invoke_show_toast_error(error_toast(&ui, e));
-                    }
-                    seal_settled(&ui, outcome.is_ok());
+                    seal_settled(&ui, &out, outcome);
                 });
             });
         });
@@ -243,10 +305,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_vault_read(move |id| {
+            let Some(there) = cx.weak.upgrade().map(|ui| asked(&ui)) else { return };
             let cx = cx.clone();
             let id = id.to_string();
             cx.rt.clone().spawn(async move {
-                run_read(&cx.wallet, &cx.weak, id).await;
+                run_read(&cx.wallet, &cx.weak, there, id).await;
             });
         });
     }

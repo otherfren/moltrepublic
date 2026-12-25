@@ -473,10 +473,10 @@ fn read_reply_renders_pending_then_text() {
 /// grant nobody asked to read stays closed.
 #[test]
 fn a_readable_event_rereads_only_a_waiting_row() {
-    use crate::actions::vault::should_reread;
+    use crate::actions::vault::reread;
     let ui = window(Some(fixture()));
     let id = deposit_rows(&ui)[1].secret_id.to_string();
-    assert!(!should_reread(&ui, &id), "nobody asked to read it");
+    assert!(reread(&ui, &id).is_none(), "nobody asked to read it");
     apply_vault_read_reply(
         &ui,
         &Reply::VaultPending {
@@ -485,8 +485,8 @@ fn a_readable_event_rereads_only_a_waiting_row() {
             need: 2,
         },
     );
-    assert!(should_reread(&ui, &id), "a waiting row re-reads");
-    assert!(!should_reread(&ui, "other"), "only that row");
+    assert!(reread(&ui, &id).is_some(), "a waiting row re-reads");
+    assert!(reread(&ui, "other").is_none(), "only that row");
     apply_vault_read_reply(
         &ui,
         &Reply::VaultText {
@@ -496,38 +496,145 @@ fn a_readable_event_rereads_only_a_waiting_row() {
             text: SecretText("one".to_string()),
         },
     );
-    assert!(!should_reread(&ui, &id), "a delivered text is not re-read");
+    assert!(reread(&ui, &id).is_none(), "a delivered text is not re-read");
 }
 
 /// The draft belongs to the outcome: a refused seal keeps the dialog and
 /// its text, an accepted one wipes both.
 #[test]
 fn a_refused_seal_keeps_the_draft() {
-    use crate::actions::vault::{seal_issued, seal_settled};
+    use crate::actions::vault::{seal_issued, seal_opened, seal_settled};
     let ui = window(Some(fixture()));
     ui.set_vt_seal_open(true);
+    seal_opened(&ui);
     ui.set_vt_seal_name("keys".into());
     ui.set_vt_seal_text("s3cret".into());
     assert!(seal_command(&ui).is_some());
-    seal_issued(&ui);
+    let out = seal_issued(&ui).expect("sent");
     assert!(ui.get_vt_seal_busy(), "busy while in flight");
     assert!(!ui.get_vt_seal_confirmable(), "no second seal meanwhile");
-    seal_settled(&ui, false);
+    assert!(seal_issued(&ui).is_none());
+    seal_settled(&ui, &out, refused());
     assert!(ui.get_vt_seal_open(), "a refusal keeps the dialog");
     assert_eq!(ui.get_vt_seal_text().as_str(), "s3cret");
     assert!(!ui.get_vt_seal_busy(), "and lets the user retry");
-    seal_issued(&ui);
-    seal_settled(&ui, true);
+    let out = seal_issued(&ui).expect("sent");
+    seal_settled(&ui, &out, Ok(Reply::Ack));
     assert!(!ui.get_vt_seal_open(), "a seal closes the dialog");
     assert_eq!(ui.get_vt_seal_text().as_str(), "", "and wipes the text");
+}
+
+fn refused() -> Result<Reply, MoltError> {
+    Err(MoltError::BadPayload("no".into()))
+}
+
+/// The seal dialog as its button opens it, with a draft.
+fn seal_dialog(ui: &AppWindow, text: &str) {
     ui.set_vt_seal_open(true);
-    ui.set_vt_seal_text("draft".into());
-    seal_settled(&ui, true);
-    assert_eq!(
-        ui.get_vt_seal_text().as_str(),
-        "draft",
-        "a reply nobody waits on touches nothing"
-    );
+    crate::actions::vault::seal_opened(ui);
+    ui.set_vt_seal_name("keys".into());
+    ui.set_vt_seal_kind("text".into());
+    ui.set_vt_seal_text(text.into());
+}
+
+/// Dismissed while the first was out, opened again: the new draft is its own.
+#[test]
+fn a_late_seal_answer_leaves_the_dialog_opened_since() {
+    use crate::actions::vault::{seal_issued, seal_settled};
+    let ui = window(Some(fixture()));
+    seal_dialog(&ui, "one");
+    let first = seal_issued(&ui).expect("sent");
+    ui.set_vt_seal_open(false);
+    seal_dialog(&ui, "one");
+    assert!(ui.get_vt_seal_confirmable(), "the new one waits for nothing");
+    let second = seal_issued(&ui).expect("sent");
+    seal_settled(&ui, &first, Ok(Reply::Ack));
+    assert!(ui.get_vt_seal_open() && ui.get_vt_seal_busy(), "its own is still out");
+    assert_eq!(ui.get_vt_seal_text().as_str(), "one");
+    seal_settled(&ui, &second, Ok(Reply::Ack));
+    assert!(!ui.get_vt_seal_open());
+}
+
+#[test]
+fn what_was_typed_after_a_seal_was_sent_stays() {
+    use crate::actions::vault::{seal_issued, seal_settled};
+    let ui = window(Some(fixture()));
+    seal_dialog(&ui, "one");
+    let out = seal_issued(&ui).expect("sent");
+    ui.set_vt_seal_text("one two".into());
+    seal_settled(&ui, &out, Ok(Reply::Ack));
+    assert!(ui.get_vt_seal_open() && !ui.get_vt_seal_busy());
+    assert_eq!(ui.get_vt_seal_text().as_str(), "one two");
+}
+
+/// The dialog's own button starts a new opening.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_seal_button_opens_a_dialog_that_waits_for_nothing() {
+    use crate::actions::vault::{seal_issued, wire_opened};
+    type H = i_slint_backend_testing::ElementHandle;
+    let ui = window(Some(fixture()));
+    wire_opened(&ui);
+    seal_dialog(&ui, "one");
+    let _out = seal_issued(&ui).expect("sent");
+    ui.set_vt_seal_open(false);
+    let _shown = vault_screen(&ui, "secrets");
+    let label = ui.global::<Strings>().get_vt_seal_new().to_string();
+    let b = H::find_by_accessible_label(&ui, &label).next().expect("the seal button");
+    click(&ui, &b);
+    assert!(ui.get_vt_seal_open() && !ui.get_vt_seal_busy());
+}
+
+fn in_republic(ui: &AppWindow, id: &str) {
+    let chat_ui: Arc<Mutex<ChatUiState>> = Arc::new(Mutex::new(ChatUiState::default()));
+    let sv = SessionView { active_workspace: id.to_string(), ..SessionView::default() };
+    apply_session(ui, &sv, false, &chat_ui);
+}
+
+fn plaintext() -> Result<Reply, MoltError> {
+    Ok(Reply::VaultText {
+        secret_id: "s".to_string(),
+        name: "a".to_string(),
+        kind: "text".to_string(),
+        text: SecretText("one".to_string()),
+    })
+}
+
+/// A read text lands in the republic and session it was asked in, or nowhere.
+#[test]
+fn a_late_vault_text_lands_only_where_it_was_asked() {
+    use crate::actions::vault::{asked, land_read, reset_vault_session};
+    let ui = window(Some(fixture()));
+    in_republic(&ui, "a");
+    let there = asked(&ui);
+    in_republic(&ui, "b");
+    land_read(&ui, &there, plaintext());
+    assert_eq!(ui.get_vault_unsealed().row_count(), 0, "another republic");
+    in_republic(&ui, "a");
+    land_read(&ui, &there, plaintext());
+    assert_eq!(ui.get_vault_unsealed().row_count(), 0, "the same one, opened again");
+
+    let there = asked(&ui);
+    reset_vault_session(&ui);
+    land_read(&ui, &there, plaintext());
+    assert_eq!(ui.get_vault_unsealed().row_count(), 0, "a session that ended");
+
+    land_read(&ui, &asked(&ui), plaintext());
+    assert_eq!(ui.get_vault_unsealed().row_count(), 1);
+}
+
+/// The reread takes the republic of the row that waits.
+#[test]
+fn a_reread_belongs_to_the_session_that_waits() {
+    use crate::actions::vault::{land_read, reread};
+    let ui = window(Some(fixture()));
+    in_republic(&ui, "a");
+    assert!(reread(&ui, "s").is_none());
+    apply_vault_read_reply(&ui, &Reply::VaultPending { secret_id: "s".into(), have: 1, need: 2 });
+    let there = reread(&ui, "s").expect("it waits");
+    in_republic(&ui, "b");
+    land_read(&ui, &there, plaintext());
+    assert_eq!(ui.get_vault_unsealed().row_count(), 0);
 }
 
 #[test]

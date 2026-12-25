@@ -2133,13 +2133,10 @@ async fn reread_vault(wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, secr
     let weak2 = weak.clone();
     let id = secret_id.clone();
     let _ = slint::invoke_from_event_loop(move || {
-        let waiting = weak2
-            .upgrade()
-            .is_some_and(|ui| crate::actions::vault::should_reread(&ui, &id));
-        let _ = tx.send(waiting);
+        let _ = tx.send(weak2.upgrade().and_then(|ui| crate::actions::vault::reread(&ui, &id)));
     });
-    if rx.await.unwrap_or(false) {
-        crate::actions::vault::run_read(wallet, weak, secret_id).await;
+    if let Ok(Some(there)) = rx.await {
+        crate::actions::vault::run_read(wallet, weak, there, secret_id).await;
     }
 }
 
