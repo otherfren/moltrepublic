@@ -234,7 +234,8 @@ moltd logs `check=failed exit=N`. Started by hand, the program also says why.
 | 70 | a bug |
 
 - A text without a verdict stays withheld. moltd tries it three times, with a
-  growing pause between. Then it stays `failed` until a member asks for a new
+  growing pause between; once another text got a verdict, at most 300 s are left
+  of it. Then it stays `failed` until a member asks for a new
   check or releases it in the window.
 - Claude can refuse to judge a text at all. That is no verdict either, never
   REJECTED.

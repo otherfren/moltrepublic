@@ -69,6 +69,29 @@ impl State {
         if passed { About::Nothing } else { about }
     }
 
+    /// The lowest fork a branch choice still on the chain names.
+    pub(super) fn fork_held(&self) -> Option<u64> {
+        let bases = self.chain.blocks.iter().filter_map(|b| match &b.change {
+            ChainChange::BranchChosen { base_height, .. } => Some(*base_height),
+            _ => None,
+        });
+        bases.min()
+    }
+
+    /// [`super::kept::Kept::fork`] as of now; 0 where a key this seat saw is
+    /// not on the chain and nothing tells since when.
+    pub(super) fn fork_seen(&self) -> Option<u64> {
+        let (kept, group) = (&self.check.file.kept, &self.chain.consulate.group);
+        let known = self.fork_held().into_iter().chain(kept.fork).min();
+        known.or_else(|| {
+            let missing = match &kept.first_key {
+                Some(key) => !group.iter().any(|(_, p)| p.get("key").and_then(Value::as_str) == Some(key)),
+                None => kept.keyed && !had_key(group),
+            };
+            missing.then_some(0)
+        })
+    }
+
     /// The shares kept before the first API key: no client can be quoted
     /// there. By the order on the chain, never by a sharer's clock.
     fn kept_before_keys(&self) -> BTreeSet<MessageId> {
@@ -81,15 +104,8 @@ impl State {
         if had_key(&self.consulate_seed().group) {
             return kept;
         }
-        let choices = self.chain.blocks.iter().filter_map(|b| match &b.change {
-            ChainChange::BranchChosen { base_height, .. } => Some(*base_height),
-            _ => None,
-        });
         // above a fork the dropped branch may have had a key
-        let fork = choices.min();
-        if fork.is_none() && self.check.file.kept.keyed && !had_key(&self.chain.consulate.group) {
-            return kept;
-        }
+        let fork = self.fork_seen();
         let below = |height: u64| fork.map_or(true, |f| height <= f);
         let blob = self.chain.checkpoint_blob.as_ref().filter(|b| below(b.upto));
         let cut = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Files));

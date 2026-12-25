@@ -225,12 +225,18 @@ impl State {
 
     /// What the republic once had decides what an unknown topic or card may
     /// be, also after a change of branch.
-    fn check_history(&mut self) {
+    pub(crate) fn check_history(&mut self) {
         let had = &self.check.file.kept;
+        let group = &self.chain.consulate.group;
         let opened = had.opened || self.consulate_enabled();
-        let keyed = had.keyed || had_key(&self.chain.consulate.group);
-        if (opened, keyed) != (had.opened, had.keyed) {
-            self.check.file.edit(|k| (k.opened, k.keyed) = (opened, keyed));
+        let keyed = had.keyed || had_key(group);
+        // a key that is missing may still come while the seat is behind
+        let certain = self.fork_held().is_some() || !self.chain_behind();
+        let fork = if certain { self.fork_seen() } else { had.fork };
+        let first = || group.iter().find_map(|(_, p)| p.get("key").filter(|_| had_key(&[(0, p.clone())]))?.as_str().map(str::to_string));
+        let first_key = had.first_key.clone().or_else(first);
+        if (opened, keyed, fork, &first_key) != (had.opened, had.keyed, had.fork, &had.first_key) {
+            self.check.file.edit(|k| (k.opened, k.keyed, k.fork, k.first_key) = (opened, keyed, fork, first_key));
         }
     }
 

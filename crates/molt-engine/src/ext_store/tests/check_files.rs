@@ -322,6 +322,11 @@ fn a_notice_and_a_toast_name_no_file_to_an_agent() {
 /// `early` seals on both branches, `kept` on the chosen one alone; the other
 /// had the first API key.
 fn chosen_seat() -> (Builder, State, tempfile::TempDir) {
+    seat_after(true)
+}
+
+/// `choice`: the chain says that there was another branch.
+fn seat_after(choice: bool) -> (Builder, State, tempfile::TempDir) {
     crate::chain::branch::ARMED_HERE.with(|a| a.set(true));
     let keep = |id: u64, n: u8, name: &str| ChainChange::Applied { proposal_id: id, surface: Surface::Files, payload: kept(&MessageId([n; 16]), n, name, 1_000) };
     let mut x = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
@@ -334,11 +339,13 @@ fn chosen_seat() -> (Builder, State, tempfile::TempDir) {
     let chosen_root = x.head_hash.clone();
     st.receive_block(x.commit(keep(3, 3, "tip.pdf"), &ABC[..2]));
     let run = molt_core::chain::DroppedRun { from_height: 2, first_hash: y.head_hash.clone(), head_height: 2, head_hash: y.head_hash.clone() };
-    let choice = ChainChange::BranchChosen { base_height: 1, base_hash, tip_height: 3, tip_hash: x.head_hash.clone(), chosen_root, dropped: vec![run] };
-    st.receive_block(x.commit(choice, &ABC[..2]));
+    let chosen = ChainChange::BranchChosen { base_height: 1, base_hash, tip_height: 3, tip_hash: x.head_hash.clone(), chosen_root, dropped: vec![run] };
+    if choice {
+        st.receive_block(x.commit(chosen, &ABC[..2]));
+    }
     let on = json!({ "op": "set_features", "value": CONSULATE_FEATURE });
     st.receive_block(x.commit(ChainChange::Applied { proposal_id: 4, surface: Surface::Organization, payload: on }, &ABC[..2]));
-    assert_eq!(st.chain.blocks.len(), 6, "all of it is held");
+    assert_eq!(st.chain.blocks.len(), if choice { 6 } else { 5 }, "all of it is held");
     (x, st, tmp)
 }
 
@@ -372,6 +379,67 @@ fn a_key_of_a_dropped_branch_is_remembered() {
     assert!(body(st.ask(Caller::Seat, Command::ReadUploads)).contains("above.pdf"));
     st.check.file.edit(|k| k.keyed = true);
     assert!(!body(st.ask(Caller::Seat, Command::ReadUploads)).contains(".pdf"));
+}
+
+/// A cut takes the choice too, and the chosen chain gets a key of its own.
+#[test]
+fn a_later_key_does_not_make_a_file_above_a_fork_early() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    // whether the seat's beat came between the choice and the cut, and
+    // whether it saw the choice or just the other branch's key
+    for (beat, choice) in [(true, true), (false, true), (true, false)] {
+        let (mut x, mut st, _tmp) = seat_after(choice);
+        let look = |st: &mut State| {
+            st.check.shares_at = 0;
+            st.check_tick();
+            let got = body(st.ask(Caller::Seat, Command::ReadUploads));
+            assert!(!got.contains("above.pdf") && !got.contains("tip.pdf"), "{beat} {choice} {got}");
+        };
+        if !choice {
+            st.check.file.edit(|k| k.keyed = true);
+        }
+        if beat {
+            look(&mut st);
+        }
+        let upto = if choice { 5 } else { 4 };
+        let state = crate::chain::checkpoint_state(&x.blocks, upto).expect("a state");
+        let cut = ChainChange::Checkpoint { upto, state_hash: crate::chain::checkpoint_state_hash(&state) };
+        st.receive_block(x.commit(cut, &ABC[..2]));
+        assert_eq!(st.chain.blocks.len(), 1, "the choice is gone");
+        look(&mut st);
+        let key = ConsulateKey::draw().expect("random");
+        st.receive_block(x.commit(applied(5, key_set(&key)), &ABC[..2]));
+        assert_eq!(st.chain.blocks.len(), 2);
+        look(&mut st);
+        st.check_flush();
+        let file = st.active.as_ref().expect("active").handle.__ext_checks_on_disk(BOOK);
+        st.check.reset_workspace();
+        st.check_adopt(file);
+        look(&mut st);
+        assert!(body(st.ask(Caller::Window, Command::ReadUploads)).contains("above.pdf"));
+    }
+}
+
+/// The key the seat saw is gone and another one came with the same step.
+#[test]
+fn another_first_key_does_not_stand_for_the_one_seen() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
+    let (mut st, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &ABC);
+    let on = json!({ "op": "set_features", "value": CONSULATE_FEATURE });
+    st.receive_block(b.commit(ChainChange::Applied { proposal_id: 1, surface: Surface::Organization, payload: on }, &ABC[..2]));
+    let payload = kept(&MessageId([1; 16]), 1, NAME, 1_000);
+    st.receive_block(b.commit(ChainChange::Applied { proposal_id: 2, surface: Surface::Files, payload }, &ABC[..2]));
+    let mut other = b.clone();
+    st.receive_block(b.commit(applied(3, key_set(&ConsulateKey::draw().expect("random"))), &ABC[..2]));
+    st.check_tick();
+    assert!(body(st.ask(Caller::Seat, Command::ReadUploads)).contains(NAME), "before the first key");
+    st.check.file.edit(|k| k.shares.clear());
+    other.commit(applied(3, key_set(&ConsulateKey::draw().expect("random"))), &ABC[1..]);
+    st.adopt_chain(other.blocks.clone());
+    assert!(!body(st.ask(Caller::Seat, Command::ReadUploads)).contains(NAME));
 }
 
 /// A change of branch can take a file and bring it back.

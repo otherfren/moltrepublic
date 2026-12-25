@@ -54,7 +54,7 @@ pub(crate) struct Checks {
     /// Votes nobody was woken for: a withheld text is behind them.
     pub(super) held_votes: BTreeSet<u64>,
     /// When the shares' origins were last noted.
-    pub(super) shares_at: u64,
+    pub(crate) shares_at: u64,
     /// Nothing is kept of a request that is gone.
     pub(crate) pruned: bool,
     /// The workspace is closing: nobody is woken.
@@ -142,6 +142,7 @@ impl State {
     pub(crate) fn check_adopt(&mut self, read: Result<Option<Vec<u8>>, molt_storage::StorageError>) {
         self.check.file.adopt(read);
         self.check_checker();
+        self.check_history();
     }
 
     /// Key and command of the checker, as only this workspace can tell them
@@ -307,14 +308,18 @@ impl State {
 
     /// Settles what went out and did not come back in time.
     pub(super) fn check_unanswered(&mut self, now: u64) {
+        if self.ext_write_failed() || self.ext_caught_up().is_none() {
+            // no word can be taken: the time begins anew afterwards
+            self.check.served.values_mut().for_each(|out| out.at = now);
+            return;
+        }
         let c = &self.check;
         let over = |id: &Hash, at: u64| now.saturating_sub(at) >= SERVE_AGAIN_SECS && !c.file.is_changing(id);
         let over: Vec<Hash> = c.served.iter().filter(|(id, out)| over(id, out.at)).map(|(id, _)| *id).collect();
         if over.is_empty() {
             return;
         }
-        // its word could not be taken
-        let waiting = if self.ext_write_failed() { BTreeMap::new() } else { self.check_waiting() };
+        let waiting = self.check_waiting();
         let mut failed = 0_u32;
         for id in over {
             self.check.served.remove(&id);
@@ -374,10 +379,11 @@ impl State {
         }
         self.check.runner.note_asked();
         // a write that failed since the last beat
-        if !self.ext_ready_for_client(now) {
+        let ready = self.ext_ready_for_client(now);
+        self.check_unanswered(now);
+        if !ready {
             return Ok(Reply::CheckItem { item: None });
         }
-        self.check_unanswered(now);
         for id in self.check_due(now) {
             let item = self.ext.open.as_ref().and_then(|o| self.check_item(o, &id));
             // its file may not be readable now: the next one
@@ -428,7 +434,12 @@ impl State {
         let name = hex::encode(id);
         match to {
             To::Word { judged, .. } if judged.word == Word::Released => tracing::info!(store = Book::Consulate.as_str(), id = %name, "check=released"),
-            To::Word { .. } => self.check.runner.note_judged(),
+            To::Word { .. } => {
+                self.check.runner.note_judged();
+                // the checker works: what failed before need not wait so long
+                let soon = self.presence_now().saturating_add(REST_SECS[0]);
+                self.check.rest.values_mut().for_each(|at| *at = soon.min(*at));
+            }
             To::Again => {
                 self.check.runner.retry_now();
                 tracing::info!(store = Book::Consulate.as_str(), id = %name, "check=asked_again");
@@ -450,7 +461,9 @@ impl State {
             self.check.runner.note_sample(result);
             return Ok(Reply::Ack);
         }
-        self.check_unanswered(self.presence_now());
+        let now = self.presence_now();
+        let ready = self.ext_ready_for_client(now) && self.ext_caught_up().is_some();
+        self.check_unanswered(now);
         let (hash, known) = self.digest_of(store, id)?;
         if known != digest {
             return Err(MoltError::Check(OTHER_CONTENT));
@@ -465,10 +478,10 @@ impl State {
         if !self.session.settings.consulate_check {
             return Err(MoltError::Check(NOT_WAITING));
         }
-        // a block since the last beat may have closed it
-        if !self.ext_ready_for_client(self.presence_now()) || self.ext_caught_up().is_none() {
+        if !ready {
             return Err(MoltError::Check(NOT_KEPT));
         }
+        // a block since the last beat may have closed it
         if !self.ext_request_open(id) {
             return Err(MoltError::Check(NOT_WAITING));
         }

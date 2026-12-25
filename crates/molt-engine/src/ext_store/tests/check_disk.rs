@@ -482,6 +482,9 @@ fn a_word_goes_with_its_request() {
         let file = w.handle("a").__ext_checks_on_disk(BOOK).expect("read").expect("a file");
         String::from_utf8(file).expect("text").contains(&id)
     };
+    // nothing of the word itself is left to do
+    w.check_beat("a");
+    w.st("a").check_flush();
     assert!(known(&mut w));
     let payload = discard(&w, &id);
     w.commit(payload);

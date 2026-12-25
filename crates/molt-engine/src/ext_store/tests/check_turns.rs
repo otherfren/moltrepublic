@@ -290,3 +290,68 @@ fn nothing_goes_out_while_the_store_cannot_be_written() {
     w.open("a").shelf.meta.synced = true;
     w.submit_word("a", &item, CheckResult::Ok).expect("taken");
 }
+
+/// The time of a failed store is nobody's, also when it is over sooner.
+#[test]
+fn an_outage_within_the_time_costs_no_try() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    let at = |w: &mut World, secs: u64| {
+        w.now += secs;
+        w.check_beat("a");
+    };
+    let item = w.next("a").expect("one");
+    at(&mut w, 60);
+    w.open("a").write_failed = true;
+    assert!(w.submit_word("a", &item, CheckResult::Ok).is_err());
+    at(&mut w, 59);
+    w.open("a").write_failed = false;
+    at(&mut w, 1);
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    assert_eq!(w.next("a"), None, "the checker still has it");
+    at(&mut w, 117);
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    // from then on it counts again
+    at(&mut w, 2);
+    assert_eq!(w.state_of("a", &id), CheckState::Failed);
+    w.submit_word("a", &item, CheckResult::Ok).expect("late, and not its last try");
+}
+
+/// Once the checker judges again, no text waits out its long rest.
+#[test]
+fn a_verdict_shortens_the_rest_of_what_failed_before() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let old = w.marked("a", 1);
+    w.run(3);
+    w.out();
+    w.run_ends();
+    w.out();
+    w.st("a").check.runner.await_idle();
+    w.check_beat("a");
+    w.now += 120;
+    w.check_beat("a");
+    // it rests an hour from here
+    let word = |w: &mut World, n: u32, result| {
+        let id = w.marked("a", n);
+        w.now += 100;
+        w.run(1);
+        let item = w.next("a").expect("the new one");
+        assert_eq!(item.id, id);
+        w.submit_word("a", &item, result).expect("taken");
+    };
+    word(&mut w, 2, CheckResult::Rejected);
+    word(&mut w, 3, CheckResult::Ok);
+    word(&mut w, 4, CheckResult::Ok);
+    w.now += 90;
+    w.run(1);
+    assert_eq!(w.next("a"), None);
+    w.now += 15;
+    w.run(1);
+    assert_eq!(w.next("a").map(|i| i.id).as_ref(), Some(&old), "300 s after the first verdict");
+    w.now += 120;
+    w.check_beat("a");
+    assert!(w.st("a").check_stopped(&hash_of(&old)), "its tries still count");
+}

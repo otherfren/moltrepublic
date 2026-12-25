@@ -62,6 +62,14 @@ pub(crate) struct Kept {
     /// The republic had the Consulate, and an API key, at some time.
     pub(crate) opened: bool,
     pub(crate) keyed: bool,
+    /// The first of these, by its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_key: Option<String>,
+    /// The lowest height above which the chain once was another: what it
+    /// keeps from there on may be younger than a key it does not show. Never
+    /// taken back, whatever key comes later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fork: Option<u64>,
     /// By which checker the failures below arose: a keyed hash.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) checker: String,

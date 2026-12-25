@@ -1764,6 +1764,7 @@ impl State {
                         if let Some(base) = folded.vault {
                             self.set_vault_base(Some(base));
                         }
+                        self.check_history();
                         self.set_checkpoint_blob(Some(blob));
                         self.latch_pruned_anchor(anchor_height);
                         self.chain.blocks.retain(|b| b.height >= anchor_height);

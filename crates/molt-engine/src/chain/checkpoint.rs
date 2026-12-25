@@ -555,6 +555,7 @@ impl State {
             Ok(head) => {
                 let new_height = head.height;
                 self.chain.served_blobs.clear();
+                self.check_history();
                 self.set_checkpoint_blob(Some(std::sync::Arc::unwrap_or_clone(blob)));
                 self.chain.blocks = candidate.clone();
                 self.chain.fresh_memo.take();
