@@ -45,34 +45,49 @@ pub(crate) struct Ask {
     selected: String,
 }
 
+/// The session is in `workspace`: what belongs to another republic leaves the
+/// screen now, not once the surfaces were read.
+pub(crate) fn enter_workspace(ui: &AppWindow, workspace: &str) {
+    with(|st| st.session = Some(workspace.to_string()));
+    if enter(ui, workspace) {
+        render(ui);
+    }
+}
+
+fn enter(ui: &AppWindow, workspace: &str) -> bool {
+    if with(|st| st.workspace == workspace) {
+        return false;
+    }
+    let left = place(ui);
+    with(|st| {
+        if !st.workspace.is_empty() {
+            st.places.insert(st.workspace.clone(), left);
+        }
+        st.enter(workspace);
+    });
+    reset(ui);
+    if let Some(p) = with(|st| st.places.remove(&st.workspace)) {
+        put(ui, p);
+    }
+    true
+}
+
 /// The mirror's entry: the switch, the open cards and who can be reached.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Consulate>();
     let mode = b.org_stats.consulate_mode;
     g.set_offered(molt_core::chain::CONSULATE_READY);
-    if with(|st| st.workspace != b.workspace) {
-        let left = place(ui);
-        with(|st| {
-            if !st.workspace.is_empty() {
-                st.places.insert(st.workspace.clone(), left);
-            }
-        });
+    if with(|st| st.session.as_ref().is_some_and(|s| *s != b.workspace)) {
+        return;
     }
-    let entered = with(|st| {
-        st.lang = b.lang;
-        let entered = st.enter(&b.workspace);
+    with(|st| st.lang = b.lang);
+    enter(ui, &b.workspace);
+    with(|st| {
         st.mode = mode;
         st.threshold = b.org_stats.threshold;
         st.reachable = b.members.iter().filter(|m| m.name == b.member || m.state == 0).count();
         st.pending = b.surfaces.iter().find(|s| s.key == "consulate").map(|s| s.pending.clone()).unwrap_or_default();
-        entered
     });
-    if entered {
-        reset(ui);
-        if let Some(p) = with(|st| st.places.remove(&st.workspace)) {
-            put(ui, p);
-        }
-    }
     render(ui);
     if mode.is_some_and(|m| m != ModeValue::Off) && ui.get_selected_surface() == "consulate" {
         g.invoke_refresh();
@@ -241,12 +256,24 @@ pub(crate) fn render(ui: &AppWindow) {
         rest_votes(ui);
     }
     render_dialogs(&g);
+    recheck_release(ui);
+}
+
+/// The question whether to release a text closes once there is nothing to
+/// release. One already sent has its own answer coming.
+fn recheck_release(ui: &AppWindow) {
+    let g = ui.global::<Consulate>();
     let asked = g.get_release_ask();
-    // one already sent has its own answer coming
     if !asked.is_empty() && !g.get_busy() && undecided().as_deref() != Some(asked.as_str()) {
         ask_release(ui, "");
         ui.invoke_show_toast_error(ui.global::<Strings>().get_cs_changed());
     }
+}
+
+/// The text the open question is about, if it still waits for a member's word.
+pub(crate) fn to_release(ui: &AppWindow) -> Option<String> {
+    recheck_release(ui);
+    Some(ui.global::<Consulate>().get_release_ask().to_string()).filter(|id| !id.is_empty())
 }
 
 /// Whether other things stand in the model than before. Patched in place, a
@@ -779,6 +806,7 @@ pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, 
             true
         }
         Err(e) => {
+            recheck_release(ui);
             ui.invoke_show_toast_error(error_toast(ui, &e));
             false
         }
@@ -1049,9 +1077,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_confirm_release(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
-        // the one the dialog was opened for
-        let id = ui.global::<Consulate>().get_release_ask().to_string();
-        if !id.is_empty() {
+        if let Some(id) = to_release(&ui) {
             on_check(&cx, &ui, Command::CheckRelease { store: Book::Consulate, id }, ui.global::<Strings>().get_cs_released());
         }
     });

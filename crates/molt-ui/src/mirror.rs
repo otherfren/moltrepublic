@@ -620,6 +620,8 @@ pub(crate) fn apply_session(
             crate::actions::vault::reset_vault_session(ui);
         }
     }
+    // before the surfaces are read: until then nothing of the republic left may show
+    crate::actions::consulate::enter_workspace(ui, &sv.active_workspace);
     let (a_state, a_status) = active
         .map(|w| {
             (
