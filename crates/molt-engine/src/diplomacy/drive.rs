@@ -65,6 +65,9 @@ pub(crate) struct DaoRt {
     /// Generations whose share the chain took from every seat, as this one saw
     /// since it started: their key was given up, or is not on the chain.
     dropped: BTreeSet<u32>,
+    /// The key since which this seat sees no need for the one before, and the
+    /// newest list of each peer then.
+    unneeded: Option<(u32, BTreeMap<String, u64>)>,
     /// The waits as last told to the window, in minutes.
     waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
     /// The same of how far the contacts were compared.
@@ -290,8 +293,9 @@ impl State {
     }
 
     /// `held`: a key whose share this seat finished was final here, whatever an
-    /// open fork says now.
-    fn dao_facts(&self, held: &dyn Fn(u32, &Hash) -> bool) -> Facts {
+    /// open fork says now. `unneeded`: the final key that no partner still has to
+    /// be told of, [`Self::dao_unneeded`].
+    fn dao_facts(&self, held: &dyn Fn(u32, &Hash) -> bool, unneeded: Option<u32>) -> Facts {
         let group = &self.chain.diplomacy.group;
         let init = key_init_of(group);
         let given_up = is_compromised(group);
@@ -307,7 +311,7 @@ impl State {
         let settled: Vec<_> = keys.iter().rev().filter(|(.., fin)| *fin).map(|(gen, run, _)| (*gen, *run)).collect();
         let current = settled.last().copied();
         // one key back: it signs the handover, or its removal is not final
-        let owed = |run: &Hash| still.iter().any(|(_, r)| *r == Some(*run)) || current.map_or(true, |(gen, _)| self.dip_owes_handover(gen));
+        let owed = |run: &Hash| still.iter().any(|(_, r)| *r == Some(*run)) || current.map_or(true, |(gen, _)| unneeded != Some(gen));
         let handover = settled.iter().rev().nth(1).map(|(_, run)| *run).filter(owed);
         let vote = match init.as_ref().filter(|(_, i)| i.gen > newest) {
             // the key before it comes first
@@ -545,7 +549,7 @@ impl State {
         }
         let handle = self.active.as_ref().map(|a| a.handle.clone()).ok_or_else(behind)?;
         let keys = handle.load_dao_keys_blocking().map_err(|e| MoltError::Engine(e.to_string()))?;
-        let vote = self.dao_facts(&|_, _| false).vote.flatten();
+        let vote = self.dao_facts(&|_, _| false, None).vote.flatten();
         let old = |s: &&molt_storage::DaoSlot| {
             !s.is_final && vote.zip(vote_of(&s.bytes)).is_some_and(|(now, then)| now.init != then.init)
         };
@@ -606,7 +610,7 @@ impl State {
         let own = self.member();
         let Some(me) = table.iter().position(|r| r.member == own).and_then(|i| u16::try_from(i + 1).ok()) else { return };
         let Ok(n) = u16::try_from(table.len()) else { return };
-        let newest = self.dao_facts(&|_, _| false).past.current.map_or(0, |(gen, _)| gen);
+        let newest = self.dao_facts(&|_, _| false, None).past.current.map_or(0, |(gen, _)| gen);
         let keys = match load(&active.handle, newest) {
             Ok(keys) => keys,
             Err(e) => {
@@ -616,7 +620,7 @@ impl State {
             }
         };
         let held: BTreeMap<u32, Hash> = keys.slots.iter().filter(|s| s.is_final).map(|s| (s.generation, s.run)).collect();
-        let facts = self.dao_facts(&|gen, run| held.get(&gen) == Some(run));
+        let facts = self.dao_facts(&|gen, run| held.get(&gen) == Some(run), None);
         let m = self.replica.as_ref().map_or(0, |r| r.rule_m);
         let seats: Vec<MemberId> = table.iter().map(|r| r.member.clone()).collect();
         let mut runs = KeyRuns::new(me, n);
@@ -705,8 +709,9 @@ impl State {
             return;
         }
         self.dao_open(now);
+        let unneeded = self.dao_unneeded();
         self.with_dao(|st, o| {
-            st.dao_follow(o, now);
+            st.dao_follow(o, now, unneeded);
             if !o.stale {
                 st.dao_match(o);
                 st.dao_step(o, now, |runs, env| runs.tick(env));
@@ -732,11 +737,28 @@ impl State {
         }
     }
 
+    /// The current key, once the one before it has no partner left to tell. A
+    /// share is gone for good, so this seat's own view is not enough: enough
+    /// others must have listed what they hold since it came to that view.
+    fn dao_unneeded(&mut self) -> Option<u32> {
+        let gen = self.dao.key().map(|(gen, _)| gen)?;
+        if self.dip_owes_handover(gen) {
+            self.dao.unneeded = None;
+            return None;
+        }
+        let o = self.dip.ext.open.as_ref()?;
+        if self.dao.unneeded.as_ref().map(|(g, _)| *g) != Some(gen) {
+            self.dao.unneeded = Some((gen, o.sync.tops()));
+        }
+        let (_, since) = self.dao.unneeded.as_ref()?;
+        (self.dip_checked() == StateCheck::Done && self.ext_compared_since(o, since) == Some(true)).then_some(gen)
+    }
+
     /// Tells the runs what became final since.
-    fn dao_follow(&mut self, o: &mut Open, now: u64) {
+    fn dao_follow(&mut self, o: &mut Open, now: u64, unneeded: Option<u32>) {
         let facts = self.dao_facts(&|gen, run| {
             o.told.current == Some((gen, *run)) || o.shares.get(&gen).is_some_and(|s| s.run == *run)
-        });
+        }, unneeded);
         let current = facts.past.current;
         let stands = |(gen, run): (u32, Hash)| current.is_some_and(|(g, r)| g > gen || (g, r) == (gen, run));
         if !o.told.current.map_or(true, stands) {

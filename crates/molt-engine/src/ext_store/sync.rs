@@ -232,6 +232,11 @@ impl Sync {
         self.peers.get(from).map_or(true, |p| gen > p.top)
     }
 
+    /// The newest list of each peer, by its number.
+    pub(crate) fn tops(&self) -> BTreeMap<String, u64> {
+        self.peers.iter().map(|(from, p)| (from.clone(), p.top)).collect()
+    }
+
     /// A record of `id` came and this seat could not keep it, whoever sent it:
     /// asking in vain is not what keeps it away.
     pub(crate) fn turned_away(&mut self, id: &Hash) {

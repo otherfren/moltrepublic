@@ -439,8 +439,13 @@ impl State {
     /// started or was away, and could take it; `None`: it kept not all that
     /// came. Stricter than `synced`, which stays set for good.
     pub(crate) fn ext_compared<B: Rules>(&self, o: &Open<B>) -> Option<bool> {
+        self.ext_compared_since(o, &BTreeMap::new())
+    }
+
+    /// The same of lists newer than those in `since` alone.
+    pub(crate) fn ext_compared_since<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>) -> Option<bool> {
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
-        let (done, short) = o.sync.compared(o.heard.iter(), |id, from| o.full.contains_key(&(*id, from.to_string())));
+        let (done, short) = o.sync.compared(o.heard.iter().filter(|m| since.get(*m).map_or(true, |gen| !o.sync.is_news(m, *gen + 1))), |id, from| o.full.contains_key(&(*id, from.to_string())));
         if !o.shelf.meta.synced || o.write_failed || done + short < need {
             return Some(false);
         }
