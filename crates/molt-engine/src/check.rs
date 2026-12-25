@@ -43,6 +43,17 @@ pub enum Caller {
     Checker,
 }
 
+impl Caller {
+    /// Which surface it is, for the log.
+    fn surface(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Seat | Self::Read | Self::Checker => "mcp",
+            Self::Internal => "engine",
+        }
+    }
+}
+
 /// What a channel is about, as far as a client's text goes.
 enum About {
     Nothing,

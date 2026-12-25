@@ -811,6 +811,7 @@ async fn call_tool(
     })?;
     let value = serde_json::to_value(&reply).map_err(|e| e.to_string())?;
     let mut value = present(name, args, value)?;
+    check::hint(&mut value);
     if scope != Scope::Seat {
         strip_seat_secrets(&mut value);
     }
@@ -3885,13 +3886,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 118] = [
-            // a member's word against the checker's: an agent that could
-            // release a text could read what it must not (the engine
-            // refuses every caller but the window)
-            "check_release",
-            // the same word taken back, and the checker's day spent on it
-            "check_again",
+        const INTERNAL: [&str; 116] = [
             // the check's own file reached the disk
             "net_check_kept",
             // a client's call, the external listener's door: with it a
@@ -5689,7 +5684,7 @@ pub(crate) mod tests {
         let resp = handle_rpc(&h, tools_list(), Some(&cred), &mut seat)
             .await
             .expect("tools/list replies");
-        assert_eq!(names(&resp).len(), tools().len() - check::tools().len(), "the seat sees all but the checker's");
+        assert_eq!(names(&resp).len(), tools().len() - 2, "the seat sees all but the checker's");
     }
 
     /// An agent that meets `upload:3f9a2c1b7e04` in a page must be able to
@@ -5910,7 +5905,7 @@ pub(crate) mod tests {
         ];
         let now: std::collections::BTreeSet<&str> = tools().iter().map(|t| t.name).collect();
         let before: std::collections::BTreeSet<&str> = BEFORE.iter().copied().collect();
-        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["check_next", "check_submit", "test_check", "wiki_models"]);
+        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["check_again", "check_next", "check_release", "check_submit", "test_check", "wiki_models"]);
         assert!(before.difference(&now).next().is_none(), "a tool went away");
         assert_eq!(tool_named("wiki_models").scope, Scope::Seat, "a host path's state is seat-only");
     }

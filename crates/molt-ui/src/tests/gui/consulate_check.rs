@@ -208,14 +208,14 @@ fn no_ui_action_releases_a_text_or_has_it_checked_again() {
             assert!(g.get_release_ask() == open || g.get_release_ask() == "", "{verb} opens no dialog");
         }
     }
-    // and the engine takes neither from anybody but the window
+    // and the engine takes neither from a key that only reads or checks
     for cmd in [
         Command::CheckRelease { store: molt_core::ext_store::Book::Consulate, id: id(1) },
         Command::CheckAgain { store: molt_core::ext_store::Book::Consulate, id: id(1) },
     ] {
-        for caller in [molt_engine::Caller::Seat, molt_engine::Caller::Read, molt_engine::Caller::Checker, molt_engine::Caller::Internal] {
+        for caller in [molt_engine::Caller::Read, molt_engine::Caller::Checker, molt_engine::Caller::Internal] {
             let refused = rt.block_on(node.w.for_caller(caller).execute(cmd.clone())).expect_err("refused");
-            assert!(refused.to_string().contains("in the window"), "{caller:?}: {refused}");
+            assert!(refused.to_string().contains("only the window or the seat key"), "{caller:?}: {refused}");
         }
     }
 }

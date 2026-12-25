@@ -288,10 +288,6 @@ allowed:
 * **Every `net_*` channel** is the node's own transport, ritual or export
   task speaking to its engine. A tool would let a client forge a peer, a
   ritual member, a relay verdict or an export success.
-* **`check_release`** and **`check_again`** are a member's word against the
-  checker's: an agent that could release a text could read what is kept from
-  it. The engine refuses every caller but the window, and no `ui_action` verb
-  leads to them (pinned in `molt-ui/src/tests/gui/consulate_check.rs`).
 * **`set_wake_command`** stays the GUI's direct door only because the value
   itself is on the settings surface (`poke_wake_command` in
   `patch_settings` / `save_settings`) — a second door, not a boundary.
@@ -487,8 +483,10 @@ cannot tell "omitted" from "set to the default" (H5, fixed 2026-08-07).
 **Deliberate exceptions** — GUI affordances with no MCP tool, and why:
 
 * **Unchecked client text.** The same commands answer the window in full and
-  an MCP client without the text until the check passed it; releasing a
-  rejected or failed one is the window's (`check_release`, above).
+  an MCP client without the text until the check passed it. Releasing a
+  rejected or failed one, or having it checked again, is a tool of the seat
+  key like the window's button (`check_release`, `check_again`; decided
+  2026-12-25). The read-only and the checker's key have neither.
 
 * **Quit** (the window's quit confirm). Ends the local *process*, not shared
   republic state. A network-reachable shutdown verb would let any tokened

@@ -75,8 +75,9 @@ checks file alone, keeping the requests.
 - On by default, also after an update. Without a key or command the text is
   withheld and the state says "not set up"; it can be switched off.
 - Discussion and drafts are withheld too.
-- A member may release a rejected or failed text in the window, for their seat
-  only, logged.
+- A rejected or failed text may be released, or checked again, in the window
+  and with the seat key, for this seat only, logged. Until 2026-12-25 only in
+  the window.
 - Key, command and switch can be set over MCP like every other setting. An agent
   with the seat key can therefore approve text itself; the texts say so. Every
   change is logged.

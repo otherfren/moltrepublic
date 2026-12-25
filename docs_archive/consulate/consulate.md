@@ -541,10 +541,16 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   meanwhile, and one that is not written is refused. It counts only while the
   check is on, the store is caught up and the request is open; for a text that
   stopped after three tries only within the third one's 120 s.
-- **Release:** a member lets a rejected or failed text through in the window, on
-  this seat only, logged, a closed request too. No later verdict replaces it.
-  Only while the request is open a member can have the text checked again instead.
-  No `ui_action` leads to either.
+- **Release:** the window or the seat key (`check_release`) lets a rejected or
+  failed text through, on this seat only, a closed request too. The log says
+  which (`by=window`, `by=mcp`), never the text. No later verdict replaces it.
+  Only while the request is open either can have the text checked again instead
+  (`check_again`). The read-only and the checker's key can do neither, and no
+  `ui_action` leads to them.
+- **Way out for an agent:** where a reply leaves out a rejected or failed text,
+  its own key `withheld_hint` names the tool. A client's words stand only as
+  strings below `external`, so they cannot put that key there. The tool answers
+  without the text. A released text is still outside data.
 - **Runner:** `[consulate] check_command` runs while a text is due: one run at a
   time, 120 s. After one without a word all of them pause 60 s, doubling to an
   hour while the checker asks for no text. A text that failed rests 300 s, after

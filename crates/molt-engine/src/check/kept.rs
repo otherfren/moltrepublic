@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::shares::Origins;
+use super::Caller;
 use crate::State;
 
 pub(super) const NOT_KEPT: &str = "not saved, try again";
@@ -25,7 +26,7 @@ pub(super) const NOT_KEPT: &str = "not saved, try again";
 pub(crate) enum Word {
     Ok,
     Rejected,
-    /// Let through by this seat's member.
+    /// Let through by this seat's member, in the window or with its key.
     Released,
 }
 
@@ -90,9 +91,9 @@ impl Kept {
 #[derive(Debug, Clone)]
 pub(super) enum To {
     /// Judged; `owed`: the agent is to be woken for it.
-    Word { judged: Judged, owed: bool },
+    Word { judged: Judged, owed: bool, by: Caller },
     /// Back to the queue.
-    Again,
+    Again { by: Caller },
 }
 
 /// A change that somebody waits for.
@@ -106,8 +107,8 @@ impl Change {
     fn apply(&self, kept: &mut Kept) {
         let text = kept.texts.entry(hex::encode(self.id)).or_default();
         *text = match &self.to {
-            To::Word { judged, owed } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, ..Text::default() },
-            To::Again => Text { told: text.told, ..Text::default() },
+            To::Word { judged, owed, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, ..Text::default() },
+            To::Again { .. } => Text { told: text.told, ..Text::default() },
         };
     }
 }

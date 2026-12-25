@@ -27,7 +27,7 @@ const SERVE_AGAIN_SECS: u64 = 120;
 const REST_SECS: [u64; 2] = [300, 3_600];
 
 const NOT_THE_CHECKER: &str = "only the checker's key";
-const NOT_THE_WINDOW: &str = "a text is released or checked again in the window";
+const NOT_THE_SEAT: &str = "only the window or the seat key";
 const UNKNOWN: &str = "no such text here";
 const OTHER_CONTENT: &str = "the digest is not this content's";
 const NOT_RELEASABLE: &str = "only a rejected or failed text is released or checked again";
@@ -366,6 +366,11 @@ impl State {
         if self.caller == Caller::Checker { Ok(()) } else { Err(MoltError::Check(NOT_THE_CHECKER)) }
     }
 
+    /// The member's own say: the window, or the agent it gave the seat key.
+    fn require_seat(&self) -> Result<(), MoltError> {
+        if matches!(self.caller, Caller::Window | Caller::Seat) { Ok(()) } else { Err(MoltError::Check(NOT_THE_SEAT)) }
+    }
+
     /// [`molt_core::Command::CheckNext`].
     pub(crate) fn cmd_check_next(&mut self) -> Result<Reply, MoltError> {
         self.require_checker()?;
@@ -424,7 +429,7 @@ impl State {
     fn judge(&mut self, id: Hash, digest: String, word: Word) -> Result<Reply, MoltError> {
         let owed = word != Word::Rejected && self.wake_armed(EXTERNAL_REASON);
         let judged = Judged { digest, word, at: self.presence_now() };
-        self.check_change(id, To::Word { judged, owed })
+        self.check_change(id, To::Word { judged, owed, by: self.caller })
     }
 
     /// `to` is on the disk.
@@ -433,16 +438,16 @@ impl State {
         self.check.rest.remove(id);
         let name = hex::encode(id);
         match to {
-            To::Word { judged, .. } if judged.word == Word::Released => tracing::info!(store = Book::Consulate.as_str(), id = %name, "check=released"),
+            To::Word { judged, by, .. } if judged.word == Word::Released => tracing::info!(store = Book::Consulate.as_str(), id = %name, by = by.surface(), "check=released"),
             To::Word { .. } => {
                 self.check.runner.note_judged();
                 // the checker works: what failed before need not wait so long
                 let soon = self.presence_now().saturating_add(REST_SECS[0]);
                 self.check.rest.values_mut().for_each(|at| *at = soon.min(*at));
             }
-            To::Again => {
+            To::Again { by } => {
                 self.check.runner.retry_now();
-                tracing::info!(store = Book::Consulate.as_str(), id = %name, "check=asked_again");
+                tracing::info!(store = Book::Consulate.as_str(), id = %name, by = by.surface(), "check=asked_again");
             }
         }
     }
@@ -490,9 +495,7 @@ impl State {
 
     /// [`molt_core::Command::CheckRelease`].
     pub(crate) fn cmd_check_release(&mut self, store: Book, id: &str) -> Result<Reply, MoltError> {
-        if self.caller != Caller::Window {
-            return Err(MoltError::Check(NOT_THE_WINDOW));
-        }
+        self.require_seat()?;
         let (hash, item) = self.checked_text(store, id)?;
         if !matches!(self.check_of(&hash), Some(CheckState::Rejected | CheckState::Failed)) {
             return Err(MoltError::Check(NOT_RELEASABLE));
@@ -500,12 +503,9 @@ impl State {
         self.judge(hash, item.digest, Word::Released)
     }
 
-    /// [`molt_core::Command::CheckAgain`]. A member's alone: an agent could
-    /// ask until the checker errs.
+    /// [`molt_core::Command::CheckAgain`].
     pub(crate) fn cmd_check_again(&mut self, store: Book, id: &str) -> Result<Reply, MoltError> {
-        if self.caller != Caller::Window {
-            return Err(MoltError::Check(NOT_THE_WINDOW));
-        }
+        self.require_seat()?;
         let (hash, _) = self.checked_text(store, id)?;
         if !matches!(self.check_of(&hash), Some(CheckState::Rejected | CheckState::Failed)) {
             return Err(MoltError::Check(NOT_RELEASABLE));
@@ -513,7 +513,7 @@ impl State {
         if !self.ext_request_open(id) {
             return Err(MoltError::Check(NOT_WAITING));
         }
-        self.check_change(hash, To::Again)
+        self.check_change(hash, To::Again { by: self.caller })
     }
 
     /// Notes card `id` as one whose wake waits for a check.

@@ -6741,7 +6741,8 @@ pub enum Command {
         /// The word.
         result: check::CheckResult,
     },
-    /// A member lets a rejected or failed text through, on this seat only.
+    /// Lets a rejected or failed text through, on this seat only. The window
+    /// and the seat key alone.
     CheckRelease {
         /// The store it sits in.
         store: ext_store::Book,
@@ -6750,7 +6751,7 @@ pub enum Command {
     },
     /// The writer finished with the checks file.
     NetCheckKept,
-    /// A member has a rejected or failed text checked again.
+    /// Has a rejected or failed text checked again; the same two.
     CheckAgain {
         /// The store it sits in.
         store: ext_store::Book,

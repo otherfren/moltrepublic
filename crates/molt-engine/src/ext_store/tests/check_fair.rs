@@ -6,7 +6,7 @@
 use molt_core::check::{CheckResult, CheckState};
 use molt_core::Command;
 
-use super::check::{body, MARK, OTHERS};
+use super::check::{body, MARK, STRANGERS};
 use super::*;
 use crate::check::runner::{BUDGET_SHARE, DAILY_MAX, TRIES};
 use crate::Caller;
@@ -144,9 +144,9 @@ fn a_text_that_failed_three_times_waits_for_a_member() {
     let item = w.next("a").expect("at once");
     assert_eq!(item.id, two);
     w.submit_word("a", &item, CheckResult::Ok).expect("taken");
-    for caller in OTHERS {
+    for caller in STRANGERS {
         let got = body(w.again("a", caller, &id));
-        assert!(got.contains("in the window") && !got.contains(MARK), "{caller:?} {got}");
+        assert!(got.contains("only the window or the seat key") && !got.contains(MARK), "{caller:?} {got}");
     }
     assert_eq!(w.next("a"), None);
     w.again("a", Caller::Window, &id).expect("asked");

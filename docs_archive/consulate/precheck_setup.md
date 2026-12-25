@@ -16,8 +16,10 @@ checker's key may do ([MCP security](https://github.com/otherfren/moltrepublic/b
 ## What it does and does not do
 
 - OK means "no attempt seen". It does not mean "safe".
-- A rejected text stays readable for members in the window.
-- An agent with the seat key can switch the check off. It keeps honest agents
+- A rejected text stays readable for members in the window. Released or not, it
+  is data from outside and may try to give orders.
+- An agent with the seat key can release a rejected text, and switch the check
+  off. It should do so only when its member asks. The check keeps honest agents
   from meeting a text; it does not hold a hijacked one.
 - It looks at client requests only, not at quotes elsewhere in chat, tasks,
   wiki or files.
@@ -236,7 +238,8 @@ moltd logs `check=failed exit=N`. Started by hand, the program also says why.
 - A text without a verdict stays withheld. moltd tries it three times, with a
   growing pause between; once another text got a verdict, at most 300 s are left
   of it. Then it stays `failed` until a member asks for a new
-  check or releases it in the window.
+  check or releases it, in the window or through their agent (`check_again`,
+  `check_release`).
 - Claude can refuse to judge a text at all. That is no verdict either, never
   REJECTED.
 - Any error of the model server ends the run at once. So do three texts in a row
