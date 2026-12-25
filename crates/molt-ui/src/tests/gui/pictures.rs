@@ -13,7 +13,8 @@
 //!
 //! Names: `<feature>-<state>-<lang>-<size>-<scale>.png`. The scale is the
 //! app's own (`Theme.ui-scale`, the font size setting): 150 is a 21 px font.
-//! `overflow.txt` beside them lists what ends right of the window.
+//! `overflow.txt` beside them lists what ends right of the window. The whole
+//! set takes up to 40 minutes on a busy machine.
 //!
 //! The data goes through the panes' real view models. What only an engine or
 //! a session fills (the title bar's sync state, chat, wiki) stays empty.
@@ -483,7 +484,7 @@ fn scenes() -> Vec<Scene> {
         ("consulate-active-check-failed", |f| Con { at: Some(3), ..Con::on(f) }.draw(f)),
         ("consulate-active-client-view", |f| {
             let drawn = Con { at: Some(4), ..Con::on(f) }.with(f, |i| {
-                let mut v = cs::version(&format!("{:064x}", 1), Role::Answer, Some("14 days, unopened."));
+                let mut v = cs::version(&format!("{:064x}", 1), Role::Answer, Some(&f.t("14 days, unopened.", "14 Tage, ungeöffnet.")));
                 (v.decided, v.at) = (true, T);
                 i.versions = vec![v];
                 i.client_sees = Some(answer_seen(&format!("{:064x}", 1)));
@@ -494,7 +495,7 @@ fn scenes() -> Vec<Scene> {
         }),
         ("consulate-active-release-waits", |f| {
             Con { at: Some(5), ..Con::on(f) }.with(f, |i| {
-                let mut v = cs::version(&format!("{:064x}", 1), Role::Answer, Some("Invoice 11/2026"));
+                let mut v = cs::version(&format!("{:064x}", 1), Role::Answer, Some(&f.t("Invoice 11/2026", "Rechnung 11/2026")));
                 (v.decided, v.at) = (true, T);
                 i.versions = vec![v];
                 i.release = Some(ReleaseView { secs: 540, held: None });
@@ -639,7 +640,9 @@ fn pictures() {
         i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("software".into()), ..Default::default() },
     )))
     .expect("platform");
-    let (mut drawn, mut over) = (0, Vec::new());
+    let faults = out.join("overflow.txt");
+    let mut over: Vec<String> = std::fs::read_to_string(&faults).unwrap_or_default().lines().map(str::to_string).collect();
+    let mut drawn = 0;
     for (name, scene) in scenes() {
         WINDOW.with_borrow_mut(Option::take);
         for (lang, word) in [(0, "en"), (1, "de")] {
@@ -650,6 +653,7 @@ fn pictures() {
                         continue;
                     }
                     let (ui, _shown) = scene(Frame { lang, size, scale });
+                    over.retain(|l| !l.starts_with(&format!("{name}: ")));
                     save(&ui, &out.join(format!("{name}.png")));
                     over.extend(overflow(&ui, size.0).into_iter().map(|l| format!("{name}: {l}")));
                     drawn += 1;
@@ -658,6 +662,8 @@ fn pictures() {
         }
     }
     assert!(drawn > 0, "no picture is named like {filter:?}");
-    std::fs::write(out.join("overflow.txt"), over.join("\n")).expect("overflow.txt");
+    over.sort();
+    over.dedup();
+    std::fs::write(faults, over.join("\n")).expect("overflow.txt");
     println!("{drawn} pictures in {}", out.display());
 }
