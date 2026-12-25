@@ -408,6 +408,19 @@ impl State {
         self.dip_lost(o, c) || self.dip_key_for(o, c).is_some_and(|(gen, _)| self.dao.cut_off(gen))
     }
 
+    /// Whether this seat knows what the others know of our key and of the
+    /// partners' answers to it.
+    pub(super) fn dip_checked(&self) -> StateCheck {
+        let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dao.key().is_some()) else { return StateCheck::Unknown };
+        let level = !self.dao_chain_waits() && !self.chain_behind() && self.dao_key_waiting().is_none();
+        if level && self.ext_compared(o) { StateCheck::Done } else { StateCheck::Running }
+    }
+
+    /// Nobody is told to end a connection over what may only be missing here.
+    pub(super) fn dip_relink_refusal(&self) -> DiplomacyRefusal {
+        if self.dip_checked() == StateCheck::Done { DiplomacyRefusal::Relink } else { DiplomacyRefusal::StoreBehind }
+    }
+
     /// The keys that sign now: the current one, and the one before for
     /// partners that know no other.
     pub(super) fn dip_signing_keys(&self) -> Vec<(u32, String)> {
@@ -1048,6 +1061,7 @@ impl State {
         let drafts = o.filter(|_| key.is_some()).map(|o| drafts(o)).unwrap_or_default();
         let peers = group.iter().filter(|(_, p)| p.get("op").and_then(serde_json::Value::as_str) == Some("contact"));
         let peers = peers.filter_map(|(id, p)| Some((*id, contact_of(group, p.get("peer")?.as_str()?)?)));
+        let checked = self.dip_checked();
         let contacts = peers
             .map(|(id, c)| {
                 let new = o.map(|o| self.dip_announced(o, &c)).unwrap_or_default();
@@ -1073,7 +1087,8 @@ impl State {
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| live && *b != limit);
                 ContactView {
                 state,
-                checked: StateCheck::Unknown,
+                // it may have answered a key this seat cannot know
+                checked: if state == ContactState::WaitingPartner && checked == StateCheck::Done && self.dao.lacks_older() { StateCheck::Unknown } else { checked },
                 talk: None,
                 fingerprint: fingerprint(&c.pk),
                 new_fingerprints: new.iter().map(|k| fingerprint(k)).collect(),
@@ -1210,7 +1225,7 @@ impl State {
         let g = self.dip_group();
         let c = g.contacts.iter().map(|(_, c)| c).find(|c| c.peer == peer).ok_or(refused(DiplomacyRefusal::Void(VoidReason::UnknownContact)))?;
         if self.dip_relinks(o, c) {
-            return Err(refused(DiplomacyRefusal::Relink));
+            return Err(refused(self.dip_relink_refusal()));
         }
         if !self.dip_open(o, c) {
             return Err(refused(DiplomacyRefusal::NotActive));

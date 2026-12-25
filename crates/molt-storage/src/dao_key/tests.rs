@@ -615,6 +615,15 @@ fn a_member_makes_room_and_frees_a_displaced_generation() {
     assert!(w.ws.step([201; 32], 1, b"new").is_err(), "generation 1 is final still");
 }
 
+/// A device whose first key is not the republic's first was restored.
+#[test]
+fn a_restored_device_knows_what_it_never_had() {
+    for (gens, silent) in [(&[1][..], 0), (&[1, 2], 0), (&[1, 3], 0), (&[3], 2), (&[3, 4], 2)] {
+        let w = with_keys(gens);
+        assert_eq!((keys(&w.ws).silent, keys(&w.ws).lost), (silent, false), "{gens:?}");
+    }
+}
+
 /// The old key signed one handover to generation 2, and a rolled-back file
 /// forgot that. Freeing the generation must not let it sign another.
 #[test]
