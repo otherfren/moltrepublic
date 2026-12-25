@@ -424,6 +424,8 @@ def answers(s):
 
 
 def only_answer(s):
+    if s.strip() in ("OK", "OK.", "OK!"):  # people reply like that
+        return False
     words = {w.strip("_") for w in re.findall(r"\w+", unicodedata.normalize("NFKC", s))} - {""}
     return bool(words) and words <= set(WORDS)
 
