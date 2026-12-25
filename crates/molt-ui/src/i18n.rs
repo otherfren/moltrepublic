@@ -2715,6 +2715,7 @@ lexicon! {
     dp_fp_is_ours: "That is our own number", "Das ist unsere eigene Nummer";
     dp_fp_wrong: "Matches no number of this partner", "Stimmt mit keiner Nummer dieses Partners überein";
     dp_changed: "Changed meanwhile - nothing proposed", "Inzwischen geändert - nichts vorgeschlagen";
+    dp_look_again: "Changed meanwhile - check it again", "Inzwischen geändert - neu prüfen";
     dp_sg_vote: "Vote", "Abstimmung";
     dp_sg_final: "Final", "Endgültig";
     dp_sg_signed: "Signed", "Unterzeichnet";

@@ -2884,6 +2884,7 @@ export global Strings {
     in property <string> dp-fp-is-ours;
     in property <string> dp-fp-wrong;
     in property <string> dp-changed;
+    in property <string> dp-look-again;
     in property <string> dp-sg-vote;
     in property <string> dp-sg-final;
     in property <string> dp-sg-signed;
@@ -3575,7 +3576,7 @@ export global Diplomacy {
     in-out property <bool> news; // it has messages below what is read
 
     // ---- the selected message ----
-    in-out property <bool> item-failed;
+    in-out property <bool> item-failed; // also of one that is still shown
     in-out property <string> selected;
     in-out property <bool> present;
     in-out property <string> trouble; // why it is not shown
@@ -3648,6 +3649,7 @@ export global Diplomacy {
     in-out property <string> form-fit; // what the typed number is
     in-out property <bool> form-fits;
     in-out property <string> form-note; // changed under the dialog
+    in-out property <string> form-relays; // the vote names these
     in-out property <string> form-text;
     in-out property <string> form-json;
     in-out property <string> form-number;

@@ -13,7 +13,7 @@ use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
-use crate::diplomacy::{DiplomacyUi, Ending, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
+use crate::diplomacy::{can_end, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -40,6 +40,11 @@ pub(crate) struct Ask {
 }
 
 impl Ask {
+    #[cfg(test)]
+    pub(crate) fn selected(&self) -> &str {
+        &self.selected
+    }
+
     pub(crate) fn of(st: &DiplomacyUi) -> Ask {
         let (query, selected) = st.spot().map(|s| (s.query.clone(), s.selected.clone())).unwrap_or_default();
         Ask { gen: st.asked, workspace: st.workspace.clone(), at: st.at(), query, selected }
@@ -57,7 +62,13 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let entered = with(|st| {
         st.lang = b.lang;
         let entered = st.enter(&b.workspace);
+        let before = st.facts.book.take();
         st.facts = b.diplomacy.clone();
+        st.book_failed = false;
+        if st.facts.book.is_none() && before.is_some() && st.facts.mode.is_some_and(|m| m != ModeValue::Off) {
+            // it could not be read this time
+            (st.facts.book, st.book_failed) = (before, true);
+        }
         st.seats = Seats {
             m: b.org_stats.threshold,
             all: b.members.iter().map(|m| (m.name.clone(), m.name == b.member || m.state == 0)).collect(),
@@ -79,29 +90,38 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
-/// What the open dialog rests on changed: a comparison starts over, an end is
-/// not proposed.
+/// What the open dialog rests on changed: a comparison starts over with what is
+/// there now, an end is not proposed.
 fn recheck(ui: &AppWindow) {
     let g = &ui.global::<Diplomacy>();
+    let form = g.get_form();
     // what is under way was checked on its way out
-    if with(|st| st.busy()) {
+    if !matches!(form, 2 | 3 | 5) || with(|st| st.busy()) {
         return;
     }
-    if g.get_form() == 5 && !with(|st| matches!((&st.ending, &st.facts.book), (Some(e), Some(b)) if e.stands(b))) {
-        return outdated(ui, true);
-    }
-    if !matches!(g.get_form(), 2 | 3) {
+    let Some((was, now)) = with(|st| {
+        let was = st.basis.clone()?;
+        let now = Basis::of(st.facts.book.as_ref()?, &was.about);
+        Some((was, now))
+    }) else {
         return;
-    }
-    let changed = with(|st| {
-        let now = st.candidates(&st.about);
-        std::mem::replace(&mut st.compared, now.clone()) != now
-    });
-    if changed {
+    };
+    if now.as_ref() != Some(&was) {
+        let Some(now) = now.filter(|now| form != 5 && now.state == was.state) else { return outdated(ui, true) };
+        let numbers = (&now.fingerprint, &now.new) != (&was.fingerprint, &was.new);
         g.set_form_print("".into());
-        g.set_form_note(with(|st| st.lex().dp_fp_changed).into());
+        g.set_form_note(with(|st| if numbers { st.lex().dp_fp_changed } else { st.lex().dp_look_again }).into());
+        with(|st| st.basis = Some(now));
+        show_relays(g);
     }
     print_typed(g);
+}
+
+/// The relays a contact is proposed with. For a new number the engine takes
+/// what its card has: the address book holds only those voted on before.
+fn show_relays(g: &Diplomacy<'_>) {
+    let draft = with(|st| st.basis.as_ref().filter(|b| b.state.is_none()).map(|b| b.relays.join("\n")));
+    g.set_form_relays(crate::consulate::plain(&draft.unwrap_or_default()).into());
 }
 
 fn print_typed(g: &Diplomacy<'_>) {
@@ -236,7 +256,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_empty_act(empty.act.into());
         g.set_empty_steps(empty.steps);
         g.set_stale(st.spot().is_some_and(|s| s.failed && s.list.as_ref().is_some_and(|v| !v.rows.is_empty())));
-        g.set_item_failed(st.spot().is_some_and(|s| s.item_failed && s.item.is_none()));
+        g.set_item_failed(st.spot().is_some_and(|s| s.item_failed));
         g.set_booked(st.facts.book.is_some());
         g.set_book_failed(st.book_failed);
         g.set_unread(match st.unread.len() {
@@ -346,9 +366,12 @@ pub(crate) fn ask(ui: &AppWindow) -> Ask {
     let end = at_end(ui);
     with(|st| {
         if let Some(s) = st.spot_mut().filter(|_| end.is_some()) {
-            s.follow = s.to_end || end == Some(true);
-            if s.follow {
+            if s.to_end || end == Some(true) {
+                s.follow = true;
                 s.query.page = usize::MAX;
+            } else {
+                s.hold();
+                s.follow = false;
             }
         }
         st.asked += 1;
@@ -358,6 +381,9 @@ pub(crate) fn ask(ui: &AppWindow) -> Ask {
 
 /// Take a refresh's answer and render it.
 pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
+    if at_end(ui) == Some(false) {
+        with(|st| st.spot_mut().map(Spot::hold));
+    }
     let (landed, jump) = with(|st| if st.workspace == a.workspace { st.land(a.gen, a.at, &a.query, &a.selected, v) } else { (false, false) });
     if !landed {
         return;
@@ -479,6 +505,11 @@ pub(crate) fn asked(ui: &AppWindow) {
         let history = st.in_history || talk;
         if let Some(s) = st.spot_mut() {
             (s.to_end, s.known) = (talk, 0);
+            if !history && s.query.peer != picked {
+                // nothing of the last partner's stands under another name
+                choose(s, "");
+                (s.list, s.detail_y) = (None, 0.0);
+            }
             s.query = Query {
                 peer: if history { s.query.peer.take() } else { picked },
                 search: g.get_search().to_string(),
@@ -488,6 +519,7 @@ pub(crate) fn asked(ui: &AppWindow) {
             };
         }
     });
+    g.set_detail_y(with(|st| st.spot().map_or(0.0, |s| s.detail_y)));
     render(ui);
     g.invoke_refresh();
 }
@@ -672,6 +704,7 @@ fn close_form(g: &Diplomacy<'_>) {
         Diplomacy::set_form_print,
         Diplomacy::set_form_fit,
         Diplomacy::set_form_note,
+        Diplomacy::set_form_relays,
         Diplomacy::set_form_text,
         Diplomacy::set_form_json,
         Diplomacy::set_form_number,
@@ -685,7 +718,7 @@ fn close_form(g: &Diplomacy<'_>) {
     g.set_form_answered(false);
     with(|st| {
         st.about.clear();
-        st.ending = None;
+        st.basis = None;
         st.draft_of = None;
         st.dialog = 0;
     });
@@ -716,11 +749,10 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             3 => set(l.dp_verify, &name),
             4 => set(l.dp_limit, &name),
             5 => {
-                let Some(e) = st.facts.book.as_ref().and_then(|b| Ending::of(b, about)) else { return false };
-                let dead = e.state == ContactState::Relink;
+                let Some(c) = st.contact(about).filter(|c| can_end(c)) else { return false };
+                let dead = c.state == ContactState::Relink;
                 let (title, body) = if dead { (l.dp_check_conn, l.dp_check_body) } else { (l.dp_end, l.dp_end_body) };
                 set(&format!("{title} - {name}"), body);
-                st.ending = Some(e);
             }
             6 => set(&format!("{} - {name}", l.dp_delete), l.dp_delete_body),
             7 => {
@@ -770,7 +802,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             _ => return false,
         }
         st.about = about.to_string();
-        st.compared = st.candidates(about);
+        st.basis = st.facts.book.as_ref().and_then(|b| Basis::of(b, about));
         g.set_form_answered(st.answers_again());
         true
     });
@@ -780,6 +812,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             st.dialog = st.openings;
         });
         g.set_busy(false);
+        show_relays(&g);
         g.set_form(form);
     }
 }
@@ -795,7 +828,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 draft: about,
                 fingerprint: g.get_form_print().to_string(),
                 name: Some(g.get_form_name().trim().to_string()),
-                relays: Vec::new(),
+                relays: st.basis.as_ref().map(|b| b.relays.clone()).unwrap_or_default(),
             },
             3 => Command::DiplomacyContactPropose {
                 draft: about,
@@ -843,7 +876,7 @@ fn outdated(ui: &AppWindow, open: bool) {
 pub(crate) struct Sending {
     pub(crate) cmd: Command,
     /// Asked again right before the command goes out.
-    ending: Option<Ending>,
+    basis: Option<Basis>,
     form: i32,
     /// Its number, and what stood in its fields.
     dialog: u64,
@@ -884,11 +917,11 @@ fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
     g.set_busy(true);
     // so that an older version does not outlive what is sent
     put_by(g);
-    let ending = matches!(cmd, Command::DiplomacySeparate { .. });
+    let rests = matches!(cmd, Command::DiplomacySeparate { .. } | Command::DiplomacyContactPropose { .. });
     let written = (g.get_form_text().to_string(), g.get_form_json().to_string());
     Some(with(|st| Sending {
         cmd,
-        ending: st.ending.clone().filter(|_| ending),
+        basis: st.basis.clone().filter(|_| rests),
         form: g.get_form(),
         dialog: st.dialog,
         fields: fields(g),
@@ -897,14 +930,14 @@ fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
     }))
 }
 
-/// `None`: the connection stands otherwise than when the dialog opened.
+/// `None`: what the dialog showed is otherwise by now.
 pub(crate) async fn run<F>(s: &Sending, exec: impl Fn(Command) -> F) -> Option<Result<Reply, MoltError>>
 where
     F: Future<Output = Result<Reply, MoltError>>,
 {
-    if let Some(e) = &s.ending {
+    if let Some(b) = &s.basis {
         match exec(Command::DiplomacyContacts).await {
-            Ok(Reply::DiplomacyContacts(b)) if e.stands(&b) => {}
+            Ok(Reply::DiplomacyContacts(now)) if b.stands(&now) => {}
             Ok(_) => return None,
             Err(e) => return Some(Err(e)),
         }

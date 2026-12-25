@@ -630,7 +630,8 @@ fn a_refresh_lands_only_for_the_question_on_screen() {
     assert_eq!(st.land(1, Some(INBOX), &none, "", list(2)), (false, false), "older");
     assert_eq!(st.land(3, Some(OUTBOX), &none, "", list(2)), (false, false), "another list");
     st.spots[INBOX].query.around = Some(hex(7));
-    assert_eq!(st.land(4, Some(INBOX), &none, "", list(2)), (false, false), "another question");
+    assert_eq!(st.land(4, Some(INBOX), &none, "", list(2)), (true, false));
+    assert!(st.spots[INBOX].list.as_ref().is_some_and(|v| v.rows[0].id == hex(1)), "another question");
     let q = st.spots[INBOX].query.clone();
     let v = Views { list: Some(page(vec![inbound(7, "a")], 2, 3)), ..Views::default() };
     assert_eq!(st.land(5, Some(INBOX), &q, "", v), (true, true));
@@ -853,7 +854,7 @@ fn an_unchecked_connection_is_neither_dead_nor_ended() {
         let got = st.chosen().expect("chosen");
         assert_eq!((got.row.state.as_str(), got.can_end, got.dead, got.notes.is_empty()), (word, end, dead, !dead), "{state_:?} {checked:?}");
         assert_eq!(st.contacts()[0].state.as_str(), word, "row and details");
-        assert_eq!(Ending::of(st.facts.book.as_ref().expect("book"), PEER).is_some(), end);
+        assert_eq!(can_end(st.contact(PEER).expect("known")), end);
     }
     for (checked, unlisted) in [(K::Unknown, false), (K::Running, false), (K::Done, true)] {
         let mut c = contact(PEER, "Harbour", C::VerifyAgain);

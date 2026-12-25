@@ -447,24 +447,37 @@ fn line_of(c: &ContactView) -> Line {
     }
 }
 
-/// A connection somebody is about to propose the end of, and how it stood.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Ending {
-    pub(crate) peer: String,
-    pub(crate) state: ContactState,
+/// Both may only be missing the partner's last word while that is unsure.
+pub(crate) fn can_end(c: &ContactView) -> bool {
+    let unsure = matches!(c.state, ContactState::Relink | ContactState::WaitingPartner) && c.checked != StateCheck::Done;
+    c.state != ContactState::Separated && !unsure
 }
 
-impl Ending {
-    /// `None` where no end is offered.
-    pub(crate) fn of(book: &ContactsView, peer: &str) -> Option<Ending> {
-        let c = book.contacts.iter().find(|c| c.peer == peer)?;
-        // both may only be missing the partner's last word here
-        let unsure = matches!(c.state, ContactState::Relink | ContactState::WaitingPartner) && c.checked != StateCheck::Done;
-        (c.state != ContactState::Separated && !unsure).then(|| Ending { peer: c.peer.clone(), state: c.state })
+/// What a dialog on a partner or a draft was opened on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Basis {
+    pub(crate) about: String,
+    /// `None`: a draft.
+    pub(crate) state: Option<ContactState>,
+    pub(crate) checked: StateCheck,
+    pub(crate) fingerprint: String,
+    pub(crate) new: Vec<String>,
+    pub(crate) relays: Vec<String>,
+}
+
+impl Basis {
+    pub(crate) fn of(book: &ContactsView, about: &str) -> Option<Basis> {
+        if let Some(d) = book.drafts.iter().find(|d| d.draft == about) {
+            let (about, fingerprint, relays) = (d.draft.clone(), d.fingerprint.clone(), d.common.clone());
+            return Some(Basis { about, state: None, checked: StateCheck::Done, fingerprint, new: Vec::new(), relays });
+        }
+        let c = book.contacts.iter().find(|c| c.peer == about)?;
+        let (about, fingerprint, relays) = (c.peer.clone(), c.fingerprint.clone(), c.relays.clone());
+        Some(Basis { about, state: Some(c.state), checked: c.checked, fingerprint, new: c.new_fingerprints.clone(), relays })
     }
 
     pub(crate) fn stands(&self, book: &ContactsView) -> bool {
-        Ending::of(book, &self.peer).as_ref() == Some(self)
+        Basis::of(book, &self.about).as_ref() == Some(self)
     }
 }
 
@@ -637,6 +650,35 @@ pub(crate) struct Spot {
     pub(crate) known: usize,
     /// More have come since.
     pub(crate) news: bool,
+    /// The last question and the page its answer turned it into: a second one
+    /// asked before that still counts.
+    pub(crate) same: Option<(Query, Query)>,
+}
+
+impl Spot {
+    /// Whether `q` still asks for what is to be shown here.
+    fn asks(&self, q: &Query) -> bool {
+        *q == self.query || self.same.as_ref().is_some_and(|(was, now)| was == q && *now == self.query)
+    }
+
+    /// From here on `query` stands for the page it got.
+    fn became(&mut self, q: &Query, page: usize) {
+        self.query.page = page;
+        self.query.around = None;
+        self.same = Some((q.clone(), self.query.clone()));
+    }
+
+    /// Somebody reads further up by now: the page stays, and nothing follows.
+    pub(crate) fn hold(&mut self) {
+        if self.follow && !self.to_end {
+            self.follow = false;
+            // unless the page was turned
+            if let Some(page) = self.list.as_ref().map(|v| v.page).filter(|_| self.query.page == usize::MAX) {
+                let was = self.query.clone();
+                self.became(&was, page);
+            }
+        }
+    }
 }
 
 /// An invitation link and the number of the key it was made with.
@@ -698,10 +740,7 @@ pub(crate) struct DiplomacyUi {
     pub(crate) landed: u64,
     /// What the open dialog is about: a partner, a draft or a message.
     pub(crate) about: String,
-    /// The numbers the partner of the open dialog had when it was opened.
-    pub(crate) compared: Vec<String>,
-    /// What the open dialog would end.
-    pub(crate) ending: Option<Ending>,
+    pub(crate) basis: Option<Basis>,
     /// The partners the writing dialog offers.
     pub(crate) write_to: Vec<String>,
     /// Whose draft the writing dialog holds.
@@ -833,11 +872,11 @@ impl DiplomacyUi {
         !self.spot().and_then(|s| s.list.as_ref()).is_some_and(|v| !v.synced)
     }
 
-    /// Takes the answer to refresh `gen`, unless a later one is here or the
-    /// question has changed. `true` in the second place: the page came by a
-    /// message, which has to be brought into view.
+    /// Takes the answer to refresh `gen`, unless a later one is here; of the list
+    /// and of the message what is still asked for. `true` in the second place:
+    /// the page came by a message, which has to be brought into view.
     pub(crate) fn land(&mut self, gen: u64, at: Option<usize>, query: &Query, selected: &str, v: Views) -> (bool, bool) {
-        if gen <= self.landed || at != self.at() || self.spot().is_some_and(|s| s.query != *query) {
+        if gen <= self.landed || at != self.at() {
             return (false, false);
         }
         self.landed = gen;
@@ -852,23 +891,32 @@ impl DiplomacyUi {
         let lang = self.lang;
         let Some(s) = self.spot_mut() else { return (true, false) };
         let mut jump = false;
-        if let Some(list) = v.list {
-            jump = s.query.around.take().is_some();
-            s.query.page = list.page;
-            if s.follow || list.total < s.known {
-                s.known = list.total;
+        if s.asks(query) {
+            s.failed = v.failed;
+            if let Some(list) = v.list {
+                jump = s.query.around.is_some();
+                if s.follow || list.total < s.known {
+                    s.known = list.total;
+                }
+                (s.to_end, s.news) = (false, list.total > s.known);
+                // the end is on another page by now
+                let away = query.page == usize::MAX && !s.follow && list.page != s.query.page;
+                match s.list.as_mut().filter(|_| away) {
+                    Some(old) => (old.total, old.pages) = (list.total, list.pages),
+                    None => {
+                        s.became(query, list.page);
+                        s.list = Some(list);
+                    }
+                }
             }
-            (s.to_end, s.news) = (false, list.total > s.known);
-            s.list = Some(list);
         }
-        s.failed = v.failed;
         if selected == s.selected {
             match v.item {
                 Some(Ok(item)) => (s.item, s.trouble, s.item_failed) = (Some(item), String::new(), false),
                 // another failure keeps what is on screen
                 Some(Err(MoltError::Diplomacy(r))) => {
                     use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
-                    s.item = None;
+                    (s.item, s.item_failed) = (None, false);
                     s.trouble = match r {
                         D::NoContent => l.dp_text_missing.to_string(),
                         D::Void(V::UnknownMessage) => l.dp_gone.to_string(),
@@ -939,7 +987,7 @@ impl DiplomacyUi {
         item.filter(|m| self.line(m) == Line::Dead).map(|m| m.peer.clone()).unwrap_or_default()
     }
 
-    fn contact(&self, peer: &str) -> Option<&ContactView> {
+    pub(crate) fn contact(&self, peer: &str) -> Option<&ContactView> {
         self.facts.book.as_ref()?.contacts.iter().find(|c| c.peer == peer)
     }
 
@@ -1031,7 +1079,7 @@ impl DiplomacyUi {
         let l = self.lex();
         let book = self.facts.book.as_ref();
         match (peer.map(|p| self.contact(p)), book) {
-            (_, None) => l.cm_loading,
+            (_, None) => if self.book_failed { l.cm_failed } else { l.cm_loading },
             _ if self.facts.mode == Some(ModeValue::Paused) => l.dp_paused,
             _ if !self.synced() => l.cm_behind,
             (Some(Some(c)), _) if c.state == ContactState::Active => "",
@@ -1060,6 +1108,9 @@ impl DiplomacyUi {
         } else if !folder {
             let peer = s.query.peer.as_deref().unwrap_or_default();
             if self.can_write(peer) { say(l.dp_no_talk, &write, &format!("write:{peer}")) } else { say(l.dp_no_talk, "", "") }
+        } else if self.facts.book.is_none() {
+            // what leads on is in there
+            if self.book_failed { say(l.cm_failed, l.cm_retry, "retry") } else { say(l.cm_loading, "", "") }
         } else if !self.steps().is_empty() {
             Empty { steps: true, ..Empty::default() }
         } else if self.write_why(None) == l.dp_no_active {
@@ -1130,7 +1181,7 @@ impl DiplomacyUi {
             can_write: self.can_write(&c.peer),
             can_verify: self.is_on() && c.state == ContactState::VerifyAgain,
             can_limit: self.is_on() && live,
-            can_end: self.facts.book.as_ref().is_some_and(|b| Ending::of(b, &c.peer).is_some()),
+            can_end: can_end(c),
             unlisted: many > 1 && c.checked == StateCheck::Done,
             dead: line_of(c) == Line::Dead,
             can_anew: c.state == ContactState::Separated && self.is_on() && self.setup().is_empty(),

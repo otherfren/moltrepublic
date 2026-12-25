@@ -453,6 +453,12 @@ component Mail inherits Rectangle {
                 acted => { Diplomacy.step("retry"); }
             }
             if Diplomacy.trouble != "": VaultNote { text: Diplomacy.trouble; }
+            if Diplomacy.present && Diplomacy.item-failed: EmptyView {
+                padding: 0px;
+                text: Strings.cm-stale;
+                action: Strings.cm-retry;
+                acted => { Diplomacy.step("retry"); }
+            }
             if Diplomacy.present: Details {
                 approve(id) => { root.approve(id); }
                 decline(id) => { root.decline(id); }
@@ -470,6 +476,28 @@ component Mail inherits Rectangle {
                     request-shown: true;
                 }
             }
+        }
+    }
+}
+
+component BookStale inherits EmptyView {
+    text: Strings.cm-stale;
+    action: Strings.cm-retry;
+    acted => { Diplomacy.step("retry"); }
+}
+
+// Why nothing can be written, and the way on where it is only a failed read.
+component WriteWhy inherits HorizontalLayout {
+    spacing: 8px;
+    VaultNote {
+        horizontal-stretch: 1;
+        text: Diplomacy.write-why;
+    }
+    if !Diplomacy.booked && Diplomacy.book-failed && Diplomacy.empty-act != "retry": VerticalLayout {
+        alignment: center;
+        KeyButton {
+            label: Strings.cm-retry;
+            clicked => { Diplomacy.step("retry"); }
         }
     }
 }
@@ -519,7 +547,7 @@ component MessagesPane inherits VerticalLayout {
             }
         }
     }
-    if Diplomacy.write-why != "": VaultNote { text: Diplomacy.write-why; }
+    if Diplomacy.write-why != "": WriteWhy { }
     Hints { }
     HorizontalLayout {
         spacing: 8px;
@@ -1051,6 +1079,7 @@ component TalksPane inherits VerticalLayout {
                     action: Diplomacy.book-failed ? Strings.cm-retry : "";
                     acted => { Diplomacy.step("retry"); }
                 }
+                if Diplomacy.booked && Diplomacy.book-failed: BookStale { }
                 if Diplomacy.booked && Diplomacy.talks.length == 0: EmptyView {
                     text: Strings.dp-no-active;
                     action: Strings.dp-to-book;
@@ -1103,7 +1132,7 @@ component TalksPane inherits VerticalLayout {
                     clicked => { Diplomacy.open-form(13, Diplomacy.talk); }
                 }
             }
-            if Diplomacy.write-why != "": VaultNote { text: Diplomacy.write-why; }
+            if Diplomacy.write-why != "": WriteWhy { }
             HorizontalLayout {
                 spacing: 8px;
                 AppField {
@@ -1220,6 +1249,10 @@ export component DiplomacyDialogs inherits Rectangle {
                 wrap: word-wrap;
             }
             if Diplomacy.form-note != "": Banner { text: Diplomacy.form-note; font-size: Theme.fs-cap; }
+        }
+        if Diplomacy.form-relays != "": Labeled {
+            label: Strings.dp-relays;
+            VaultNote { text: Diplomacy.form-relays; }
         }
         if dlg.f == 4: Labeled {
             label: Strings.dp-limit-kb;

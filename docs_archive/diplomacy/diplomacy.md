@@ -440,8 +440,10 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 - **Small window:** a row takes two lines; where the height is short too, the list
   and what was chosen in it stand in turn. Tab and Return choose a row.
 - **Writing:** a reply, and a message written from a partner, go to that partner
-  only. From the folders a partner has to be chosen when there are several. Two
-  partners of one name carry the start of their id.
+  only. From the folders a partner has to be chosen when there are several. A
+  draft belongs to the partner chosen while it was written; one written before
+  that goes along with the first choice. Two partners of one name carry the start
+  of their id.
 - **Setup:** until a partner is active, the empty folders and the address book
   list four steps, read from the state of the DAO: key, profile, signed card,
   first partner. Each leads to what can be done now. Which seats have not signed
@@ -450,15 +452,19 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   Only a receipt makes it delivered. "2 online, 3 needed" counts seats, not
   signatures.
 - **Nothing listed** says why: loading, failed, still catching up, no matches, no
-  partner. A blocked action says its reason beside it.
+  partner. A blocked action says its reason beside it. What could not be read
+  again stays and says so. Another partner in the filter drops list and choice.
 - **Checking a number:** the member types what the partner read out; the dialog
   never fills it in and says whether it is the partner's, its previous or our own.
-  When the partner's numbers change meanwhile, the comparison starts over.
+  When its numbers or the relays shown change meanwhile, the comparison starts
+  over.
 - **A partner that lost our key:** until this seat knows what the others know, the
   contact and its messages say "Connection is being checked" and no end is
   offered. After that **Check connection** explains what an end costs and proposes
-  it. Right before the proposal the state is read again; if it differs from the one
-  the dialog opened with, nothing is proposed.
+  it.
+- **What a dialog showed:** right before a contact or an end is proposed, the state,
+  numbers, relays and the check are read again; if any differs, nothing is
+  proposed. An answer that comes late touches only the dialog that asked.
 - **Waiting:** the most urgent reason stands, the others open on demand. A line says when this seat waits by design, for whom and for how long
   at most: after a start it signs nothing before it has heard where the others
   stand, or for ten minutes, longer after an outage; a new key needs a step of every seat.
@@ -468,10 +474,12 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   text this seat cannot approve.
 - **Address book:** a partner's overview, its identity and connection, its
   administration; under "Our DAO"
-  the key with its number and seats, the profile and the switch. The own number
-  also stands beside a new link.
+  the key with its number and seats, the profile and the switch. A new link
+  shows the number of the key that made it, also after that key was renewed, and
+  only in its own republic, until somebody closes it.
 - **Only over the member MCP so far:** renaming a contact, and changing its relays
-  alone. The window proposes a contact with all common relays.
+  alone. The window proposes a contact with all common relays and lists them; for
+  a new number it does not, the vote card does.
 
 ## Known limits
 
