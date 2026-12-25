@@ -1,36 +1,36 @@
-# MoltBridge in das Consulate integrieren
+# Integrating MoltBridge with the Consulate
 
-**Planungsstand 25.12.2026** · Entwurf für MoltRepublic `63d6f202` und MoltBridge `62ed221`
+**Plan dated 25 December 2026** · Draft for MoltRepublic `63d6f202` and MoltBridge `f603ff0`
 
-Mitglieder sollen einen Bot zulassen, den Kundenkreis bestimmen und über die genaue Antwort entscheiden können. Nach der Abstimmung sollen sie erkennen, ob der Messenger die Antwort angenommen hat und wo noch eine Entscheidung nötig ist. Die erste Lieferung beantwortet eine kleinere Frage. Kann ein Betreiber vor der ersten Einladung feststellen, wie dieser Knoten ungeprüfte Kundentexte behandelt?
+Members should be able to authorize a bot, decide which customers it serves and vote on the exact reply. After the vote, they should see whether the messenger accepted the reply and where a decision is still needed. The first release answers a narrower question. Can an operator tell how this node handles unchecked customer text before issuing the first invitation?
 
-Dieser Plan beschreibt die Arbeiten in MoltRepublic zur [Roadmap von MoltBridge](https://github.com/otherfren/moltbridge/blob/62ed221/docs/03_roadmap.md). Der [Architekturplan](https://github.com/otherfren/moltbridge/blob/62ed221/docs/01_moltbridge.md) enthält das gemeinsame Zielbild. Alle neuen Routen, Feldnamen, Zustände und Befehle unten sind Vorschläge. Erst die gemeinsam verabschiedeten Protokollbeispiele legen die Schnittstelle fest.
+This plan covers the MoltRepublic work required by the [MoltBridge roadmap](https://github.com/otherfren/moltbridge/blob/f603ff0/docs/03_roadmap.md). The [architecture plan](https://github.com/otherfren/moltbridge/blob/f603ff0/docs/01_moltbridge.md) describes the shared goal. All new routes, fields, states and commands below are proposals. Protocol examples agreed by both projects will define the interface.
 
-## 1. Umfang und Freigaben
+## 1. Scope and releases
 
-| Lieferung | Ergebnis in MoltRepublic | Bezug zur Roadmap | Voraussetzung |
+| Release | Outcome in MoltRepublic | Roadmap | Prerequisite |
 |---|---|---|---|
-| A · Kompatibilität | Ein API-Client kann den lokalen Schutzstatus prüfen | 1.1-B, 1.1-F | Bestehendes Consulate |
-| B · Bots und Kunden | Die DAO verwaltet Maschinen, Bots und Kundenbeziehungen | 2-A, 2-B | Gemeinsamer Vertrag, Aktivierung im Verbund |
-| C · Aktionen und Migration | Entscheidungen lassen sich bis zur Zustellung verfolgen, bestehende Bots können wechseln | 2-B, 2-C, 4 | B und getestete Zustellregeln |
-| D · Übernahme | Eine Reserve übernimmt nach Abgleich und gültiger Freigabe | 3-A bis 3-C | C, Quorumverfahren und Vault-Richtlinie |
-| E · Betrieb und Ausbau | Weitere Anbieter und Plattformen lassen sich auf Kompatibilität prüfen | 4 und 5 | C für einen Einzelbetrieb, D für automatischen Wechsel |
+| A · Compatibility | An API client can check local protection | 1.1-B, 1.1-F | Existing Consulate |
+| B · Bots and customers | The DAO manages machines, bots and customer relationships | 2-A, 2-B | Shared contract and activation across nodes |
+| C · Actions and migration | Members can track decisions through delivery and migrate existing bots | 2-B, 2-C, 4 | B and tested delivery rules |
+| D · Takeover | A standby takes over after reconciliation and valid authorization | 3-A to 3-C | C, quorum procedure and Vault policy |
+| E · Operations and expansion | Compatibility checks cover more providers and platforms | 4 and 5 | C for one bridge, D for automatic takeover |
 
-**Empfohlene Reihenfolge.** A unabhängig veröffentlichen. B zunächst mit Testdaten und einem neuen Testbot erproben. Den ersten vollständigen Kundenbetrieb mit gekoppelter Bridge erst nach dem Textversand aus C freigeben. Weitere Anbieter können im Einzelbetrieb parallel zu D erprobt werden.
+**Recommended order.** Ship A independently. Try B with synthetic data and a new test bot. Enable real customers on a paired bridge only after the text delivery work in C. Single-bridge trials with more providers can run alongside D.
 
-### Bestehende Grenzen
+### Existing constraints
 
-- Der [externe Vertrag](../crates/molt-core/src/consulate/client.rs) kennt Schlüssel, Anfragen, Ergebnisse, Nachrichten, Queue und Bestätigungen. Die [Engine](../crates/molt-engine/src/consulate/client.rs) bezieht den Schlüssel in die Anfrage-ID ein. Ein Wechsel der authentifizierenden Maschine darf im neuen Modus die Identität des Kundenereignisses nicht ändern.
-- Die [REST-Routen](../crates/molt-mcp/src/external/rest.rs) laufen über den bestehenden lokalen Listener. Dessen Bindung an Loopback bleibt Standard. Mehrere entfernte Endpunkte erfordern eine eigene Entscheidung über authentifizierten Transport und die Identität der DAO.
-- Die [Textprüfung](../docs_archive/consulate/client_text_precheck.md) schützt die vorgesehenen Agenten-Lesepfade. Ein menschliches Mitglied kann im Fenster andere Rechte haben. Der offene [Diplomacy-Teil](13_client_text_precheck_remainder.md) ist keine Voraussetzung für Telegram.
-- Der [Vault](../docs_archive/vault/vault_threshold_disclosure.md) kennt gewählte Mitglieder als Leser. Eine aktive Maschine braucht eigene, zeitlich begrenzte Rechte.
-- MoltBridge behält Anbieterprotokolle, lokale Datenbank, Transportwahl, Speicherreserve, Backup, CLI und Dienstpakete. Beide Projekte veröffentlichen unabhängig voneinander und teilen versionierte Protokollbeispiele. Private Rust-Crates bleiben im jeweiligen Repository.
+- The [external contract](../crates/molt-core/src/consulate/client.rs) covers keys, requests, results, messages, the queue and confirmations. The [engine](../crates/molt-engine/src/consulate/client.rs) includes the key in the request ID. In paired mode the customer event must retain its identity when the authenticating machine changes.
+- The [REST routes](../crates/molt-mcp/src/external/rest.rs) use the existing local listener. Keep loopback as the default. Before adding remote endpoints, agree how to authenticate the transport and verify the DAO identity.
+- The [text pre-check](../docs_archive/consulate/client_text_precheck.md) protects designated agent read paths. A human member may have different rights in the window. Telegram can proceed independently of the [remaining Diplomacy work](13_client_text_precheck_remainder.md).
+- The [Vault](../docs_archive/vault/vault_threshold_disclosure.md) supports elected members as readers. An active machine needs separate time-limited permissions.
+- MoltBridge owns provider protocols, the local database, transport selection, storage reserve, backups, CLI and service packages. The projects release independently and share versioned protocol examples. Private Rust crates stay in their respective repositories.
 
-## 2. Lieferung A · Lokalen Schutzstatus abfragen
+## 2. Release A · Query local protection
 
-### Vertrag A1
+### Contract A1
 
-Vorgeschlagen ist ein authentifiziertes, lesendes `GET /v1/capabilities` mit der üblichen Schlüsselprüfung und den bestehenden Abfragelimits. Der Aufruf erzeugt keine Anfrage und bestätigt keine Queue-Einträge. Beispiel eines einzelnen Knotens mit eingerichteter Prüfung, dessen Prüfdienst zuletzt nicht erreichbar war:
+Propose an authenticated, read-only `GET /v1/capabilities` using existing key checks and polling limits. The call creates no request and confirms no queue entries. For example, a node with a configured checker whose last observed run failed because the service was unavailable could return:
 
 ```json
 {
@@ -47,173 +47,173 @@ Vorgeschlagen ist ein authentifiziertes, lesendes `GET /v1/capabilities` mit der
 }
 ```
 
-| Feld oder Befund | Auslegung durch MoltBridge |
+| Field or observation | Interpretation by MoltBridge |
 |---|---|
-| `configured` | Lokale Voraussetzungen laut Konfiguration vorhanden. Keine Aussage über die Erreichbarkeit des Modells. |
-| `withholding_enforced` | Der lokale Agentenzugriff hält ungeprüfte Inhalte zurück. Die Angabe muss aus der tatsächlich aktiven Leseregel folgen. |
-| `last_observed_run` | Letzte bekannte Beobachtung. Ohne belastbare Messung `unknown` liefern. Vor einer Zeitangabe Herkunft und maximale Gültigkeit vereinbaren. |
-| `scope: local_node` | Für weitere lesende Knoten ist ein eigener Nachweis nötig. |
-| Fehlende Route, unbekanntes Schema, ungültige Antwort | Schutzstatus unbekannt. Keine automatische Freigabe für echte Kundentexte. |
-| Ungültiger Schlüssel, Pause, Rückstau oder Verbindungsfehler | Ursache separat ausweisen. Keine Aussage über mangelnde Prüfunterstützung ableiten. |
+| `configured` | Local configuration meets prerequisites. Model availability is a separate observation. |
+| `withholding_enforced` | Local agent reads withhold unchecked content. Derive this value from the active read policy. |
+| `last_observed_run` | Last known observation. Return `unknown` without reliable evidence. Agree on the source and maximum age before adding a timestamp. |
+| `scope: local_node` | Other nodes that read requests need separate verification. |
+| Missing route, unknown schema or invalid reply | Protection unknown. Do not automatically enable real customer traffic. |
+| Invalid key, pause, backlog or connection failure | Report the cause separately. These failures say nothing about support for the check. |
 
-- [ ] In `molt-core` Anfrage und Antwort definieren. In `molt-engine` die Angaben aus der bestehenden Prüflogik ableiten. Einen Modellaufruf pro Statusabfrage vermeiden.
-- [ ] In `molt-mcp/src/external` REST und das entsprechende externe MCP-Werkzeug abbilden. Für Schlüsselablehnung, Pause und fehlende Synchronisation die bestehenden Fehlerregeln festhalten.
-- [ ] Antwort auf die benötigten Felder beschränken. Keine Prüfbefehle, Pfade, Schlüssel, Kundendaten oder internen Modellantworten ausgeben.
-- [ ] Beispiele für alten Knoten, fehlende Einrichtung, Modellausfall, aktiven Schutz und pausiertes Consulate in beiden Projekten testen. Die [Einrichtung](../docs_archive/consulate/precheck_setup.md) um den Nachweis je lesendem Knoten ergänzen.
+- [ ] Define the request and response in `molt-core`. Derive the fields from existing checks in `molt-engine`. Avoid calling the model on every status query.
+- [ ] Add REST and the corresponding external MCP tool in `molt-mcp/src/external`. Document existing errors for rejected keys, paused operation and incomplete synchronization.
+- [ ] Limit the reply to necessary fields. Omit checker commands, paths, keys, customer data and internal model responses.
+- [ ] Test examples for an older node, missing setup, model outage, active protection and a paused Consulate in both projects. Extend [setup instructions](../docs_archive/consulate/precheck_setup.md) with verification for each reading node.
 
-**Abnahme A.** Ein Test mit markierten Text- und JSON-Feldern prüft die tatsächlichen Lesepfade vor Freigabe, bei Ablehnung und nach einer Bearbeitung. Suche, Thread, Entwürfe und Antworten einbeziehen. Ein positiver lokaler Status bei gleichzeitig fehlender Einrichtung eines zweiten Knotens darf in der Bridge keine DAO-weite Bestätigung erzeugen. Das bisherige Verhalten der API-Schlüssel bleibt erhalten.
+**Acceptance A.** Use marked text and JSON fields to test actual read paths before release, after rejection and after an edit. Include search, threads, drafts and answers. A positive local result while a second node lacks configuration must never produce a DAO-wide confirmation in the bridge. Existing API keys retain their behavior.
 
-## 3. Lieferung B · Bots und Kundenbeziehungen
+## 3. Release B · Bots and customer relationships
 
-### B1 · Datenmodell und Zuständigkeit
+### B1 · Data model and ownership
 
-| Objekt | Benötigte Felder | Wer entscheidet und wo die Daten liegen |
+| Record | Required fields | Authority and storage |
 |---|---|---|
-| Bridge | Maschinen-ID, öffentlicher Identitätsnachweis, Zulassung, erlaubte Bots | DAO beschließt Zulassung und Entzug. Version, Fähigkeiten und letzte Verbindung sind Betriebsdaten. |
-| Bot | Interne ID, Anbieter, stabile Konto-ID, gegebenenfalls Mandant, Funktionen, Vault-Verweis | DAO verwaltet die Zuordnung. Anzeigenamen können sich ändern. |
-| Kundenbeziehung | ID, Bot, technischer Kontext, Status, Generation, Limits, Beschreibung, optionale Wiki-Verweise | DAO verwaltet den Kunden. Die Bridge erhält nur die für Zuordnung und Versand nötigen Daten. |
-| Einladung | ID, Bot, Geltungsbereich, Ablauf, Einmalverwendung, Widerruf, optional zweite Abstimmung | DAO legt die Bedingungen fest. Nur der vorgesehene Ausgabekanal zeigt den Code. |
-| Ereignis | Anbieter-ID, Bot, Kontext, Beziehung, Generation, Ereignistyp, Versionsbezug, Zeitpunkt | Bridge meldet den Eingang. Consulate prüft Zuordnung, Generation und Duplikate. |
-| Aktion und Beleg | Aktions-ID, Beschluss, Ziel, unveränderlicher Inhalt, Abhängigkeiten, Ausführungsfenster, Ergebnis | Consulate führt die maßgebliche Liste. Bridge meldet Versuche und Anbieterreferenzen. |
+| Bridge | Machine ID, public proof of identity, authorization, permitted bots | The DAO approves admission and revocation. Version, capabilities and last contact are operational data. |
+| Bot | Internal ID, provider, stable account ID, tenant where applicable, capabilities, Vault reference | The DAO manages assignments. Display names may change. |
+| Customer relationship | ID, bot, technical context, state, generation, limits, description, optional Wiki references | The DAO manages the customer. The bridge receives only what it needs to match and deliver messages. |
+| Invitation | ID, bot, scope, expiry, single use, revocation, optional second vote | The DAO sets the terms. Only the designated output channel shows the code. |
+| Event | Provider ID, bot, context, relationship, generation, event type, version reference, timestamp | The bridge reports intake. The Consulate validates the mapping and generation and checks for duplicates. |
+| Action and receipt | Action ID, decision, destination, immutable content, dependencies, execution window, result | The Consulate owns the authoritative list. The bridge reports attempts and provider references. |
 
-Vor der ersten Speicheränderung festlegen, welche Beschlüsse auf der Chain nachprüfbar sein müssen und welche Inhalte befristet im externen Speicher liegen. Kundentexte, Einlösecodes, Telegram-IDs und Zugangsdaten aus dauerhaft öffentlicher Historie heraushalten. Aufbewahrung, Löschung und Sichtbarkeit je Feld in der [Consulate-Spezifikation](../docs_archive/consulate/consulate.md) dokumentieren.
+Before changing storage, decide which decisions need on-chain verification and which content belongs in expiring external storage. Keep customer text, redemption codes, Telegram IDs and credentials out of permanent public history. Document retention, deletion and visibility per field in the [Consulate specification](../docs_archive/consulate/consulate.md).
 
-### B2 · Kopplung und erste Synchronisation
+### B2 · Pairing and initial synchronization
 
-1. Ein Mitglied schlägt eine Bridge mit erlaubten Bots vor. Der endgültige Beschluss erlaubt eine einmalige Kopplung innerhalb einer Frist.
-2. Die Bridge prüft die beabsichtigte DAO und übermittelt ihren Identitätsnachweis. Einmalcode, Ablauf und Bindung an die richtige DAO vor Freigabe prüfen.
-3. Das Consulate bindet die Maschinen-ID an die genehmigten Rechte. Eine verlorene Antwort auf die Kopplung muss sich eindeutig auflösen lassen.
-4. Die Bridge erhält eine versionierte Sicht ihrer Bots, technischen Kundenregeln und Limits. Nach einer Lücke im Änderungsverlauf fordert sie einen vollständigen Stand an.
-5. Bis D pro Bot nur eine aktive Bridge zulassen. Ein Wechsel erfolgt kontrolliert bei gestopptem bisherigen Betrieb. Nach Entzug weitere Aufrufe ablehnen und erforderliche Tokenwechsel anzeigen.
+1. A member proposes a bridge and its permitted bots. A final decision authorizes one pairing within a defined window.
+2. The bridge verifies the intended DAO and presents proof of identity. Check the single-use code, expiry and DAO binding before granting access.
+3. The Consulate binds the machine ID to approved rights. Provide an unambiguous recovery path if the pairing reply is lost.
+4. The bridge receives a versioned view of assigned bots, customer matching rules and limits. It requests a full snapshot after a gap in the change history.
+5. Until D, allow only one active bridge per bot. Stop the previous instance before switching. After revocation, reject further calls and show required token rotations.
 
-### B3 · API für gekoppelte Maschinen
+### B3 · API for paired machines
 
-Vorschlag für eine eigene Routengruppe unter `/v1/bridge` am bisherigen Listener. Die Pfade sind relativ zu dieser Gruppe. Der Kopplungsnachweis gilt ausschließlich für die Erstanmeldung. Reguläre API-Schlüssel erhalten keinen Zugriff auf Maschinenoperationen.
+Propose a route group under `/v1/bridge` on the existing listener. Paths below are relative to that group. The pairing credential works only for initial registration. Ordinary API keys cannot perform machine operations.
 
-| Methode und Pfad | Eingabe | Verbindliches Verhalten |
+| Method and path | Input | Required behavior |
 |---|---|---|
-| `POST /pair` | Einmalnachweis, Maschinenidentität, unterstützte Versionen | DAO-Bindung und vereinbarte Version zurückgeben oder Kopplung verweigern |
-| `GET /sync` | Letzter bestätigter Stand, Seitengrenze | Nur zugewiesene Daten liefern, Lücke und nötigen Neuabgleich melden |
-| `POST /redemptions` | Bot, Code, technische Identität, Vorgangs-ID | Höchstens eine Aktivierung, bei unklarer Reihenfolge ausstehend bleiben |
-| `POST /events` | Stabile Ereignisse mit Kontext und Generation | Pro Ereignis Annahme, Duplikat, befristete Wartezeit oder endgültigen Grund liefern |
-| `GET /actions` | Bot, Cursor, Seitengrenze | Nur freigegebene Aktionen im erlaubten Bereich ausgeben. Abholen schließt sie nicht ab. |
-| `POST /receipts` | Aktions-ID, Versuch, Teil, Ergebnis, Anbieterreferenz | Gleicher Beleg ist wiederholbar. Widersprüche zur Klärung markieren. |
+| `POST /pair` | Single-use proof, machine identity, supported versions | Return DAO binding and agreed version or refuse pairing |
+| `GET /sync` | Last acknowledged state, page limit | Return assigned data only. Report gaps and required resynchronization. |
+| `POST /redemptions` | Bot, code, technical identity, operation ID | Activate at most once. Keep pending while ordering is uncertain. |
+| `POST /events` | Stable events with context and generation | Report acceptance, duplicate, retry delay or permanent reason per event |
+| `GET /actions` | Bot, cursor, page limit | Return only released actions within scope. Fetching leaves actions open. |
+| `POST /receipts` | Action ID, attempt, part, outcome, provider reference | Accept repeated identical receipts. Flag conflicts for resolution. |
 
-Für jede Route vor Implementierung ein gültiges Beispiel, Fehlerbeispiele, Größenlimits, Rechte, Wiederholungsregeln und Verhalten bei Versionswechsel festschreiben. Unbekannte Pflichtfunktionen verhindern die betroffene Operation. Einträge anderer Bots dürfen weder lesbar noch bestätigbar sein.
+Before implementation, define a valid example, error examples, size limits, permissions, retry rules and upgrade behavior for each route. Unknown mandatory features prevent the affected operation. Entries for other bots must be inaccessible for both reading and confirmation.
 
-### B4 · Kunden aufnehmen, begrenzen und sperren
+### B4 · Admit, limit and block customers
 
-- [ ] Mit privaten Telegram-Chats beginnen. Dieselbe Person bei zwei Bots besitzt zwei Beziehungen. Mehrdeutige Regeln ablehnen. Später bei Gruppen eine spezifische Sperre vor einer allgemeinen Erlaubnis anwenden.
-- [ ] Manuelle Aufnahme und DAO-genehmigte Einladung unterstützen. Ablauf und Widerruf auch am zweiten Endpunkt prüfen. Während einer Netztrennung bis zur eindeutigen Entscheidung keine konkurrierenden Aktivierungen zulassen.
-- [ ] Offene Anfragen, Minuten- und Stundenlimits pro Beziehung zählen. Wiederholung eines bereits angenommenen Ereignisses belastet das Kontingent nicht erneut. Gemeinsame Kapazität mit klassischen API-Clients unter Last prüfen.
-- [ ] Bei einer DAO-Sperre offene Arbeit gemäß Beschluss schließen, ausstehende Aktionen unterbinden und Replikate zur Löschung markieren. Bereits ausgelöste Anbieteraufrufe können noch ankommen. Bei Reaktivierung eine neue Generation vergeben.
-- [ ] Die lokale Pause der heutigen Bridge bleibt von einer endgültigen DAO-Sperre unterscheidbar. Vor einer Sperre die Anzahl betroffener Anfragen und ausstehender Aktionen anzeigen.
+- [ ] Start with private Telegram chats. The same person on two bots has two relationships. Reject ambiguous rules. For future groups, let a specific block override a general permission.
+- [ ] Support manual admission and DAO-approved invitations. Check expiry and revocation at the second endpoint too. During a partition, defer competing activations until the outcome is clear.
+- [ ] Count open requests and minute and hour limits per relationship. Replaying an accepted event consumes no additional quota. Test shared capacity with ordinary API clients under load.
+- [ ] On a DAO block, close outstanding work as decided, prevent pending actions and mark replicas for deletion. Provider calls already in flight may still arrive. Assign a new generation on reactivation.
+- [ ] Distinguish the current local hold from a definitive DAO block. Show counts of affected requests and pending actions before blocking.
 
-**Abnahme B.** Zwei Endpunkte lösen dieselbe Einladung gleichzeitig ein. Höchstens eine Beziehung wird aktiv. Dasselbe Ereignis an beiden Endpunkten ergibt eine Anfrage, seine Bearbeitung eine weitere zugeordnete Version oder Anfrage gemäß Vertrag. Eine alte Generation bleibt nach Sperre, Reaktivierung und Restore unwirksam. Ein fremder Bot kann keine Antwort übernehmen.
+**Acceptance B.** Redeem one invitation at two endpoints simultaneously. At most one relationship becomes active. One event at both endpoints produces one request. An edit becomes a linked version or request according to the contract. An old generation stays invalid after a block, reactivation and restore. A different bot cannot claim the reply.
 
-## 4. Lieferung C · Von der Abstimmung zum Zustellbeleg
+## 4. Release C · From vote to delivery receipt
 
-### C1 · Entscheidungen und Ausführung
+### C1 · Decisions and execution
 
-Der bisherige Aufruf `Confirm` entfernt einen Eintrag aus der Queue. Das reicht für den Nachweis der Abholung. Die neue Ansicht muss darüber hinaus den Ausgang beim Anbieter zeigen. Zuerst privaten Textversand umsetzen.
+Today `Confirm` removes an entry from the queue. That establishes pickup. The new view must also show the provider outcome. Start with private text messages.
 
-1. Der Vorschlag bindet die genauen Anfragen, die zu schließende Teilmenge, Zielbeziehung, Generation, Aktion, Inhalt und gegebenenfalls Ausführungsfrist. Später eingetroffene Nachrichten bleiben außen vor.
-2. Die Engine prüft vor der Abstimmung Ziel, Fähigkeiten und Abhängigkeiten. Bei mehreren Aktionen Zyklen ablehnen. Nur ausdrücklich genehmigte Alternativen sind erlaubt.
-3. Erst nach gültiger Freigabe und den bestehenden Regeln für irreversible Effekte wird die Aktion abrufbar. Eine Korrektur erfordert einen neuen Beschluss.
-4. Vor Versand aktuelle Berechtigung, Generation, Sperre und Zeitfenster erneut prüfen. Für jeden Teil den Versuch dauerhaft festhalten. Nach einem Abbruch den letzten belegten Zustand abgleichen.
-5. Native Referenzen, Ergebnis, Versuchszahl und Zeitpunkt übernehmen. Ein verspäteter Beleg darf eine bereits bestätigte Zustellung nicht zurücksetzen. Inhaltsaufbewahrung und Frist zur Duplikaterkennung getrennt bestimmen.
+1. Bind the proposal to the exact requests, the subset to close, destination relationship, generation, action, content and any execution deadline. Exclude later arrivals.
+2. Before voting, validate destination, capabilities and dependencies in the engine. Reject cycles across actions. Allow only explicitly approved alternatives.
+3. Make an action available only after valid release under the existing rules for irreversible effects. Corrections require a new decision.
+4. Immediately before sending, recheck authority, generation, blocks and execution window. Persist the attempt for each part. After interruption, reconcile against the last confirmed state.
+5. Record native references, outcome, attempt count and timestamp. A late receipt cannot undo a confirmed delivery. Set content retention and the deduplication horizon separately.
 
-| Beobachtung | Verhalten |
+| Observation | Behavior |
 |---|---|
-| Noch nicht freigegeben oder Abhängigkeit offen | Warten und Grund anzeigen |
-| Anbieter bestätigt Annahme | Beleg speichern, beim Wiederanlauf überspringen |
-| Sicher abgelehnt, vorübergehender Fehler | Innerhalb der Frist mit begrenzter Rate erneut versuchen |
-| Telegram-Verbindung nach möglicher Annahme verloren | Als ungewiss markieren, betroffenen Versand anhalten und Klärung anfordern |
-| Dauerhaft abgelehnt oder Frist abgelaufen | Grund festhalten, nur genehmigte Folgeschritte ausführen |
-| Lesebestätigung fehlt | Keinen erneuten Versand auslösen |
+| Awaiting release or dependency | Wait and show the reason |
+| Provider confirms acceptance | Persist the receipt and skip on restart |
+| Definite rejection due to a temporary error | Retry within the execution window at a bounded rate |
+| Telegram connection lost after possible acceptance | Mark the outcome uncertain, hold the affected send and request resolution |
+| Permanent rejection or expired window | Record the reason and execute only approved follow-up actions |
+| Read receipt missing | Never trigger a resend |
 
-**Entscheidung vor C1.** Der allgemeine Architekturplan erwägt Wiederholung bei ungewisser Annahme. Für Telegram gilt weiterhin die strengere Regel aus [Stage 1](https://github.com/otherfren/moltbridge/blob/62ed221/docs/02_stage_1_telegram.md). Für jeden weiteren Anbieter Wiederholbarkeit und Nachweis der Annahme einzeln festlegen.
+**Decision before C1.** The general architecture considers retries after uncertain acceptance. Telegram retains the stricter [Stage 1](https://github.com/otherfren/moltbridge/blob/f603ff0/docs/02_stage_1_telegram.md) rule. Define retry safety and proof of acceptance separately for each additional provider.
 
-### C2 · UI und MCP
+### C2 · UI and MCP
 
-Den vorhandenen UX-Entwurf `docs/14_consulate_diplomacy_ux.md` bei P2, P4 und P6 bis P8 berücksichtigen. Herkunft und Prüfstatus bleiben an der Anfrage sichtbar. Die Arbeitsliste führt zur Kundenbeziehung und zurück. Die Fortschrittsanzeige trennt Beschluss, Freigabe, Abholung und Annahme beim Anbieter.
+Coordinate with P2, P4 and P6 through P8 of the existing UX draft `docs/14_consulate_diplomacy_ux.md`. Keep origin and check status visible on each request. Link the work list to the customer relationship and back. Show decision, release, pickup and provider acceptance as separate steps.
 
-| Mitgliedsaufgabe | Vorgeschlagene MCP-Werkzeuge | Prüfung in der gemeinsamen Engine |
+| Member task | Proposed MCP tools | Shared engine check |
 |---|---|---|
-| Maschinen und Bots ansehen | `consulate_bridges`, `consulate_bots` | Nur erlaubte Metadaten, Alter des letzten Kontakts anzeigen |
-| Kopplung oder Entzug beantragen | `consulate_bridge_propose`, `consulate_bridge_revoke` | Beschlussweg und Auswirkungen anzeigen |
-| Kunden und Einladungen verwalten | `consulate_customers`, `consulate_invite`, `consulate_customer_block` | Ziel, Generation, Rechte und laufende Vorgänge prüfen |
-| Aktionsvorschlag prüfen | `consulate_action_propose` | Genau die im Fenster angezeigte Version zur Abstimmung stellen |
-| Zustellung nachvollziehen | `consulate_deliveries`, `consulate_delivery_read` | Teile, Zeitpunkt, Grund und zuständige Stelle anzeigen |
+| Inspect machines and bots | `consulate_bridges`, `consulate_bots` | Show permitted metadata and age of last contact |
+| Propose pairing or revocation | `consulate_bridge_propose`, `consulate_bridge_revoke` | Show the decision process and consequences |
+| Manage customers and invitations | `consulate_customers`, `consulate_invite`, `consulate_customer_block` | Check destination, generation, permissions and work in progress |
+| Review an action proposal | `consulate_action_propose` | Submit the exact version shown in the window for a vote |
+| Trace delivery | `consulate_deliveries`, `consulate_delivery_read` | Show parts, timestamp, reason and responsible party |
 
-- [ ] Fenster und Mitglieder-MCP verwenden dieselben Engine-Befehle und dieselbe Validierung. Vorhandene Lesebeschränkungen für ungeprüfte Inhalte gelten auch bei Kundensuche, Vorschau und Belegen.
-- [ ] Maschinenmeldungen von Mitgliedsentscheidungen trennen. Interne Befehle in der bestehenden Prüfung der MCP-Abdeckung begründen. Ein Mitglied darf keinen Anbieterbeleg als Bridge einliefern.
-- [ ] Bei ungewissem Telegram-Versand die zuständige Bridge und den Klärungsbedarf zeigen. Die vorhandene lokale Entscheidung über `resolve` bleibt bis zu einer abgestimmten Ablösung maßgeblich.
-- [ ] GUI-Tests ohne sichtbares Fenster und MCP-Tests mit demselben erfundenen Datenbestand ausführen. Ablehnung, fehlende Rechte und veraltete Vorschläge auf beiden Oberflächen vergleichen.
+- [ ] Use the same engine commands and validation in the window and member MCP. Apply existing restrictions on unchecked content to customer search, previews and receipts.
+- [ ] Separate machine reports from member decisions. Justify internal commands in the existing MCP coverage check. A member must never submit a provider receipt as a bridge.
+- [ ] For an uncertain Telegram send, identify the responsible bridge and need for resolution. The existing local `resolve` decision remains authoritative until both projects agree on a replacement.
+- [ ] Run headless GUI tests and MCP tests against the same synthetic data. Compare rejection, insufficient rights and stale proposals on both surfaces.
 
-### C3 · Migration eines vorhandenen Bots
+### C3 · Migrate an existing bot
 
-1. **Bestand sichern.** Bot-Identität, offene Vorgänge, ungewisse Teile, Sperren, Einladungen und letzten bestätigten Telegram-Offset erfassen. Backup offline prüfen.
-2. **Zuordnen.** Die DAO bestätigt die Zielbeziehungen. Kollisionen ausweisen. Als erste Variante offene Einladungen auslaufen lassen oder ausdrücklich ersetzen. Alte API-Anfragen behalten ihre ursprüngliche Schlüsselbindung.
-3. **Leeren.** Neue Aufnahme pausieren und alte Vorgänge über den bisherigen Schlüssel abschließen. Bei ungelösten Teilen die Umschaltung anhalten. Die Aufbewahrungsfrist von Telegram überwachen.
-4. **Wechseln.** Bisherigen Poller stoppen, Zuordnung und Offset prüfen und den gekoppelten Betrieb einmalig aktivieren. Doppelbetrieb ausschließen.
-5. **Abnehmen.** Mit Testkunde Versand, Antwort und Beleg prüfen. Zähler vergleichen. Alten Zugang erst nach Abschluss gemäß vereinbarter Rückfallregel entziehen.
+1. **Back up the current state.** Record bot identity, outstanding work, uncertain parts, blocks, invitations and the last confirmed Telegram offset. Verify the backup offline.
+2. **Map relationships.** The DAO confirms the destination relationships. Report conflicts. Initially let open invitations expire or replace them explicitly. Old API requests retain their original key binding.
+3. **Drain pending work.** Pause new intake and complete outstanding work under the previous key. Halt the switch for any unresolved part. Monitor Telegram's retention window.
+4. **Switch.** Stop the previous poller, check the mapping and offset and activate paired operation once. Prevent concurrent operation.
+5. **Verify.** Use a test customer to check the send, reply and receipt. Compare counters. Revoke old access only after completing the agreed rollback procedure.
 
-**Rückweg.** Vor neuen Eingängen und externen Aktionen kann der alte Betrieb nach Abschalten der neuen Instanz wieder anlaufen. Danach zuerst Ereignisse, Offsets und Belege abgleichen. Bei ungeklärtem Zustand beide Sender gestoppt lassen. Ein Backup allein beweist keinen aktuellen Versandstand.
+**Rollback.** Before new intake or external actions, stop the new instance and verify the previous state before restarting it. Otherwise reconcile events, offsets and receipts first. Keep both senders stopped while the state is unclear. A backup alone cannot establish current delivery state.
 
-**Abnahme C.** Migration an jeder Schrittgrenze unterbrechen und wiederaufnehmen. Bei drei Antwortteilen den zweiten Teil als ungewiss simulieren. Teil eins bleibt bestätigt, Teil drei wartet. Ein gleichzeitig aktiver gewöhnlicher API-Client behält seine eigenen Limits, Ergebnisse und Bestätigungen.
+**Acceptance C.** Interrupt and resume migration at each step boundary. Simulate an uncertain second part of a three-part reply. Part one stays confirmed and part three waits. A concurrent ordinary API client keeps its own limits, results and confirmations.
 
-## 5. Lieferung D · Kontrollierte Übernahme
+## 5. Release D · Controlled takeover
 
-Vor Implementierung einen eigenen Entwurf für Ausfälle, Quorum und Vault-Freigaben prüfen. Das bestehende Abstimmungsverfahren für Mitglieder allein belegt keine exklusive Betriebsberechtigung.
+Review a separate design for failures, quorum rules and Vault releases before implementation. The existing member vote alone cannot establish exclusive operating authority.
 
-### D1 · Zeitlich begrenzte Berechtigung pro Bot
+### D1 · Time-limited authority per bot
 
-- [ ] Die DAO genehmigt geeignete Maschinen und Regeln. Ein technisches Quorum erteilt genau einer Bridge eine befristete Berechtigung. Vergabe, Verlängerung, Entzug und Wiederanlauf getrennt spezifizieren.
-- [ ] Vorab über dauerhaften Vergabestand, sich überschneidende Quoren, Mitgliederwechsel, Zeitabweichungen, Sicherheitsabstand beim Ablauf und Ablehnung alter Berechtigungsstände entscheiden.
-- [ ] Vor jedem aktiven Abruf und Versand prüfen. Bei abgelaufener Berechtigung keine Telegram-Updates konsumieren. Ein aktueller Kontaktzeitpunkt allein berechtigt zu keiner Aktion.
+- [ ] The DAO approves eligible machines and rules. A technical quorum grants time-limited authority to exactly one bridge. Specify issuance, renewal, revocation and restart separately.
+- [ ] Decide how to persist grants, ensure intersecting quorums, handle membership changes and clock uncertainty, leave an expiry margin and reject stale grants.
+- [ ] Verify authority before every active fetch and send. After expiry, stop consuming Telegram updates. Recent contact alone grants no authority.
 
-### D2 · Replikation und Weiterleitung
+### D2 · Replication and relay
 
-- [ ] Zuerst einen gemeinsamen Consulate-Endpunkt nutzen. Für getrennte Endpunkte anschließend verschlüsselte Pakete mit Größenlimit, Ablauf und Rückstau über das bestehende Netz weiterleiten. Pakete aus Chain und Backups ausschließen.
-- [ ] Nur dauerhaft bestätigte Kopien zählen. Die Quelle bleibt bis zur Bestätigung des Ziels zuständig. Zielwert drei Kopien einschließlich Original, vorgeschlagenes Minimum eins. Das verbleibende Verlustrisiko bei einer Kopie anzeigen.
-- [ ] Eingangszustand, bestätigte Offsets und ungeklärte Versuche abgleichen. Die maßgebliche Aktionsliste bleibt beim Consulate. Verspätete Replikate einer gesperrten Generation ablehnen.
+- [ ] Start with a shared Consulate endpoint. For disjoint endpoints, relay encrypted packets over the existing network with size limits, expiry and backpressure. Exclude packets from the chain and backups.
+- [ ] Count only confirmed durable copies. The source remains responsible until the destination acknowledges storage. Aim for three copies including the original, with a proposed minimum of one. Show the residual risk of data loss with a single copy.
+- [ ] Reconcile inbound state, confirmed offsets and unresolved attempts. The Consulate retains the authoritative action list. Reject late replicas from a blocked generation.
 
-### D3 · Vault für Maschinen
+### D3 · Vault access for machines
 
-- [ ] Pro Operation entscheiden, ob Vault eine erlaubte Verwendung vermittelt oder einen Wert zeitlich begrenzt an die aktive Maschine freigibt. Die bisherigen persönlichen Einlagen und Leserrechte unverändert erhalten.
-- [ ] Richtlinie, Freigabequorum, Nachweis der aktuellen Berechtigung, Ausfallverhalten, Audit und Wiederherstellung vor Freigabe vereinbaren. Keine nutzbaren Zugangsdaten an die Reserve ausgeben.
-- [ ] Den Umgang mit zuvor ausgegebenen, beim Anbieter noch gültigen Zugangsdaten festlegen. Falls die alte Maschine weiterhin senden könnte, automatischen Wechsel bis zum Nachweis des Entzugs oder der erforderlichen Rotation sperren.
+- [ ] Decide per operation whether Vault performs the authorized operation or grants time-limited access to a value for the active machine. Preserve existing personal deposits and reader rights.
+- [ ] Agree on policy, release quorum, proof of current authority, failure behavior, audit and recovery before rollout. Give the standby no usable credentials.
+- [ ] Specify how to handle previously issued credentials that remain valid at the provider. If the former machine could still send, block automatic takeover until revocation or required rotation is verified.
 
-**Abnahme D.** Netztrennung während der Verlängerung, Rückkehr der alten Maschine, Neustart eines Quorumteilnehmers, erschöpftes Relay, Ausfall des Vault-Quorums und Absturz unmittelbar nach Anbieterannahme einzeln simulieren. Jeder Lauf weist aktive Maschine, letzte gültige Berechtigung, Kopienzahl und Ergebnis je Aktion aus. Ohne eindeutige Zuständigkeit bleibt der Versand angehalten.
+**Acceptance D.** Separately simulate a partition during renewal, return of the previous machine, restart of a quorum participant, a full relay, loss of the Vault quorum and a crash immediately after provider acceptance. Each run records the active machine, last valid grant, copy count and outcome per action. Keep sending suspended while authority is unclear.
 
-## 6. Lieferung E · Anbieter und Betrieb
+## 6. Release E · Providers and operations
 
-- [ ] Telegram und Matrix gegen dieselben Beispiele prüfen. Für Teams, Discord und E-Mail anschließend Mandant, Kanal, Thread, Zielbindung, Limits und Wiederholbarkeit getrennt dokumentieren.
-- [ ] Die Schnittmenge der genehmigten und von allen zugelassenen Bridges unterstützten Funktionen bilden. Bei Versionsabweichung keine stillschweigende Umwandlung einer genehmigten Aktion zulassen.
-- [ ] Vor Anhängen und interaktiven Aktionen über Größenlimits, Anzeige vor der Abstimmung, Prüfung, Aufbewahrung und Löschung entscheiden.
-- [ ] Pro Bridge bis zu drei lokale Statusaufnahmen je Knoten vorsehen. Quelle, Alter, Erreichbarkeit, Rückstau, Replikationszustand und Fehlerkategorie anzeigen. Die vierte Aufnahme ersetzt die älteste. Keine Kundeninhalte oder Hostdetails übernehmen.
-- [ ] Bei Lasttests klassische und gekoppelte Clients parallel betreiben. Wartezeiten, Speicherbedarf und Fortschritt kleiner Warteschlangen messen. Plattformpakete und Messenger-Bibliotheken bleiben bei MoltBridge.
+- [ ] Test Telegram and Matrix against shared examples. Then document tenant, channel, thread, destination binding, limits and retry behavior for Teams, Discord and email.
+- [ ] Intersect approved features with those supported by every authorized bridge. Never silently change an approved action when versions differ.
+- [ ] Before adding attachments and interactive actions, decide size limits, presentation before voting, checks, retention and deletion.
+- [ ] Keep up to three local status snapshots per bridge on each node. Show source, age, reachability, backlog, replication state and error category. The fourth snapshot replaces the oldest. Exclude customer content and host details.
+- [ ] Load-test ordinary and paired clients concurrently. Measure waiting times, storage and progress of small queues. Platform packaging and messenger libraries stay in MoltBridge.
 
-## 7. Reihenfolge der Änderungen im Repository
+## 7. Implementation order in this repository
 
-| Paket | Einstieg in den Code | Nachweis vor Abschluss |
+| Package | Starting points in the code | Evidence required for completion |
 |---|---|---|
-| A1 | `molt-core/src/consulate/client.rs`, `molt-engine/src/check`, `molt-mcp/src/external` | Lokale Auskunft und tatsächliche Sichtbarkeit stimmen überein |
-| B1–B2 | `molt-core/src/consulate.rs`, `molt-engine/src/chain/consulate.rs`, `molt-storage` | Alte Daten laden, Kopplung einmalig, Entzug wirksam |
-| B3–B4 | `molt-engine/src/consulate`, `molt-engine/src/ext_store`, `molt-mcp/src/external` | Zwei Endpunkte, konkurrierende Einlösung, faire Limits |
-| C1–C3 | `molt-engine`, `molt-mcp/src/consulate.rs`, `molt-ui`, `molt-ui-window` | Gemeinsame Befehle, Teilzustellung, Migration und Rückweg |
-| D1–D3 | `molt-engine`, `molt-storage`, `molt-net`, `molt-vault` | Ausfallmatrix und geprüfte Betriebsfreigabe |
-| E | Anbieterunabhängige Verträge und Integrationstests beider Projekte | Zweiter Messenger und Lastbericht |
+| A1 | `molt-core/src/consulate/client.rs`, `molt-engine/src/check`, `molt-mcp/src/external` | Local report matches actual visibility |
+| B1–B2 | `molt-core/src/consulate.rs`, `molt-engine/src/chain/consulate.rs`, `molt-storage` | Load old data, pair once, enforce revocation |
+| B3–B4 | `molt-engine/src/consulate`, `molt-engine/src/ext_store`, `molt-mcp/src/external` | Two endpoints, concurrent redemption and fair limits |
+| C1–C3 | `molt-engine`, `molt-mcp/src/consulate.rs`, `molt-ui`, `molt-ui-window` | Shared commands, partial delivery, migration and rollback |
+| D1–D3 | `molt-engine`, `molt-storage`, `molt-net`, `molt-vault` | Failure matrix and verified operating authorization |
+| E | Provider-independent contracts and integration tests in both projects | Second messenger and load report |
 
-Alle Pfade in der Tabelle liegen unter `crates/`. Vor jedem Paket die gültige Spezifikation und vorhandene Implementierungen prüfen. Für neue Mechanismen Bibliotheken und Referenzimplementierungen samt Wartung, Lizenz und Abhängigkeiten bewerten. Die Entscheidung vor der Implementierung dokumentieren.
+All code paths in this table are relative to `crates/`. Before starting each package, review the current specification and existing implementations. For new mechanisms, assess libraries and reference implementations, maintenance, licensing and dependencies. Record the decision before implementation.
 
-### Erste gemeinsame Entscheidungen
+### First joint decisions
 
-1. Welche lokale Aussage darf der Knoten zur Textprüfung garantieren und wie weist der Betreiber den Zustand weiterer Knoten nach?
-2. Welche Mindestversionen müssen die beteiligten Knoten unterstützen, bevor eine DAO neue Beschlüsse aktivieren darf?
-3. Welche Identitäten und Ablaufdaten gehören in den dauerhaften Beschluss, welche ausschließlich in befristete Speicher?
-4. Wie bleibt die Einlösung einer Einladung bei getrennten Endpunkten eindeutig und wie lange müssen Duplikate nach einem Restore erkennbar bleiben?
-5. Welche Anbieter erlauben nach Entzug tatsächlich einen sicheren automatischen Wechsel?
+1. What can one node guarantee about its text checks, and how can the operator verify other nodes?
+2. Which minimum versions must participating nodes support before the DAO enables new decisions?
+3. Which identities and expiry dates belong in permanent decisions and which belong only in temporary storage?
+4. How can invitation redemption remain unique across disconnected endpoints, and how long must duplicates remain detectable after restore?
+5. Which providers actually allow safe automatic takeover after revocation?
 
-**Erster umsetzbarer Schritt.** Für A1 gemeinsam die Antworten und Fehlerfälle festlegen. Dann in MoltRepublic einen zunächst fehlschlagenden Vertragstest und in MoltBridge die passende Gegenprobe schreiben. Erst danach die Route ergänzen. Pro Lieferung die getesteten Revisionen beider Projekte, ausgelassene Szenarien und verbleibende Grenzen festhalten. Bei Teillieferung den ausgeführten Plan gemäß Projektkonvention archivieren und nur die offenen Punkte in `docs/` weiterführen.
+**First implementation step.** Agree on A1 replies and errors. Write a failing contract test in MoltRepublic and the corresponding test in MoltBridge before adding the route. Record both tested revisions, skipped scenarios and remaining limits for each release. After partial delivery, archive the executed plan per project convention and keep only outstanding items in `docs/`.
