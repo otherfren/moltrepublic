@@ -175,6 +175,7 @@ fn the_last_run_is_only_what_was_seen_of_this_checker() {
     // it belongs to the DAO that was open
     let _ = w.marked("a", 3);
     w.run(1);
+    w.set(|s| s.consulate_check_command = "sleep 0.1".into());
     let item = w.next("a").expect("the text");
     w.submit_word("a", &item, CheckResult::Ok).expect("taken");
     assert_eq!(w.last_run(), "ok");
