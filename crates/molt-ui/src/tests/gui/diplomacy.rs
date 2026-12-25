@@ -2477,6 +2477,9 @@ let word = g.get_item().state;
         assert!(proposed(&ui, PROPOSE, now()).is_empty());
         press(&ui, false, ONE);
         assert_eq!(proposal(&proposed(&ui, PROPOSE, now())), (None, vec![TWO]));
+        // the next one starts from what is in use
+        reopened(&ui, now(), 16);
+        assert_eq!((ticked(&ui, ONE), ticked(&ui, TWO)), (Some(true), Some(true)));
     }
 
     /// Two numbers, two cards: the relays are those of the key compared.
