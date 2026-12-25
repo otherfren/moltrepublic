@@ -1219,6 +1219,14 @@ component KeyCard inherits Rectangle {
     property <bool> marked: Consulate.key-marked == root.k.id;
     border-width: root.marked ? max(2px, Theme.border-w) : Theme.border-w;
     border-color: root.marked ? Theme.accent : Theme.line;
+    // the state goes below where it would cut the name
+    property <bool> note-beside: name.preferred-width + short.preferred-width + note-size.preferred-width + open.preferred-width + 64px <= root.width;
+    note-size := Text {
+        visible: false;
+        text: root.k.note;
+        font-size: Theme.fs-cap;
+        accessible-role: none;
+    }
     // the card a request led to comes into view
     init => {
         if (root.marked) {
@@ -1230,7 +1238,7 @@ component KeyCard inherits Rectangle {
         spacing: 6px;
         HorizontalLayout {
             spacing: 10px;
-            Text {
+            name := Text {
                 min-width: 0px;
                 text: root.k.name;
                 color: Theme.text;
@@ -1239,27 +1247,30 @@ component KeyCard inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            Text {
+            short := Text {
                 text: root.k.short;
                 color: Theme.accent;
                 font-family: "DejaVu Sans Mono";
                 font-size: Theme.fs-body;
                 vertical-alignment: center;
             }
-            Text {
-                horizontal-stretch: 1;
+            if root.note-beside: Text {
                 text: root.k.note;
                 color: root.k.stopped ? Theme.warn : Theme.dim;
                 font-size: Theme.fs-cap;
                 vertical-alignment: center;
-                overflow: elide;
             }
-            Text {
+            Rectangle { horizontal-stretch: 1; }
+            open := Text {
                 text: root.k.open;
                 color: root.k.full ? Theme.warn : Theme.dim;
                 font-size: Theme.fs-cap;
                 vertical-alignment: center;
             }
+        }
+        if !root.note-beside: VaultNote {
+            text: root.k.note;
+            color: root.k.stopped ? Theme.warn : Theme.dim;
         }
         if root.k.desc != "": VaultNote { text: root.k.desc; }
         VaultNote { text: (root.k.own ? Strings.cs-own : Strings.cs-limits) + ": " + root.k.limits; }

@@ -486,7 +486,7 @@ fn relink(f: Frame) -> Facts {
 fn into_pane(ui: &AppWindow) {
     let reached = (0..40).any(|_| {
         press(ui, slint::platform::Key::Tab);
-        super::keyboard::ring(ui).is_some_and(|(x, ..)| x > 260.0)
+        super::keyboard::ring(ui).is_some_and(|(x, y, ..)| x > 260.0 && y > 130.0)
     });
     assert!(reached, "Tab reaches the pane");
 }

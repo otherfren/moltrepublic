@@ -913,6 +913,20 @@ mod on_screen {
         k
     }
 
+    /// Neither the name nor the state is cut where one row is too short for both.
+    #[test]
+    fn a_keys_state_goes_below_a_long_name() {
+        let (ui, _shown) = screen("keys", 0);
+        ui.window().set_size(slint::PhysicalSize::new(990, 600));
+        let mut k = two_keys();
+        k.keys[1].desc = "Regional union of community kitchens and market stalls".into();
+        land(&ui, Views { list: Some(page(0, 0)), keys: Some(k.clone()), ..Views::default() });
+        let y = |l: &str| Handle::find_by_accessible_label(&ui, l).next().unwrap_or_else(|| panic!("{l}")).absolute_position().y;
+        let rows: Vec<_> = ui.global::<Consulate>().get_keys().iter().collect();
+        assert!((y(&rows[0].note) - y(&rows[0].name)).abs() < 10.0, "room for both");
+        assert!(y(&rows[1].note) > y(&rows[1].name) + 10.0, "a line of its own");
+    }
+
     #[test]
     fn a_key_leads_to_its_requests_and_back() {
         let (ui, _shown) = screen("requests", 0);
