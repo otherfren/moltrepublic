@@ -293,7 +293,9 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_history(st.in_history);
         let peer = st.spots[HISTORY].query.peer.as_deref().unwrap_or_default();
         g.set_history_title(l.dp_history_with.replacen("{}", &st.facts.name_of(peer), 1).into());
-        let (names, _, at) = st.partners();
+        g.set_history_peer(peer.into());
+        let (names, ids, at) = st.partners();
+        sync_strings(&g.get_partner_ids(), &ids, |m| g.set_partner_ids(m));
         sync_strings(&g.get_partner_names(), &names, |m| g.set_partner_names(m));
         g.set_partner_index(n(at));
         let list = st.spot().and_then(|s| s.list.as_ref());

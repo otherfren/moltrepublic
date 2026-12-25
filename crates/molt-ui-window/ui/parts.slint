@@ -529,6 +529,7 @@ export component ViewRow inherits Rectangle {
 // A discussion group's header in the nav: chevron, "<kind> (N)", and the
 // members' summed unread while collapsed. A click toggles the group.
 export component GroupRow inherits Rectangle {
+    in property <string> target; // what a press acts on
     in property <string> label;
     in property <bool> open;
     in property <int> pending: 0;
@@ -569,7 +570,7 @@ export component GroupRow inherits Rectangle {
         }
     }
     gta := Press {
-        target: root.label;
+        target: root.target;
         hit => {
             root.toggled();
         }
@@ -607,7 +608,6 @@ export component BoardGroupHead inherits Rectangle {
     }
     // only a foldable heading is a button
     if root.foldable: Press {
-        target: root.label;
         accessible-role: button;
         accessible-label: root.label;
         accessible-expandable: true;

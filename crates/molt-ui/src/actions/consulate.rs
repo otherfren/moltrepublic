@@ -185,7 +185,8 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_page(st.answer().map_or(1, |v| n(v.page).saturating_add(1)));
         g.set_pages(st.answer().map_or(1, |v| n(v.pages)));
         g.set_range(st.answer().map(|v| range(&l, v)).unwrap_or_default().into());
-        let (names, _, at) = st.key_filter();
+        let (names, ids, at) = st.key_filter();
+        sync_strings(&g.get_key_ids(), &ids, |m| g.set_key_ids(m));
         sync_strings(&g.get_key_names(), &names, |m| g.set_key_names(m));
         g.set_key_index(i32::try_from(at).unwrap_or(0));
 

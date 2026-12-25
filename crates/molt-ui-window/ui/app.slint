@@ -2139,6 +2139,11 @@ export component AppWindow inherits Window {
     }
     property <int> let-go: KeyFocus.let-go;
     changed let-go => { root.refocus(); }
+    Timer {
+        interval: 100ms;
+        running: true;
+        triggered => { KeyFocus.clock += 1; }
+    }
     // …and for whatever went away with the focus (KeyFocus)
     Timer {
         interval: 200ms;
@@ -3897,6 +3902,7 @@ export component AppWindow inherits Window {
                                         for c in root.chat-channels: VerticalLayout {
                                             if c.header: GroupRow {
                                                 label: c.label;
+                                                target: c.group;
                                                 open: c.open;
                                                 pending: c.unread;
                                                 toggled => {
@@ -7000,7 +7006,7 @@ export component AppWindow inherits Window {
                                             // Shift+Enter) fall through to the
                                             // TextInput, which inserts the break
                                             if (event.text == Key.Return && !event.modifiers.alt && !event.modifiers.shift) {
-                                                if (!event.repeat) {
+                                                if (!event.repeat && self.settled()) {
                                                     root.send-draft();
                                                 }
                                                 // keep typing: the focus stays here
@@ -7118,6 +7124,7 @@ export component AppWindow inherits Window {
                                         height: 38px * Theme.ui-scale;
                                         label: Strings.mv-send;
                                         primary: true;
+                                        target: root.selected-channel + " " + chat-in.edition;
                                         clicked => {
                                             root.send-draft();
                                             // keep typing: focus returns to the box

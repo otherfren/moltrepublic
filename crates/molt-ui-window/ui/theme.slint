@@ -3325,6 +3325,7 @@ export global Consulate {
     in-out property <int> closed;
     in-out property <string> jumped; // the key whose requests were asked for
     in-out property <[string]> key-names;
+    in-out property <[string]> key-ids;
     in-out property <[ConsulateRow]> rows;
     in-out property <int> page: 1;
     in-out property <int> pages: 1;
@@ -3566,12 +3567,14 @@ export global Diplomacy {
     // ---- the list: what is asked for ----
     in-out property <bool> history; // one partner's, over the view it was opened from
     in-out property <string> history-title;
+    in-out property <string> history-peer;
     in-out property <int> partner-index; // into partner-names, 0 = all
     in-out property <string> search;
     in-out property <bool> oldest-first;
     // ---- and what the engine answered ----
     in-out property <bool> loaded;
     in-out property <[string]> partner-names;
+    in-out property <[string]> partner-ids;
     in-out property <[DiplomacyRow]> rows;
     in-out property <int> page: 1;
     in-out property <int> pages: 1;

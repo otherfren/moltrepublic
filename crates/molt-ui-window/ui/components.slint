@@ -5,7 +5,7 @@
 // three runtime palettes (Monero light / dark.fi dark / Win95 Brutalism). Every
 // control reads Theme.active, so switching themes restyles them live.
 
-import { Theme, Strings, HintTip } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState } from "theme.slint";
 
 // A small hover bubble. The caller positions it (x/y) and toggles `shown`;
 // it sizes itself to its text. Used for icon-button hover hints.
@@ -42,6 +42,8 @@ export global KeyFocus {
     out property <bool> multi;
     in-out property <int> ping;
     in-out property <int> pong;
+    // tenths of a second, for `Press` and `Editor`
+    in-out property <int> clock;
     // where a text input stood at the last ping; `placed`: it said so
     out property <bool> placed;
     out property <length> top;
@@ -241,8 +243,14 @@ export component Editor inherits Rectangle {
     out property <bool> has-focus: root.me != 0 && KeyFocus.editor == root.me;
     out property <length> text-h: lay.preferred-height;
     out property <int> caret; // a BYTE offset into `text`
+    // counts the texts put here from outside; `settled`: the last one some
+    // 300 ms ago
+    out property <int> edition;
+    property <int> since: -9;
+    public pure function settled() -> bool {
+        return KeyFocus.clock - root.since > 2;
+    }
     property <int> me;
-    property <int> made;
     // the text as last typed
     property <string> known;
     property <bool> used;
@@ -266,12 +274,16 @@ export component Editor inherits Rectangle {
     changed stale => {
         if (root.stale) {
             root.used = false;
-            root.made += 1;
+            root.edition += 1;
+            if (root.text != "") {
+                root.since = KeyFocus.clock;
+            }
         }
     }
     changed draft => {
         root.used = false;
-        root.made += 1;
+        root.edition += 1;
+        root.since = KeyFocus.clock;
     }
     property <int> echo: root.has-focus ? KeyFocus.ping : -1;
     changed echo => {
@@ -281,7 +293,7 @@ export component Editor inherits Rectangle {
     }
 
     lay := VerticalLayout {
-        for n in [root.made]: input := KeyInput {
+        for n in [root.edition]: input := KeyInput {
             inside: true;
             property <int> tag;
             text <=> root.text;
@@ -341,20 +353,52 @@ export component Editor inherits Rectangle {
 }
 
 // A TouchArea in a row or on an id: rows are patched in place, so a click
-// counts only if `target` is still what the button went down on. Handlers of
+// counts only if `target` and the republic are what the button went down on,
+// and were for some 300 ms: a Flickable holds a press back for 100, and the
+// hand was on its way before. `target` is an id, never a wording. Handlers of
 // its own: `hit` for `clicked`, `pointer` for `pointer-event`; a `clicked`
 // that has more to do asks `same()`.
 export component Press inherits TouchArea {
     in property <string> target;
     out property <string> down;
+    property <string> down-place;
+    property <bool> steady;
+    property <string> seen;
+    property <string> place;
+    property <int> since: -9;
     callback hit();
     callback pointer(PointerEvent);
-    public pure function same() -> bool {
-        return root.down == root.target;
+    // the press was aimed at `down`, whatever stands there now
+    public pure function aimed() -> bool {
+        return root.steady && root.down-place == WikiState.shown-ws;
     }
+    public pure function same() -> bool {
+        return root.aimed() && root.down == root.target;
+    }
+    // what appears where nothing was is new, not changed
+    function look() {
+        if (root.seen != root.target) {
+            root.since = root.seen == "" ? root.since : KeyFocus.clock;
+            root.seen = root.target;
+        }
+        if (root.place != WikiState.shown-ws) {
+            root.since = root.place == "" ? root.since : KeyFocus.clock;
+            root.place = WikiState.shown-ws;
+        }
+    }
+    init => {
+        root.seen = root.target;
+        root.place = WikiState.shown-ws;
+    }
+    // not `changed target`: Slint panics when that binding outlives its row
+    property <int> beat: KeyFocus.clock;
+    changed beat => { root.look(); }
     pointer-event(ev) => {
+        root.look();
         if (ev.kind == PointerEventKind.down) {
             root.down = root.target;
+            root.down-place = WikiState.shown-ws;
+            root.steady = KeyFocus.clock - root.since > 2;
         }
         root.pointer(ev);
     }
@@ -413,9 +457,13 @@ export component KeyStop inherits Rectangle {
     in property <color> ring: Theme.accent;
     in property <string> target;
     property <string> picked;
+    property <string> place; // the republic it was picked in
     out property <bool> has-focus: ks.owns;
+    pure function same() -> bool {
+        return root.picked == root.target && root.place == WikiState.shown-ws;
+    }
     function check-target() {
-        if (ks.has-focus && root.picked != root.target) {
+        if (ks.has-focus && !root.same()) {
             KeyFocus.let-go += 1;
         }
     }
@@ -429,6 +477,7 @@ export component KeyStop inherits Rectangle {
             // the window or a popup handing the focus back is no new choice
             if (reason != FocusReason.window-activation && reason != FocusReason.popup-activation) {
                 root.picked = root.target;
+                root.place = WikiState.shown-ws;
             }
             root.check-target();
         }
@@ -438,7 +487,7 @@ export component KeyStop inherits Rectangle {
             }
             if (ev.text == Key.Return || ev.text == " ") {
                 // a held key presses once
-                if (!ev.repeat && root.picked == root.target) {
+                if (!ev.repeat && root.same()) {
                     root.pressed();
                 }
                 return accept;
@@ -714,21 +763,28 @@ export component AppDropdown inherits Rectangle {
 
     // what a screen reader calls it: the caption beside it
     in property <string> name;
+    // what each entry stands for, where its wording can change
+    in property <[string]> ids;
     // rows keep their place while it is open, only their wording changes
     in property <bool> steady;
     // the row the arrow keys mark while the list is open
     property <int> marked;
     // …and what stood there: the list can change under the mark
-    property <string> marked-text;
+    property <string> marked-id;
+    property <string> place; // the republic it was opened in
+    pure function id-of(i: int) -> string {
+        root.steady ? "" : i < root.ids.length ? root.ids[i] : root.model[i]
+    }
 
     pure function row-enabled(i: int) -> bool {
         root.enabled.length == 0 || root.enabled[i]
     }
     function mark(i: int) {
         root.marked = i;
-        root.marked-text = root.model[i];
+        root.marked-id = root.id-of(i);
     }
     function open-list() {
+        root.place = WikiState.shown-ws;
         root.mark(root.current-index);
         pop.show();
     }
@@ -795,7 +851,7 @@ export component AppDropdown inherits Rectangle {
                 } else if (ev.text == Key.DownArrow) {
                     root.mark(min(root.model.length - 1, root.marked + 1));
                 } else if (ev.text == Key.Return || ev.text == " ") {
-                    if (!ev.repeat && (root.steady || root.model[root.marked] == root.marked-text)) {
+                    if (!ev.repeat && root.place == WikiState.shown-ws && root.id-of(root.marked) == root.marked-id) {
                         root.pick(root.marked);
                     } else if (!ev.repeat) {
                         // seen by now: the next press takes it
@@ -856,7 +912,7 @@ export component AppDropdown inherits Rectangle {
                             }
                         }
                         row-ta := Press {
-                            target: root.steady ? "" : opt;
+                            target: root.id-of(i);
                             hit => { root.pick(i); }
                         }
                     }

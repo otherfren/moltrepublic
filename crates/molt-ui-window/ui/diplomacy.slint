@@ -542,7 +542,7 @@ component MessagesPane inherits VerticalLayout {
             AppButton {
                 label: Strings.dp-new-message + "…";
                 enabled: Diplomacy.write-why == "";
-                target: Diplomacy.history ? Diplomacy.history-title : "";
+                target: Diplomacy.history ? Diplomacy.history-peer : "";
                 clicked => { Diplomacy.open-form(13, ""); }
             }
         }
@@ -563,6 +563,7 @@ component MessagesPane inherits VerticalLayout {
             height: 38px * Theme.ui-scale;
             name: Strings.dp-col-partner;
             model: Diplomacy.partner-names;
+            ids: Diplomacy.partner-ids;
             current-index <=> Diplomacy.partner-index;
             changed(i) => { Diplomacy.asked(); }
         }

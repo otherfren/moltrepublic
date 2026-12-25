@@ -112,7 +112,7 @@ component Row inherits Rectangle {
         target: root.r.id;
         mouse-cursor: pointer;
         // the row may have moved: still the one pressed
-        clicked => { Consulate.select(self.down); }
+        clicked => { if (self.aimed()) { Consulate.select(self.down); } }
     }
     if root.compact: VerticalLayout {
         padding: 6px;
@@ -906,6 +906,7 @@ component RequestsView inherits VerticalLayout {
             height: 38px * Theme.ui-scale;
             name: Strings.cs-col-key;
             model: Consulate.key-names;
+            ids: Consulate.key-ids;
             current-index <=> Consulate.key-index;
             changed(i) => { Consulate.asked(); }
         }
