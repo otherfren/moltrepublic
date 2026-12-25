@@ -92,6 +92,16 @@ fn talks_of_card(payload: &serde_json::Value) -> About {
         Ok(ConsulateOp::KeySet(KeySet { key, .. }) | ConsulateOp::KeyRevoke(KeyRevoke { key })) => About::Client(key),
         Ok(ConsulateOp::Settings(_) | ConsulateOp::Mode(_)) => About::Nothing,
         Ok(ConsulateOp::Approach(_) | ConsulateOp::Answer(_) | ConsulateOp::Discard(_) | ConsulateOp::Message(_)) | Err(_) => on_text(),
+        // no customer's text is checked yet, and any of these may quote one
+        Ok(
+            ConsulateOp::BotSet(_)
+            | ConsulateOp::InviteSet(_)
+            | ConsulateOp::InviteEnd(_)
+            | ConsulateOp::CustomerSet(_)
+            | ConsulateOp::ImportSet(_)
+            | ConsulateOp::ImportAdmit(_)
+            | ConsulateOp::Reply(_),
+        ) => About::Unknown,
     }
 }
 

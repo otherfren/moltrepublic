@@ -956,6 +956,31 @@ fn a_store_is_read_back_as_it_was() {
     assert_eq!(t.closed("a", &id), Some(ClosedKind::Answer));
 }
 
+/// No customer's text is checked yet: with the check on, an agent hears
+/// nothing said about them.
+#[test]
+fn talk_about_customers_is_kept_from_agents_while_texts_are_checked() {
+    let mut t = Town::new();
+    let e = t.event(1, 1, "one");
+    let id = t.take_in("a", &e);
+    let d = t.draft("b", 1, "hello");
+    let votes = [
+        val(ConsulateOp::Reply(t.reply(&d, &[&e], NEVER))),
+        val(ConsulateOp::CustomerSet(CustomerSet { rev: 2, ..t.set(1) })),
+        val(ConsulateOp::BotSet(BotSet { rev: 2, ..t.bot() })),
+        discard(&t.w, &id),
+    ];
+    for (id, vote) in (900..).zip(&votes) {
+        t.w.card("a", id, vote);
+        let st = t.w.st("a");
+        let channel = molt_core::ChannelRef::Patch { id: molt_core::ProposalId(id) };
+        st.session.settings.consulate_check = false;
+        assert!(!st.channel_kept_from_agents(&channel));
+        st.session.settings.consulate_check = true;
+        assert!(st.channel_kept_from_agents(&channel), "{vote}");
+    }
+}
+
 #[test]
 fn a_book_without_its_feature_stays_shut() {
     let mut w = World::new(&ABC);
