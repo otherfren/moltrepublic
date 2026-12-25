@@ -97,10 +97,10 @@ fn wire_log(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_log_dump(move |share| {
-            let w = cx.wallet.clone();
-            let weak = cx.weak.clone();
+            let cmd = dump_request(share);
+            let (w, weak) = (cx.handle(&cmd), cx.weak.clone());
             cx.rt.spawn(async move {
-                let outcome = w.execute(dump_request(share)).await;
+                let outcome = w.execute(cmd).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
                     match outcome {

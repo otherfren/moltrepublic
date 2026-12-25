@@ -107,7 +107,7 @@ pub(crate) fn of_node(cmd: &Command) -> bool {
             | C::BackupFetch { .. }
             | C::ReadLog { .. }
             | C::ReadMcpLog { .. }
-            | C::SupportDump { .. }
+            | C::SupportDump { share: false, .. }
             | C::WikiModels
             | C::TestCheck { .. }
             | C::TestWake { .. }

@@ -29,6 +29,21 @@ fn note_visit(cx: &Ctx, surface: Surface) {
     }
 }
 
+/// Send the wiki's and the board's draft to the store; done once both are
+/// there. `None`: nothing to store.
+pub(crate) fn drafts_stored(weak: &slint::Weak<AppWindow>) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+    let wiki = weak.upgrade().and_then(|ui| crate::wiki_bridge::flush(&ui));
+    let board = crate::actions::board::flush();
+    (wiki.is_some() || board.is_some()).then_some(async move {
+        if let Some(w) = wiki {
+            let _ = w.await;
+        }
+        if let Some(b) = board {
+            let _ = b.await;
+        }
+    })
+}
+
 /// The panel a phrase was asked from.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SeedAsked(slint::SharedString, i32, crate::AppScreen);
@@ -67,12 +82,12 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_open_workspace(move |id| {
-            // the board draft is stored before the switch, in one task
-            let (flush, w, weak) = (crate::actions::board::flush(), cx.wallet.clone(), cx.weak.clone());
+            // the drafts are stored before the switch, in one task
+            let (flush, w, weak) = (drafts_stored(&cx.weak), cx.wallet.clone(), cx.weak.clone());
             let id = id.to_string();
             cx.rt.spawn(async move {
                 if let Some(stored) = flush {
-                    let _ = stored.await;
+                    stored.await;
                 }
                 if let Err(e) = w.execute(Command::OpenWorkspace { id }).await {
                     let _ = slint::invoke_from_event_loop(move || {
@@ -118,11 +133,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             if let Some(ui) = cx.weak.upgrade() {
                 ui.set_closing(true);
             }
-            let (w, weak, flush) = (cx.wallet.clone(), cx.weak.clone(), crate::actions::board::flush());
+            let (w, weak, flush) = (cx.wallet.clone(), cx.weak.clone(), drafts_stored(&cx.weak));
             cx.rt.spawn(async move {
-                // the board draft is stored before the close
+                // the drafts are stored before the close
                 if let Some(stored) = flush {
-                    let _ = stored.await;
+                    stored.await;
                 }
                 let outcome = w.execute(Command::CloseWorkspace).await;
                 let _ = slint::invoke_from_event_loop(move || {

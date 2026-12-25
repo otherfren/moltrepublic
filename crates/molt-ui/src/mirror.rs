@@ -613,6 +613,9 @@ pub(crate) fn apply_session(
             // its toast may name a file of it
             if !g.get_ws_id().is_empty() {
                 ui.invoke_clear_toast();
+                if ui.invoke_leave_republic() {
+                    ui.invoke_show_toast(ui.global::<Strings>().get_toast_republic_changed());
+                }
             }
             g.set_ws_id(ws);
             g.invoke_workspace_changed();
@@ -1404,6 +1407,7 @@ pub(crate) async fn push_surfaces(
 /// its posts count as weighed.
 pub(crate) fn land_surfaces(ui: &AppWindow, chat_ui: &Arc<Mutex<ChatUiState>>, b: &SurfacesBundle) {
     apply_surfaces(ui, b);
+    crate::actions::chat::take_place(ui, chat_ui);
     let toast = match (&b.talk, chat_ui.lock()) {
         (Some(feed), Ok(mut st)) => feed.land(&mut st.talk_seen),
         _ => None,

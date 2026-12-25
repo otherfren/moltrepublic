@@ -85,6 +85,14 @@ pub(crate) struct FaceState {
     /// The active document the block view, infobox and link list were
     /// built from ([`wiki::Wiki::face_key`]).
     doc_key: Option<(wiki::DocId, u64)>,
+    /// The republic the model belongs to.
+    ws: String,
+    /// Its stored draft is on the way: until then nothing is saved.
+    loading: bool,
+    /// Its base has arrived.
+    based: bool,
+    /// Drafts the engine could not take before a switch, by republic.
+    unsaved: std::collections::HashMap<String, String>,
 }
 
 impl FaceState {
@@ -98,6 +106,10 @@ impl FaceState {
             flush_armed: false,
             patch_gen: None,
             doc_key: None,
+            ws: String::new(),
+            loading: false,
+            based: false,
+            unsaved: std::collections::HashMap::new(),
         }
     }
 }
@@ -824,7 +836,7 @@ fn sync_nav_menu(s: &WikiState<'_>, nav: &[WikiNavRow]) {
 /// moves an `Instant`.
 fn sync_draft(ui: &AppWindow, w: &wiki::Wiki, face: &mut FaceState, forced: bool) -> bool {
     let gen = w.generation();
-    if gen == face.draft_gen {
+    if face.loading || gen == face.draft_gen {
         return false;
     }
     if !forced && face.draft_at.elapsed() < DRAFT_WINDOW {
@@ -835,6 +847,7 @@ fn sync_draft(ui: &AppWindow, w: &wiki::Wiki, face: &mut FaceState, forced: bool
     if draft != face.draft {
         face.draft = draft.clone();
         face.draft_at = std::time::Instant::now();
+        face.unsaved.remove(&face.ws);
         ui.invoke_wiki_draft_save(draft.into());
     }
     false
@@ -1390,10 +1403,45 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
         let weak = ui.as_weak();
         g.on_workspace_changed(move || {
             let Some(ui) = weak.upgrade() else { return };
+            let g = ui.global::<WikiState>();
+            {
+                let f = &mut *la.borrow_mut();
+                // the engine is in the next republic already: kept until this one is back
+                if !f.loading && !f.ws.is_empty() && m.borrow().generation() != f.draft_gen {
+                    let draft = m.borrow().to_draft();
+                    if draft != f.draft {
+                        f.unsaved.insert(f.ws.clone(), draft);
+                    }
+                }
+                f.ws = g.get_ws_id().into();
+                f.loading = true;
+                f.based = false;
+                f.raw_for = None;
+            }
+            // no republic's revision: the next surfaces ask for the base anew
+            g.set_base_docs(ModelRc::default());
+            g.set_base_rev(-1);
+            g.set_base_count(-1);
             *m.borrow_mut() = wiki::Wiki::empty();
-            la.borrow_mut().raw_for = None;
             sync_after(&ui, &m, &la);
             ui.invoke_wiki_draft_load();
+        });
+    }
+    {
+        let m = model.clone();
+        let la = last.clone();
+        let weak = ui.as_weak();
+        g.on_flush_draft(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut f = la.borrow_mut();
+            f.draft_pending = sync_draft(&ui, &m.borrow(), &mut f, true);
+        });
+    }
+    {
+        let la = last.clone();
+        g.on_draft_unsaved(move |ws, draft| {
+            // one put aside at the switch is newer
+            la.borrow_mut().unsaved.entry(ws.into()).or_insert_with(|| draft.into());
         });
     }
     // the stored draft arrived: restore it, then rebase on the current
@@ -1407,16 +1455,26 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
             let Some(ui) = weak.upgrade() else { return };
             {
                 let mut w = m.borrow_mut();
-                let _ = w.restore_draft(&draft);
-                let (base, rev) = bridge_base(&ui.global::<WikiState>());
-                w.set_base(&base, rev);
+                let f = &mut *la.borrow_mut();
+                let unsaved = f.unsaved.remove(&f.ws);
+                let _ = w.restore_draft(unsaved.as_deref().unwrap_or(&draft));
+                // against a base not here yet every edit would turn into a new page
+                if f.based {
+                    let (base, rev) = bridge_base(&ui.global::<WikiState>());
+                    w.set_base(&base, rev);
+                }
+                f.loading = false;
                 w.touch();
-                let mut f = la.borrow_mut();
-                f.draft = w.to_draft();
                 f.draft_at = std::time::Instant::now();
-                f.draft_gen = w.generation();
+                if unsaved.is_some() {
+                    f.draft = draft.into();
+                } else {
+                    f.draft = w.to_draft();
+                    f.draft_gen = w.generation();
+                }
             }
             sync_wiki(&ui, &m.borrow(), &mut la.borrow_mut());
+            arm_draft_flush(&ui, &m, &la);
         });
     }
 
@@ -1496,6 +1554,7 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
             let Some(ui) = weak.upgrade() else { return };
             {
                 let (base, rev) = bridge_base(&ui.global::<WikiState>());
+                la.borrow_mut().based = true;
                 m.borrow_mut().set_base(&base, rev);
             }
             sync_after(&ui, &m, &la);
@@ -1954,16 +2013,14 @@ pub(crate) fn wire_wiki_export(ui: &AppWindow, cx: &Ctx) {
             let weak = cx.weak.clone();
             // only the property read runs on the UI thread; the stat in
             // browse_start_dir moves to a blocking task
-            let draft = weak
-                .upgrade()
-                .map(|ui| ui.get_mem_export_dir().to_string())
-                .unwrap_or_default();
+            let Some(ui) = weak.upgrade() else { return };
+            let (draft, seq) = (ui.get_mem_export_dir().to_string(), ui.get_pick_seq());
             cx.rt.spawn(async move {
                 let Some(path) = pick_folder(draft).await else {
                     return; // cancelled
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak.upgrade() {
+                    if let Some(ui) = crate::app::picked_for(&weak, seq) {
                         ui.set_mem_export_dir(path.into());
                     }
                 });
@@ -2782,13 +2839,40 @@ fn spawn_upload_read(cx: &Ctx, hex: String, checksum: String) {
     });
 }
 
+thread_local! {
+    static SAVING: std::cell::Cell<Option<tokio::task::JoinHandle<()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Store the wiki's draft now; the handle is done once every save is.
+pub(crate) fn flush(ui: &AppWindow) -> Option<tokio::task::JoinHandle<()>> {
+    ui.global::<WikiState>().invoke_flush_draft();
+    SAVING.take()
+}
+
 pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         // the debounced wiki-draft persist (WP-D) — an opaque blob hop
         ui.on_wiki_draft_save(move |draft| {
-            let w = cx.wallet.at(&wiki_of(&cx.weak));
-            crate::app::issue(&cx.rt, &w, &cx.weak, Command::WikiDraftSave { draft: draft.to_string() });
+            let ws = wiki_of(&cx.weak);
+            let (w, weak, draft) = (cx.wallet.at(&ws), cx.weak.clone(), draft.to_string());
+            // in order: an older draft never lands last
+            let before = SAVING.take();
+            let saving = cx.rt.spawn(async move {
+                if let Some(b) = before {
+                    let _ = b.await;
+                }
+                let Err(e) = w.execute(Command::WikiDraftSave { draft: draft.clone() }).await else { return };
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    if matches!(e, molt_core::MoltError::OtherWorkspace) {
+                        ui.global::<WikiState>().invoke_draft_unsaved(ws.into(), draft.into());
+                    } else {
+                        ui.invoke_show_toast_error(error_toast(&ui, &e));
+                    }
+                });
+            });
+            SAVING.set(Some(saving));
         });
     }
 
@@ -2801,10 +2885,8 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
             let w = cx.wallet.at(&ws);
             let weak2 = cx.weak.clone();
             cx.rt.spawn(async move {
-                let draft = match w.execute(Command::WikiDraftLoad).await {
-                    Ok(Reply::WikiDraft { draft }) => draft,
-                    _ => String::new(),
-                };
+                // without an answer nothing is saved over the stored one
+                let Ok(Reply::WikiDraft { draft }) = w.execute(Command::WikiDraftLoad).await else { return };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = still(&weak2, &ws) {
                         ui.global::<WikiState>().invoke_draft_loaded(draft.into());

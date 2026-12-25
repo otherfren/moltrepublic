@@ -796,6 +796,10 @@ export global WikiState {
     // a command was refused: another republic is open than the one shown
     callback republic-moved();
     callback draft-loaded(string);
+    // store what is typed now, ahead of a switch
+    callback flush-draft();
+    // the engine did not take this republic's draft: kept in memory
+    callback draft-unsaved(string /* workspace */, string);
     in-out property <[WikiTabRow]> tabs;
     // the active doc (empty state when doc-open is false)
     in-out property <bool> doc-open;
@@ -1721,6 +1725,7 @@ export global Strings {
     in property <string> ow-copy;
     in property <string> ow-hold-tip;
     in property <string> toast-copied;
+    in property <string> toast-republic-changed;
     in property <string> del-ws-title;
     in property <string> del-ws-body;
     in property <string> del-ws-confirm;

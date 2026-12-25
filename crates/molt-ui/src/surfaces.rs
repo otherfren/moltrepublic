@@ -827,6 +827,9 @@ pub(crate) struct ChatUiState {
     pub(crate) workspace: String,
     /// The channel the chat pane shows; compose files new messages here.
     pub(crate) selected: ChannelRef,
+    /// Whose text the chat field holds, and the others' (kept over a switch).
+    pub(crate) typed_at: Option<crate::actions::chat::Place>,
+    pub(crate) typed: HashMap<crate::actions::chat::Place, crate::actions::chat::Typed>,
     /// A person chose it or came to the chat, and has not left since.
     looked_at: bool,
     /// The chat was on screen at the last push.
@@ -900,6 +903,9 @@ impl ChatUiState {
                 link_relays_off: std::mem::take(&mut self.link_relays_off),
                 link_pool: std::mem::take(&mut self.link_pool),
                 link_clearnet: self.link_clearnet,
+                // each under its own republic
+                typed_at: self.typed_at.take(),
+                typed: std::mem::take(&mut self.typed),
                 ..ChatUiState::default()
             };
         }

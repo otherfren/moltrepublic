@@ -188,9 +188,10 @@ pub fn run_app(
     // Quit confirmed from the modal: end the Slint event loop so `ui.run()`
     // returns and the process shuts down.
     let rt = ctx.rt.clone();
+    let weak = ui.as_weak();
     ui.on_quit(move || {
-        // the board draft is stored before the process goes
-        match actions::board::flush() {
+        // the drafts are stored before the process goes
+        match actions::workspace::drafts_stored(&weak) {
             Some(stored) => {
                 rt.spawn(async move {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), stored).await;
@@ -242,7 +243,7 @@ impl Ctx {
     }
 
     /// [`Self::here`], or unbound for a command about the node.
-    fn handle(&self, cmd: &Command) -> WalletHandle {
+    pub(crate) fn handle(&self, cmd: &Command) -> WalletHandle {
         if crate::node::of_node(cmd) { self.wallet.unbound().clone() } else { self.here() }
     }
 
@@ -283,6 +284,12 @@ impl Ctx {
             push_surfaces(cx.wallet.unbound(), &cx.weak, &cx.chat_ui).await;
         });
     }
+}
+
+/// The window, while the dialog a native picker was opened from (`pick-seq`
+/// then) is still the one open.
+pub(crate) fn picked_for(weak: &slint::Weak<AppWindow>, seq: i32) -> Option<AppWindow> {
+    weak.upgrade().filter(|ui| ui.get_pick_seq() == seq)
 }
 
 /// [`issue`], plus a success toast that only fires if the command SUCCEEDED.

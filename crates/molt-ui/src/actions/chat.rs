@@ -4,6 +4,7 @@
 //! and the directed poke.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use molt_core::{ChannelRef, Command, MessageId};
 use slint::ComponentHandle;
@@ -13,8 +14,67 @@ use crate::channels::{
     selected_channel_org, vote_jump_command,
 };
 use crate::i18n::error_toast;
-use crate::app::Ctx;
-use crate::{AppWindow, Poke, Strings};
+use crate::app::{picked_for, Ctx};
+use crate::surfaces::ChatUiState;
+use crate::{AppWindow, Poke, Strings, WikiState};
+
+/// Whose field it is: the republic on screen and its channel.
+pub(crate) type Place = (String, String);
+
+/// An unsent line and what it replies to (id, label).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Typed {
+    text: String,
+    quote: (String, String),
+}
+
+fn place(ui: &AppWindow) -> Place {
+    (ui.global::<WikiState>().get_shown_ws().to_string(), ui.get_selected_channel().to_string())
+}
+
+pub(crate) fn typed(ui: &AppWindow) -> Typed {
+    Typed { text: ui.get_chat_draft().into(), quote: (ui.get_chat_quote().into(), ui.get_chat_quote_label().into()) }
+}
+
+fn put(ui: &AppWindow, t: Typed) {
+    ui.set_chat_draft(t.text.into());
+    ui.set_chat_quote(t.quote.0.into());
+    ui.set_chat_quote_label(t.quote.1.into());
+}
+
+/// The chat shows another channel or republic: what was typed is put aside
+/// for its own, in memory alone.
+pub(crate) fn take_place(ui: &AppWindow, chat_ui: &Mutex<ChatUiState>) {
+    let now = place(ui);
+    let Ok(mut st) = chat_ui.lock() else { return };
+    let Some(before) = st.typed_at.replace(now.clone()) else { return };
+    if before == now {
+        return;
+    }
+    let left = typed(ui);
+    if !left.text.is_empty() || !left.quote.0.is_empty() {
+        st.typed.insert(before, left);
+    }
+    put(ui, st.typed.remove(&now).unwrap_or_default());
+}
+
+/// A refused line goes back where it was typed, before what was typed since.
+pub(crate) fn give_back(ui: &AppWindow, chat_ui: &Mutex<ChatUiState>, at: Place, mut back: Typed) {
+    let Ok(mut st) = chat_ui.lock() else { return };
+    let here = st.typed_at.as_ref().is_none_or(|p| *p == at);
+    let since = if here { typed(ui) } else { st.typed.remove(&at).unwrap_or_default() };
+    if !since.text.is_empty() {
+        back.text = format!("{}\n{}", back.text, since.text);
+    }
+    if !since.quote.0.is_empty() {
+        back.quote = since.quote;
+    }
+    if here {
+        put(ui, back);
+    } else {
+        st.typed.insert(at, back);
+    }
+}
 
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
@@ -32,7 +92,19 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 .ok()
                 .map(|s| s.selected.clone())
                 .unwrap_or_default();
-            cx.issue(Command::Chat { body, quote, channel });
+            let Some(ui) = cx.weak.upgrade() else { return };
+            let (typed, at) = (typed(&ui), place(&ui));
+            let (w, weak, chat_ui) = (cx.here(), cx.weak.clone(), cx.chat_ui.clone());
+            cx.rt.spawn(async move {
+                if let Err(e) = w.execute(Command::Chat { body, quote, channel }).await {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            give_back(&ui, &chat_ui, at, typed);
+                            ui.invoke_show_toast_error(error_toast(&ui, &e));
+                        }
+                    });
+                }
+            });
         });
     }
 
@@ -99,6 +171,9 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 // instant, like `closed`: the nav must not collapse the
                 // section the click came from while the push is in flight
                 ui.set_selected_channel_org(org);
+            }
+            if let Some(ui) = cx.weak.upgrade() {
+                take_place(&ui, &cx.chat_ui);
             }
             if let Ok(mut st) = cx.chat_ui.lock() {
                 // bumps the push generation: every in-flight push read
@@ -217,13 +292,14 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         ui.on_files_export_pick(move || {
             let weak = cx.weak.clone();
-            let draft = weak.upgrade().map(|ui| ui.get_files_export_dir().to_string()).unwrap_or_default();
+            let Some(ui) = weak.upgrade() else { return };
+            let (draft, seq) = (ui.get_files_export_dir().to_string(), ui.get_pick_seq());
             cx.rt.spawn(async move {
                 let Some(path) = crate::settings::pick_folder(draft).await else {
                     return;
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak.upgrade() {
+                    if let Some(ui) = picked_for(&weak, seq) {
                         ui.set_files_export_dir(path.into());
                     }
                 });

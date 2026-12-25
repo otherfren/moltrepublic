@@ -621,6 +621,7 @@ async fn propose_org(
 /// reaches `set`.
 fn pick_image(cx: &Ctx, set: fn(&AppWindow, slint::SharedString)) {
     let weak = cx.weak.clone();
+    let Some(seq) = weak.upgrade().map(|ui| ui.get_pick_seq()) else { return };
     cx.rt.spawn(async move {
         let picker = rfd::AsyncFileDialog::new()
             // no "svg" (L1, 2026-08-16): the engine refuses SVG proposals -
@@ -632,7 +633,7 @@ fn pick_image(cx: &Ctx, set: fn(&AppWindow, slint::SharedString)) {
         };
         let path = file.path().display().to_string();
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = crate::app::picked_for(&weak, seq) {
                 set(&ui, path.into());
             }
         });
