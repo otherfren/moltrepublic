@@ -95,6 +95,7 @@ pub(super) fn list(rows: Vec<ItemRow>, page: u32, pages: u32) -> ListView {
         mode: molt_core::consulate::Mode { rev: 1, value: ModeValue::On, off_rev: 0 },
         synced: true,
         tiles: Tiles { waiting: 61, discussion: 12, done: 40, discarded: 7, ended: 3 },
+        picks: None,
         total: 120,
         page,
         pages,
