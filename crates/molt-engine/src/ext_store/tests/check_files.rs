@@ -453,6 +453,22 @@ fn the_fork_is_on_the_disk_before_the_choice_is_dropped() {
     }
 }
 
+/// Without a choice the blocks tell nothing the cut does not carry.
+#[test]
+fn a_checks_file_that_cannot_be_written_stops_no_other_cut() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut x, mut st, (_tmp, dir)) = seat_after(false);
+    let _ = std::fs::remove_dir_all(dir.join("consulate"));
+    std::fs::write(dir.join("consulate"), b"in the way").expect("blocked");
+    st.check.file.edit(|k| k.opened = !k.opened);
+    let upto = x.blocks.last().expect("a tip").height;
+    let state = crate::chain::checkpoint_state(&x.blocks, upto).expect("a state");
+    let cut = ChainChange::Checkpoint { upto, state_hash: crate::chain::checkpoint_state_hash(&state) };
+    st.receive_block(x.commit(cut, &ABC[..2]));
+    assert_eq!(st.chain.blocks.len(), 1);
+}
+
 /// A restart may bring back the chain before it.
 #[test]
 fn a_chain_that_is_not_saved_leaves_no_note() {

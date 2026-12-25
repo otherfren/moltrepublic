@@ -257,7 +257,7 @@ impl State {
     /// is not noted here; the cut carries it.
     pub(crate) fn check_before_cut(&mut self) -> bool {
         self.note_choice();
-        self.active.is_none() || self.check_write_out()
+        self.active.is_none() || self.fork_held().is_none() || self.check_write_out()
     }
 
     fn check_ended(&mut self, outcome: &str, now: u64) {
