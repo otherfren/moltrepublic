@@ -78,9 +78,9 @@ struct Dialog {
     up: Box<dyn Fn(&AppWindow) -> bool>,
     /// what to type into the field it opens on
     first: &'static str,
-    /// the field that still gates the confirm: Tab steps away, and what
-    /// to type there
-    also: Option<(usize, &'static str)>,
+    /// the field that still gates the confirm: its index, the Tab presses
+    /// to it (buttons between are stops too), and what to type there
+    also: Option<(usize, usize, &'static str)>,
     /// a dialog whose confirming field is multi-line keeps Return for
     /// the newline and confirms on Ctrl+Return
     ctrl: bool,
@@ -117,7 +117,7 @@ fn table() -> Vec<Dialog> {
             up: Box::new(AppWindow::get_backup_modal_open),
             first: "~/b.enc",
             // the export passphrase has a ten-character floor
-            also: Some((1, "0123456789")),
+            also: Some((1, 1, "0123456789")),
             ctrl: false,
         },
         Dialog {
@@ -164,8 +164,8 @@ fn table() -> Vec<Dialog> {
             }),
             up: Box::new(AppWindow::get_vt_seal_open),
             first: "keys",
-            // name, kind, and the secret itself two Tabs on
-            also: Some((2, "s3cret")),
+            // name, kind, its four buttons, and the secret itself
+            also: Some((2, 6, "s3cret")),
             ctrl: true,
         },
         Dialog {
@@ -253,12 +253,12 @@ fn every_dialog_opens_on_its_first_input_and_enter_confirms() {
         type_text(&ui, d.first);
         assert_eq!(held(&ui, 0), d.first, "{}: the first input has the focus", d.what);
 
-        if let Some((steps, text)) = d.also {
+        if let Some((at, steps, text)) = d.also {
             for _ in 0..steps {
                 press(&ui, slint::platform::Key::Tab);
             }
             type_text(&ui, text);
-            assert_eq!(held(&ui, steps), text, "{}: Tab walks to input {steps}", d.what);
+            assert_eq!(held(&ui, at), text, "{}: Tab walks to input {at}", d.what);
             assert_eq!(held(&ui, 0), d.first, "{}: …and leaves the first alone", d.what);
         }
 

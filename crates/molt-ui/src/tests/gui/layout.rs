@@ -982,7 +982,9 @@ fn the_mcp_tab_carries_its_own_read_only_key() {
             .expect("the revoke button renders")
     };
     let count = |label: &str| {
-        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).count()
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .filter(|e| e.type_name().is_some_and(|t| t == "Text"))
+            .count()
     };
     let revoked = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let seen = revoked.clone();
