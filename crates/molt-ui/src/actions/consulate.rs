@@ -416,6 +416,7 @@ fn put(ui: &AppWindow, p: Place) {
 
 /// All requests of one key, by its whole id: two may have the same name.
 pub(crate) fn requests_of(ui: &AppWindow, key: &str) {
+    ui.global::<Consulate>().set_key_marked("".into());
     let here = place(ui);
     let from = here.jumped.as_ref().map_or_else(|| here.clone(), |j| j.1.clone());
     put(ui, Place {
@@ -850,6 +851,17 @@ pub(crate) fn wire_local(ui: &AppWindow) {
         if let Some(ui) = weak.upgrade() {
             with(|st| st.pick_version(&id));
             render(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_show_vote(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            with(|st| st.pick_version(&id));
+            render(&ui);
+            // the vote comes up where the pointer is
+            rest_votes(&ui);
+            let g = ui.global::<Consulate>();
+            g.set_to_votes(g.get_to_votes().wrapping_add(1));
         }
     });
     let weak = ui.as_weak();

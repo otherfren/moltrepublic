@@ -72,7 +72,7 @@ pub(crate) fn laid_out(json: &str) -> String {
     let new_line = |out: &mut String, depth: usize| {
         out.push('\n');
         // deep nesting must not multiply the size
-        out.extend(std::iter::repeat_n("  ", depth.min(20)));
+        out.extend(std::iter::repeat("  ").take(depth.min(20)));
     };
     for c in json.chars() {
         if quoted {

@@ -981,6 +981,24 @@ mod on_screen {
         assert_eq!(*voted.borrow(), [5, 6], "read, then clicked");
     }
 
+    /// The vote may come up right where "Show" was clicked.
+    #[test]
+    fn a_double_click_on_show_does_not_vote() {
+        let (ui, _shown) = screen("requests", 0);
+        let voted = voting(&ui);
+        let g = ui.global::<Consulate>();
+        g.invoke_select(id(1).into());
+        land(&ui, two(false));
+        super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Show").next().expect("show"));
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+        let approve = || Handle::find_by_accessible_label(&ui, "Approve").next().expect("the vote came into view");
+        super::super::click(&ui, &approve());
+        assert!(voted.borrow().is_empty());
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
+        super::super::click(&ui, &approve());
+        assert_eq!(*voted.borrow(), [5]);
+    }
+
     /// The row that was pressed is the one selected.
     #[test]
     fn a_row_that_moves_under_the_button_is_still_the_one_chosen() {

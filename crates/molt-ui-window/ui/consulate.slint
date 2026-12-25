@@ -643,12 +643,7 @@ component Head inherits VerticalLayout {
                     height: 26px * Theme.ui-scale;
                     pad: 8px * Theme.ui-scale;
                     label: Strings.cs-show;
-                    clicked => {
-                        if (h.version != "") {
-                            Consulate.pick-version(h.version);
-                        }
-                        Consulate.to-votes += 1;
-                    }
+                    clicked => { Consulate.show-vote(h.version); }
                 }
             }
             if i == 0 && Consulate.hints.length > 1: VerticalLayout {
