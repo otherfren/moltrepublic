@@ -562,13 +562,12 @@ fn scenes() -> Vec<Scene> {
         // the ring on the first button of the pane
         ("diplomacy-focus", |f| {
             let drawn = letters(f, known(f), &Which::In, Some(0), true, &[], |_| {});
-            for _ in 0..12 {
+            let reached = (0..40).any(|_| {
                 press(&drawn.0, slint::platform::Key::Tab);
                 let ring = i_slint_backend_testing::ElementHandle::find_by_element_id(&drawn.0, "KeyStop::key-ring").next();
-                if ring.is_some_and(|r| r.absolute_position().x > 260.0) {
-                    break;
-                }
-            }
+                ring.is_some_and(|r| r.absolute_position().x > 260.0)
+            });
+            assert!(reached, "Tab reaches the pane");
             settle();
             drawn
         }),

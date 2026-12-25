@@ -431,6 +431,7 @@ component CompareColumn inherits Column {
         height: 32px * Theme.ui-scale;
         name: Strings.cs-compare;
         model: Consulate.cmp-names;
+        steady: true;
         current-index <=> Consulate.cmp-a;
         changed(i) => { Consulate.compare-with(0, i); }
     }
@@ -438,6 +439,7 @@ component CompareColumn inherits Column {
         height: 32px * Theme.ui-scale;
         name: Strings.cs-compare;
         model: Consulate.cmp-names;
+        steady: true;
         current-index <=> Consulate.cmp-b;
         changed(i) => { Consulate.compare-with(1, i); }
     }

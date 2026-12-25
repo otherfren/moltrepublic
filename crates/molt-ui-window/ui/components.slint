@@ -501,6 +501,8 @@ export component AppDropdown inherits Rectangle {
 
     // what a screen reader calls it: the caption beside it
     in property <string> name;
+    // rows keep their place while it is open, only their wording changes
+    in property <bool> steady;
     // the row the arrow keys mark while the list is open
     property <int> marked;
     // …and what stood there: the list can change under the mark
@@ -577,8 +579,11 @@ export component AppDropdown inherits Rectangle {
                 } else if (ev.text == Key.DownArrow) {
                     root.mark(min(root.model.length - 1, root.marked + 1));
                 } else if (ev.text == Key.Return || ev.text == " ") {
-                    if (!ev.repeat && root.model[root.marked] == root.marked-text) {
+                    if (!ev.repeat && (root.steady || root.model[root.marked] == root.marked-text)) {
                         root.pick(root.marked);
+                    } else if (!ev.repeat) {
+                        // seen by now: the next press takes it
+                        root.mark(root.marked);
                     }
                 } else if (ev.text == Key.Escape || ev.text == Key.Tab || ev.text == Key.Backtab) {
                     pop.close();
