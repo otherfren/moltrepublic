@@ -999,7 +999,9 @@ fn a_revoked_key_reads_nothing() {
     let revoke = json!({ "op": "key_revoke", "key": w.key.id() });
     w.card("b", 71, &revoke);
     w.st("b").chain_sign_and_gossip_approval(71);
-    assert_eq!(code(w.call("b", ExternalAsk::Status { id: x(&id) })), Code::InvalidKey);
+    for ask in [ExternalAsk::Status { id: x(&id) }, ExternalAsk::Capabilities] {
+        assert_eq!(code(w.call("b", ask)), Code::InvalidKey);
+    }
     let more = w.message("b", 9, None, 0);
     w.st("b").ext_put_local(vec![ExtRecord::Message(more.clone())]).expect("kept");
     let vote = send(&w, &more.id);
@@ -1008,7 +1010,7 @@ fn a_revoked_key_reads_nothing() {
     w.commit(revoke);
     w.heads(&ABC);
     w.run(2);
-    for ask in [ExternalAsk::Status { id: x(&id) }, ExternalAsk::Queue, ExternalAsk::Message { id: x(&note) }] {
+    for ask in [ExternalAsk::Status { id: x(&id) }, ExternalAsk::Queue, ExternalAsk::Message { id: x(&note) }, ExternalAsk::Capabilities] {
         assert_eq!(code(w.call("a", ask)), Code::InvalidKey);
     }
     assert_eq!(w.closed("a", &open).map(|c| c.kind), Some(ClosedKind::Revoked));

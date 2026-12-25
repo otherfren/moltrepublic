@@ -207,8 +207,9 @@ every node whose agents read requests:
    curl -sH "Authorization: Bearer $API_KEY" http://127.0.0.1:4050/v1/capabilities
    ```
 
-   `withholding_enforced` must be `true`, `configured` should be, and after step 1
-   `last_observed_run` is `ok`.
+   `withholding_enforced` must be `true`: it alone says whether unchecked text is held
+   back. `configured` should be `true` if the node starts the checker itself. After
+   step 1 `last_observed_run` is `ok`.
 3. Without REST there, look at `read_session`: `settings.consulate_check` is
    `true` and `check_status` is `ready`.
 4. Send an invented request and ask the node's agent for it at once: until the
@@ -217,10 +218,10 @@ every node whose agents read requests:
 | Answer | Meaning |
 |---|---|
 | `withholding_enforced: false` | switched off here: agents read everything |
-| `configured: false` | nothing is checked, so agents get no new client text |
+| `configured: false` | the node starts no checker itself; only one that connects on its own can let a text pass |
 | `last_observed_run: unavailable` | the last run gave no word: [below](#when-it-does-not-work) |
 | `last_observed_run: unknown` | no run since the DAO was opened or the check was changed |
-| error `not_found` | an older version: it cannot tell |
+| error `not_found` (over MCP: unknown tool) | an older version: unknown |
 
 A good answer of one node is no statement about the DAO.
 

@@ -298,7 +298,8 @@ pub enum Serving {
 pub struct TextPrecheck {
     /// This build has it.
     pub supported: bool,
-    /// A checker can work: its key and command, the seat key, an open MCP port.
+    /// This node can start a checker: its key and command, the seat key, an open
+    /// MCP port. Without them one may still connect by itself.
     pub configured: bool,
     /// Agents of this node do not get a client's text that has not passed.
     pub withholding_enforced: bool,

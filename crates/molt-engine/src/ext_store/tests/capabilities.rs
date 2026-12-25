@@ -8,6 +8,7 @@ use molt_core::consulate::client::{ExternalAsk, ExternalCode as Code};
 use molt_core::Command;
 
 use super::check::{body, chat, thread, MARK, OTHERS};
+use super::messages::send;
 use super::*;
 use crate::Caller;
 
@@ -105,6 +106,12 @@ fn each_state_is_the_example_both_projects_test() {
     w.commit(mode(2, "on", 0));
     w.heads(&ABC);
     assert_eq!(w.report(), example("check switched off"));
+    w.set(|s| (s.consulate_check, s.consulate_check_command) = (true, String::new()));
+    let _ = w.marked("a", 3);
+    w.run(1);
+    let item = w.next("a").expect("a text");
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert_eq!(w.report(), example("a checker that connects by itself"));
     w.commit(mode(3, "off", 3));
     assert_eq!(super::life::code(w.call("a", ExternalAsk::Capabilities)), Code::NotSynced);
     w.heads(&ABC);
@@ -199,6 +206,52 @@ fn a_checker_that_connects_by_itself_is_seen_by_its_words() {
     assert_eq!(w.last_run(), "unavailable");
 }
 
+/// A word is one of the run its text went to, whatever runs meanwhile.
+#[test]
+fn a_test_is_not_met_by_a_word_on_a_real_text() {
+    for (tried, then) in [("sleep 0.3", "unavailable"), ("sleep 0.4", "ok")] {
+        let mut w = World::serving(&ABC);
+        w.set_up("a");
+        w.set(|_| {});
+        let _ = w.marked("a", 1);
+        w.run(1);
+        let item = w.one_run("sleep 0.3", true).expect("the text");
+        w.check_beat("a");
+        assert_eq!(w.last_run(), "unavailable");
+        w.now += 70;
+        w.st("a").ask(Caller::Window, Command::TestCheck { command: Some(tried.into()) }).expect("asked");
+        w.check_beat("a");
+        assert!(w.st("a").check.runner.is_test());
+        w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+        assert_eq!(w.last_run(), "ok");
+        w.st("a").check.runner.await_idle();
+        w.check_beat("a");
+        assert_eq!(w.last_run(), then, "{tried}");
+    }
+}
+
+/// One that is taken after its time counts, unless the checker was changed.
+#[test]
+fn a_late_word_is_seen() {
+    for changed in [false, true] {
+        let mut w = World::serving(&ABC);
+        w.set_up("a");
+        w.set(|_| {});
+        let id = w.marked("a", 1);
+        w.run(1);
+        let item = w.next("a").expect("the text");
+        w.now += 130;
+        w.check_beat("a");
+        assert_eq!(w.last_run(), "unavailable");
+        if changed {
+            w.set(|s| s.consulate_check_command = "sleep 0.1".into());
+        }
+        w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+        assert_eq!(w.state_of("a", &id), molt_core::check::CheckState::Ok);
+        assert_eq!(w.last_run(), if changed { "unknown" } else { "ok" });
+    }
+}
+
 #[test]
 fn a_test_counts_for_the_command_that_is_set() {
     let mut w = World::serving(&ABC);
@@ -228,14 +281,22 @@ fn a_test_counts_for_the_command_that_is_set() {
 fn a_report_is_a_poll_and_changes_nothing() {
     let mut w = World::serving(&ABC);
     w.take_in("a", "one");
+    let note = w.write("a", 1);
+    w.run(6);
+    w.commit(send(&w, &note));
+    w.heads(&ABC);
+    w.run(1);
     let before = w.call("a", ExternalAsk::Queue).expect("a queue").body();
+    assert!(before.to_string().contains(&note), "{before}");
     let rows = w.rows("a", Caller::Window, "").len();
     let mut left = 0;
     while w.call("a", ExternalAsk::Capabilities).is_ok() {
         left += 1;
     }
     assert_eq!(left, 59, "with the queue read before");
-    assert_eq!(super::life::code(w.call("a", ExternalAsk::Queue)), Code::RateLimited);
+    for ask in [ExternalAsk::Capabilities, ExternalAsk::Queue] {
+        assert_eq!(super::life::code(w.call("a", ask)), Code::RateLimited);
+    }
     w.run(61);
     assert_eq!((w.call("a", ExternalAsk::Queue).expect("a queue").body(), w.rows("a", Caller::Window, "").len()), (before, rows));
 }

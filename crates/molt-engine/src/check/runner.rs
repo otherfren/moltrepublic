@@ -40,9 +40,11 @@ const TEST_SECS: u64 = 60;
 struct Run {
     /// It runs the command that is set, not another a member tries.
     own: bool,
+    /// Tells it from the others.
+    seq: u64,
     /// It got a text.
     given: bool,
-    /// It said a word on one, whatever became of it.
+    /// It said a word on one of its own, whatever became of it.
     spoke: bool,
     /// It asked for one.
     asked: bool,
@@ -80,6 +82,8 @@ pub(crate) struct Runner {
     job: Arc<Job>,
     /// None once the workspace it began for was left.
     run: Option<Run>,
+    /// The runs so far.
+    seq: u64,
     /// The last sign of the checker that is set.
     last: LastRun,
     /// The command a member wants tried next.
@@ -115,17 +119,18 @@ impl Runner {
         self.last = LastRun::Unknown;
     }
 
-    /// A text of its own time went out; `true`: to a run, whose end will tell.
-    pub(super) fn note_given(&mut self) -> bool {
-        self.run.as_mut().map(|r| r.given = true).is_some()
+    /// A text went out: to which run, whose end will tell; none to a checker
+    /// that connects by itself.
+    pub(super) fn note_given(&mut self) -> Option<u64> {
+        let r = self.run.as_mut()?;
+        r.given = true;
+        Some(r.seq)
     }
 
-    /// The checker said a word on a text it was given.
-    pub(super) fn note_spoke(&mut self) {
-        if self.run.as_ref().map_or(true, |r| r.own) {
-            self.last = LastRun::Ok;
-        }
-        if let Some(r) = self.run.as_mut() {
+    /// A word on a text that `run` was given.
+    pub(super) fn note_spoke(&mut self, run: Option<u64>) {
+        self.last = LastRun::Ok;
+        if let Some(r) = self.run.as_mut().filter(|r| Some(r.seq) == run) {
             r.spoke = true;
         }
     }
@@ -159,7 +164,7 @@ impl Runner {
         self.mute > 0
     }
 
-    pub(super) fn is_test(&self) -> bool {
+    pub(crate) fn is_test(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.test.is_some())
     }
 
@@ -174,8 +179,12 @@ impl Runner {
     }
 
     pub(super) fn note_sample(&mut self, word: CheckResult) {
-        if let Some(t) = self.run.as_mut().and_then(|r| r.test.as_mut()) {
-            t.word = Some(word);
+        let Some(r) = self.run.as_mut() else { return };
+        let Some(t) = r.test.as_mut() else { return };
+        t.word = Some(word);
+        r.spoke = true;
+        if r.own {
+            self.last = LastRun::Ok;
         }
     }
 
@@ -356,11 +365,12 @@ impl State {
         };
         let own = cmd == self.session.settings.consulate_check_command.trim();
         let r = &mut self.check.runner;
+        r.seq += 1;
         #[cfg(test)]
         {
             r.runs += 1;
         }
-        r.run = Some(Run { own, given: false, spoke: false, asked: false, judged: false, test: testing.then(Sample::new) });
+        r.run = Some(Run { own, seq: r.seq, given: false, spoke: false, asked: false, judged: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());

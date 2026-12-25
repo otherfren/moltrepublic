@@ -28,6 +28,13 @@
       "reads": {"protection": "on", "checker": "not_set_up", "consulate": "active"}
     },
     {
+      "name": "a checker that connects by itself",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": false, "withholding_enforced": true, "last_observed_run": "ok"}, "bridge_protocols": []},
+      "reads": {"protection": "on", "checker": "working", "consulate": "active"}
+    },
+    {
       "name": "model unavailable",
       "from_this_version": true,
       "status": 200,

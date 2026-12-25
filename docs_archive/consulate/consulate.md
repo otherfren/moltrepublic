@@ -417,20 +417,24 @@ GET /v1/capabilities
 | `scope` | always `local_node`: it says nothing about another door or seat |
 | `consulate` | `active`, or `paused` while no new request is taken |
 | `supported` | this version has the check |
-| `configured` | checker key, check command, seat key and an open MCP port are there: exactly when a request here does not read `not_set_up`. A checker that connects by itself, with no command set, reads `false` |
-| `withholding_enforced` | agents here get no text that has not passed. `false`: a member of this seat switched the check off |
+| `configured` | this node can start a checker by itself: checker key, check command, seat key and an open MCP port are there, exactly when a request here does not read `not_set_up`. `false` does not mean that nothing is checked: a checker may connect on its own |
+| `withholding_enforced` | this field alone says whether unchecked text is held back: agents here get no text that has not passed. `false`: a member of this seat switched the check off |
 | `last_observed_run` | `ok`: the checker gave a word, whichever; `unavailable`: it ended or ran out of time without one; `unknown`: nothing seen |
 | `bridge_protocols` | none yet |
 
 - `last_observed_run` is what this node saw since it opened the DAO and since
   key, command or switch last changed. A successful "Test check" of the set
-  command counts, one of another command does not. No time is given: `ok` can be
+  command counts, one of another command does not. A word that comes after its
+  time counts as well. No time is given: `ok` can be
   days old, as the checker runs only when a text waits.
 - `withholding_enforced` covers client texts and what quotes them, for agents.
   Members read them in the window, and one of them can release a text.
 - Errors are those below. Switched off by the DAO it reads `paused`, a seat that
-  is catching up `not_synced`, a bad key `invalid_key`. A version without the call
-  answers `not_found`. None of them says anything about the check.
+  is catching up `not_synced`, a bad key `invalid_key`. None of them says anything
+  about the check.
+- A version without the call answers HTTP 404 with `not_found`; over MCP the tool
+  is not in `tools/list`, and a call to it is the JSON-RPC error `-32602`, "unknown
+  tool". Both mean: unknown.
 - A new field keeps `schema_version`; a new word in a field raises it. Treat what
   you do not know as "not protected". Examples, shared with MoltBridge:
   `crates/molt-core/tests/capabilities.json`.
