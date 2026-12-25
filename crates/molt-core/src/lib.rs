@@ -203,6 +203,9 @@ impl Surface {
         {
             return Ok(());
         }
+        if key == crate::chain::CONSULATE_BOTS_FEATURE {
+            return Err(format!("{key}: enable it by a later vote"));
+        }
         match Surface::parse(key) {
             Some(sf) if sf.is_founding_feature() => Ok(()),
             Some(sf) if sf.is_charter_feature() => Err(format!("{key}: enable it by a later vote")),
@@ -1900,12 +1903,19 @@ pub const STORAGE_VERSION_CONSULATE: u32 = 9;
 /// enables [`diplomacy::DIPLOMACY_FEATURE`], like the Consulate's.
 pub const STORAGE_VERSION_DIPLOMACY: u32 = 10;
 
+/// The manifest version a workspace is RAISED to when its chain on disk
+/// enables [`chain::CONSULATE_BOTS_FEATURE`], like the Consulate's.
+pub const STORAGE_VERSION_CONSULATE_BOTS: u32 = 11;
+
 /// The highest manifest version this build opens: a chain its walk refuses
 /// for a feature switched off stays closed.
-pub const STORAGE_VERSION_NEWEST: u32 = storage_version_newest(chain::CONSULATE_READY, diplomacy::DIPLOMACY_READY);
+pub const STORAGE_VERSION_NEWEST: u32 =
+    storage_version_newest(chain::CONSULATE_READY, diplomacy::DIPLOMACY_READY, chain::CONSULATE_BOTS_READY);
 
-const fn storage_version_newest(consulate: bool, diplomacy: bool) -> u32 {
-    if diplomacy {
+const fn storage_version_newest(consulate: bool, diplomacy: bool, bots: bool) -> u32 {
+    if bots {
+        STORAGE_VERSION_CONSULATE_BOTS
+    } else if diplomacy {
         STORAGE_VERSION_DIPLOMACY
     } else if consulate {
         STORAGE_VERSION_CONSULATE
@@ -12398,6 +12408,16 @@ mod tests {
         }
     }
 
+    /// Bots are no surface of their own and need a later vote.
+    #[test]
+    fn bots_are_enabled_by_a_vote_only() {
+        use crate::chain::{CONSULATE_BOTS_CAP, CONSULATE_BOTS_FEATURE};
+        assert_eq!((CONSULATE_BOTS_FEATURE, CONSULATE_BOTS_CAP), ("consulate-bots", "molt-consulate-bots-v1"));
+        assert_eq!(Surface::parse(CONSULATE_BOTS_FEATURE), None);
+        let refused = Err("consulate-bots: enable it by a later vote".to_string());
+        assert_eq!(canonical_features(&[CONSULATE_BOTS_FEATURE.to_string()]), refused);
+    }
+
     /// Diplomacy comes last and is ratified by no founding either.
     #[test]
     fn diplomacy_is_enabled_by_a_vote_only() {
@@ -12419,9 +12439,11 @@ mod tests {
     /// A build whose walk refuses a feature's chain must not open the folder.
     #[test]
     fn the_newest_version_follows_the_switches() {
-        let of = |consulate, diplomacy| storage_version_newest(consulate, diplomacy);
+        use crate::chain::{CONSULATE_BOTS_READY, CONSULATE_READY};
+        let of = |consulate, diplomacy| storage_version_newest(consulate, diplomacy, false);
         assert_eq!([of(false, false), of(true, false), of(false, true), of(true, true)], [8, 9, 10, 10]);
-        assert_eq!(STORAGE_VERSION_NEWEST, of(crate::chain::CONSULATE_READY, crate::diplomacy::DIPLOMACY_READY));
+        assert_eq!(storage_version_newest(true, true, true), 11);
+        assert_eq!(STORAGE_VERSION_NEWEST, storage_version_newest(CONSULATE_READY, crate::diplomacy::DIPLOMACY_READY, CONSULATE_BOTS_READY));
     }
 
     /// Shared Files is the seventh surface and a CORE one: never a feature

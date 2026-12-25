@@ -8,7 +8,10 @@ use serde_json::Value;
 
 use crate::ext_store::ClosedKind;
 
+pub mod bots;
+pub mod bridge;
 pub mod client;
+pub mod export;
 pub mod view;
 
 /// The longest key description, bytes.
@@ -232,6 +235,20 @@ pub enum ConsulateOp {
     Discard(Discard),
     /// Decides that a message goes out.
     Message(Send),
+    /// Sets up or changes a bot.
+    BotSet(bots::BotSet),
+    /// Opens an invitation.
+    InviteSet(bots::InviteSet),
+    /// Ends one.
+    InviteEnd(bots::InviteEnd),
+    /// Admits or changes a customer.
+    CustomerSet(bots::CustomerSet),
+    /// Opens the import of a list of customers.
+    ImportSet(bots::ImportSet),
+    /// Admits a part of it.
+    ImportAdmit(bots::ImportAdmit),
+    /// Decides a reply to a customer.
+    Reply(bots::Reply),
 }
 
 /// What a well-formed operation did.
@@ -270,9 +287,72 @@ pub enum VoidReason {
     /// The Consulate is off.
     #[error("switched off")]
     Off,
-    /// The request or message has its decision.
+    /// The request, message, event or import part has its decision.
     #[error("already decided")]
     Decided,
+    /// The key serves a bridge and no client.
+    #[error("key of a bridge")]
+    BridgeKey,
+    /// No such bot.
+    #[error("unknown bot")]
+    UnknownBot,
+    /// The bot has ended.
+    #[error("bot ended")]
+    BotEnded,
+    /// The record does not follow from the one before.
+    #[error("not a valid bot change")]
+    BotChange,
+    /// Another bot has the messenger account.
+    #[error("account already has a bot")]
+    AccountTaken,
+    /// [`bots::BOTS_MAX`] bots have not ended.
+    #[error("too many bots")]
+    TooManyBots,
+    /// The invitation's id or code was used before.
+    #[error("invitation id or code used before")]
+    InviteKnown,
+    /// No such invitation is open.
+    #[error("unknown invitation")]
+    UnknownInvite,
+    /// It let somebody in.
+    #[error("invitation used")]
+    InviteUsed,
+    /// It was ended.
+    #[error("invitation ended")]
+    InviteEnded,
+    /// [`bots::INVITES_MAX`] are open.
+    #[error("too many invitations")]
+    TooManyInvites,
+    /// No such customer.
+    #[error("unknown customer")]
+    UnknownCustomer,
+    /// The record does not follow from the one before or the invitation.
+    #[error("not a valid customer change")]
+    CustomerChange,
+    /// An admission of somebody who is a customer.
+    #[error("already a customer")]
+    CustomerActive,
+    /// An admission of somebody the DAO blocked.
+    #[error("customer blocked")]
+    CustomerBlocked,
+    /// Only an invitation lets them in again.
+    #[error("customer ended")]
+    CustomerEnded,
+    /// [`bots::CUSTOMERS_MAX`] customers have not ended.
+    #[error("too many customers")]
+    TooManyCustomers,
+    /// The reply is for a generation that is not the present one.
+    #[error("customer's generation over")]
+    GenerationOver,
+    /// The import's id was used before.
+    #[error("import id used before")]
+    ImportKnown,
+    /// No such import of that bot is open.
+    #[error("unknown import")]
+    UnknownImport,
+    /// The part does not fit the list's count.
+    #[error("not a part of the import")]
+    ImportPart,
 }
 
 /// Why this seat refuses a Consulate command or a signature.
@@ -424,7 +504,21 @@ impl VoidReason {
     /// On the newest head: no later block makes the operation take effect.
     #[must_use]
     pub fn is_lasting(self) -> bool {
-        !matches!(self, Self::Off | Self::TooManyKeys | Self::UnknownKey)
+        !matches!(
+            self,
+            Self::Off
+                | Self::TooManyKeys
+                | Self::UnknownKey
+                | Self::BridgeKey
+                | Self::UnknownBot
+                | Self::AccountTaken
+                | Self::TooManyBots
+                | Self::UnknownInvite
+                | Self::TooManyInvites
+                | Self::UnknownCustomer
+                | Self::TooManyCustomers
+                | Self::UnknownImport
+        )
     }
 }
 
@@ -524,6 +618,7 @@ pub fn check(payload: &Value) -> Result<ConsulateOp, String> {
             hex_field("id", &m.id, 64)?;
             hex_field("key", &m.key, 16)?;
         }
+        _ => bots::check(&op)?,
     }
     Ok(op)
 }
@@ -655,10 +750,15 @@ fn admit_key_set(list: &[(u64, Value)], k: &KeySet) -> Result<(), VoidReason> {
 fn admit(list: &[(u64, Value)], op: &ConsulateOp) -> Result<(), VoidReason> {
     let undecided = |request: &str, key: &str| {
         key_active(list, key)?;
-        if decision_of(list, request).is_some() {
+        // an event stands where a request stands
+        if decision_of(list, request).is_some() || bots::closed_event(list, request).is_some() {
             return Err(VoidReason::Decided);
         }
         Ok(())
+    };
+    let client_key = |key: &str| {
+        key_active(list, key)?;
+        if bots::bots_of_key(list, key).is_empty() { Ok(()) } else { Err(VoidReason::BridgeKey) }
     };
     let stays_open = matches!(op, ConsulateOp::Mode(_) | ConsulateOp::KeyRevoke(_));
     if !stays_open && mode_of(list).value == ModeValue::Off {
@@ -674,12 +774,16 @@ fn admit(list: &[(u64, Value)], op: &ConsulateOp) -> Result<(), VoidReason> {
             let off_rev = if m.value == ModeValue::Off { m.rev } else { cur.off_rev };
             if m.off_rev == off_rev { Ok(()) } else { Err(VoidReason::ModeChange) }
         }
-        ConsulateOp::Approach(v) | ConsulateOp::Answer(v) => undecided(&v.request, &v.key),
+        ConsulateOp::Approach(v) | ConsulateOp::Answer(v) => {
+            client_key(&v.key)?;
+            undecided(&v.request, &v.key)
+        }
         ConsulateOp::Discard(d) => undecided(&d.request, &d.key),
         ConsulateOp::Message(m) => {
-            key_active(list, &m.key)?;
+            client_key(&m.key)?;
             if message_of(list, &m.id).is_some() { Err(VoidReason::Decided) } else { Ok(()) }
         }
+        _ => bots::admit(list, op),
     }
 }
 
@@ -712,6 +816,10 @@ pub fn fold(list: &mut Vec<(u64, Value)>, id: u64, payload: &Value) -> Result<Ef
     if let Err(why) = admit(list, &op) {
         return Ok(Effect::Void(why));
     }
+    if bots::is_bot_op(payload) {
+        bots::take(list, id, &op, payload);
+        return Ok(Effect::Took);
+    }
     list.retain(|(_, p)| match &op {
         ConsulateOp::KeySet(KeySet { key, .. }) | ConsulateOp::KeyRevoke(KeyRevoke { key }) => {
             text(p, "op") != "key_set" || text(p, "key") != key
@@ -723,7 +831,7 @@ pub fn fold(list: &mut Vec<(u64, Value)>, id: u64, payload: &Value) -> Result<Ef
         | ConsulateOp::Discard(Discard { request, .. }) => {
             text(p, "op") != "approach" || text(p, "request") != request
         }
-        ConsulateOp::Message(_) => true,
+        _ => true,
     });
     list.push((id, payload.clone()));
     match op {
@@ -758,6 +866,8 @@ pub fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
                 (("decision", request), Some((2, DECISIONS_KEPT)))
             }
             ConsulateOp::Message(m) => (("message", m.id), Some((3, MESSAGES_KEPT))),
+            // `bots::check_group` below
+            _ => continue,
         };
         if let Some((kind, most)) = kept {
             counts[kind] += 1;
@@ -769,7 +879,7 @@ pub fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
             return Err(format!("{kind}: held twice"));
         }
     }
-    Ok(())
+    bots::check_group(list)
 }
 
 #[cfg(test)]

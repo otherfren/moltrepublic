@@ -922,6 +922,7 @@ pub(crate) fn op_title(lang: i32, v: &Value) -> Option<String> {
         ConsulateOp::Answer(x) => fill(l.cs_t_answer, &short(&x.request)),
         ConsulateOp::Discard(x) => fill(l.cs_t_discard, &short(&x.request)),
         ConsulateOp::Message(x) => fill(l.cs_t_message, &short(&x.id)),
+        _ => return None,
     })
 }
 

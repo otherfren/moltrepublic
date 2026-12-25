@@ -22,7 +22,7 @@ pub const EXTERNAL_REASON: &str = "external";
 pub fn is_external_vote(surface: Surface, payload: &serde_json::Value) -> bool {
     let op = payload.get("op").and_then(serde_json::Value::as_str);
     match surface {
-        Surface::Consulate => matches!(op, Some("approach" | "answer" | "discard")),
+        Surface::Consulate => matches!(op, Some("approach" | "answer" | "discard" | "reply")),
         Surface::Diplomacy => matches!(op, Some("message" | "contact")),
         _ => false,
     }
@@ -397,11 +397,11 @@ mod tests {
     #[test]
     fn only_votes_on_a_request_are_external() {
         let is = |surface, op: &str| is_external_vote(surface, &json!({ "op": op }));
-        for op in ["approach", "answer", "discard"] {
+        for op in ["approach", "answer", "discard", "reply"] {
             assert!(is(Surface::Consulate, op), "{op}");
             assert!(!is(Surface::Memory, op), "{op} elsewhere");
         }
-        for op in ["key_set", "key_revoke", "settings", "mode", "message", ""] {
+        for op in ["key_set", "key_revoke", "settings", "mode", "message", "bot_set", "customer_set", ""] {
             assert!(!is(Surface::Consulate, op), "{op}");
         }
         for (op, external) in [("message", true), ("contact", true), ("limit", false), ("separate", false), ("key_set", false)] {

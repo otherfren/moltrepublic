@@ -1,0 +1,248 @@
+use super::*;
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{json, Value};
+
+const FILE: &str = include_str!("../../../tests/bridge_vectors_v1.json");
+const RID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+const BOT: &str = "00000000000000b1";
+const SECRET: [u8; 32] = [0x11; 32];
+const CODE: [u8; 32] = [0x22; 32];
+const MACHINE: [u8; 32] = [0x33; 32];
+const CHAT: &str = "5000000001";
+
+fn t(s: &str) -> ExtText {
+    ExtText(s.to_string())
+}
+
+fn chat_id() -> String {
+    context_id(&SECRET, "telegram", "110201543", CHAT)
+}
+
+fn customer() -> String {
+    customer_id(BOT, &chat_id())
+}
+
+fn redemption() -> Redemption {
+    Redemption {
+        bot: BOT.into(),
+        op: "44".repeat(32),
+        invite: "00000000000000e1".into(),
+        code: KeyText(hex::encode(CODE)),
+        context: t(CHAT),
+    }
+}
+
+fn contact(username: Option<&str>, reachable: bool) -> Contact {
+    Contact {
+        bot: BOT.into(),
+        customer: customer(),
+        context: t(CHAT),
+        at_ms: 1_798_200_000_123,
+        reachable,
+        name: t("Zoë Beispiel"),
+        username: username.map(t),
+    }
+}
+
+fn message() -> Event {
+    Event {
+        bot: BOT.into(),
+        customer: customer(),
+        context_id: chat_id(),
+        gen: 1,
+        provider_event: "m:17".into(),
+        at: 1_798_200_000,
+        edits: None,
+        reply_to: None,
+        text: Some(t("Grüße")),
+        omitted: None,
+        files: vec![],
+    }
+}
+
+fn edit() -> Event {
+    let file = ExtFile { name: t("a.pdf"), mime: t("application/pdf"), size: 70_000, sha256: "66".repeat(32) };
+    Event {
+        gen: 2,
+        provider_event: "e:17:1798200060:900".into(),
+        at: 1_798_200_060,
+        edits: Some(message().id()),
+        reply_to: Some(Target::Part { action: "55".repeat(32), part: 3 }),
+        text: None,
+        omitted: Some("sticker".into()),
+        files: vec![file],
+        ..message()
+    }
+}
+
+fn answered() -> Event {
+    Event { provider_event: "m:18".into(), reply_to: Some(Target::Event { event: message().id() }), ..message() }
+}
+
+fn reports() -> Vec<Report> {
+    let steps = [
+        Step::Begun { parts: vec!["77".repeat(32), "88".repeat(32)] },
+        Step::Accepted { part: 0, reference: "4711".into() },
+        Step::Refused { part: 1, reason: t("too long") },
+        Step::Uncertain { part: 1, reason: t("") },
+        Step::Done,
+        Step::Cancelled,
+        Step::Expired,
+        Step::CustomerLeft,
+    ];
+    steps.into_iter().map(|step| Report { bot: BOT.into(), action: "55".repeat(32), at: 1_798_200_100, step }).collect()
+}
+
+/// The shared file as this build makes it.
+fn made() -> Value {
+    let key = SigningKey::from_bytes(&MACHINE);
+    let entry = |kind: &str, record: Value, bytes: Vec<u8>, more: Value| {
+        let mut e = json!({
+            "kind": kind,
+            "record": record,
+            "bytes": hex::encode(&bytes),
+            "sha256": sha256_hex(&bytes),
+            "sig": hex::encode(key.sign(&bytes).to_bytes()),
+        });
+        let more = more.as_object().expect("object").clone();
+        e.as_object_mut().expect("object").extend(more);
+        e
+    };
+    let val = |v: Result<Value, serde_json::Error>| v.expect("json");
+    let mut signed = Vec::new();
+    let r = redemption();
+    signed.push(entry("redemption", val(serde_json::to_value(&r)), r.signed_bytes(RID), json!({})));
+    for c in [contact(Some("zoe_example"), true), contact(None, false)] {
+        signed.push(entry("contact", val(serde_json::to_value(&c)), c.signed_bytes(RID), json!({})));
+    }
+    for e in [message(), answered(), edit()] {
+        let more = json!({ "event_id": e.id(), "event_digest": e.digest(RID) });
+        signed.push(entry("event", val(serde_json::to_value(&e)), e.signed_bytes(RID), more));
+    }
+    for r in reports() {
+        signed.push(entry("report", val(serde_json::to_value(&r)), r.signed_bytes(RID), json!({})));
+    }
+    json!({
+        "about": "What a bridge and a DAO derive alike and what the machine key signs, version 1. Layouts: crates/molt-core/src/consulate/bridge.rs. All values are invented.",
+        "republic_id": RID,
+        "machine_secret": hex::encode(MACHINE),
+        "machine_key": hex::encode(key.verifying_key().to_bytes()),
+        "derived": {
+            "bot": BOT,
+            "context_secret": hex::encode(SECRET),
+            "context_commitment": context_commitment(&SECRET),
+            "provider": "telegram",
+            "account": "110201543",
+            "context": CHAT,
+            "context_id": chat_id(),
+            "customer": customer(),
+            "code": hex::encode(CODE),
+            "code_hash": code_hash(&CODE),
+        },
+        "signed": signed,
+    })
+}
+
+/// A change here breaks every bridge: a new layout takes a new tag.
+#[test]
+fn the_shared_vectors_hold() {
+    let made = made();
+    let file: Value = serde_json::from_str(FILE).unwrap_or_default();
+    assert!(made == file, "expected file:\n{}", serde_json::to_string_pretty(&made).expect("json"));
+}
+
+#[test]
+fn the_vectors_pass_their_own_checks() {
+    redemption().check().expect("redemption");
+    assert_eq!(redemption().code_hash(), Some(code_hash(&CODE)));
+    contact(Some("zoe_example"), true).check().expect("contact");
+    contact(None, false).check().expect("contact");
+    for e in [message(), answered(), edit()] {
+        e.check().expect("event");
+    }
+    for r in reports() {
+        r.check().expect("report");
+    }
+}
+
+/// Every field, the republic included, reaches the signed bytes.
+#[test]
+fn no_field_stays_unsigned() {
+    fn leaves(v: &Value, at: String, out: &mut Vec<String>) {
+        match v {
+            Value::Object(o) => o.iter().for_each(|(k, v)| leaves(v, format!("{at}/{k}"), out)),
+            Value::Array(a) => a.iter().enumerate().for_each(|(i, v)| leaves(v, format!("{at}/{i}"), out)),
+            _ => out.push(at),
+        }
+    }
+    fn each<T: Serialize + serde::de::DeserializeOwned>(one: &T, bytes: impl Fn(&T, &str) -> Vec<u8>) {
+        let good = bytes(one, RID);
+        assert_ne!(good, bytes(one, "x"), "the republic");
+        let v = serde_json::to_value(one).expect("json");
+        let mut all = Vec::new();
+        leaves(&v, String::new(), &mut all);
+        for at in all {
+            if at.ends_with("/step") || at.ends_with("/to") {
+                continue;
+            }
+            let mut other = v.clone();
+            let x = other.pointer_mut(&at).expect("there");
+            *x = match &*x {
+                Value::Bool(b) => json!(!b),
+                Value::Number(n) => json!(n.as_u64().expect("whole") + 1),
+                Value::String(s) => json!(format!("{s}1")),
+                _ => continue,
+            };
+            let other: T = serde_json::from_value(other).expect("still a record");
+            assert_ne!(bytes(&other, RID), good, "{at}");
+        }
+    }
+    each(&redemption(), Redemption::signed_bytes);
+    each(&contact(Some("zoe_example"), true), Contact::signed_bytes);
+    each(&edit(), Event::signed_bytes);
+    each(&answered(), Event::signed_bytes);
+    reports().iter().for_each(|r| each(r, Report::signed_bytes));
+    let kinds: std::collections::BTreeSet<_> = reports().iter().map(|r| r.signed_bytes(RID)).collect();
+    assert_eq!(kinds.len(), 8);
+}
+
+#[test]
+fn a_bad_record_is_refused() {
+    let e = message();
+    let files = |n| vec![edit().files[0].clone(); n];
+    let bad = [
+        Event { customer: "00000000000000c1".into(), ..e.clone() },
+        Event { gen: 0, ..e.clone() },
+        Event { provider_event: "m 17".into(), ..e.clone() },
+        Event { provider_event: String::new(), ..e.clone() },
+        Event { edits: Some("m:17".into()), ..e.clone() },
+        Event { text: Some(t("")), ..e.clone() },
+        Event { text: Some(t(&"a".repeat(TEXT_MAX + 1))), ..e.clone() },
+        Event { text: None, ..e.clone() },
+        Event { files: files(9), ..e.clone() },
+    ];
+    for b in bad {
+        assert!(b.check().is_err(), "{b:?}");
+    }
+    Event { text: None, files: files(8), ..e }.check().expect("files alone");
+    assert!(Contact { name: t(&"a".repeat(1_025)), ..contact(None, true) }.check().is_err());
+    assert!(contact(Some(""), true).check().is_err());
+    assert!(Redemption { code: KeyText("22".into()), ..redemption() }.check().is_err());
+    let r = reports().remove(0);
+    for step in [
+        Step::Begun { parts: vec![] },
+        Step::Accepted { part: 1_024, reference: "1".into() },
+        Step::Accepted { part: 0, reference: String::new() },
+        Step::Refused { part: 0, reason: t(&"a".repeat(257)) },
+    ] {
+        assert!(Report { step, ..r.clone() }.check().is_err());
+    }
+}
+
+/// The fields part where they part, whatever stands in them.
+#[test]
+fn contexts_do_not_run_together() {
+    assert_ne!(context_id(&SECRET, "a", "bc", "d"), context_id(&SECRET, "ab", "c", "d"));
+    assert_ne!(context_id(&SECRET, "a", "b", "cd"), context_id(&SECRET, "a", "bc", "d"));
+    assert_ne!(event_id(BOT, &chat_id(), 1, "m:1"), event_id(BOT, &chat_id(), 2, "m:1"));
+}

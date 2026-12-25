@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What a bridge and a DAO derive alike, and what a machine key signs
+//! (`docs/17_bots_and_customers.md`). Shared vectors:
+//! `crates/molt-core/tests/bridge_vectors_v1.json`.
+//!
+//! ```text
+//! context id   = HMAC-SHA-256(context secret, L(provider) L(account) L(context))
+//! commitment   = SHA-256(L("molt-bridge-context-secret-v1") L(context secret))
+//! customer id  = first 16 hex of SHA-256(L("molt-bridge-customer-v1") L(bot) L(context id))
+//! event id     = SHA-256(L("molt-bridge-event-id-v1") L(bot) L(context id) L(le32 gen) L(provider event))
+//! event digest = SHA-256(what the machine key signs on the event)
+//! code hash    = SHA-256(code)
+//!
+//! redemption = L("molt-bridge-redemption-v1") L(rid) L(bot) L(op) L(invite) L(code) L(context)
+//! contact    = L("molt-bridge-contact-v1") L(rid) L(bot) L(customer) L(context) L(le64 at_ms) L(reachable)
+//!              L(name) L(username or "")
+//! event      = L("molt-bridge-event-v1") L(rid) L(bot) L(customer) L(context id) L(le32 gen) L(provider event)
+//!              L(le64 at) L(edits or "") L(target) L(id or "") L(le32 part) L(text or "") L(omitted or "")
+//!              L(le32 files) files * (L(name) L(mime) L(le64 size) L(sha256))
+//! report     = L("molt-bridge-report-v1") L(rid) L(bot) L(action) L(le64 at) L(step) body
+//!     body of 1 begun      = L(le32 parts) parts * L(digest)
+//!     body of 2 accepted   = L(le32 part) L(reference)
+//!     body of 3 refused    = L(le32 part) L(reason)
+//!     body of 4 uncertain  = L(le32 part) L(reason)
+//!     5 done, 6 cancelled, 7 expired, 8 customer_left: no body
+//! ```
+//!
+//! `L(x)` is `le32(len) ‖ x`, numbers included. Ids, hashes, keys and the
+//! code enter as their lowercase hex text; only the context secret and the
+//! code under its hash are raw bytes. `context` is the messenger's chat id
+//! as text. `reachable`, `target` and `step` are one byte: 0 or 1; 0 none,
+//! 1 an event, 2 a part of a reply; the numbers above. Parts count from 0.
+
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{hex_field, KeyText};
+use crate::ext_store::{put_all, sha256_hex, tagged, ExtFile, ExtText};
+use crate::put_bytes;
+
+/// The longest context, provider event id and provider reference, bytes.
+pub const PROVIDER_ID_MAX: usize = 128;
+/// The longest name of a customer, bytes.
+pub const NAME_MAX: usize = 1_024;
+/// The longest username, bytes.
+pub const USERNAME_MAX: usize = 64;
+/// The longest text of an event, bytes.
+pub const TEXT_MAX: usize = 65_536;
+/// The longest word for what an event leaves out or why a part failed, bytes.
+pub const REASON_MAX: usize = 256;
+/// The most files of an event.
+pub const FILES_MAX: usize = 8;
+/// The most parts of a reply.
+pub const PARTS_MAX: usize = 1_024;
+
+pub(super) fn put_u32(out: &mut Vec<u8>, v: u32) {
+    put_bytes(out, &v.to_le_bytes());
+}
+
+pub(super) fn put_u64(out: &mut Vec<u8>, v: u64) {
+    put_bytes(out, &v.to_le_bytes());
+}
+
+pub(super) fn put_len(out: &mut Vec<u8>, n: usize) {
+    put_u32(out, u32::try_from(n).expect("ambiguous signed bytes are never written"));
+}
+
+/// The context id: the chat of an account, unknown without the secret.
+#[must_use]
+pub fn context_id(secret: &[u8; 32], provider: &str, account: &str, context: &str) -> String {
+    let mut over = Vec::new();
+    put_all(&mut over, &[provider, account, context]);
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("any key length");
+    mac.update(&over);
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// What a bot's record says of its context secret.
+#[must_use]
+pub fn context_commitment(secret: &[u8; 32]) -> String {
+    let mut out = tagged("molt-bridge-context-secret-v1");
+    put_bytes(&mut out, secret);
+    sha256_hex(&out)
+}
+
+/// The customer a chat is, for good.
+#[must_use]
+pub fn customer_id(bot: &str, context_id: &str) -> String {
+    let mut out = tagged("molt-bridge-customer-v1");
+    put_all(&mut out, &[bot, context_id]);
+    let mut id = sha256_hex(&out);
+    id.truncate(16);
+    id
+}
+
+/// An event's id, the same at every door and from every machine.
+#[must_use]
+pub fn event_id(bot: &str, context_id: &str, gen: u32, provider_event: &str) -> String {
+    let mut out = tagged("molt-bridge-event-id-v1");
+    put_all(&mut out, &[bot, context_id]);
+    put_u32(&mut out, gen);
+    put_bytes(&mut out, provider_event.as_bytes());
+    sha256_hex(&out)
+}
+
+/// What an invitation's record says of its code.
+#[must_use]
+pub fn code_hash(code: &[u8; 32]) -> String {
+    hex::encode(Sha256::digest(code))
+}
+
+/// A code somebody sent to the bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Redemption {
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// The operation id, 64 hex: a repeat carries the same.
+    pub op: String,
+    /// The invitation, 16 hex.
+    pub invite: String,
+    /// The code, 64 hex.
+    pub code: KeyText,
+    /// The chat id as text.
+    pub context: ExtText,
+}
+
+/// What the messenger tells about a customer; the newest `at_ms` wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contact {
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// The customer, 16 hex.
+    pub customer: String,
+    /// The chat id as text.
+    pub context: ExtText,
+    /// The bridge's clock, unix milliseconds; rises with every change.
+    pub at_ms: u64,
+    /// Whether the bot can still write to them.
+    pub reachable: bool,
+    /// First and last name; may be empty.
+    pub name: ExtText,
+    /// Without `@`.
+    pub username: Option<ExtText>,
+}
+
+/// What a customer answered to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "to", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    /// A message of their own.
+    Event {
+        /// Its event id.
+        event: String,
+    },
+    /// A part of a reply.
+    Part {
+        /// The reply's version id.
+        action: String,
+        /// Which, from 0.
+        part: u32,
+    },
+}
+
+/// A message or an edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// The customer, 16 hex.
+    pub customer: String,
+    /// The context id, 64 hex.
+    pub context_id: String,
+    /// The customer's generation.
+    pub gen: u32,
+    /// The messenger's id of it. Telegram: `m:<message id>`,
+    /// `e:<message id>:<edit date>:<update id>`.
+    pub provider_event: String,
+    /// The messenger's time of it, unix seconds; never the bridge's own.
+    pub at: u64,
+    /// The event it edits.
+    pub edits: Option<String>,
+    /// What it answers to.
+    pub reply_to: Option<Target>,
+    /// The text.
+    pub text: Option<ExtText>,
+    /// What the bridge could not take along.
+    pub omitted: Option<String>,
+    /// The files.
+    pub files: Vec<ExtFile>,
+}
+
+/// One step of a delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// The parts are cut; fixed for good.
+    Begun {
+        /// SHA-256 of each part: of the text's UTF-8 bytes, or of the file's.
+        parts: Vec<String>,
+    },
+    /// The messenger took a part.
+    Accepted {
+        /// Which, from 0.
+        part: u32,
+        /// The messenger's id of the message.
+        reference: String,
+    },
+    /// It will not take it.
+    Refused {
+        /// Which, from 0.
+        part: u32,
+        /// Why; may be empty.
+        reason: ExtText,
+    },
+    /// Nobody can tell.
+    Uncertain {
+        /// Which, from 0.
+        part: u32,
+        /// Why; may be empty.
+        reason: ExtText,
+    },
+    /// Every part has a result.
+    Done,
+    /// Stopped by the DAO.
+    Cancelled,
+    /// Its time was over.
+    Expired,
+    /// The customer left the bot.
+    CustomerLeft,
+}
+
+/// A bridge's report on a reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// The reply's version id, 64 hex.
+    pub action: String,
+    /// The bridge's clock, unix seconds; a repeat carries the same.
+    pub at: u64,
+    /// What happened.
+    pub step: Step,
+}
+
+fn long(name: &str, v: &str, min: usize, max: usize) -> Result<(), String> {
+    if (min..=max).contains(&v.len()) {
+        return Ok(());
+    }
+    Err(format!("{name}: {min} to {max} bytes"))
+}
+
+/// An id the messenger made: printable ASCII without blanks.
+pub(super) fn provider_id(name: &str, v: &str) -> Result<(), String> {
+    long(name, v, 1, PROVIDER_ID_MAX)?;
+    if v.bytes().all(|b| b.is_ascii_graphic()) {
+        return Ok(());
+    }
+    Err(format!("{name}: printable ASCII only"))
+}
+
+impl Redemption {
+    /// The shape alone.
+    ///
+    /// # Errors
+    /// The first fault, one line.
+    pub fn check(&self) -> Result<(), String> {
+        hex_field("bot", &self.bot, 16)?;
+        hex_field("op", &self.op, 64)?;
+        hex_field("invite", &self.invite, 16)?;
+        hex_field("code", &self.code.0, 64)?;
+        provider_id("context", &self.context.0)
+    }
+
+    /// What the machine key signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-bridge-redemption-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.op, &self.invite, &self.code.0, &self.context.0]);
+        out
+    }
+
+    /// The hash its invitation must name; `None` for a code that is no hex.
+    #[must_use]
+    pub fn code_hash(&self) -> Option<String> {
+        let mut raw = zeroize::Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(&self.code.0, raw.as_mut_slice()).ok()?;
+        Some(code_hash(&raw))
+    }
+}
+
+impl Contact {
+    /// The shape alone.
+    ///
+    /// # Errors
+    /// The first fault, one line.
+    pub fn check(&self) -> Result<(), String> {
+        hex_field("bot", &self.bot, 16)?;
+        hex_field("customer", &self.customer, 16)?;
+        provider_id("context", &self.context.0)?;
+        long("name", &self.name.0, 0, NAME_MAX)?;
+        self.username.as_ref().map_or(Ok(()), |u| long("username", &u.0, 1, USERNAME_MAX))
+    }
+
+    /// What the machine key signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-bridge-contact-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.customer, &self.context.0]);
+        put_u64(&mut out, self.at_ms);
+        put_bytes(&mut out, &[u8::from(self.reachable)]);
+        put_all(&mut out, &[&self.name.0, self.username.as_ref().map_or("", |u| &u.0)]);
+        out
+    }
+}
+
+impl Event {
+    /// The shape, and that the customer is the context's.
+    ///
+    /// # Errors
+    /// The first fault, one line.
+    pub fn check(&self) -> Result<(), String> {
+        hex_field("bot", &self.bot, 16)?;
+        hex_field("context_id", &self.context_id, 64)?;
+        if self.customer != customer_id(&self.bot, &self.context_id) {
+            return Err("customer: not of this context".to_string());
+        }
+        if self.gen == 0 {
+            return Err("gen: from 1".to_string());
+        }
+        provider_id("provider_event", &self.provider_event)?;
+        self.edits.as_ref().map_or(Ok(()), |e| hex_field("edits", e, 64))?;
+        match &self.reply_to {
+            None => {}
+            Some(Target::Event { event }) => hex_field("reply_to", event, 64)?,
+            Some(Target::Part { action, .. }) => hex_field("reply_to", action, 64)?,
+        }
+        self.text.as_ref().map_or(Ok(()), |t| long("text", &t.0, 1, TEXT_MAX))?;
+        self.omitted.as_ref().map_or(Ok(()), |o| long("omitted", o, 1, REASON_MAX))?;
+        if self.files.len() > FILES_MAX {
+            return Err(format!("files: at most {FILES_MAX}"));
+        }
+        for f in &self.files {
+            hex_field("sha256", &f.sha256, 64)?;
+            long("name", &f.name.0, 1, REASON_MAX)?;
+            long("mime", &f.mime.0, 1, REASON_MAX)?;
+        }
+        if self.text.is_none() && self.omitted.is_none() && self.files.is_empty() {
+            return Err("nothing in it".to_string());
+        }
+        Ok(())
+    }
+
+    /// Its id.
+    #[must_use]
+    pub fn id(&self) -> String {
+        event_id(&self.bot, &self.context_id, self.gen, &self.provider_event)
+    }
+
+    /// Tells two contents under one id apart. The context id in it does what
+    /// a salt would: from the chain alone nobody can try a text against it.
+    #[must_use]
+    pub fn digest(&self, rid: &str) -> String {
+        sha256_hex(&self.signed_bytes(rid))
+    }
+
+    /// What the machine key signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-bridge-event-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.customer, &self.context_id]);
+        put_u32(&mut out, self.gen);
+        put_bytes(&mut out, self.provider_event.as_bytes());
+        put_u64(&mut out, self.at);
+        put_bytes(&mut out, self.edits.as_deref().unwrap_or("").as_bytes());
+        let (kind, id, part) = match &self.reply_to {
+            None => (0, "", 0),
+            Some(Target::Event { event }) => (1, event.as_str(), 0),
+            Some(Target::Part { action, part }) => (2, action.as_str(), *part),
+        };
+        put_bytes(&mut out, &[kind]);
+        put_bytes(&mut out, id.as_bytes());
+        put_u32(&mut out, part);
+        put_all(&mut out, &[self.text.as_ref().map_or("", |t| &t.0), self.omitted.as_deref().unwrap_or("")]);
+        put_len(&mut out, self.files.len());
+        for f in &self.files {
+            put_all(&mut out, &[&f.name.0, &f.mime.0]);
+            put_u64(&mut out, f.size);
+            put_bytes(&mut out, f.sha256.as_bytes());
+        }
+        out
+    }
+}
+
+impl Report {
+    /// The shape alone.
+    ///
+    /// # Errors
+    /// The first fault, one line.
+    pub fn check(&self) -> Result<(), String> {
+        let numbered = |part: u32| {
+            if usize::try_from(part).is_ok_and(|p| p < PARTS_MAX) {
+                return Ok(());
+            }
+            Err(format!("part: below {PARTS_MAX}"))
+        };
+        hex_field("bot", &self.bot, 16)?;
+        hex_field("action", &self.action, 64)?;
+        match &self.step {
+            Step::Begun { parts } => {
+                if !(1..=PARTS_MAX).contains(&parts.len()) {
+                    return Err(format!("parts: 1 to {PARTS_MAX}"));
+                }
+                parts.iter().try_for_each(|p| hex_field("parts", p, 64))
+            }
+            Step::Accepted { part, reference } => numbered(*part).and_then(|()| provider_id("reference", reference)),
+            Step::Refused { part, reason } | Step::Uncertain { part, reason } => {
+                numbered(*part).and_then(|()| long("reason", &reason.0, 0, REASON_MAX))
+            }
+            Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => Ok(()),
+        }
+    }
+
+    /// What the machine key signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-bridge-report-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.action]);
+        put_u64(&mut out, self.at);
+        let step: u8 = match &self.step {
+            Step::Begun { .. } => 1,
+            Step::Accepted { .. } => 2,
+            Step::Refused { .. } => 3,
+            Step::Uncertain { .. } => 4,
+            Step::Done => 5,
+            Step::Cancelled => 6,
+            Step::Expired => 7,
+            Step::CustomerLeft => 8,
+        };
+        put_bytes(&mut out, &[step]);
+        match &self.step {
+            Step::Begun { parts } => {
+                put_len(&mut out, parts.len());
+                parts.iter().for_each(|p| put_bytes(&mut out, p.as_bytes()));
+            }
+            Step::Accepted { part, reference: said } => {
+                put_u32(&mut out, *part);
+                put_bytes(&mut out, said.as_bytes());
+            }
+            Step::Refused { part, reason } | Step::Uncertain { part, reason } => {
+                put_u32(&mut out, *part);
+                put_bytes(&mut out, reason.0.as_bytes());
+            }
+            Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => {}
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

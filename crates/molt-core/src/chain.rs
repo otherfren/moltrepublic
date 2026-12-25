@@ -483,6 +483,16 @@ pub const CONSULATE_CAP: &str = "molt-consulate-v1";
 /// enabling vote, or follows a chain that holds it.
 pub const CONSULATE_READY: bool = true;
 
+/// The feature key of bots, customers and replies in the Consulate; needs
+/// [`CONSULATE_FEATURE`]. Not a surface key.
+pub const CONSULATE_BOTS_FEATURE: &str = "consulate-bots";
+/// The capability a seat announces when its build folds their blocks;
+/// enabling it needs every seat's.
+pub const CONSULATE_BOTS_CAP: &str = "molt-consulate-bots-v1";
+/// As [`CONSULATE_READY`]. Set once admission, events, delivery and the
+/// members' commands work end to end, in a commit of its own.
+pub const CONSULATE_BOTS_READY: bool = false;
+
 /// A lock ballot on the wire: ordered by round, then leader name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockBallot {

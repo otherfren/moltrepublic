@@ -51,6 +51,10 @@ pub(crate) fn localize_consulate_moot(lang: i32, why: &str) -> String {
     use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
     let all = [
         V::Stale, V::KeyChange, V::KeyReused, V::TooManyKeys, V::UnknownKey, V::Revoked, V::ModeChange, V::Off, V::Decided,
+        V::BridgeKey, V::UnknownBot, V::BotEnded, V::BotChange, V::AccountTaken, V::TooManyBots, V::InviteKnown,
+        V::UnknownInvite, V::InviteUsed, V::InviteEnded, V::TooManyInvites, V::UnknownCustomer, V::CustomerChange,
+        V::CustomerActive, V::CustomerBlocked, V::CustomerEnded, V::TooManyCustomers, V::GenerationOver, V::ImportKnown,
+        V::UnknownImport, V::ImportPart,
     ];
     match all.into_iter().map(C::Void).find(|r| lang == 1 && r.to_string() == why) {
         Some(r) => consulate_refusal_de(&r),
@@ -105,6 +109,27 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
             V::ModeChange => "keine gültige Umschaltung",
             V::Off => "ausgeschaltet",
             V::Decided => "schon entschieden",
+            V::BridgeKey => "Schlüssel einer Bridge",
+            V::UnknownBot => "unbekannter Bot",
+            V::BotEnded => "Bot beendet",
+            V::BotChange => "keine gültige Bot-Änderung",
+            V::AccountTaken => "Konto hat schon einen Bot",
+            V::TooManyBots => "zu viele Bots",
+            V::InviteKnown => "Einladung schon einmal benutzt",
+            V::UnknownInvite => "unbekannte Einladung",
+            V::InviteUsed => "Einladung eingelöst",
+            V::InviteEnded => "Einladung beendet",
+            V::TooManyInvites => "zu viele Einladungen",
+            V::UnknownCustomer => "unbekannter Kunde",
+            V::CustomerChange => "keine gültige Kundenänderung",
+            V::CustomerActive => "schon Kunde",
+            V::CustomerBlocked => "Kunde gesperrt",
+            V::CustomerEnded => "Kunde beendet",
+            V::TooManyCustomers => "zu viele Kunden",
+            V::GenerationOver => "Generation des Kunden vorbei",
+            V::ImportKnown => "Import schon einmal benutzt",
+            V::UnknownImport => "unbekannter Import",
+            V::ImportPart => "kein Teil des Imports",
         }
         .into(),
     }
@@ -264,12 +289,20 @@ pub(crate) fn refusal_de(t: &str) -> String {
     match t {
         "a seat runs an older build" => return "ein Sitz läuft mit einer älteren Version".to_string(),
         "needs block-v2" => return "braucht Blockformat v2".to_string(),
+        "needs the consulate" => return "braucht das Konsulat".to_string(),
+        "bots unavailable" => return "Bots nicht verfügbar".to_string(),
         "a cut is open" => return "ein Checkpoint ist offen".to_string(),
         // a request's thread (engine `consulate/thread.rs`)
         "unknown request" => return "unbekannte Anfrage".to_string(),
         "request deleted" => return "Anfrage gelöscht".to_string(),
         "a restore is open" => return "eine Wiederherstellung ist offen".to_string(),
         _ => {}
+    }
+    if let Some(seats) = t.strip_suffix(" have not announced") {
+        return format!("{seats} haben sich noch nicht gemeldet");
+    }
+    if let Some(seats) = t.strip_suffix(" run an older build") {
+        return format!("{seats} laufen mit einer älteren Version");
     }
     if let Some(seat) = t.strip_suffix(" has not announced") {
         return format!("{seat} hat sich noch nicht gemeldet");

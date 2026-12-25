@@ -569,6 +569,9 @@ pub(crate) fn feature_name(lang: i32, key: &str) -> String {
     if key == molt_core::chain::FINAL_HOLD_FEATURE {
         return if lang == 1 { "Finale Blöcke bleiben" } else { "Final blocks stay" }.to_string();
     }
+    if key == molt_core::chain::CONSULATE_BOTS_FEATURE {
+        return "Bots".to_string();
+    }
     if key == molt_core::chain::BLOCK_V2_FEATURE {
         return crate::i18n::Lexicon::of(lang).feat_block_v2.to_string();
     }

@@ -5401,7 +5401,9 @@ name = "molt-core"
 version = "0.2.1"
 dependencies = [
  "chrono",
+ "ed25519-dalek",
  "hex",
+ "hmac",
  "pulldown-cmark",
  "serde",
  "serde_json",

@@ -25,4 +25,8 @@ zeroize.workspace = true # wipes the vault seed on drop - pure Rust, no I/O
 # the vault's content ids (`vault::secret_id`, `vault::grant_id`) hash beside
 # their layouts; still RNG-free, no curve arithmetic (that is molt-vault)
 sha2.workspace = true
+hmac.workspace = true # a customer's context id (consulate/bridge.rs)
 chrono.workspace = true # wait-story timestamps (datetime.rs); the caller passes every date, no clock read
+
+[dev-dependencies]
+ed25519-dalek.workspace = true # the shared vectors of what a bridge signs
