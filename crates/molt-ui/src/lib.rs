@@ -65,6 +65,7 @@ mod branches;
 mod channels;
 mod chat_log;
 mod consulate;
+mod dialog;
 mod diplomacy;
 mod download_status;
 mod i18n;
