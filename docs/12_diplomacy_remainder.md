@@ -21,3 +21,10 @@
   - After a comparison, repeats start from the lowest hash. From about 400 on
     the last ones may never be asked for again, also once somebody has them.
     Rule: the one asked longest ago comes first.
+- What a seat takes for certain about contacts. Rules to reach:
+  - A share of an old key stays for as long as a link that no other seat has
+    heard of could still work.
+  - A question counts as asked only once its own frame was published, also over
+    a change of the transport and in the first catch-up.
+  - A question asked while the disk takes nothing does not count as asked.
+  - A failed frame voids only the question it carried.
