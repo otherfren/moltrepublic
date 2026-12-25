@@ -476,14 +476,29 @@ impl Form {
 
     fn save(&self, landed: impl Fn(&SessionSettings) -> bool) -> SessionSettings {
         self.node.ui.invoke_save_settings();
+        let live = self.settled();
+        assert!(landed(&live), "the save did not land");
+        live
+    }
+
+    /// The settings once no save is under way any more.
+    fn settled(&self) -> SessionSettings {
         for _ in 0..500 {
-            let live = self.live();
-            if landed(&live) {
-                return live;
+            if crate::settings::saves_out(&self.node.ui) == 0 {
+                return self.live();
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("the save did not land");
+        panic!("a save does not end");
+    }
+
+    /// What the form does once it hears of the settings.
+    fn follow(&self) {
+        crate::settings::form_follow(&self.node.ui, &self.live());
+    }
+
+    fn end(&self, draft: crate::settings::Draft) -> Result<(), molt_core::MoltError> {
+        self.rt.block_on(save_draft(&self.node.w, &draft))
     }
 }
 
@@ -586,33 +601,28 @@ fn a_field_typed_again_during_its_save_is_saved_too() {
     let bucket = |to: &'static str| move |s: &SessionSettings| s.s3_bucket == to;
     ui.set_cfg_s3_bucket("b".into());
     form.save(bucket("b"));
-    ui.set_cfg_s3_bucket("c".into());
     // the mirror after the reply
-    assert!(!crate::settings::form_is_due(ui, &form.live()) && ui.get_cfg_s3_bucket() == "c");
+    ui.set_cfg_s3_bucket("c".into());
+    form.follow();
     form.save(bucket("c"));
-    // and before it
-    ui.set_cfg_s3_bucket("d".into());
-    let first = form_draft(ui);
-    form.patch(json!({ "s3_bucket": "d" }));
-    assert!(!crate::settings::form_is_due(ui, &form.live()));
-    ui.set_cfg_s3_bucket("e".into());
-    form.rt.block_on(save_draft(&form.node.w, &first)).expect("it stands");
-    form.save(bucket("e"));
-    // the old value again, and the mirror before the reply
-    ui.set_cfg_s3_bucket("x".into());
-    let first = form_draft(ui);
-    first.set_out(json!({ "s3_bucket": "x" }).as_object().expect("an object").clone());
-    form.patch(json!({ "s3_bucket": "x" }));
-    ui.set_cfg_s3_bucket("e".into());
-    assert!(!crate::settings::form_is_due(ui, &form.live()), "it would lose the second");
-    form.rt.block_on(save_draft(&form.node.w, &first)).expect("it stands");
-    form.save(bucket("e"));
+    // before it; then the old value again
+    for (saved, typed) in [("d", "e"), ("x", "e")] {
+        ui.set_cfg_s3_bucket(saved.into());
+        let first = form_draft(ui);
+        form.patch(json!({ "s3_bucket": saved }));
+        ui.set_cfg_s3_bucket(typed.into());
+        form.follow();
+        assert_eq!(ui.get_cfg_s3_bucket(), typed);
+        form.end(first).expect("it stands");
+        form.follow();
+        form.save(bucket(typed));
+    }
     // the second overtakes the first
     ui.set_cfg_s3_bucket("f".into());
     let first = form_draft(ui);
     ui.set_cfg_s3_bucket("g".into());
-    form.rt.block_on(save_draft(&form.node.w, &form_draft(ui))).expect("saved");
-    form.rt.block_on(save_draft(&form.node.w, &first)).expect("nothing left to do");
+    form.end(form_draft(ui)).expect("saved");
+    form.end(first).expect("nothing left to do");
     assert_eq!(form.live().s3_bucket, "g");
     assert!(!crate::settings::form_edited(ui));
     // at once
@@ -620,7 +630,77 @@ fn a_field_typed_again_during_its_save_is_saved_too() {
         ui.set_cfg_s3_bucket(to.into());
         ui.invoke_save_settings();
     }
-    form.save(bucket("j"));
+    assert_eq!(form.settled().s3_bucket, "j");
+}
+
+/// What is changed elsewhere during a save comes into the form after it, and
+/// the save stays the window's own.
+#[test]
+fn a_reload_during_a_save_waits_for_its_end() {
+    let form = Form::open(json!({ "s3_bucket": "a", "s3_access_key": "one" }));
+    let ui = &form.node.ui;
+    ui.set_cfg_s3_bucket("b".into());
+    let first = form_draft(ui);
+    ui.set_cfg_s3_bucket("a".into());
+    form.patch(json!({ "s3_access_key": "two" }));
+    form.follow();
+    ui.set_cfg_s3_bucket("c".into());
+    form.end(first).expect("saved");
+    form.follow();
+    form.save(|s| s.s3_bucket == "c" && s.s3_access_key == "two");
+    form.follow();
+    assert_eq!(ui.get_cfg_s3_access(), "two");
+    // also after one that fails
+    let port = ui.get_cfg_mcp_port();
+    ui.set_cfg_mcp_port(0);
+    let bad = form_draft(ui);
+    ui.set_cfg_mcp_port(port);
+    form.patch(json!({ "s3_access_key": "three" }));
+    form.follow();
+    form.end(bad).expect_err("no port");
+    form.follow();
+    assert_eq!(ui.get_cfg_s3_access(), "three");
+}
+
+/// Discarding does not stop a save that is out: the form shows it afterwards.
+#[test]
+fn a_form_discarded_during_a_save_shows_what_was_saved() {
+    let form = Form::open(json!({ "s3_bucket": "a" }));
+    let ui = &form.node.ui;
+    for typed in [None, Some("c")] {
+        let old = form.live();
+        ui.set_cfg_s3_bucket("b".into());
+        let first = form_draft(ui);
+        apply_settings_fields(ui, &old);
+        if let Some(typed) = typed {
+            ui.set_cfg_s3_bucket(typed.into());
+        }
+        form.end(first).expect("saved");
+        form.follow();
+        assert_eq!(ui.get_cfg_s3_bucket(), typed.unwrap_or("b"));
+        form.save(|s| s.s3_bucket == typed.unwrap_or("b"));
+        form.patch(json!({ "s3_bucket": "a" }));
+        form.follow();
+        assert_eq!(ui.get_cfg_s3_bucket(), "a");
+    }
+}
+
+/// The save behind the plaintext question is one like the others.
+#[test]
+fn a_save_behind_the_plaintext_question_ends_too() {
+    let form = Form::open(json!({ "s3_bucket": "a" }));
+    let ui = &form.node.ui;
+    let url = "http://s3.example.org:9000";
+    ui.set_cfg_s3_endpoint(url.into());
+    ui.invoke_save_settings();
+    assert_eq!(ui.get_cfg_s3_pt_url(), url, "it asks");
+    ui.invoke_s3_plaintext_confirmed("no address".into(), 1);
+    assert_ne!(form.settled().s3_endpoint, url, "refused");
+    ui.invoke_s3_plaintext_confirmed(url.into(), 1);
+    ui.set_cfg_s3_bucket("b".into());
+    assert_eq!(form.settled().s3_endpoint, url);
+    form.follow();
+    form.save(|s| s.s3_bucket == "b");
 }
 
 #[test]

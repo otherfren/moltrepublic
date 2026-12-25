@@ -12,7 +12,7 @@ use crate::labels::{theme_name, to_screen};
 use crate::mirror::sort_bk_rows;
 use crate::net_tor::tor_probe_args;
 use crate::settings::{
-    apply_settings_fields, pick_folder, s3_plaintext_ask, save_draft,
+    apply_settings_fields, pick_folder, s3_plaintext_ask, save_draft, save_over,
     form_draft, endpoint_shown, form_edited, stored_settings, Draft,
 };
 use crate::app::Ctx;
@@ -363,6 +363,9 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             cx.rt.spawn(async move {
                 if let Err(e) = w.execute(ack).await {
                     let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_show_toast_error(error_toast(&ui, &e)));
+                    if let Some((draft, _)) = save {
+                        save_over(&w, &weak, draft).await;
+                    }
                     return;
                 }
                 if let Some(cmd) = next {
@@ -598,7 +601,9 @@ fn save_and_leave_now(ui: &AppWindow, cx: &Ctx) {
 }
 
 async fn save_then(w: &molt_engine::WalletHandle, weak: &slint::Weak<AppWindow>, draft: Draft, leave: Option<molt_core::Screen>) {
-    match save_draft(w, &draft).await {
+    let done = save_draft(w, &draft).await;
+    save_over(w, weak, draft).await;
+    match done {
         Ok(()) => {
             if let Some(screen) = leave {
                 let _ = w.execute(Command::Navigate { screen }).await;

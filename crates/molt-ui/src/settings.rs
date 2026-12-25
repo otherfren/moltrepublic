@@ -5,7 +5,7 @@
 //! ordered three-door save.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use molt_core::{Command, SessionSettings};
@@ -230,66 +230,81 @@ pub(crate) const NOT_OF_THE_FORM: [&str; 13] = [
 
 /// What the form was filled from, and how it showed that: what differs from
 /// `shown` is a member's edit.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Base {
     from: SessionSettings,
     shown: SessionSettings,
+    /// Which filling of the form this is.
+    filling: u64,
+    /// A save from an earlier filling landed: the form does not show it.
+    old: bool,
 }
 
-/// One filling of the form; its saves move the base along.
+/// A window's form over all its fillings; its saves move the base along.
+#[derive(Default)]
 struct Filled {
     base: Mutex<Base>,
     /// One save at a time; the last draft that was saved.
     saving: tokio::sync::Mutex<u64>,
     drafts: AtomicU64,
-    /// What a save is writing now.
-    out: Mutex<Fields>,
+    /// Drafts whose save is not over. The form is not filled meanwhile.
+    out: AtomicUsize,
 }
 
 impl Filled {
-    fn of(from: SessionSettings, shown: SessionSettings) -> Arc<Self> {
-        Arc::new(Self { base: Mutex::new(Base { from, shown }), saving: tokio::sync::Mutex::new(0), drafts: AtomicU64::new(0), out: Mutex::default() })
-    }
-
     fn base(&self) -> Base {
         self.base.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// `values` are saved. One the base has moved from since `start` stays.
-    fn landed(&self, start: &Base, mut values: Fields) {
+    fn fill(&self, from: &SessionSettings, shown: SessionSettings) {
+        let mut base = self.base.lock().unwrap_or_else(PoisonError::into_inner);
+        *base = Base { from: from.clone(), shown, filling: base.filling + 1, old: false };
+    }
+
+    /// `values` of filling `of` are saved.
+    fn landed(&self, of: u64, values: &Fields) {
         let mut guard = self.base.lock().unwrap_or_else(PoisonError::into_inner);
         let base = &mut *guard;
-        let (then, now) = (fields(&start.from), fields(&base.from));
-        values.retain(|k, _| then.get(k) == now.get(k));
-        for s in [&mut base.from, &mut base.shown] {
-            let mut all = fields(s);
-            all.extend(values.clone());
-            if let Ok(with) = serde_json::from_value(all.into()) {
-                *s = with;
-            }
+        merge(&mut base.from, values);
+        if of == base.filling {
+            merge(&mut base.shown, values);
+        } else {
+            base.old = true;
         }
     }
 }
 
-/// The form as it stood when a save was asked for.
+fn merge(into: &mut SessionSettings, values: &Fields) {
+    let mut all = fields(into);
+    all.extend(values.clone());
+    if let Ok(with) = serde_json::from_value(all.into()) {
+        *into = with;
+    }
+}
+
+/// The form as it stood when a save was asked for; the save is over when this
+/// is dropped.
 pub(crate) struct Draft {
     filled: Arc<Filled>,
     nr: u64,
+    base: Base,
     settings: SessionSettings,
 }
 
-impl Draft {
-    pub(crate) fn set_out(&self, values: Fields) {
-        *self.filled.out.lock().unwrap_or_else(PoisonError::into_inner) = values;
+impl Drop for Draft {
+    fn drop(&mut self) {
+        self.filled.out.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 pub(crate) fn form_draft(ui: &AppWindow) -> Draft {
     // the defaults before the first time
-    let filled = filled(ui).unwrap_or_else(|| Filled::of(SessionSettings::default(), SessionSettings::default()));
+    let filled = filled(ui).unwrap_or_default();
+    filled.out.fetch_add(1, Ordering::SeqCst);
     let nr = filled.drafts.fetch_add(1, Ordering::SeqCst) + 1;
-    let settings = read_settings_draft(ui, &filled.base().shown);
-    Draft { filled, nr, settings }
+    let base = filled.base();
+    let settings = read_settings_draft(ui, &base.shown);
+    Draft { filled, nr, base, settings }
 }
 
 /// The endpoint the form was filled with.
@@ -307,7 +322,7 @@ fn filled(ui: &AppWindow) -> Option<Arc<Filled>> {
     FILLED.with(|c| c.borrow().as_ref().filter(|(w, _)| same(w)).map(|(_, f)| f.clone()))
 }
 
-pub(crate) type Fields = serde_json::Map<String, serde_json::Value>;
+type Fields = serde_json::Map<String, serde_json::Value>;
 
 /// The settings by name, the secrets included, which do not serialize.
 fn fields(s: &SessionSettings) -> Fields {
@@ -340,21 +355,42 @@ pub(crate) fn form_edited(ui: &AppWindow) -> bool {
 /// would be lost. An edit that is saved is none any more.
 pub(crate) fn form_is_due(ui: &AppWindow, live: &SessionSettings) -> bool {
     let Some(f) = filled(ui) else { return true };
+    if f.out.load(Ordering::SeqCst) > 0 {
+        // [`save_over`] comes back to it
+        return false;
+    }
     if ui.get_screen() == AppScreen::Settings {
-        let now = fields(live);
-        // its reply may come later; the old value typed again is an edit then
-        let mut out = f.out.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        out.retain(|k, v| now.get(k) == Some(v));
-        f.landed(&f.base(), out);
-        let base = f.base();
+        let (base, now) = (f.base(), fields(live));
         let mut landed = edits(&base.shown, &read_settings_draft(ui, &base.shown));
         landed.retain(|k, v| now.get(k) == Some(v));
-        f.landed(&base, landed);
+        f.landed(base.filling, &landed);
         if form_edited(ui) {
             return false;
         }
     }
-    f.base().from != *live
+    let base = f.base();
+    base.old || base.from != *live
+}
+
+#[cfg(test)]
+pub(crate) fn saves_out(ui: &AppWindow) -> usize {
+    filled(ui).map_or(0, |f| f.out.load(Ordering::SeqCst))
+}
+
+/// Fills the form with `live` if [`form_is_due`].
+pub(crate) fn form_follow(ui: &AppWindow, live: &SessionSettings) {
+    if form_is_due(ui, live) {
+        apply_settings_fields(ui, live);
+    }
+}
+
+/// After a save, whatever came of it: the form catches up with what was
+/// changed meanwhile.
+pub(crate) async fn save_over(w: &WalletHandle, weak: &slint::Weak<AppWindow>, draft: Draft) {
+    drop(draft);
+    if let Ok(molt_core::Reply::Session(s)) = w.execute(Command::ReadSession).await {
+        let _ = weak.upgrade_in_event_loop(move |ui| form_follow(&ui, &s.settings));
+    }
 }
 
 /// Saves the member's edits with ONE command: the engine checks all of it
@@ -362,7 +398,12 @@ pub(crate) fn form_is_due(ui: &AppWindow, live: &SessionSettings) -> bool {
 /// filled refuses the save.
 pub(crate) async fn save_draft(w: &WalletHandle, draft: &Draft) -> Result<(), molt_core::MoltError> {
     let mut saved = draft.filled.saving.lock().await;
-    if *saved > draft.nr {
+    // within a filling an earlier save moved the base; edits of another one
+    // are told apart by its own
+    let now = draft.filled.base();
+    let same = now.filling == draft.base.filling;
+    let base = if same { now } else { draft.base.clone() };
+    if same && *saved > draft.nr {
         // a later one was faster and held all of this
         return Ok(());
     }
@@ -370,7 +411,6 @@ pub(crate) async fn save_draft(w: &WalletHandle, draft: &Draft) -> Result<(), mo
         molt_core::Reply::Session(s) => fields(&s.settings),
         _ => return Err(molt_core::MoltError::Engine("no session".to_string())),
     };
-    let base = draft.filled.base();
     let edited = edits(&base.shown, &draft.settings);
     let mut patch = edited.clone();
     patch.retain(|k, v| live.get(k) != Some(v));
@@ -383,14 +423,9 @@ pub(crate) async fn save_draft(w: &WalletHandle, draft: &Draft) -> Result<(), mo
         // a save without a change is answered like any other
         patch.extend(live.get_key_value("mcp_port").map(|(k, v)| (k.clone(), v.clone())));
     }
-    draft.set_out(edited.clone());
-    let done = w.execute(Command::PatchSettings { patch: patch.into() }).await;
-    if done.is_ok() {
-        draft.filled.landed(&base, edited);
-    }
-    draft.set_out(Fields::new());
-    done?;
-    *saved = draft.nr;
+    w.execute(Command::PatchSettings { patch: patch.into() }).await?;
+    draft.filled.landed(base.filling, &edited);
+    *saved = draft.nr.max(*saved);
     Ok(())
 }
 
@@ -403,12 +438,9 @@ pub(crate) fn issue_draft(rt: &Handle, wallet: &WalletHandle, weak: &slint::Weak
     let weak = weak.clone();
     rt.spawn(async move {
         if let Err(e) = save_draft(&w, &draft).await {
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_show_toast_error(error_toast(&ui, &e));
-                }
-            });
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_show_toast_error(error_toast(&ui, &e)));
         }
+        save_over(&w, &weak, draft).await;
     });
 }
 
@@ -457,8 +489,12 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_network_index(net_index(&s.anonymity));
     ui.set_cfg_tor_mode_index(mode_index(&s.tor_mode));
     ui.set_cfg_tor_port(s.tor_port as i32);
-    let filled = Filled::of(s.clone(), read_settings_draft(ui, s));
-    FILLED.with(|c| *c.borrow_mut() = Some((ui.as_weak(), filled)));
+    let form = filled(ui).unwrap_or_else(|| {
+        let new = Arc::<Filled>::default();
+        FILLED.with(|c| *c.borrow_mut() = Some((ui.as_weak(), new.clone())));
+        new
+    });
+    form.fill(s, read_settings_draft(ui, s));
 }
 
 /// Why the checker of client texts gets nothing now; "" = it does.
