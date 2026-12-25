@@ -2660,13 +2660,13 @@ export global Strings {
     in property <string> cs-requests-of;
     in property <string> cs-jump-back;
     in property <string> cs-valid;
+    in property <string> cs-way;
     in property <string> cm-step-done;
     in property <string> cm-step-now;
     in property <string> cm-step-next;
     in property <string> cm-step-ended;
     in property <string> cm-more-hints;
     in property <string> cm-less-hints;
-    in property <string> cm-split;
     in property <string> cs-seen-note;
     in property <string> cs-ck-off;
     in property <string> cs-choose;
@@ -3258,6 +3258,7 @@ export global Consulate {
     in-out property <float> split: 0.45;
     // list, request and answer side by side where all three have room
     in-out property <bool> three-columns: true;
+    in-out property <int> selected-at; // the selected row's place on the page
     in-out property <float> split-list: 0.3;
     in-out property <float> split-request: 0.33;
     in-out property <length> answer-y;
@@ -3355,6 +3356,7 @@ export global Consulate {
     callback sort-by(string);
     callback turn(int);
     callback select(string);
+    callback step-row(int); // select the next (1) or the one before (-1)
     callback pick-version(string);
     callback show-vote(string /* on that version, "" = as shown */);
     callback compare();

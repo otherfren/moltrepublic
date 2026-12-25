@@ -2458,6 +2458,7 @@ lexicon! {
     cs_requests_of: "Show requests", "Anfragen anzeigen";
     cs_jump_back: "Previous view", "Vorherige Ansicht";
     cs_valid: "Valid", "Gültig";
+    cs_way: "Direction", "Richtung";
     cs_changed: "Changed meanwhile - nothing was sent", "Inzwischen geändert - nichts gesendet";
     cs_none_mine: "Nothing needs you right now", "Aktuell ist keine Aktion von dir nötig";
     cs_none_closed: "Nothing is closed yet", "Noch nichts abgeschlossen";
@@ -2479,7 +2480,6 @@ lexicon! {
     cm_step_ended: "ended", "beendet";
     cm_more_hints: "more", "weitere";
     cm_less_hints: "Fewer", "Weniger";
-    cm_split: "Divider", "Trenner";
     cm_propose: "Propose to the DAO", "Der DAO vorschlagen";
     cs_open_request: "Open request", "Anfrage öffnen";
     cs_open_of: "{a} of {b} open", "{a} von {b} offen";

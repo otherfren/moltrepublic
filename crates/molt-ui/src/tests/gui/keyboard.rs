@@ -33,7 +33,7 @@ fn ring(ui: &AppWindow) -> Option<(f32, f32, f32, f32)> {
 }
 
 /// The control of `role` called `label` that carries the ring.
-fn ringed(ui: &AppWindow, role: AccessibleRole, label: &str) -> bool {
+pub(super) fn ringed(ui: &AppWindow, role: AccessibleRole, label: &str) -> bool {
     let Some((x, y, w, h)) = ring(ui) else { return false };
     Handle::find_by_accessible_label(ui, label).any(|e| {
         let (p, s) = (e.absolute_position(), e.size());
@@ -41,7 +41,7 @@ fn ringed(ui: &AppWindow, role: AccessibleRole, label: &str) -> bool {
     })
 }
 
-fn tab_to(ui: &AppWindow, role: AccessibleRole, label: &str) {
+pub(super) fn tab_to(ui: &AppWindow, role: AccessibleRole, label: &str) {
     for _ in 0..80 {
         press(ui, Key::Tab);
         if ringed(ui, role, label) {

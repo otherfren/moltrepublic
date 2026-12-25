@@ -795,6 +795,16 @@ mod on_screen {
         Handle::find_by_accessible_label(ui, label).next().expect("the vote")
     }
 
+    fn buttons(ui: &AppWindow) -> Vec<Handle> {
+        i_slint_backend_testing::ElementQuery::from_root(ui)
+            .match_descendants()
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
+            .find_all()
+            .into_iter()
+            .filter(|e| e.size().width > 0.0)
+            .collect()
+    }
+
     fn sized(ui: &AppWindow, w: u32, h: u32, scale: f32) {
         let theme = ui.global::<Theme>();
         theme.set_fs_app(14.0 * scale);
@@ -847,11 +857,13 @@ mod on_screen {
             assert_eq!((g.get_selected().as_str(), g.get_version_text().as_str()), (id(1).as_str(), "the answer"), "{at}");
             assert_eq!(g.get_compose_text().as_str(), "half a sentence");
             // nothing to press ends outside its column or the window
-            let grips: Vec<f32> = of_type(&ui, "Grip").iter().map(|g| g.absolute_position().x).collect();
-            for b in of_type(&ui, "KeyButton").iter().chain(&of_type(&ui, "AppButton")) {
+            let grips = of_type(&ui, "Grip");
+            let below = grips[0].absolute_position().y;
+            let grips: Vec<f32> = grips.iter().map(|g| g.absolute_position().x).collect();
+            for b in &buttons(&ui) {
                 let (x, right) = (b.absolute_position().x, b.absolute_position().x + b.size().width);
                 let edge = grips.iter().copied().filter(|g| three && *g > x).fold(w as f32, f32::min);
-                let inside = b.absolute_position().y < of_type(&ui, "Grip")[0].absolute_position().y && three;
+                let inside = b.absolute_position().y < below && three;
                 assert!(right <= if inside { w as f32 } else { edge }, "{at}: {:?} ends at {right} of {edge}", b.accessible_label());
             }
             // the outside view opens and shuts by the mouse
@@ -915,7 +927,9 @@ mod on_screen {
             let start = at();
             for _ in 0..60 {
                 super::super::press(&ui, slint::platform::Key::Tab);
-                super::super::press(&ui, key);
+                if super::super::keyboard::ringed(&ui, i_slint_backend_testing::AccessibleRole::Slider, "Divider") {
+                    super::super::press(&ui, key);
+                }
             }
             let now = at();
             if w == 1000 {
@@ -1019,16 +1033,22 @@ mod on_screen {
         g.set_search("zzz".into());
         g.invoke_asked();
         land(&ui, only_list(list(Vec::new(), 0, 1)));
-        for _ in 0..40 {
-            super::super::press(&ui, slint::platform::Key::Tab);
-            super::super::press(&ui, slint::platform::Key::Return);
-            if g.get_search().is_empty() {
-                return;
-            }
-            // what was pressed on the way asked anew
-            land(&ui, only_list(list(Vec::new(), 0, 1)));
+        super::super::keyboard::tab_to(&ui, i_slint_backend_testing::AccessibleRole::Button, "Reset filters");
+        super::super::press(&ui, slint::platform::Key::Return);
+        assert_eq!(g.get_search().as_str(), "");
+        // the list is one stop; the arrows choose
+        land(&ui, only_list(page(0, 0)));
+        super::super::keyboard::tab_to(&ui, i_slint_backend_testing::AccessibleRole::List, "Requests");
+        super::super::press(&ui, slint::platform::Key::DownArrow);
+        assert_eq!(g.get_selected().as_str(), id(0));
+        for _ in 0..30 {
+            super::super::press(&ui, slint::platform::Key::DownArrow);
         }
-        panic!("Tab does not reach the reset");
+        settle();
+        assert_eq!(g.get_selected().as_str(), id(30));
+        assert!(shown(&ui, "#0000001e"), "scrolled along");
+        super::super::press(&ui, slint::platform::Key::UpArrow);
+        assert_eq!(g.get_selected().as_str(), id(29));
     }
 
     /// Clicking a row selects it; the vote beside the details is the window's.

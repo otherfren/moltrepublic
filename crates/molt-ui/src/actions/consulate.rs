@@ -325,6 +325,20 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
     Views { list, item, keys, failed }
 }
 
+/// The next row of the page, or the one before; the first where none is chosen.
+fn step_row(ui: &AppWindow, by: i32) {
+    let g = ui.global::<Consulate>();
+    let rows = g.get_rows();
+    let selected = g.get_selected();
+    let last = i32::try_from(rows.row_count()).unwrap_or(0) - 1;
+    let here = rows.iter().position(|r| r.id == selected).and_then(|at| i32::try_from(at).ok());
+    let at = here.map_or(0, |at| (at + by).clamp(0, last.max(0)));
+    if let Some(row) = usize::try_from(at).ok().and_then(|at| rows.row_data(at)) {
+        g.set_selected_at(at);
+        g.invoke_select(row.id);
+    }
+}
+
 /// The question the filters on screen ask. `keys` are the ids behind the key
 /// filter's entries.
 fn question(g: &Consulate<'_>, keys: &[String]) -> ListQuery {
@@ -851,6 +865,12 @@ pub(crate) fn wire_local(ui: &AppWindow) {
         if let Some(ui) = weak.upgrade() {
             with(|st| st.pick_version(&id));
             render(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_step_row(move |by| {
+        if let Some(ui) = weak.upgrade() {
+            step_row(&ui, by);
         }
     });
     let weak = ui.as_weak();

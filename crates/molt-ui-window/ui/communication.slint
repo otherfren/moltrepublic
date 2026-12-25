@@ -3,7 +3,7 @@
 // What the Consulate and Diplomacy panes share.
 
 import { Theme, Strings, ProgressStep } from "theme.slint";
-import { AppButton, ScrollHint, CodeBlock } from "components.slint";
+import { AppButton, ScrollHint, CodeBlock, GripKeys } from "components.slint";
 import { HiddenNote } from "parts.slint";
 
 export global Tone {
@@ -75,52 +75,6 @@ export component Labeled inherits VerticalLayout {
     @children
 }
 
-// An AppButton that Tab reaches and a screen reader names.
-export component KeyButton inherits Rectangle {
-    in property <string> label;
-    in property <string> emoji;
-    in property <bool> primary;
-    in property <bool> enabled: true;
-    in property <length> pad: 14px * Theme.ui-scale;
-    callback clicked();
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => {
-        if (root.enabled) {
-            root.clicked();
-        }
-    }
-    height: 34px * Theme.ui-scale;
-    keys := FocusScope {
-        focus-on-click: false;
-        enabled: root.enabled;
-        key-pressed(ev) => {
-            if (ev.text == Key.Return || ev.text == " ") {
-                root.clicked();
-                return accept;
-            }
-            reject
-        }
-    }
-    HorizontalLayout {
-        AppButton {
-            height: root.height;
-            pad: root.pad;
-            label: root.label;
-            emoji: root.emoji;
-            primary: root.primary;
-            enabled: root.enabled;
-            clicked => { root.clicked(); }
-        }
-    }
-    if keys.has-focus: Rectangle {
-        border-width: 2px;
-        border-radius: Theme.radius;
-        border-color: root.primary ? Theme.text : Theme.accent;
-    }
-}
-
 // What stands where there is nothing: why, and the way on if there is one.
 export component EmptyView inherits VerticalLayout {
     in property <string> text;
@@ -138,7 +92,7 @@ export component EmptyView inherits VerticalLayout {
     }
     if root.action != "": HorizontalLayout {
         alignment: start;
-        KeyButton {
+        AppButton {
             label: root.action;
             clicked => { root.acted(); }
         }
@@ -148,28 +102,17 @@ export component EmptyView inherits VerticalLayout {
 // The edge between two parts, moved by the mouse or the arrow keys.
 export component Grip inherits Rectangle {
     in property <bool> upright; // it moves sideways
+    in property <float> share; // where it stands, 0..1
     callback shift(length);
-    accessible-role: button;
-    accessible-label: Strings.cm-split;
     Rectangle {
         width: root.upright ? 4px : 40px;
         height: root.upright ? 40px : 4px;
         border-radius: Theme.win95 ? 0px : 2px;
-        background: ta.pressed || ta.has-hover || keys.has-focus ? Theme.accent : Theme.line;
+        background: ta.pressed || ta.has-hover ? Theme.accent : Theme.line;
     }
-    keys := FocusScope {
-        focus-on-click: false;
-        key-pressed(ev) => {
-            if (ev.text == (root.upright ? Key.LeftArrow : Key.UpArrow)) {
-                root.shift(-24px);
-                return accept;
-            }
-            if (ev.text == (root.upright ? Key.RightArrow : Key.DownArrow)) {
-                root.shift(24px);
-                return accept;
-            }
-            reject
-        }
+    GripKeys {
+        share: root.share;
+        moved(by) => { root.shift(by); }
     }
     ta := TouchArea {
         mouse-cursor: root.upright ? col-resize : row-resize;
