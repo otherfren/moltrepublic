@@ -62,7 +62,7 @@ fn choose(d: &mut Dao, chain: Builder) {
     });
 }
 
-fn renew(d: &mut Dao, gen: u32) {
+pub(super) fn renew(d: &mut Dao, gen: u32) {
     d.decide(json!({ "op": "key_init", "gen": gen, "reason": "planned" }));
     d.d.pass(400);
     d.d.pass(400);
@@ -86,7 +86,7 @@ fn reads_out(a: &mut Dao, b: &mut Dao) {
 }
 
 /// Votes on the partner's new key as the member sees it.
-fn verify(d: &mut Dao) {
+pub(super) fn verify(d: &mut Dao) {
     let c = contact(d);
     assert_eq!(c.state, ContactState::VerifyAgain);
     let new = c.new_fingerprints.last().expect("to compare").clone();

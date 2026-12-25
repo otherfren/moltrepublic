@@ -89,6 +89,12 @@ impl DaoRt {
         self.open.as_deref().and_then(usable).unwrap_or(0)
     }
 
+    /// This device lacks shares of older keys. A partner's word to such a key is
+    /// not taken in here any more.
+    pub(super) fn lacks_older(&self) -> bool {
+        self.open.as_deref().is_some_and(|o| o.lost_up_to > 0)
+    }
+
     /// After a branch choice: this key of ours can tell nobody of a new one, as
     /// its shares went by a block that is no more. A share this seat has lost by
     /// itself says nothing of the others.
@@ -168,7 +174,8 @@ struct Open {
     tx: VecDeque<DipFrame>,
     /// Frames seen of each seat in this minute.
     seen: (u64, BTreeMap<u16, u32>),
-    /// The store was lost once, with the shares up to this generation.
+    /// What this seat lacks of the shares up to this generation says nothing of
+    /// the others: its store was lost, or a key was final without it.
     lost_up_to: u32,
     /// The members chose a branch without a key this store has seen.
     displaced: bool,
@@ -442,7 +449,11 @@ impl State {
             if level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
                 // at the start all that was heard since the workspace opened counts
                 let heads = level.hears_at.map_or(0, |_| reports);
+                let away = level.hears_at.is_some();
                 *level = Level { heads, secs: level.secs, ..Level::default() };
+                if let Some(o) = self.dip.ext.open.as_mut().filter(|_| away) {
+                    o.forget_heard();
+                }
             }
             let more = level.beat.map_or(0, |at| now.saturating_sub(at));
             level.secs = level.secs.saturating_add(more);
@@ -594,6 +605,9 @@ impl State {
         let pins = Pins::new(&keys);
         // a loss alone sets both alike
         let (lost_up_to, displaced) = (keys.silent, keys.lost_to > keys.silent && keys.lost_to > newest);
+        // a key was final and this device never had it: the seat was restored
+        let without = keys.floor < newest && keys.slots.iter().all(|s| s.generation != newest);
+        let lost_up_to = lost_up_to.max(if without { newest } else { 0 });
         let Some(todo) = self.dao_env(&table, now, |env| runs.open(keys, facts.past, env)) else { return };
         #[cfg(test)]
         {
@@ -723,7 +737,11 @@ impl State {
         let new = facts.keys.iter().filter(|k| Some(k.0) >= since.map(|(gen, _)| gen) && Some(**k) != since);
         for (gen, run) in new.copied() {
             o.told.current = Some((gen, run));
+            let without = !o.runs.holds(&run);
             self.dao_step(o, now, |runs, env| runs.key_final(gen, run, env));
+            if without {
+                o.lost_up_to = o.lost_up_to.max(gen);
+            }
             if o.stale {
                 return;
             }

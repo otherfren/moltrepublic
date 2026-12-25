@@ -210,7 +210,8 @@ struct Journal {
     pending: bool,
     /// The newest final generation: no run starts at or below it.
     floor: u32,
-    /// The floor at the last loss.
+    /// The floor at the last loss, or the last key final before this device's
+    /// first.
     silent: u32,
     /// Runs up to here may have ended unremembered: `lost` ends above it.
     lost_to: u32,
@@ -737,6 +738,10 @@ impl OpenedWorkspace {
             let generation = slot.generation;
             // a kept run's key was final before the loss
             j.lost &= generation <= j.lost_to;
+            // a key was final that this device never had: it was restored
+            if !j.slots.iter().any(|s| s.is_final && s.generation < generation) && j.floor.saturating_add(1) < generation {
+                j.silent = j.silent.max(generation - 1);
+            }
             j.floor = j.floor.max(generation);
             j.end(|s| !s.is_final && s.generation <= generation);
             Ok(())

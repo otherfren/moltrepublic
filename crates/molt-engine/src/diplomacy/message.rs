@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
-    OutsideText, Purge, Said, Separate, VoidReason, WaitReason, PAGE_ROWS,
+    OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
 };
 use molt_core::ext_store::{DipContent, DipRecord, ExtText, CONTENT_MAX};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
@@ -83,7 +83,7 @@ impl State {
             return Err(refused(DiplomacyRefusal::EndedByPartner));
         }
         if self.dip_relinks(o, c) {
-            return Err(refused(DiplomacyRefusal::Relink));
+            return Err(refused(self.dip_relink_refusal()));
         }
         if !self.dip_link(o, c).active {
             return Err(refused(DiplomacyRefusal::NotActive));
@@ -224,7 +224,8 @@ impl State {
         };
         let waits = match state {
             MessageState::Settling | MessageState::Held | MessageState::Signing if self.dip_relinks(o, party.contact()) => {
-                vec![wait(WaitReason::Relink, Vec::new(), None)]
+                let sure = self.dip_checked() == StateCheck::Done;
+                vec![wait(if sure { WaitReason::Relink } else { WaitReason::Store }, Vec::new(), None)]
             }
             MessageState::Signing => self.dip_sign_wait().into_iter().collect(),
             _ => Vec::new(),

@@ -158,6 +158,18 @@ impl Desk {
         still(st);
     }
 
+    /// Seat `i` restored on another device: the chain, and an empty store of
+    /// each kind.
+    pub(super) fn new_device(&mut self, i: usize) {
+        let relays = self.seats[i].0.chain.member_relays.clone();
+        let (mut st, tmp, _) = crate::tests::stored_chain_signer(&self.b, self.names[i], &self.names);
+        st.replica.as_mut().expect("a genesis").rule_m = self.m;
+        st.chain.member_relays = relays;
+        still(&mut st);
+        finalize(&mut st);
+        self.seats[i] = (st, tmp);
+    }
+
     pub(super) fn held(&self) -> Vec<usize> {
         self.seats.iter().map(|(st, _)| st.dao_shares().len()).collect()
     }

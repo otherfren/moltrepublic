@@ -249,6 +249,13 @@ impl Sync {
         self.peers.values().filter(|p| p.met).count()
     }
 
+    /// How many of `heard` last listed nothing that this seat lacks and still
+    /// gets.
+    pub(crate) fn compared<'a>(&self, heard: impl Iterator<Item = &'a String>) -> usize {
+        let vain = |r: &Row| r.old || r.tries >= self.tries(r.mine);
+        heard.filter_map(|m| self.peers.get(m)).filter(|p| p.diff.values().all(vain)).count()
+    }
+
     /// The roots `from` listed that are not here; `None`: it listed nothing
     /// yet.
     pub(crate) fn missing(&self, from: &str) -> Option<Vec<Hash>> {
