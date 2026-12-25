@@ -218,6 +218,8 @@ export component KeyInput inherits TextInput {
     }
     // for an `init`: no change handler hears the focus it takes there
     public function grab() {
+        // the `init` that asks runs before the one above
+        root.multi = !root.single-line;
         root.focus();
         if (root.has-focus) {
             root.mine = KeyFocus.take(true, root.multi);
