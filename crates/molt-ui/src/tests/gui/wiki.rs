@@ -1992,7 +1992,7 @@ fn dropping_a_tag_row_redraws_the_rows_that_stay() {
     g.invoke_nav_open(id);
 
     let shown = |ui: &AppWindow| -> Vec<String> {
-        i_slint_backend_testing::ElementHandle::find_by_element_id(ui, "AppField::input")
+        i_slint_backend_testing::ElementHandle::find_by_element_id(ui, "Editor::input")
             .filter_map(|e| e.accessible_value().map(|v| v.to_string()))
             .filter(|v| !v.is_empty())
             .collect()
@@ -2006,7 +2006,7 @@ fn dropping_a_tag_row_redraws_the_rows_that_stay() {
 
     // REAL typing into the first row: that is what kills the one-way
     // binding, and without it this test would pass either way
-    let field = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppField::input")
+    let field = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "Editor::input")
         .find(|e| e.accessible_value().is_some_and(|v| v == "berlin"))
         .expect("the first row renders");
     click(&ui, &field);

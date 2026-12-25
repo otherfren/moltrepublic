@@ -21,19 +21,19 @@ fn dialog_window() -> (AppWindow, Shown) {
     (ui, shown)
 }
 
-/// One frame, so a freshly created dialog runs its `init`.
+/// Some frames: the dialog is made, then its inputs, then they have the focus.
 #[cfg(feature = "live-preview")]
 fn frame() {
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    for _ in 0..3 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    }
 }
 
-/// The open dialog's inputs, in visual (tree) order.
+/// The open dialog's inputs, in visual (tree) order; the screen below has
+/// none.
 #[cfg(feature = "live-preview")]
 fn inputs(ui: &AppWindow) -> Vec<i_slint_backend_testing::ElementHandle> {
-    let modal = i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "ConfirmModal")
-        .next()
-        .expect("the dialog is up");
-    modal.query_descendants().match_type_name("TextInput").find_all()
+    i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "TextInput").collect()
 }
 
 /// What the input at `i` holds (`TextInput` publishes its text as the
@@ -348,6 +348,7 @@ fn the_grant_dialog_confirms_and_cancels_on_the_keys() {
     }
     let seats: Vec<slint::SharedString> = vec!["b".into(), "c".into()];
     ui.set_vault_seats(slint::ModelRc::new(slint::VecModel::from(seats)));
+    ui.set_vt_grant_who("b".into());
     ui.set_vt_grant_open(true);
     frame();
     press(&ui, slint::platform::Key::Return);

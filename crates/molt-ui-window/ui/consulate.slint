@@ -5,7 +5,7 @@
 // as from outside, never markup or a link.
 
 import { Theme, Strings, Consulate, ConsulateRow, ConsulateKeyRow, ConsulateVersionRow, ConsulateLine } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, SortHeader, HiddenNote } from "parts.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Progress, Grip } from "communication.slint";
@@ -106,18 +106,13 @@ component Row inherits Rectangle {
     accessible-label: r.short;
     accessible-item-selected: root.selected;
     accessible-action-default => { Consulate.select(root.r.id); }
-    property <string> pressed-id;
     height: root.compact ? Cols.tall : Cols.row;
     background: root.selected ? Theme.accent-soft : ta.has-hover ? Theme.raised : transparent;
-    ta := TouchArea {
+    ta := Press {
+        target: root.r.id;
         mouse-cursor: pointer;
-        // a live update may move the rows under a held button
-        pointer-event(ev) => {
-            if (ev.kind == PointerEventKind.down) {
-                root.pressed-id = root.r.id;
-            }
-        }
-        clicked => { Consulate.select(root.pressed-id); }
+        // the row may have moved: still the one pressed
+        clicked => { Consulate.select(self.down); }
     }
     if root.compact: VerticalLayout {
         padding: 6px;
@@ -354,9 +349,10 @@ component VersionLine inherits Rectangle {
     border-width: root.v.shown ? Theme.border-w : 0px;
     border-color: Theme.accent;
     background: root.v.shown ? Theme.accent-soft : ta.has-hover ? Theme.raised : transparent;
-    ta := TouchArea {
+    ta := Press {
+        target: root.v.id;
         mouse-cursor: pointer;
-        clicked => { Consulate.pick-version(root.v.id); }
+        hit => { Consulate.pick-version(root.v.id); }
     }
     KeyStop {
         target: root.v.id;

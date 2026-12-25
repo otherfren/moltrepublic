@@ -5,7 +5,7 @@
 // from outside, never markup or a link.
 
 import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyStep, DiplomacyTalk } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Grip } from "communication.slint";
@@ -41,9 +41,10 @@ component Pick inherits Rectangle {
     accessible-item-selected: root.selected;
     accessible-action-default => { root.picked(); }
     background: root.selected ? Theme.accent-soft : ta.has-hover ? Theme.raised : transparent;
-    ta := TouchArea {
+    ta := Press {
+        target: root.key;
         mouse-cursor: pointer;
-        clicked => { root.picked(); }
+        hit => { root.picked(); }
     }
     KeyStop {
         target: root.key;

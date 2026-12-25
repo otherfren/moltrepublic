@@ -7,7 +7,7 @@ use super::*;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle as Handle};
 use slint::platform::Key;
 
-fn window(screen: AppScreen, size: (u32, u32)) -> (AppWindow, Shown) {
+pub(super) fn window(screen: AppScreen, size: (u32, u32)) -> (AppWindow, Shown) {
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().expect("headless window");
     apply_strings(&ui, 0);
@@ -19,7 +19,7 @@ fn window(screen: AppScreen, size: (u32, u32)) -> (AppWindow, Shown) {
 }
 
 /// In frames: a timer and what it changes need more than one.
-fn wait(ms: u64) {
+pub(super) fn wait(ms: u64) {
     for _ in 0..ms / 20 {
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
     }
@@ -361,7 +361,7 @@ fn control() -> slint::SharedString {
     Key::Control.into()
 }
 
-fn surface(ui: &AppWindow, key: &str, view: &str, pending: Vec<ProposalRow>) -> Rc<VecModel<ProposalRow>> {
+pub(super) fn surface(ui: &AppWindow, key: &str, view: &str, pending: Vec<ProposalRow>) -> Rc<VecModel<ProposalRow>> {
     let rows = Rc::new(VecModel::from(pending));
     ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab {
         key: key.into(),
@@ -377,12 +377,12 @@ fn surface(ui: &AppWindow, key: &str, view: &str, pending: Vec<ProposalRow>) -> 
     rows
 }
 
-fn counter() -> (Rc<std::cell::Cell<u32>>, Rc<std::cell::Cell<u32>>) {
+pub(super) fn counter() -> (Rc<std::cell::Cell<u32>>, Rc<std::cell::Cell<u32>>) {
     let c = Rc::new(std::cell::Cell::new(0));
     (c.clone(), c)
 }
 
-fn card(id: i32) -> ProposalRow {
+pub(super) fn card(id: i32) -> ProposalRow {
     ProposalRow { id, text: format!("proposal {id}").into(), threshold: 2, ..ProposalRow::default() }
 }
 
@@ -1190,12 +1190,16 @@ fn a_votes_buttons_stay_inside_a_narrow_card() {
     let (ui, _shown) = window(AppScreen::Main, (760, 800));
     apply_strings(&ui, 1);
     let row = ProposalRow { blocked: "noch nicht synchron".into(), mine: true, ..card(1) };
-    surface(&ui, "organization", "pending", vec![row]);
+    let rows = surface(&ui, "organization", "pending", vec![row.clone()]);
     let card = Handle::find_by_element_type_name(&ui, "ProposalCard").next().expect("the card");
     let right = card.absolute_position().x + card.size().width;
     assert!(card.size().width < 560.0, "{}", card.size().width);
-    for label in ["Zustimmen", "Ablehnen", "Zurückziehen", "Diskussion"] {
-        let b = Handle::find_by_accessible_label(&ui, label).find(|e| e.accessible_role() == Some(AccessibleRole::Button)).expect(label);
-        assert!(b.absolute_position().x + b.size().width <= right, "{label}");
+    for blocked in ["noch nicht synchron", "wartet auf die Freigabe des vorigen Blocks und auf den Abgleich mit allen Sitzen"] {
+        rows.set_row_data(0, ProposalRow { blocked: blocked.into(), ..row.clone() });
+        wait(100);
+        for label in ["Zustimmen", "Ablehnen", "Zurückziehen", "Diskussion"] {
+            let b = Handle::find_by_accessible_label(&ui, label).find(|e| e.accessible_role() == Some(AccessibleRole::Button)).expect(label);
+            assert!(b.absolute_position().x + b.size().width <= right, "{label}");
+        }
     }
 }

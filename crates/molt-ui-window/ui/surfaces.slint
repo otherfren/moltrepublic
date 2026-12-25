@@ -22,7 +22,7 @@
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, GripKeys, KeyInput, Sight } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, GripKeys, KeyInput, Sight } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
 // ---------------------------------------------------------------------------
@@ -391,9 +391,10 @@ component LinkRun inherits Rectangle {
         height: 1px;
         background: Theme.accent;
     }
-    lta := TouchArea {
+    lta := Press {
+        target: root.target;
         mouse-cursor: MouseCursor.pointer;
-        clicked => {
+        hit => {
             WikiState.open-link(root.target);
         }
         // the overlay is shared, so the writer marks its own bubble and
@@ -463,9 +464,10 @@ component FileRun inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    fa := TouchArea {
+    fa := Press {
+        target: root.target;
         mouse-cursor: MouseCursor.pointer;
-        clicked => {
+        hit => {
             WikiState.jump-upload(root.target);
         }
     }
@@ -582,9 +584,10 @@ component PropChip inherits Rectangle {
         color: pca.has-hover ? Theme.accent : Theme.faint;
         font-size: Theme.fs-cap;
     }
-    pca := TouchArea {
+    pca := Press {
+        target: root.label;
         mouse-cursor: MouseCursor.pointer;
-        clicked => {
+        hit => {
             root.clicked();
         }
         property <int> tip-gen;
@@ -1162,11 +1165,12 @@ component WikiTab inherits Rectangle {
                 }
             }
         }
-        tab-ta := TouchArea {
-            clicked => {
+        tab-ta := Press {
+            target: root.tab.id;
+            hit => {
                 WikiState.tab-focus(root.tab.id);
             }
-            pointer-event(ev) => {
+            pointer(ev) => {
                 // a TouchArea starves the menu area of the right click
                 if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
                     tmenu.show({ x: self.mouse-x, y: self.mouse-y });
@@ -1200,11 +1204,12 @@ component WikiTab inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                close-ta := TouchArea {
-                    clicked => {
+                close-ta := Press {
+                    target: root.tab.id;
+                    hit => {
                         WikiState.tab-close(root.tab.id);
                     }
-                    pointer-event(ev) => {
+                    pointer(ev) => {
                         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
                             tmenu.show({
                                 x: self.absolute-position.x - tmenu.absolute-position.x + self.mouse-x,
@@ -1726,9 +1731,10 @@ export component MemoryPane inherits VerticalLayout {
                                     wrap: word-wrap;
                                 }
                             }
-                            hta := TouchArea {
+                            hta := Press {
+                                target: h.path;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.open-link(h.path);
                                 }
                             }
@@ -1849,13 +1855,14 @@ export component MemoryPane inherits VerticalLayout {
                                         }
                                     }
                                 }
-                                fta := TouchArea {
+                                fta := Press {
+                                    target: r.path;
                                     mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         // a click that ended a drag is the
                                         // drop, not a fold toggle
                                         nav-scope.focus();
-                                        if (!root.drag-was) {
+                                        if (!root.drag-was && self.same()) {
                                             WikiState.nav-mark-folder(r.path);
                                             WikiState.nav-toggle-folder(r.path);
                                         }
@@ -1869,7 +1876,7 @@ export component MemoryPane inherits VerticalLayout {
                                             root.drag-to = max(0, idx + Math.floor(self.mouse-y / 28px));
                                         }
                                     }
-                                    pointer-event(ev) => {
+                                    pointer(ev) => {
                                         // the right-click MARKS the row and
                                         // opens the pane's one menu at the
                                         // pointer - the menu is built from
@@ -1913,14 +1920,15 @@ export component MemoryPane inherits VerticalLayout {
                                     height: parent.height;
                                     background: r.marked ? Theme.accent : transparent;
                                 }
-                                ta := TouchArea {
+                                ta := Press {
+                                    target: r.id;
                                     mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         // one click opens (and marks); a
                                         // click that ended a drag is the
                                         // drop, not an open
                                         nav-scope.focus();
-                                        if (!root.drag-was) {
+                                        if (!root.drag-was && self.same()) {
                                             WikiState.nav-open(r.id);
                                         }
                                         root.drag-was = false;
@@ -1933,7 +1941,7 @@ export component MemoryPane inherits VerticalLayout {
                                             root.drag-to = max(0, idx + Math.floor(self.mouse-y / 28px));
                                         }
                                     }
-                                    pointer-event(ev) => {
+                                    pointer(ev) => {
                                         // the right-click MARKS the row and
                                         // opens the pane's one menu at the
                                         // pointer - the menu is built from
@@ -2730,8 +2738,9 @@ component TaskCard inherits DragCard {
                     height: self.width;
                     colorize: Theme.dim;
                 }
-                lta := TouchArea {
-                    clicked => {
+                lta := Press {
+                    target: c.id;
+                    hit => {
                         Board.connect(c.id);
                     }
                 }
@@ -2774,8 +2783,9 @@ component TaskCard inherits DragCard {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                mta := TouchArea {
-                    clicked => {
+                mta := Press {
+                    target: c.id;
+                    hit => {
                         root.menu(c.id);
                     }
                 }
@@ -2825,7 +2835,8 @@ component JoinNode inherits Rectangle {
         }
         Rectangle { }
     }
-    TouchArea {
+    Press {
+        target: j.k;
         changed has-hover => {
             if (self.has-hover) {
                 Board.hot-join = j.k;
@@ -2833,7 +2844,7 @@ component JoinNode inherits Rectangle {
                 Board.hot-join = -1;
             }
         }
-        clicked => {
+        hit => {
             Board.guard-on = true;
             Board.open-join(j.k);
         }
@@ -2894,8 +2905,9 @@ component WaitPill inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            xta := TouchArea {
-                clicked => {
+            xta := Press {
+                target: p.id;
+                hit => {
                     root.drop(p.id);
                 }
             }
@@ -3090,9 +3102,10 @@ component PriorityRow inherits Rectangle {
         }
         TaskIcon { tone: root.c.tone; }
     }
-    hit := TouchArea {
+    hit := Press {
+        target: root.c.id;
         mouse-cursor: pointer;
-        clicked => { Board.focus-task(root.c.id); }
+        hit => { Board.focus-task(root.c.id); }
     }
 }
 
@@ -3957,9 +3970,10 @@ component DepositCard inherits Rectangle {
             wrap: word-wrap;
         }
     }
-    hit := TouchArea {
+    hit := Press {
+        target: root.d.secret-id;
         mouse-cursor: pointer;
-        clicked => { root.choose(); }
+        hit => { root.choose(); }
     }
 }
 
@@ -4583,15 +4597,16 @@ component WalletReceipt inherits Rectangle {
             reject
         }
     }
-    hit := TouchArea {
+    hit := Press {
+        target: root.tx.txid;
         enabled: !root.tx.dust;
         mouse-cursor: pointer;
-        clicked => {
+        hit => {
             // a row that already has the focus gains none
             root.picked = root.tx.txid;
             keys.focus();
         }
-        pointer-event(ev) => {
+        pointer(ev) => {
             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
                 root.menu-txid = root.tx.txid;
                 txmenu.show({ x: self.mouse-x, y: self.mouse-y });

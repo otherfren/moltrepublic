@@ -241,6 +241,25 @@ fn a_message_waits_for_a_key_that_still_stands() {
     assert_eq!(g.get_compose_text(), "more");
 }
 
+/// Left Arrow between the dialog's buttons is no Escape.
+#[cfg(feature = "live-preview")]
+#[test]
+fn left_arrow_leaves_an_answer_alone() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
+    pane::write(&ui, 3);
+    g.set_compose_text("more".into());
+    settle();
+    super::keyboard::tab_to(&ui, i_slint_backend_testing::AccessibleRole::Button, "Propose to the DAO");
+    super::press(&ui, slint::platform::Key::LeftArrow);
+    settle();
+    assert_eq!((g.get_compose(), g.get_compose_text().as_str()), (3, "more"));
+    super::press(&ui, slint::platform::Key::Escape);
+    settle();
+    assert_eq!(g.get_compose(), 0);
+}
+
 fn waiting(n: u32) -> Views {
     with_item(page(0, 0), item_row(n, ItemState::Waiting, Tile::Waiting))
 }

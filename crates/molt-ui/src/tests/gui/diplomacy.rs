@@ -1250,6 +1250,49 @@ let word = g.get_item().state;
         assert_eq!(text(), "for b");
     }
 
+    /// Undo in the message of one partner never brings back another's.
+    #[test]
+    fn undo_stays_in_the_draft_of_its_recipient() {
+        let (ui, _shown) = screen_with("inbox", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        let text = || g.get_form_text().to_string();
+        let undo = || super::super::chord(&ui, false, "z");
+        press(&ui, false, WRITE);
+        to(&ui, 1);
+        type_text(&ui, "for a");
+        undo();
+        assert_eq!(text(), "");
+        type_text(&ui, "for a");
+        to(&ui, 2);
+        undo();
+        settle();
+        undo();
+        assert_eq!(text(), "");
+        type_text(&ui, "for b");
+        undo();
+        undo();
+        assert_eq!(text(), "");
+        to(&ui, 1);
+        assert_eq!(text(), "for a");
+        undo();
+        assert_eq!(text(), "for a");
+    }
+
+    #[test]
+    fn a_mouse_press_opens_only_the_message_it_went_down_on() {
+        let (ui, _shown) = screen("inbox", 0);
+        let g = ui.global::<Diplomacy>();
+        land(&ui, mail(0, 0));
+        let row = || Handle::find_by_element_type_name(&ui, "Pick").next().expect("a row");
+        let at = super::super::button(&ui, &row(), true);
+        land(&ui, mail(100, 0));
+        super::super::button_at(&ui, at, false);
+        settle();
+        assert_eq!(g.get_selected().as_str(), "");
+        super::super::click(&ui, &row());
+        assert_eq!(g.get_selected().as_str(), hex(100));
+    }
+
     /// Written before anybody was chosen it goes along with the first choice.
     #[test]
     fn a_draft_for_nobody_yet_goes_to_the_first_choice() {

@@ -24,7 +24,7 @@ import "assets/fonts/DejaVuSansMono.ttf";
 import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
-    ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
+    ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, Editor, Press, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
 import {
     BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
@@ -3379,7 +3379,9 @@ export component AppWindow inherits Window {
         root.cw-fold = -1;
     }
 
+    changed height => { KeyFocus.window-h = self.height; }
     init => {
+        KeyFocus.window-h = self.height;
         esc.focus();
     }
 
@@ -3404,7 +3406,7 @@ export component AppWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if (event.text == Key.Escape || (event.text == Key.LeftArrow && root.any-modal-open)) {
+            if (event.text == Key.Escape) {
                 root.handle-escape();
                 return accept;
             }
@@ -3664,6 +3666,7 @@ export component AppWindow inherits Window {
                                                 // localized like the old group channel
                                                 // row it replaces
                                                 label: s.key == "chat" && v.key == "today" ? Strings.ch-group : v.name;
+                                                target: s.key + "/" + v.key;
                                                 icon: v.icon;
                                                 // exactly ONE active sub-item per surface:
                                                 // while an OPEN discussion is the chat
@@ -3721,6 +3724,7 @@ export component AppWindow inherits Window {
                                                     if !b.header: BoardRow {
                                                         label: b.label;
                                                         state: b.group;
+                                                        target: b.id;
                                                         waits: b.waits;
                                                         done: b.done;
                                                         total: b.total;
@@ -3769,6 +3773,7 @@ export component AppWindow inherits Window {
                                                 for p in s.pending: ViewRow {
                                                     label: p.text;
                                                     icon: "🗳";
+                                                    target: p.id;
                                                     // one level deeper than the view rows
                                                     // they hang under — these are the
                                                     // first sub-sub-items in this nav, so
@@ -3825,6 +3830,7 @@ export component AppWindow inherits Window {
                                             if !c.header: ViewRow {
                                                 label: c.label;
                                                 icon: c.icon;
+                                                target: c.key;
                                                 indent: c.group != "" ? 14px : 0px;
                                                 // …and a discussion row only while the log
                                                 // view shows it (Archive selected = only the
@@ -4962,8 +4968,9 @@ export component AppWindow inherits Window {
                                 background: i == root.open-selected ? Theme.raised : (rw-ta.has-hover ? Theme.panel-2 : transparent);
                                 // Row-wide touch area first, so the per-row Open
                                 // button (later in the tree) sits above it.
-                                rw-ta := TouchArea {
-                                    clicked => {
+                                rw-ta := Press {
+                                    target: w.id;
+                                    hit => {
                                         // clicking the selected row again deselects
                                         if (root.open-selected == i) {
                                             root.deselect-workspace();
@@ -6667,7 +6674,7 @@ export component AppWindow inherits Window {
                                                         if (l.id != "") {
                                                             root.mv-quote-id = l.id;
                                                             root.mv-quote-label = l.lead + ": " + l.text;
-                                                            chat-in.focus();
+                                                            chat-in.grab();
                                                         }
                                                     }
                                                     quote-jump => {
@@ -6871,7 +6878,7 @@ export component AppWindow inherits Window {
                                     // top of the row as soon as the app font
                                     // scaled the buttons past it
                                     height: min(122px * Theme.ui-scale,
-                                        max(38px * Theme.ui-scale, chat-in.preferred-height + 16px));
+                                        max(38px * Theme.ui-scale, chat-in.text-h + 16px));
                                     background: Theme.panel;
                                     border-radius: Theme.radius;
                                     border-width: Theme.border-w;
@@ -6889,7 +6896,7 @@ export component AppWindow inherits Window {
                                         color: Theme.faint;
                                         font-size: Theme.fs-body;
                                     }
-                                    chat-in := KeyInput {
+                                    chat-in := Editor {
                                         x: 12px;
                                         y: 8px;
                                         width: parent.width - 24px;
@@ -6897,11 +6904,11 @@ export component AppWindow inherits Window {
                                         // centred while it fits; a draft taller
                                         // than the capped box keeps its top, or
                                         // its first line would scroll away too
-                                        vertical-alignment: self.preferred-height <= self.height
+                                        vertical-alignment: self.text-h <= self.height
                                             ? TextVerticalAlignment.center
                                             : TextVerticalAlignment.top;
                                         text <=> root.mv-draft;
-                                        color: Theme.text;
+                                        ink: Theme.text;
                                         font-size: Theme.fs-body;
                                         font-family: "Twemoji Mozilla";
                                         single-line: false;
@@ -6913,7 +6920,7 @@ export component AppWindow inherits Window {
                                         init => {
                                             self.grab();
                                         }
-                                        key-pressed(event) => {
+                                        key(event) => {
                                             // plain Enter sends; Alt+Enter (and
                                             // Shift+Enter) fall through to the
                                             // TextInput, which inserts the break
@@ -6922,7 +6929,7 @@ export component AppWindow inherits Window {
                                                     root.send-draft();
                                                 }
                                                 // keep typing: the focus stays here
-                                                self.focus();
+                                                self.grab();
                                                 return accept;
                                             }
                                             reject
@@ -7039,7 +7046,7 @@ export component AppWindow inherits Window {
                                         clicked => {
                                             root.send-draft();
                                             // keep typing: focus returns to the box
-                                            chat-in.focus();
+                                            chat-in.grab();
                                         }
                                     }
                                 }
@@ -8301,13 +8308,13 @@ export component AppWindow inherits Window {
                                     color: Theme.faint;
                                     font-size: Theme.fs-body;
                                 }
-                                ou-filter-in := KeyInput {
+                                ou-filter-in := Editor {
                                     x: 10px;
                                     height: 100%;
                                     vertical-alignment: center;
                                     width: parent.width - 44px;
                                     text <=> root.ou-filter;
-                                    color: Theme.text;
+                                    ink: Theme.text;
                                     font-size: Theme.fs-body;
                                     single-line: true;
                                     edited => {
@@ -8686,8 +8693,9 @@ export component AppWindow inherits Window {
                                                 overflow: elide;
                                                 vertical-alignment: center;
                                             }
-                                            mlta := TouchArea {
-                                                clicked => {
+                                            mlta := Press {
+                                                target: r.seq;
+                                                hit => {
                                                     root.ml-selected = r.seq;
                                                     root.mcp-log-render();
                                                 }
@@ -10024,10 +10032,11 @@ export component AppWindow inherits Window {
                                             height: 34px * Theme.ui-scale;
                                             border-radius: Theme.win95 ? 0px : 4px;
                                             background: bkr-ta.has-hover ? Theme.raised : transparent;
-                                            bkr-ta := TouchArea {
+                                            bkr-ta := Press {
+                                                target: r.id;
                                                 // the whole orphan row is the affordance too
                                                 double-clicked => {
-                                                    if (!r.has-local && r.id != "") {
+                                                    if (self.same() && !r.has-local && r.id != "") {
                                                         root.bk-restore-arm(r.id);
                                                     }
                                                 }
@@ -10107,8 +10116,9 @@ export component AppWindow inherits Window {
                                                             horizontal-alignment: center;
                                                             vertical-alignment: center;
                                                         }
-                                                        TouchArea {
-                                                            clicked => {
+                                                        Press {
+                                                            target: r.id + (r.auto ? " on" : "");
+                                                            hit => {
                                                                 root.set-ws-backup(r.id, !r.auto);
                                                             }
                                                         }
@@ -12612,9 +12622,10 @@ export component AppWindow inherits Window {
                         color: tva.has-hover ? Theme.accent : Theme.dim;
                         font-size: Theme.fs-cap;
                     }
-                    tva := TouchArea {
+                    tva := Press {
+                        target: v;
                         mouse-cursor: MouseCursor.pointer;
-                        clicked => {
+                        hit => {
                             WikiState.tag-add(v);
                         }
                     }
@@ -12800,9 +12811,10 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            lta := TouchArea {
+                            lta := Press {
+                                target: t;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.set-link-target(t);
                                 }
                             }
@@ -12868,9 +12880,10 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            rla := TouchArea {
+                            rla := Press {
+                                target: r.key;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.link-toggle(r.key);
                                 }
                             }
@@ -13025,9 +13038,10 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                             }
-                            fpa := TouchArea {
+                            fpa := Press {
+                                target: f.checksum;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.file-pick(f.checksum);
                                     // a refusal keeps the picker up with
                                     // its reason
@@ -13200,9 +13214,10 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             overflow: elide;
                             max-width: 260px;
-                            TouchArea {
+                            Press {
+                                target: r.path;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.schema-list-open = false;
                                     WikiState.open-link(r.path);
                                 }

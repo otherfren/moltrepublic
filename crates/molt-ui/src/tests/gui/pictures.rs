@@ -482,6 +482,15 @@ fn relink(f: Frame) -> Facts {
 }
 
 /// Every picture: feature and state, and how to get there.
+/// Tab until the ring stands in the pane.
+fn into_pane(ui: &AppWindow) {
+    let reached = (0..40).any(|_| {
+        press(ui, slint::platform::Key::Tab);
+        super::keyboard::ring(ui).is_some_and(|(x, ..)| x > 260.0)
+    });
+    assert!(reached, "Tab reaches the pane");
+}
+
 type Scene = (&'static str, fn(Frame) -> Drawn);
 
 fn scenes() -> Vec<Scene> {
@@ -494,6 +503,18 @@ fn scenes() -> Vec<Scene> {
         ("consulate-active-votes", |f| {
             let drawn = Con::on(f).draw(f);
             drawn.0.global::<Consulate>().set_split(0.0);
+            settle();
+            drawn
+        }),
+        ("consulate-focus", |f| {
+            let drawn = Con::on(f).draw(f);
+            into_pane(&drawn.0);
+            settle();
+            drawn
+        }),
+        ("consulate-comparison", |f| {
+            let drawn = Con::on(f).draw(f);
+            drawn.0.global::<Consulate>().invoke_compare();
             settle();
             drawn
         }),
@@ -562,12 +583,7 @@ fn scenes() -> Vec<Scene> {
         // the ring on the first button of the pane
         ("diplomacy-focus", |f| {
             let drawn = letters(f, known(f), &Which::In, Some(0), true, &[], |_| {});
-            let reached = (0..40).any(|_| {
-                press(&drawn.0, slint::platform::Key::Tab);
-                let ring = i_slint_backend_testing::ElementHandle::find_by_element_id(&drawn.0, "KeyStop::key-ring").next();
-                ring.is_some_and(|r| r.absolute_position().x > 260.0)
-            });
-            assert!(reached, "Tab reaches the pane");
+            into_pane(&drawn.0);
             settle();
             drawn
         }),

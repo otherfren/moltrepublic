@@ -56,6 +56,7 @@ export global KeyFocus {
     in-out property <int> level;
     // any dialog is open
     in-out property <bool> modal;
+    in-out property <length> window-h;
     // in whose text a held Enter or Space goes on, 0 = nowhere
     property <int> enter-in;
     property <int> space-in;
@@ -81,6 +82,22 @@ export global KeyFocus {
         root.bottom = y + h;
         root.placed = true;
         root.pong = root.ping;
+    }
+    // each `Editor` by number: the one with the focus, 0 = none; and what
+    // one was asked last (1 focus, 2 cut, 3 copy, 4 paste)
+    in-out property <int> editor;
+    property <int> editors;
+    in-out property <int> asked;
+    out property <int> asks;
+    out property <int> act;
+    public function new-editor() -> int {
+        root.editors += 1;
+        return root.editors;
+    }
+    public function ask(who: int, what: int) {
+        root.act = what;
+        root.asks += 1;
+        root.asked = who;
     }
     // Whether this press of Enter or Space is to be swallowed: a repeat does
     // nothing but go on in the text it began in.
@@ -128,27 +145,215 @@ export component KeyScope inherits FocusScope {
 // Every text input is one of these. It does not hear why it lost the focus;
 // `Sight` tells when it went out of view with it.
 export component KeyInput inherits TextInput {
-    // what is to be seen of it, where a scroller of its own cuts it
-    in property <length> seen-y: self.absolute-position.y;
-    in property <length> seen-h: self.height;
+    in property <bool> inside; // of an `Editor`, which says where it stands
+    // instead of `edited` and `key-pressed`, which are taken
+    callback typed();
+    callback key(KeyEvent) -> EventResult;
+    // Slint keeps the undo steps when the program replaces the text, and
+    // applies them to the new one: another text's words, or a panic.
+    // `stale`: that happened, `Editor` starts over.
+    property <string> known;
+    property <bool> used;
+    out property <bool> stale: root.used && root.text != root.known;
+    // it also keeps the redo steps over an edit: only these many are good
+    property <int> undone;
+    property <int> way;
+    edited => {
+        root.known = root.text;
+        root.used = true;
+        root.undone = root.way == 0 ? 0 : root.undone + root.way;
+        root.way = 0;
+        root.typed();
+    }
+    key-pressed(ev) => {
+        root.way = 0;
+        if (ev.modifiers.control && (ev.text.to-lowercase() == "z" || ev.text == "y")) {
+            if (root.stale) {
+                return accept;
+            }
+            if (ev.modifiers.shift || ev.text == "y") {
+                if (root.undone <= 0) {
+                    return accept;
+                }
+                root.way = -1;
+            } else {
+                root.way = 1;
+            }
+        }
+        return root.key(ev);
+    }
+    key-released(ev) => {
+        root.way = 0;
+        reject
+    }
     property <int> mine;
+    // read once: the element `single-line` is bound to may be gone by then
+    property <bool> multi;
+    init => { root.multi = !root.single-line; }
     // it has the focus and does not own it yet
     property <bool> due: self.has-focus && (root.mine == 0 || root.mine != KeyFocus.owner);
     property <int> echo: root.due ? -2 - KeyFocus.owner
         : root.mine != 0 && root.mine == KeyFocus.owner ? KeyFocus.ping : -1;
     changed echo => {
         if (root.due) {
-            root.mine = KeyFocus.take(true, !root.single-line);
+            root.mine = KeyFocus.take(true, root.multi);
         }
         if (root.mine != 0 && root.mine == KeyFocus.owner) {
-            KeyFocus.here(root.absolute-position.x, root.seen-y, root.width, root.seen-h);
+            if (root.inside) {
+                KeyFocus.pong = KeyFocus.ping;
+            } else {
+                KeyFocus.here(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            }
         }
     }
     // for an `init`: no change handler hears the focus it takes there
     public function grab() {
         root.focus();
         if (root.has-focus) {
-            root.mine = KeyFocus.take(true, !root.single-line);
+            root.mine = KeyFocus.take(true, root.multi);
+        }
+    }
+}
+
+// The input of every editable text. When the program replaces the text it is
+// made anew, with the focus and the caret, but without the undo steps.
+// The input may outlive this element by a moment: its `changed` handlers and
+// what they read touch only itself and globals, or Slint panics (issue 6426).
+export component Editor inherits Rectangle {
+    in-out property <string> text;
+    in property <color> ink: Theme.text;
+    in property <length> font-size: Theme.fs-body;
+    in property <string> font-family;
+    in property <bool> single-line: true;
+    in property <TextWrap> wrap: TextWrap.no-wrap;
+    in property <TextVerticalAlignment> vertical-alignment: TextVerticalAlignment.top;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> read-only;
+    // what is to be seen of it, where a scroller cuts it
+    in property <length> seen-y: self.absolute-position.y;
+    in property <length> seen-h: self.height;
+    callback accepted();
+    callback edited();
+    callback key(KeyEvent) -> EventResult;
+    out property <bool> has-focus: root.me != 0 && KeyFocus.editor == root.me;
+    out property <length> text-h: lay.preferred-height;
+    out property <int> caret; // a BYTE offset into `text`
+    property <int> me;
+    property <int> made;
+    // the text as last typed
+    property <string> known;
+    property <bool> used;
+    function ask(act: int) {
+        if (root.me == 0) {
+            root.me = KeyFocus.new-editor();
+        }
+        KeyFocus.ask(root.me, act);
+    }
+    public function grab() { root.ask(1); }
+    public function cut() { root.ask(2); }
+    public function copy() { root.ask(3); }
+    public function paste() { root.ask(4); }
+    init => {
+        if (root.me == 0) {
+            root.me = KeyFocus.new-editor();
+        }
+    }
+    // not `changed text`: Slint hangs that on the input
+    property <bool> stale: root.used && root.text != root.known;
+    changed stale => {
+        if (root.stale) {
+            root.used = false;
+            root.made += 1;
+        }
+    }
+    property <int> echo: root.has-focus ? KeyFocus.ping : -1;
+    changed echo => {
+        if (root.has-focus) {
+            KeyFocus.here(root.absolute-position.x, root.seen-y, root.width, root.seen-h);
+        }
+    }
+
+    lay := VerticalLayout {
+        for n in [root.made]: input := KeyInput {
+            inside: true;
+            property <int> tag;
+            text <=> root.text;
+            color: root.ink;
+            font-size: root.font-size;
+            font-family: root.font-family;
+            single-line: root.single-line;
+            wrap: root.wrap;
+            vertical-alignment: root.vertical-alignment;
+            input-type: root.input-type;
+            read-only: root.read-only;
+            accepted => { root.accepted(); }
+            typed => {
+                root.known = self.text;
+                root.used = true;
+                root.edited();
+            }
+            key(ev) => { root.key(ev) }
+            cursor-position-changed(p) => { root.caret = self.cursor-position-byte-offset; }
+            changed has-focus => {
+                if (self.has-focus) {
+                    KeyFocus.editor = self.tag;
+                } else if (KeyFocus.editor == self.tag) {
+                    KeyFocus.editor = 0;
+                }
+            }
+            property <int> asks: self.tag != 0 && KeyFocus.asked == self.tag ? KeyFocus.asks : 0;
+            changed asks => {
+                if (self.asks != 0) {
+                    self.obey();
+                }
+            }
+            function obey() {
+                KeyFocus.asked = 0;
+                if (KeyFocus.act == 1) {
+                    self.grab();
+                    KeyFocus.editor = self.tag;
+                } else if (KeyFocus.act == 2) {
+                    self.cut();
+                } else if (KeyFocus.act == 3) {
+                    self.copy();
+                } else if (KeyFocus.act == 4) {
+                    self.paste();
+                }
+            }
+            init => {
+                self.tag = root.me;
+                if (KeyFocus.asked == root.me) {
+                    self.obey();
+                } else if (KeyFocus.editor == root.me) {
+                    self.set-selection-offsets(root.caret, root.caret);
+                    self.grab();
+                }
+            }
+        }
+    }
+}
+
+// A TouchArea in a row or on an id: rows are patched in place, so a click
+// counts only if `target` is still what the button went down on. Handlers of
+// its own: `hit` for `clicked`, `pointer` for `pointer-event`; a `clicked`
+// that has more to do asks `same()`.
+export component Press inherits TouchArea {
+    in property <string> target;
+    out property <string> down;
+    callback hit();
+    callback pointer(PointerEvent);
+    public pure function same() -> bool {
+        return root.down == root.target;
+    }
+    pointer-event(ev) => {
+        if (ev.kind == PointerEventKind.down) {
+            root.down = root.target;
+        }
+        root.pointer(ev);
+    }
+    clicked => {
+        if (root.same()) {
+            root.hit();
         }
     }
 }
@@ -381,9 +586,10 @@ export component AppButton inherits Rectangle {
                 root.clicked();
             }
         }
-        ta := TouchArea {
+        ta := Press {
+            target: root.target;
             enabled: root.enabled;
-            clicked => {
+            hit => {
                 root.clicked();
             }
         }
@@ -469,11 +675,11 @@ export component AppField inherits Rectangle {
             font-weight: root.hero ? 600 : 400;
             vertical-alignment: center;
         }
-        input := KeyInput {
+        input := Editor {
             width: 100%;
             height: 100%;
             text <=> root.text;
-            color: Theme.text;
+            ink: Theme.text;
             font-size: Theme.fs-body;
             vertical-alignment: center;
             single-line: true;
@@ -567,10 +773,13 @@ export component AppDropdown inherits Rectangle {
             root.open-list();
         }
     }
+    property <length> row-h: 31px * Theme.ui-scale;
+    property <length> list-h: root.model.length * root.row-h + 8px;
     pop := PopupWindow {
         x: 0;
         y: parent.height + 2px;
         width: root.width;
+        height: KeyFocus.window-h > 0px ? min(root.list-h, KeyFocus.window-h - 16px) : root.list-h;
         forward-focus: list-keys;
         list-keys := KeyScope {
             key-pressed(ev) => {
@@ -596,39 +805,53 @@ export component AppDropdown inherits Rectangle {
             border-width: Theme.border-w;
             border-color: Theme.line;
             border-radius: Theme.radius;
-            VerticalLayout {
-                padding: 4px;
-                spacing: 1px;
-                for opt[i] in root.model: Rectangle {
-                    height: 30px * Theme.ui-scale;
-                    accessible-role: list-item;
-                    accessible-label: opt;
-                    accessible-item-selected: i == root.current-index;
-                    accessible-action-default => { root.pick(i); }
-                    border-radius: Theme.win95 ? 0px : 4px;
-                    border-width: i == root.marked ? 2px : 0px;
-                    border-color: Theme.accent;
-                    background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        spacing: 6px;
-                        Text {
-                            text: opt;
-                            color: root.row-enabled(i) ? Theme.text : Theme.dim;
-                            font-size: Theme.fs-body;
-                            vertical-alignment: center;
+            fl := Flickable {
+                y: 4px;
+                height: parent.height - 8px;
+                viewport-width: self.width;
+                viewport-height: root.list-h - 8px;
+                property <int> marked: root.marked;
+                function show() {
+                    self.viewport-y = max(self.height - (self.marked + 1) * root.row-h, min(self.viewport-y, -self.marked * root.row-h));
+                }
+                changed marked => { self.show(); }
+                init => { self.show(); }
+                VerticalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    alignment: start;
+                    for opt[i] in root.model: Rectangle {
+                        height: root.row-h;
+                        accessible-role: list-item;
+                        accessible-label: opt;
+                        accessible-item-selected: i == root.current-index;
+                        accessible-action-default => { root.pick(i); }
+                        border-radius: Theme.win95 ? 0px : 4px;
+                        border-width: i == root.marked ? 2px : 0px;
+                        border-color: Theme.accent;
+                        background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 6px;
+                            Text {
+                                text: opt;
+                                color: root.row-enabled(i) ? Theme.text : Theme.dim;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.row-enabled(i) ? "" : Strings.not-implemented-yet;
+                                color: Theme.dim;
+                                font-size: Theme.fs-cap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: right;
+                            }
                         }
-                        Text {
-                            text: root.row-enabled(i) ? "" : Strings.not-implemented-yet;
-                            color: Theme.dim;
-                            font-size: Theme.fs-cap;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            horizontal-alignment: right;
+                        row-ta := Press {
+                            target: root.steady ? "" : opt;
+                            hit => { root.pick(i); }
                         }
-                    }
-                    row-ta := TouchArea {
-                        clicked => { root.pick(i); }
                     }
                 }
             }
@@ -1422,7 +1645,7 @@ export component AppArea inherits Rectangle {
     callback extra-activated();
     // the caret, so a caller can insert at the member's writing position
     // (the wiki's inline relation). A BYTE offset into `text`.
-    out property <int> cursor-byte-offset: input.cursor-position-byte-offset;
+    out property <int> cursor-byte-offset: input.caret;
     // hand the caret to the inner input (e.g. right after click-to-edit)
     public function focus-input() {
         // not from under a question that lies on top
@@ -1501,7 +1724,7 @@ export component AppArea inherits Rectangle {
                 width: parent.width - 24px;
                 height: parent.height - 16px;
                 viewport-width: self.width;
-                viewport-height: max(self.height, input.preferred-height);
+                viewport-height: max(self.height, input.text-h);
                 if root.text == "": Text {
                     width: 100%;
                     text: root.placeholder;
@@ -1509,13 +1732,13 @@ export component AppArea inherits Rectangle {
                     font-size: root.font-size;
                     wrap: word-wrap;
                 }
-                input := KeyInput {
+                input := Editor {
                     width: 100%;
                     height: fl.viewport-height;
                     seen-y: fl.absolute-position.y;
                     seen-h: fl.height;
                     text <=> root.text;
-                    color: Theme.text;
+                    ink: Theme.text;
                     font-size: root.font-size;
                     single-line: false;
                     wrap: word-wrap;
