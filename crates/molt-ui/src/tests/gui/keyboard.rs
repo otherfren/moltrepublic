@@ -26,7 +26,7 @@ fn wait(ms: u64) {
 }
 
 /// The box of the one visible focus ring.
-fn ring(ui: &AppWindow) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn ring(ui: &AppWindow) -> Option<(f32, f32, f32, f32)> {
     let all: Vec<_> = Handle::find_by_element_id(ui, "KeyStop::key-ring").collect();
     assert!(all.len() <= 1, "one focus, one ring");
     all.first().map(|r| (r.absolute_position().x, r.absolute_position().y, r.size().width, r.size().height))
@@ -1086,6 +1086,28 @@ fn scroll(ui: &AppWindow, at: (f32, f32), dy: f32) {
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: dy });
     wait(600);
+}
+
+/// Slint scrolls to what Tab reaches.
+#[test]
+fn tab_brings_the_focused_control_into_view() {
+    let (ui, _shown) = window(AppScreen::Settings, (1000, 420));
+    let mut scrolled = false;
+    for tab in 0..11 {
+        ui.set_set_tab(tab);
+        wait(100);
+        let field = Handle::find_by_element_type_name(&ui, "AppField").next();
+        let top = |f: &Handle| f.absolute_position().y;
+        let before = field.as_ref().map(top);
+        for _ in 0..40 {
+            press(&ui, Key::Tab);
+            if let Some((_, y, _, h)) = ring(&ui) {
+                assert!(y >= 0.0 && y + h <= 421.0, "tab {tab}: {y} {h}");
+            }
+            scrolled |= field.as_ref().map(top) != before;
+        }
+    }
+    assert!(scrolled, "a tab longer than the window");
 }
 
 /// Slint drops the focus of an element out of view, and the key with it.

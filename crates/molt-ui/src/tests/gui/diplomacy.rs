@@ -941,6 +941,31 @@ mod on_screen {
         settle();
     }
 
+    /// The step changes under the finger: Enter does not press what it became.
+    #[test]
+    fn a_changed_step_under_the_focus_takes_no_key() {
+        let mut f = facts(vec![], vec![], vec![]);
+        if let Some(b) = f.book.as_mut() {
+            (b.key, b.own_fingerprint, b.card) = (None, None, false);
+        }
+        let (ui, _shown) = screen_with("inbox", 0, f);
+        land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
+        let g = ui.global::<Diplomacy>();
+        let taken = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let t = taken.clone();
+        g.on_step(move |act| t.borrow_mut().push(act.to_string()));
+        super::super::keyboard::tab_to(&ui, i_slint_backend_testing::AccessibleRole::Button, "Create key…");
+        super::super::press(&ui, slint::platform::Key::Return);
+        assert_eq!(taken.borrow().len(), 1, "the button works");
+        let steps = g.get_steps();
+        let row = steps.row_data(0).expect("a step");
+        steps.set_row_data(0, crate::DiplomacyStep { act: "other".into(), ..row });
+        super::super::press(&ui, slint::platform::Key::Return);
+        settle();
+        super::super::press(&ui, slint::platform::Key::Return);
+        assert_eq!(taken.borrow().len(), 1, "{:?}", taken.borrow());
+    }
+
     #[test]
     fn an_empty_dao_is_led_to_its_first_partner() {
         let mut f = facts(vec![], vec![], vec![]);
@@ -976,12 +1001,11 @@ mod on_screen {
         assert!(shown(&ui, "bob · offline"));
         // a link either way; the address book has the buttons of its own
         let ready = facts(vec![], vec![], vec![profile()]);
-        // a KeyButton counts twice: itself and its label
-        for (view, n) in [("inbox", 2), ("contacts", 1)] {
+        for view in ["inbox", "contacts"] {
             let (ui, _shown) = screen_with(view, 0, ready.clone());
             land(&ui, Views { list: Some(page(vec![], 0, 1)), ..Views::default() });
             for b in ["Create link - works once", "Import link"] {
-                assert_eq!(Handle::find_by_accessible_label(&ui, b).count(), n, "{view} {b}");
+                assert_eq!(Handle::find_by_accessible_label(&ui, b).filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)).count(), 1, "{view} {b}");
             }
             press(&ui, false, "Import link");
             let g = ui.global::<Diplomacy>();
@@ -2357,12 +2381,14 @@ let word = g.get_item().state;
         land(&ui, mail(0, 0));
         // the search field stands before the list
         press(&ui, false, "Search");
+        let row = Handle::find_by_element_type_name(&ui, "Pick").next().expect("a row").absolute_position();
         let mut tabs = 0;
-        while g.get_selected().is_empty() && tabs < 10 {
+        while !super::super::keyboard::ring(&ui).is_some_and(|(x, y, ..)| (x, y) == (row.x, row.y)) {
+            assert!(tabs < 20, "Tab never reaches the list");
             key(slint::platform::Key::Tab);
-            key(slint::platform::Key::Return);
             tabs += 1;
         }
+        key(slint::platform::Key::Return);
         assert_eq!(g.get_selected().as_str(), hex(0));
         g.invoke_select("".into());
         press(&ui, false, "Search");
