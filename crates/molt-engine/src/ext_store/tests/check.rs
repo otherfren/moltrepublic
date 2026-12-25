@@ -451,10 +451,11 @@ fn the_log_names_the_surface_that_released() {
             w.set_up("a");
             let id = w.marked("a", 1);
             w.run(3);
-            for done in [World::again as fn(&mut World, &str, Caller, &str) -> _, World::release] {
+            for again in [true, false] {
                 let item = w.next("a").expect("one");
                 w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
-                done(&mut w, "a", caller, &id).expect("done");
+                let done = if again { w.again("a", caller, &id) } else { w.release("a", caller, &id) };
+                done.expect("done");
             }
             let log = String::from_utf8(std::mem::take(&mut *out.lock().expect("lock"))).expect("utf8");
             for word in ["asked_again", "released"] {

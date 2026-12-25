@@ -594,6 +594,16 @@ fn check_of(l: &Lexicon, c: &Checked, id: &str, outgoing: bool) -> DiplomacyChec
     }
 }
 
+/// The same of a partner's name and description; nothing is said of them with
+/// the check off.
+fn check_of_words(l: &Lexicon, c: &Checked) -> DiplomacyCheck {
+    let mut row = check_of(l, c, "", false);
+    if c.check.is_none() {
+        row.line = Default::default();
+    }
+    row
+}
+
 /// The start of a message, one line.
 pub(crate) fn start_of(m: &MessageView) -> String {
     let (text, json) = parts(m);
@@ -1126,7 +1136,7 @@ impl DiplomacyUi {
 
     fn contact_row(&self, l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
         let (state, tone) = standing(l, c);
-        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone, check: check_of(l, &c.precheck, "", false) }
+        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone, check: check_of_words(l, &c.precheck) }
     }
 
     /// The conversations, the last one spoken in first.
@@ -1638,7 +1648,7 @@ fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
         name: one_line(&d.external.name).into(),
         state: l.dp_c_new.into(),
         tone: 1,
-        check: check_of(l, &d.precheck, "", false),
+        check: check_of_words(l, &d.precheck),
     }
 }
 

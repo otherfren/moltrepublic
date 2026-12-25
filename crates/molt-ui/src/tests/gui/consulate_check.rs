@@ -260,7 +260,7 @@ fn the_agent_tab_says_what_the_check_is_and_what_is_missing() {
     assert!(!texts(&ui).contains(&"Check command".to_string()));
     ui.global::<Consulate>().set_offered(true);
     let all = texts(&ui).join("\n");
-    for part in ["until the check says OK", "its own key and no tools", "never the agent itself", "no guarantee", "messages of other DAOs"] {
+    for part in ["until the check says OK", "its own key and no tools", "never the agent itself", "no guarantee", "partners' messages"] {
         assert!(all.contains(part), "{part}");
     }
     let mut sv = SessionView { check_status: "not_set_up".to_string(), check_test: "OK".to_string(), ..SessionView::default() };
