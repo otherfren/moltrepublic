@@ -3,7 +3,7 @@
 // What the Consulate and Diplomacy panes share.
 
 import { Theme } from "theme.slint";
-import { ScrollHint, CodeBlock } from "components.slint";
+import { AppButton, ScrollHint, CodeBlock } from "components.slint";
 import { HiddenNote } from "parts.slint";
 
 export global Tone {
@@ -71,4 +71,74 @@ export component Labeled inherits VerticalLayout {
         font-size: Theme.fs-cap;
     }
     @children
+}
+
+// An AppButton that Tab reaches and a screen reader names.
+export component KeyButton inherits Rectangle {
+    in property <string> label;
+    in property <string> emoji;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <length> pad: 14px * Theme.ui-scale;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    height: 34px * Theme.ui-scale;
+    keys := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        AppButton {
+            height: root.height;
+            pad: root.pad;
+            label: root.label;
+            emoji: root.emoji;
+            primary: root.primary;
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
+        border-radius: Theme.radius;
+        border-color: root.primary ? Theme.text : Theme.accent;
+    }
+}
+
+// What stands where there is nothing: why, and the way on if there is one.
+export component EmptyView inherits VerticalLayout {
+    in property <string> text;
+    in property <string> action;
+    callback acted();
+    padding: 12px;
+    spacing: 8px;
+    alignment: start;
+    Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+    if root.action != "": HorizontalLayout {
+        alignment: start;
+        KeyButton {
+            label: root.action;
+            clicked => { root.acted(); }
+        }
+    }
 }
