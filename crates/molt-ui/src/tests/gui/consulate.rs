@@ -531,7 +531,8 @@ mod on_screen {
             Views { keys: Some(keys()), ..with_item(v, item_row(1, ItemState::Waiting, Tile::Waiting)) }
         };
         land(&ui, views(false));
-        assert_eq!(Handle::find_by_accessible_label(&ui, "Not synchronised").filter(|e| e.size().height > 0.0).count(), 2, "both rows of buttons");
+        assert_eq!(Handle::find_by_accessible_label(&ui, "Not synchronised").filter(|e| e.size().height > 0.0).count(), 2, "at the request and at its vote");
+        assert!(text(&ui, "Not synchronised - voting paused"), "under the title");
         land(&ui, views(true));
         assert!(g.get_send_note().is_empty() && g.get_act_note().is_empty());
         let mut b = bundle(0, "w");
@@ -613,7 +614,8 @@ mod on_screen {
         super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Compare").next().expect("compare"));
         settle();
         assert!(text(&ui, "- the answer") && text(&ui, "+ another"));
-        assert!(!shown(&ui, "Approve") && !shown(&ui, "Decline"));
+        let g = ui.global::<Consulate>();
+        assert_eq!(g.get_cards().row_count() + g.get_own_cards().row_count(), 0, "also none out of view");
         super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Show: Answer 2").next().expect("the whole"));
         settle();
         assert!(text(&ui, "another"));
@@ -809,6 +811,7 @@ mod on_screen {
     fn full() -> Views {
         let mut v = two(false);
         let i = v.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item");
+        i.row.check = Some(molt_core::check::CheckState::Rejected);
         i.text = Some("Donaudampfschifffahrtsgesellschaft ".repeat(40));
         i.versions[1].json = Some(format!("{{\"key\":\"{}\",\"n\":[1,2,3]}}", "x".repeat(400)));
         v

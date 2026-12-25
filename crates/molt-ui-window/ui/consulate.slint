@@ -295,7 +295,20 @@ component Column inherits Rectangle {
     }
 }
 
+component CheckAgain inherits KeyButton {
+    label: Strings.cs-check-again;
+    enabled: !Consulate.busy;
+    clicked => { Consulate.check-again(); }
+}
+
+component ReleaseText inherits KeyButton {
+    label: Strings.cs-release-btn;
+    enabled: !Consulate.busy;
+    clicked => { Consulate.ask-release(); }
+}
+
 component RequestColumn inherits Column {
+    in property <bool> tight; // no room for two buttons in a row
     title: Consulate.item.outgoing ? Strings.cs-message : Strings.cs-request;
     if !Consulate.item.outgoing: Banner {
         text: Strings.cs-outside;
@@ -308,19 +321,19 @@ component RequestColumn inherits Column {
         font-weight: 600;
         wrap: word-wrap;
     }
-    if Consulate.item.may-release: HorizontalLayout {
+    if Consulate.item.may-release && !root.tight: HorizontalLayout {
         alignment: start;
         spacing: 8px;
-        if Consulate.item.may-check-again: KeyButton {
-            label: Strings.cs-check-again;
-            enabled: !Consulate.busy;
-            clicked => { Consulate.check-again(); }
-        }
-        KeyButton {
-            label: Strings.cs-release-btn;
-            enabled: !Consulate.busy;
-            clicked => { Consulate.ask-release(); }
-        }
+        if Consulate.item.may-check-again: CheckAgain { }
+        ReleaseText { }
+    }
+    if Consulate.item.may-release && root.tight && Consulate.item.may-check-again: HorizontalLayout {
+        alignment: start;
+        CheckAgain { }
+    }
+    if Consulate.item.may-release && root.tight: HorizontalLayout {
+        alignment: start;
+        ReleaseText { }
     }
     if Consulate.via != "": VaultNote { text: Consulate.via; }
     if Consulate.about != "": VaultNote { text: Consulate.about; }
@@ -735,6 +748,7 @@ component Details inherits VerticalLayout {
         property <length> half: (root.room - 10px) / 2;
         height: max(left.preferred-height, right.preferred-height);
         left := RequestColumn {
+            tight: parent.half < 460px * Theme.ui-scale;
             x: 0px;
             y: 0px;
             width: parent.half;
@@ -751,7 +765,7 @@ component Details inherits VerticalLayout {
             withdraw(id) => { root.withdraw(id); }
         }
     }
-    if !root.wide || Consulate.item.outgoing: RequestColumn { }
+    if !root.wide || Consulate.item.outgoing: RequestColumn { tight: root.room < 460px * Theme.ui-scale; }
     if !root.apart && (!root.wide || Consulate.item.outgoing): AnswerSide {
         bottom: root.bottom;
         approve(id) => { root.approve(id); }
@@ -774,7 +788,6 @@ component RequestsView inherits VerticalLayout {
             alignment: center;
             PaneHeader { glyph: "📨"; title: Strings.cs-title-requests; mock: false; }
         }
-        if Consulate.send-note != "": Reason { text: Consulate.send-note; }
         VerticalLayout {
             alignment: center;
             KeyButton {
@@ -784,8 +797,9 @@ component RequestsView inherits VerticalLayout {
             }
         }
     }
-    if Consulate.mode == 2: Banner { text: Strings.cs-paused-note; }
-    if !Consulate.synced: Banner { text: Strings.cs-unsynced; }
+    if Consulate.send-note != "": Banner {
+        text: !Consulate.synced ? Strings.cs-unsynced : Consulate.mode == 2 ? Strings.cs-paused-note : Consulate.send-note;
+    }
     if Consulate.jumped != "": HorizontalLayout {
         spacing: 8px;
         alignment: start;
@@ -905,7 +919,9 @@ component RequestsView inherits VerticalLayout {
         changed compact => {
             Consulate.list-y = Consulate.list-y * (area.compact ? Cols.tall / Cols.row : Cols.row / Cols.tall);
         }
-        property <length> list-h: area.top-h(Consulate.split * (area.height - area.grip));
+        // nothing to open below: the way out of an empty list has the room
+        property <bool> bare: Consulate.empty != 0 && Consulate.selected == "";
+        property <length> list-h: area.bare ? area.height : area.top-h(Consulate.split * (area.height - area.grip));
         Rectangle {
             x: 0px;
             y: 0px;
@@ -1037,7 +1053,7 @@ component RequestsView inherits VerticalLayout {
                 }
             }
         }
-        if !area.three: Grip {
+        if !area.three && !area.bare: Grip {
             x: 0px;
             y: area.list-h;
             width: parent.width;
@@ -1056,7 +1072,7 @@ component RequestsView inherits VerticalLayout {
             x: area.three ? area.request-x : 0px;
             y: area.three ? 0px : area.list-h + area.grip;
             width: area.apart ? area.request-w : parent.width - self.x;
-            height: parent.height - self.y;
+            height: max(0px, parent.height - self.y);
             background: Theme.panel;
             border-radius: Theme.win95 ? 0px : 8px;
             border-width: Theme.border-w;

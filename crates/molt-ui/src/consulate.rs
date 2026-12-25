@@ -656,7 +656,7 @@ impl ConsulateUi {
 
     fn open_cards(&self, blocked: &str, of: impl Fn(&CardView) -> bool) -> Vec<ProposalRowData> {
         let Some(item) = self.item.as_ref().filter(|_| self.pair.is_none()) else { return Vec::new() };
-        let blocked = if self.synced() { blocked } else { self.lex().cs_unsynced };
+        let blocked = if self.synced() { blocked } else { self.lex().cs_not_synced };
         let open = item.cards.iter().filter(|c| c.state == ProposalState::Proposed && of(c));
         open.filter_map(|c| self.pending_of(c.id))
             .cloned()

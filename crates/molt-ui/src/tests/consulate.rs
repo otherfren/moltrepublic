@@ -258,7 +258,7 @@ fn the_cards_are_those_of_the_shown_version() {
     let mut behind = list(Vec::new(), 0, 1);
     behind.synced = false;
     st.list = Some(behind);
-    assert!(st.cards().iter().chain(&st.own_cards()).all(|c| c.blocked == "Not synchronised - voting paused"));
+    assert!(st.cards().iter().chain(&st.own_cards()).all(|c| c.blocked == "Not synchronised"));
 }
 
 #[test]
