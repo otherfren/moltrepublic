@@ -599,7 +599,13 @@ Sample data:
   [report.pdf]                         [Versions]  [External preview]
 ```
 
-- **Statistics.** Four clickable tiles filter the list; a second click clears.
+- **Views.** "All" opens first. "For me" holds what this seat can do: its vote
+  is missing, a check was rejected or failed and may be repeated or released,
+  no answer is up for a vote. "Closed" holds done, discarded and ended ones.
+  Each view keeps its own choice of status or category; search, key and
+  direction count in all three. The counts are the engine's (`ListView.picks`).
+- **Statistics.** Four clickable tiles filter "All"; a second click clears. In
+  a very low window the list of states beside the search stands in for them.
   Counts cover all pages within retention. Search and key filter affect them,
   the status filter does not. A request counts once. "Discarded" counts only
   discard decisions; withdrawn ones are filterable and in no tile, their number
@@ -612,16 +618,38 @@ Sample data:
   status filter and the category do not. An MCP caller searches no withheld
   text, so no count tells of one.
 - **List.** Header click sorts. Filter, search and sort apply before paging. The
-  splitter moves; list and details scroll separately.
+  dividers move by mouse and arrow keys; the parts scroll separately. A narrow
+  list has two lines per request.
+- **Missing data** is never shown as nothing: loading, not readable (with a
+  retry), not synchronised, no hits (with a reset that keeps the order), and
+  only then the empty view and its next step. A failed refresh keeps the rows
+  and says they are old.
+- **Side by side.** Where list, request and answer each have their least width
+  (310, 370 and 464 px at normal font size, growing with it) they stand in
+  three columns, else the details lie below the list. Selection, version, draft
+  and scroll position survive the change. A message the DAO sent has no answer
+  column. `Consulate.three-columns` in `theme.slint` turns it off.
+- **Keys and requests.** A key's card leads to its requests, by the whole key
+  id; a request leads to its key's card. "Previous view" restores filters,
+  order, page, selection and scroll. Each republic comes back as it was left,
+  until the program ends.
 - **Live updates** keep the selection by request id and move neither focus nor
-  scroll position. A new proposal does not replace the version being voted on.
+  scroll position. A new proposal does not replace the version being voted on,
+  and a version chosen by hand stays. A vote counts only on the card it was
+  pressed on; cards that take another's place rest for half a second.
 - **Details** show request and answer with text, JSON and files, drafts clearly
   apart from released answers. Open requests without one offer "Propose answer".
   The external preview shows only status and the released or proposed version.
+  Above them the way (received, decision, release, pickup) and what is
+  waited for, the most urgent first.
+- **Versions** are a list with kind, author, state and whether this seat's vote
+  is missing; a choice brings its vote. Votes on no version stand apart. Two
+  versions can be compared line by line, text and JSON apart; no vote is
+  offered meanwhile. A long comparison is cut and says so.
 - **Discussion and vote** show the exact proposal, votes with reasons and the
   threshold. "Back to list" and Esc restore filter, sort, page, scroll,
   selection and focus; if the request left the filter, a short note says why.
-- **States to show:** not synchronised (voting paused), threshold unreachable,
+- **States to show:** not synchronised (voting paused), seats online and needed,
   files pending, file not available, expired, paused.
 
 ## Acceptance scenarios

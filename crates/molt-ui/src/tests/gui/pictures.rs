@@ -300,7 +300,7 @@ impl Con {
             drawn.0.global::<Consulate>().invoke_select(r.id.as_str().into());
         }
         let list = ListView { synced: self.synced, ..listed(self.rows) };
-        cpane::land(&drawn.0, &cpane::ask(), crate::consulate::Views { list: Some(list), item: item.map(Ok), keys: Some(keys(f, self.keys)), ..Default::default() });
+        cpane::land(&drawn.0, &cpane::ask(), crate::consulate::Views { list: Some(list), item: item.map(Ok), keys: Some(keys(f, self.keys)), failed: Default::default() });
         settle();
         drawn
     }
