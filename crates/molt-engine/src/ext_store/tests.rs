@@ -35,6 +35,7 @@ mod check_life;
 mod check_turns;
 mod life;
 mod messages;
+mod outbox;
 mod repair;
 mod size;
 

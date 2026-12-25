@@ -8,6 +8,7 @@
 //! the Consulate, and the driver below runs any book that states its [`Rules`].
 
 pub(crate) mod consulate;
+pub(crate) mod outbox;
 pub(crate) mod shelf;
 pub(crate) mod sync;
 
@@ -27,6 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use self::consulate::{refusal, Consulate, Life};
+use self::outbox::{Outbox, OUTBOX_MAX};
 use self::shelf::{RootLife, Shelf, StoreRecord};
 use self::sync::{Mine, Sync, SUMMARY_MIN_SECS, SUMMARY_SECS};
 use crate::consulate::client::Calls;
@@ -45,8 +47,6 @@ const YIELD_SECS: u64 = 5;
 const CONGESTED_SECS: u64 = 10;
 /// Slots of the control queue left to everybody else.
 const QUEUE_RESERVE: usize = 24;
-/// Own records waiting to go out; a summary repairs what falls off.
-const OUTBOX_MAX: usize = 1_024;
 /// This many first marks go before one own record that waits.
 const MARKS_FIRST: u8 = 3;
 /// Record bytes that go to the disk without waiting.
@@ -188,10 +188,10 @@ pub(crate) struct Open<B: Rules = Consulate> {
     refused: BTreeMap<Hash, u64>,
     /// The same for want of room, by the seat they came from.
     full: BTreeMap<(Hash, String), u64>,
-    /// Own records to broadcast, and the step that makes each durable.
-    outbox: VecDeque<(Hash, u64)>,
-    /// The same for the first marks on others' requests, and how many went
-    /// in a row.
+    /// Own records to broadcast.
+    outbox: Outbox,
+    /// The first marks on others' requests with the step that makes each
+    /// durable, and how many went in a row.
     marks: VecDeque<(Hash, u64)>,
     marks_run: u8,
     /// The step on its way to the disk.
@@ -244,7 +244,7 @@ impl<B: Rules> Open<B> {
             touched: BTreeSet::new(),
             refused: BTreeMap::new(),
             full: BTreeMap::new(),
-            outbox: VecDeque::new(),
+            outbox: Outbox::default(),
             marks: VecDeque::new(),
             marks_run: 0,
             writing: None,
@@ -280,10 +280,8 @@ impl<B: Rules> Open<B> {
 
     /// Queues an own record for the peers.
     pub(crate) fn broadcast(&mut self, hash: Hash) {
-        self.outbox.push_back((hash, self.shelf.stamp()));
-        if self.outbox.len() > OUTBOX_MAX {
-            self.outbox.pop_front();
-        }
+        let Some((root, client)) = self.shelf.line_of(&hash) else { return };
+        self.outbox.push(client, root, (hash, self.shelf.stamp()));
     }
 
     /// Queues a first mark: a client waits for it.
@@ -297,14 +295,14 @@ impl<B: Rules> Open<B> {
     /// The next own record to go out. What others hear of must survive a
     /// crash here.
     fn next_own(&mut self) -> Option<Hash> {
-        let durable = |q: &VecDeque<(Hash, u64)>| q.front().is_some_and(|(_, step)| self.shelf.is_durable(*step));
-        let (mark, own) = (durable(&self.marks), durable(&self.outbox));
+        let durable = |step: u64| self.shelf.is_durable(step);
+        let (mark, own) = (self.marks.front().is_some_and(|(_, step)| durable(*step)), self.outbox.is_ready(durable));
         if mark && (self.marks_run < MARKS_FIRST || !own) {
             self.marks_run = self.marks_run.saturating_add(1);
             return self.marks.pop_front().map(|(hash, _)| hash);
         }
         self.marks_run = 0;
-        if own { self.outbox.pop_front().map(|(hash, _)| hash) } else { None }
+        self.outbox.pop(durable)
     }
 
     fn note(&mut self, now: u64, from: &str, why: &str) {

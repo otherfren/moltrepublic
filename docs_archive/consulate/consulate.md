@@ -183,6 +183,9 @@ The DAO may combine the votes.
 2. **Intake.** The instance stores and distributes the request. The
    acknowledgement means "stored here", not accepted by the DAO; "replicated"
    once another seat holds everything.
+   On the way to the other seats the API keys take turns, record by record; what
+   the DAO itself has to say, and a withdrawal, gets every second turn
+   (`engine/ext_store/outbox.rs`).
 3. **Discuss** in the request thread and propose an approach or an answer.
 4. **Work** on the answer.
 5. **Decide** on a fixed version including JSON and files; a change makes a new

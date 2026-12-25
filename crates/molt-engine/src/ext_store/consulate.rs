@@ -97,6 +97,10 @@ impl StoreRecord for ExtRecord {
         }
     }
 
+    fn is_a_clients(&self) -> bool {
+        matches!(self, Self::Request(_) | Self::Intake(_))
+    }
+
     fn beats(&self, other: &Self) -> bool {
         match (self, other) {
             // the same request signed again after a renewal

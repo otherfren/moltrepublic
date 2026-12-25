@@ -76,6 +76,11 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     fn room(&self, _payer: &str) -> Room {
         Room::All
     }
+    /// A client brings it in and may bring many: it goes out in turns by the
+    /// root's group.
+    fn is_a_clients(&self) -> bool {
+        false
+    }
     /// The seat that vouches with it for having the root in; its slot is
     /// that seat's.
     fn opener(&self) -> Option<&str>;
@@ -541,6 +546,14 @@ where
 
     pub(crate) fn tomb_under(&self, half: &[u8; 16]) -> Option<&Tomb<K>> {
         under(&self.tombs, half).map(|(_, t)| t)
+    }
+
+    /// The root of a held record, and the client it waits in line with.
+    pub(crate) fn line_of(&self, hash: &Hash) -> Option<(Hash, Option<&str>)> {
+        let id = self.names.get(hash)?;
+        let root = self.roots.get(id)?;
+        let held = root.records().find(|h| h.hash == *hash)?;
+        Some((*id, held.rec.is_a_clients().then_some(root.group.as_str())))
     }
 
     /// Whether a record of this hash is here.
