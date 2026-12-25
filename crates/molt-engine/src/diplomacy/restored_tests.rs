@@ -257,10 +257,53 @@ fn a_new_contact_of_a_restored_seat_is_certain() {
     }
 }
 
-/// A seat that missed the partner's answer gives its share of the old key up
-/// with the renewal. The others hold theirs and tell the partner.
+/// The partner's answer is still to come from the others: this seat keeps its
+/// share of the old key, which signs what tells the partner of the new one.
 #[test]
-fn a_share_given_up_too_early_is_no_lost_connection() {
+fn a_share_stays_while_contacts_are_compared() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    a.pass(1_000);
+    a.d.lossy = vec![2];
+    connect(&mut a, &mut b);
+    talk(&mut a, &mut b, 2);
+    assert_eq!((contact_at(&a, 0).state, said_of(&a, 2)), (ContactState::Active, (ContactState::WaitingPartner, StateCheck::Done)), "no list since");
+    renew(&mut a, 2);
+    assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3]);
+    a.d.lossy.clear();
+    assert_eq!(watch(&mut a, 2_000).last(), Some(&(ContactState::Active, StateCheck::Done)));
+    assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3], "the partner still needs it");
+}
+
+/// Nobody needs the old key, but no seat hears the lists of enough others: its
+/// share holds nothing up, goes once they compared, and with the chain at once.
+#[test]
+fn an_unneeded_share_goes_once_compared() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.d.mute = vec![0, 1, 2];
+    a.d.reopen();
+    renew(&mut a, 2);
+    let held = |a: &Dao, gens: &[u32]| a.d.slots().iter().all(|s| s.iter().map(|(gen, _)| *gen).eq(gens.iter().copied()));
+    assert!(held(&a, &[1, 2]), "{:?}", a.d.slots());
+    assert_eq!((a.d.held(), a.d.waiting()), (vec![2; 3], vec![]));
+    a.d.reopen();
+    a.pass(60);
+    assert!(held(&a, &[1, 2]), "over a restart too: {:?}", a.d.slots());
+    renew(&mut a, 3);
+    assert!(held(&a, &[2, 3]), "the chain names the first no more: {:?}", a.d.slots());
+    a.d.mute.clear();
+    a.pass(1_000);
+    assert!(held(&a, &[3]), "{:?}", a.d.slots());
+    assert!(a.d.seats.iter().all(|(st, _)| st.dao.key().map(|(gen, _)| gen) == Some(3)));
+}
+
+/// Asked for in vain, the partner's answer proves nothing either: a seat that
+/// knows of the contact keeps its share, and tells the partner like the others.
+#[test]
+fn a_share_outlives_an_answer_asked_for_in_vain() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
@@ -269,12 +312,15 @@ fn a_share_given_up_too_early_is_no_lost_connection() {
     connect(&mut a, &mut b);
     talk(&mut a, &mut b, 6);
     assert_eq!((contact_at(&a, 0).state, contact_at(&a, 2).state), (ContactState::Active, ContactState::WaitingPartner));
+    let seen = watch(&mut a, 8_000);
+    assert_eq!(seen.last(), Some(&(ContactState::WaitingPartner, StateCheck::Done)));
     renew(&mut a, 2);
-    assert_eq!((a.d.slots()[0].len(), &a.d.slots()[2]), (2, &vec![(2, true)]), "it gave its share up");
+    a.pass(8_000);
+    assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3]);
     a.d.lossy.clear();
     let seen = watch(&mut a, 7_000);
     ends_nothing(&seen);
-    assert_eq!(seen.last(), Some(&(ContactState::Active, StateCheck::Unknown)));
+    assert_eq!(seen.last(), Some(&(ContactState::Active, StateCheck::Done)));
     assert_eq!(said_of(&a, 0), (ContactState::Active, StateCheck::Done));
 }
 

@@ -810,7 +810,8 @@ fn the_old_share_goes_with_the_last_handover() {
         let record = a.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2);
         let record = record.expect("put up").payload.clone();
         a.decide(record);
-        a.pass(60);
+        // the others list what they hold
+        a.pass(1_000);
         let old = usize::from(partner);
         assert_eq!(a.d.held(), [1 + old; 3]);
         if let Some(c) = a.view().contacts.first().map(|c| c.peer.clone()) {
@@ -819,7 +820,7 @@ fn the_old_share_goes_with_the_last_handover() {
             // the partner may still get the notice, with the key it knows
             assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3]);
             a.d.now += 31 * 86_400;
-            a.pass(120);
+            a.pass(1_000);
             // whatever else of the partner has left the store
             for _ in 0..2 {
                 assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);

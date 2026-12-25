@@ -277,7 +277,9 @@ released like a message (1.4).
   compares the new key's number and votes; until then the connection goes on with the
   old key.
 - **How long an old key speaks.** Ours stays for links still open and partners
-  that have not answered, 30 days at most; then both end visibly. A link made with
+  that have not answered, 30 days at most; then both end visibly. A seat erases its
+  share as no longer needed only once enough others listed what they hold since and it compared that (`done`); what the
+  chain or a branch choice takes goes at once. A link made with
   the old key after the change is refused. A partner's old key counts for 14 days
   from our first confirmation to its new one, after that only for what our DAO
   signed a receipt for.
