@@ -83,14 +83,16 @@ pub fn write(dump: &Dump) -> io::Result<Written> {
 }
 
 /// Share a written archive into the group chat through the actor's own
-/// `ShareFile`: the share's id, or why it did not start.
+/// `ShareFile`, in `workspace`, for which it was redacted: the share's id, or
+/// why it did not start.
 pub(crate) async fn share(
     tx: &tokio::sync::mpsc::Sender<crate::Envelope>,
     path: &str,
+    workspace: molt_core::WorkspaceId,
 ) -> (Option<molt_core::MessageId>, String) {
     let (reply, answer) = tokio::sync::oneshot::channel();
     let cmd = molt_core::Command::ShareFile { path: path.to_string(), channel: molt_core::ChannelRef::Group };
-    if tx.send(crate::Envelope::internal(cmd, reply)).await.is_err() {
+    if tx.send(crate::Envelope::internal_in(workspace, cmd, reply)).await.is_err() {
         return (None, "the engine is shutting down".to_string());
     }
     match answer.await {

@@ -413,6 +413,7 @@ impl crate::State {
         // taken LAST: every refusal above is answered by the actor loop
         let reply = self.deferred_reply.take().ok_or_else(|| MoltError::Engine("no reply channel".to_string()))?;
         tracing::info!(secret_id = %secret_id, "vault: re-seal");
+        let workspace = self.session.active_workspace.clone();
         tokio::spawn(async move {
             let text = match storage.load_vault_payload(&secret_id).await {
                 Some(file) => reseal_text(&dep, &rid, &seed, &file),
@@ -421,7 +422,8 @@ impl crate::State {
             match text {
                 Ok(text) => {
                     let cmd = Command::VaultSeal { name: dep.name, kind: dep.kind, text };
-                    let _ = cmd_tx.send(crate::Envelope::internal(cmd, reply)).await;
+                    // the text must not end up in another republic's vault
+                    let _ = cmd_tx.send(crate::Envelope::internal_in(workspace, cmd, reply)).await;
                 }
                 Err(e) => {
                     let _ = reply.send(Err(e));
