@@ -12,3 +12,12 @@
 - An outside review of the DAO key is recommended; it is no condition for
   shipping.
 - Whether partners should be told of a pause or a switch-off.
+- Store sync, both books, with very many records a peer lists and nobody
+  supplies. Neither loses a record that others hold and serve.
+  - The first catch-up ends only when every such record has used up its tries at
+    the same time, and each regains them after an hour. At 128 at once and 45
+    seconds each, about 10,000 are too many. Rule: what was asked in vain stays
+    so for the catch-up too.
+  - After a comparison, repeats start from the lowest hash. From about 400 on
+    the last ones may never be asked for again, also once somebody has them.
+    Rule: the one asked longest ago comes first.

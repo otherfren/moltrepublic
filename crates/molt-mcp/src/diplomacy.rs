@@ -468,6 +468,14 @@ mod tests {
             let l = logged(tool, &json!({}), &reply);
             assert!(!l.contains("zebra") && l.contains("nonce"), "{tool} {l}");
         }
+        // the generic tool, which the engine refuses there
+        let refused: Result<String, String> = Err(format!("use the diplomacy commands, not {t}"));
+        for (surface, kept) in [("diplomacy", false), ("consulate", false), ("memory", true)] {
+            let args = json!({ "surface": surface, "payload": { "op": "add_note", "title": t } });
+            let e = crate::call_log::entry(Scope::Seat, "propose", &args, crate::call_log::Ended::Done(&refused), 1);
+            assert_eq!(e.args.contains("zebra"), kept, "{e:?}");
+            assert!(kept || !e.answer.expect("an error").contains("zebra") && !e.short.contains("zebra") && e.args.contains(surface));
+        }
         let page = json!({ "reply": "wiki_document", "props": { "name": "a page", "peer": "b" } });
         assert!(logged("wiki_get", &json!({}), &page).contains("a page"));
     }

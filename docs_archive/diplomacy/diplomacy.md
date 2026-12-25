@@ -294,7 +294,9 @@ released like a message (1.4).
   seat started or was five minutes without a relay: the lists of min(m, n-1)
   others, a new one each, with every difference here or asked for six times in vain; a level chain
   (one seat's claim of a longer one counts for ten minutes); a final key block; and
-  a key store that is read and up to date. Until then it is `running`, and a message
+  a key store that is read and up to date. A question no relay took was not asked, a
+  record the disk or the store turned away was not received, and an older list ends the
+  comparison with that seat until its next. Until then it is `running`, and a message
   is refused as "store behind". It ends by itself, also with a record nobody gives,
   though that can take an hour or two; a seat alone stays at `running`.
 - **What a seat cannot know is `unknown`.** It lacks its share of the key the partner

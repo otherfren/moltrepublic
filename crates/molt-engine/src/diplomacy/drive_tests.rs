@@ -54,6 +54,8 @@ pub(super) struct Desk {
     pub(super) away: Vec<usize>,
     /// Seats that hear what the others hold and get none of it.
     pub(super) lossy: Vec<usize>,
+    /// Seats whose store frames no relay takes.
+    pub(super) mute: Vec<usize>,
 }
 
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
@@ -82,7 +84,7 @@ impl Desk {
                 (st, tmp)
             })
             .collect();
-        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new(), away: Vec::new(), lossy: Vec::new() };
+        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new(), away: Vec::new(), lossy: Vec::new(), mute: Vec::new() };
         d.pass(1);
         d
     }
@@ -143,6 +145,10 @@ impl Desk {
                 }
             }
             let frames = self.seats[from].0.dip.ext.sent.replace(Vec::new()).unwrap_or_default();
+            if self.mute.contains(&from) {
+                self.seats[from].0.dip.ext.failed += u64::try_from(frames.len()).expect("few");
+                continue;
+            }
             for frame in frames {
                 for to in (0..self.seats.len()).filter(|to| *to != from && on(to)) {
                     if lossy.contains(&to) && !matches!(ExtFrame::from_frame(&frame), Ok(ExtFrame::Summary { .. })) {

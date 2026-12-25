@@ -436,6 +436,12 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
         collect_strings(body, &mut found);
         *body = Value::String(REDACTED.to_string());
     }
+    // its own commands say what may be kept
+    let own = ["diplomacy", "consulate"].iter().any(|s| args.get("surface").and_then(Value::as_str) == Some(s));
+    if let (true, Some(payload)) = (tool == "propose" && own, args.get_mut("payload")) {
+        collect_strings(payload, &mut found);
+        *payload = Value::String(REDACTED.to_string());
+    }
     let def = crate::tools().into_iter().find(|t| t.name == tool);
     // whoever steers the checker could write a text into any of it, and digest
     // and length let a guess at a withheld text be tried
