@@ -35,7 +35,7 @@ const UNDECIDED_SECS: u64 = 86_400;
 /// New messages of one partner in a day.
 const DAY_MESSAGES: usize = 60;
 /// A clock this much ahead is taken.
-const SKEW_SECS: u64 = 3_600;
+pub(super) const SKEW_SECS: u64 = 3_600;
 /// How long a partner's other text under an id is held: until every seat had
 /// the chance to see both.
 const RIVAL_SECS: u64 = 3_600;

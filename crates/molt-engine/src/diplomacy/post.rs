@@ -382,7 +382,7 @@ impl State {
     /// The running clock, at a height that leaves room for what was before
     /// the start.
     pub(super) fn dip_running(&self) -> u64 {
-        self.passed_secs().saturating_add(1 << 40)
+        self.ext_clock()
     }
 
     /// The seats heard lately, this one among them.

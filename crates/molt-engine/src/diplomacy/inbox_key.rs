@@ -27,6 +27,8 @@ pub(super) const KEEP_SECS: u64 = 21 * 86_400;
 const STEP_SECS: u64 = 60;
 /// A clock this much ahead may open the next period.
 const SKEW_SECS: u64 = 3_600;
+/// No card made by now works longer.
+pub(super) const CARD_MAX_SECS: u64 = PERIOD_SECS + KEEP_SECS + SKEW_SECS;
 /// Secrets one seat may draw in a period: 255 seats leave half of it free.
 const PER_SEAT: usize = 8;
 

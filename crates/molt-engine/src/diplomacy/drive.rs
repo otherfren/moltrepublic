@@ -750,6 +750,7 @@ impl State {
     /// share is gone for good, so this seat's own view is not enough: enough
     /// others must have listed what they hold since it came to that view.
     fn dao_unneeded(&mut self) -> Option<u32> {
+        self.dip_note_key();
         let gen = self.dao.key().map(|(gen, _)| gen)?;
         if self.dip_owes_handover(gen) {
             self.dao.unneeded = None;

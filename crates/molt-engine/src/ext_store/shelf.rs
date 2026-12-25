@@ -317,6 +317,10 @@ pub(crate) struct Meta {
     /// By proposal, how long a decision has stood here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) stood: BTreeMap<u64, Stood>,
+    /// The DAO's key, and since when this seat has known it for the current
+    /// one. Without it, as in an older or a lost store, that starts now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_since: Option<(String, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

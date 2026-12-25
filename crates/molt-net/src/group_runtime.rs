@@ -58,8 +58,13 @@ const LIVE_SKEW_SECS: u64 = 120;
 const CONTROL_QUEUE: usize = 64;
 /// How many of them may be bulk ([`GroupHandle::publish_bulk`]).
 const BULK_QUEUED: usize = 8;
+/// A bulk frame's place, and who waits to hear that a relay took it.
+struct Bulk {
+    _place: tokio::sync::OwnedSemaphorePermit,
+    taken: tokio::sync::oneshot::Sender<()>,
+}
 /// A control frame, with its place when it is bulk.
-type Control = (Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>);
+type Control = (Vec<u8>, Option<Bulk>);
 
 /// Re-offer rounds after a runtime start that go out even to peers the
 /// engine calls silent: a fresh node's stamps come from its last session,
@@ -670,7 +675,7 @@ impl GroupHandle {
         self.queue_control(frame, None)
     }
 
-    fn queue_control(&self, frame: Vec<u8>, bulk: Option<tokio::sync::OwnedSemaphorePermit>) -> bool {
+    fn queue_control(&self, frame: Vec<u8>, bulk: Option<Bulk>) -> bool {
         if self.muted() {
             tracing::debug!("muted - control frame dropped");
             return false;
@@ -684,8 +689,13 @@ impl GroupHandle {
 
     /// The same for a sender of many: at most [`BULK_QUEUED`] of its frames
     /// wait or are on their way, so a slow relay shows before more follow.
-    pub fn publish_bulk(&self, frame: Vec<u8>) -> bool {
-        self.bulk.clone().try_acquire_owned().is_ok_and(|place| self.queue_control(frame, Some(place)))
+    /// `None`: not queued. The receiver hears once a relay took this frame, and
+    /// is closed if none did, also when the runtime ends first.
+    #[must_use]
+    pub fn publish_bulk(&self, frame: Vec<u8>) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let place = self.bulk.clone().try_acquire_owned().ok()?;
+        let (taken, hears) = tokio::sync::oneshot::channel();
+        self.queue_control(frame, Some(Bulk { _place: place, taken })).then_some(hears)
     }
 
     /// How many bulk frames may follow now.
@@ -1304,7 +1314,7 @@ async fn control_loop(
 ) {
     loop {
         // a bulk frame keeps its place until a relay took it
-        let (plaintext, _place) = tokio::select! {
+        let (plaintext, bulk) = tokio::select! {
             got = rx.recv() => match got {
                 Some(c) => c,
                 None => return, // the handle is gone
@@ -1325,6 +1335,8 @@ async fn control_loop(
         if let Err(e) = channel.publish_frame(&frame.exporter, &frame.ciphertext).await {
             failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tracing::warn!(error = %e, "publishing a control frame failed");
+        } else if let Some(bulk) = bulk {
+            let _ = bulk.taken.send(());
         }
     }
 }
@@ -7722,18 +7734,22 @@ mod tests {
     async fn bulk_frames_leave_the_queue_to_others() {
         let Trio { walter, petra, _keep, .. } = trio(Duration::from_millis(50), Duration::from_millis(200)).await;
         // one thread: nothing leaves the queue before the next await
-        for _ in 0..BULK_QUEUED {
-            assert!(walter.publish_bulk(b"x".to_vec()));
-        }
+        let taken: Vec<_> = (0..BULK_QUEUED).map(|_| walter.publish_bulk(b"x".to_vec()).expect("a place")).collect();
         assert_eq!(walter.bulk_room(), 0);
-        assert!(!walter.publish_bulk(b"x".to_vec()), "a ninth waits");
+        assert!(walter.publish_bulk(b"x".to_vec()).is_none(), "a ninth waits");
         assert!(walter.publish_control(b"y".to_vec()), "nobody else is limited");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while walter.bulk_room() < BULK_QUEUED {
             assert!(tokio::time::Instant::now() < deadline, "room {}", walter.bulk_room());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        for t in taken {
+            assert_eq!(t.await, Ok(()), "a relay took it");
+        }
+        let left = walter.publish_bulk(b"z".to_vec()).expect("a place");
+        walter.withdraw();
         walter.shutdown().await;
+        assert!(left.await.is_err(), "it ended with its runtime");
         petra.shutdown().await;
     }
 
