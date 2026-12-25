@@ -30,7 +30,9 @@ component Actions inherits HorizontalLayout {
 
 // A list's row: a click, Tab and Return choose it, and it scrolls into view.
 component Pick inherits Rectangle {
+    in property <string> key; // what it chooses
     in property <string> name;
+    property <string> held; // the one the focus was given to
     in property <bool> selected;
     in property <length> room; // the list's height on screen
     in-out property <length> at; // its scroll position
@@ -48,12 +50,15 @@ component Pick inherits Rectangle {
         focus-on-click: false;
         key-pressed(ev) => {
             if (ev.text == Key.Return || ev.text == " ") {
-                root.picked();
+                if (root.held == root.key) {
+                    root.picked();
+                }
                 return accept;
             }
             reject
         }
         changed has-focus => {
+            root.held = root.key;
             if (self.has-focus && root.y + root.at < 0px) {
                 root.at = -root.y;
             } else if (self.has-focus && root.y + root.height + root.at > root.room) {
@@ -61,7 +66,7 @@ component Pick inherits Rectangle {
             }
         }
     }
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && root.held == root.key: Rectangle {
         border-width: 2px;
         border-color: Theme.accent;
     }
@@ -122,6 +127,7 @@ component Said inherits Text {
 component Row inherits Pick {
     in property <DiplomacyRow> r;
     in property <bool> two; // lines, where the columns do not fit
+    key: r.id;
     name: r.partner + ", " + r.at;
     height: Diplomacy.row-h;
     if !root.two: HorizontalLayout {
@@ -550,6 +556,7 @@ component MessagesPane inherits VerticalLayout {
 
 component BookRow inherits Pick {
     in property <DiplomacyContactRow> c;
+    key: c.id;
     name: c.name;
     height: Cols.row;
     HorizontalLayout {
@@ -963,6 +970,7 @@ component BookPane inherits VerticalLayout {
 
 component TalkRow inherits Pick {
     in property <DiplomacyTalk> t;
+    key: t.id;
     name: t.name;
     height: 52px * Theme.ui-scale;
     VerticalLayout {
