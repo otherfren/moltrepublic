@@ -1274,13 +1274,24 @@ mod on_screen {
                 sized(&ui, *w, 900, scale);
                 of_type(&ui, "Grip").len() == 2
             });
-            let w = narrow.expect("three columns") as f32;
-            let left = of_type(&ui, "Grip").iter().map(|g| g.absolute_position().x).fold(0.0, f32::max);
-            for label in ["Vergleich beenden", "Anzeigen: Antwort 13", "Anzeigen: Antwort 14"] {
-                let e = Handle::find_by_accessible_label(&ui, label).find(|e| e.size().width > 0.0).unwrap_or_else(|| panic!("{label} at {w}"));
-                let (x, right) = (e.absolute_position().x, e.absolute_position().x + e.size().width);
-                assert!(x > left && right <= w, "{label} ends at {right} of {w}");
-            }
+            let narrow = narrow.expect("three columns");
+            // beside each other as soon as there is room
+            let at = |label: &str| {
+                let found = Handle::find_by_accessible_label(&ui, label).find(|e| e.size().width > 0.0);
+                found.unwrap_or_else(|| panic!("{label} from {narrow}")).absolute_position()
+            };
+            let rows: Vec<bool> = (narrow..narrow + 1100).step_by(200).map(|w| {
+                sized(&ui, w, 900, scale);
+                let w = w as f32;
+                let left = of_type(&ui, "Grip").iter().map(|g| g.absolute_position().x).fold(0.0, f32::max);
+                for label in ["Vergleich beenden", "Anzeigen: Antwort 13", "Anzeigen: Antwort 14"] {
+                    let e = Handle::find_by_accessible_label(&ui, label).find(|e| e.size().width > 0.0).unwrap_or_else(|| panic!("{label} at {w}"));
+                    let (x, right) = (e.absolute_position().x, e.absolute_position().x + e.size().width);
+                    assert!(x > left && right <= w, "{label} ends at {right} of {w}");
+                }
+                at("Vergleich beenden").y == at("Anzeigen: Antwort 14").y
+            }).collect();
+            assert!(!rows[0] && rows[5], "{rows:?}");
         }
     }
 

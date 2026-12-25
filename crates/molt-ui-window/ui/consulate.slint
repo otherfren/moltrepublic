@@ -410,6 +410,9 @@ component ShowWhole inherits HorizontalLayout {
 
 // Two versions, for reading only: no vote stands beside them.
 component CompareColumn inherits Column {
+    in property <length> room;
+    // three labels with their padding, and the gaps
+    property <bool> one-row: root.room >= end-w.preferred-width + one-w.preferred-width + two-w.preferred-width + 84px * Theme.ui-scale + 32px;
     title: Strings.cs-compare;
     AppDropdown {
         height: 32px * Theme.ui-scale;
@@ -425,16 +428,30 @@ component CompareColumn inherits Column {
         current-index <=> Consulate.cmp-b;
         changed(i) => { Consulate.compare-with(1, i); }
     }
-    HorizontalLayout {
-        alignment: start;
-        AppButton {
-            label: Strings.cs-compare-end;
-            clicked => { Consulate.close-compare(); }
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            AppButton {
+                label: Strings.cs-compare-end;
+                clicked => { Consulate.close-compare(); }
+            }
+            // the whole of each, as it was written
+            if root.one-row: ShowWhole { v: Consulate.cmp-one; }
+            if root.one-row: ShowWhole { v: Consulate.cmp-two; }
+            // how long the three are, whether they stand here or below
+            Rectangle {
+                width: 0px;
+                clip: true;
+                end-w := Text { text: Strings.cs-compare-end; font-size: Theme.fs-body; font-weight: 700; wrap: no-wrap; }
+                one-w := Text { text: Strings.cs-show + ": " + Consulate.cmp-one.name; font-size: Theme.fs-body; font-weight: 700; wrap: no-wrap; }
+                two-w := Text { text: Strings.cs-show + ": " + Consulate.cmp-two.name; font-size: Theme.fs-body; font-weight: 700; wrap: no-wrap; }
+            }
         }
+        if !root.one-row: ShowWhole { v: Consulate.cmp-one; }
+        if !root.one-row: ShowWhole { v: Consulate.cmp-two; }
     }
-    // the whole of each, as it was written
-    ShowWhole { v: Consulate.cmp-one; }
-    ShowWhole { v: Consulate.cmp-two; }
     if Consulate.cmp-loading: Banner { text: Strings.cs-loading; font-size: Theme.fs-cap; }
     if !Consulate.cmp-loading && Consulate.cmp-same: VaultNote { text: Strings.cs-same; }
     if Consulate.cmp-cut: Banner { text: Strings.cs-cut; font-size: Theme.fs-cap; }
@@ -687,6 +704,7 @@ component Head inherits VerticalLayout {
 
 // The answer side by itself, with the votes on it.
 component AnswerSide inherits VerticalLayout {
+    in property <length> room;
     in property <length> bottom;
     in property <bool> apart;
     callback approve(int);
@@ -695,7 +713,7 @@ component AnswerSide inherits VerticalLayout {
     alignment: start;
     spacing: 10px;
     if !Consulate.item.outgoing && !Consulate.comparing: AnswerColumn { }
-    if !Consulate.item.outgoing && Consulate.comparing: CompareColumn { }
+    if !Consulate.item.outgoing && Consulate.comparing: CompareColumn { room: root.room; }
     Votes {
         bottom: root.bottom;
         apart: root.apart;
@@ -739,6 +757,7 @@ component Details inherits VerticalLayout {
             x: parent.half + 10px;
             y: 0px;
             width: parent.half;
+            room: parent.half;
             height: self.preferred-height;
             bottom: root.bottom;
             approve(id) => { root.approve(id); }
@@ -748,6 +767,7 @@ component Details inherits VerticalLayout {
     }
     if !root.wide || Consulate.item.outgoing: RequestColumn { tight: root.room < 460px * Theme.ui-scale; }
     if !root.apart && (!root.wide || Consulate.item.outgoing): AnswerSide {
+        room: root.room;
         bottom: root.bottom;
         approve(id) => { root.approve(id); }
         decline(id) => { root.decline(id); }
@@ -1132,6 +1152,7 @@ component RequestsView inherits VerticalLayout {
                 pad: 10px;
                 AnswerSide {
                     apart: true;
+                    room: area.width - area.request-x - area.request-w - area.grip - 20px;
                     bottom: area.absolute-position.y + area.height;
                     approve(id) => { root.approve(id); }
                     decline(id) => { root.decline(id); }
