@@ -541,6 +541,19 @@ fn scenes() -> Vec<Scene> {
             partners(f, facts, "")
         }),
         ("diplomacy-active-inbox", |f| letters(f, known(f), &Which::In, Some(0), true, &[], |_| {})),
+        // the ring on the first button of the pane
+        ("diplomacy-focus", |f| {
+            let drawn = letters(f, known(f), &Which::In, Some(0), true, &[], |_| {});
+            for _ in 0..12 {
+                press(&drawn.0, slint::platform::Key::Tab);
+                let ring = i_slint_backend_testing::ElementHandle::find_by_element_id(&drawn.0, "KeyStop::key-ring").next();
+                if ring.is_some_and(|r| r.absolute_position().x > 260.0) {
+                    break;
+                }
+            }
+            settle();
+            drawn
+        }),
         ("diplomacy-active-outbox", |f| letters(f, known(f), &Which::Out, Some(0), true, &[], |_| {})),
         ("diplomacy-active-outbox-late", |f| letters(f, known(f), &Which::Out, Some(2), true, &[], |_| {})),
         ("diplomacy-active-history", |f| letters(f, known(f), &Which::Both, Some(0), true, &[], |_| {})),

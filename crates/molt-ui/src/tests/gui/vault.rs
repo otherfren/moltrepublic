@@ -647,7 +647,7 @@ fn the_cards_render_with_their_actions() {
     let _shown = vault_screen(&ui, "secrets");
     assert_eq!(H::find_by_element_type_name(&ui, "DepositCard").count(), 3);
     assert_eq!(H::find_by_accessible_label(&ui, "Read").count(), 0, "first deposit has no grant");
-    assert_eq!(H::find_by_accessible_label(&ui, "Grant").count(), 1, "actions belong to the selection");
+    assert_eq!(H::find_by_accessible_label(&ui, "Grant").filter(|e| e.type_name().is_some_and(|t| t == "Text")).count(), 1, "actions belong to the selection");
 }
 
 #[test]
@@ -1016,7 +1016,7 @@ fn overview_vault_scopes_grants_and_session_reads_to_selection() {
         click(&ui, &row);
     };
     select("two");
-    assert_eq!(H::find_by_accessible_label(&ui, "Read").count(), 1);
+    assert_eq!(H::find_by_accessible_label(&ui, "Read").filter(|e| e.type_name().is_some_and(|t| t == "Text")).count(), 1);
     assert_eq!(H::find_by_element_type_name(&ui, "GrantCard").count(), 1);
     assert_eq!(H::find_by_element_type_name(&ui, "UnsealedCard").count(), 1);
     select("one");

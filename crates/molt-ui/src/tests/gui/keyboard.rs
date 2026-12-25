@@ -129,7 +129,8 @@ fn a_disabled_button_is_skipped() {
 #[test]
 fn tab_never_leaves_an_open_dialog() {
     let (ui, _shown) = main_nav();
-    let open: [(&str, fn(&AppWindow, bool)); 4] = [
+    type Raise = fn(&AppWindow, bool);
+    let open: [(&str, Raise); 4] = [
         ("quit", AppWindow::set_confirm_quit_open),
         ("backup", AppWindow::set_backup_modal_open),
         ("export", AppWindow::set_mem_export_open),
