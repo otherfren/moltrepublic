@@ -25,6 +25,7 @@ pub(super) fn route(method: &Method, path: &str) -> Result<Route, Miss> {
         ["", "v1", "queue"] => ("GET", Route::Ask(ExternalAsk::Queue)),
         ["", "v1", "queue", r, "confirm"] => ("POST", Route::Ask(ExternalAsk::Confirm { id: id(r) })),
         ["", "v1", "messages", r] => ("GET", Route::Ask(ExternalAsk::Message { id: id(r) })),
+        ["", "v1", "capabilities"] => ("GET", Route::Ask(ExternalAsk::Capabilities)),
         _ => return Err(Miss::Path),
     };
     if method.as_str() == allow { Ok(route) } else { Err(Miss::Method(allow)) }

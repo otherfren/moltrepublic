@@ -194,6 +194,37 @@ A rejected or failed text shows "Release" and, while the request is open, "Check
 again". To do without the check, switch it off: agents then read what strangers
 write.
 
+## 6. Look at every node that reads
+
+Each node checks for itself, and no node knows how another is set up. Do this on
+every node whose agents read requests:
+
+1. "Test check" in the window, or `test_check`, says OK or REJECTED.
+2. With an API key and REST open on that node, ask it. Versions newer than v0.2.1
+   answer:
+
+   ```
+   curl -sH "Authorization: Bearer $API_KEY" http://127.0.0.1:4050/v1/capabilities
+   ```
+
+   `withholding_enforced` must be `true`: it alone says whether unchecked text is held
+   back. `configured` should be `true` if the node starts the checker itself. After
+   step 1 `last_observed_run` is `ok`.
+3. Without REST there, look at `read_session`: `settings.consulate_check` is
+   `true` and `check_status` is `ready`.
+4. Send an invented request and ask the node's agent for it at once: until the
+   check is done it gets `withheld: true` and no text.
+
+| Answer | Meaning |
+|---|---|
+| `withholding_enforced: false` | switched off here: agents read everything |
+| `configured: false` | the node starts no checker itself; only one that connects on its own can let a text pass |
+| `last_observed_run: unavailable` | the last run gave no word: [below](#when-it-does-not-work) |
+| `last_observed_run: unknown` | no run since the DAO was opened or the check was changed |
+| error `not_found` (over MCP: unknown tool) | an older version: unknown |
+
+A good answer of one node is no statement about the DAO.
+
 ## The better setup: another user
 
 Run the program as a user of its own, here `molt-check`. Then moltd's user, and
