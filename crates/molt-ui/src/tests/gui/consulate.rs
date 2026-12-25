@@ -56,6 +56,7 @@ pub(super) fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
     pane::wire_local(&ui);
     // each test its own state, whichever thread it gets
     pane::apply(&ui, &bundle(lang, "other"));
+    pane::with(|st| st.places.clear());
     pane::apply(&ui, &bundle(lang, "w"));
     let shown = show_headless(&ui);
     settle();
@@ -397,7 +398,8 @@ mod on_screen {
         ui.window().set_size(slint::PhysicalSize::new(1000, 900));
         ui.global::<Consulate>().invoke_select(id(1).into());
         land(&ui, with_item(page(0, 0), item_row(1, ItemState::Vote, Tile::Discussion)));
-        for label in ["Antwort vorschlagen…", "Vorgehen vorschlagen…", "Verwerfen vorschlagen…", "Nachtrag vorschlagen…", "Außenansicht", "Meine Stimme fehlt"] {
+        click(&ui, "Weitere Aktionen");
+        for label in ["Antwort vorschlagen…", "Vorgehen vorschlagen…", "Verwerfen vorschlagen…", "Nachtrag vorschlagen…", "Außenansicht", "Für mich 9", "Abgeschlossen 50", "Weitere Aktionen"] {
             let e = Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}"));
             let right = e.absolute_position().x + e.size().width;
             assert!(right <= 1000.0, "{label} ends at {right}");
@@ -574,11 +576,363 @@ mod on_screen {
         let (a, b) = (voted.clone(), voted.clone());
         ui.on_approve(move |id| a.borrow_mut().push(id));
         ui.on_decline(move |id| b.borrow_mut().push(id));
-        let mut b = bundle(0, "w");
+        let mut b = bundle(pane::with(|st| st.lang), "w");
         let card = |id| ProposalRowData { id, text: "Answer".into(), threshold: 2, ..Default::default() };
         b.surfaces[0].pending = vec![card(5), card(6)];
         pane::apply(ui, &b);
         voted
+    }
+
+    #[test]
+    fn a_version_is_chosen_from_the_list_and_brings_its_vote() {
+        let (ui, _shown) = screen("requests", 0);
+        let voted = voting(&ui);
+        ui.global::<Consulate>().invoke_select(id(1).into());
+        land(&ui, two(false));
+        let line = |name: &str| {
+            let name = name.to_string();
+            Handle::find_by_element_type_name(&ui, "VersionLine").find(|e| e.accessible_label().is_some_and(|l| l.starts_with(&name))).expect("the version")
+        };
+        assert!(line("Answer 2").accessible_label().is_some_and(|l| l.contains("My vote missing")));
+        super::super::click(&ui, &line("Answer 2"));
+        settle();
+        assert_eq!(ui.global::<Consulate>().get_version_text().as_str(), "another");
+        super::super::click(&ui, &to_the_vote(&ui, "Approve"));
+        assert_eq!(*voted.borrow(), [6]);
+        // it stays through an update
+        land(&ui, two(false));
+        assert_eq!(ui.global::<Consulate>().get_version_text().as_str(), "another");
+    }
+
+    #[test]
+    fn a_comparison_offers_no_vote_and_leads_to_each_text() {
+        let (ui, _shown) = screen("requests", 0);
+        voting(&ui);
+        ui.global::<Consulate>().invoke_select(id(1).into());
+        land(&ui, two(false));
+        super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Compare").next().expect("compare"));
+        settle();
+        assert!(text(&ui, "- the answer") && text(&ui, "+ another"));
+        assert!(!shown(&ui, "Approve") && !shown(&ui, "Decline"));
+        super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Show: Answer 2").next().expect("the whole"));
+        settle();
+        assert!(text(&ui, "another"));
+        to_the_vote(&ui, "Approve");
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_choice() {
+        use molt_core::consulate::view::Pick;
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        let q = || pane::with(|st| (st.query.pick, st.query.filter, st.query.page));
+        assert_eq!(q(), (None, None, 0), "everything at first");
+        land(&ui, only_list(page(0, 0)));
+        g.invoke_select(id(1).into());
+        click(&ui, "Waiting");
+        g.invoke_turn(1);
+        click(&ui, "For me 9");
+        assert_eq!(q(), (Some(Pick::Mine), None, 0));
+        land(&ui, only_list(page(0, 0)));
+        assert!(!text(&ui, "Discussion / vote"), "its own tiles");
+        click(&ui, "My vote missing");
+        assert_eq!(q().0, Some(Pick::MyVote));
+        click(&ui, "Closed 50");
+        assert_eq!(q(), (Some(Pick::Closed), None, 0));
+        g.set_ended(2);
+        g.invoke_asked();
+        assert_eq!(q().1, Some(Tile::Discarded));
+        click(&ui, "For me 9");
+        assert_eq!(q().0, Some(Pick::MyVote), "as it was left");
+        click(&ui, "My vote missing");
+        assert_eq!(q().0, Some(Pick::Mine), "a second click clears");
+        land(&ui, only_list(list(Vec::new(), 0, 1)));
+        assert!(text(&ui, "Nothing needs you right now") && !text(&ui, "Reset filters"));
+        click(&ui, "Closed 50");
+        assert_eq!(q().1, Some(Tile::Discarded));
+        click(&ui, "All 123");
+        assert_eq!(q(), (None, Some(Tile::Waiting), 0));
+        assert_eq!(g.get_selected().as_str(), id(1));
+    }
+
+    /// The entry a vote took out of the category stays open.
+    #[test]
+    fn a_vote_leaves_the_request_open_and_says_it_left_the_view() {
+        let (ui, _shown) = screen("requests", 0);
+        voting(&ui);
+        let g = ui.global::<Consulate>();
+        click(&ui, "For me -");
+        g.invoke_to_task(1);
+        g.invoke_select(id(1).into());
+        let views = |missing: bool| {
+            let mut v = two(false);
+            let i = v.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item");
+            i.row.my_vote_missing = missing;
+            v
+        };
+        land(&ui, views(true));
+        assert_eq!(g.get_left(), "");
+        land(&ui, Views { list: Some(list(Vec::new(), 0, 1)), ..views(false) });
+        assert_eq!(g.get_left().as_str(), "No longer in this filter: #00000001");
+        assert!(g.get_present() && text(&ui, "the answer"));
+    }
+
+    fn two_keys() -> KeysView {
+        let mut k = keys();
+        // the same name and the same short id
+        let other = KeyView { key: format!("ab12{}", "0".repeat(28)), to_reveal: false, stopped: true, ..k.keys[0].clone() };
+        k.keys.push(other);
+        k
+    }
+
+    #[test]
+    fn a_key_leads_to_its_requests_and_back() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        let weak = ui.as_weak();
+        ui.on_select_view(move |_, view| weak.upgrade().expect("window").set_selected_view(view));
+        let rows = |p| Views { keys: Some(two_keys()), ..only_list(page(p * 50, p)) };
+        land(&ui, rows(0));
+        g.set_search("text".into());
+        g.set_way(1);
+        g.invoke_asked();
+        land(&ui, rows(0));
+        g.invoke_turn(1);
+        g.invoke_select(id(60).into());
+        land(&ui, Views { keys: Some(two_keys()), ..with_item(page(50, 1), item_row(60, ItemState::Vote, Tile::Discussion)) });
+        g.set_list_y(-200.0);
+        ui.set_selected_view("keys".into());
+        settle();
+        assert!(!any(&ui, |l| l.contains("invented")), "no secret on the way");
+        let second = Handle::find_by_accessible_label(&ui, "Show requests")
+            .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+            .nth(1)
+            .expect("the second card");
+        super::super::click(&ui, &second);
+        settle();
+        let q = pane::with(|st| st.query.clone());
+        assert_eq!((q.key.as_deref(), q.page, q.search.as_str(), q.direction), (Some(two_keys().keys[1].key.as_str()), 0, "", None));
+        assert_eq!((ui.get_selected_view().as_str(), g.get_selected().as_str(), g.get_key_index()), ("requests", "", 2));
+        assert_eq!(g.get_secret(), "");
+        land(&ui, rows(0));
+        click(&ui, "Previous view");
+        let q = pane::with(|st| st.query.clone());
+        assert_eq!((q.key, q.page, q.search.as_str(), q.direction), (None, 1, "text", Some(Direction::In)));
+        assert_eq!((g.get_search().as_str(), g.get_way(), g.get_selected().as_str()), ("text", 1, id(60).as_str()));
+        land(&ui, Views { keys: Some(two_keys()), ..with_item(page(50, 1), item_row(60, ItemState::Vote, Tile::Discussion)) });
+        assert_eq!(g.get_list_y(), -200.0);
+        assert!(!shown(&ui, "Previous view"));
+    }
+
+    #[test]
+    fn a_request_leads_to_the_card_of_its_key() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        let weak = ui.as_weak();
+        ui.on_select_view(move |_, view| weak.upgrade().expect("window").set_selected_view(view));
+        let mut many = keys();
+        let first = many.keys.remove(0);
+        many.keys = (0..12).map(|n| KeyView { key: format!("{n:032x}"), ..first.clone() }).collect();
+        many.keys.push(first);
+        g.invoke_select(id(1).into());
+        land(&ui, Views { keys: Some(many), ..with_item(page(0, 0), item_row(1, ItemState::Vote, Tile::Discussion)) });
+        click(&ui, "ab12 · shop");
+        settle();
+        assert_eq!(ui.get_selected_view().as_str(), "keys");
+        let card = Handle::find_by_element_type_name(&ui, "KeyCard").last().expect("card");
+        let y = card.absolute_position().y;
+        assert!(y > 0.0 && y + card.size().height <= 1000.0, "in view: {y}");
+        // a key revoked meanwhile has no card
+        ui.set_selected_view("requests".into());
+        land(&ui, Views { keys: Some(two_keys()), ..with_item(page(0, 0), ItemRow { key: "ff".repeat(16), ..item_row(1, ItemState::Revoked, Tile::Ended) }) });
+        assert!(!g.get_key_here());
+    }
+
+    #[test]
+    fn a_republic_comes_back_as_it_was_left() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
+        g.invoke_to_desk(2);
+        g.set_search("text".into());
+        g.set_key_index(1);
+        g.invoke_asked();
+        land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
+        g.invoke_select(id(3).into());
+        g.set_list_y(-90.0);
+        pane::apply(&ui, &bundle(0, "w2"));
+        assert_eq!((g.get_desk(), g.get_search().as_str(), g.get_selected().as_str(), g.get_list_y()), (0, "", "", 0.0));
+        assert!(pane::with(|st| st.query.key.is_none()));
+        pane::apply(&ui, &bundle(0, "w"));
+        assert_eq!((g.get_desk(), g.get_search().as_str(), g.get_selected().as_str()), (2, "text", id(3).as_str()));
+        assert_eq!(pane::with(|st| st.query.key.clone()).as_deref(), Some(KEY));
+        land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
+        assert_eq!(g.get_list_y(), -90.0);
+    }
+
+    #[test]
+    fn the_steps_say_their_stand_in_words() {
+        for (lang, want) in [(0, ["Received: done", "Decision: done", "Release: now", "Pickup: to come"]), (1, ["Eingang: erledigt", "Beschluss: erledigt", "Freigabe: jetzt", "Abholung: steht aus"])] {
+            let (ui, _shown) = screen("requests", lang);
+            ui.global::<Consulate>().invoke_select(id(1).into());
+            land(&ui, with_item(page(0, 0), item_row(1, ItemState::Decided, Tile::Done)));
+            for w in want {
+                assert!(shown(&ui, w), "{w}");
+            }
+        }
+    }
+
+    /// By the way a member takes: the notice brings the vote into view.
+    fn to_the_vote(ui: &AppWindow, label: &str) -> Handle {
+        settle();
+        if let Some(e) = Handle::find_by_accessible_label(ui, "Show").next().or_else(|| Handle::find_by_accessible_label(ui, "Anzeigen").next()) {
+            super::super::click(ui, &e);
+        }
+        settle();
+        settle();
+        Handle::find_by_accessible_label(ui, label).next().expect("the vote")
+    }
+
+    fn sized(ui: &AppWindow, w: u32, h: u32, scale: f32) {
+        let theme = ui.global::<Theme>();
+        theme.set_fs_app(14.0 * scale);
+        theme.set_fs_nav((13.0 * scale).round());
+        ui.window().set_size(slint::PhysicalSize::new(w, h));
+        settle();
+    }
+
+    fn of_type(ui: &AppWindow, name: &str) -> Vec<Handle> {
+        Handle::find_by_element_type_name(ui, name).filter(|e| e.size().width > 0.0).collect()
+    }
+
+    /// A long request in German with three versions, one of them long JSON.
+    fn full() -> Views {
+        let mut v = two(false);
+        let i = v.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item");
+        i.text = Some("Donaudampfschifffahrtsgesellschaft ".repeat(40));
+        i.versions[1].json = Some(format!("{{\"key\":\"{}\",\"n\":[1,2,3]}}", "x".repeat(400)));
+        v
+    }
+
+    fn left_of_answer(ui: &AppWindow) -> f32 {
+        of_type(ui, "VersionLine").first().map_or(0.0, |e| e.absolute_position().x)
+    }
+
+    /// Where the room for three columns ends, the split comes back, with the
+    /// same request, version, draft and vote.
+    #[test]
+    fn the_columns_come_and_go_with_the_room_and_lose_nothing() {
+        let (ui, _shown) = screen("requests", 1);
+        let voted = voting(&ui);
+        let g = ui.global::<Consulate>();
+        g.set_three_columns(true);
+        g.invoke_select(id(1).into());
+        land(&ui, full());
+        g.invoke_pick_version("v1".into());
+        g.set_compose_text("half a sentence".into());
+        for (n, (w, h, scale, three)) in [
+            (1440, 900, 1.0, true),
+            (1000, 900, 1.0, false),
+            (1440, 900, 1.5, false),
+            (990, 600, 1.5, false),
+            (2100, 1000, 1.5, true),
+            (1440, 900, 1.0, true),
+        ].into_iter().enumerate() {
+            sized(&ui, w, h, scale);
+            let at = format!("{w}x{h} at {scale}");
+            assert_eq!(of_type(&ui, "Grip").len(), if three { 2 } else { 1 }, "{at}");
+            assert_eq!((g.get_selected().as_str(), g.get_version_text().as_str()), (id(1).as_str(), "the answer"), "{at}");
+            assert_eq!(g.get_compose_text().as_str(), "half a sentence");
+            // nothing to press ends outside its column or the window
+            let grips: Vec<f32> = of_type(&ui, "Grip").iter().map(|g| g.absolute_position().x).collect();
+            for b in of_type(&ui, "KeyButton").iter().chain(&of_type(&ui, "AppButton")) {
+                let (x, right) = (b.absolute_position().x, b.absolute_position().x + b.size().width);
+                let edge = grips.iter().copied().filter(|g| three && *g > x).fold(w as f32, f32::min);
+                let inside = b.absolute_position().y < of_type(&ui, "Grip")[0].absolute_position().y && three;
+                assert!(right <= if inside { w as f32 } else { edge }, "{at}: {:?} ends at {right} of {edge}", b.accessible_label());
+            }
+            // the outside view opens and shuts by the mouse
+            g.set_detail_y(0.0);
+            g.set_answer_y(0.0);
+            settle();
+            click(&ui, "Außenansicht");
+            assert!(g.get_preview(), "{at}");
+            click(&ui, "Außenansicht");
+            let column = if three { left_of_answer(&ui) } else { 0.0 };
+            let approve = to_the_vote(&ui, "Zustimmen");
+            let (at_x, bottom) = (approve.absolute_position().x, approve.absolute_position().y + approve.size().height);
+            assert!(at_x >= column && bottom <= h as f32, "{at}: {bottom}");
+            super::super::click(&ui, &approve);
+            assert_eq!(*voted.borrow(), vec![5; n + 1], "{at}");
+        }
+    }
+
+    #[test]
+    fn a_row_and_a_version_are_chosen_in_the_columns() {
+        let (ui, _shown) = screen("requests", 0);
+        let voted = voting(&ui);
+        let g = ui.global::<Consulate>();
+        g.set_three_columns(true);
+        sized(&ui, 1440, 900, 1.0);
+        land(&ui, only_list(page(0, 0)));
+        let row = Handle::find_by_accessible_label(&ui, "#00000001")
+            .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::ListItem))
+            .expect("row");
+        super::super::click(&ui, &row);
+        settle();
+        assert_eq!(g.get_selected().as_str(), id(1));
+        land(&ui, full());
+        g.set_answer_y(0.0);
+        settle();
+        let second = of_type(&ui, "VersionLine").remove(1);
+        super::super::click(&ui, &second);
+        settle();
+        assert_eq!(g.get_version_text().as_str(), "another");
+        super::super::click(&ui, &to_the_vote(&ui, "Approve"));
+        assert_eq!(*voted.borrow(), [6]);
+        // what the DAO sent has no answer
+        let mut out = with_item(page(0, 0), ItemRow { direction: Direction::Out, ..item_row(2, ItemState::Sent, Tile::Done) });
+        out.keys = Some(keys());
+        g.invoke_select(id(2).into());
+        land(&ui, out);
+        assert_eq!(of_type(&ui, "Grip").len(), 1);
+        assert!(!shown(&ui, "Compare"));
+    }
+
+    #[test]
+    fn the_dividers_move_by_keyboard_and_mouse() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        g.set_three_columns(true);
+        let at = || (g.get_split(), g.get_split_list(), g.get_split_request());
+        for (w, h, key) in [(1800, 900, slint::platform::Key::RightArrow), (1000, 900, slint::platform::Key::DownArrow)] {
+            g.invoke_select(id(1).into());
+            land(&ui, full());
+            sized(&ui, w, h, 1.0);
+            let start = at();
+            for _ in 0..60 {
+                super::super::press(&ui, slint::platform::Key::Tab);
+                super::super::press(&ui, key);
+            }
+            let now = at();
+            if w == 1000 {
+                assert!(now.0 > start.0, "the split");
+            } else {
+                assert!(now.1 > start.1 && now.2 > start.2, "both columns: {start:?} {now:?}");
+            }
+        }
+        sized(&ui, 1800, 900, 1.0);
+        let before = g.get_split_list();
+        let grip = of_type(&ui, "Grip").remove(0);
+        let from = middle(&grip);
+        let button = slint::platform::PointerEventButton::Left;
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: from });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: from, button });
+        for step in [10.0, 20.0, 30.0] {
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(from.x - step, from.y) });
+        }
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: slint::LogicalPosition::new(from.x - 30.0, from.y), button });
+        assert!(g.get_split_list() < before);
     }
 
     /// Pressed on the card of one version, let go on that of another.
@@ -589,10 +943,15 @@ mod on_screen {
             let voted = voting(&ui);
             ui.global::<Consulate>().invoke_select(id(1).into());
             land(&ui, two(false));
-            let at = middle(&Handle::find_by_accessible_label(&ui, label).next().expect("the vote"));
+            let at = middle(&to_the_vote(&ui, label));
             down(&ui, at);
             land(&ui, two(true));
             assert_eq!(ui.global::<Consulate>().get_cards().row_data(0).expect("card").id, 6, "the other one came up");
+            // exactly where the first one was
+            let g = ui.global::<Consulate>();
+            let y = |ui: &AppWindow| middle(&Handle::find_by_accessible_label(ui, label).next().expect("the vote")).y;
+            g.set_detail_y(g.get_detail_y() + at.y - y(&ui));
+            settle();
             let there = Handle::find_by_accessible_label(&ui, label).next().expect("the vote");
             assert!((middle(&there).y - at.y).abs() < there.size().height / 2.0, "under the pointer");
             up(&ui, at);
@@ -608,7 +967,7 @@ mod on_screen {
         ui.global::<Consulate>().invoke_select(id(1).into());
         land(&ui, two(false));
         let approve = || Handle::find_by_accessible_label(&ui, "Approve").next().expect("the vote");
-        super::super::click(&ui, &approve());
+        super::super::click(&ui, &to_the_vote(&ui, "Approve"));
         assert_eq!(*voted.borrow(), [5]);
         pane::land(&ui, &pane::ask(), two(true));
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
@@ -645,6 +1004,8 @@ mod on_screen {
             if g.get_search().is_empty() {
                 return;
             }
+            // what was pressed on the way asked anew
+            land(&ui, only_list(list(Vec::new(), 0, 1)));
         }
         panic!("Tab does not reach the reset");
     }

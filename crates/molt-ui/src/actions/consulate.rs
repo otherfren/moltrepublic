@@ -4,22 +4,24 @@
 
 use std::cell::RefCell;
 
-use molt_core::consulate::view::ListQuery;
+use molt_core::consulate::view::{ListQuery, Tile};
 use molt_core::consulate::{KeyLimits, Limits, ModeValue};
 use molt_core::ext_store::{Book, Role};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, ModelRc};
 
 use crate::app::Ctx;
+use crate::consulate::compare::Compared;
+use crate::consulate::versions::Comparison;
 use crate::consulate::{
-    asks_member, Empty, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
+    asks_member, pick_of, Empty, Place, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
     ConsulateUi, Failed, Views,
 };
 use crate::i18n::error_toast;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
-use crate::surfaces::{to_proposal_row, SurfacesBundle};
-use crate::{AppWindow, Consulate, Strings};
+use crate::surfaces::{to_proposal_row, ProposalRowData, SurfacesBundle};
+use crate::{AppWindow, Consulate, ConsulateHint, ConsulateLine, ProgressStep, ProposalRow, Strings};
 
 const HOUR: u32 = 3_600;
 /// The second click of a pair must not reach the vote that moved up.
@@ -47,6 +49,14 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Consulate>();
     let mode = b.org_stats.consulate_mode;
     g.set_offered(molt_core::chain::CONSULATE_READY);
+    if with(|st| st.workspace != b.workspace) {
+        let left = place(ui);
+        with(|st| {
+            if !st.workspace.is_empty() {
+                st.places.insert(st.workspace.clone(), left);
+            }
+        });
+    }
     let entered = with(|st| {
         st.lang = b.lang;
         let entered = st.enter(&b.workspace);
@@ -58,6 +68,9 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     });
     if entered {
         reset(ui);
+        if let Some(p) = with(|st| st.places.remove(&st.workspace)) {
+            put(ui, p);
+        }
     }
     render(ui);
     if mode.is_some_and(|m| m != ModeValue::Off) && ui.get_selected_surface() == "consulate" {
@@ -65,18 +78,29 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
+fn clear_filters(g: &Consulate<'_>) {
+    g.set_search("".into());
+    g.set_filter(0);
+    g.set_task(0);
+    g.set_ended(0);
+    g.set_key_index(0);
+    g.set_way(0);
+}
+
 /// Another republic: nothing typed or filtered here belongs to it. A secret
 /// on screen stays - it cannot be shown again.
 fn reset(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
-    g.set_search("".into());
-    g.set_filter(0);
-    g.set_way(0);
-    g.set_my_vote(false);
+    clear_filters(&g);
+    g.set_desk(0);
+    g.set_more(false);
+    g.set_more_hints(false);
+    g.set_key_marked("".into());
     g.set_sort("received".into());
     g.set_ascending(false);
     g.set_list_y(0.0);
     g.set_detail_y(0.0);
+    g.set_answer_y(0.0);
     g.set_preview(false);
     g.set_channel("".into());
     g.set_busy(false);
@@ -102,13 +126,25 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_send_note(st.send_note().into());
         g.set_act_note(st.act_note().into());
         g.set_synced(st.synced());
-        g.set_unreachable(st.reachable < st.threshold);
         let tiles = st.list.as_ref().map(|v| v.tiles).unwrap_or_default();
         let n = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         g.set_waiting(n(tiles.waiting));
         g.set_discussion(n(tiles.discussion));
         g.set_done(n(tiles.done));
         g.set_discarded(n(tiles.discarded));
+        g.set_all(n(tiles.waiting + tiles.discussion + tiles.done + tiles.discarded + tiles.ended));
+        let picks = st.list.as_ref().and_then(|v| v.picks);
+        g.set_counted(picks.is_some());
+        let picks = picks.unwrap_or_default();
+        g.set_mine(n(picks.mine));
+        g.set_owed(n(picks.my_vote));
+        g.set_to_check(n(picks.check));
+        g.set_unanswered(n(picks.no_answer));
+        g.set_closed(n(picks.closed));
+        let jumped = st.jumped.as_ref().map(|(key, _)| st.key_label(key));
+        g.set_jumped(jumped.unwrap_or_default().into());
+        let key = st.item.as_ref().map(|i| i.row.key.as_str());
+        g.set_key_here(st.keys.iter().flat_map(|k| &k.keys).any(|k| Some(k.key.as_str()) == key));
         let shown = st.list.iter().filter(|_| empty == Empty::No);
         let rows = shown.flat_map(|v| &v.rows).map(|r| row(&l, r, st.threshold)).collect();
         sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
@@ -140,25 +176,32 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_version_json(v.json.into());
         g.set_version_hidden_chars(v.hidden);
         g.set_version_loading(v.loading);
-        g.set_version_prev(v.older);
-        g.set_version_next(v.newer);
-        let cards: Vec<_> = st.cards().iter().map(to_proposal_row).collect();
-        let by_hand = std::mem::take(&mut st.by_hand);
-        if replaced(&g.get_cards(), &cards, |c| c.id) {
-            rest = !by_hand && g.get_cards().row_count() > 0;
-            g.set_cards(slint::ModelRc::new(slint::VecModel::from(cards)));
+        let versions = st.version_rows();
+        if replaced(&g.get_versions(), &versions, |v| v.id.clone()) {
+            g.set_versions(ModelRc::new(slint::VecModel::from(versions)));
         } else {
-            sync_model(&g.get_cards(), cards, proposal_row_eq, |m| g.set_cards(m));
+            sync_rows(&g.get_versions(), versions, |m| g.set_versions(m));
         }
+        g.set_answer_open(st.answer_open());
+        render_compare(&g, st);
+        let steps = st.steps().into_iter().map(|s| ProgressStep { label: s.label.into(), stand: s.stand as i32 }).collect();
+        sync_rows(&g.get_steps(), steps, |m| g.set_steps(m));
+        let hints = st.hints().into_iter().map(|h| ConsulateHint { text: h.text.into(), vote: h.vote, version: h.version.into() }).collect();
+        sync_rows(&g.get_hints(), hints, |m| g.set_hints(m));
+        let by_hand = std::mem::take(&mut st.by_hand);
+        let moved = put_cards(&g.get_cards(), &st.cards(), |m| g.set_cards(m));
+        rest = put_cards(&g.get_own_cards(), &st.own_cards(), |m| g.set_own_cards(m)) || moved;
+        rest &= !by_hand;
         let (sees, text, json) = st.sees();
         g.set_sees(sees.into());
         g.set_sees_text(text.into());
         g.set_sees_json(json.into());
         g.set_sees_hidden_chars(st.sees_hides());
 
-        let keys: Vec<_> = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k)).collect();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let keys: Vec<_> = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k, now)).collect();
         if replaced(&g.get_keys(), &keys, |k| k.id.clone()) {
-            g.set_keys(slint::ModelRc::new(slint::VecModel::from(keys)));
+            g.set_keys(ModelRc::new(slint::VecModel::from(keys)));
         } else {
             sync_rows(&g.get_keys(), keys, |m| g.set_keys(m));
         }
@@ -185,8 +228,41 @@ pub(crate) fn render(ui: &AppWindow) {
 
 /// Whether other things stand in the model than before. Patched in place, a
 /// button pressed on one of them would be released on another.
-fn replaced<T: 'static, K: PartialEq>(old: &slint::ModelRc<T>, new: &[T], id: impl Fn(&T) -> K) -> bool {
+fn replaced<T: 'static, K: PartialEq>(old: &ModelRc<T>, new: &[T], id: impl Fn(&T) -> K) -> bool {
     old.row_count() != new.len() || old.iter().zip(new).any(|(a, b)| id(&a) != id(b))
+}
+
+/// Whether votes that were on screen gave way to others.
+fn put_cards(old: &ModelRc<ProposalRow>, cards: &[ProposalRowData], set: impl FnOnce(ModelRc<ProposalRow>)) -> bool {
+    let cards: Vec<_> = cards.iter().map(to_proposal_row).collect();
+    if !replaced(old, &cards, |c| c.id) {
+        sync_model(old, cards, proposal_row_eq, set);
+        return false;
+    }
+    let had = old.row_count() > 0;
+    set(ModelRc::new(slint::VecModel::from(cards)));
+    had
+}
+
+fn render_compare(g: &Consulate<'_>, st: &mut ConsulateUi) {
+    let at = st.pair_at();
+    let lines = |c: &Compared| -> Vec<ConsulateLine> {
+        c.lines.iter().map(|l| ConsulateLine { text: l.text.as_str().into(), tone: l.tone }).collect()
+    };
+    g.set_comparing(at.is_some());
+    let index = |side: usize| at.and_then(|at| i32::try_from(at[side]).ok()).unwrap_or(0);
+    g.set_cmp_a(index(0));
+    g.set_cmp_b(index(1));
+    let names: Vec<String> = at.map(|_| st.version_rows().iter().map(|v| format!("{} · {}", v.name, v.by)).collect()).unwrap_or_default();
+    sync_strings(&g.get_cmp_names(), &names, |m| g.set_cmp_names(m));
+    let none = Comparison::default();
+    let c = st.compared().unwrap_or(&none);
+    g.set_cmp_loading(!c.whole);
+    g.set_cmp_same(c.text.same && c.json.same);
+    g.set_cmp_cut(c.text.cut || c.json.cut);
+    g.set_cmp_hidden(c.text.hidden || c.json.hidden);
+    sync_rows(&g.get_cmp_text(), lines(&c.text), |m| g.set_cmp_text(m));
+    sync_rows(&g.get_cmp_json(), lines(&c.json), |m| g.set_cmp_json(m));
 }
 
 fn rest_votes(ui: &AppWindow) {
@@ -214,6 +290,12 @@ pub(crate) fn ask() -> Ask {
 pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
     if with(|st| st.workspace == a.workspace && st.land(a.gen, &a.query, &a.selected, v)) {
         render(ui);
+        // only now the list is as long as it was
+        if let Some((list, detail)) = with(|st| if st.answered() { st.scroll.take() } else { None }) {
+            let g = ui.global::<Consulate>();
+            g.set_list_y(list);
+            g.set_detail_y(detail);
+        }
     }
 }
 
@@ -243,38 +325,128 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
     Views { list, item, keys, failed }
 }
 
+/// The question the filters on screen ask. `keys` are the ids behind the key
+/// filter's entries.
+fn question(g: &Consulate<'_>, keys: &[String]) -> ListQuery {
+    let desk = g.get_desk();
+    ListQuery {
+        // each view keeps its own choice; the others' rest meanwhile
+        filter: match desk {
+            1 => None,
+            2 => [None, Some(Tile::Done), Some(Tile::Discarded), Some(Tile::Ended)].get(usize::try_from(g.get_ended()).unwrap_or(0)).copied().flatten(),
+            _ => tile_of(g.get_filter()),
+        },
+        key: usize::try_from(g.get_key_index()).ok().and_then(|i| keys.get(i)).filter(|k| !k.is_empty()).cloned(),
+        my_vote: false,
+        pick: pick_of(desk, g.get_task()),
+        direction: way_of(g.get_way()),
+        search: g.get_search().to_string(),
+        sort: sort_of(&g.get_sort()),
+        ascending: g.get_ascending(),
+        page: 0,
+        page_size: 0,
+    }
+}
+
 /// The filter row changed: the first page of the new question.
 pub(crate) fn asked(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
     with(|st| {
         let (_, ids, _) = st.key_filter();
-        let key = usize::try_from(g.get_key_index()).ok().and_then(|i| ids.get(i)).filter(|k| !k.is_empty()).cloned();
-        st.query = ListQuery {
-            filter: tile_of(g.get_filter()),
-            key,
-            my_vote: g.get_my_vote(),
-            pick: None,
-            direction: way_of(g.get_way()),
-            search: g.get_search().to_string(),
-            sort: sort_of(&g.get_sort()),
-            ascending: g.get_ascending(),
-            page: 0,
-            page_size: 0,
-        };
+        st.query = question(&g, &ids);
+        st.scroll = None;
+        if st.jumped.as_ref().is_some_and(|(key, _)| st.query.key.as_ref() != Some(key)) {
+            st.jumped = None;
+        }
     });
     g.set_list_y(0.0);
     render(ui);
     g.invoke_refresh();
 }
 
+/// The pane as it stands.
+fn place(ui: &AppWindow) -> Place {
+    let g = ui.global::<Consulate>();
+    with(|st| Place {
+        desk: g.get_desk(),
+        filter: g.get_filter(),
+        task: g.get_task(),
+        ended: g.get_ended(),
+        way: g.get_way(),
+        key: st.query.key.clone(),
+        search: st.query.search.clone(),
+        sort: g.get_sort().to_string(),
+        ascending: g.get_ascending(),
+        page: st.query.page,
+        selected: st.selected.clone(),
+        version: st.version.clone().filter(|_| st.picked),
+        // not scrolled back yet: what was meant counts
+        list_y: st.scroll.map_or(g.get_list_y(), |s| s.0),
+        detail_y: st.scroll.map_or(g.get_detail_y(), |s| s.1),
+        jumped: st.jumped.clone().map(Box::new),
+    })
+}
+
+/// Back to `p`. The caller asks for the rows.
+fn put(ui: &AppWindow, p: Place) {
+    let g = ui.global::<Consulate>();
+    g.set_desk(p.desk);
+    g.set_filter(p.filter);
+    g.set_task(p.task);
+    g.set_ended(p.ended);
+    g.set_way(p.way);
+    g.set_search(p.search.into());
+    g.set_sort(if p.sort.is_empty() { "received".into() } else { p.sort.into() });
+    g.set_ascending(p.ascending);
+    g.set_list_y(0.0);
+    g.set_detail_y(0.0);
+    g.set_answer_y(0.0);
+    g.set_preview(false);
+    g.set_more(false);
+    g.set_more_hints(false);
+    with(|st| {
+        st.query = ListQuery { key: p.key, page: p.page, ..question(&g, &[]) };
+        st.select(&p.selected);
+        (st.picked, st.version) = (p.version.is_some(), p.version);
+        st.scroll = Some((p.list_y, p.detail_y));
+        st.jumped = p.jumped.map(|j| *j);
+    });
+    render(ui);
+}
+
+/// All requests of one key, by its whole id: two may have the same name.
+pub(crate) fn requests_of(ui: &AppWindow, key: &str) {
+    let here = place(ui);
+    let from = here.jumped.as_ref().map_or_else(|| here.clone(), |j| j.1.clone());
+    put(ui, Place {
+        key: Some(key.to_string()),
+        sort: here.sort,
+        ascending: here.ascending,
+        jumped: Some(Box::new((key.to_string(), from))),
+        ..Place::default()
+    });
+    ui.invoke_select_view("consulate".into(), "requests".into());
+    ui.global::<Consulate>().invoke_refresh();
+}
+
+/// Where the member was before [`requests_of`].
+fn jump_back(ui: &AppWindow) {
+    if let Some((_, from)) = with(|st| st.jumped.take()) {
+        put(ui, from);
+        ui.global::<Consulate>().invoke_refresh();
+    }
+}
+
+/// The card of the selected request's key.
+fn key_of_item(ui: &AppWindow) {
+    let Some(key) = with(|st| st.item.as_ref().map(|i| i.row.key.clone())) else { return };
+    ui.global::<Consulate>().set_key_marked(key.into());
+    ui.invoke_select_view("consulate".into(), "keys".into());
+}
+
 /// Everything again, in the order it was sorted.
 pub(crate) fn reset_filters(ui: &AppWindow) {
-    let g = ui.global::<Consulate>();
-    g.set_search("".into());
-    g.set_filter(0);
-    g.set_key_index(0);
-    g.set_way(0);
-    g.set_my_vote(false);
+    clear_filters(&ui.global::<Consulate>());
     asked(ui);
 }
 
@@ -304,7 +476,10 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
     let changed = with(|st| {
         let changed = st.selected != id;
         st.select(id);
-        st.by_hand = changed;
+        if changed {
+            st.by_hand = true;
+            st.scroll = st.scroll.map(|(list, _)| (list, 0.0));
+        }
         changed
     });
     if !changed {
@@ -312,7 +487,10 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
     }
     let g = ui.global::<Consulate>();
     g.set_detail_y(0.0);
+    g.set_answer_y(0.0);
     g.set_preview(false);
+    g.set_more(false);
+    g.set_more_hints(false);
     render(ui);
     g.invoke_refresh();
 }
@@ -650,14 +828,49 @@ pub(crate) fn wire_local(ui: &AppWindow) {
             ui.invoke_select_view("consulate".into(), "requests".into());
         }
     });
+    g.on_jump_back(on(ui, jump_back));
+    g.on_key_of_item(on(ui, key_of_item));
+    g.on_compare(on(ui, |ui| {
+        with(ConsulateUi::open_compare);
+        render(ui);
+    }));
+    g.on_close_compare(on(ui, |ui| {
+        with(|st| (st.pair, st.by_hand) = (None, true));
+        render(ui);
+    }));
     let weak = ui.as_weak();
-    g.on_version(move |by| {
-        if let Some(ui) = weak.upgrade() {
-            with(|st| {
-                st.step_version(by);
-                st.by_hand = true;
-            });
+    g.on_compare_with(move |side, at| {
+        if let (Some(ui), Ok(side), Ok(at)) = (weak.upgrade(), usize::try_from(side), usize::try_from(at)) {
+            with(|st| st.compare_with(side, at));
             render(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_pick_version(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            with(|st| st.pick_version(&id));
+            render(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_requests_of(move |key| {
+        if let Some(ui) = weak.upgrade() {
+            requests_of(&ui, &key);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_to_desk(move |desk| {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<Consulate>().set_desk(desk);
+            asked(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_to_task(move |task| {
+        if let Some(ui) = weak.upgrade() {
+            let g = ui.global::<Consulate>();
+            g.set_task(if g.get_task() == task { 0 } else { task });
+            asked(&ui);
         }
     });
     let weak = ui.as_weak();

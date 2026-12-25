@@ -95,7 +95,7 @@ pub(super) fn list(rows: Vec<ItemRow>, page: u32, pages: u32) -> ListView {
         mode: molt_core::consulate::Mode { rev: 1, value: ModeValue::On, off_rev: 0 },
         synced: true,
         tiles: Tiles { waiting: 61, discussion: 12, done: 40, discarded: 7, ended: 3 },
-        picks: None,
+        picks: Some(Picks { mine: 9, my_vote: 4, check: 2, no_answer: 5, closed: 50 }),
         total: 120,
         page,
         pages,
@@ -231,8 +231,10 @@ fn a_new_proposal_does_not_replace_the_version_being_read() {
     let (q, sel) = (st.query.clone(), st.selected.clone());
     assert!(st.land(2, &q, &sel, Views { item: Some(Ok(i)), ..Views::default() }));
     assert_eq!(st.shown().text, "one");
-    assert!(st.shown().newer, "the new one is a step away");
-    st.step_version(1);
+    st.item.as_mut().expect("item").cards[0].my_vote_missing = false;
+    let hint = st.hints().remove(0);
+    assert_eq!((hint.text.as_str(), hint.version.as_str(), hint.vote), ("Your vote is missing: Answer 2", "v2", true), "the new one is a click away");
+    st.pick_version("v2");
     assert_eq!(st.shown().text, "two");
 }
 
@@ -244,14 +246,19 @@ fn the_cards_are_those_of_the_shown_version() {
     i.cards = vec![card(5, Some("v1")), card(6, Some("v2")), card(7, None)];
     let mut st = state_with(i);
     st.pending = [5, 6, 7].map(|id| ProposalRowData { id, ..ProposalRowData::default() }).to_vec();
-    let ids = |st: &ConsulateUi| st.cards().iter().map(|c| (c.id, c.blocked.clone())).collect::<Vec<_>>();
-    assert_eq!(ids(&st), [(5, String::new()), (7, String::new())]);
-    st.step_version(1);
-    assert_eq!(ids(&st), [(6, "Content still loading".to_string()), (7, String::new())]);
+    let ids = |cards: Vec<ProposalRowData>| cards.into_iter().map(|c| (c.id, c.blocked)).collect::<Vec<_>>();
+    assert_eq!(ids(st.cards()), [(5, String::new())]);
+    st.pick_version("v2");
+    assert_eq!(ids(st.cards()), [(6, "Content still loading".to_string())]);
+    assert_eq!(ids(st.own_cards()), [(7, String::new())], "one on no version stands apart");
+    st.open_compare();
+    assert!(st.cards().is_empty() && st.own_cards().is_empty(), "a comparison is for reading");
+    assert!(!st.compared().expect("two").whole, "one text is not here");
+    st.pick_version("v2");
     let mut behind = list(Vec::new(), 0, 1);
     behind.synced = false;
     st.list = Some(behind);
-    assert!(st.cards().iter().all(|c| c.blocked == "Not synchronised - voting paused"));
+    assert!(st.cards().iter().chain(&st.own_cards()).all(|c| c.blocked == "Not synchronised - voting paused"));
 }
 
 #[test]
@@ -294,6 +301,174 @@ fn an_entry_that_left_the_filter_says_so() {
     assert_eq!(st.left(), "");
     st.query.filter = Some(Tile::Waiting);
     assert_eq!(st.left(), "No longer in this filter: #00000001");
+}
+
+/// The categories as the engine cuts them, for the entry that stays open.
+#[test]
+fn an_entry_leaves_its_category_once_the_task_is_done() {
+    let fits = |i: &ItemView| {
+        let all = [Pick::Mine, Pick::MyVote, Pick::Check, Pick::NoAnswer, Pick::Closed];
+        all.map(|p| in_filter(&ListQuery { pick: Some(p), ..ListQuery::default() }, i))
+    };
+    let mut i = item(item_row(1, ItemState::Waiting, Tile::Waiting));
+    assert_eq!(fits(&i), [true, false, false, true, false]);
+    i.row.check = Some(molt_core::check::CheckState::Rejected);
+    assert_eq!(fits(&i), [true, false, true, true, false]);
+    i.row.state = ItemState::Vote;
+    let mut approach = card(4, Some("v0"));
+    approach.op = "approach".to_string();
+    i.cards = vec![approach];
+    assert!(fits(&i)[3], "an approach is no answer");
+    i.cards.push(card(5, Some("v1")));
+    i.row.my_vote_missing = true;
+    assert_eq!(fits(&i), [true, true, true, false, false]);
+    i.row.my_vote_missing = false;
+    i.row.check = None;
+    assert_eq!(fits(&i), [false; 5], "voted: nothing left to do");
+    i.cards[1].state = ProposalState::Rejected;
+    assert!(fits(&i)[3], "a declined answer is none");
+    i.row.withdrawal = true;
+    assert!(!fits(&i)[3]);
+    i.row.direction = Direction::Out;
+    i.row.withdrawal = false;
+    assert_eq!(fits(&i), [false; 5]);
+    for tile in [Tile::Done, Tile::Discarded, Tile::Ended] {
+        let i = item(item_row(1, ItemState::Answered, tile));
+        assert_eq!(fits(&i), [false, false, false, false, true]);
+    }
+}
+
+#[test]
+fn every_state_has_its_steps() {
+    use crate::consulate::steps::{steps, Stand, Step};
+    use ItemState::*;
+    let read = |i: &ItemView, lang| -> Vec<(String, Stand)> {
+        steps(&Lexicon::of(lang), i).into_iter().map(|Step { label, stand }| (label, stand)).collect()
+    };
+    let (done, now, next, ended) = (Stand::Done, Stand::Now, Stand::ToCome, Stand::Ended);
+    let way = |a, b, c| vec![("Received", done), ("Decision", a), ("Release", b), ("Pickup", c)];
+    for (state, tile, want) in [
+        (Waiting, Tile::Waiting, way(now, next, next)),
+        (Discussion, Tile::Discussion, way(now, next, next)),
+        (Vote, Tile::Discussion, way(now, next, next)),
+        (Decided, Tile::Done, way(done, now, next)),
+        (Decided, Tile::Discarded, way(done, now, next)[..3].to_vec()),
+        (Answered, Tile::Done, way(done, done, now)),
+        (Fetched, Tile::Done, way(done, done, done)),
+        (Discarded, Tile::Discarded, vec![("Received", done), ("Discarded", done)]),
+        (Withdrawn, Tile::Ended, vec![("Received", done), ("Withdrawn", ended)]),
+        (Revoked, Tile::Ended, vec![("Received", done), ("Key revoked", ended)]),
+    ] {
+        let got = read(&item(item_row(1, state, tile)), 0);
+        assert_eq!(got.iter().map(|(l, s)| (l.as_str(), *s)).collect::<Vec<_>>(), want, "{state:?}");
+    }
+    let mut out = item(item_row(1, Sent, Tile::Done));
+    out.row.direction = Direction::Out;
+    assert_eq!(read(&out, 1).iter().map(|(l, s)| (l.as_str(), *s)).collect::<Vec<_>>(), [("Beschluss", done), ("Freigabe", done), ("Abholung", now)]);
+    out.row.state = Dropped;
+    assert_eq!(read(&out, 0), [("Not sent".to_string(), ended)]);
+    // taken back: nothing of the release is left standing
+    let mut back = item(item_row(1, Vote, Tile::Discussion));
+    back.row.revised = true;
+    assert!(read(&back, 0)[2..].iter().all(|(_, s)| *s == next));
+    // decided and never to leave
+    let mut lost = item(item_row(1, Decided, Tile::Done));
+    lost.release = Some(ReleaseView { secs: 0, held: Some("no longer on record".to_string()) });
+    assert_eq!(read(&lost, 0)[2].1, ended);
+    // the client is not told yet
+    let mut early = item(item_row(1, Answered, Tile::Done));
+    early.client_sees = Some(ExternalAnswer::Result(Box::new(RequestResult {
+        status: RequestStatus {
+            id: id(1), status: ExternalStatus::Open, intake: None, received_at: None, poll_after_seconds: None, revised: false, expired: false,
+        },
+        answer_id: None,
+        text: None,
+        json: None,
+        replaces: Vec::new(),
+        available_until: None,
+    })));
+    assert_eq!(read(&early, 0)[2..].iter().map(|(_, s)| *s).collect::<Vec<_>>(), [now, next]);
+}
+
+#[test]
+fn the_most_urgent_hint_comes_first() {
+    let mut i = item(item_row(1, ItemState::Decided, Tile::Discussion));
+    i.versions = vec![version("v1", Role::Answer, Some("one")), version("v2", Role::Answer, Some("two"))];
+    i.cards = vec![card(5, Some("v1")), card(6, Some("v2"))];
+    i.release = Some(ReleaseView { secs: 61, held: Some("paused".to_string()) });
+    let mut st = state_with(i);
+    (st.reachable, st.threshold) = (2, 3);
+    st.pick_version("v1");
+    st.item.as_mut().expect("item").cards[0].my_vote_missing = false;
+    let texts = |st: &ConsulateUi| st.hints().into_iter().map(|h| h.text).collect::<Vec<_>>();
+    assert_eq!(texts(&st), ["Your vote is missing: Answer 2", "Release waits: paused", "2 seats online, 3 needed"]);
+    st.lang = 1;
+    assert_eq!(texts(&st)[2], "2 Sitze online, 3 benötigt", "who can be reached, not who signed");
+}
+
+/// Chosen by hand it stays, also when another one wins.
+#[test]
+fn a_version_chosen_by_hand_stays() {
+    let mut i = item(item_row(1, ItemState::Vote, Tile::Discussion));
+    i.versions = ["v1", "v2", "v3"].map(|v| version(v, Role::Answer, Some(v))).to_vec();
+    i.cards = vec![card(5, Some("v1")), card(6, Some("v2")), card(7, Some("v3"))];
+    for (by_hand, want) in [(false, "v3"), (true, "v2")] {
+        let mut st = state_with(i.clone());
+        st.pick_version("v2");
+        st.picked = by_hand;
+        let mut won = i.clone();
+        won.versions[2].decided = true;
+        let (q, sel) = (st.query.clone(), st.selected.clone());
+        assert!(st.land(2, &q, &sel, Views { item: Some(Ok(won)), ..Views::default() }));
+        assert_eq!(st.version.as_deref(), Some(want));
+    }
+}
+
+#[test]
+fn every_version_says_how_it_stands() {
+    let mut i = item(item_row(1, ItemState::Vote, Tile::Discussion));
+    i.versions = vec![
+        version("v1", Role::Approach, Some("a")),
+        version("v2", Role::Answer, Some("b")),
+        version("v3", Role::Answer, Some("c")),
+        version("v4", Role::Answer, None),
+    ];
+    let mut cards = vec![card(5, Some("v1")), card(6, Some("v2")), card(7, Some("v3")), card(8, None)];
+    (cards[0].state, cards[0].my_vote_missing) = (ProposalState::Applied, false);
+    cards[1].state = ProposalState::Rejected;
+    i.cards = cards;
+    let mut st = state_with(i);
+    st.pending = vec![ProposalRowData { id: 7, approvals: 1, threshold: 2, ..ProposalRowData::default() }];
+    let rows: Vec<_> = st.version_rows().into_iter().map(|v| (v.name.to_string(), v.state.to_string(), v.owed, v.shown)).collect();
+    let want = [
+        ("Approach 1", "Decided", false, false),
+        ("Answer 2", "Not accepted", false, false),
+        ("Answer 3", "Vote 1/2", true, true),
+        ("Answer 4", "No vote", false, false),
+    ];
+    assert_eq!(rows, want.map(|(a, b, c, d)| (a.to_string(), b.to_string(), c, d)));
+}
+
+/// A text that comes later is compared then.
+#[test]
+fn a_comparison_waits_for_both_texts() {
+    let mut i = item(item_row(1, ItemState::Vote, Tile::Discussion));
+    i.versions = vec![version("v1", Role::Answer, Some("one\ntwo")), version("v2", Role::Answer, None)];
+    i.versions[0].json = Some("[1]".to_string());
+    let mut st = state_with(i.clone());
+    st.pick_version("v2");
+    st.open_compare();
+    assert_eq!(st.pair_at(), Some([0, 1]));
+    let c = st.compared().expect("two");
+    assert!(!c.whole && c.text.lines.is_empty());
+    i.versions[1].text = Some("one\n2".to_string());
+    let (q, sel) = (st.query.clone(), st.selected.clone());
+    assert!(st.land(2, &q, &sel, Views { item: Some(Ok(i)), ..Views::default() }));
+    let c = st.compared().expect("two");
+    assert!(c.whole && !c.json.same);
+    assert_eq!(c.text.lines.iter().map(|l| l.tone).collect::<Vec<_>>(), [0, 2, 1]);
+    st.compare_with(1, 0);
+    assert!(st.compared().is_some_and(|c| c.text.same && c.json.same));
 }
 
 #[test]
@@ -364,11 +539,18 @@ fn an_unvoted_limit_reads_as_the_dao_default() {
         to_reveal: false,
         open: 5,
     };
-    let r = key_row(&Lexicon::of(0), &k);
+    let r = key_row(&Lexicon::of(0), &k, 100);
     assert!(!r.own && r.full);
+    let note = |stopped, until| {
+        let k = molt_core::consulate::KeyView { stopped, overlap_until: until, ..k.clone() };
+        key_row(&Lexicon::of(0), &k, 100).note.to_string()
+    };
+    assert_eq!((note(false, None).as_str(), note(true, Some(200)).as_str()), ("Valid", "Revocation up for a vote - stopped on this seat"));
+    assert!(note(false, Some(101)).starts_with("Old key works until"));
+    assert_eq!(note(false, Some(100)), "Valid", "over");
     assert_eq!((r.name.as_str(), r.desc.as_str(), r.open.as_str()), ("shop", "the order desk", "5 of 5 open"));
     let own = molt_core::consulate::KeyView { limits: KeyLimits { open: Some(9), ..KeyLimits::default() }, ..k };
-    assert!(key_row(&Lexicon::of(0), &own).own);
+    assert!(key_row(&Lexicon::of(0), &own, 0).own);
 }
 
 #[test]

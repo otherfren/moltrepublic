@@ -2571,7 +2571,6 @@ export global Strings {
     in property <string> cs-unsynced;
     in property <string> cs-paused;
     in property <string> cs-paused-note;
-    in property <string> cs-unreachable;
     in property <string> cs-loading;
     in property <string> cs-expired;
     in property <string> cs-left;
@@ -2612,6 +2611,8 @@ export global Strings {
     in property <string> cs-l-hour;
     in property <string> cs-l-polls;
     in property <string> cs-dao-default;
+    in property <string> cs-limits-line;
+    in property <string> cs-keep-line;
     in property <string> cs-own;
     in property <string> cs-stopped;
     in property <string> cs-overlap;
@@ -2634,6 +2635,36 @@ export global Strings {
     in property <string> cs-off-short;
     in property <string> cs-off;
     in property <string> cs-switch-on;
+    in property <string> cs-all;
+    in property <string> cs-mine;
+    in property <string> cs-closed;
+    in property <string> cs-to-check;
+    in property <string> cs-unanswered;
+    in property <string> cs-owed;
+    in property <string> cs-show;
+    in property <string> cs-online;
+    in property <string> cs-p-received;
+    in property <string> cs-p-decision;
+    in property <string> cs-p-release;
+    in property <string> cs-p-pickup;
+    in property <string> cs-v-rejected;
+    in property <string> cs-v-no-vote;
+    in property <string> cs-compare;
+    in property <string> cs-compare-end;
+    in property <string> cs-same;
+    in property <string> cs-cut;
+    in property <string> cs-differ-json;
+    in property <string> cs-more;
+    in property <string> cs-requests-of;
+    in property <string> cs-jump-back;
+    in property <string> cs-valid;
+    in property <string> cm-step-done;
+    in property <string> cm-step-now;
+    in property <string> cm-step-next;
+    in property <string> cm-step-ended;
+    in property <string> cm-more-hints;
+    in property <string> cm-less-hints;
+    in property <string> cm-split;
     in property <string> cs-seen-note;
     in property <string> cs-ck-off;
     in property <string> cs-choose;
@@ -3132,6 +3163,34 @@ export struct ConsulateRow {
     active: string,
 }
 
+// One step on the way of an entry of the Consulate or Diplomacy.
+export struct ProgressStep {
+    label: string,
+    stand: int, // 0 to come · 1 now · 2 done · 3 ended otherwise
+}
+
+export struct ConsulateHint {
+    text: string,
+    vote: bool, // it asks for this seat's vote
+    version: string, // on which version, "" = none
+}
+
+export struct ConsulateVersionRow {
+    id: string,
+    name: string, // `Answer 2`
+    by: string,
+    state: string,
+    tone: int, // as a row's
+    owed: bool, // it waits for this seat's vote
+    shown: bool,
+}
+
+// One line of a comparison.
+export struct ConsulateLine {
+    text: string, // with its sign
+    tone: int, // 0 the same · 1 added · 2 gone · 3 a gap
+}
+
 export struct ConsulateKeyRow {
     id: string,
     short: string,
@@ -3141,7 +3200,8 @@ export struct ConsulateKeyRow {
     full: bool,
     limits: string,
     own: bool,
-    note: string,
+    note: string, // how long it holds
+    stopped: bool,
     to-reveal: bool,
 }
 
@@ -3151,7 +3211,6 @@ export global Consulate {
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;
-    in-out property <bool> unreachable;
     // ---- what is not here, and why ----
     in-out property <bool> listed; // the list has come once
     in-out property <bool> keyed; // so have the keys
@@ -3167,7 +3226,10 @@ export global Consulate {
     in-out property <int> filter; // 0 all · 1 waiting · 2 discussion · 3 done · 4 discarded · 5 ended
     in-out property <int> key-index; // into key-names, 0 = all
     in-out property <int> way; // 0 both · 1 in · 2 out
-    in-out property <bool> my-vote;
+    // 0 everything · 1 for me · 2 closed; each keeps its own choice below
+    in-out property <int> desk;
+    in-out property <int> task; // for me: 0 all · 1 my vote · 2 check · 3 no answer
+    in-out property <int> ended; // closed: 0 all · 1 done · 2 discarded · 3 ended
     in-out property <string> search;
     in-out property <string> sort: "received";
     in-out property <bool> ascending;
@@ -3176,6 +3238,14 @@ export global Consulate {
     in-out property <int> discussion;
     in-out property <int> done;
     in-out property <int> discarded;
+    in-out property <int> all;
+    in-out property <bool> counted; // the next five are known
+    in-out property <int> mine;
+    in-out property <int> owed;
+    in-out property <int> to-check;
+    in-out property <int> unanswered;
+    in-out property <int> closed;
+    in-out property <string> jumped; // the key whose requests were asked for
     in-out property <[string]> key-names;
     in-out property <[ConsulateRow]> rows;
     in-out property <int> page: 1;
@@ -3184,6 +3254,11 @@ export global Consulate {
     in-out property <length> list-y;
     in-out property <length> detail-y;
     in-out property <float> split: 0.45;
+    // list, request and answer side by side where all three have room
+    in-out property <bool> three-columns: true;
+    in-out property <float> split-list: 0.3;
+    in-out property <float> split-request: 0.33;
+    in-out property <length> answer-y;
 
     // ---- the selected entry ----
     in-out property <string> selected;
@@ -3203,13 +3278,31 @@ export global Consulate {
     in-out property <string> version-line;
     in-out property <string> version-by;
     in-out property <string> version-state;
-    in-out property <bool> version-prev;
-    in-out property <bool> version-next;
+    in-out property <[ConsulateVersionRow]> versions;
+    in-out property <bool> answer-open; // an answer is up for a vote
+    in-out property <[ProgressStep]> steps;
+    in-out property <[ConsulateHint]> hints; // the most urgent first
+    in-out property <int> to-votes; // counts up: bring the votes into view
+    in-out property <bool> more-hints;
+    in-out property <bool> more; // the rarer actions
+    in-out property <bool> key-here; // the entry's key has a card
+    // ---- two versions compared ----
+    in-out property <bool> comparing;
+    in-out property <[string]> cmp-names;
+    in-out property <int> cmp-a;
+    in-out property <int> cmp-b;
+    in-out property <bool> cmp-loading;
+    in-out property <bool> cmp-same;
+    in-out property <bool> cmp-cut;
+    in-out property <bool> cmp-hidden;
+    in-out property <[ConsulateLine]> cmp-text;
+    in-out property <[ConsulateLine]> cmp-json;
     in-out property <string> version-text;
     in-out property <string> version-json;
     in-out property <bool> version-hidden-chars;
     in-out property <bool> version-loading;
-    in-out property <[ProposalRow]> cards;
+    in-out property <[ProposalRow]> cards; // on the shown version
+    in-out property <[ProposalRow]> own-cards; // on no version
     in-out property <bool> votes-rest; // other cards just took their place
     in-out property <bool> preview;
     in-out property <string> sees;
@@ -3232,6 +3325,8 @@ export global Consulate {
 
     // ---- the API keys ----
     in-out property <[ConsulateKeyRow]> keys;
+    in-out property <string> key-marked; // the card a request led to
+    in-out property <length> keys-y;
     in-out property <string> revoked;
     in-out property <string> dao-limits;
     // 0 nothing · 1 new · 2 edit · 3 renew · 4 revoke · 5 DAO limits · 6 off
@@ -3258,7 +3353,15 @@ export global Consulate {
     callback sort-by(string);
     callback turn(int);
     callback select(string);
-    callback version(int /* -1 older, 1 newer */);
+    callback pick-version(string);
+    callback compare();
+    callback compare-with(int /* side */, int /* its version */);
+    callback close-compare();
+    callback to-desk(int);
+    callback to-task(int);
+    callback requests-of(string);
+    callback jump-back();
+    callback key-of-item();
     callback discuss();
     callback discuss-card(int);
     callback back();

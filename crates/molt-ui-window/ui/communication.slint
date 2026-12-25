@@ -2,7 +2,7 @@
 //
 // What the Consulate and Diplomacy panes share.
 
-import { Theme } from "theme.slint";
+import { Theme, Strings, ProgressStep } from "theme.slint";
 import { AppButton, ScrollHint, CodeBlock } from "components.slint";
 import { HiddenNote } from "parts.slint";
 
@@ -16,6 +16,7 @@ export global Tone {
 export component Kept inherits Rectangle {
     in-out property <length> at;
     in property <length> pad: 0px;
+    in property <length> gap: 0px;
     clip: true;
     fl := Flickable {
         width: 100%;
@@ -25,6 +26,7 @@ export component Kept inherits Rectangle {
         viewport-y <=> root.at;
         body := VerticalLayout {
             padding: root.pad;
+            spacing: root.gap;
             alignment: start;
             @children
         }
@@ -139,6 +141,70 @@ export component EmptyView inherits VerticalLayout {
         KeyButton {
             label: root.action;
             clicked => { root.acted(); }
+        }
+    }
+}
+
+// The edge between two parts, moved by the mouse or the arrow keys.
+export component Grip inherits Rectangle {
+    in property <bool> upright; // it moves sideways
+    callback shift(length);
+    accessible-role: button;
+    accessible-label: Strings.cm-split;
+    Rectangle {
+        width: root.upright ? 4px : 40px;
+        height: root.upright ? 40px : 4px;
+        border-radius: Theme.win95 ? 0px : 2px;
+        background: ta.pressed || ta.has-hover || keys.has-focus ? Theme.accent : Theme.line;
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if (ev.text == (root.upright ? Key.LeftArrow : Key.UpArrow)) {
+                root.shift(-24px);
+                return accept;
+            }
+            if (ev.text == (root.upright ? Key.RightArrow : Key.DownArrow)) {
+                root.shift(24px);
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: root.upright ? col-resize : row-resize;
+        // the grip moves with the edge, so the drift settles to zero
+        moved => { root.shift(root.upright ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y); }
+    }
+}
+
+// How far an entry is: a sign and a word per step, never the colour alone.
+export component Progress inherits HorizontalLayout {
+    in property <[ProgressStep]> steps;
+    pure function said(s: int) -> string {
+        return s == 2 ? Strings.cm-step-done : s == 1 ? Strings.cm-step-now : s == 3 ? Strings.cm-step-ended : Strings.cm-step-next;
+    }
+    pure function ink(s: int) -> color {
+        return s == 2 ? Theme.good : s == 1 ? Theme.accent : s == 3 ? Theme.bad : Theme.faint;
+    }
+    spacing: 4px;
+    alignment: start;
+    for s[i] in root.steps: HorizontalLayout {
+        spacing: 4px;
+        if i > 0: Text {
+            text: "→";
+            color: Theme.faint;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: (s.stand == 2 ? "✓ " : s.stand == 1 ? "● " : s.stand == 3 ? "✕ " : "○ ") + s.label;
+            color: root.ink(s.stand);
+            font-size: Theme.fs-cap;
+            font-weight: s.stand == 1 ? 700 : 400;
+            vertical-alignment: center;
+            accessible-label: s.label + ": " + root.said(s.stand);
         }
     }
 }
