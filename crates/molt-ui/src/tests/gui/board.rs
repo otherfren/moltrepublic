@@ -429,6 +429,13 @@ fn of(ui: &AppWindow, ty: &str, label: &str) -> Vec<i_slint_backend_testing::Ele
         .collect()
 }
 
+/// The member takes a moment between two clicks.
+#[cfg(feature = "live-preview")]
+fn click(ui: &AppWindow, area: &i_slint_backend_testing::ElementHandle) {
+    targets_settled();
+    super::click(ui, area);
+}
+
 /// The AppButtons labelled `label`.
 #[cfg(feature = "live-preview")]
 fn buttons(ui: &AppWindow, label: &str) -> Vec<i_slint_backend_testing::ElementHandle> {
@@ -1840,7 +1847,6 @@ fn execution_starts_in_priority_and_closure_needs_a_draft() {
     assert_eq!(of(&ui, "PriorityRow", "t2").len(), 1);
     click(&ui, &of(&ui, "PriorityRow", "t2")[0]);
     assert!(buttons(&ui, "Close as done").is_empty());
-    targets_settled();
     click(&ui, &buttons(&ui, "Edit")[0]);
     assert!(buttons(&ui, "Close as done").is_empty(), "await the engine's offer");
     land_dry_run(&ui, &view_packages());
