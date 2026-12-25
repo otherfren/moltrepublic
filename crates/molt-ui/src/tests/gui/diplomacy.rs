@@ -1307,6 +1307,182 @@ let word = g.get_item().state;
         }
     }
 
+    /// Opened again while it was under way: once accepted it is no draft.
+    #[test]
+    fn a_sent_draft_does_not_come_back_from_a_dialog_opened_since() {
+        for edited in [false, true] {
+            let (ui, _shown) = screen_with("talks", 0, twins());
+            let g = ui.global::<Diplomacy>();
+            press(&ui, true, A);
+            press(&ui, false, WRITE);
+            type_text(&ui, "once");
+            let s = pane::confirm(&ui).expect("ready");
+            escape(&ui);
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form_text().as_str(), "once");
+            pane::answered(&ui, &s, Some(Ok(Reply::Ack)));
+            settle();
+            assert_eq!(g.get_form(), 13);
+            if edited {
+                type_text(&ui, "more");
+            }
+            escape(&ui);
+            assert_eq!(shown(&ui, "Draft"), edited);
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form_text().is_empty(), !edited);
+        }
+    }
+
+    /// Two JSON documents are not one: the member decides.
+    #[test]
+    fn two_json_drafts_stay_two() {
+        const APART: &str = "This partner has a JSON draft - the new one waits under \"Choose a partner\"";
+        let (ui, _shown) = screen_with("inbox", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        let json = || g.get_form_json().to_string();
+        press(&ui, false, WRITE);
+        to(&ui, 1);
+        g.set_form_json("{\"old\":1}".into());
+        escape(&ui);
+        press(&ui, false, WRITE);
+        type_text(&ui, "words");
+        g.set_form_json("{\"new\":2}".into());
+        to(&ui, 1);
+        assert_eq!((g.get_form_text().as_str(), json().as_str()), ("words", "{\"old\":1}"), "only one text: nothing to join");
+        assert!(shown(&ui, APART));
+        to(&ui, 0);
+        assert_eq!((g.get_form_text().as_str(), json().as_str()), ("", "{\"new\":2}"));
+        assert!(!shown(&ui, APART));
+        // the one without any takes it
+        to(&ui, 2);
+        assert_eq!(json(), "{\"new\":2}");
+        assert!(!shown(&ui, APART));
+        to(&ui, 0);
+        assert_eq!(json(), "");
+        to(&ui, 1);
+        assert_eq!(json(), "{\"old\":1}");
+        // the same twice is one
+        to(&ui, 0);
+        g.set_form_json("{\"old\":1}".into());
+        to(&ui, 1);
+        assert_eq!(json(), "{\"old\":1}");
+        assert!(!shown(&ui, APART));
+    }
+
+    fn session(ui: &AppWindow, workspace: &str) {
+        let chat = std::sync::Arc::new(std::sync::Mutex::new(ChatUiState::default()));
+        let sv = molt_core::SessionView { active_workspace: workspace.into(), ..Default::default() };
+        crate::mirror::apply_session(ui, &sv, false, &chat);
+        ui.set_screen(AppScreen::Main);
+        ui.set_selected_surface("diplomacy".into());
+        ui.set_selected_view("talks".into());
+        settle();
+    }
+
+    /// The session changes first, the surfaces are read after it.
+    #[test]
+    fn between_session_and_surfaces_nothing_of_the_old_republic_shows() {
+        let (ui, _shown) = screen_with("talks", 0, keyed(twins(), 1));
+        let g = ui.global::<Diplomacy>();
+        let link = |w: &str, l: &str, n: u32| pane::issue(&ui, w, &MemberSecret(l.into()), &fingerprint(&hex(n)));
+        session(&ui, "w");
+        assert_eq!(g.get_talks().row_count(), 2);
+        press(&ui, true, A);
+        press(&ui, false, WRITE);
+        type_text(&ui, "for a");
+        let out = pane::confirm(&ui).expect("ready");
+        let late = pane::ask(&ui);
+        link("w", "link one", 1);
+        session(&ui, "w2");
+        assert_eq!((g.get_form(), g.get_link().as_str(), g.get_talks().row_count(), g.get_talk().as_str()), (0, "", 0, ""));
+        // all of it still on its way
+        link("w", "link two", 1);
+        ui.invoke_clear_toast();
+        pane::land(&ui, &late, talk_page(50..90, 1, 2, 90));
+        pane::answered(&ui, &out, Some(Ok(Reply::Ack)));
+        pane::apply(&ui, &bundle(0, "w", keyed(twins(), 1)));
+        settle();
+        assert_eq!((g.get_link().as_str(), g.get_talks().row_count(), g.get_rows().row_count(), ui.get_toast_text().as_str()), ("", 0, 0, ""));
+        pane::apply(&ui, &bundle(0, "w2", keyed(twins(), 3)));
+        settle();
+        assert!(g.get_link() == "" && g.get_talks().row_count() == 2);
+        // none is open
+        session(&ui, "");
+        assert_eq!((g.get_link().as_str(), g.get_talks().row_count()), ("", 0));
+        session(&ui, "w");
+        pane::apply(&ui, &bundle(0, "w", keyed(twins(), 1)));
+        settle();
+        for l in ["link one", "link two"] {
+            assert_eq!(g.get_link().as_str(), l);
+            g.invoke_close_link();
+        }
+        press(&ui, false, WRITE);
+        assert_eq!(g.get_form_text().as_str(), "", "sent");
+    }
+
+    /// While the end was under way its reason went; it is refused.
+    #[test]
+    fn a_refused_end_does_not_come_back_once_its_reason_is_gone() {
+        for (now, open) in [(standing(ContactState::Active, StateCheck::Done), false), (standing(ContactState::Relink, StateCheck::Done), true)] {
+            let (ui, _shown) = screen_with("contacts", 0, standing(ContactState::Relink, StateCheck::Done));
+            let g = ui.global::<Diplomacy>();
+            g.invoke_open_form(5, PEER.into());
+            let s = pane::confirm(&ui).expect("ready");
+            pane::apply(&ui, &bundle(0, "w", now));
+            assert_eq!(g.get_form(), 5);
+            pane::answered(&ui, &s, Some(Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::StoreBehind))));
+            assert_eq!((g.get_form() == 5, g.get_busy()), (open, false));
+        }
+    }
+
+    /// Away and back before anything new was read.
+    #[test]
+    fn a_failure_is_still_said_after_leaving_and_coming_back() {
+        const FAILED: &str = "Could not be read";
+        let (ui, _shown) = screen("outbox", 0);
+        land(&ui, listed(vec![], 0, 1, 0));
+        land(&ui, Views { failed: true, ..Views::default() });
+        assert!(shown(&ui, FAILED));
+        for view in ["inbox", "outbox"] {
+            ui.invoke_select_view("diplomacy".into(), view.into());
+            settle();
+        }
+        assert!(shown(&ui, FAILED));
+        // a push without the address book is a failed read of it
+        let none = || Facts { book: None, ..known() };
+        for w in ["w2", "w"] {
+            pane::apply(&ui, &bundle(0, w, none()));
+            settle();
+            assert_eq!(ui.global::<Diplomacy>().get_write_why().as_str(), FAILED);
+        }
+    }
+
+    /// Whoever comes in later: what was read later stands.
+    #[test]
+    fn an_older_address_book_never_replaces_a_newer_one() {
+        let at = |read_at, state| Facts { read_at, ..standing(state, StateCheck::Done) };
+        let word = |ui: &AppWindow| ui.global::<Diplomacy>().get_contacts().row_data(0).expect("a partner").state.to_string();
+        let (ui, _shown) = screen_with("contacts", 0, at(5, ContactState::Active));
+        let active = word(&ui);
+        let read = |read_at, state| Views { book: at(0, state).book, unread: Some([hex(read_at)].into()), read_at: u64::from(read_at), ..Views::default() };
+        land(&ui, read(4, ContactState::Separated));
+        assert_eq!(word(&ui), active);
+        land(&ui, Views { book_failed: true, read_at: 4, ..Views::default() });
+        assert!(!shown(&ui, STALE));
+        land(&ui, read(7, ContactState::Separated));
+        let ended = word(&ui);
+        assert_ne!(ended, active);
+        // the mirror read it before
+        pane::apply(&ui, &bundle(0, "w", at(6, ContactState::Active)));
+        settle();
+        assert_eq!(word(&ui), ended);
+        land(&ui, read(3, ContactState::Active));
+        assert_eq!((word(&ui), pane::with(|st| st.unread.contains(&hex(7)))), (ended, true));
+        pane::apply(&ui, &bundle(0, "w", at(8, ContactState::Active)));
+        settle();
+        assert_eq!(word(&ui), active);
+    }
+
     /// `f` with a key of number `n`.
     fn keyed(mut f: Facts, n: u32) -> Facts {
         f.book.as_mut().expect("book").own_fingerprint = Some(fingerprint(&hex(n)));
@@ -1524,6 +1700,18 @@ let word = g.get_item().state;
         assert!(!shown(&ui, STALE));
         // the address book by itself
         land(&ui, Views { book_failed: true, ..with_item(list(), inbound(1, "may we?")) });
+        assert!(shown(&ui, STALE) && g.get_write_why() == "", "beside the button that rests on it");
+        asked.set(0);
+        press(&ui, false, "Try again");
+        assert_eq!(asked.get(), 1);
+        for (width, wide) in [(1400, true), (1000, false)] {
+            ui.window().set_size(slint::PhysicalSize::new(width, 1000));
+            ui.invoke_select_view("diplomacy".into(), "talks".into());
+            g.invoke_open_talk(PEER.into());
+            land(&ui, Views { book_failed: true, ..listed(vec![inbound(1, "may we?")], 0, 1, 1) });
+            assert_eq!(Handle::find_by_accessible_label(&ui, STALE).count(), 1, "wide: {wide}");
+        }
+        ui.window().set_size(slint::PhysicalSize::new(1400, 1000));
         ui.invoke_select_view("diplomacy".into(), "contacts".into());
         settle();
         land(&ui, Views { book_failed: true, ..Views::default() });
@@ -1601,13 +1789,30 @@ let word = g.get_item().state;
         assert_eq!((g.get_list_y(), g.get_news(), g.get_rows().row_count()), (-64.0, true, 41));
         // the new message begins a page: the one being read stays
         at_its_end();
+        let asked = Rc::new(std::cell::Cell::new(0));
         let a = pane::ask(&ui);
+        let n = asked.clone();
+        g.on_refresh(move || n.set(n.get() + 1));
         g.set_list_y(-64.0);
         settle();
         pane::land(&ui, &a, talk_page(100..101, 2, 3, 101));
         settle();
         assert_eq!((g.get_list_y(), g.get_news(), g.get_page(), g.get_pages(), g.get_rows().row_count()), (-64.0, true, 2, 3, 40));
+        assert_eq!(asked.get(), 1, "the page being read has grown too");
+        let a = pane::ask(&ui);
         assert_eq!(pane::with(|st| st.spot().map(|s| s.query.page)), Some(1));
+        pane::land(&ui, &a, talk_page(50..100, 1, 3, 101));
+        settle();
+        assert_eq!((g.get_list_y(), g.get_news(), g.get_page(), g.get_rows().row_count()), (-64.0, true, 2, 50));
+        // a history deleted meanwhile: what is left of it
+        at_its_end();
+        let a = pane::ask(&ui);
+        g.set_list_y(-64.0);
+        settle();
+        pane::land(&ui, &a, talk_page(0..5, 0, 1, 5));
+        settle();
+        assert_eq!((g.get_page(), g.get_pages(), g.get_rows().row_count()), (1, 1, 5));
+        at_its_end();
         // asked for in so many words it goes there
         g.invoke_to_end();
         let a = pane::ask(&ui);
@@ -1659,13 +1864,18 @@ let word = g.get_item().state;
         let late = pane::ask(&ui);
         // both DAOs decided anew
         let mut new = ContactView { talk: talk(None, 0), ..contact(OTHER, "Harbour", ContactState::Active) };
-        let book = |new: &ContactView| facts(vec![old(ContactState::Separated), new.clone()], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), contact_op(OTHER, 1, 2, "Harbour"), profile()]);
+        let book = |new: &ContactView| {
+            let group = vec![contact_op(PEER, 1, 2, "Harbour"), contact_op(OTHER, 1, 2, "Harbour"), profile()];
+            Facts { read_at: 2, ..facts(vec![old(ContactState::Separated), new.clone()], vec![], group) }
+        };
         pane::apply(&ui, &bundle(0, "w", book(&new)));
         settle();
         press(&ui, true, B);
         // the old connection's answer comes only now
-        pane::land(&ui, &late, with_item(talk_page(0..50, 0, 2, 90), m));
+        let before = facts(vec![old(ContactState::Active)], vec![], vec![]).book;
+        pane::land(&ui, &late, Views { book: before, read_at: 1, ..with_item(talk_page(0..50, 0, 2, 90), m) });
         settle();
+        assert_eq!((g.get_write_why().as_str(), g.get_talks().row_count()), ("", 2));
         assert_eq!((g.get_talk().as_str(), g.get_selected().as_str(), g.get_present(), g.get_rows().row_count()), (OTHER, "", false, 0));
         assert_eq!(pane::with(|st| st.spot().map(|s| (s.query.page, s.query.peer.clone()))), Some((0, Some(OTHER.to_string()))));
         let first = MessageView { peer: OTHER.into(), ..inbound(200, "from new") };

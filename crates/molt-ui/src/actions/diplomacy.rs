@@ -7,13 +7,12 @@ use std::future::Future;
 
 use molt_core::diplomacy::{ContactState, History, KeyReason, ModeValue, LIMIT_BYTES};
 use molt_core::ext_store::{ExtText, MemberSecret};
-use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{Command, MoltError, Reply};
 use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
-use crate::diplomacy::{can_end, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
+use crate::diplomacy::{can_end, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -51,34 +50,53 @@ impl Ask {
     }
 }
 
+/// The session is in `workspace`: what belongs to another republic leaves the
+/// screen now, not once the surfaces were read.
+pub(crate) fn enter_workspace(ui: &AppWindow, workspace: &str) {
+    with(|st| st.session = Some(workspace.to_string()));
+    if enter(ui, workspace) {
+        render(ui);
+    }
+}
+
+fn enter(ui: &AppWindow, workspace: &str) -> bool {
+    if with(|st| st.workspace == workspace) {
+        return false;
+    }
+    put_by(&ui.global::<Diplomacy>());
+    with(|st| st.enter(workspace));
+    reset(ui);
+    true
+}
+
 /// The mirror's entry: the switch, the partners, the open cards and who can
 /// be reached.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Diplomacy>();
     g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
-    if with(|st| st.workspace != b.workspace) {
-        put_by(&g);
+    // of the republic left, still on its way
+    if with(|st| st.session.as_ref().is_some_and(|s| *s != b.workspace)) {
+        return;
     }
-    let entered = with(|st| {
+    enter(ui, &b.workspace);
+    with(|st| {
         st.lang = b.lang;
-        let entered = st.enter(&b.workspace);
-        let before = st.facts.book.take();
-        st.facts = b.diplomacy.clone();
-        st.book_failed = false;
-        if st.facts.book.is_none() && before.is_some() && st.facts.mode.is_some_and(|m| m != ModeValue::Off) {
-            // it could not be read this time
-            (st.facts.book, st.book_failed) = (before, true);
+        let mut facts = b.diplomacy.clone();
+        let (read_at, book) = (facts.read_at, facts.book.take());
+        if facts.mode.is_some_and(|m| m != ModeValue::Off) {
+            (facts.read_at, facts.book) = (st.facts.read_at, st.facts.book.take());
+            st.facts = facts;
+            st.take_book(read_at, book);
+        } else {
+            (st.facts, st.book_failed) = (facts, false);
+            (st.facts.read_at, st.facts.book) = (read_at, book);
         }
         st.seats = Seats {
             m: b.org_stats.threshold,
             all: b.members.iter().map(|m| (m.name.clone(), m.name == b.member || m.state == 0)).collect(),
         };
         st.pending = b.surfaces.iter().find(|s| s.key == "diplomacy").map(|s| s.pending.clone()).unwrap_or_default();
-        entered
     });
-    if entered {
-        reset(ui);
-    }
     recheck(ui);
     let shown = ui.get_selected_surface() == "diplomacy";
     if shown {
@@ -390,6 +408,9 @@ pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
     }
     recheck(ui);
     render(ui);
+    if with(|st| st.spot_mut().is_some_and(|s| std::mem::take(&mut s.again))) {
+        ui.global::<Diplomacy>().invoke_refresh();
+    }
     if jump {
         reveal(ui);
     } else if with(|st| st.at() == Some(TALK) && st.spot().is_some_and(|s| s.follow && !s.failed)) {
@@ -480,17 +501,8 @@ where
             _ => v.failed = true,
         }
     }
-    match exec(Command::DiplomacyContacts).await {
-        Ok(Reply::DiplomacyContacts(b)) => v.book = Some(*b),
-        _ => v.book_failed = true,
-    }
-    if let Ok(Reply::Actions { actions }) = exec(Command::ReadActions).await {
-        let id = |a| match a {
-            WakeAction::Partner { news: PartnerNews::Message, id, .. } => Some(id),
-            _ => None,
-        };
-        v.unread = Some(actions.into_iter().filter_map(id).collect());
-    }
+    (v.read_at, v.book, v.unread) = read_book(exec, true).await;
+    v.book_failed = v.book.is_none();
     v
 }
 
@@ -668,10 +680,11 @@ fn put_by(g: &Diplomacy<'_>) {
     let (text, json) = (g.get_form_text().to_string(), g.get_form_json().to_string());
     with(|st| {
         let Some(of) = st.draft_of.clone() else { return };
-        if text.is_empty() && json.is_empty() {
-            st.talks.drafts.remove(&of);
+        let written = (of, (text, json));
+        if written.1 == Default::default() || st.consumed.as_ref() == Some(&written) {
+            st.talks.drafts.remove(&written.0);
         } else {
-            st.talks.drafts.insert(of, (text, json));
+            st.talks.drafts.insert(written.0, written.1);
         }
     });
 }
@@ -688,9 +701,10 @@ fn recipient(g: &Diplomacy<'_>) {
         let to = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).cloned()?;
         st.readdress(&to, typed)
     });
-    if let Some((text, json)) = there {
+    if let Some(((text, json), apart)) = there {
         g.set_form_text(text.into());
         g.set_form_json(json.into());
+        g.set_form_note(if apart { with(|st| st.lex().dp_json_apart) } else { "" }.into());
     }
 }
 
@@ -720,6 +734,7 @@ fn close_form(g: &Diplomacy<'_>) {
         st.about.clear();
         st.basis = None;
         st.draft_of = None;
+        st.consumed = None;
         st.dialog = 0;
     });
     g.set_busy(with(|st| st.busy()));
@@ -958,7 +973,13 @@ pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, Mo
         put_by(&g);
     }
     if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
-        with(|st| st.drop_draft(&s.workspace, of, sent));
+        with(|st| {
+            st.drop_draft(&s.workspace, of, sent);
+            // a dialog opened since may hold it as well
+            if st.workspace == s.workspace && st.draft_of.as_ref() == Some(of) {
+                st.consumed = Some((of.clone(), sent.clone()));
+            }
+        });
     }
     if with(|st| st.workspace != s.workspace) {
         return;

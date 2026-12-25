@@ -620,6 +620,7 @@ pub(crate) fn apply_session(
             crate::actions::vault::reset_vault_session(ui);
         }
     }
+    crate::actions::diplomacy::enter_workspace(ui, &sv.active_workspace);
     let (a_state, a_status) = active
         .map(|w| {
             (
