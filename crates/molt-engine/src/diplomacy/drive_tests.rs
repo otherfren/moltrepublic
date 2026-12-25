@@ -202,7 +202,7 @@ impl Desk {
 }
 
 /// Frames and mail stay in the seat until a test takes them.
-fn still(st: &mut State) {
+pub(super) fn still(st: &mut State) {
     // `check_tests` is about it
     st.session.settings.consulate_check = false;
     st.dao.sent = Some(Vec::new());

@@ -188,39 +188,339 @@ fn no_read_path_carries_a_partners_words_before_they_passed() {
     }
 }
 
+/// `a` calls itself Ada, with a description; `b` voted on another name.
+fn renamed(name: &str) -> (Dao, Dao) {
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": format!("{MARK} pier"), "logo": false }));
+    a.pass(300);
+    set_up(&mut b);
+    let mut draft = b.import(&a.link());
+    assert!(draft.precheck.withheld);
+    draft.external.name = name.to_string();
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(10);
+    (a, b)
+}
+
+/// Puts another name for the contact up for a vote.
+fn rename(b: &mut Dao, name: &str) {
+    let mut c = serde_json::to_value(&b.seat().dip_contacts()[0].1).expect("json");
+    (c["op"], c["name"]) = (json!("contact"), json!(name));
+    c["rev"] = json!(c["rev"].as_u64().expect("rev") + 1);
+    b.seat().propose_payload(Surface::Diplomacy, c).expect("put up");
+}
+
+fn contact(b: &mut Dao, who: Caller) -> molt_core::diplomacy::ContactView {
+    match ask(b, who, Command::DiplomacyContacts).expect("a book") {
+        Reply::DiplomacyContacts(v) => v.contacts[0].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn words_state(b: &mut Dao, id: &str) -> CheckState {
+    b.seat().check_state(&(Book::Diplomacy, hash_of(id)), true)
+}
+
+/// The card and the name we voted on are two texts; what a member says is
+/// about those it saw, not about what is proposed beside them.
+#[test]
+fn a_release_covers_what_was_shown_together() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b) = renamed(&format!("{MARK} one"));
+    rename(&mut b, &format!("{MARK} two"));
+    b.pass(10);
+    assert_eq!(judge_all(&mut b, CheckResult::Rejected), 3, "three texts");
+    let row = contact(&mut b, Caller::Seat);
+    assert!(row.precheck.withheld && !format!("{:?}{}", row.external, row.name).contains(MARK));
+    let (id, beside) = (row.precheck.check_id.expect("an id"), row.precheck.check_beside.expect("two of them"));
+    let third = b.seat().check.file.kept.partner_texts.keys().find(|k| **k != id && **k != beside).expect("the third").clone();
+    let release = |id: &str, beside: Option<&str>| Command::CheckRelease { store: Book::Diplomacy, id: id.to_string(), beside: beside.map(str::to_string) };
+    let again = Command::CheckAgain { store: Book::Diplomacy, id: id.clone(), beside: Some(beside.clone()) };
+    // of two that never stood in one row, neither
+    assert!(ask(&mut b, Caller::Window, release(&id, Some(&third))).is_err());
+    assert_eq!(words_state(&mut b, &id), CheckState::Rejected);
+    ask(&mut b, Caller::Window, again).expect("again");
+    assert_eq!([&id, &beside, &third].map(|i| words_state(&mut b, i)), [CheckState::Waiting, CheckState::Waiting, CheckState::Rejected]);
+    assert_eq!(judge_all(&mut b, CheckResult::Rejected), 2);
+    ask(&mut b, Caller::Seat, release(&id, None)).expect("one");
+    assert_eq!([&id, &beside, &third].map(|i| words_state(&mut b, i)), [CheckState::Released, CheckState::Rejected, CheckState::Rejected]);
+    ask(&mut b, Caller::Seat, Command::CheckRelease { store: Book::Diplomacy, id: beside.clone(), beside: None }).expect("the other");
+    assert_eq!(words_state(&mut b, &third), CheckState::Rejected);
+    let row = contact(&mut b, Caller::Read);
+    assert!(row.name.contains(MARK) && row.external.expect("a card").desc.contains(MARK));
+}
+
 /// What a partner calls itself is its text too, on every row that has it.
 #[test]
 fn a_partners_name_is_kept_until_it_passed() {
     let rt = runtime();
     let _guard = rt.enter();
-    let (mut a, mut b) = (Dao::new(MARK), Dao::new("Ben"));
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": format!("{MARK} pier"), "logo": false }));
+    a.pass(300);
     set_up(&mut b);
     let mut draft = b.import(&a.link());
-    assert!(draft.precheck.withheld);
-    draft.external.name = MARK.to_string();
-    let read = |b: &mut Dao, who| body(ask(b, who, Command::DiplomacyContacts));
-    assert!(read(&mut b, Caller::Window).contains(MARK));
+    draft.external.name = "amber-marker".to_string();
+    let has = |b: &mut Dao, who, cmd: Command| {
+        let got = body(ask(b, who, cmd));
+        [MARK, "amber-marker"].map(|m| got.contains(m))
+    };
+    assert_eq!(has(&mut b, Caller::Window, Command::DiplomacyContacts), [true, false]);
     for who in AGENTS {
-        let got = read(&mut b, who);
+        let got = body(ask(&mut b, who, Command::DiplomacyContacts));
         assert!(!got.contains(MARK) && got.contains("\"untrusted\":true"), "{who:?} {got}");
     }
     b.propose(&draft);
-    let votes = [
-        proposals(),
-        Command::ReadState { surface: Surface::Diplomacy, view: Some("proposed".into()), channel: None },
-    ];
+    let votes = [proposals(), Command::ReadState { surface: Surface::Diplomacy, view: Some("proposed".into()), channel: None }];
     for cmd in &votes {
-        assert!(!body(ask(&mut b, Caller::Seat, cmd.clone())).contains(MARK), "{cmd:?}");
+        assert_eq!(has(&mut b, Caller::Seat, cmd.clone()), [false, false], "{cmd:?}");
     }
-    let item = next(&mut b).expect("its words");
-    assert_eq!(item.store, Book::Diplomacy);
-    judge(&mut b, &item, CheckResult::Rejected);
-    assert!(!read(&mut b, Caller::Seat).contains(MARK));
+    // each passes for itself
+    while let Some(i) = next(&mut b) {
+        let ours = i.json.as_ref().is_some_and(|j| j.0.contains("amber-marker"));
+        judge(&mut b, &i, if ours { CheckResult::Ok } else { CheckResult::Rejected });
+    }
+    assert_eq!(has(&mut b, Caller::Read, Command::DiplomacyContacts), [false, false]);
+    assert_eq!(has(&mut b, Caller::Seat, proposals()), [false, true]);
+    judge_all(&mut b, CheckResult::Ok);
+}
+
+/// Between the look and the word another card came in.
+#[test]
+fn a_release_of_our_name_leaves_a_new_card_alone() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    set_up(&mut b);
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "a pier", "logo": false }));
+    talk(&mut a, &mut b, 6);
     judge_all(&mut b, CheckResult::Rejected);
-    // one word of a member is about the card and the name we gave it
-    ask(&mut b, Caller::Seat, Command::CheckRelease { store: Book::Diplomacy, id: item.id }).expect("released");
-    assert!(read(&mut b, Caller::Read).contains(MARK));
-    assert!(body(ask(&mut b, Caller::Seat, proposals())).contains(MARK));
+    let seen = contact(&mut b, Caller::Window).precheck;
+    a.decide(json!({ "op": "profile", "rev": 3, "name": "Ada II", "desc": "", "logo": false }));
+    talk(&mut a, &mut b, 6);
+    judge_all(&mut b, CheckResult::Rejected);
+    let now = contact(&mut b, Caller::Window).precheck;
+    assert_ne!(now, seen, "another pair");
+    let both = Command::CheckRelease { store: Book::Diplomacy, id: seen.check_id.clone().expect("an id"), beside: seen.check_beside.clone() };
+    assert!(ask(&mut b, Caller::Window, both).is_err());
+    let ours = [now.check_id.clone(), now.check_beside.clone()].into_iter().flatten().find(|i| [&seen.check_id, &seen.check_beside].contains(&&Some(i.clone()))).expect("our name");
+    ask(&mut b, Caller::Window, Command::CheckRelease { store: Book::Diplomacy, id: ours, beside: None }).expect("released");
+    let row = contact(&mut b, Caller::Seat);
+    assert!(row.precheck.withheld && !format!("{:?}", row.external).contains("Ada II"), "{row:?}");
+}
+
+/// Whether agents read `text`, said by a member in the discussion of a vote.
+fn read_by_agents(b: &mut Dao, text: &str) -> bool {
+    let of = |b: &mut Dao, who| body(ask(b, who, Command::ReadState { surface: Surface::Chat, view: None, channel: None })).contains(text);
+    assert!(of(b, Caller::Window));
+    let got = AGENTS.map(|who| of(b, who));
+    assert!(got.iter().all(|g| *g == got[0]), "{got:?}");
+    got[0]
+}
+
+/// The number of the newest vote.
+fn newest(b: &mut Dao) -> u64 {
+    b.seat().proposals.keys().copied().max().expect("a vote")
+}
+
+/// What is said of a partner as such may quote whatever it wrote.
+#[test]
+fn a_vote_on_a_partner_goes_with_all_its_texts() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b, id) = asked();
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to.clone(), 2_000).expect("put up");
+    let limit = newest(&mut b);
+    b.seat().propose_payload(Surface::Diplomacy, json!({ "op": "separate", "peer": to, "history": "delete" })).expect("put up");
+    let separate = newest(&mut b);
+    b.seat().propose_payload(Surface::Diplomacy, json!({ "op": "profile", "rev": 2, "name": "Ben", "desc": "", "logo": false })).expect("put up");
+    let own = newest(&mut b);
+    for (n, (vote, text)) in (20..).zip([(limit, "of-the-limit"), (separate, "of-the-end"), (own, "of-ourselves")]) {
+        discuss(&mut b, n, patch(vote), text);
+    }
+    share(&mut b, 30, patch(separate));
+    let all = |b: &mut Dao| [read_by_agents(b, "of-the-limit"), read_by_agents(b, "of-the-end"), body(ask(b, Caller::Seat, Command::ReadUploads)).contains(MARK)];
+    assert_eq!(all(&mut b), [false; 3]);
+    assert!(read_by_agents(&mut b, "of-ourselves"));
+    while let Some(i) = next(&mut b) {
+        judge(&mut b, &i, if i.id == id { CheckResult::Rejected } else { CheckResult::Ok });
+    }
+    assert_eq!(all(&mut b), [false; 3], "one is enough");
+    // the text goes, what was said of it stays
+    let vote = b.seat().proposals[&separate].payload.clone();
+    b.decide(vote);
+    b.pass(600);
+    b.seat().check_tick();
+    assert!(b.seat().dip_texts_held().expect("caught up").0.iter().all(|t| hex::encode(t) != id));
+    assert_eq!(all(&mut b), [false; 3], "it may be quoted there");
+}
+
+#[test]
+fn a_vote_on_a_partner_is_read_once_all_passed() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b, _) = asked();
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to.clone(), 2_000).expect("put up");
+    let limit = newest(&mut b);
+    discuss(&mut b, 20, patch(limit), "of-the-limit");
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+    judge_all(&mut b, CheckResult::Ok);
+    assert!(read_by_agents(&mut b, "of-the-limit"));
+}
+
+/// Words that never passed stay quoted, under whatever key the partner writes.
+#[test]
+fn a_new_key_of_a_partner_keeps_what_its_words_left() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    set_up(&mut b);
+    judge_all(&mut b, CheckResult::Rejected);
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
+    talk(&mut a, &mut b, 6);
+    b.seat().check_tick();
+    judge_all(&mut b, CheckResult::Ok);
+    let old = b.seat().dip_contacts()[0].1.pk.clone();
+    assert!(b.seat().check.file.kept.partners[&old].replaced);
+    super::rekey_tests::renew(&mut a, 2);
+    talk(&mut a, &mut b, 6);
+    super::rekey_tests::verify(&mut b);
+    let vote = b.seat().dip_contacts()[0].0;
+    discuss(&mut b, 20, patch(vote), "of-the-new-key");
+    talk(&mut a, &mut b, 6);
+    b.seat().check_tick();
+    judge_all(&mut b, CheckResult::Ok);
+    let pk = b.seat().dip_contacts()[0].1.pk.clone();
+    assert_ne!(pk, old);
+    assert!(!read_by_agents(&mut b, "of-the-new-key"));
+    // the old key's entry goes at last
+    let o = b.seat().dip.ext.open.as_mut().expect("open");
+    let cards: Vec<_> = o.shelf.index().cards_of(&old).collect();
+    cards.iter().for_each(|id| o.shelf.discard(id));
+    b.seat().proposals.retain(|_, p| p.payload["pk"] != old.as_str());
+    b.seat().check.pruned = false;
+    b.seat().check_tick();
+    b.seat().check_tick();
+    judge_all(&mut b, CheckResult::Ok);
+    let kept = &b.seat().check.file.kept.partners;
+    assert!(!kept.contains_key(&old) && kept[&pk].replaced, "{kept:?}");
+    assert!(!read_by_agents(&mut b, "of-the-new-key"));
+}
+
+/// A name that is only proposed stands with its own check on the vote.
+#[test]
+fn a_proposed_name_says_how_it_stands() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b) = renamed("Harbour");
+    judge_all(&mut b, CheckResult::Ok);
+    rename(&mut b, &format!("{MARK} two"));
+    b.pass(10);
+    assert_eq!(judge_all(&mut b, CheckResult::Rejected), 1);
+    assert_eq!(contact(&mut b, Caller::Seat).name, "Harbour");
+    let card = |b: &mut Dao, who| match ask(b, who, proposals()).expect("cards") {
+        Reply::Proposals { proposals, .. } => proposals.into_iter().filter(|p| p.payload["op"] == "contact").max_by_key(|p| p.id.0).expect("the vote"),
+        other => panic!("{other:?}"),
+    };
+    for who in AGENTS {
+        let p = card(&mut b, who);
+        assert!(!body(ask(&mut b, who, proposals())).contains(MARK));
+        assert!(p.precheck.check == Some(CheckState::Rejected) && p.precheck.withheld, "{who:?} {:?}", p.precheck);
+    }
+    let p = card(&mut b, Caller::Window).precheck;
+    assert!(p.check == Some(CheckState::Rejected) && p.check_again && !p.withheld);
+    let id = p.check_id.expect("an id");
+    ask(&mut b, Caller::Seat, Command::CheckAgain { store: Book::Diplomacy, id: id.clone(), beside: None }).expect("again");
+    assert_eq!(judge_all(&mut b, CheckResult::Rejected), 1);
+    ask(&mut b, Caller::Seat, Command::CheckRelease { store: Book::Diplomacy, id, beside: None }).expect("released");
+    let p = card(&mut b, Caller::Seat);
+    assert!(p.precheck.check == Some(CheckState::Released) && p.payload["name"].as_str().is_some_and(|n| n.contains(MARK)));
+}
+
+/// What was handed out before the workspace was opened anew counts for
+/// nothing: the same words may stand in another DAO.
+#[test]
+fn a_word_counts_only_for_the_opening_it_was_asked_in() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b) = renamed("Harbour");
+    let item = next(&mut b).expect("one");
+    b.seat().check.reset_workspace();
+    b.pass(10);
+    let late = Command::CheckSubmit { store: item.store, id: item.id.clone(), digest: item.digest.clone(), result: CheckResult::Ok };
+    assert!(ask(&mut b, Caller::Checker, late).is_err());
+    assert_eq!(words_state(&mut b, &item.id), CheckState::Waiting);
+    judge_all(&mut b, CheckResult::Ok);
+    assert_eq!(words_state(&mut b, &item.id), CheckState::Ok);
+}
+
+/// Another vote that waits does not make every text that passed a wake.
+#[test]
+fn a_text_wakes_for_what_it_opens_only() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b, id) = asked();
+    arm(&mut b, 0, &["external"]);
+    let mut later = Vec::new();
+    while let Some(i) = next(&mut b) {
+        if i.id == id { judge(&mut b, &i, CheckResult::Ok) } else { later.push(i) }
+    }
+    put_up(&mut b, "a reply", Some(&id));
+    // as if another seat had put it up
+    b.seat().chain.pending_sigs.clear();
+    let vote = b.seat().proposals.keys().copied().max().expect("a vote");
+    assert!(b.seat().external_vote_waits(vote));
+    ask(&mut b, Caller::Seat, Command::DiplomacyRead { id: id.clone() }).expect("read");
+    let told = b.seat().owed();
+    b.seat().note_told(&told);
+    assert!(!later.is_empty());
+    for i in &later {
+        judge(&mut b, i, CheckResult::Ok);
+        assert!(b.seat().check.file.kept.partner_texts[&i.id].owed);
+    }
+    assert!(b.seat().owed().is_empty(), "{:?}", b.seat().owed().len());
+}
+
+/// The clients that share the day are those the queue is made of.
+#[test]
+fn an_ended_contact_whose_name_waits_is_a_client() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b) = renamed("Harbour");
+    let mut c = b.seat().dip_contacts()[0].1.clone();
+    let peer = c.peer.clone();
+    b.decide(json!({ "op": "separate", "peer": peer, "history": "keep" }));
+    (c.peer, c.nonce, c.rev, c.name) = ("ab".repeat(8), "cd".repeat(32), 1, "another".to_string());
+    let mut again = serde_json::to_value(&c).expect("json");
+    again["op"] = json!("contact");
+    b.decide(again);
+    b.pass(10);
+    let queue = |b: &mut Dao| b.seat().dip_texts().into_values().map(|t| t.client).collect::<BTreeSet<_>>();
+    assert_eq!(queue(&mut b).len(), 2);
+    assert_eq!(b.seat().dip_check_clients(), 2);
+    judge_all(&mut b, CheckResult::Ok);
+    assert_eq!(b.seat().dip_check_clients(), 1, "it says nothing any more");
+}
+
+/// What was said of a partner may quote a card that another one took the place
+/// of before anything looked at it.
+#[test]
+fn a_card_replaced_at_once_is_not_forgotten() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    set_up(&mut b);
+    let pk = b.seat().dip_contacts()[0].1.pk.clone();
+    assert!(b.seat().check.file.kept.partners.is_empty(), "no beat yet");
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
+    talk(&mut a, &mut b, 6);
+    assert_eq!(contact(&mut b, Caller::Window).external.expect("a card").name, "Ada II");
+    b.seat().check_tick();
+    assert!(b.seat().check.file.kept.partners[&pk].replaced);
 }
 
 #[test]
@@ -233,8 +533,8 @@ fn a_rejected_message_is_released_by_the_window_or_the_seat() {
         judge(&mut b, &i, if bad { CheckResult::Rejected } else { CheckResult::Ok });
     }
     assert_eq!(state_of(&mut b, &id), CheckState::Rejected);
-    let release = Command::CheckRelease { store: Book::Diplomacy, id: id.clone() };
-    let again = Command::CheckAgain { store: Book::Diplomacy, id: id.clone() };
+    let release = Command::CheckRelease { store: Book::Diplomacy, id: id.clone(), beside: None };
+    let again = Command::CheckAgain { store: Book::Diplomacy, id: id.clone(), beside: None };
     for who in [Caller::Internal, Caller::Read, Caller::Checker] {
         for cmd in [&release, &again] {
             assert!(body(ask(&mut b, who, cmd.clone())).contains("only the window or the seat key"));
@@ -282,6 +582,8 @@ fn a_partners_message_wakes_after_it_passed() {
     b.pass(10);
     assert_eq!(woke(&mut b, 0), ["external"]);
     assert!(news(&mut b).contains(&id));
+    ask(&mut b, Caller::Window, Command::DiplomacyRead { id: id.clone() }).expect("read");
+    assert!(news(&mut b).contains(&id), "the window read it, no agent did");
     ask(&mut b, Caller::Seat, Command::DiplomacyRead { id: id.clone() }).expect("read");
     assert!(!news(&mut b).contains(&id));
 }
@@ -296,9 +598,16 @@ fn a_verdict_is_kept_as_long_as_its_message() {
     assert_eq!(state_of(&mut b, &id), CheckState::Ok);
     let file = serde_json::to_vec(&b.seat().check.file.kept).expect("json");
     assert!(!String::from_utf8_lossy(&file).contains(MARK), "no text beside the store");
-    b.seat().check = Default::default();
-    b.seat().check_adopt(Ok(Some(file)));
-    b.d.reopen();
+    drop(file);
+    // the workspace is closed and opened as the node does it
+    let (mut st, tmp) = b.d.seats.remove(0);
+    assert!(st.persist_chain_now());
+    let dir = st.active.as_ref().expect("open").dir.clone();
+    let relays = st.chain.member_relays.clone();
+    let mut back = crate::wake::tests::reopened(st, &tmp, &dir, b.d.now);
+    back.chain.member_relays = relays;
+    super::drive_tests::still(&mut back);
+    b.d.seats.insert(0, (back, tmp));
     b.pass(30);
     set_up(&mut b);
     assert_eq!(state_of(&mut b, &id), CheckState::Ok);

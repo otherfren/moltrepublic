@@ -31,7 +31,8 @@ rights and separate OS users.
 - **Verdict.** Kept per seat in a file of its own, never in the store's index (it
   would change what a seat accepts), on the chain, in peer frames or backups. Its
   digest covers a version tag, request id, text, JSON and idempotency key,
-  length-prefixed.
+  length-prefixed. What the checker gets and echoes is bound to the opening of
+  the workspace as well.
 - **Runner.** Own command, 120 s timeout, own daily cap on the texts handed out,
   outside the wake rest and budget. The queue is every open request without a verdict, so restart,
   restore and crash need no extra state. The agent is woken only after OK.

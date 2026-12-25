@@ -197,6 +197,39 @@ fn a_vote_note_on_a_withheld_request_is_withheld() {
     assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains(MARK));
 }
 
+/// What is said of a client as such may quote whatever it wrote.
+#[test]
+fn a_vote_on_a_key_goes_with_the_texts_of_its_client() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.card("a", 71, &json!({ "op": "mode", "rev": 1, "value": "paused", "off_rev": 0 }));
+    w.say(1, ChannelRef::Patch { id: ProposalId(70) }, MARK);
+    w.say(2, ChannelRef::Patch { id: ProposalId(71) }, "of the switch");
+    let shown = |w: &mut World| OTHERS.map(|c| body(w.st("a").ask(c, chat(None))).contains(MARK));
+    assert!(shown(&mut w).iter().all(|s| !s));
+    assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains("of the switch"));
+    let item = w.next("a").expect("one");
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert!(shown(&mut w).iter().all(|s| *s));
+    // a later one is rejected, and goes
+    let two = w.marked("a", 2);
+    w.run(3);
+    let item = w.next("a").expect("the other");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    assert!(shown(&mut w).iter().all(|s| !s));
+    let cancel = w.cancel(&two, "a");
+    w.st("a").ext_put_local(vec![cancel]).expect("kept");
+    w.run(6);
+    w.skip(super::RETENTION + 10);
+    assert!(w.life("a", &two).is_none(), "gone");
+    assert!(w.life("a", &id).is_some_and(|l| l.closed.is_none()) && w.state_of("a", &id) == CheckState::Ok);
+    w.st("a").check_tick();
+    assert!(shown(&mut w).iter().all(|s| !s), "it may be quoted there");
+}
+
 #[test]
 fn a_thread_whose_request_is_not_held_is_withheld() {
     let mut w = World::new(&ABC);
@@ -313,7 +346,7 @@ impl World {
     }
 
     pub(super) fn release(&mut self, name: &str, caller: Caller, id: &str) -> Result<Reply, molt_core::MoltError> {
-        self.st(name).ask(caller, Command::CheckRelease { store: Book::Consulate, id: id.to_string() })
+        self.st(name).ask(caller, Command::CheckRelease { store: Book::Consulate, id: id.to_string(), beside: None })
     }
 }
 

@@ -4,7 +4,7 @@
 // Strings globals and its own properties — no AppWindow state. The window
 // (app.slint) composes these into the actual screens.
 
-import { Theme, Strings, Consulate, Diplomacy, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
+import { Theme, Strings, Consulate, Diplomacy, DiplomacyCheck, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
 import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, TabTail, KeyInput, Sight } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
@@ -1399,6 +1399,55 @@ export component HiddenNote inherits Text {
     preferred-width: 0px;
 }
 
+component CheckAgain inherits HorizontalLayout {
+    in property <DiplomacyCheck> c;
+    AppButton {
+        label: Strings.cs-check-again;
+        enabled: !Diplomacy.busy;
+        target: root.c.id;
+        clicked => { Diplomacy.check-again(root.c.id); }
+    }
+}
+
+component ReleaseText inherits HorizontalLayout {
+    in property <DiplomacyCheck> c;
+    AppButton {
+        label: Strings.cs-release-btn;
+        enabled: !Diplomacy.busy;
+        target: root.c.id;
+        clicked => { Diplomacy.open-form(15, root.c.id); }
+    }
+}
+
+// How the text stands with the check, and a member's word on it.
+export component CheckNote inherits VerticalLayout {
+    in property <DiplomacyCheck> c;
+    spacing: 6px;
+    if root.c.line != "": Text {
+        text: root.c.line;
+        color: root.c.unseen ? Theme.warn : Theme.dim;
+        font-size: Theme.fs-cap;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if root.c.may-release && !Diplomacy.tight: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if root.c.may-check-again: CheckAgain { c: root.c; }
+        ReleaseText { c: root.c; }
+    }
+    if root.c.may-check-again && Diplomacy.tight: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        CheckAgain { c: root.c; }
+    }
+    if root.c.may-release && Diplomacy.tight: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        ReleaseText { c: root.c; }
+    }
+}
+
 // A partner's own words, plain and marked as such.
 export component OutsideNote inherits VerticalLayout {
     in property <string> text;
@@ -2192,6 +2241,7 @@ export component ProposalCard inherits Rectangle {
         if root.p.dip.claims != "": OutsideNote { text: root.p.dip.claims; }
         if root.p.dip.original != "": OutsideNote { text: Strings.dp-partner-wrote + ": " + root.p.dip.original; }
         if root.p.dip.outside-hidden: HiddenNote { }
+        if root.p.dip.check.line != "" && !root.read-only: CheckNote { c: root.p.dip.check; }
         if root.p.dip.text != "": Text {
             text: root.p.dip.text;
             color: Theme.text;

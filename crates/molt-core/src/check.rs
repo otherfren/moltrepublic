@@ -66,7 +66,8 @@ pub struct CheckItem {
     pub store: Book,
     /// Its id there.
     pub id: String,
-    /// What `check_submit` must hand back ([`check_digest`]).
+    /// What `check_submit` must hand back, as it came: it stands for the
+    /// content and for this opening of the workspace.
     pub digest: String,
     /// The text part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +124,10 @@ pub struct Checked {
     /// does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_id: Option<String>,
+    /// Beside a rejected or failed `check_id`: the row's other text, which did
+    /// not pass either. One release can name both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_beside: Option<String>,
 }
 
 /// `session.check_status`; empty: the check is off, or there is no store.

@@ -29,7 +29,7 @@ use crate::{DiplomacyCheck, DiplomacyContactRow, DiplomacyPrint, DiplomacyRow, D
 const PATIENCE_SECS: u64 = 86_400;
 
 /// A Diplomacy vote's own part of a card.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CardPart {
     /// This seat's own computation.
     pub(crate) fingerprint: String,
@@ -43,6 +43,8 @@ pub(crate) struct CardPart {
     pub(crate) hidden: bool,
     /// So do the partner's words.
     pub(crate) outside_hidden: bool,
+    /// Of the name up for the vote.
+    pub(crate) check: crate::DiplomacyCheck,
 }
 
 /// What a message's card shows beside its payload.
@@ -114,6 +116,8 @@ pub(crate) struct Facts {
     pub(crate) said: BTreeMap<u64, Said>,
     /// The operations up for a vote.
     pub(crate) open: Vec<Value>,
+    /// How the names among them stand with the check.
+    pub(crate) names: Vec<Checked>,
     /// Decided, not final yet: the titles.
     pub(crate) settling: Vec<String>,
 }
@@ -265,6 +269,7 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
     let mut missing = "";
     match op {
         DiplomacyOp::Contact(c) => {
+            row.dip.check = check_of_words(&l, &p.precheck);
             row.dip.fingerprint = dip::fingerprint(&c.pk);
             match claims(&l, f, &row.dip.fingerprint) {
                 Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
@@ -325,7 +330,7 @@ pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &S
         said.insert(p.id.0, Said::of(&v, answered.as_ref()));
     }
     let settling = settling(lang, &org.diplomacy_waiting, &group);
-    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
+    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), names: snap.pending.iter().map(|p| p.precheck.clone()).collect(), settling }
 }
 
 /// The titles of the decisions that are not final.
@@ -586,12 +591,18 @@ fn hides_any(m: &MessageView) -> bool {
 fn check_of(l: &Lexicon, c: &Checked, id: &str, outgoing: bool) -> DiplomacyCheck {
     let asks = !outgoing && matches!(c.check, Some(CheckState::Rejected | CheckState::Failed));
     DiplomacyCheck {
-        id: c.check_id.as_deref().unwrap_or(id).into(),
+        id: [c.check_id.as_deref().unwrap_or(id)].into_iter().chain(c.check_beside.as_deref()).collect::<Vec<_>>().join(" ").into(),
         line: check_text(l, c.check, c.check_stopped, !outgoing).into(),
         unseen: c.check.is_some_and(|c| !c.passes()),
         may_release: asks,
         may_check_again: asks && c.check_again,
     }
+}
+
+/// The text a member's word is about, and the one beside it.
+pub(crate) fn meant(id: &str) -> (String, Option<String>) {
+    let mut ids = id.split(' ').map(str::to_string);
+    (ids.next().unwrap_or_default(), ids.next())
 }
 
 /// The same of a partner's name and description; nothing is said of them with
@@ -1038,7 +1049,8 @@ impl DiplomacyUi {
     pub(crate) fn undecided(&self, id: &str) -> bool {
         let l = self.lex();
         let item = self.spot().and_then(|s| s.item.as_ref()).map(|m| check_of(&l, &m.precheck, &m.id, m.external.is_none()));
-        let shown = item.into_iter().chain(self.chosen().map(|c| c.row.check));
+        let voted = self.facts.names.iter().map(|c| check_of_words(&l, c));
+        let shown = item.into_iter().chain(self.chosen().map(|c| c.row.check)).chain(voted);
         shown.into_iter().any(|c| c.may_release && c.id == id)
     }
 

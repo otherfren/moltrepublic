@@ -4,9 +4,9 @@
 // book and the DAO key. What a partner wrote is plain text here, marked as
 // from outside, never markup or a link.
 
-import { Theme, Strings, Diplomacy, DiplomacyCheck, DiplomacyRow, DiplomacyContactRow, DiplomacyStep, DiplomacyTalk } from "theme.slint";
+import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyStep, DiplomacyTalk } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
-import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
+import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote, CheckNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Grip } from "communication.slint";
 
@@ -118,45 +118,6 @@ component Unseen inherits Text {
     font-size: Theme.fs-cap;
     vertical-alignment: center;
     accessible-label: Strings.cs-unseen;
-}
-
-component CheckAgain inherits HorizontalLayout {
-    in property <DiplomacyCheck> c;
-    AppButton {
-        label: Strings.cs-check-again;
-        enabled: !Diplomacy.busy;
-        target: root.c.id;
-        clicked => { Diplomacy.check-again(root.c.id); }
-    }
-}
-
-component ReleaseText inherits HorizontalLayout {
-    in property <DiplomacyCheck> c;
-    AppButton {
-        label: Strings.cs-release-btn;
-        enabled: !Diplomacy.busy;
-        target: root.c.id;
-        clicked => { Diplomacy.open-form(15, root.c.id); }
-    }
-}
-
-// How the text stands with the check, and a member's word on it.
-component CheckNote inherits VerticalLayout {
-    in property <DiplomacyCheck> c;
-    spacing: 6px;
-    if root.c.line != "": Text {
-        text: root.c.line;
-        color: root.c.unseen ? Theme.warn : Theme.dim;
-        font-size: Theme.fs-cap;
-        font-weight: 600;
-        wrap: word-wrap;
-    }
-    if root.c.may-release && !Diplomacy.tight: Actions {
-        if root.c.may-check-again: CheckAgain { c: root.c; }
-        ReleaseText { c: root.c; }
-    }
-    if root.c.may-check-again && Diplomacy.tight: Actions { CheckAgain { c: root.c; } }
-    if root.c.may-release && Diplomacy.tight: Actions { ReleaseText { c: root.c; } }
 }
 
 component Row inherits Pick {

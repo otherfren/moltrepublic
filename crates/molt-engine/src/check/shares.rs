@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{About, Caller};
+use crate::ext_store::consulate::request_of;
 use crate::State;
 
 /// The notice of a file that could not be shared; its name follows.
@@ -145,6 +146,9 @@ impl State {
     fn root_gone(&self, about: &About) -> bool {
         if let About::Partner(talk) = about {
             return self.dip_talk_gone(talk);
+        }
+        if let About::Client(key) = about {
+            return self.ext_caught_up().is_some_and(|s| !s.roots().any(|(_, e)| request_of(e).is_some_and(|r| r.key == *key)));
         }
         let About::Root(half) = about else { return false };
         self.ext_caught_up().is_some_and(|s| s.id_under(half).is_none())

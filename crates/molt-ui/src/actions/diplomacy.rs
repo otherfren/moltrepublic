@@ -13,7 +13,7 @@ use slint::ComponentHandle;
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
 use crate::dialog::Sent;
-use crate::diplomacy::{can_end, is_dead, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
+use crate::diplomacy::{can_end, is_dead, meant, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -895,7 +895,10 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
             }
             14 => Command::DiplomacyCancel { id: about },
-            RELEASE => Command::CheckRelease { store: Book::Diplomacy, id: about },
+            RELEASE => {
+                let (id, beside) = meant(&about);
+                Command::CheckRelease { store: Book::Diplomacy, id, beside }
+            }
             _ => return Err(()),
         })
     })
@@ -1125,7 +1128,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_check_again(move |id| {
         let Some(ui) = cx.weak.upgrade().filter(|_| with(|st| st.undecided(&id))) else { return };
-        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id: id.to_string() }) {
+        let (id, beside) = meant(&id);
+        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id, beside }) {
             send(&cx, s);
         }
     });

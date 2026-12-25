@@ -143,7 +143,7 @@ pub(super) fn rev_of(s: &Statement) -> u32 {
     }
 }
 
-fn signed_card(o: &Open<Diplomacy>, root: &Hash) -> Option<Signed> {
+pub(super) fn signed_card(o: &Open<Diplomacy>, root: &Hash) -> Option<Signed> {
     let (t, e) = (o.shelf.index().told(root)?, o.shelf.root(root)?);
     let Said::Card(card) = t.said.said() else { return None };
     let (stmt, sig) = own(e).map(|d| (&d.stmt, &d.sig)).or_else(|| inbound(e).map(|i| (&i.stmt, &i.sig)))?;
