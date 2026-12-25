@@ -3,7 +3,7 @@
 // What the Consulate and Diplomacy panes share.
 
 import { Theme, Strings, ProgressStep } from "theme.slint";
-import { AppButton, ScrollHint, CodeBlock, GripKeys } from "components.slint";
+import { AppButton, ScrollHint, CodeBlock, GripKeys, Sight } from "components.slint";
 import { HiddenNote } from "parts.slint";
 
 export global Tone {
@@ -31,6 +31,7 @@ export component Kept inherits Rectangle {
             @children
         }
     }
+    Sight { }
     ScrollHint {
         x: parent.width - 7px;
         view-h: fl.height;
@@ -94,6 +95,7 @@ export component EmptyView inherits VerticalLayout {
         alignment: start;
         AppButton {
             label: root.action;
+            target: root.action;
             clicked => { root.acted(); }
         }
     }

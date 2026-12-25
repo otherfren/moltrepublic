@@ -73,14 +73,17 @@ component TaskTile inherits Tile {
 }
 
 // One of the three views, with how much is in it.
-component Desk inherits AppButton {
+// (around AppButton, not of it: each component that inherits it is a copy)
+component Desk inherits HorizontalLayout {
     in property <int> desk;
     in property <string> name;
     in property <int> count;
     in property <bool> known;
-    label: root.name + " " + (root.known ? root.count : "-");
-    primary: Consulate.desk == root.desk;
-    clicked => { Consulate.to-desk(root.desk); }
+    AppButton {
+        label: root.name + " " + (root.known ? root.count : "-");
+        primary: Consulate.desk == root.desk;
+        clicked => { Consulate.to-desk(root.desk); }
+    }
 }
 
 // The widths header and rows share.
@@ -284,16 +287,22 @@ component Column inherits Rectangle {
     }
 }
 
-component CheckAgain inherits AppButton {
-    label: Strings.cs-check-again;
-    enabled: !Consulate.busy;
-    clicked => { Consulate.check-again(); }
+component CheckAgain inherits HorizontalLayout {
+    AppButton {
+        label: Strings.cs-check-again;
+        enabled: !Consulate.busy;
+        target: Consulate.item.id;
+        clicked => { Consulate.check-again(); }
+    }
 }
 
-component ReleaseText inherits AppButton {
-    label: Strings.cs-release-btn;
-    enabled: !Consulate.busy;
-    clicked => { Consulate.ask-release(); }
+component ReleaseText inherits HorizontalLayout {
+    AppButton {
+        label: Strings.cs-release-btn;
+        enabled: !Consulate.busy;
+        target: Consulate.item.id;
+        clicked => { Consulate.ask-release(); }
+    }
 }
 
 component RequestColumn inherits Column {
@@ -349,7 +358,10 @@ component VersionLine inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { Consulate.pick-version(root.v.id); }
     }
-    KeyStop { pressed => { Consulate.pick-version(root.v.id); } }
+    KeyStop {
+        target: root.v.id;
+        pressed => { Consulate.pick-version(root.v.id); }
+    }
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -404,6 +416,7 @@ component ShowWhole inherits HorizontalLayout {
     alignment: start;
     AppButton {
         label: Strings.cs-show + ": " + root.v.name;
+        target: root.v.id;
         clicked => { Consulate.pick-version(root.v.id); }
     }
 }
@@ -471,6 +484,7 @@ component AnswerColumn inherits Column {
         alignment: start;
         AppButton {
             label: Strings.cs-compare;
+            target: Consulate.item.id;
             clicked => { Consulate.compare(); }
         }
     }
@@ -547,41 +561,52 @@ component SeesColumn inherits Column {
 }
 
 // The entry's key: a way to its card, plain where it has none.
-component KeyLink inherits AppButton {
-    height: 26px * Theme.ui-scale;
-    pad: 8px * Theme.ui-scale;
-    enabled: Consulate.key-here;
-    clicked => { Consulate.key-of-item(); }
+component KeyLink inherits HorizontalLayout {
+    in property <string> label;
+    AppButton {
+        label: root.label;
+        height: 26px * Theme.ui-scale;
+        pad: 8px * Theme.ui-scale;
+        enabled: Consulate.key-here;
+        target: Consulate.item.id;
+        clicked => { Consulate.key-of-item(); }
+    }
 }
 
-component PreviewButton inherits AppButton {
-    height: 26px * Theme.ui-scale;
-    pad: 8px * Theme.ui-scale;
-    label: Strings.cs-preview;
-    primary: Consulate.preview;
-    clicked => { Consulate.preview = !Consulate.preview; }
+component PreviewButton inherits HorizontalLayout {
+    AppButton {
+        height: 26px * Theme.ui-scale;
+        pad: 8px * Theme.ui-scale;
+        label: Strings.cs-preview;
+        primary: Consulate.preview;
+        clicked => { Consulate.preview = !Consulate.preview; }
+    }
 }
 
-component Action inherits AppButton {
+component Action inherits HorizontalLayout {
     // 1 answer · 2 approach · 3 discussion · 4 the rarer ones · 5 follow-up · 6 discard
     in property <float> act;
-    pad: 12px * Theme.ui-scale;
-    label: root.act == 1 ? Strings.cs-propose-answer + "…"
-        : root.act == 2 ? Strings.cs-propose-approach + "…"
-        : root.act == 3 ? Strings.cs-st-discussion
-        : root.act == 4 ? Strings.cs-more
-        : root.act == 5 ? Strings.cs-follow-up + "…" : Strings.cs-discard + "…";
-    primary: (root.act == 1 && !Consulate.answer-open) || (root.act == 4 && Consulate.more);
-    enabled: Consulate.synced || root.act == 3 || root.act == 4;
-    clicked => {
-        if (root.act == 3) {
-            Consulate.discuss();
-        } else if (root.act == 4) {
-            Consulate.more = !Consulate.more;
-        } else if (root.act == 5) {
-            Consulate.follow-up();
-        } else {
-            Consulate.write(root.act == 6 ? 4 : round(root.act));
+    AppButton {
+        pad: 12px * Theme.ui-scale;
+        label: root.act == 1 ? Strings.cs-propose-answer + "…"
+            : root.act == 2 ? Strings.cs-propose-approach + "…"
+            : root.act == 3 ? Strings.cs-st-discussion
+            : root.act == 4 ? Strings.cs-more
+            : root.act == 5 ? Strings.cs-follow-up + "…" : Strings.cs-discard + "…";
+        primary: (root.act == 1 && !Consulate.answer-open) || (root.act == 4 && Consulate.more);
+        enabled: Consulate.synced || root.act == 3 || root.act == 4;
+        // the buttons are patched by index too
+        target: Consulate.item.id + "/" + root.act;
+        clicked => {
+            if (root.act == 3) {
+                Consulate.discuss();
+            } else if (root.act == 4) {
+                Consulate.more = !Consulate.more;
+            } else if (root.act == 5) {
+                Consulate.follow-up();
+            } else {
+                Consulate.write(root.act == 6 ? 4 : round(root.act));
+            }
         }
     }
 }
@@ -646,6 +671,7 @@ component Head inherits VerticalLayout {
                     height: 26px * Theme.ui-scale;
                     pad: 8px * Theme.ui-scale;
                     label: Strings.cs-show;
+                    target: Consulate.item.id + h.version;
                     clicked => { Consulate.show-vote(h.version); }
                 }
             }
@@ -1170,15 +1196,18 @@ component KeyChanges inherits HorizontalLayout {
     spacing: 8px;
     AppButton {
         label: Strings.cs-edit + "…";
+        target: root.k.id;
         clicked => { Consulate.open-form(2, root.k.id); }
     }
     AppButton {
         label: Strings.cs-renew-short + "…";
+        target: root.k.id;
         clicked => { Consulate.open-form(3, root.k.id); }
     }
     // its revocation is up for a vote already
     if !root.k.stopped: AppButton {
         label: Strings.cs-revoke-short + "…";
+        target: root.k.id;
         clicked => { Consulate.open-form(4, root.k.id); }
     }
 }
@@ -1246,6 +1275,7 @@ component KeyCard inherits Rectangle {
             }
             AppButton {
                 label: Strings.cs-requests-of;
+                target: root.k.id;
                 clicked => { Consulate.requests-of(root.k.id); }
             }
             if root.one-row: KeyChanges { k: root.k; }
@@ -1358,17 +1388,20 @@ export component ConsulateDialogs inherits Rectangle {
         title: Consulate.compose-title;
         body: Consulate.compose-about;
         confirm-label: Strings.cm-propose;
-        confirm-enabled: !Consulate.busy && (Consulate.compose-text != "" || Consulate.compose-json != "");
+        property <bool> gone: Consulate.compose == 3 && Consulate.send-gone[Consulate.compose-key];
+        confirm-enabled: !Consulate.busy && !self.gone && (Consulate.compose-text != "" || Consulate.compose-json != "");
         dismissed => { Consulate.close-compose(); }
         confirmed => { Consulate.submit(); }
         if Consulate.compose == 3 && !Consulate.compose-key-fixed: Labeled {
             label: Strings.cs-col-key;
             AppDropdown {
                 height: 34px * Theme.ui-scale;
+                name: Strings.cs-col-key;
                 model: Consulate.send-keys;
                 current-index <=> Consulate.compose-key;
             }
         }
+        if compose.gone: Banner { text: Strings.cs-st-revoked; font-size: Theme.fs-cap; }
         Labeled {
             label: Strings.cs-text;
             AppArea {

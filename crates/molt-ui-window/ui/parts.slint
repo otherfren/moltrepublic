@@ -5,7 +5,7 @@
 // (app.slint) composes these into the actual screens.
 
 import { Theme, Strings, Consulate, Diplomacy, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
-import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, TabTail } from "components.slint";
+import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, TabTail, KeyInput, Sight } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
 // title is split into its hotkey letter (rendered underlined; the window
@@ -1027,9 +1027,7 @@ export component ChatRow inherits Rectangle {
         if root.line.deleted-by == "" && root.line.segs.length > 0: VerticalLayout {
             spacing: 4px;
             for g in root.line.segs: VerticalLayout {
-                if !g.code: TextInput {
-                    property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                    changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+                if !g.code: KeyInput {
                     text: g.text;
                     read-only: true;
                     single-line: false;
@@ -1045,9 +1043,7 @@ export component ChatRow inherits Rectangle {
                 }
             }
         }
-        if root.line.deleted-by == "" && root.line.segs.length == 0 && !(root.line.has-file && root.line.text == ""): TextInput {
-            property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-            changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+        if root.line.deleted-by == "" && root.line.segs.length == 0 && !(root.line.has-file && root.line.text == ""): KeyInput {
             text: root.line.text;
             read-only: true;
             single-line: false;
@@ -1947,6 +1943,9 @@ export component DecisionTable inherits Rectangle {
 
 export component ProposalCard inherits Rectangle {
     in property <ProposalRow> p;
+    property <string> talk-label: root.p.unread > 0 ? "\{Strings.pc-discuss} (\{root.p.unread})" : Strings.pc-discuss;
+    // its row is full: the discussion goes below
+    property <bool> talk-below: acts.preferred-width + talk-w.preferred-width + Theme.fs-body + 2px + 28px * Theme.ui-scale + 15px + 40px > root.width;
     // the republic's CURRENT image, when one is set and locally loadable —
     // the image ops' Ist-Stand renders it (loaded by the Rust side)
     in property <image> org-img;
@@ -2466,6 +2465,9 @@ export component ProposalCard inherits Rectangle {
         // (read-only, the engine refuses new writes there)
         HorizontalLayout {
             spacing: 8px;
+        acts := HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
             if !root.read-only: AppButton {
                 emoji: "👍";
                 label: Strings.mv-approve;
@@ -2554,15 +2556,23 @@ export component ProposalCard inherits Rectangle {
                     root.withdraw();
                 }
             }
-            if !root.compact: AppButton {
-                emoji: "💬";
-                label: root.p.unread > 0 ? "\{Strings.pc-discuss} (\{root.p.unread})" : Strings.pc-discuss;
-                target: root.p.id;
-                clicked => {
-                    root.discuss();
+        }
+            if !root.compact && !root.talk-below: AppButton { emoji: "💬"; label: root.talk-label; target: root.p.id; clicked => { root.discuss(); } }
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                talk-w := Text {
+                    width: 0px;
+                    text: root.talk-label;
+                    font-size: Theme.fs-body;
+                    font-weight: 600;
+                    visible: false;
                 }
             }
-            Rectangle { horizontal-stretch: 1; }
+        }
+        if !root.compact && root.talk-below: HorizontalLayout {
+            alignment: start;
+            AppButton { emoji: "💬"; label: root.talk-label; target: root.p.id; clicked => { root.discuss(); } }
         }
     }
 }
@@ -3295,6 +3305,7 @@ export component WizardFrame inherits VerticalLayout {
                 @children
             }
         }
+        Sight { }
         ScrollHint {
             x: parent.width - 7px;
             view-h: wf-fl.height;

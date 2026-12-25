@@ -22,7 +22,7 @@
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, GripKeys } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, GripKeys, KeyInput, Sight } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
 // ---------------------------------------------------------------------------
@@ -139,6 +139,7 @@ export component PanePanel inherits Rectangle {
             @children
         }
     }
+    Sight { }
     ScrollHint {
         x: parent.width - 7px;
         view-h: fl.height;
@@ -345,6 +346,7 @@ component ScrollBody inherits Rectangle {
             @children
         }
     }
+    Sight { }
     ScrollHint {
         x: parent.width - 5px;
         view-h: fl.height;
@@ -1829,9 +1831,7 @@ export component MemoryPane inherits VerticalLayout {
                                             }
                                             reject
                                         }
-                                        TextInput {
-                                            property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                                            changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+                                        KeyInput {
                                             width: 100%;
                                             height: 100%;
                                             text: r.label;
@@ -1843,8 +1843,7 @@ export component MemoryPane inherits VerticalLayout {
                                                 WikiState.nav-folder-rename-commit(r.path, self.text);
                                             }
                                             init => {
-                                                self.focus();
-                                                KeyFocus.took(true);
+                                                self.grab();
                                                 self.select-all();
                                             }
                                         }
@@ -2033,9 +2032,7 @@ export component MemoryPane inherits VerticalLayout {
                                             }
                                             reject
                                         }
-                                        rin := TextInput {
-                                            property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                                            changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+                                        rin := KeyInput {
                                             width: 100%;
                                             height: 100%;
                                             text: r.label;
@@ -2047,8 +2044,7 @@ export component MemoryPane inherits VerticalLayout {
                                                 WikiState.nav-rename-commit(r.id, self.text);
                                             }
                                             init => {
-                                                self.focus();
-                                                KeyFocus.took(true);
+                                                self.grab();
                                                 self.select-all();
                                             }
                                         }
@@ -4560,7 +4556,7 @@ component WalletReceipt inherits Rectangle {
     // made on, not whatever the row shows by now
     property <string> picked;
     property <string> menu-txid;
-    property <bool> selected: keys.has-focus && root.picked == root.tx.txid;
+    property <bool> selected: keys.owns && root.picked == root.tx.txid;
     accessible-role: list-item;
     accessible-label: tx.dust ? tx.amount : tx.amount + " · " + tx.date + " · " + tx.conf;
     background: root.selected ? Theme.accent-soft : Theme.panel-2;

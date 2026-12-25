@@ -29,41 +29,68 @@ export component HoverTip inherits Rectangle {
     }
 }
 
-// Who holds the keyboard. Slint drops the focus silently when the focused
-// element goes away; the window pings the holder and takes the focus back
-// once nobody answers.
+// Who has the keyboard: one owner, by number. Slint drops the focus silently
+// when the focused element goes away, and a scope disabled with the focus
+// goes on claiming it. So the window pings; only the owner answers, and
+// where nobody does the window takes the focus back.
 export global KeyFocus {
-    // a key scope has it
-    in-out property <bool> held;
-    // > 0: a text input has it; `multi`: one that takes Enter as text
-    in-out property <int> typed;
-    in-out property <bool> multi;
+    // the owner, 0 = the window itself
+    out property <int> owner;
+    property <int> last;
+    // it is a text input; `multi`: one that takes Enter as text
+    out property <bool> text;
+    out property <bool> multi;
     in-out property <int> ping;
     in-out property <int> pong;
+    // where a text input stood at the last ping
+    out property <length> top;
+    out property <length> bottom;
+    out property <length> left;
+    out property <length> right;
     // bumped: the topmost dialog takes the focus
     in-out property <int> reclaim;
-    // bumped: what had the focus now stands for something else
+    // bumped: what had the focus is to lose it
     in-out property <int> let-go;
     // layer of the topmost dialog, 0 = an ordinary one (`modal-level`)
     in-out property <int> level;
-    // the held Enter/Space already acted; its repeats do nothing
-    in-out property <bool> spent;
-    // every text input: on a change of its focus, and as answer to a ping.
-    // Counted: of two inputs the new one may report before the old one.
-    public function typing(on: bool, single: bool) {
-        if (!on) {
-            root.typed = max(0, root.typed - 1);
-        } else {
-            root.typed = root.typed > 0 && root.pong != root.ping ? 1 : root.typed + 1;
-            root.pong = root.ping;
-            root.multi = !single;
-        }
-    }
-    // an input focused in its own `init`: no change handler hears that
-    public function took(single: bool) {
-        root.typed += 1;
+    // any dialog is open
+    in-out property <bool> modal;
+    // in whose text a held Enter or Space goes on, 0 = nowhere
+    property <int> enter-in;
+    property <int> space-in;
+
+    public function take(text: bool, multi: bool) -> int {
+        root.last += 1;
+        root.owner = root.last;
+        root.text = text;
+        root.multi = text && multi;
         root.pong = root.ping;
-        root.multi = !single;
+        return root.last;
+    }
+    public function release() {
+        root.owner = 0;
+        root.text = false;
+        root.multi = false;
+    }
+    public function here(x: length, y: length, w: length, h: length) {
+        root.left = x;
+        root.right = x + w;
+        root.top = y;
+        root.bottom = y + h;
+        root.pong = root.ping;
+    }
+    // Whether this press of Enter or Space is to be swallowed: a repeat does
+    // nothing but go on in the text it began in.
+    public function spent(enter: bool, control: bool, repeat: bool) -> bool {
+        if (!repeat || !(enter ? root.multi && !control : root.text)) {
+            if (enter) {
+                root.enter-in = (root.multi && !control) && !repeat ? root.owner : 0;
+            } else {
+                root.space-in = root.text && !repeat ? root.owner : 0;
+            }
+            return repeat;
+        }
+        return (enter ? root.enter-in : root.space-in) != root.owner;
     }
 }
 
@@ -71,20 +98,78 @@ export component KeyScope inherits FocusScope {
     focus-on-click: false;
     // while it has the focus, with every ping
     callback beat();
-    property <int> echo: self.has-focus ? KeyFocus.ping : -1;
+    property <int> mine;
+    // the window or a menu has the focus for now and gives it back
+    property <bool> lent;
+    // `has-focus` alone stays true on a scope disabled with the focus
+    out property <bool> owns: self.has-focus && root.mine == KeyFocus.owner;
+    property <int> echo: root.mine != 0 && root.mine == KeyFocus.owner ? KeyFocus.ping : -1;
     changed echo => {
-        if (root.has-focus) {
+        if (root.mine != 0 && root.mine == KeyFocus.owner && root.enabled && (root.has-focus || root.lent)) {
             KeyFocus.pong = KeyFocus.ping;
-            root.beat();
+            if (root.has-focus) {
+                root.beat();
+            }
         }
     }
-    focus-changed-event => {
-        KeyFocus.held = self.has-focus;
+    focus-changed-event(reason) => {
         if (self.has-focus) {
-            KeyFocus.typed = 0;
-            KeyFocus.multi = false;
-            KeyFocus.pong = KeyFocus.ping;
+            root.lent = false;
+            root.mine = KeyFocus.take(false, false);
+        } else {
+            root.lent = reason == FocusReason.window-activation || reason == FocusReason.popup-activation;
         }
+    }
+}
+
+// Every text input is one of these. It does not hear why it lost the focus;
+// `Sight` tells when it went out of view with it.
+export component KeyInput inherits TextInput {
+    // what is to be seen of it, where a scroller of its own cuts it
+    in property <length> seen-y: self.absolute-position.y;
+    in property <length> seen-h: self.height;
+    property <int> mine;
+    property <int> echo: self.has-focus && root.mine != KeyFocus.owner ? -2 - KeyFocus.owner
+        : root.mine != 0 && root.mine == KeyFocus.owner ? KeyFocus.ping : -1;
+    changed echo => {
+        if (root.has-focus && root.mine != KeyFocus.owner) {
+            root.mine = KeyFocus.take(true, !root.single-line);
+        }
+        if (root.mine != 0 && root.mine == KeyFocus.owner) {
+            KeyFocus.here(root.absolute-position.x, root.seen-y, root.width, root.seen-h);
+        }
+    }
+    // for an `init`: no change handler hears the focus it takes there
+    public function grab() {
+        root.focus();
+        if (root.has-focus) {
+            root.mine = KeyFocus.take(true, !root.single-line);
+        }
+    }
+}
+
+// Lay it over a scroller: an input scrolled out of it gives the focus up.
+// Slint would drop it at the next key, and that key with it.
+export component Sight inherits Rectangle {
+    in property <bool> in-dialog;
+    property <int> seen;
+    property <bool> holds;
+    property <int> beat: KeyFocus.text ? KeyFocus.ping : -1;
+    changed beat => {
+        if (root.beat < 0) {
+            return;
+        }
+        if (root.seen != KeyFocus.owner) {
+            root.seen = KeyFocus.owner;
+            root.holds = root.shows() && (root.in-dialog || !KeyFocus.modal);
+        } else if (root.holds && !root.shows()) {
+            root.holds = false;
+            KeyFocus.let-go += 1;
+        }
+    }
+    function shows() -> bool {
+        return KeyFocus.bottom >= self.absolute-position.y && KeyFocus.top <= self.absolute-position.y + self.height
+            && KeyFocus.right >= self.absolute-position.x && KeyFocus.left <= self.absolute-position.x + self.width;
     }
 }
 
@@ -111,7 +196,7 @@ export component KeyStop inherits Rectangle {
     in property <color> ring: Theme.accent;
     in property <string> target;
     property <string> picked;
-    out property <bool> has-focus: ks.has-focus;
+    out property <bool> has-focus: ks.owns;
     function check-target() {
         if (ks.has-focus && root.picked != root.target) {
             KeyFocus.let-go += 1;
@@ -152,7 +237,7 @@ export component KeyStop inherits Rectangle {
             reject
         }
     }
-    if ks.has-focus && root.enabled: key-ring := Rectangle {
+    if ks.owns && root.enabled: key-ring := Rectangle {
         border-width: 2px;
         border-color: root.ring;
         border-radius: Theme.radius;
@@ -352,8 +437,7 @@ export component AppField inherits Rectangle {
     public function focus-input() {
         // not from under a question that lies on top
         if (KeyFocus.level == 0) {
-            input.focus();
-            KeyFocus.took(input.single-line);
+            input.grab();
         }
     }
 
@@ -380,7 +464,7 @@ export component AppField inherits Rectangle {
             font-weight: root.hero ? 600 : 400;
             vertical-alignment: center;
         }
-        input := TextInput {
+        input := KeyInput {
             width: 100%;
             height: 100%;
             text <=> root.text;
@@ -389,8 +473,6 @@ export component AppField inherits Rectangle {
             vertical-alignment: center;
             single-line: true;
             read-only: root.read-only;
-            property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-            changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
             input-type: root.secret ? InputType.password
                 : (root.numeric ? InputType.number : InputType.text);
             accepted => {
@@ -990,7 +1072,7 @@ export component CodeBlock inherits Rectangle {
         viewport-width: max(self.width, cb-t.preferred-width + 20px);
         viewport-height: self.height;
         // read-only input: the code is selectable, Ctrl+C copies it
-        cb-t := TextInput {
+        cb-t := KeyInput {
             x: 10px;
             y: 8px;
             text: root.text;
@@ -1115,7 +1197,7 @@ export component ConfirmModal inherits Rectangle {
             if (!self.has-focus) {
                 return reject;
             }
-            if (event.text == Key.Return && root.confirm-enabled) {
+            if (event.text == Key.Return && !event.repeat && root.confirm-enabled) {
                 root.confirmed();
                 return accept;
             }
@@ -1165,6 +1247,12 @@ export component ConfirmModal inherits Rectangle {
                 }
                 // not interactive: a flick would steal a drag inside (a grip, a
                 // text selection); the wheel still scrolls
+                cm-view := Rectangle {
+                min-height: cm-body.min-height;
+                preferred-height: cm-body.preferred-height;
+                min-width: cm-content.min-width;
+                preferred-width: cm-content.preferred-width;
+                Sight { in-dialog: true; }
                 cm-body := Flickable {
                     interactive: false;
                     min-height: min(cm-content.preferred-height, 48px);
@@ -1189,6 +1277,7 @@ export component ConfirmModal inherits Rectangle {
                         }
                         @children
                     }
+                }
                 }
                 Rectangle {
                     height: 28px;
@@ -1328,8 +1417,7 @@ export component AppArea inherits Rectangle {
     public function focus-input() {
         // not from under a question that lies on top
         if (KeyFocus.level == 0) {
-            input.focus();
-            KeyFocus.took(input.single-line);
+            input.grab();
         }
     }
     // Ctrl+Enter confirms the dialog this area sits in. Return itself
@@ -1359,7 +1447,9 @@ export component AppArea inherits Rectangle {
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if (event.text == Key.Return && event.modifiers.control) {
-                root.ctrl-accepted();
+                if (!event.repeat) {
+                    root.ctrl-accepted();
+                }
                 return accept;
             }
             reject
@@ -1409,17 +1499,17 @@ export component AppArea inherits Rectangle {
                     font-size: root.font-size;
                     wrap: word-wrap;
                 }
-                input := TextInput {
+                input := KeyInput {
                     width: 100%;
                     height: fl.viewport-height;
+                    seen-y: fl.absolute-position.y;
+                    seen-h: fl.height;
                     text <=> root.text;
                     color: Theme.text;
                     font-size: root.font-size;
                     single-line: false;
                     wrap: word-wrap;
                     read-only: root.read-only;
-                    property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                    changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
                 }
             }
         }

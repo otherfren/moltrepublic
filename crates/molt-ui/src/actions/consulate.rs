@@ -234,6 +234,8 @@ pub(crate) fn render(ui: &AppWindow) {
             let names: Vec<String> = known.iter().map(|k| format!("{} · {}", k.key.get(..4).unwrap_or(&k.key), key_name(k))).collect();
             sync_strings(&g.get_send_keys(), &names, |m| g.set_send_keys(m));
         }
+        let live = |id: &String| st.keys.as_ref().map_or(true, |k| k.keys.iter().any(|k| k.key == *id && !k.stopped));
+        g.set_send_gone(ModelRc::new(slint::VecModel::from(st.send_ids.iter().map(|id| !live(id)).collect::<Vec<_>>())));
     });
     if rest {
         rest_votes(ui);

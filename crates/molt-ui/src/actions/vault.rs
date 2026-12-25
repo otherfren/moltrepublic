@@ -37,9 +37,8 @@ fn label_ok(s: &str) -> bool {
 /// The grant dialog's pick as a `VaultGrant`; `None` without a seat.
 pub(crate) fn grant_command(ui: &AppWindow) -> Option<Command> {
     let secret_id = ui.get_vt_grant_secret().to_string();
-    let i = usize::try_from(ui.get_vt_grant_reader()).ok()?;
-    let reader = ui.get_vault_seats().row_data(i)?.to_string();
-    if secret_id.is_empty() || reader.is_empty() {
+    let reader = ui.get_vt_grant_who().to_string();
+    if secret_id.is_empty() || !ui.get_vault_seats().iter().any(|s| s == reader.as_str()) {
         return None;
     }
     Some(Command::VaultGrant { secret_id, reader })

@@ -434,10 +434,10 @@ fn a_press_revokes_only_the_key_that_had_the_focus() {
     let key = |id: &str| ConsulateKeyRow { id: id.into(), short: id.into(), name: format!("key {id}").into(), ..Default::default() };
     let keys = Rc::new(VecModel::from(vec![key("a")]));
     c.set_mode(1);
-    c.set_loaded(true);
+    c.set_keyed(true);
     c.set_keys(keys.clone().into());
     surface(&ui, "consulate", "keys", vec![]);
-    tab_to(&ui, AccessibleRole::Button, "Revoke");
+    tab_to(&ui, AccessibleRole::Button, "Revoke…");
     keys.set_row_data(0, key("b"));
     press(&ui, Key::Return);
     wait(300);
@@ -469,6 +469,90 @@ fn every_button_that_acts_on_an_id_names_its_target() {
     }
     assert!(seen > 30, "the scan finds them: {seen}");
     assert!(bad.is_empty(), "no `target`: {bad:?}");
+}
+
+/// The Consulate and Diplomacy panes act on what is chosen, mostly behind a
+/// callback without an id: every button there names its target, or acts on
+/// nothing that could change under the focus.
+#[test]
+fn every_button_of_the_two_panes_names_its_target() {
+    const FREE: [&str; 23] = [
+        "root.chosen()",
+        "Consulate.to-desk(root.desk)",
+        "Consulate.write(3)",
+        "Consulate.jump-back()",
+        "Consulate.manage-keys()",
+        "Consulate.close-compare()",
+        "Consulate.open-form(1, \"\")",
+        "Consulate.open-form(5, \"\")",
+        "Consulate.open-form(6, \"\")",
+        "Consulate.preview = !Consulate.preview",
+        "Consulate.more-hints = !Consulate.more-hints",
+        "Diplomacy.hints-open = !Diplomacy.hints-open",
+        "Diplomacy.select(\"\")",
+        "Diplomacy.pick(\"\")",
+        "Diplomacy.open-talk(\"\")",
+        "Diplomacy.step(\"retry\")",
+        "Diplomacy.step(\"link\")",
+        "Diplomacy.close-history()",
+        "Diplomacy.make-link()",
+        "Diplomacy.tab = 0",
+        "Diplomacy.tab = 1",
+        "Diplomacy.oldest-first = !Diplomacy.oldest-first",
+        "Diplomacy.asked()",
+    ];
+    // a vote on the DAO's own key or profile: there is only one
+    let own = |act: &str| ["1", "7", "9", "10", "11", "12"].iter().any(|n| act == format!("Diplomacy.open-form({n}, \"\")"));
+    let (mut bad, mut seen) = (Vec::new(), 0);
+    for (file, src) in slint_sources() {
+        if !["consulate.slint", "diplomacy.slint", "communication.slint"].contains(&file.as_str()) {
+            continue;
+        }
+        for (line, head, body) in blocks(&src) {
+            let button = ["AppButton", "KeyStop"].iter().any(|b| head.ends_with(b));
+            let act: String = blocks(&body).into_iter().filter(|(_, h, _)| h == "clicked =>" || h == "pressed =>").map(|(_, _, b)| b).collect();
+            if !button || act.is_empty() {
+                continue;
+            }
+            seen += 1;
+            let free = act.split(';').map(str::trim).filter(|a| !a.is_empty()).all(|a| FREE.contains(&a) || own(a));
+            if !free && !body.contains("target:") {
+                bad.push(format!("{file}:{line} {}", act.trim()));
+            }
+        }
+    }
+    assert!(seen > 60, "the scan finds them: {seen}");
+    assert!(bad.is_empty(), "no `target`:\n{}", bad.join("\n"));
+}
+
+/// What a screen reader calls it: a dropdown shows its value only.
+#[test]
+fn every_dropdown_has_a_name() {
+    let mut seen = 0;
+    let mut bad = Vec::new();
+    for (file, src) in slint_sources() {
+        for (line, head, body) in blocks(&src) {
+            if head.ends_with("AppDropdown") && !head.contains("component") {
+                seen += 1;
+                if !body.contains("name:") {
+                    bad.push(format!("{file}:{line}"));
+                }
+            }
+        }
+    }
+    assert!(seen > 15, "the scan finds them: {seen}");
+    assert!(bad.is_empty(), "no `name`: {bad:?}");
+}
+
+/// One set of keyboard parts: a scope of its own would lose Escape when the
+/// focused element goes away.
+#[test]
+fn the_panes_have_no_key_scope_of_their_own() {
+    for (file, src) in slint_sources().iter().filter(|(f, _)| f != "components.slint" && f != "app.slint") {
+        for (line, head, _) in blocks(src) {
+            assert!(!head.ends_with("FocusScope") && !head.ends_with("KeyButton"), "{file}:{line}");
+        }
+    }
 }
 
 fn slint_sources() -> Vec<(String, String)> {
@@ -523,6 +607,18 @@ fn every_dialog_counts_as_an_open_one() {
         }
     }
     assert!(seen > 50, "the scan finds them: {seen}");
+    // the panes' dialogs: what opens one is what keeps the pane quiet
+    let mut seen = 0;
+    for (file, src) in slint_sources().iter().filter(|(f, _)| f == "consulate.slint" || f == "diplomacy.slint") {
+        for (line, head, _) in blocks(src).iter().filter(|(_, h, _)| h.ends_with("ConfirmModal") || h.ends_with("BusyModal")) {
+            seen += 1;
+            let cond = head.strip_prefix("if ").and_then(|h| h.rsplit_once(": ")).expect("a condition").0;
+            for part in cond.split([' ', '(', ')']).filter(|w| w.starts_with("Consulate.") || w.starts_with("Diplomacy.")) {
+                assert!(gates.contains(&format!("{part} != ")), "{file}:{line} {part}");
+            }
+        }
+    }
+    assert!(seen > 8, "the scan finds them: {seen}");
 }
 
 #[test]
@@ -726,8 +822,12 @@ fn a_field_that_goes_away_with_the_focus_leaves_escape_working() {
         wait(20);
         Handle::find_by_element_type_name(&ui, "AppField").next()
     });
-    click(&ui, &field.expect("a tab with a field"));
+    let field = field.expect("a tab with a field");
+    click(&ui, &field);
+    type_char(&ui, "qz");
     wait(40);
+    let typed = Handle::find_by_element_type_name(&ui, "TextInput").filter_map(|t| t.accessible_value()).any(|v| v.contains("qz"));
+    assert!(typed, "the field has the focus");
     ui.set_set_tab(10);
     wait(600);
     press(&ui, Key::Escape);
@@ -739,12 +839,22 @@ fn shift_tab_leads_out_of_a_wiki_document() {
     let (ui, _shown) = main_nav();
     let g = ui.global::<WikiState>();
     let (flips, f) = counter();
-    g.on_edit_toggle(move || f.set(f.get() + 1));
+    let weak = ui.as_weak();
+    g.on_edit_toggle(move || {
+        f.set(f.get() + 1);
+        let ui = weak.upgrade().expect("ui");
+        let g = ui.global::<WikiState>();
+        g.set_editing(!g.get_editing());
+    });
     surface(&ui, "memory", "brain", vec![]);
     g.set_doc_open(true);
     wait(40);
     press(&ui, Key::Tab);
     assert_eq!(flips.get(), 1, "Tab stays the switch");
+    wait(40);
+    type_char(&ui, "qz");
+    let typed = Handle::find_by_element_type_name(&ui, "TextInput").filter_map(|t| t.accessible_value()).any(|v| v.contains("qz"));
+    assert!(typed, "the raw editor has the focus");
     let shift = slint::SharedString::from(Key::Shift);
     ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: shift.clone() });
     let out = (0..20).any(|_| {
@@ -848,10 +958,220 @@ fn a_row_may_go_away_under_its_own_press() {
     press(&ui, Key::Return);
     wait(600);
     assert_eq!(rows.row_count(), 0);
-    ui.set_confirm_forget_open(true);
+    assert!(escape_heard(&ui), "nobody else took the focus meanwhile");
+    tab_to(&ui, AccessibleRole::Button, "Close workspace");
+}
+
+/// Escape on the settings screen or in the main window reaches the window.
+fn escape_heard(ui: &AppWindow) -> bool {
+    let (left, l) = counter();
+    let c = l.clone();
+    ui.on_close_settings(move || l.set(l.get() + 1));
+    let board = ui.global::<Board>();
+    board.on_connect_end(move || c.set(c.get() + 1));
+    board.set_connecting(true);
+    press(ui, Key::Escape);
     wait(40);
+    board.set_connecting(false);
+    left.get() == 1
+}
+
+/// Every stop of the walk is a control of the dialog or the dialog itself.
+#[test]
+fn a_walk_through_a_dialog_meets_its_buttons_and_itself_only() {
+    let (ui, _shown) = main_nav();
+    let (quit, q) = counter();
+    ui.on_quit(move || q.set(q.get() + 1));
+    for back in [false, true] {
+        for steps in 1..8 {
+            ui.set_confirm_quit_open(true);
+            wait(40);
+            for _ in 0..steps {
+                if back { back_tab(&ui) } else { press(&ui, Key::Tab) }
+            }
+            let before = quit.get();
+            let at = ["Cancel", "Quit"].into_iter().find(|b| ringed(&ui, AccessibleRole::Button, b));
+            assert_eq!(at.is_some(), ring(&ui).is_some(), "no ring but on its own buttons");
+            press(&ui, Key::Return);
+            wait(40);
+            assert!(!ui.get_confirm_quit_open(), "{steps} back={back}: Enter was heard in the dialog, at {at:?}");
+            assert_eq!(quit.get() - before, u32::from(at != Some("Cancel")), "{steps} back={back} {at:?}");
+        }
+    }
+}
+
+/// Ctrl pressed while Enter still repeats, or a question that comes up
+/// under the finger: only a new press confirms.
+#[test]
+fn a_repeated_enter_never_confirms() {
+    let (ui, _shown) = main_nav();
+    let (ran, r) = counter();
+    ui.on_org_propose(move |_, _| r.set(r.get() + 1));
+    ui.set_org_charter_modal_open(true);
+    wait(40);
+    type_char(&ui, "a");
+    hold(&ui, &enter(), 3);
+    let again = |n: usize| {
+        for _ in 0..n {
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressRepeated { text: enter() });
+            wait(20);
+        }
+    };
+    ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: control() });
+    again(3);
+    assert_eq!(ran.get(), 0, "Ctrl makes no new press of it");
+    release(&ui, &control());
+    again(3);
+    assert!(ui.get_org_charter_modal_open());
+    release(&ui, &enter());
     press(&ui, Key::Escape);
     wait(40);
-    assert!(!ui.get_confirm_forget_open());
-    tab_to(&ui, AccessibleRole::Button, "Close workspace");
+
+    let (quit, q) = counter();
+    ui.on_quit(move || q.set(q.get() + 1));
+    let (sent, n) = counter();
+    ui.on_send_chat(move |_, _| n.set(n.get() + 1));
+    ui.set_selected_surface("memory".into());
+    wait(40);
+    ui.set_selected_surface("chat".into());
+    wait(300);
+    type_char(&ui, "m");
+    hold(&ui, &enter(), 3);
+    assert_eq!(sent.get(), 1, "one press, one message");
+    ui.set_confirm_quit_open(true);
+    wait(40);
+    again(5);
+    assert_eq!(quit.get(), 0);
+    release(&ui, &enter());
+    press(&ui, Key::Return);
+    assert_eq!(quit.get(), 1);
+}
+
+/// Slint leaves `has-focus` on a scope that was disabled with the focus.
+#[test]
+fn a_control_disabled_with_the_focus_gives_it_up_for_good() {
+    let (ui, _shown) = main_nav();
+    let rows = surface(&ui, "organization", "pending", vec![card(1), card(2)]);
+    let (quit, q) = counter();
+    ui.on_quit(move || q.set(q.get() + 1));
+    tab_to(&ui, AccessibleRole::Button, "Approve");
+    rows.set_row_data(0, ProposalRow { my_vote: 1, ..card(1) });
+    wait(40);
+    press(&ui, Key::Tab);
+    ui.set_confirm_quit_open(true);
+    wait(40);
+    press(&ui, Key::Tab);
+    assert!(ringed(&ui, AccessibleRole::Button, "Cancel"));
+    rows.set_row_data(0, card(2));
+    wait(1000);
+    assert!(ringed(&ui, AccessibleRole::Button, "Cancel"), "nobody pulls the focus away");
+    press(&ui, Key::Return);
+    wait(40);
+    assert_eq!((quit.get(), ui.get_confirm_quit_open()), (0, false));
+
+    tab_to(&ui, AccessibleRole::Button, "Approve");
+    let id = rows.row_data(0).expect("a row").id;
+    rows.set_row_data(0, ProposalRow { my_vote: 1, ..card(id) });
+    wait(600);
+    assert!(escape_heard(&ui), "the window has it");
+    rows.set_row_data(0, card(id));
+    wait(600);
+    assert!(!ringed(&ui, AccessibleRole::Button, "Approve"), "enabled again, it has no focus of old");
+}
+
+fn scroll(ui: &AppWindow, at: (f32, f32), dy: f32) {
+    let position = slint::LogicalPosition::new(at.0, at.1);
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: dy });
+    wait(600);
+}
+
+/// Slint drops the focus of an element out of view, and the key with it.
+#[test]
+fn what_scrolls_away_with_the_focus_leaves_escape_working() {
+    let (ui, _shown) = window(AppScreen::Settings, (1000, 420));
+    let gone = (0..11).any(|t| {
+        ui.set_set_tab(t);
+        wait(100);
+        let Some(first) = Handle::find_by_element_type_name(&ui, "AppField").next() else { return false };
+        if first.absolute_position().y > 380.0 {
+            return false;
+        }
+        click(&ui, &first);
+        wait(400);
+        scroll(&ui, (600.0, 300.0), -700.0);
+        first.absolute_position().y + first.size().height < 40.0
+    });
+    assert!(gone, "a field out of view");
+    assert!(escape_heard(&ui), "a field");
+}
+
+#[test]
+fn a_dialog_field_that_scrolls_away_leaves_escape_working() {
+    let (ui, _shown) = window(AppScreen::Main, (900, 300));
+    let g = ui.global::<Consulate>();
+    let weak = ui.as_weak();
+    g.on_close_form(move || weak.upgrade().expect("ui").global::<Consulate>().set_form(0));
+    g.set_form(1);
+    wait(400);
+    type_char(&ui, "a");
+    assert_eq!(g.get_form_desc(), "a", "the first field has the focus");
+    let area = || Handle::find_by_element_type_name(&ui, "TextInput").find(|t| t.accessible_value().as_deref() == Some("a")).expect("the field");
+    let (p, s) = (area().absolute_position(), area().size());
+    scroll(&ui, (p.x + s.width / 2.0, 150.0), -400.0);
+    let body = Handle::find_by_element_id(&ui, "ConfirmModal::cm-body").next().expect("the body");
+    assert!(area().absolute_position().y + s.height < body.absolute_position().y, "out of view");
+    press(&ui, Key::Escape);
+    wait(40);
+    assert_eq!(g.get_form(), 0);
+}
+
+/// The window or a menu has the focus for a while: the field keeps its place.
+#[test]
+fn a_field_has_the_focus_again_after_another_window_and_a_menu() {
+    let (ui, _shown) = main_nav();
+    ui.set_org_charter_modal_open(true);
+    wait(40);
+    type_char(&ui, "a");
+    let has = |t: &str| Handle::find_by_element_type_name(&ui, "TextInput").filter_map(|i| i.accessible_value()).any(|v| v == t);
+    ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(false));
+    wait(1000);
+    ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+    wait(40);
+    type_char(&ui, "b");
+    assert!(has("ab"));
+    let area = Handle::find_by_element_type_name(&ui, "AppArea").next().expect("the field");
+    right_click(&ui, &area, 0.5);
+    wait(1000);
+    press(&ui, Key::Escape);
+    wait(40);
+    assert!(ui.get_org_charter_modal_open(), "Escape closed the menu only");
+    type_char(&ui, "c");
+    assert!(has("abc"));
+
+    // a button too
+    press(&ui, Key::Tab);
+    let at = ring(&ui);
+    assert!(at.is_some());
+    ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(false));
+    wait(1000);
+    ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+    wait(40);
+    assert_eq!(ring(&ui), at);
+}
+
+/// The last button of a vote goes below where the row is full.
+#[test]
+fn a_votes_buttons_stay_inside_a_narrow_card() {
+    let (ui, _shown) = window(AppScreen::Main, (760, 800));
+    apply_strings(&ui, 1);
+    let row = ProposalRow { blocked: "noch nicht synchron".into(), mine: true, ..card(1) };
+    surface(&ui, "organization", "pending", vec![row]);
+    let card = Handle::find_by_element_type_name(&ui, "ProposalCard").next().expect("the card");
+    let right = card.absolute_position().x + card.size().width;
+    assert!(card.size().width < 560.0, "{}", card.size().width);
+    for label in ["Zustimmen", "Ablehnen", "Zurückziehen", "Diskussion"] {
+        let b = Handle::find_by_accessible_label(&ui, label).find(|e| e.accessible_role() == Some(AccessibleRole::Button)).expect(label);
+        assert!(b.absolute_position().x + b.size().width <= right, "{label}");
+    }
 }

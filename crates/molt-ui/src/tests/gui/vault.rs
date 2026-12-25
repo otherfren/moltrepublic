@@ -376,7 +376,7 @@ fn grant_confirm_builds_vault_grant() {
     );
     let target = deposit_rows(&ui)[0].secret_id.clone();
     ui.set_vt_grant_secret(target.clone());
-    ui.set_vt_grant_reader(2);
+    ui.set_vt_grant_who("c".into());
     match grant_command(&ui) {
         Some(Command::VaultGrant { secret_id, reader }) => {
             assert_eq!(secret_id.as_str(), target.as_str());
@@ -388,6 +388,26 @@ fn grant_confirm_builds_vault_grant() {
         read_command("x"),
         Command::VaultRead { secret_id } if secret_id == "x"
     ));
+}
+
+/// The members are sorted anew while the dialog is open: the grant goes to
+/// the seat chosen, and to nobody once that one is gone.
+#[test]
+fn a_grant_keeps_the_seat_chosen_whatever_the_order() {
+    let ui = window(Some(fixture()));
+    ui.set_vt_grant_secret(deposit_rows(&ui)[0].secret_id.clone());
+    ui.set_vt_grant_who("c".into());
+    let reader = |ui: &AppWindow| match grant_command(ui) {
+        Some(Command::VaultGrant { reader, .. }) => Some(reader),
+        _ => None,
+    };
+    let mut b = bundle(Some(fixture()));
+    b.members.reverse();
+    apply_surfaces(&ui, &b);
+    assert_eq!((reader(&ui).as_deref(), ui.get_vt_grant_reader()), (Some("c"), 1));
+    b.members.retain(|m| m.name != "c");
+    apply_surfaces(&ui, &b);
+    assert_eq!((reader(&ui), ui.get_vt_grant_reader()), (None, -1));
 }
 
 #[test]

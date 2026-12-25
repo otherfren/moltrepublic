@@ -3391,6 +3391,7 @@ export global Consulate {
     in-out property <int> compose-key;
     in-out property <bool> compose-key-fixed;
     in-out property <[string]> send-keys;
+    in-out property <[bool]> send-gone; // which of them were revoked meanwhile
     in-out property <bool> busy;
 
     // ---- the API keys ----
@@ -3668,6 +3669,7 @@ export global Diplomacy {
     in-out property <string> form-number;
     in-out property <int> form-pick;
     in-out property <[string]> form-names;
+    in-out property <[string]> form-whys; // why nothing can go to them now
     in-out property <bool> form-fixed; // the partner is settled
     in-out property <bool> form-pick-first; // the first entry is none
     in-out property <bool> form-bad;

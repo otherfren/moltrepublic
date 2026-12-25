@@ -216,6 +216,30 @@ fn a_follow_up_is_bound_to_the_requests_key() {
     assert!(g.get_compose_key_fixed());
 }
 
+/// Nothing goes out under a key that was revoked while the dialog was open.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_message_waits_for_a_key_that_still_stands() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
+    pane::write(&ui, 3);
+    g.set_compose_text("more".into());
+    settle();
+    let confirm = || {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Propose to the DAO")
+            .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+            .last()
+            .and_then(|e| e.accessible_enabled())
+    };
+    assert_eq!(confirm(), Some(true));
+    let mut gone = keys();
+    gone.keys[0].stopped = true;
+    land(&ui, Views { keys: Some(gone), ..Views::default() });
+    assert_eq!(confirm(), Some(false));
+    assert_eq!(g.get_compose_text(), "more");
+}
+
 fn waiting(n: u32) -> Views {
     with_item(page(0, 0), item_row(n, ItemState::Waiting, Tile::Waiting))
 }

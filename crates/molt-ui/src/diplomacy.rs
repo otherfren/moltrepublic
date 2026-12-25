@@ -16,6 +16,7 @@ use molt_engine::WalletHandle;
 use serde_json::Value;
 
 use crate::consulate::{hides, one_line, plain, short};
+use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
@@ -745,19 +746,10 @@ pub(crate) struct DiplomacyUi {
     pub(crate) write_to: Vec<String>,
     /// Whose draft the writing dialog holds.
     pub(crate) draft_of: Option<(String, String)>,
-    /// Every dialog opened in this run has its number; 0 = none is open.
-    pub(crate) openings: u64,
-    pub(crate) dialog: u64,
-    /// Those whose command has no answer yet.
-    pub(crate) out: Vec<u64>,
+    pub(crate) dialogs: Dialogs,
 }
 
 impl DiplomacyUi {
-    /// The dialog on screen waits for its answer.
-    pub(crate) fn busy(&self) -> bool {
-        self.out.contains(&self.dialog)
-    }
-
     /// What was written to `peer`, or to nobody yet.
     pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<(String, String)> {
         let was = self.draft_of.clone().filter(|(p, _)| p != peer)?;
@@ -820,10 +812,10 @@ impl DiplomacyUi {
             asked: self.asked,
             landed: self.asked,
             view: std::mem::take(&mut self.view),
-            openings: self.openings,
-            out: std::mem::take(&mut self.out),
+            dialogs: std::mem::take(&mut self.dialogs),
             ..DiplomacyUi::default()
         };
+        self.dialogs.close();
         true
     }
 

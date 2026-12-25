@@ -3080,4 +3080,6 @@ pub(crate) fn apply_vault(ui: &crate::AppWindow, b: &SurfacesBundle) {
     sync_rows(&ui.get_vault_grants(), grants, |m| ui.set_vault_grants(m));
     let seats: Vec<String> = b.members.iter().map(|m| m.name.clone()).collect();
     crate::models::sync_strings(&ui.get_vault_seats(), &seats, |m| ui.set_vault_seats(m));
+    let at = seats.iter().position(|s| *s == ui.get_vt_grant_who().as_str());
+    ui.set_vt_grant_reader(at.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
 }

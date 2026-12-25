@@ -1160,6 +1160,33 @@ let word = g.get_item().state;
         assert_eq!(log.take(), [(OTHER.to_string(), "hello".to_string(), None)]);
     }
 
+    /// The partner chosen is lost while the dialog is open: the text stays,
+    /// nothing goes out, and another one can be chosen.
+    #[test]
+    fn a_message_waits_for_a_partner_that_can_be_written_to() {
+        let (ui, _shown) = screen_with("inbox", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        let log = sent(&ui);
+        press(&ui, false, WRITE);
+        to(&ui, 2);
+        type_text(&ui, "hello");
+        let lost = facts(
+            vec![contact(PEER, "Harbour", ContactState::Active), contact(OTHER, "Harbour", ContactState::Relink)],
+            vec![],
+            vec![contact_op(PEER, 1, 2, "Harbour"), contact_op(OTHER, 1, 4, "Harbour"), profile()],
+        );
+        pane::apply(&ui, &bundle(0, "w", lost));
+        settle();
+        press(&ui, false, PROPOSE);
+        assert!(log.borrow().is_empty());
+        assert_eq!((g.get_form(), g.get_form_text().as_str()), (13, "hello"));
+        to(&ui, 1);
+        type_text(&ui, "you");
+        press(&ui, false, PROPOSE);
+        assert_eq!(log.borrow().len(), 1);
+        assert_eq!(log.borrow()[0].0, PEER);
+    }
+
     /// The recipient's list, as its entry `i` is chosen.
     fn to(ui: &AppWindow, i: i32) {
         let g = ui.global::<Diplomacy>();

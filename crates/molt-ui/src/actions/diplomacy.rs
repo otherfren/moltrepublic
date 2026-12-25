@@ -13,6 +13,7 @@ use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
+use crate::dialog::Sent;
 use crate::diplomacy::{can_end, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
@@ -96,7 +97,7 @@ fn recheck(ui: &AppWindow) {
     let g = &ui.global::<Diplomacy>();
     let form = g.get_form();
     // what is under way was checked on its way out
-    if !matches!(form, 2 | 3 | 5) || with(|st| st.busy()) {
+    if !matches!(form, 2 | 3 | 5) || with(|st| st.dialogs.busy()) {
         return;
     }
     let Some((was, now)) = with(|st| {
@@ -237,6 +238,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let l = st.lex();
         let n = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         g.set_mode(mode_index(st.facts.mode));
+        form_whys(&g, st);
         g.set_synced(st.synced());
         g.set_key_loss(st.facts.loss(st.lang, (st.seats.m, st.seats.all.len())).into());
         let talking = st.at() == Some(TALK);
@@ -720,9 +722,15 @@ fn close_form(g: &Diplomacy<'_>) {
         st.about.clear();
         st.basis = None;
         st.draft_of = None;
-        st.dialog = 0;
+        st.dialogs.close();
     });
-    g.set_busy(with(|st| st.busy()));
+    g.set_busy(with(|st| st.dialogs.busy()));
+}
+
+/// Why nothing can go to a recipient the writing dialog offers.
+fn form_whys(g: &Diplomacy<'_>, st: &DiplomacyUi) {
+    let whys: Vec<String> = st.write_to.iter().map(|p| if p.is_empty() { "" } else { st.write_why(Some(p)) }.to_string()).collect();
+    sync_strings(&g.get_form_whys(), &whys, |m| g.set_form_whys(m));
 }
 
 /// Fill a dialog and open it; `about` is a partner, a draft or a message.
@@ -791,6 +799,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
                     None => set(l.dp_new_message, name),
                 }
                 st.write_to = ids;
+                form_whys(&g, st);
                 let of = (to.unwrap_or_default(), if answered.is_some() { about.to_string() } else { String::new() });
                 if let Some((text, json)) = st.talks.drafts.get(&of) {
                     g.set_form_text(text.as_str().into());
@@ -807,10 +816,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
         true
     });
     if ready {
-        with(|st| {
-            st.openings += 1;
-            st.dialog = st.openings;
-        });
+        with(|st| st.dialogs.open());
         g.set_busy(false);
         show_relays(&g);
         g.set_form(form);
@@ -878,9 +884,7 @@ pub(crate) struct Sending {
     /// Asked again right before the command goes out.
     basis: Option<Basis>,
     form: i32,
-    /// Its number, and what stood in its fields.
-    dialog: u64,
-    fields: Vec<String>,
+    sent: Sent,
     workspace: String,
     /// Whose draft it sends, and that draft.
     draft: Option<((String, String), (String, String))>,
@@ -904,16 +908,7 @@ fn fields(g: &Diplomacy<'_>) -> Vec<String> {
 }
 
 fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
-    let out = with(|st| {
-        let free = !st.busy();
-        if free {
-            st.out.push(st.dialog);
-        }
-        free
-    });
-    if !out {
-        return None;
-    }
+    let sent = with(|st| st.dialogs.send(fields(g)))?;
     g.set_busy(true);
     // so that an older version does not outlive what is sent
     put_by(g);
@@ -923,8 +918,7 @@ fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
         cmd,
         basis: st.basis.clone().filter(|_| rests),
         form: g.get_form(),
-        dialog: st.dialog,
-        fields: fields(g),
+        sent,
         workspace: st.workspace.clone(),
         draft: st.draft_of.clone().map(|of| (of, written)),
     }))
@@ -949,11 +943,8 @@ where
 /// it was written in since; a refusal keeps what was typed.
 pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
     let g = ui.global::<Diplomacy>();
-    let own = with(|st| {
-        st.out.retain(|n| *n != s.dialog);
-        s.dialog != 0 && st.dialog == s.dialog
-    });
-    g.set_busy(with(|st| st.busy()));
+    let (own, close) = with(|st| (st.dialogs.shows(&s.sent), st.dialogs.answered(&s.sent, &fields(&g))));
+    g.set_busy(with(|st| st.dialogs.busy()));
     if own {
         put_by(&g);
     }
@@ -966,7 +957,6 @@ pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, Mo
     match res {
         None => outdated(ui, own),
         Some(Ok(reply)) => {
-            let close = own && fields(&g) == s.fields;
             if close {
                 close_form(&g);
             }

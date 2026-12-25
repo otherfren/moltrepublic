@@ -24,8 +24,7 @@ import "assets/fonts/DejaVuSansMono.ttf";
 import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
-    ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, KeyStop, GripKeys, TabTail
-} from "components.slint";
+    ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
 import {
     BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
@@ -2057,6 +2056,7 @@ export component AppWindow inherits Window {
         || Purse.confirm-kind > 0
         || root.wizard-log-open;
     changed any-modal-open => {
+        KeyFocus.modal = root.any-modal-open;
         if (!root.any-modal-open) {
             esc.focus();
         }
@@ -2073,14 +2073,13 @@ export component AppWindow inherits Window {
     // …and for whatever went away with the focus (KeyFocus)
     Timer {
         interval: 200ms;
-        running: KeyFocus.held || KeyFocus.typed > 0;
+        running: KeyFocus.owner != 0;
         triggered => {
             if (KeyFocus.pong == KeyFocus.ping) {
                 KeyFocus.ping += 1;
                 return;
             }
-            KeyFocus.held = false;
-            KeyFocus.typed = 0;
+            KeyFocus.release();
             root.refocus();
         }
     }
@@ -2497,6 +2496,8 @@ export component AppWindow inherits Window {
     in-out property <string> vt-grant-secret;
     in-out property <string> vt-grant-name;
     in-out property <int> vt-grant-reader: 0;
+    // the chosen seat itself: the list is sorted anew under the choice
+    in-out property <string> vt-grant-who;
     callback vault-seal-confirm();
     callback vault-grant-confirm();
     callback vault-read(string /* secret-id */);
@@ -3388,9 +3389,7 @@ export component AppWindow inherits Window {
     // (Children keep their indentation, like the list+details group idiom.)
     esc := FocusScope {
         focus-gained(reason) => {
-            KeyFocus.held = false;
-            KeyFocus.typed = 0;
-            KeyFocus.multi = false;
+            KeyFocus.release();
             // Tab with nothing focused starts here: not behind a dialog
             if (reason == FocusReason.tab-navigation && root.any-modal-open) {
                 KeyFocus.reclaim += 1;
@@ -3398,13 +3397,9 @@ export component AppWindow inherits Window {
         }
         // One press, one action: a held Enter or Space goes on only as text.
         capture-key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                if (!event.repeat) {
-                    KeyFocus.spent = KeyFocus.typed == 0
-                        || (event.text == Key.Return && (!KeyFocus.multi || event.modifiers.control));
-                } else if (KeyFocus.spent) {
-                    return accept;
-                }
+            if ((event.text == Key.Return || event.text == " ")
+                && KeyFocus.spent(event.text == Key.Return, event.modifiers.control, event.repeat)) {
+                return accept;
             }
             reject
         }
@@ -6566,6 +6561,7 @@ export component AppWindow inherits Window {
                                     border-width: Theme.border-w;
                                     border-color: Theme.line;
                                     clip: true;
+                                    Sight { }
                                     chfl := Flickable {
                                         width: 100%;
                                         height: 100%;
@@ -6893,9 +6889,7 @@ export component AppWindow inherits Window {
                                         color: Theme.faint;
                                         font-size: Theme.fs-body;
                                     }
-                                    chat-in := TextInput {
-                                        property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                                        changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+                                    chat-in := KeyInput {
                                         x: 12px;
                                         y: 8px;
                                         width: parent.width - 24px;
@@ -6917,15 +6911,16 @@ export component AppWindow inherits Window {
                                         // keyboard focus lands here the moment
                                         // it opens and you can just type
                                         init => {
-                                            self.focus();
-                                            KeyFocus.took(false);
+                                            self.grab();
                                         }
                                         key-pressed(event) => {
                                             // plain Enter sends; Alt+Enter (and
                                             // Shift+Enter) fall through to the
                                             // TextInput, which inserts the break
                                             if (event.text == Key.Return && !event.modifiers.alt && !event.modifiers.shift) {
-                                                root.send-draft();
+                                                if (!event.repeat) {
+                                                    root.send-draft();
+                                                }
                                                 // keep typing: the focus stays here
                                                 self.focus();
                                                 return accept;
@@ -8306,9 +8301,7 @@ export component AppWindow inherits Window {
                                     color: Theme.faint;
                                     font-size: Theme.fs-body;
                                 }
-                                ou-filter-in := TextInput {
-                                    property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                                    changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+                                ou-filter-in := KeyInput {
                                     x: 10px;
                                     height: 100%;
                                     vertical-alignment: center;
@@ -8962,6 +8955,7 @@ export component AppWindow inherits Window {
                                 root.vt-grant-secret = id;
                                 root.vt-grant-name = name;
                                 root.vt-grant-reader = 0;
+                                root.vt-grant-who = root.vault-seats[0];
                                 root.vt-grant-open = true;
                             }
                             read-clicked(id) => {
@@ -9493,6 +9487,7 @@ export component AppWindow inherits Window {
                     // max(content, pane) so a list tab still claims the
                     // leftover height instead of collapsing its own scroller.
                     clip: true;
+                    Sight { }
                     set-fl := Flickable {
                         width: 100%;
                         height: 100%;
@@ -10935,6 +10930,7 @@ export component AppWindow inherits Window {
                                 // binding holds the newest line in view until
                                 // the first scroll replaces it
                                 for gen in [root.log-gen]: Rectangle {
+                                    Sight { }
                                     log-fl := Flickable {
                                         // a drag selects text, it does not pan
                                         interactive: false;
@@ -10961,9 +10957,7 @@ export component AppWindow inherits Window {
                                         // the same rows as one text, invisible
                                         // but for its selection: drag, Ctrl+A,
                                         // Ctrl+C like any text field
-                                        log-sel := TextInput {
-                                            property <int> echo: self.has-focus ? KeyFocus.ping : -1;
-                                            changed echo => { KeyFocus.typing(self.has-focus, self.single-line); }
+                                        log-sel := KeyInput {
                                             x: 8px;
                                             y: 6px;
                                             width: log-fl.width - 20px;
@@ -11980,7 +11974,7 @@ export component AppWindow inherits Window {
         title: "\{Strings.vt-grant-title}: \{root.vt-grant-name}";
         body: Strings.vt-grant-body;
         confirm-label: Strings.oc-propose;
-        confirm-enabled: root.vault-seats.length > 0;
+        confirm-enabled: root.vt-grant-reader >= 0 && root.vt-grant-who != "";
         dismissed => {
             root.vt-grant-open = false;
         }
@@ -11995,6 +11989,7 @@ export component AppWindow inherits Window {
                 height: 34px * Theme.ui-scale;
                 model: root.vault-seats;
                 current-index <=> root.vt-grant-reader;
+                changed(i) => { root.vt-grant-who = root.vault-seats[i]; }
             }
         }
     }
@@ -12526,6 +12521,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 height: min(trows.preferred-height, clamp(root.height * 0.34, 100px, 300px));
                 clip: true;
+                Sight { in-dialog: true; }
                 tgfl := Flickable {
                     width: 100%;
                     height: 100%;

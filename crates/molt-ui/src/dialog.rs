@@ -44,11 +44,16 @@ impl Dialogs {
         Some(Sent { opening: self.open, draft })
     }
 
+    /// Whether what sent it is still the dialog on screen.
+    pub(crate) fn shows(&self, sent: &Sent) -> bool {
+        sent.opening != 0 && sent.opening == self.open
+    }
+
     /// The answer is here. Whether the dialog that asked is still open and
     /// holds what was sent: only then may a success close it.
     pub(crate) fn answered(&mut self, sent: &Sent, draft: &[String]) -> bool {
         self.out.retain(|n| *n != sent.opening);
-        sent.opening != 0 && sent.opening == self.open && sent.draft == draft
+        self.shows(sent) && sent.draft == draft
     }
 }
 
