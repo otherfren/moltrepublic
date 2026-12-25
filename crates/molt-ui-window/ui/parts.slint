@@ -5,7 +5,7 @@
 // (app.slint) composes these into the actual screens.
 
 import { Theme, Strings, Consulate, Diplomacy, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
-import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
+import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, TabTail } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
 // title is split into its hotkey letter (rendered underlined; the window
@@ -244,6 +244,20 @@ export component OrgBanner inherits Rectangle {
     }
 }
 
+// Brings the selected nav row into sight: the sidebar bumps `ask` once the
+// rows stand, the selected row answers with its place.
+export global NavReveal {
+    in-out property <int> ask;
+    in-out property <int> told;
+    in-out property <length> y;
+    in-out property <length> h;
+    public function tell(y: length, h: length) {
+        self.y = y;
+        self.h = h;
+        self.told += 1;
+    }
+}
+
 // One top-level surface entry in the sidebar: icon + name, a pending-
 // proposals badge when decisions await, and a chevron (the selected
 // surface's group is the expanded one). In compact mode (collapsed icon
@@ -259,9 +273,16 @@ export component SurfaceRow inherits Rectangle {
     in property <image> logo;
     in property <bool> logo-set: false;
     out property <bool> shows-logo: root.s.key == "organization" && root.logo-set && LogoFit.square(root.logo);
+    property <string> emoji: root.s.key == "consulate" ? "🏛" : root.s.key == "diplomacy" ? "🤝" : "";
     // open votes, plus the chat's unread messages
     property <int> badge: root.s.pending-count + root.s.unread-count;
     callback chosen();
+    property <int> asked: NavReveal.ask;
+    changed asked => {
+        if (root.selected && (root.compact || root.s.views.length == 0)) {
+            NavReveal.tell(root.absolute-position.y, root.height);
+        }
+    }
     height: 46px * Theme.ui-scale;
     border-radius: Theme.win95 ? 0px : 8px;
     opacity: root.enabled ? 1.0 : 0.4;
@@ -297,7 +318,16 @@ export component SurfaceRow inherits Rectangle {
                 image-fit: cover;
             }
         }
-        if !root.shows-logo: sr-icon := Image {
+        if root.emoji != "": sr-emoji := Text {
+            text: root.emoji;
+            font-family: "Twemoji Mozilla";
+            font-size: 18px;
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !root.shows-logo && root.emoji == "": sr-icon := Image {
             source: root.s.key == "organization" ? @image-url("assets/republic.svg")
                 : root.s.key == "chat" ? @image-url("assets/chat.svg")
                 : root.s.key == "memory" ? @image-url("assets/memory.svg")
@@ -408,6 +438,12 @@ export component ViewRow inherits Rectangle {
     // means "something is waiting for you", and a tally is just a fact.
     in property <string> quorum: "";
     callback chosen();
+    property <int> asked: NavReveal.ask;
+    changed asked => {
+        if (root.selected) {
+            NavReveal.tell(root.absolute-position.y, root.height);
+        }
+    }
     height: 30px * Theme.ui-scale;
     border-radius: Theme.win95 ? 0px : 6px;
     background: root.selected ? Theme.raised : (ta.has-hover ? Theme.panel-2 : transparent);
@@ -418,15 +454,15 @@ export component ViewRow inherits Rectangle {
         // fixed clip box: an oversized emoji glyph must never bleed into
         // the neighbouring rows
         Rectangle {
-            width: 20px;
-            height: 20px;
+            width: 20px * Theme.ui-scale;
+            height: 20px * Theme.ui-scale;
             clip: true;
             y: (parent.height - self.height) / 2;
             opacity: root.selected ? 1.0 : 0.75;
             Text {
                 text: root.icon;
                 font-family: "Twemoji Mozilla";
-                font-size: 13px;
+                font-size: 13px * Theme.ui-scale;
                 width: 100%;
                 height: 100%;
                 horizontal-alignment: center;
@@ -436,7 +472,7 @@ export component ViewRow inherits Rectangle {
         Text {
             text: root.label;
             color: root.selected ? Theme.text : Theme.dim;
-            font-size: 13px;
+            font-size: 13px * Theme.ui-scale;
             font-weight: root.selected ? 600 : 400;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -460,14 +496,14 @@ export component ViewRow inherits Rectangle {
         if root.quorum != "": Text {
             text: root.quorum;
             color: Theme.faint;
-            font-size: 11px;
+            font-size: 11px * Theme.ui-scale;
             font-weight: 600;
             vertical-alignment: center;
         }
         if root.alert > 0: Text {
             text: "⚠️";
             font-family: "Twemoji Mozilla";
-            font-size: 17px;
+            font-size: 17px * Theme.ui-scale;
             vertical-alignment: center;
         }
         if root.alert > 0: PendingBadge {
@@ -512,14 +548,14 @@ export component GroupRow inherits Rectangle {
             width: 20px;
             text: root.open ? "▾" : "▸";
             color: Theme.faint;
-            font-size: 13px;
+            font-size: 13px * Theme.ui-scale;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
         Text {
             text: root.label;
             color: Theme.dim;
-            font-size: 13px;
+            font-size: 13px * Theme.ui-scale;
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
@@ -595,6 +631,12 @@ export component BoardRow inherits Rectangle {
     // a task on it carries a problem mark
     in property <bool> problem;
     callback chosen();
+    property <int> asked: NavReveal.ask;
+    changed asked => {
+        if (root.selected) {
+            NavReveal.tell(root.absolute-position.y, root.height);
+        }
+    }
     border-radius: Theme.win95 ? 0px : 6px;
     background: root.selected ? Theme.accent-soft : (ta.has-hover ? Theme.panel-2 : transparent);
     accessible-role: button;
@@ -623,14 +665,14 @@ export component BoardRow inherits Rectangle {
             if root.mark > 0: Text {
                 text: Board.mark-glyph(root.mark);
                 color: Theme.accent;
-                font-size: 13px;
+                font-size: 13px * Theme.ui-scale;
                 font-weight: 700;
                 vertical-alignment: center;
             }
             Text {
                 text: root.label;
                 color: root.mark == 3 ? Theme.faint : (root.selected ? Theme.text : Theme.dim);
-                font-size: 13px;
+                font-size: 13px * Theme.ui-scale;
                 font-weight: root.selected ? 600 : 400;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -648,7 +690,7 @@ export component BoardRow inherits Rectangle {
             Text {
                 text: root.number;
                 color: Theme.faint;
-                font-size: 11px;
+                font-size: 11px * Theme.ui-scale;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -658,7 +700,7 @@ export component BoardRow inherits Rectangle {
             Text {
                 text: root.waits;
                 color: Theme.faint;
-                font-size: 11px;
+                font-size: 11px * Theme.ui-scale;
                 overflow: elide;
             }
         }
@@ -700,7 +742,7 @@ export component BoardPlusRow inherits Rectangle {
             width: 20px;
             text: root.glyph;
             color: Theme.faint;
-            font-size: 13px;
+            font-size: 13px * Theme.ui-scale;
             font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -708,7 +750,7 @@ export component BoardPlusRow inherits Rectangle {
         Text {
             text: root.label;
             color: Theme.faint;
-            font-size: 11px;
+            font-size: 11px * Theme.ui-scale;
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
@@ -986,6 +1028,11 @@ export component ChatRow inherits Rectangle {
             spacing: 4px;
             for g in root.line.segs: VerticalLayout {
                 if !g.code: TextInput {
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            KeyFocus.held = false;
+                        }
+                    }
                     text: g.text;
                     read-only: true;
                     single-line: false;
@@ -1002,6 +1049,11 @@ export component ChatRow inherits Rectangle {
             }
         }
         if root.line.deleted-by == "" && root.line.segs.length == 0 && !(root.line.has-file && root.line.text == ""): TextInput {
+            changed has-focus => {
+                if (self.has-focus) {
+                    KeyFocus.held = false;
+                }
+            }
             text: root.line.text;
             read-only: true;
             single-line: false;
@@ -3323,8 +3375,22 @@ export component BusyModal inherits Rectangle {
     width: 100%;
     height: 100%;
     background: #0000008c;
-    // swallow clicks so the dimmed screen behind really is inert
+    // swallow clicks so the dimmed screen behind really is inert, and keep
+    // Tab in front of it (see ConfirmModal)
     TouchArea {}
+    bm-kb := KeyScope {
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                bm-tail.focus();
+            }
+            reject
+        }
+    }
+    property <int> reclaim: KeyFocus.reclaim;
+    changed reclaim => { bm-kb.focus(); }
+    init => { bm-kb.focus(); }
     bm-card := Rectangle {
         // scaled with the fonts, never wider than the window
         width: min(root.dialog-width * Theme.ui-scale, root.width - 48px);
@@ -3395,6 +3461,7 @@ export component BusyModal inherits Rectangle {
             }
         }
     }
+    bm-tail := TabTail { wrapped => { bm-kb.focus(); } }
 }
 
 // The wiki-patch diff viewer heading a patch decision's discussion: left

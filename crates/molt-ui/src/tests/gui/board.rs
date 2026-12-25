@@ -439,7 +439,10 @@ fn buttons(ui: &AppWindow, label: &str) -> Vec<i_slint_backend_testing::ElementH
 
 #[cfg(feature = "live-preview")]
 fn shown_text(ui: &AppWindow, text: &str) -> usize {
-    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text).filter(|e| e.size().width > 0.0).count()
+    // the text itself: a button or check carries the same label once more
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text)
+        .filter(|e| e.size().width > 0.0 && e.type_name().is_some_and(|t| t == "Text"))
+        .count()
 }
 
 #[cfg(feature = "live-preview")]
