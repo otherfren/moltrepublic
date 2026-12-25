@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What the Consulate and Diplomacy panes share.
+
+import { Theme } from "theme.slint";
+import { ScrollHint, CodeBlock } from "components.slint";
+import { HiddenNote } from "parts.slint";
+
+export global Tone {
+    pure public function of(t: int) -> color {
+        return t == 1 ? Theme.warn : t == 2 ? Theme.accent : t == 3 ? Theme.good : t == 4 ? Theme.bad : Theme.faint;
+    }
+}
+
+// A scrolling body whose position lives in the global: it survives the pane.
+export component Kept inherits Rectangle {
+    in-out property <length> at;
+    in property <length> pad: 0px;
+    clip: true;
+    fl := Flickable {
+        width: 100%;
+        height: 100%;
+        viewport-width: self.width;
+        viewport-height: body.preferred-height;
+        viewport-y <=> root.at;
+        body := VerticalLayout {
+            padding: root.pad;
+            alignment: start;
+            @children
+        }
+    }
+    ScrollHint {
+        x: parent.width - 7px;
+        view-h: fl.height;
+        content-h: fl.viewport-height;
+        scroll-y: fl.viewport-y;
+    }
+}
+
+export component Banner inherits Text {
+    color: Theme.warn;
+    font-size: Theme.fs-body;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+// A text and its JSON, one above the other.
+export component Content inherits VerticalLayout {
+    in property <string> text;
+    in property <string> json;
+    in property <bool> hidden; // they hold characters not shown
+    spacing: 8px;
+    alignment: start;
+    if root.text != "": Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+    if root.json != "": CodeBlock { text: root.json; }
+    if root.hidden: HiddenNote { }
+}
+
+export component Labeled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.fs-cap;
+    }
+    @children
+}
