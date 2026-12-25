@@ -303,6 +303,16 @@ impl Index {
         self.messages.get(conn).into_iter().flat_map(BTreeMap::values).flatten()
     }
 
+    /// Every text a partner sent under this id.
+    pub(super) fn texts_under(&self, conn: &str, id: &str) -> impl Iterator<Item = &Hash> {
+        self.messages.get(conn).and_then(|m| m.get(id)).into_iter().flatten()
+    }
+
+    /// Every message of a partner, counting or not.
+    pub(super) fn all_texts(&self) -> impl Iterator<Item = &Hash> {
+        self.messages.values().flat_map(BTreeMap::values).flatten()
+    }
+
     pub(super) fn all_messages(&self) -> impl Iterator<Item = &Hash> {
         self.messages.values().flat_map(BTreeMap::values).filter_map(|texts| self.counts(texts))
     }

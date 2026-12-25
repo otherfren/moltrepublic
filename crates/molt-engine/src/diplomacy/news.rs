@@ -76,7 +76,7 @@ impl State {
             let since = o.shelf.root(root).map_or(0, |e| e.life.since);
             out.push((*root, WakeAction::Partner { news, id, since }));
         };
-        for root in unread(o) {
+        for root in ix.all_messages().filter(|r| self.dip_message_waits(o, r)) {
             add(root, PartnerNews::Message, hex::encode(root));
         }
         for (_, c) in &g.contacts {
@@ -96,7 +96,7 @@ impl State {
             let Some(root) = ix.cards_of(&pk).next_back() else { continue };
             // one this DAO took in itself is no news to it
             let imported = o.shelf.root(&root).is_some_and(|e| arrivals(e).filter_map(|a| a.invite.as_ref()).any(|r| ix.taken.contains(&hash_of(r))));
-            if !imported && !open("contact", "pk", &pk) {
+            if !imported && !open("contact", "pk", &pk) && self.dip_card_passes(&pk, &s.card) {
                 add(&root, PartnerNews::Hello, s.digest);
             }
         }

@@ -3473,6 +3473,15 @@ export global Consulate {
 // Diplomacy: messages with partner DAOs, the address book and the DAO key.
 // ---------------------------------------------------------------------------
 
+// How a partner's text stands with the pre-check.
+export struct DiplomacyCheck {
+    id: string, // what a member's word on it is about
+    line: string, // "" = nothing to say
+    unseen: bool, // agents do not see the text
+    may-release: bool,
+    may-check-again: bool,
+}
+
 export struct DiplomacyRow {
     id: string,
     outgoing: bool, // `false` = the text is from outside
@@ -3482,6 +3491,7 @@ export struct DiplomacyRow {
     state: string,
     tone: int, // 0 quiet · 1 waits · 2 running · 3 good · 4 bad
     at: string,
+    check: DiplomacyCheck,
 }
 
 export struct DiplomacyContactRow {
@@ -3490,6 +3500,7 @@ export struct DiplomacyContactRow {
     name: string,
     state: string,
     tone: int,
+    check: DiplomacyCheck, // of its name and description
 }
 
 export struct DiplomacyPrint {
@@ -3511,6 +3522,7 @@ export struct DiplomacyTalk {
     at: string,
     text: string, // the start of its newest message
     outside: bool, // which the partner wrote
+    unseen: bool, // and agents do not see
     state: string,
     tone: int,
     unread: string, // "" = none
@@ -3667,7 +3679,7 @@ export global Diplomacy {
 
     // 0 nothing · 1 import a link · 2 propose a contact · 3 verify a new key · 4 limit
     // 5 end · 6 delete the history · 7 profile · 8 make the key · 9 renew it · 10 it is stolen
-    // 11 give up shares · 12 off · 13 write · 14 take back
+    // 11 give up shares · 12 off · 13 write · 14 take back · 15 release a text
     in-out property <int> form;
     in-out property <string> form-title;
     in-out property <string> form-body;
@@ -3711,6 +3723,7 @@ export global Diplomacy {
     callback make-link();
     callback close-link();
     callback set-mode(int /* 1 on · 2 paused */);
+    callback check-again(string /* the text */);
     callback step(string /* a milestone's action */);
     callback print-typed();
     callback recipient-picked(); // another partner to write to

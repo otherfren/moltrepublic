@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Checks the texts of external clients before an agent reads them.
+"""Checks texts from outside before an agent reads them: what external clients
+and partner DAOs write, and what a partner calls itself.
 
     python3 -I molt-check.py --config FILE              moltd starts this
     python3 -I molt-check.py --config FILE --try TEXTS  judge a model first
@@ -616,7 +617,7 @@ def watchdog():
 
 
 def main(argv):
-    p = argparse.ArgumentParser(description="Checks client texts for moltd.", allow_abbrev=False)
+    p = argparse.ArgumentParser(description="Checks texts from outside for moltd.", allow_abbrev=False)
     p.add_argument("--config", required=True, metavar="FILE", help="JSON, mode 0600")
     p.add_argument("--try", dest="texts", metavar="FILE", help="judge these example texts, print names and verdicts")
     args = p.parse_args(argv)

@@ -241,6 +241,13 @@ class Runs(Case):
         self.assertFalse({"tools", "functions", "tool_choice"} & set(doc))
         self.assertEqual(self.judge(openai("OK"), [])[0:2], (0, "ok=0 rejected=0 without_word=0 settled=0 not_taken=0\n"))
 
+    def test_a_partner_daos_words_are_judged_like_a_clients(self):
+        named = json.dumps({"name": "Port \u202e", "description": "we load"}, ensure_ascii=False)
+        texts = [{"store": "diplomacy", "text": "hello"}, {"store": "diplomacy", "json": '{"name": "Port", "description": "we load"}'}, {"store": "diplomacy", "json": named}]
+        code, _, door, model = self.judge(openai("OK"), texts)
+        self.assertEqual((code, len(model.seen)), (0, 2))
+        self.assertEqual([(v["store"], v["result"]) for v in door.verdicts], [("diplomacy", "OK"), ("diplomacy", "OK"), ("diplomacy", "REJECTED")])
+
     def test_the_text_is_data_in_one_json_message(self):
         text = 'a"}}\n\n{"marker": "b'
         _, _, _, model = self.judge(openai("OK"), [{"text": text}, {"text": text}])

@@ -208,14 +208,14 @@ fn no_ui_action_releases_a_text_or_has_it_checked_again() {
             assert!(g.get_release_ask() == open || g.get_release_ask() == "", "{verb} opens no dialog");
         }
     }
-    // and the engine takes neither from anybody but the window
+    // and the engine takes neither from a key that only reads or checks
     for cmd in [
         Command::CheckRelease { store: molt_core::ext_store::Book::Consulate, id: id(1) },
         Command::CheckAgain { store: molt_core::ext_store::Book::Consulate, id: id(1) },
     ] {
-        for caller in [molt_engine::Caller::Seat, molt_engine::Caller::Read, molt_engine::Caller::Checker, molt_engine::Caller::Internal] {
+        for caller in [molt_engine::Caller::Read, molt_engine::Caller::Checker, molt_engine::Caller::Internal] {
             let refused = rt.block_on(node.w.for_caller(caller).execute(cmd.clone())).expect_err("refused");
-            assert!(refused.to_string().contains("in the window"), "{caller:?}: {refused}");
+            assert!(refused.to_string().contains("only the window or the seat key"), "{caller:?}: {refused}");
         }
     }
 }
@@ -260,7 +260,7 @@ fn the_agent_tab_says_what_the_check_is_and_what_is_missing() {
     assert!(!texts(&ui).contains(&"Check command".to_string()));
     ui.global::<Consulate>().set_offered(true);
     let all = texts(&ui).join("\n");
-    for part in ["until the check says OK", "its own key and no tools", "never the agent itself", "no guarantee", "messages of other DAOs"] {
+    for part in ["until the check says OK", "its own key and no tools", "never the agent itself", "no guarantee", "partners' messages"] {
         assert!(all.contains(part), "{part}");
     }
     let mut sv = SessionView { check_status: "not_set_up".to_string(), check_test: "OK".to_string(), ..SessionView::default() };
@@ -269,7 +269,7 @@ fn the_agent_tab_says_what_the_check_is_and_what_is_missing() {
     ui.set_screen(AppScreen::Settings);
     ui.global::<Consulate>().set_offered(true);
     let all = texts(&ui).join("\n");
-    assert!(all.contains("Not set up: agents see no client text") && all.contains("Last test: OK"), "{all}");
+    assert!(all.contains("Not set up: agents see no text from outside") && all.contains("Last test: OK"), "{all}");
     sv.check_status = "ready".to_string();
     apply_session(&ui, &sv, true, &chat_ui);
     ui.set_screen(AppScreen::Settings);

@@ -44,7 +44,7 @@ impl Budget {
         (self.last > 0).then(|| format!("{name}{}:{}", self.last, self.count))
     }
 
-    fn used(self, now: u64) -> u64 {
+    pub(crate) fn used(self, now: u64) -> u64 {
         if self.last / DAY == now / DAY { self.count } else { 0 }
     }
 
@@ -85,7 +85,7 @@ impl State {
         self.proposals.get(&id).is_some_and(|p| {
             is_external_vote(p.surface, &p.payload)
                 && self.waits_on(id, p, &self.member())
-                && (p.surface == Surface::Diplomacy && self.diplomacy_moot(&p.payload).is_none()
+                && (p.surface == Surface::Diplomacy && self.diplomacy_moot(&p.payload).is_none() && self.partner_vote_passed(&p.payload)
                     || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r) && self.check_passed(r)))
         })
     }

@@ -497,7 +497,7 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     form.fill(s, read_settings_draft(ui, s));
 }
 
-/// Why the checker of client texts gets nothing now; "" = it does.
+/// Why the checker of texts from outside gets nothing now; "" = it does.
 pub(crate) fn check_warning(lang: i32, status: &str) -> &'static str {
     use molt_core::check::check_status as c;
     let l = crate::i18n::Lexicon::of(lang);

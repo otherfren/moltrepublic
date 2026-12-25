@@ -420,6 +420,9 @@ impl State {
         self.dip_stop(now);
         self.dip_send_due(now);
         self.dip_ears(now);
+        if self.dip.ext.open.as_mut().is_some_and(|o| std::mem::take(&mut o.gone)) {
+            self.check.pruned = false;
+        }
         let news = self.dip.ext.open.as_mut().map(|o| o.take_news()).unwrap_or_default();
         if !news.is_empty() {
             self.emit_session(crate::SessionScope::Full);

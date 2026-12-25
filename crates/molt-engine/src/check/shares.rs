@@ -8,6 +8,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::had_key;
+use molt_core::diplomacy::had_dao_key;
 use molt_core::{ChainChange, ChannelRef, MessageId, Reply, Surface, UploadView};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,16 +28,29 @@ pub(crate) const GONE_NOTES: usize = 1_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Origin {
-    /// `None`: a place without clients.
+    /// `None`: a place where nobody outside is quoted.
     #[serde(skip_serializing_if = "Option::is_none")]
     channel: Option<ChannelRef>,
     /// The client's text there passed when it was last here.
     passed: bool,
+    /// Noted by a build that knew partners may be quoted too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    partners: bool,
+}
+
+impl Origin {
+    fn new(channel: Option<ChannelRef>, passed: bool) -> Self {
+        Self { channel, passed, partners: true }
+    }
+
+    fn free() -> Self {
+        Self::new(None, false)
+    }
 }
 
 pub(crate) type Origins = BTreeMap<String, Origin>;
 
-/// The files kept before the first API key, read once per reply.
+/// The files kept before the first key for anybody outside, read once per reply.
 #[derive(Default)]
 pub(crate) struct Early(OnceCell<BTreeSet<MessageId>>);
 
@@ -61,12 +75,17 @@ impl State {
         let noted = self.check.file.kept.shares.get(&id.to_string());
         let live = self.chat_by_id(id).ok().map(|(_, m)| m.channel.clone());
         let Some(channel) = live.or_else(|| noted.and_then(|o| o.channel.clone())) else {
-            let free = noted.is_some() || self.never_opened() || early.has(self, id);
+            let free = noted.is_some_and(|o| self.note_counts(o)) || self.never_outside() || early.has(self, id);
             return if free { About::Nothing } else { About::Unknown };
         };
         let about = self.talks_from(&channel, early, depth);
         let passed = noted.is_some_and(|o| o.passed) && self.root_gone(&about);
         if passed { About::Nothing } else { about }
+    }
+
+    /// Whether a note without a place says that nobody outside is quoted there.
+    fn note_counts(&self, o: &Origin) -> bool {
+        o.partners || !self.was_partnered()
     }
 
     /// The lowest fork a branch choice still on the chain names.
@@ -88,12 +107,13 @@ impl State {
                 Some(key) => !group.iter().any(|(_, p)| p.get("key").and_then(Value::as_str) == Some(key)),
                 None => kept.keyed && !had_key(group),
             };
+            let missing = missing || kept.partnered && !had_dao_key(&self.chain.diplomacy.group);
             missing.then_some(0)
         })
     }
 
-    /// The shares kept before the first API key: no client can be quoted
-    /// there. By the order on the chain, never by a sharer's clock.
+    /// The shares kept before the first API key and the first DAO key: nobody
+    /// outside can be quoted there. By the order on the chain, never by a sharer's clock.
     fn kept_before_keys(&self) -> BTreeSet<MessageId> {
         let persisted = |p: &Value| {
             let id = p.get("id").and_then(Value::as_str).filter(|_| p.get("op").and_then(Value::as_str) == Some("persist"));
@@ -101,7 +121,7 @@ impl State {
         };
         let mut kept = BTreeSet::new();
         // which came first below a cut, nobody can tell
-        if had_key(&self.consulate_seed().group) {
+        if had_key(&self.consulate_seed().group) || had_dao_key(&self.diplomacy_seed().group) {
             return kept;
         }
         // above a fork the dropped branch may have had a key
@@ -114,14 +134,18 @@ impl State {
             match &block.change {
                 ChainChange::Applied { surface: Surface::Files, payload, .. } => kept.extend(persisted(payload)),
                 ChainChange::Applied { surface: Surface::Consulate, payload, .. } if had_key(&[(0, payload.clone())]) => break,
+                ChainChange::Applied { surface: Surface::Diplomacy, payload, .. } if had_dao_key(&[(0, payload.clone())]) => break,
                 _ => {}
             }
         }
         kept
     }
 
-    /// `about` is a request that is no longer held.
+    /// `about` is a text that is no longer held.
     fn root_gone(&self, about: &About) -> bool {
+        if let About::Partner(talk) = about {
+            return self.dip_talk_gone(talk);
+        }
         let About::Root(half) = about else { return false };
         self.ext_caught_up().is_some_and(|s| s.id_under(half).is_none())
     }
@@ -144,17 +168,18 @@ impl State {
             let live = self.chat_by_id(id).ok().map(|(_, m)| m.channel.clone());
             let Some(channel) = live.or_else(|| old.and_then(|o| o.channel.clone())) else {
                 // a cut would take the order from the chain
-                let origin = old.cloned().or_else(|| early.has(self, id).then(Origin::default));
+                let noted = old.filter(|o| self.note_counts(o)).map(|_| Origin::free());
+                let origin = noted.or_else(|| early.has(self, id).then(Origin::free));
                 new.extend(origin.map(|o| (name, o)));
                 continue;
             };
             let about = self.talks_from(&channel, &early, 0);
             let origin = if matches!(about, About::Nothing) {
-                Origin::default()
+                Origin::free()
             } else if self.root_gone(&about) {
-                Origin { passed: old.is_some_and(|o| o.passed), channel: Some(channel) }
+                Origin::new(Some(channel), old.is_some_and(|o| o.passed))
             } else {
-                Origin { passed: !self.is_kept_from_agents(&about), channel: Some(channel) }
+                Origin::new(Some(channel), !self.is_kept_from_agents(&about))
             };
             new.insert(name, origin);
         }
@@ -181,6 +206,24 @@ impl State {
         }
     }
 
+    /// The name in a vote on a partner is mostly the partner's own.
+    fn hide_name(&self, payload: &mut Value) {
+        let of = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or_default();
+        if of("op") == "contact" && self.dip_name_kept(of("pk"), of("name")) {
+            payload["name"] = Value::String(String::new());
+            payload["withheld"] = Value::Bool(true);
+        }
+    }
+
+    /// Leaves out of a payload of `surface` what is withheld.
+    fn hide_in(&self, surface: &str, payload: &mut Value, early: &Early) {
+        if surface == Surface::Files.as_str() {
+            self.hide_share(payload, early);
+        } else if surface == Surface::Diplomacy.as_str() {
+            self.hide_name(payload);
+        }
+    }
+
     /// `reply` as the running command's caller may have it.
     pub(crate) fn hide_shares(&self, mut reply: Reply) -> Reply {
         if self.caller == Caller::Window || !self.session.settings.consulate_check {
@@ -189,17 +232,16 @@ impl State {
         let early = &Early::default();
         match &mut reply {
             Reply::State(s) => {
-                if s.surface == Surface::Files {
-                    s.applied.iter_mut().for_each(|p| self.hide_share(p, early));
-                }
+                let of = s.surface.as_str();
+                s.applied.iter_mut().for_each(|p| self.hide_in(of, p, early));
                 let cards = s.pending.iter_mut().chain(&mut s.declined).chain(&mut s.accepted);
-                cards.filter(|p| p.surface == Surface::Files).for_each(|p| self.hide_share(&mut p.payload, early));
+                cards.for_each(|p| self.hide_in(p.surface.as_str(), &mut p.payload, early));
             }
             Reply::Proposals { proposals, .. } => {
-                proposals.iter_mut().filter(|p| p.surface == Surface::Files).for_each(|p| self.hide_share(&mut p.payload, early));
+                proposals.iter_mut().for_each(|p| self.hide_in(p.surface.as_str(), &mut p.payload, early));
             }
             Reply::Chain { blocks, .. } => {
-                blocks.iter_mut().filter(|b| b.surface == Surface::Files.as_str()).for_each(|b| self.hide_share(&mut b.payload, early));
+                blocks.iter_mut().for_each(|b| self.hide_in(&b.surface, &mut b.payload, early));
             }
             Reply::Mirror(m) => m.files.retain(|f| !self.withholds_share_in(&f.id, early)),
             Reply::Session(s) if s.notice.starts_with(SHARE_FAILED) && self.may_name_withheld() => {
@@ -213,6 +255,6 @@ impl State {
     /// Whether a notice or a toast may name what is withheld from the
     /// running command's caller.
     pub(crate) fn may_name_withheld(&self) -> bool {
-        self.caller != Caller::Window && self.session.settings.consulate_check && !self.never_opened()
+        self.caller != Caller::Window && self.session.settings.consulate_check && !self.never_outside()
     }
 }

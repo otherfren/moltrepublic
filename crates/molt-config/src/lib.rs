@@ -92,7 +92,7 @@ pub struct ConsulateConfig {
     /// Its own port.
     #[serde(default = "default_door_port")]
     pub port: u16,
-    /// Agents read a client's text only once it was checked.
+    /// Agents read a text from outside only once it was checked.
     #[serde(default = "on")]
     pub check: bool,
     /// The shell command that checks it.
@@ -606,7 +606,7 @@ pub struct McpConfig {
     /// config an older build still opens stays that way.
     #[serde(default)]
     pub read_token: String,
-    /// A third key for the checker of client text; as `read_token`.
+    /// A third key for the checker of text from outside; as `read_token`.
     #[serde(default)]
     pub check_token: String,
 }
@@ -1260,7 +1260,7 @@ token = {mcp_token}
 # A second key admitting only the READ tools: set it in the GUI (Settings > MCP)
 # or over MCP (patch_settings {{"mcp_read_token": "..."}}, "" revokes); it is
 # written here as read_token. Absent = off.
-# A third key for the checker of client text (patch_settings
+# A third key for the checker of text from outside (patch_settings
 # {{"mcp_check_token": "..."}}), written here as check_token. Absent = off.
 
 [transport.anonymity]
@@ -1451,7 +1451,7 @@ fn render_consulate(s: &Settings) -> String {
     let doc = "# The door for external clients of the republic, on this machine only.\n\
                # rest, mcp = what it serves; both off = no port.\n\
                # bind = the loopback that must be there; the other one is served too.\n\
-               # check = agents read a client's text only once check_command let it pass.\n\
+               # check = agents read a text from outside only once check_command let it pass.\n\
                # check_command gets at most 200 texts a UTC day; it needs [mcp] token and check_token.\n";
     if s.consulate_is_default() {
         return format!(

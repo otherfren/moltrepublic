@@ -297,11 +297,15 @@ fn state_word(l: &Lexicon, s: ItemState) -> (&'static str, i32) {
     }
 }
 
-/// How the text stands with the check, and what this seat's agent sees of it.
 fn check_line(l: &Lexicon, r: &ItemRow) -> String {
-    let incoming = r.direction == Direction::In;
-    let word = check_word(l, r);
-    match r.check {
+    check_text(l, r.check, r.check_stopped, r.direction == Direction::In)
+}
+
+/// How a text from outside stands with the check, and what this seat's agent
+/// sees of it.
+pub(crate) fn check_text(l: &Lexicon, check: Option<CheckState>, stopped: bool, incoming: bool) -> String {
+    let word = check_word(l, check, stopped);
+    match check {
         Some(CheckState::Released) if incoming => word.to_string(),
         Some(c) if !c.passes() => format!("{word} - {}", l.cs_unseen_note),
         // our own words: the check says nothing of them
@@ -310,13 +314,13 @@ fn check_line(l: &Lexicon, r: &ItemRow) -> String {
     }
 }
 
-fn check_word(l: &Lexicon, r: &ItemRow) -> &'static str {
-    match r.check {
+fn check_word(l: &Lexicon, check: Option<CheckState>, stopped: bool) -> &'static str {
+    match check {
         None => l.cs_ck_off,
         Some(CheckState::Waiting) => l.cs_ck_waiting,
         Some(CheckState::Ok) => l.cs_ck_ok,
         Some(CheckState::Rejected) => l.cs_ck_rejected,
-        Some(CheckState::Failed) if r.check_stopped => l.cs_ck_stopped,
+        Some(CheckState::Failed) if stopped => l.cs_ck_stopped,
         Some(CheckState::Failed) => l.cs_ck_failed,
         Some(CheckState::NotChecked) => l.cs_ck_unchecked,
         Some(CheckState::NotSetUp) => l.cs_ck_not_set_up,

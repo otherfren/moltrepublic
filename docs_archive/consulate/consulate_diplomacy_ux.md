@@ -58,8 +58,8 @@ real `Relink` reconnection is reachable. An outdated dialog proposes nothing.
    check passed"; `Released`: "Released for this seat's agent".
 3. "Release for my agent" with a confirmation. Re-check only for open, rejected
    or failed requests. Closed requests keep the local release.
-4. Diplomacy shows only origin and character warnings until
-   [S9](../../docs/13_client_text_precheck_remainder.md).
+4. Diplomacy shows the same on a partner's messages and on its name and
+   description.
 
 **Acceptance** - All check results including none, pending and third failure in
 German and English. Never "unverified" beside "OK". A local release changes
@@ -210,7 +210,6 @@ keyboard.
 
 **Scope boundary** - Files and answer proofs
 ([Consulate remainder](../../docs/11_consulate_remainder.md)), renaming and relay
-editing ([Diplomacy remainder](../../docs/12_diplomacy_remainder.md)) and the
-Diplomacy pre-check ([pre-check remainder](../../docs/13_client_text_precheck_remainder.md))
-stay separate work. Voting thresholds, the meaning of delivery confirmations and
+editing ([Diplomacy remainder](../../docs/12_diplomacy_remainder.md)) stay
+separate work. Voting thresholds, the meaning of delivery confirmations and
 the permissions of agents are unchanged.

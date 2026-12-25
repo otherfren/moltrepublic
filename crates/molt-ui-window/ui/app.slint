@@ -9812,7 +9812,7 @@ export component AppWindow inherits Window {
                                     checked <=> root.cfg-wake-chat-lines;
                                 }
                             }
-                            if Consulate.offered: DetailGroup {
+                            if Consulate.offered || Diplomacy.offered: DetailGroup {
                                 pack: true;
                                 title: Strings.field-check;
                                 if root.check-warning != "": Text {
@@ -10646,7 +10646,7 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                 }
                             }
-                            if Consulate.offered: FieldLabel {
+                            if Consulate.offered || Diplomacy.offered: FieldLabel {
                                 label: Strings.field-mcp-check-token;
                                 OptionalKey {
                                     key: root.cfg-mcp-check-token;
