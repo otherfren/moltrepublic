@@ -1,6 +1,7 @@
 # Bots, customers and delivery: design for releases B and C
 
-**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. Not built.** Fills sections 3 and 4
+**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: step B1 is
+built and switched off (`CONSULATE_BOTS_READY`), the rest is not.** Fills sections 3 and 4
 of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an
@@ -30,8 +31,8 @@ layout changes.
 |---|---|---|
 | `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 64. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
 | `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use |
-| `customer_set` | customer, rev, gen, state `active`, `blocked`, `ended`, limits, invite if it is an admission | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
-| `import_set`, `import_admit` | import, bot, digest and count of a list; then up to 64 of its entries with state `active` or `blocked` | For migration; 1,024 customers are 16 blocks |
+| `customer_set` | customer, bot, rev, gen, state `active`, `blocked`, `ended`, limits, invite that let them in last | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
+| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration; 1,024 customers are 16 blocks |
 | `reply` | customer, gen, version, `closes` (0 to 32 events, each with its content digest), until (at most 30 days), `after` (deliveries it knows of) | Void if the generation is over or an event has its end. For a conflicting event the first valid reply decides which content counts |
 
 - **Context id** = `HMAC-SHA-256(context secret, provider ‖ account ‖ chat id)`, length-prefixed. The secret is 32 random
@@ -41,6 +42,37 @@ layout changes.
 - Telegram ids, names, codes and texts are never on the chain.
 - Caps: 16 bots, 64 open invites, 1,024 customers not ended. The newest 512 replies are kept; no new one is proposed while 32
   of a customer or 256 of the DAO have not reached their end, so an open one is not pushed out.
+
+### As built (`molt-core/src/consulate/bots.rs`, `engine/chain/consulate.rs`)
+
+**New entries in the Consulate's group, no new surface.** The rules cross: a bot names an API key, `off` stops everything,
+an event is closed by a `discard` or a reply. One group keeps that one fold over one list. A new surface would leave the
+checkpoint layout alone just as well, but would need a fold over two groups, a row in every list of surfaces and a
+second gate. The entries are the voted payloads, unchanged, so a cut needs no format of its own. The readers of the
+group pick entries by `op` and pass over the new ones. Without the feature no block can carry them: the walk refuses it.
+
+- **What stays:** every bot, the ended ones too; open invitations and the newest 64 ended; each customer's last record,
+  the ended ones too, as `rev` and `gen` go on from it; an open import and its parts; a part of a closed import while it is the
+  last word on one customer; the newest 512 replies. With the end of a bot its customers, invitations and imports go.
+- **An admission** is a `customer_set` naming another invitation than the record before. Later sets carry the
+  invitation on, so a used one is known as used for as long as the customer is.
+- **`gen`** rises with each return to `active`. Out of `ended` only an invitation leads back.
+- **An import** takes its parts in any order, each once and whole. Somebody the DAO knows keeps their record. A new
+  import replaces an open one of the bot. The chain cannot compare a part with the digest: seats do before they sign (B3).
+- **One bot per messenger account** among those not ended. One key may run several bots.
+- **Discarding an event** is the existing `discard` with the event id and the bridge's key. It names no digest, as nothing is
+  answered. `approach`, `answer` and `message` for a bridge's key are void.
+- **The version id is the reply's id.** `after` holds such ids.
+- **Not on the chain, for lack of a clock or a store (B3):** `until`, "second vote", the bot being `on`, a key without open
+  requests, the 32 and 256 undelivered replies.
+- **A build before this one** cannot open the folder of a DAO with the feature (storage version 11).
+
+`omitted` is one of the 24 words of `OMITTED`: the kinds the Telegram parser knows, and `other`. A chat id of Telegram is a plain
+decimal; another spelling would be another context. For Telegram the shape check also holds `edits` against the provider
+event id.
+
+What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors in
+`crates/molt-core/tests/bridge_vectors_v1.json`; the export's digest: `consulate/export.rs`.
 
 ## In the external store (deletable)
 
@@ -57,7 +89,7 @@ layout changes.
 - **Event id** = `SHA-256(tag, bot, context id, gen, provider event id)`, the same at every door and after a change of the
   machine. Telegram: `m:<message id>`, `e:<message id>:<edit date>:<update id>`. `edits` and `reply_to` name event ids or a
   part of a reply; an unknown target is left out, not refused.
-- **Two contents under one id** are both kept; the event reads `conflict` until a reply or a discard names one by its digest.
+- **Two contents under one id** are both kept; the event reads `conflict` until a reply names one by its digest or a discard closes it.
 - Seats accept a record by any machine key the bot had. A **door** takes events, contacts and redemptions only from the present one,
   and reports also from an earlier one if that machine had begun the action.
 
@@ -160,7 +192,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 
 | | |
 |---|---|
-| B1 | core: feature, operations, fold, checks, byte pins; random folds against a model |
+| B1 | BUILT 2026-12-25. Core: feature, operations, fold, checks, byte pins; random folds against a model |
 | B2 | store records, retention, order, hold |
 | B3 | engine: admission, limits, events, actions, reports |
 | B4 | external calls, shared examples in both repositories |
