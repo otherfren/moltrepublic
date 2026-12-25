@@ -57,6 +57,8 @@ mod mirror;
 #[cfg(feature = "live-preview")]
 mod modals;
 mod org_clock;
+#[cfg(feature = "live-preview")]
+mod pictures;
 mod poke;
 mod recovery_backup;
 mod ritual_log;
