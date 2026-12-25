@@ -402,7 +402,10 @@ export component Press inherits TouchArea {
     property <int> beat: KeyFocus.clock;
     changed beat => { root.look(); }
     pointer-event(ev) => {
-        root.look();
+        // not at the end: the click may have closed what the button stood in
+        if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.move) {
+            root.look();
+        }
         if (ev.kind == PointerEventKind.down) {
             root.down = root.target;
             root.down-place = WikiState.shown-ws;

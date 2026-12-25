@@ -311,6 +311,7 @@ mod on_screen {
             .filter(|e| !row || e.accessible_role() == Some(Role::ListItem))
             .last()
             .unwrap_or_else(|| panic!("{label:?} on screen"));
+        super::super::targets_settled();
         super::super::click(ui, &e);
         settle();
     }
@@ -1328,6 +1329,7 @@ let word = g.get_item().state;
         super::super::button_at(&ui, at, false);
         settle();
         assert_eq!(g.get_selected().as_str(), "");
+        super::super::targets_settled();
         super::super::click(&ui, &row());
         assert_eq!(g.get_selected().as_str(), hex(100));
     }
