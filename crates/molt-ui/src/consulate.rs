@@ -18,6 +18,8 @@ use crate::labels::stamp_label;
 use crate::surfaces::ProposalRowData;
 use crate::{ConsulateKeyRow, ConsulateRow};
 
+pub(crate) mod compare;
+
 /// The start of a text a list row shows, characters.
 const ROW_TEXT: usize = 200;
 
@@ -28,6 +30,32 @@ pub(crate) struct Views {
     /// `Err`: the selected entry is not held here any more.
     pub(crate) item: Option<Result<ItemView, ()>>,
     pub(crate) keys: Option<KeysView>,
+    /// What was asked for and did not come.
+    pub(crate) failed: Failed,
+}
+
+/// The reads that failed last.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Failed {
+    pub(crate) list: bool,
+    pub(crate) item: bool,
+    pub(crate) keys: bool,
+}
+
+/// What stands where the list has no rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Empty {
+    /// There are rows.
+    No,
+    Loading,
+    Failed,
+    /// This seat does not hold everything yet.
+    Behind,
+    NoHits,
+    NoneMine,
+    NoneClosed,
+    NoKey,
+    NoneYet,
 }
 
 /// The pane's UI-local state between pushes.
@@ -41,7 +69,12 @@ pub(crate) struct ConsulateUi {
     pub(crate) selected: String,
     /// The version on screen; a new one does not take its place.
     pub(crate) version: Option<String>,
+    /// The member's own click brought up what the next render shows.
+    pub(crate) by_hand: bool,
     pub(crate) list: Option<ListView>,
+    /// The question `list` answers.
+    pub(crate) listed: ListQuery,
+    pub(crate) failed: Failed,
     pub(crate) item: Option<ItemView>,
     pub(crate) gone: bool,
     pub(crate) keys: Option<KeysView>,
@@ -191,10 +224,22 @@ fn state_word(l: &Lexicon, s: ItemState) -> (&'static str, i32) {
     }
 }
 
-/// How the text stands with the check.
+/// How the text stands with the check, and what this seat's agent sees of it.
+fn check_line(l: &Lexicon, r: &ItemRow) -> String {
+    let incoming = r.direction == Direction::In;
+    let word = check_word(l, r);
+    match r.check {
+        Some(CheckState::Released) if incoming => word.to_string(),
+        Some(c) if !c.passes() => format!("{word} - {}", l.cs_unseen_note),
+        // our own words: the check says nothing of them
+        _ if !incoming => String::new(),
+        _ => format!("{word} - {}", l.cs_seen_note),
+    }
+}
+
 fn check_word(l: &Lexicon, r: &ItemRow) -> &'static str {
     match r.check {
-        None => "",
+        None => l.cs_ck_off,
         Some(CheckState::Waiting) => l.cs_ck_waiting,
         Some(CheckState::Ok) => l.cs_ck_ok,
         Some(CheckState::Rejected) => l.cs_ck_rejected,
@@ -246,7 +291,7 @@ pub(crate) fn row(l: &Lexicon, r: &ItemRow, threshold: usize) -> ConsulateRow {
         state: state.into(),
         tone,
         note: note.into(),
-        check: check_word(l, r).into(),
+        check: check_line(l, r).into(),
         unseen: r.check.is_some_and(|c| !c.passes()),
         may_release: asks_member(r),
         may_check_again: may_check_again(r),
@@ -378,7 +423,7 @@ impl ConsulateUi {
             return;
         }
         self.selected = id.to_string();
-        (self.item, self.version, self.gone) = (None, None, false);
+        (self.item, self.version, self.gone, self.failed.item) = (None, None, false, false);
     }
 
     /// Takes the answer to refresh `gen`, unless a later one is here or the
@@ -388,13 +433,16 @@ impl ConsulateUi {
             return false;
         }
         self.landed = gen;
+        self.failed.list = v.failed.list;
         if let Some(list) = v.list {
-            self.list = Some(list);
+            (self.list, self.listed) = (Some(list), query.clone());
         }
+        self.failed.keys = v.failed.keys;
         if let Some(keys) = v.keys {
             self.keys = Some(keys);
         }
         if selected == self.selected {
+            self.failed.item = v.failed.item;
             match v.item {
                 Some(Ok(item)) => {
                     let has = |id: &String| item.versions.iter().any(|x| x.version == *id);
@@ -410,6 +458,62 @@ impl ConsulateUi {
             }
         }
         true
+    }
+
+    /// Whether the rows held are the answer to what is asked now.
+    fn answered(&self) -> bool {
+        self.list.is_some() && self.listed == self.query
+    }
+
+    pub(crate) fn empty(&self) -> Empty {
+        let Some(list) = self.list.as_ref() else {
+            return if self.failed.list { Empty::Failed } else { Empty::Loading };
+        };
+        if !self.answered() && self.failed.list {
+            return Empty::Failed;
+        }
+        if !list.rows.is_empty() {
+            return Empty::No;
+        }
+        let q = &self.query;
+        if !self.answered() {
+            Empty::Loading
+        } else if !list.synced {
+            Empty::Behind
+        } else if q.filter.is_some() || q.key.is_some() || q.my_vote || q.direction.is_some() || !q.search.trim().is_empty() {
+            Empty::NoHits
+        } else if self.keys.as_ref().is_some_and(|k| k.keys.iter().all(|k| k.stopped)) {
+            Empty::NoKey
+        } else {
+            Empty::NoneYet
+        }
+    }
+
+    /// The rows are those of an earlier read.
+    pub(crate) fn stale(&self) -> bool {
+        self.failed.list && self.empty() == Empty::No
+    }
+
+    /// Why a message cannot be proposed, or will wait ("" = neither).
+    pub(crate) fn send_note(&self) -> &'static str {
+        let l = self.lex();
+        match self.keys.as_ref() {
+            _ if !self.synced() => l.cs_not_synced,
+            Some(k) if k.keys.iter().all(|k| k.stopped) => l.cs_no_send_key,
+            _ => self.act_note(),
+        }
+    }
+
+    /// The same for what is proposed on a request.
+    pub(crate) fn act_note(&self) -> &'static str {
+        let l = self.lex();
+        if !self.synced() {
+            l.cs_not_synced
+        } else if self.mode == Some(ModeValue::Paused) {
+            l.cs_paused
+        } else {
+            ""
+        }
     }
 
     fn version_at(&self) -> Option<(usize, &VersionView)> {

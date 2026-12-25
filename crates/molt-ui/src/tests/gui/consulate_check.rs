@@ -43,30 +43,61 @@ fn stands_in(lang: i32, check: Option<CheckState>, stopped: bool, state: ItemSta
 #[test]
 fn a_request_says_how_it_stands_and_what_agents_see() {
     let cases = [
-        (None, false, "", false),
-        (Some(CheckState::Ok), false, "Check: OK", false),
-        (Some(CheckState::Released), false, "Released by this seat", false),
-        (Some(CheckState::Waiting), false, "Check: waiting", false),
-        (Some(CheckState::NotSetUp), false, "Check: not set up", false),
-        (Some(CheckState::NotChecked), false, "Not checked", false),
-        (Some(CheckState::Rejected), false, "Check: rejected", true),
-        (Some(CheckState::Failed), false, "Check: failed", true),
-        (Some(CheckState::Failed), true, "Check: failed three times", true),
+        (None, false, ["Check is off - agents see it", "Prüfung ist aus - Agenten sehen ihn"], false),
+        (Some(CheckState::Ok), false, ["Automatic check passed - agents see it", "Automatische Prüfung bestanden - Agenten sehen ihn"], false),
+        (Some(CheckState::Released), false, ["Released for this seat's agent", "Für den Agenten dieses Sitzes freigegeben"], false),
+        (Some(CheckState::Waiting), false, ["Check pending - agents do not see it", "Prüfung steht aus - Agenten sehen ihn nicht"], false),
+        (Some(CheckState::NotSetUp), false, ["Check: not set up - agents do not see it", "Prüfung: nicht eingerichtet - Agenten sehen ihn nicht"], false),
+        (Some(CheckState::NotChecked), false, ["Not checked - agents do not see it", "Nicht geprüft - Agenten sehen ihn nicht"], false),
+        (Some(CheckState::Rejected), false, ["Check: rejected - agents do not see it", "Prüfung: abgelehnt - Agenten sehen ihn nicht"], true),
+        (Some(CheckState::Failed), false, ["Check: failed - agents do not see it", "Prüfung: fehlgeschlagen - Agenten sehen ihn nicht"], true),
+        (Some(CheckState::Failed), true, [
+            "Check: failed three times, no more tries - agents do not see it",
+            "Prüfung: dreimal fehlgeschlagen, kein weiterer Versuch - Agenten sehen ihn nicht",
+        ], true),
     ];
-    for (check, stopped, word, asks) in cases {
-        let (ui, _shown) = stands(0, check, stopped);
-        let got = texts(&ui);
-        let hidden = check.is_some_and(|c| !c.passes());
-        let line = if hidden { format!("{word} - agents do not see it") } else { word.to_string() };
-        assert!(word.is_empty() || got.contains(&line), "{check:?}: {got:?}");
-        assert_eq!(got.iter().any(|t| t == "Hidden from agents"), hidden, "{check:?}");
-        for label in ["Check again", "Release"] {
-            assert_eq!(button(&ui, label).is_some(), asks, "{check:?} {label}");
+    let words = [
+        ("Hidden from agents", "External content", ["Check again", "Release for my agent"]),
+        ("Für Agenten verborgen", "Externer Inhalt", ["Erneut prüfen", "Für meinen Agenten freigeben"]),
+    ];
+    for (lang, (pill, origin, buttons)) in (0..).zip(words) {
+        for (check, stopped, line, asks) in &cases {
+            let (ui, _shown) = stands(lang, *check, *stopped);
+            let got = texts(&ui);
+            let line = line[usize::from(lang == 1)];
+            assert!(got.iter().any(|t| t == line), "{check:?}: {got:?}");
+            let hidden = check.is_some_and(|c| !c.passes());
+            assert_eq!(got.iter().any(|t| t == pill), hidden, "{check:?}");
+            assert_eq!(got.iter().filter(|t| *t == origin).count(), 2, "where it is from says nothing of the check");
+            assert!(!got.iter().any(|t| t.contains("not verified") || t.contains("ungeprüft")), "{got:?}");
+            for label in buttons {
+                assert_eq!(button(&ui, label).is_some(), *asks, "{check:?} {label}");
+            }
         }
     }
-    let (ui, _shown) = stands(1, Some(CheckState::Rejected), false);
-    assert!(texts(&ui).contains(&"Prüfung: abgelehnt - Agenten sehen ihn nicht".to_string()));
-    assert!(button(&ui, "Freigeben").is_some() && button(&ui, "Erneut prüfen").is_some());
+}
+
+/// The answer to the dialog is about the request as it stood then.
+#[test]
+fn a_release_asked_for_a_request_that_changed_is_not_sent() {
+    let (ui, _shown) = stands(0, Some(CheckState::Rejected), false);
+    let g = ui.global::<Consulate>();
+    let done = Rc::new(std::cell::Cell::new(0));
+    let seen = done.clone();
+    g.on_confirm_release(move || seen.set(seen.get() + 1));
+    click(&ui, &button(&ui, "Release for my agent").expect("the button"));
+    let still = |check| {
+        let mut row = item_row(1, ItemState::Waiting, Tile::Waiting);
+        row.check = Some(check);
+        with_item(list(vec![row.clone()], 0, 1), row)
+    };
+    land(&ui, still(CheckState::Rejected));
+    assert_eq!(g.get_release_ask().as_str(), id(1), "nothing changed");
+    land(&ui, still(CheckState::Ok));
+    assert_eq!(g.get_release_ask(), "");
+    assert_eq!(ui.get_toast_text().as_str(), "Changed meanwhile - nothing was sent");
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(done.get(), 0);
 }
 
 /// A message of the DAO about such a request is no client's text itself.
@@ -78,7 +109,7 @@ fn only_a_clients_text_is_released() {
     land(&ui, only_list(list(vec![row.clone()], 0, 1)));
     ui.global::<Consulate>().invoke_select(id(1).into());
     land(&ui, with_item(list(vec![row.clone()], 0, 1), row));
-    assert!(button(&ui, "Release").is_none());
+    assert!(button(&ui, "Release for my agent").is_none());
     ui.global::<Consulate>().invoke_ask_release();
     assert_eq!(ui.global::<Consulate>().get_release_ask(), "");
 }
@@ -90,7 +121,7 @@ fn a_release_is_confirmed_and_says_whom_it_holds_for() {
     let done = Rc::new(std::cell::Cell::new(0));
     let seen = done.clone();
     g.on_confirm_release(move || seen.set(seen.get() + 1));
-    click(&ui, &button(&ui, "Release").expect("the button"));
+    click(&ui, &button(&ui, "Release for my agent").expect("the button"));
     assert_eq!((g.get_release_ask().as_str(), done.get()), (id(1).as_str(), 0), "asked first");
     assert!(texts(&ui).iter().any(|t| t.contains("this seat's agent only")));
     press(&ui, slint::platform::Key::Escape);
@@ -288,7 +319,7 @@ fn the_save_takes_every_field_of_the_form() {
 /// The checker is given open requests only; a release is for the member's eyes.
 #[test]
 fn a_closed_request_is_released_and_not_checked_again() {
-    for (lang, again, release) in [(0, "Check again", "Release"), (1, "Erneut prüfen", "Freigeben")] {
+    for (lang, again, release) in [(0, "Check again", "Release for my agent"), (1, "Erneut prüfen", "Für meinen Agenten freigeben")] {
         for (check, state, open) in [
             (CheckState::Rejected, ItemState::Answered, false),
             (CheckState::Failed, ItemState::Withdrawn, false),

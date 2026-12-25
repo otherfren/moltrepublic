@@ -9,7 +9,7 @@ use molt_core::Reply;
 use super::super::consulate::{card, id, item, item_row, list, version, KEY};
 use super::*;
 use crate::actions::consulate as pane;
-use crate::consulate::Views;
+use crate::consulate::{Failed, Views};
 use crate::Consulate;
 
 thread_local! {
@@ -79,7 +79,7 @@ pub(super) fn with_item(v: ListView, row: ItemRow) -> Views {
     let mut i = item(row);
     i.versions = vec![version("v1", Role::Answer, Some("the answer"))];
     i.cards = vec![card(5, Some("v1"))];
-    Views { list: Some(v), item: Some(Ok(i)), keys: None }
+    Views { list: Some(v), item: Some(Ok(i)), ..Views::default() }
 }
 
 fn keys() -> KeysView {
@@ -110,7 +110,7 @@ fn the_ui_snapshot_counts_requests_and_keys() {
         (s.consulate_rows, s.consulate_keys)
     };
     assert_eq!(counts(&ui), (0, 0));
-    land(&ui, Views { list: Some(page(0, 0)), item: None, keys: Some(keys()) });
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
     assert_eq!(counts(&ui), (50, 1));
 }
 
@@ -215,7 +215,7 @@ fn a_follow_up_is_bound_to_the_requests_key() {
 fn a_secret_leaves_the_model_with_its_dialog() {
     let (ui, _shown) = screen("keys", 0);
     let g = ui.global::<Consulate>();
-    land(&ui, Views { list: Some(page(0, 0)), item: None, keys: Some(keys()) });
+    land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
     pane::show_secret(&ui, Reply::ConsulateKey { key: KEY.to_string(), secret: KeyText("invented".into()) });
     settle();
     ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
@@ -273,7 +273,7 @@ mod on_screen {
         (out.direction, out.external, out.preview) = (Direction::Out, None, Some("our note".into()));
         land(&ui, only_list(list(vec![out], 0, 1)));
         assert!(shown(&ui, "Fetched") && shown(&ui, "our note") && shown(&ui, "Outgoing"));
-        assert!(!any(&ui, |l| l == "From outside - not verified"));
+        assert!(!any(&ui, |l| l == "External content"));
     }
 
     #[test]
@@ -287,7 +287,7 @@ mod on_screen {
         ui.global::<Consulate>().invoke_select(id(1).into());
         land(&ui, with_item(list(vec![r.clone()], 0, 1), r));
         assert_eq!(Handle::find_by_accessible_label(&ui, text).count(), 2, "list and details, as written");
-        assert_eq!(Handle::find_by_accessible_label(&ui, "From outside - not verified").count(), 2, "row and details");
+        assert_eq!(Handle::find_by_accessible_label(&ui, "External content").count(), 2, "row and details");
         assert!(any(&ui, |l| l == "came in through bob"));
     }
 
@@ -309,7 +309,7 @@ mod on_screen {
                 }
                 let mut i = item(r.clone());
                 i.versions = vec![version("v1", Role::Answer, Some(answered))];
-                land(&ui, Views { list: Some(list(vec![r], 0, 1)), item: Some(Ok(i)), keys: None });
+                land(&ui, Views { list: Some(list(vec![r], 0, 1)), item: Some(Ok(i)), ..Views::default() });
                 assert_eq!(count(), want, "{asked:?} {answered:?}");
             }
             // what the client is told
@@ -324,7 +324,7 @@ mod on_screen {
             for (text, want) in [(odd, 1), (clean, 0)] {
                 let mut i = item(r.clone());
                 i.text = Some(text.to_string());
-                land(&ui, Views { list: Some(list(vec![r.clone()], 0, 1)), item: Some(Ok(i)), keys: None });
+                land(&ui, Views { list: Some(list(vec![r.clone()], 0, 1)), item: Some(Ok(i)), ..Views::default() });
                 assert!(shown(&ui, clean));
                 assert_eq!(count(), want, "{text:?}");
             }
@@ -336,10 +336,10 @@ mod on_screen {
         let (ui, _shown) = screen("requests", 1);
         ui.global::<Consulate>().invoke_select(id(1).into());
         land(&ui, with_item(page(0, 0), item_row(1, ItemState::Vote, Tile::Discussion)));
-        for want in ["Anfragen", "Wartend", "Diskussion / Abstimmung", "Antwort vorschlagen", "Von außen - ungeprüft"] {
+        for want in ["Anfragen", "Wartend", "Diskussion / Abstimmung", "Antwort vorschlagen…", "Externer Inhalt"] {
             assert!(shown(&ui, want), "{want}");
         }
-        let english = ["Requests", "Waiting", "Propose answer", "Discard request", "External preview", "New message", "Received"];
+        let english = ["Requests", "Waiting", "Propose answer…", "Propose discarding…", "External preview", "Propose message…", "Received"];
         assert!(!any(&ui, move |l| english.contains(&l)));
     }
 
@@ -356,7 +356,7 @@ mod on_screen {
     fn every_dialog_opens_and_offers_its_vote() {
         let (ui, _shown) = screen("keys", 0);
         let g = ui.global::<Consulate>();
-        land(&ui, Views { list: Some(page(0, 0)), item: None, keys: Some(keys()) });
+        land(&ui, Views { list: Some(page(0, 0)), keys: Some(keys()), ..Views::default() });
         for (form, title) in [
             (1, "New key"),
             (2, "ab12 · shop"),
@@ -397,11 +397,256 @@ mod on_screen {
         ui.window().set_size(slint::PhysicalSize::new(1000, 900));
         ui.global::<Consulate>().invoke_select(id(1).into());
         land(&ui, with_item(page(0, 0), item_row(1, ItemState::Vote, Tile::Discussion)));
-        for label in ["Antwort vorschlagen", "Vorgehen vorschlagen", "Anfrage verwerfen", "Nachtrag", "Außenansicht", "Meine Stimme fehlt"] {
+        for label in ["Antwort vorschlagen…", "Vorgehen vorschlagen…", "Verwerfen vorschlagen…", "Nachtrag vorschlagen…", "Außenansicht", "Meine Stimme fehlt"] {
             let e = Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}"));
             let right = e.absolute_position().x + e.size().width;
             assert!(right <= 1000.0, "{label} ends at {right}");
         }
+    }
+
+    fn text(ui: &AppWindow, label: &str) -> bool {
+        Handle::find_by_accessible_label(ui, label).any(|e| e.size().height > 0.0)
+    }
+
+    fn failed(list: bool, item: bool, keys: bool) -> Views {
+        Views { failed: Failed { list, item, keys }, ..Views::default() }
+    }
+
+    /// What did not come is not nothing.
+    #[test]
+    fn missing_data_never_reads_as_an_empty_list() {
+        for (lang, loading, failed_word, retry, none) in [
+            (0, "Loading", "Could not be read", "Try again", "No requests have come in yet"),
+            (1, "Wird geladen", "Abruf fehlgeschlagen", "Erneut versuchen", "Noch keine Anfragen eingegangen"),
+        ] {
+            let (ui, _shown) = screen("requests", lang);
+            let g = ui.global::<Consulate>();
+            let waiting = if lang == 1 { "Wartend" } else { "Waiting" };
+            let count = || Handle::find_by_accessible_label(&ui, waiting).find_map(|e| e.accessible_value()).expect("tile");
+            assert!(text(&ui, loading) && !text(&ui, none));
+            assert_eq!(count(), "-");
+            land(&ui, failed(true, false, true));
+            assert!(text(&ui, failed_word) && !text(&ui, none) && !text(&ui, loading));
+            let asked = Rc::new(std::cell::Cell::new(0));
+            let n = asked.clone();
+            g.on_refresh(move || n.set(n.get() + 1));
+            super::super::click(&ui, &Handle::find_by_accessible_label(&ui, retry).next().expect("retry"));
+            settle();
+            assert!(asked.get() == 1 && text(&ui, loading));
+            // a seat that has not caught up
+            let mut behind = list(Vec::new(), 0, 1);
+            (behind.synced, behind.total) = (false, 0);
+            land(&ui, Views { keys: Some(keys()), ..only_list(behind) });
+            assert!(g.get_empty() == 3 && !text(&ui, none));
+            land(&ui, Views { keys: Some(keys()), ..only_list(list(Vec::new(), 0, 1)) });
+            assert!(text(&ui, none));
+            assert_eq!(count(), "61");
+        }
+    }
+
+    /// Rows of an earlier read stay, and say so; rows of another question go.
+    #[test]
+    fn a_failed_refresh_keeps_the_rows_and_a_failed_question_does_not() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, only_list(page(0, 0)));
+        land(&ui, failed(true, false, false));
+        assert!(text(&ui, "Not up to date - reading failed"));
+        assert_eq!(g.get_rows().row_count(), 50);
+        g.invoke_tile(1);
+        land(&ui, failed(true, false, false));
+        assert!(text(&ui, "Could not be read"));
+        assert_eq!(g.get_rows().row_count(), 0);
+        land(&ui, only_list(page(0, 0)));
+        assert!(g.get_rows().row_count() == 50 && !text(&ui, "Could not be read"));
+    }
+
+    #[test]
+    fn an_entry_that_could_not_be_read_says_so() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, only_list(page(0, 0)));
+        assert!(text(&ui, "Choose a request or message"));
+        g.invoke_select(id(1).into());
+        settle();
+        assert!(text(&ui, "Loading") && !text(&ui, "Choose a request or message"));
+        land(&ui, Views { list: Some(page(0, 0)), ..failed(false, true, false) });
+        assert!(text(&ui, "Could not be read") && text(&ui, "Try again"));
+        land(&ui, with_item(page(0, 0), item_row(1, ItemState::Waiting, Tile::Waiting)));
+        assert!(!text(&ui, "Could not be read"));
+    }
+
+    #[test]
+    fn a_reset_clears_the_filters_and_keeps_the_order() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
+        for _ in 0..2 {
+            super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Key").next().expect("the header"));
+        }
+        let order = (g.get_sort(), g.get_ascending());
+        assert_eq!((order.0.as_str(), order.1), ("key", true));
+        g.set_search("zzz".into());
+        g.set_filter(3);
+        g.set_way(2);
+        g.set_key_index(1);
+        g.invoke_asked();
+        crate::actions::consulate::with(|st| st.query.page = 2);
+        let none = || only_list(list(Vec::new(), 0, 1));
+        land(&ui, none());
+        assert!(text(&ui, "No matches") && !text(&ui, "Choose a request or message"));
+        super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Reset filters").next().expect("reset"));
+        assert_eq!((g.get_search().as_str(), g.get_filter(), g.get_way(), g.get_key_index()), ("", 0, 0, 0));
+        assert_eq!((g.get_sort(), g.get_ascending()), order);
+        let q = crate::actions::consulate::with(|st| st.query.clone());
+        assert_eq!((q.page, q.key, q.filter, q.direction), (0, None, None, None));
+        land(&ui, none());
+        assert!(text(&ui, "No requests have come in yet") && !text(&ui, "Reset filters"));
+    }
+
+    #[test]
+    fn without_a_usable_key_the_way_leads_to_the_keys() {
+        let (ui, _shown) = screen("requests", 0);
+        let mut k = keys();
+        k.keys[0].stopped = true;
+        land(&ui, Views { keys: Some(k), ..only_list(list(Vec::new(), 0, 1)) });
+        assert!(text(&ui, "No usable API key"), "beside the message that cannot go");
+        let went = Rc::new(RefCell::new(String::new()));
+        let to = went.clone();
+        ui.on_select_view(move |s, v| *to.borrow_mut() = format!("{s} {v}"));
+        super::super::click(&ui, &Handle::find_by_accessible_label(&ui, "Manage API keys").next().expect("the way"));
+        assert_eq!(*went.borrow(), "consulate keys");
+    }
+
+    #[test]
+    fn what_rests_says_why_beside_the_action() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        g.invoke_select(id(1).into());
+        let views = |synced| {
+            let mut v = page(0, 0);
+            v.synced = synced;
+            Views { keys: Some(keys()), ..with_item(v, item_row(1, ItemState::Waiting, Tile::Waiting)) }
+        };
+        land(&ui, views(false));
+        assert_eq!(Handle::find_by_accessible_label(&ui, "Not synchronised").filter(|e| e.size().height > 0.0).count(), 2, "both rows of buttons");
+        land(&ui, views(true));
+        assert!(g.get_send_note().is_empty() && g.get_act_note().is_empty());
+        let mut b = bundle(0, "w");
+        b.org_stats.consulate_mode = Some(ModeValue::Paused);
+        pane::apply(&ui, &b);
+        settle();
+        assert_eq!((g.get_send_note().as_str(), g.get_act_note().as_str()), ("Paused", "Paused"));
+    }
+
+    fn middle(e: &Handle) -> slint::LogicalPosition {
+        let (at, size) = (e.absolute_position(), e.size());
+        slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+    }
+
+    fn down(ui: &AppWindow, position: slint::LogicalPosition) {
+        let button = slint::platform::PointerEventButton::Left;
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+        // a list hands a press on only after a moment
+        settle();
+    }
+
+    fn up(ui: &AppWindow, position: slint::LogicalPosition) {
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+    }
+
+    /// Two open answers, this seat's vote missing on both; `decided`: the
+    /// second one won.
+    fn two(decided: bool) -> Views {
+        let mut v = with_item(page(0, 0), item_row(1, ItemState::Vote, Tile::Discussion));
+        let i = v.item.as_mut().and_then(|i| i.as_mut().ok()).expect("item");
+        i.versions.push(version("v2", Role::Answer, Some("another")));
+        i.cards.push(card(6, Some("v2")));
+        if decided {
+            i.versions[1].decided = true;
+        }
+        v
+    }
+
+    fn voting(ui: &AppWindow) -> Rc<RefCell<Vec<i32>>> {
+        let voted = Rc::new(RefCell::new(Vec::new()));
+        let (a, b) = (voted.clone(), voted.clone());
+        ui.on_approve(move |id| a.borrow_mut().push(id));
+        ui.on_decline(move |id| b.borrow_mut().push(id));
+        let mut b = bundle(0, "w");
+        let card = |id| ProposalRowData { id, text: "Answer".into(), threshold: 2, ..Default::default() };
+        b.surfaces[0].pending = vec![card(5), card(6)];
+        pane::apply(ui, &b);
+        voted
+    }
+
+    /// Pressed on the card of one version, let go on that of another.
+    #[test]
+    fn a_vote_held_down_while_the_version_changes_is_none() {
+        for label in ["Approve", "Decline"] {
+            let (ui, _shown) = screen("requests", 0);
+            let voted = voting(&ui);
+            ui.global::<Consulate>().invoke_select(id(1).into());
+            land(&ui, two(false));
+            let at = middle(&Handle::find_by_accessible_label(&ui, label).next().expect("the vote"));
+            down(&ui, at);
+            land(&ui, two(true));
+            assert_eq!(ui.global::<Consulate>().get_cards().row_data(0).expect("card").id, 6, "the other one came up");
+            let there = Handle::find_by_accessible_label(&ui, label).next().expect("the vote");
+            assert!((middle(&there).y - at.y).abs() < there.size().height / 2.0, "under the pointer");
+            up(&ui, at);
+            assert!(voted.borrow().is_empty(), "{label}: {:?}", voted.borrow());
+        }
+    }
+
+    /// The second click of a pair meets what took the place of the first.
+    #[test]
+    fn a_second_click_does_not_vote_on_what_moved_up() {
+        let (ui, _shown) = screen("requests", 0);
+        let voted = voting(&ui);
+        ui.global::<Consulate>().invoke_select(id(1).into());
+        land(&ui, two(false));
+        let approve = || Handle::find_by_accessible_label(&ui, "Approve").next().expect("the vote");
+        super::super::click(&ui, &approve());
+        assert_eq!(*voted.borrow(), [5]);
+        pane::land(&ui, &pane::ask(), two(true));
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+        super::super::click(&ui, &approve());
+        assert_eq!(*voted.borrow(), [5]);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
+        super::super::click(&ui, &approve());
+        assert_eq!(*voted.borrow(), [5, 6], "read, then clicked");
+    }
+
+    /// The row that was pressed is the one selected.
+    #[test]
+    fn a_row_that_moves_under_the_button_is_still_the_one_chosen() {
+        let (ui, _shown) = screen("requests", 0);
+        land(&ui, only_list(page(10, 0)));
+        let at = middle(&Handle::find_by_accessible_label(&ui, "#0000000b").next().expect("row"));
+        down(&ui, at);
+        land(&ui, only_list(page(9, 0)));
+        up(&ui, at);
+        assert_eq!(ui.global::<Consulate>().get_selected().as_str(), id(11));
+    }
+
+    #[test]
+    fn the_actions_are_reached_by_keyboard() {
+        let (ui, _shown) = screen("requests", 0);
+        let g = ui.global::<Consulate>();
+        land(&ui, only_list(list(Vec::new(), 0, 1)));
+        g.set_search("zzz".into());
+        g.invoke_asked();
+        land(&ui, only_list(list(Vec::new(), 0, 1)));
+        for _ in 0..40 {
+            super::super::press(&ui, slint::platform::Key::Tab);
+            super::super::press(&ui, slint::platform::Key::Return);
+            if g.get_search().is_empty() {
+                return;
+            }
+        }
+        panic!("Tab does not reach the reset");
     }
 
     /// Clicking a row selects it; the vote beside the details is the window's.
