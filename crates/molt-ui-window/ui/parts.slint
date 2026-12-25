@@ -1943,9 +1943,6 @@ export component DecisionTable inherits Rectangle {
 
 export component ProposalCard inherits Rectangle {
     in property <ProposalRow> p;
-    property <string> talk-label: root.p.unread > 0 ? "\{Strings.pc-discuss} (\{root.p.unread})" : Strings.pc-discuss;
-    // its row is full: the discussion goes below
-    property <bool> talk-below: acts.preferred-width + talk-w.preferred-width + Theme.fs-body + 2px + 28px * Theme.ui-scale + 15px + 40px > root.width;
     // the republic's CURRENT image, when one is set and locally loadable —
     // the image ops' Ist-Stand renders it (loaded by the Rust side)
     in property <image> org-img;
@@ -2463,116 +2460,121 @@ export component ProposalCard inherits Rectangle {
         // is the proposer's withdrawal path. The discussion link ALWAYS
         // shows: a decided vote's discussion stays linked and re-openable
         // (read-only, the engine refuses new writes there)
-        HorizontalLayout {
-            spacing: 8px;
-        acts := HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            if !root.read-only: AppButton {
-                emoji: "👍";
-                label: Strings.mv-approve;
-                primary: true;
-                enabled: root.p.my-vote == 0 && root.p.blocked == "";
-                target: root.p.id;
-                clicked => {
-                    root.approve();
+        acts := Rectangle {
+            // what is no vote goes below where the row is full
+            property <bool> below: votes.preferred-width + 8px + more.preferred-width > self.width;
+            height: self.below ? votes.preferred-height + 8px + more.preferred-height
+                : max(votes.preferred-height, more.preferred-height);
+            votes := HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: self.preferred-width;
+                height: self.preferred-height;
+                spacing: 8px;
+                if !root.read-only: AppButton {
+                    emoji: "👍";
+                    label: Strings.mv-approve;
+                    primary: true;
+                    enabled: root.p.my-vote == 0 && root.p.blocked == "";
+                    target: root.p.id;
+                    clicked => {
+                        root.approve();
+                    }
                 }
-            }
-            if !root.read-only && root.p.blocked != "": Text {
-                text: root.p.blocked;
-                color: root.p.moot ? Theme.warn : Theme.faint;
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
-                if root.p.blocked-tip != "": TouchArea {
-                    property <int> tip-gen;
-                    changed has-hover => {
-                        if (self.has-hover) {
-                            self.tip-gen = HintTip.show(root.p.blocked-tip,
-                                parent.absolute-position.x,
-                                parent.absolute-position.y + parent.height + 4px);
-                        } else {
-                            HintTip.hide(self.tip-gen);
+                if !root.read-only && root.p.blocked != "": Text {
+                    text: root.p.blocked;
+                    color: root.p.moot ? Theme.warn : Theme.faint;
+                    font-size: Theme.fs-cap;
+                    vertical-alignment: center;
+                    if root.p.blocked-tip != "": TouchArea {
+                        property <int> tip-gen;
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                self.tip-gen = HintTip.show(root.p.blocked-tip,
+                                    parent.absolute-position.x,
+                                    parent.absolute-position.y + parent.height + 4px);
+                            } else {
+                                HintTip.hide(self.tip-gen);
+                            }
                         }
                     }
                 }
-            }
-            if !root.read-only && root.p.hold != "": Text {
-                text: root.p.hold;
-                color: Theme.warn;
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
-            }
-            if !root.read-only && root.p.can-override: AppButton {
-                emoji: "⚠️";
-                label: Strings.pc-override-hold;
-                target: root.p.id;
-                clicked => {
-                    root.override-hold();
+                if !root.read-only && root.p.hold != "": Text {
+                    text: root.p.hold;
+                    color: Theme.warn;
+                    font-size: Theme.fs-cap;
+                    vertical-alignment: center;
+                }
+                if !root.read-only && root.p.can-override: AppButton {
+                    emoji: "⚠️";
+                    label: Strings.pc-override-hold;
+                    target: root.p.id;
+                    clicked => {
+                        root.override-hold();
+                    }
+                }
+                if !root.read-only: AppButton {
+                    emoji: "👎";
+                    label: Strings.mv-decline;
+                    enabled: root.p.my-vote != 2;
+                    target: root.p.id;
+                    clicked => {
+                        root.decline();
+                    }
                 }
             }
-            if !root.read-only: AppButton {
-                emoji: "👎";
-                label: Strings.mv-decline;
-                enabled: root.p.my-vote != 2;
-                target: root.p.id;
-                clicked => {
-                    root.decline();
+            more := HorizontalLayout {
+                x: acts.below || votes.preferred-width == 0px ? 0px : votes.preferred-width + 8px;
+                y: acts.below ? votes.preferred-height + 8px : 0px;
+                width: self.preferred-width;
+                height: self.preferred-height;
+                spacing: 8px;
+                // a retired patch's way back: its changeset returns as
+                // LOCAL drafts (best-effort, honest toast)
+                if root.p.patch-op && root.p.proposed != "" && !root.p.applied
+                    && (root.read-only || root.p.superseded): AppButton {
+                    emoji: "⤵️";
+                    label: Strings.mem-rescue;
+                    target: root.p.id;
+                    clicked => {
+                        root.rescue-patch();
+                    }
+                }
+                if !root.read-only && root.p.board-op: AppButton {
+                    emoji: "📋";
+                    label: Strings.bd-on-board;
+                    target: root.p.id;
+                    clicked => {
+                        root.show-board();
+                    }
+                }
+                if root.p.request != "" && !root.request-shown: AppButton {
+                    emoji: "📨";
+                    label: root.p.dip-op ? Strings.dp-open : Strings.cs-open-request;
+                    target: root.p.id;
+                    clicked => {
+                        root.open-request();
+                    }
+                }
+                // pull back — the proposer's first-class exit, own proposals
+                // only (`p.mine`; the engine refuses anyone else)
+                if !root.read-only && root.p.mine: AppButton {
+                    emoji: "↩️";
+                    label: Strings.pc-withdraw;
+                    target: root.p.id;
+                    clicked => {
+                        root.withdraw();
+                    }
+                }
+                if !root.compact: AppButton {
+                    emoji: "💬";
+                    label: root.p.unread > 0 ? "\{Strings.pc-discuss} (\{root.p.unread})" : Strings.pc-discuss;
+                    target: root.p.id;
+                    clicked => {
+                        root.discuss();
+                    }
                 }
             }
-            // a retired patch's way back: its changeset returns as
-            // LOCAL drafts (best-effort, honest toast)
-            if root.p.patch-op && root.p.proposed != "" && !root.p.applied
-                && (root.read-only || root.p.superseded): AppButton {
-                emoji: "⤵️";
-                label: Strings.mem-rescue;
-                target: root.p.id;
-                clicked => {
-                    root.rescue-patch();
-                }
-            }
-            if !root.read-only && root.p.board-op: AppButton {
-                emoji: "📋";
-                label: Strings.bd-on-board;
-                target: root.p.id;
-                clicked => {
-                    root.show-board();
-                }
-            }
-            if root.p.request != "" && !root.request-shown: AppButton {
-                emoji: "📨";
-                label: root.p.dip-op ? Strings.dp-open : Strings.cs-open-request;
-                target: root.p.id;
-                clicked => {
-                    root.open-request();
-                }
-            }
-            // pull back — the proposer's first-class exit, own proposals
-            // only (`p.mine`; the engine refuses anyone else)
-            if !root.read-only && root.p.mine: AppButton {
-                emoji: "↩️";
-                label: Strings.pc-withdraw;
-                target: root.p.id;
-                clicked => {
-                    root.withdraw();
-                }
-            }
-        }
-            if !root.compact && !root.talk-below: AppButton { emoji: "💬"; label: root.talk-label; target: root.p.id; clicked => { root.discuss(); } }
-            Rectangle {
-                horizontal-stretch: 1;
-                clip: true;
-                talk-w := Text {
-                    width: 0px;
-                    text: root.talk-label;
-                    font-size: Theme.fs-body;
-                    font-weight: 600;
-                    visible: false;
-                }
-            }
-        }
-        if !root.compact && root.talk-below: HorizontalLayout {
-            alignment: start;
-            AppButton { emoji: "💬"; label: root.talk-label; target: root.p.id; clicked => { root.discuss(); } }
         }
     }
 }

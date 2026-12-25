@@ -1024,23 +1024,25 @@ fn a_repeated_enter_never_confirms() {
     again(3);
     assert!(ui.get_org_charter_modal_open());
     release(&ui, &enter());
-    press(&ui, Key::Escape);
-    wait(40);
+}
 
+/// A question comes up under the finger that holds Enter in the chat.
+#[test]
+fn an_enter_held_in_the_chat_answers_no_question() {
+    let (ui, _shown) = main_nav();
     let (quit, q) = counter();
     ui.on_quit(move || q.set(q.get() + 1));
     let (sent, n) = counter();
     ui.on_send_chat(move |_, _| n.set(n.get() + 1));
-    ui.set_selected_surface("memory".into());
-    wait(40);
-    ui.set_selected_surface("chat".into());
-    wait(300);
     type_char(&ui, "m");
     hold(&ui, &enter(), 3);
     assert_eq!(sent.get(), 1, "one press, one message");
     ui.set_confirm_quit_open(true);
     wait(40);
-    again(5);
+    for _ in 0..5 {
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressRepeated { text: enter() });
+        wait(20);
+    }
     assert_eq!(quit.get(), 0);
     release(&ui, &enter());
     press(&ui, Key::Return);
@@ -1116,11 +1118,11 @@ fn a_dialog_field_that_scrolls_away_leaves_escape_working() {
     wait(400);
     type_char(&ui, "a");
     assert_eq!(g.get_form_desc(), "a", "the first field has the focus");
-    let area = || Handle::find_by_element_type_name(&ui, "TextInput").find(|t| t.accessible_value().as_deref() == Some("a")).expect("the field");
-    let (p, s) = (area().absolute_position(), area().size());
+    let area = Handle::find_by_element_type_name(&ui, "TextInput").find(|t| t.accessible_value().as_deref() == Some("a")).expect("the field");
+    let (p, s) = (area.absolute_position(), area.size());
     scroll(&ui, (p.x + s.width / 2.0, 150.0), -400.0);
     let body = Handle::find_by_element_id(&ui, "ConfirmModal::cm-body").next().expect("the body");
-    assert!(area().absolute_position().y + s.height < body.absolute_position().y, "out of view");
+    assert!(area.absolute_position().y + s.height < body.absolute_position().y, "out of view");
     press(&ui, Key::Escape);
     wait(40);
     assert_eq!(g.get_form(), 0);

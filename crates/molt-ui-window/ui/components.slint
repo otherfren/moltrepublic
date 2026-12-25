@@ -42,7 +42,8 @@ export global KeyFocus {
     out property <bool> multi;
     in-out property <int> ping;
     in-out property <int> pong;
-    // where a text input stood at the last ping
+    // where a text input stood at the last ping; `placed`: it said so
+    out property <bool> placed;
     out property <length> top;
     out property <length> bottom;
     out property <length> left;
@@ -64,6 +65,7 @@ export global KeyFocus {
         root.owner = root.last;
         root.text = text;
         root.multi = text && multi;
+        root.placed = false;
         root.pong = root.ping;
         return root.last;
     }
@@ -77,6 +79,7 @@ export global KeyFocus {
         root.right = x + w;
         root.top = y;
         root.bottom = y + h;
+        root.placed = true;
         root.pong = root.ping;
     }
     // Whether this press of Enter or Space is to be swallowed: a repeat does
@@ -129,10 +132,12 @@ export component KeyInput inherits TextInput {
     in property <length> seen-y: self.absolute-position.y;
     in property <length> seen-h: self.height;
     property <int> mine;
-    property <int> echo: self.has-focus && root.mine != KeyFocus.owner ? -2 - KeyFocus.owner
+    // it has the focus and does not own it yet
+    property <bool> due: self.has-focus && (root.mine == 0 || root.mine != KeyFocus.owner);
+    property <int> echo: root.due ? -2 - KeyFocus.owner
         : root.mine != 0 && root.mine == KeyFocus.owner ? KeyFocus.ping : -1;
     changed echo => {
-        if (root.has-focus && root.mine != KeyFocus.owner) {
+        if (root.due) {
             root.mine = KeyFocus.take(true, !root.single-line);
         }
         if (root.mine != 0 && root.mine == KeyFocus.owner) {
@@ -156,7 +161,7 @@ export component Sight inherits Rectangle {
     property <bool> holds;
     property <int> beat: KeyFocus.text ? KeyFocus.ping : -1;
     changed beat => {
-        if (root.beat < 0) {
+        if (root.beat < 0 || !KeyFocus.placed) {
             return;
         }
         if (root.seen != KeyFocus.owner) {
