@@ -318,3 +318,96 @@ fn a_notice_and_a_toast_name_no_file_to_an_agent() {
         assert_eq!(toast(&mut w, caller), "");
     }
 }
+
+/// `early` seals on both branches, `kept` on the chosen one alone; the other
+/// had the first API key.
+fn chosen_seat() -> (Builder, State, tempfile::TempDir) {
+    crate::chain::branch::ARMED_HERE.with(|a| a.set(true));
+    let keep = |id: u64, n: u8, name: &str| ChainChange::Applied { proposal_id: id, surface: Surface::Files, payload: kept(&MessageId([n; 16]), n, name, 1_000) };
+    let mut x = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
+    let (mut st, tmp, _dir) = crate::tests::stored_chain_signer(&x, "a", &ABC);
+    st.receive_block(x.commit(keep(1, 1, "early.pdf"), &ABC[..2]));
+    let base_hash = x.head_hash.clone();
+    let mut y = x.clone();
+    y.commit(applied(300, key_set(&ConsulateKey::draw().expect("random"))), &ABC[1..]);
+    st.receive_block(x.commit(keep(2, 2, "above.pdf"), &ABC[..2]));
+    let chosen_root = x.head_hash.clone();
+    st.receive_block(x.commit(keep(3, 3, "tip.pdf"), &ABC[..2]));
+    let run = molt_core::chain::DroppedRun { from_height: 2, first_hash: y.head_hash.clone(), head_height: 2, head_hash: y.head_hash.clone() };
+    let choice = ChainChange::BranchChosen { base_height: 1, base_hash, tip_height: 3, tip_hash: x.head_hash.clone(), chosen_root, dropped: vec![run] };
+    st.receive_block(x.commit(choice, &ABC[..2]));
+    let on = json!({ "op": "set_features", "value": CONSULATE_FEATURE });
+    st.receive_block(x.commit(ChainChange::Applied { proposal_id: 4, surface: Surface::Organization, payload: on }, &ABC[..2]));
+    assert_eq!(st.chain.blocks.len(), 6, "all of it is held");
+    (x, st, tmp)
+}
+
+/// What was kept above the fork may quote a client of the dropped branch.
+#[test]
+fn a_file_kept_above_a_fork_is_not_early() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut x, mut st, _tmp) = chosen_seat();
+    let key = ConsulateKey::draw().expect("random");
+    for with_key in [false, true] {
+        if with_key {
+            st.receive_block(x.commit(applied(5, key_set(&key)), &ABC[..2]));
+        }
+        for caller in OTHERS {
+            let got = body(st.ask(caller, Command::ReadUploads));
+            assert!(got.contains("early.pdf") && !got.contains("above.pdf") && !got.contains("tip.pdf"), "{caller:?} {got}");
+        }
+    }
+    assert!(body(st.ask(Caller::Window, Command::ReadUploads)).contains("above.pdf"));
+}
+
+/// A cut takes the choice from the chain; a seat that saw a key the chain
+/// does not have knows better.
+#[test]
+fn a_key_of_a_dropped_branch_is_remembered() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (_, mut st, _tmp) = chosen_seat();
+    st.chain.blocks.retain(|b| !matches!(b.change, ChainChange::BranchChosen { .. }));
+    assert!(body(st.ask(Caller::Seat, Command::ReadUploads)).contains("above.pdf"));
+    st.check.file.edit(|k| k.keyed = true);
+    assert!(!body(st.ask(Caller::Seat, Command::ReadUploads)).contains(".pdf"));
+}
+
+/// A change of branch can take a file and bring it back.
+#[test]
+fn the_note_of_a_file_outlives_its_place_in_the_chain() {
+    let mut w = World::new(&ABC);
+    let (item, share) = w.one_file();
+    let free = w.file(2, ChannelRef::Group, "free.pdf");
+    let id = share.to_string();
+    w.persist(&share, 1, NAME);
+    w.persist(&free, 2, "free.pdf");
+    let beat = |w: &mut World| {
+        w.now += 61;
+        w.check_beat("a");
+    };
+    beat(&mut w);
+    let noted = w.st("a").check.file.kept.shares.clone();
+    assert_eq!(noted.len(), 2);
+    let blocks = w.st("a").chain.blocks.len();
+    let files = w.st("a").chain.applied.remove(&Surface::Files).expect("two files");
+    let st = w.st("a");
+    st.chat.clear();
+    st.chat_pos.clear();
+    assert!(st.files_state().is_empty() && st.chain.blocks.len() == blocks);
+    beat(&mut w);
+    assert_eq!(w.st("a").check.file.kept.shares, noted);
+    // and it follows what is said of its request
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    beat(&mut w);
+    assert_ne!(w.st("a").check.file.kept.shares[&id], noted[&id]);
+    // a file nobody keeps any more does not stay for ever
+    let many = (0..2 * u128::try_from(crate::check::shares::GONE_NOTES).expect("small")).map(|n| (MessageId(n.to_be_bytes()).to_string(), Default::default()));
+    w.st("a").check.file.edit(|k| k.shares.extend(many));
+    w.st("a").chain.applied.insert(Surface::Files, files);
+    beat(&mut w);
+    let shares = &w.st("a").check.file.kept.shares;
+    assert_eq!(shares.len(), crate::check::shares::GONE_NOTES + 2);
+    assert!(shares.contains_key(&id));
+}

@@ -20,6 +20,9 @@ pub(crate) const SHARE_FAILED: &str = "share-failed";
 /// How often the notes are brought up to date.
 const NOTE_SECS: u64 = 60;
 
+/// So many notes of files no longer kept stay; one without a note is withheld.
+pub(crate) const GONE_NOTES: usize = 1_000;
+
 /// Where a persisted share comes from: it outlives its message.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,9 +81,20 @@ impl State {
         if had_key(&self.consulate_seed().group) {
             return kept;
         }
-        let cut = self.chain.checkpoint_blob.as_ref().and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Files));
+        let choices = self.chain.blocks.iter().filter_map(|b| match &b.change {
+            ChainChange::BranchChosen { base_height, .. } => Some(*base_height),
+            _ => None,
+        });
+        // above a fork the dropped branch may have had a key
+        let fork = choices.min();
+        if fork.is_none() && self.check.file.kept.keyed && !had_key(&self.chain.consulate.group) {
+            return kept;
+        }
+        let below = |height: u64| fork.map_or(true, |f| height <= f);
+        let blob = self.chain.checkpoint_blob.as_ref().filter(|b| below(b.upto));
+        let cut = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Files));
         kept.extend(cut.iter().flat_map(|(_, list)| list).filter_map(|(_, p)| persisted(p)));
-        for block in &self.chain.blocks {
+        for block in self.chain.blocks.iter().take_while(|b| below(b.height)) {
             match &block.change {
                 ChainChange::Applied { surface: Surface::Files, payload, .. } => kept.extend(persisted(payload)),
                 ChainChange::Applied { surface: Surface::Consulate, payload, .. } if had_key(&[(0, payload.clone())]) => break,
@@ -105,7 +119,10 @@ impl State {
         let states = self.files_state();
         let early = Early::default();
         let mut new = Origins::new();
-        for id in states.keys() {
+        // a change of branch can bring one back
+        let known = self.check.file.kept.shares.keys().filter_map(|id| id.parse::<MessageId>().ok());
+        let gone: Vec<MessageId> = known.filter(|id| !states.contains_key(id)).take(GONE_NOTES).collect();
+        for id in states.keys().chain(&gone) {
             let name = id.to_string();
             let old = self.check.file.kept.shares.get(&name);
             let live = self.chat_by_id(id).ok().map(|(_, m)| m.channel.clone());
