@@ -227,7 +227,7 @@ pub(crate) fn render(ui: &AppWindow) {
         }));
         sync_rows(&g.get_talks(), talks, |m| g.set_talks(m));
         g.set_news(talking && st.spot().is_some_and(|s| s.news));
-        g.set_write_why(st.write_why(talking.then_some(st.talks.peer.as_str())).into());
+        g.set_write_why(st.write_why(st.spot().and_then(|s| s.query.peer.as_deref())).into());
         let empty = st.empty();
         g.set_empty(empty.text.into());
         g.set_empty_label(empty.label.into());
@@ -710,10 +710,10 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             13 => {
                 // `about`: "" = to whom is still open, a partner, or the message answered
                 let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| (m.peer.clone(), crate::diplomacy::start_of(m)));
-                // the filter names the partner, and so does being the only one
+                // whose messages are shown names the partner, or being the only one
                 let named = || {
-                    let filter = st.spot().and_then(|s| s.query.peer.clone()).filter(|p| st.can_write(p));
-                    filter.or_else(|| st.recipients(None).0.into_iter().next().filter(|p| !p.is_empty()))
+                    let shown = st.spot().and_then(|s| s.query.peer.clone());
+                    shown.or_else(|| st.recipients(None).0.into_iter().next().filter(|p| !p.is_empty()))
                 };
                 let to = answered.as_ref().map(|(p, _)| p.clone()).or(Some(about.to_string()).filter(|a| !a.is_empty())).or_else(named);
                 let (ids, names) = st.recipients(to.as_deref());

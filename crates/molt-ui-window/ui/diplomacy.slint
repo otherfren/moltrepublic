@@ -504,7 +504,7 @@ component MessagesPane inherits VerticalLayout {
             text: Diplomacy.unread;
             color: Theme.accent;
         }
-        if !Diplomacy.history: VerticalLayout {
+        if !Diplomacy.history || !Diplomacy.tight: VerticalLayout {
             alignment: center;
             KeyButton {
                 label: Strings.dp-new-message + "…";

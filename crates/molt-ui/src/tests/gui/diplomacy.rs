@@ -1113,6 +1113,28 @@ let word = g.get_item().state;
         assert_eq!((g.get_form_pick(), g.get_form_text().as_str()), (0, "for b"), "kept, and asks for the partner");
     }
 
+    /// Beside the messages of a partner that takes none, no other is written to.
+    #[test]
+    fn a_partner_that_takes_no_message_is_not_swapped_for_another() {
+        let mut f = twins();
+        f.book.as_mut().expect("book").contacts[0].state = ContactState::Separated;
+        let (ui, _shown) = screen_with("inbox", 0, f);
+        let g = ui.global::<Diplomacy>();
+        g.set_partner_index(1);
+        g.invoke_asked();
+        assert_eq!(g.get_write_why().as_str(), "Ended by us");
+        press(&ui, false, WRITE);
+        g.invoke_open_form(13, "".into());
+        assert_eq!(g.get_form(), 0);
+        g.set_partner_index(0);
+        g.invoke_asked();
+        g.invoke_open_history(PEER.into(), "".into());
+        settle();
+        assert_eq!(g.get_write_why().as_str(), "Ended by us");
+        g.invoke_open_form(13, "".into());
+        assert_eq!(g.get_form(), 0);
+    }
+
     /// Closed while it is under way: what was sent is not offered again.
     #[test]
     fn a_sent_message_leaves_no_draft_behind() {
@@ -1629,24 +1651,32 @@ let word = g.get_item().state;
         at(&ui, "Link einlesen");
     }
 
-    /// Tab reaches a row, Return opens it.
+    /// Tab reaches a row and Return opens it, but only the one the focus was
+    /// given to: a push can put another in its place.
     #[test]
     fn a_row_is_opened_by_keyboard() {
         let (ui, _shown) = screen("inbox", 0);
         let g = ui.global::<Diplomacy>();
-        land(&ui, mail(0, 0));
         let key = |k: slint::platform::Key| {
-            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: k.into() });
-            ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: k.into() });
+            super::super::press(&ui, k);
             settle();
         };
+        land(&ui, mail(0, 0));
         // the search field stands before the list
         press(&ui, false, "Search");
-        for _ in 0..6 {
+        let mut tabs = 0;
+        while g.get_selected().is_empty() && tabs < 10 {
             key(slint::platform::Key::Tab);
             key(slint::platform::Key::Return);
+            tabs += 1;
         }
-        assert_ne!(g.get_selected().as_str(), "");
+        assert_eq!(g.get_selected().as_str(), hex(0));
+        g.invoke_select("".into());
+        press(&ui, false, "Search");
+        (0..tabs).for_each(|_| key(slint::platform::Key::Tab));
+        land(&ui, mail(100, 0));
+        key(slint::platform::Key::Return);
+        assert_eq!(g.get_selected().as_str(), "");
     }
 
     /// Header cells start where their columns do.
