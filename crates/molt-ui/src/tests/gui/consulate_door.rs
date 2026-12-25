@@ -2,7 +2,7 @@
 //! Settings › MCP: the listener for the Consulate's external clients.
 
 use super::*;
-use crate::settings::{apply_settings_fields, loaded, read_settings_draft, save_draft, settings_draft_differs};
+use crate::settings::{apply_settings_fields, form_draft, read_settings_draft, save_draft, settings_draft_differs};
 
 fn window() -> AppWindow {
     i_slint_backend_testing::init_no_event_loop();
@@ -57,7 +57,7 @@ fn save_reaches_the_listener() {
     // both ports trade places in one save
     ui.set_cfg_consulate_port(i32::from(stored.mcp_port));
     ui.set_cfg_mcp_port(i32::from(stored.consulate_port));
-    rt.block_on(save_draft(&w, String::new(), &loaded(&ui), read_settings_draft(&ui, &stored))).expect("saved");
+    rt.block_on(save_draft(&w, &form_draft(&ui))).expect("saved");
     let now = settings(&rt, &w);
     assert_eq!((now.consulate_rest, now.consulate_mcp, now.consulate_bind.as_str()), (true, false, "::1"));
     assert_eq!((now.consulate_port, now.mcp_port), (stored.mcp_port, stored.consulate_port));
@@ -77,7 +77,7 @@ fn a_refused_port_saves_nothing() {
     ui.set_cfg_consulate_port(i32::from(stored.mcp_port));
     ui.set_cfg_s3_bucket("other".into());
     let refused = rt
-        .block_on(save_draft(&w, "x".to_string(), &loaded(&ui), read_settings_draft(&ui, &stored)))
+        .block_on(save_draft(&w, &form_draft(&ui)))
         .expect_err("the port is taken");
     assert!(crate::i18n::localize_error(0, &refused).contains("consulate.port: taken by mcp.port"));
     assert!(crate::i18n::localize_error(1, &refused).ends_with("consulate.port: von mcp.port belegt"));

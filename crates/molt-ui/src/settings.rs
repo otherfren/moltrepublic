@@ -5,7 +5,8 @@
 //! ordered three-door save.
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use molt_core::{Command, SessionSettings};
 use molt_engine::WalletHandle;
@@ -114,6 +115,11 @@ pub(crate) fn number_field(text: &str, stored: u64) -> u64 {
     text.trim().parse().unwrap_or(stored)
 }
 
+/// A command without the spaces around it; one stored with them is no edit.
+fn command_field(text: &str, stored: &str) -> String {
+    if text == stored { text } else { text.trim() }.to_string()
+}
+
 /// The `wake_on` checkboxes, in `WAKE_REASONS` order.
 fn wake_on_draft(ui: &AppWindow) -> Vec<String> {
     let on = [
@@ -159,7 +165,7 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         sound_vote: sound_name(ui.get_cfg_sound_vote_index()),
         sound_poke: sound_name(ui.get_cfg_sound_poke_index()),
         poke_enabled: ui.get_cfg_poke_enabled(),
-        poke_wake_command: ui.get_cfg_poke_wake().to_string(),
+        poke_wake_command: command_field(&ui.get_cfg_poke_wake(), &stored.poke_wake_command),
         wake_min_interval_secs: number_field(&ui.get_cfg_wake_rest(), stored.wake_min_interval_secs)
             .min(molt_core::WAKE_MIN_INTERVAL_MAX),
         wake_on: wake_on_draft(ui),
@@ -225,38 +231,86 @@ pub(crate) const NOT_OF_THE_FORM: [&str; 13] = [
 /// What the form was filled from, and how it showed that: what differs from
 /// `shown` is a member's edit.
 #[derive(Clone)]
-pub(crate) struct Loaded {
+struct Base {
     from: SessionSettings,
     shown: SessionSettings,
 }
 
-impl Loaded {
-    pub(crate) fn shown(&self) -> &SessionSettings {
-        &self.shown
+/// One filling of the form; its saves move the base along.
+struct Filled {
+    base: Mutex<Base>,
+    /// One save at a time; the last draft that was saved.
+    saving: tokio::sync::Mutex<u64>,
+    drafts: AtomicU64,
+    /// What a save is writing now.
+    out: Mutex<Fields>,
+}
+
+impl Filled {
+    fn of(from: SessionSettings, shown: SessionSettings) -> Arc<Self> {
+        Arc::new(Self { base: Mutex::new(Base { from, shown }), saving: tokio::sync::Mutex::new(0), drafts: AtomicU64::new(0), out: Mutex::default() })
     }
+
+    fn base(&self) -> Base {
+        self.base.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// `values` are saved. One the base has moved from since `start` stays.
+    fn landed(&self, start: &Base, mut values: Fields) {
+        let mut guard = self.base.lock().unwrap_or_else(PoisonError::into_inner);
+        let base = &mut *guard;
+        let (then, now) = (fields(&start.from), fields(&base.from));
+        values.retain(|k, _| then.get(k) == now.get(k));
+        for s in [&mut base.from, &mut base.shown] {
+            let mut all = fields(s);
+            all.extend(values.clone());
+            if let Ok(with) = serde_json::from_value(all.into()) {
+                *s = with;
+            }
+        }
+    }
+}
+
+/// The form as it stood when a save was asked for.
+pub(crate) struct Draft {
+    filled: Arc<Filled>,
+    nr: u64,
+    settings: SessionSettings,
+}
+
+impl Draft {
+    pub(crate) fn set_out(&self, values: Fields) {
+        *self.filled.out.lock().unwrap_or_else(PoisonError::into_inner) = values;
+    }
+}
+
+pub(crate) fn form_draft(ui: &AppWindow) -> Draft {
+    // the defaults before the first time
+    let filled = filled(ui).unwrap_or_else(|| Filled::of(SessionSettings::default(), SessionSettings::default()));
+    let nr = filled.drafts.fetch_add(1, Ordering::SeqCst) + 1;
+    let settings = read_settings_draft(ui, &filled.base().shown);
+    Draft { filled, nr, settings }
+}
+
+/// The endpoint the form was filled with.
+pub(crate) fn endpoint_shown(ui: &AppWindow) -> String {
+    filled(ui).map(|f| f.base().shown.s3_endpoint).unwrap_or_default()
 }
 
 thread_local! {
     /// Of the window beside it.
-    static LOADED: RefCell<Option<(slint::Weak<AppWindow>, Loaded)>> = const { RefCell::new(None) };
+    static FILLED: RefCell<Option<(slint::Weak<AppWindow>, Arc<Filled>)>> = const { RefCell::new(None) };
 }
 
-fn set_loaded(ui: &AppWindow, l: Loaded) {
-    LOADED.with(|c| *c.borrow_mut() = Some((ui.as_weak(), l)));
-}
-
-fn filled(ui: &AppWindow) -> Option<Loaded> {
+fn filled(ui: &AppWindow) -> Option<Arc<Filled>> {
     let same = |w: &slint::Weak<AppWindow>| w.upgrade().is_some_and(|w| std::ptr::eq(w.window(), ui.window()));
-    LOADED.with(|c| c.borrow().as_ref().filter(|(w, _)| same(w)).map(|(_, l)| l.clone()))
+    FILLED.with(|c| c.borrow().as_ref().filter(|(w, _)| same(w)).map(|(_, f)| f.clone()))
 }
 
-/// What the form of `ui` was filled with; the defaults before the first time.
-pub(crate) fn loaded(ui: &AppWindow) -> Loaded {
-    filled(ui).unwrap_or_else(|| Loaded { from: SessionSettings::default(), shown: SessionSettings::default() })
-}
+pub(crate) type Fields = serde_json::Map<String, serde_json::Value>;
 
 /// The settings by name, the secrets included, which do not serialize.
-fn fields(s: &SessionSettings) -> serde_json::Map<String, serde_json::Value> {
+fn fields(s: &SessionSettings) -> Fields {
     let Ok(serde_json::Value::Object(mut m)) = serde_json::to_value(s) else { return serde_json::Map::new() };
     for (name, secret) in [
         ("mcp_token", &s.mcp_token),
@@ -271,7 +325,7 @@ fn fields(s: &SessionSettings) -> serde_json::Map<String, serde_json::Value> {
 }
 
 /// The member's edits in `draft`.
-fn edits(shown: &SessionSettings, draft: &SessionSettings) -> serde_json::Map<String, serde_json::Value> {
+fn edits(shown: &SessionSettings, draft: &SessionSettings) -> Fields {
     let (old, mut new) = (fields(shown), fields(draft));
     new.retain(|k, v| old.get(k) != Some(v) && !NOT_OF_THE_FORM.contains(&k.as_str()));
     new
@@ -279,53 +333,48 @@ fn edits(shown: &SessionSettings, draft: &SessionSettings) -> serde_json::Map<St
 
 /// Whether the form of `ui` holds unsaved edits.
 pub(crate) fn form_edited(ui: &AppWindow) -> bool {
-    filled(ui).is_some_and(|l| settings_draft_differs(&l.shown, ui))
+    filled(ui).is_some_and(|f| settings_draft_differs(&f.base().shown, ui))
 }
 
 /// Whether the form is to be filled with `live`: it changed, and no edit
 /// would be lost. An edit that is saved is none any more.
 pub(crate) fn form_is_due(ui: &AppWindow, live: &SessionSettings) -> bool {
-    let Some(mut l) = filled(ui) else { return true };
+    let Some(f) = filled(ui) else { return true };
     if ui.get_screen() == AppScreen::Settings {
         let now = fields(live);
-        let mut landed = edits(&l.shown, &read_settings_draft(ui, &l.shown));
+        // its reply may come later; the old value typed again is an edit then
+        let mut out = f.out.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        out.retain(|k, v| now.get(k) == Some(v));
+        f.landed(&f.base(), out);
+        let base = f.base();
+        let mut landed = edits(&base.shown, &read_settings_draft(ui, &base.shown));
         landed.retain(|k, v| now.get(k) == Some(v));
-        if !landed.is_empty() {
-            for s in [&mut l.from, &mut l.shown] {
-                let mut all = fields(s);
-                all.extend(landed.clone());
-                if let Ok(with) = serde_json::from_value(all.into()) {
-                    *s = with;
-                }
-            }
-            set_loaded(ui, l.clone());
-        }
+        f.landed(&base, landed);
         if form_edited(ui) {
             return false;
         }
     }
-    l.from != *live
+    f.base().from != *live
 }
 
 /// Saves the member's edits with ONE command: the engine checks all of it
 /// before any of it holds. One that was changed elsewhere since the form was
 /// filled refuses the save.
-pub(crate) async fn save_draft(
-    w: &WalletHandle,
-    wake: String,
-    loaded: &Loaded,
-    mut settings: SessionSettings,
-) -> Result<(), molt_core::MoltError> {
-    if wake != loaded.shown.poke_wake_command {
-        settings.poke_wake_command = wake.trim().to_string();
+pub(crate) async fn save_draft(w: &WalletHandle, draft: &Draft) -> Result<(), molt_core::MoltError> {
+    let mut saved = draft.filled.saving.lock().await;
+    if *saved > draft.nr {
+        // a later one was faster and held all of this
+        return Ok(());
     }
     let live = match w.execute(Command::ReadSession).await? {
         molt_core::Reply::Session(s) => fields(&s.settings),
         _ => return Err(molt_core::MoltError::Engine("no session".to_string())),
     };
-    let mut patch = edits(&loaded.shown, &settings);
+    let base = draft.filled.base();
+    let edited = edits(&base.shown, &draft.settings);
+    let mut patch = edited.clone();
     patch.retain(|k, v| live.get(k) != Some(v));
-    let from = fields(&loaded.from);
+    let from = fields(&base.from);
     let both: Vec<&str> = patch.keys().filter(|k| live.get(*k) != from.get(*k)).map(String::as_str).collect();
     if !both.is_empty() {
         return Err(molt_core::MoltError::Settings(format!("{CHANGED_ELSEWHERE}{}", both.join(", "))));
@@ -334,7 +383,14 @@ pub(crate) async fn save_draft(
         // a save without a change is answered like any other
         patch.extend(live.get_key_value("mcp_port").map(|(k, v)| (k.clone(), v.clone())));
     }
-    w.execute(Command::PatchSettings { patch: patch.into() }).await?;
+    draft.set_out(edited.clone());
+    let done = w.execute(Command::PatchSettings { patch: patch.into() }).await;
+    if done.is_ok() {
+        draft.filled.landed(&base, edited);
+    }
+    draft.set_out(Fields::new());
+    done?;
+    *saved = draft.nr;
     Ok(())
 }
 
@@ -342,18 +398,11 @@ pub(crate) async fn save_draft(
 pub(crate) const CHANGED_ELSEWHERE: &str = "nothing saved, changed elsewhere meanwhile: ";
 
 /// [`save_draft`] fire-and-forget, an error as a toast.
-pub(crate) fn issue_draft(
-    rt: &Handle,
-    wallet: &WalletHandle,
-    weak: &slint::Weak<AppWindow>,
-    wake: String,
-    loaded: Loaded,
-    settings: SessionSettings,
-) {
+pub(crate) fn issue_draft(rt: &Handle, wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, draft: Draft) {
     let w = wallet.clone();
     let weak = weak.clone();
     rt.spawn(async move {
-        if let Err(e) = save_draft(&w, wake, &loaded, settings).await {
+        if let Err(e) = save_draft(&w, &draft).await {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.invoke_show_toast_error(error_toast(&ui, &e));
@@ -408,7 +457,8 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_network_index(net_index(&s.anonymity));
     ui.set_cfg_tor_mode_index(mode_index(&s.tor_mode));
     ui.set_cfg_tor_port(s.tor_port as i32);
-    set_loaded(ui, Loaded { from: s.clone(), shown: read_settings_draft(ui, s) });
+    let filled = Filled::of(s.clone(), read_settings_draft(ui, s));
+    FILLED.with(|c| *c.borrow_mut() = Some((ui.as_weak(), filled)));
 }
 
 /// Why the checker of client texts gets nothing now; "" = it does.

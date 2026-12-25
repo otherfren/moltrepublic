@@ -11,7 +11,7 @@ use super::super::consulate::{id, item_row, list};
 use super::consulate::{land, only_list, screen, with_item};
 use super::wake::wake_node;
 use super::*;
-use crate::settings::{apply_settings_fields, check_warning, loaded, read_settings_draft, save_draft, settings_draft_differs};
+use crate::settings::{apply_settings_fields, check_warning, form_draft, save_draft, settings_draft_differs};
 use crate::Consulate;
 
 type Handle = i_slint_backend_testing::ElementHandle;
@@ -234,7 +234,7 @@ fn a_save_carries_the_check() {
     ui.set_cfg_consulate_check_command("/srv/check.sh".into());
     ui.set_cfg_mcp_check_token("a-key-of-its-own".into());
     assert!(settings_draft_differs(&stored, ui));
-    rt.block_on(save_draft(&node.w, String::new(), &loaded(ui), read_settings_draft(ui, &stored))).expect("saved");
+    rt.block_on(save_draft(&node.w, &form_draft(ui))).expect("saved");
     let now = settings();
     assert_eq!(
         (now.consulate_check, now.consulate_check_command.as_str(), now.mcp_check_token.as_str()),
@@ -259,11 +259,12 @@ fn a_refused_save_leaves_the_check_as_it_was() {
     ui.set_cfg_consulate_check(false);
     ui.set_cfg_mcp_token("a-new-key".into());
     ui.set_cfg_poke_enabled(!stored.poke_enabled);
-    let twolines = "one\ntwo".to_string();
-    rt.block_on(save_draft(&node.w, twolines, &loaded(ui), read_settings_draft(ui, &stored))).expect_err("no command");
+    ui.set_cfg_poke_wake("one\ntwo".into());
+    rt.block_on(save_draft(&node.w, &form_draft(ui))).expect_err("no command");
     assert_eq!(settings(), stored);
+    ui.set_cfg_poke_wake("".into());
     ui.set_cfg_mcp_check_token("a-new-key".into());
-    rt.block_on(save_draft(&node.w, String::new(), &loaded(ui), read_settings_draft(ui, &stored))).expect_err("no key of its own");
+    rt.block_on(save_draft(&node.w, &form_draft(ui))).expect_err("no key of its own");
     assert_eq!(settings(), stored);
 }
 
@@ -550,9 +551,7 @@ fn a_save_without_an_edit_changes_nothing() {
     let form = Form::open(json!({ "consulate_check": false }));
     form.patch(json!({ "consulate_check": true, "mcp_port": 4_711 }));
     let there = form.live();
-    let at = loaded(&form.node.ui);
-    let draft = read_settings_draft(&form.node.ui, at.shown());
-    form.rt.block_on(save_draft(&form.node.w, String::new(), &at, draft)).expect("saved");
+    form.rt.block_on(save_draft(&form.node.w, &form_draft(&form.node.ui))).expect("saved");
     assert_eq!(form.live(), there);
 }
 
@@ -565,11 +564,7 @@ fn a_field_changed_on_both_sides_refuses_the_save() {
     ui.set_cfg_s3_bucket("mine".into());
     form.patch(json!({ "mcp_check_token": "" }));
     let there = form.live();
-    let save = || {
-        let at = loaded(ui);
-        let draft = read_settings_draft(ui, at.shown());
-        form.rt.block_on(save_draft(&form.node.w, String::new(), &at, draft))
-    };
+    let save = || form.rt.block_on(save_draft(&form.node.w, &form_draft(ui)));
     let refused = save().expect_err("both changed it");
     assert_eq!(form.live(), there, "nothing is saved");
     for (lang, word) in [(0, "changed elsewhere"), (1, "anderswo geändert")] {
@@ -580,4 +575,80 @@ fn a_field_changed_on_both_sides_refuses_the_save() {
     ui.set_cfg_mcp_check_token("".into());
     save().expect("saved");
     assert_eq!(form.live(), SessionSettings { s3_bucket: "mine".to_string(), ..there });
+}
+
+/// The window is never in conflict with its own save, whichever comes first:
+/// the reply, the mirror or the next save.
+#[test]
+fn a_field_typed_again_during_its_save_is_saved_too() {
+    let form = Form::open(json!({ "s3_bucket": "a" }));
+    let ui = &form.node.ui;
+    let bucket = |to: &'static str| move |s: &SessionSettings| s.s3_bucket == to;
+    ui.set_cfg_s3_bucket("b".into());
+    form.save(bucket("b"));
+    ui.set_cfg_s3_bucket("c".into());
+    // the mirror after the reply
+    assert!(!crate::settings::form_is_due(ui, &form.live()) && ui.get_cfg_s3_bucket() == "c");
+    form.save(bucket("c"));
+    // and before it
+    ui.set_cfg_s3_bucket("d".into());
+    let first = form_draft(ui);
+    form.patch(json!({ "s3_bucket": "d" }));
+    assert!(!crate::settings::form_is_due(ui, &form.live()));
+    ui.set_cfg_s3_bucket("e".into());
+    form.rt.block_on(save_draft(&form.node.w, &first)).expect("it stands");
+    form.save(bucket("e"));
+    // the old value again, and the mirror before the reply
+    ui.set_cfg_s3_bucket("x".into());
+    let first = form_draft(ui);
+    first.set_out(json!({ "s3_bucket": "x" }).as_object().expect("an object").clone());
+    form.patch(json!({ "s3_bucket": "x" }));
+    ui.set_cfg_s3_bucket("e".into());
+    assert!(!crate::settings::form_is_due(ui, &form.live()), "it would lose the second");
+    form.rt.block_on(save_draft(&form.node.w, &first)).expect("it stands");
+    form.save(bucket("e"));
+    // the second overtakes the first
+    ui.set_cfg_s3_bucket("f".into());
+    let first = form_draft(ui);
+    ui.set_cfg_s3_bucket("g".into());
+    form.rt.block_on(save_draft(&form.node.w, &form_draft(ui))).expect("saved");
+    form.rt.block_on(save_draft(&form.node.w, &first)).expect("nothing left to do");
+    assert_eq!(form.live().s3_bucket, "g");
+    assert!(!crate::settings::form_edited(ui));
+    // at once
+    for to in ["h", "i", "j"] {
+        ui.set_cfg_s3_bucket(to.into());
+        ui.invoke_save_settings();
+    }
+    form.save(bucket("j"));
+}
+
+#[test]
+fn a_save_that_fails_moves_nothing() {
+    let form = Form::open(json!({ "consulate_rest": true, "s3_bucket": "a" }));
+    let ui = &form.node.ui;
+    ui.set_cfg_s3_bucket("b".into());
+    let port = ui.get_cfg_mcp_port();
+    ui.set_cfg_mcp_port(ui.get_cfg_consulate_port());
+    form.rt.block_on(save_draft(&form.node.w, &form_draft(ui))).expect_err("the port is taken");
+    ui.set_cfg_mcp_port(port);
+    assert!(crate::settings::form_edited(ui));
+    form.patch(json!({ "s3_bucket": "theirs" }));
+    form.rt.block_on(save_draft(&form.node.w, &form_draft(ui))).expect_err("both changed it");
+    assert_eq!(form.live().s3_bucket, "theirs");
+}
+
+/// The spaces around a wake command are no edit.
+#[test]
+fn a_command_typed_with_spaces_is_saved_and_done() {
+    let form = Form::open(json!({ "consulate_check": false }));
+    let ui = &form.node.ui;
+    ui.set_cfg_poke_wake(" /srv/wake.sh ".into());
+    form.save(|s| s.poke_wake_command == "/srv/wake.sh");
+    crate::settings::form_is_due(ui, &form.live());
+    assert!(!crate::settings::form_edited(ui));
+    form.patch(json!({ "consulate_check": true, "poke_wake_command": " stored so " }));
+    assert!(crate::settings::form_is_due(ui, &form.live()));
+    apply_settings_fields(ui, &form.live());
+    assert!(!crate::settings::form_edited(ui));
 }

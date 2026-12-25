@@ -12,8 +12,8 @@ use crate::labels::{theme_name, to_screen};
 use crate::mirror::sort_bk_rows;
 use crate::net_tor::tor_probe_args;
 use crate::settings::{
-    apply_settings_fields, pick_folder, read_settings_draft, s3_plaintext_ask, save_draft,
-    form_edited, loaded, stored_settings, Loaded,
+    apply_settings_fields, pick_folder, s3_plaintext_ask, save_draft,
+    form_draft, endpoint_shown, form_edited, stored_settings, Draft,
 };
 use crate::app::Ctx;
 use crate::log_view::{Level, LogView};
@@ -358,7 +358,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             // the draft as confirmed; the save rides the same task as the ack
             let save = matches!(then, S3_THEN_SAVE | S3_THEN_SAVE_LEAVE).then(|| {
                 let leave = (then == S3_THEN_SAVE_LEAVE).then(|| to_screen(ui.get_settings_return()));
-                (draft(&ui), leave)
+                (form_draft(&ui), leave)
             });
             cx.rt.spawn(async move {
                 if let Err(e) = w.execute(ack).await {
@@ -573,7 +573,7 @@ fn ask_plaintext_s3(ui: &AppWindow, cx: &Ctx, then: i32) -> bool {
     let stored = stored_settings(&cx.last_settings);
     let endpoint = ui.get_cfg_s3_endpoint();
     // Save gates only a new endpoint: an unchanged one is not used by saving
-    if then != S3_THEN_TEST && endpoint.trim() == loaded(ui).shown().s3_endpoint.trim() {
+    if then != S3_THEN_TEST && endpoint.trim() == endpoint_shown(ui).trim() {
         return false;
     }
     let Some(url) = s3_plaintext_ask(&endpoint, &stored.s3_plaintext_confirmed) else {
@@ -584,33 +584,21 @@ fn ask_plaintext_s3(ui: &AppWindow, cx: &Ctx, then: i32) -> bool {
     true
 }
 
-fn draft(ui: &AppWindow) -> (String, Loaded, molt_core::SessionSettings) {
-    let loaded = loaded(ui);
-    let settings = read_settings_draft(ui, loaded.shown());
-    (ui.get_cfg_poke_wake().to_string(), loaded, settings)
-}
-
 fn save_now(ui: &AppWindow, cx: &Ctx) {
-    let (wake, loaded, settings) = draft(ui);
-    cx.issue_draft(wake, loaded, settings);
+    cx.issue_draft(form_draft(ui));
 }
 
 /// "Save & continue": leaves only once the save landed.
 fn save_and_leave_now(ui: &AppWindow, cx: &Ctx) {
-    let (wake, loaded, settings) = draft(ui);
+    let draft = form_draft(ui);
     let leave = Some(to_screen(ui.get_settings_return()));
     let w = cx.wallet.clone();
     let weak = ui.as_weak();
-    cx.rt.spawn(async move { save_then(&w, &weak, (wake, loaded, settings), leave).await });
+    cx.rt.spawn(async move { save_then(&w, &weak, draft, leave).await });
 }
 
-async fn save_then(
-    w: &molt_engine::WalletHandle,
-    weak: &slint::Weak<AppWindow>,
-    (wake, loaded, settings): (String, Loaded, molt_core::SessionSettings),
-    leave: Option<molt_core::Screen>,
-) {
-    match save_draft(w, wake, &loaded, settings).await {
+async fn save_then(w: &molt_engine::WalletHandle, weak: &slint::Weak<AppWindow>, draft: Draft, leave: Option<molt_core::Screen>) {
+    match save_draft(w, &draft).await {
         Ok(()) => {
             if let Some(screen) = leave {
                 let _ = w.execute(Command::Navigate { screen }).await;
