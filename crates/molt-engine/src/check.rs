@@ -56,13 +56,14 @@ enum About {
 pub(crate) struct Channels(HashMap<ChannelRef, (bool, bool)>);
 
 impl Channels {
-    /// Whether what is said in `channel` may quote a client, and whether it
-    /// is withheld.
+    /// Whether what is said in `channel` may quote a client or a partner, and
+    /// whether it is withheld.
     pub(crate) fn of(&mut self, st: &State, channel: &ChannelRef) -> (bool, bool) {
         if let Some(known) = self.0.get(channel) {
             return *known;
         }
-        let found = (!matches!(st.talks_of(channel), About::Nothing), st.withholds_channel(channel));
+        let quotes = !matches!(st.talks_of(channel), About::Nothing) || st.is_on_partner(channel);
+        let found = (quotes, st.withholds_channel(channel));
         self.0.insert(channel.clone(), found);
         found
     }
@@ -132,6 +133,16 @@ impl State {
                 },
             },
         }
+    }
+
+    /// The discussion of a Diplomacy vote, or of one nobody here knows.
+    fn is_on_partner(&self, channel: &ChannelRef) -> bool {
+        let ChannelRef::Patch { id: ProposalId(id) } = channel else { return false };
+        if let Some(p) = self.proposals.get(id) {
+            return p.surface == Surface::Diplomacy;
+        }
+        let elsewhere = || self.chain.applied.iter().any(|(s, list)| *s != Surface::Diplomacy && list.iter().any(|(pid, _)| *pid == Some(*id)));
+        !self.chain.diplomacy.group.is_empty() && !elsewhere()
     }
 
     /// The vote on a file that card `id` is, open or decided.

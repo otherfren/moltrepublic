@@ -292,17 +292,21 @@ released like a message (1.4).
 - **Only what is known is advised.** Ending a connection because the partner cannot
   learn of our new key is advised only at `checked`: `done`. That needs, since this
   seat started or was five minutes without a relay: the lists of min(m, n-1)
-  others, with every difference here or asked for six times in vain; a level chain
+  others, a new one each, with every difference here or asked for six times in vain; a level chain
   (one seat's claim of a longer one counts for ten minutes); a final key block; and
   a key store that is read and up to date. Until then it is `running`, and a message
   is refused as "store behind". It ends by itself, also with a record nobody gives,
   though that can take an hour or two; a seat alone stays at `running`.
 - **What a seat cannot know is `unknown`.** It lacks its share of the key the partner
-  knows and did not see a block take it: restored on another device, a lost store,
-  or a restart after a branch choice. The others may still hold theirs. The same
+  knows and did not see the chain take it from all (given up as compromised, or not on
+  the chosen branch): restored on another device, a lost store, a restart since, or it
+  gave the share up as no contact here seemed to need it. The others may still hold
+  theirs. The same
   for a partner that has not answered here, asked before the oldest key the chain
-  names: its answer to an older key is taken in nowhere any more. And where the
-  store has no room for the rest.
+  names: its answer to an older key is taken in nowhere any more. After a change of
+  that contact the block that made it says when it was asked; once a checkpoint has cut
+  that away, it stays `unknown`. And where the store has no room for the rest: that
+  outranks "in vain".
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.

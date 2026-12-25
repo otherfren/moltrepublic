@@ -7,7 +7,7 @@ use molt_core::diplomacy::{ContactState, ContactView, StateCheck};
 use molt_core::Reply;
 use serde_json::json;
 
-use super::contact_tests::{connected, Dao};
+use super::contact_tests::{connect, connected, Dao};
 use super::drive_tests::runtime;
 use super::message_tests::{say, talk};
 use super::rekey_tests::{renew, verify};
@@ -221,29 +221,120 @@ fn an_unread_key_store_compares_nothing() {
 }
 
 /// Only a connection from before the keys this seat knows may have been
-/// answered without it.
+/// answered without it, whatever was changed of it since.
 #[test]
 fn a_new_contact_of_a_restored_seat_is_certain() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, _b) = connected();
-    let ask = |a: &mut Dao, n: u8| {
+    let ask = |a: &mut Dao, n: u8, rev: u32| {
         let hex = |k: u8| format!("{k:02x}{n:062x}");
-        a.decide(json!({ "op": "contact", "peer": format!("{n:016x}"), "rev": 1, "pk": hex(1), "name": "P", "nonce": hex(2), "relays": ["ws://relay.example"] }));
+        let name = format!("P{rev}");
+        a.decide(json!({ "op": "contact", "peer": format!("{n:016x}"), "rev": rev, "pk": hex(1), "name": name, "nonce": hex(2), "relays": ["ws://relay.example"] }));
         a.pass(60);
     };
-    ask(&mut a, 1);
+    ask(&mut a, 1, 1);
     renew(&mut a, 2);
     renew(&mut a, 3);
     a.d.new_device(2);
     a.pass(600);
-    ask(&mut a, 2);
+    ask(&mut a, 2, 1);
     a.pass(7_000);
-    let of = |i: usize, n: u8| match a.d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
+    let of = |a: &Dao, i: usize, n: u8| match a.d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
         Reply::DiplomacyContacts(v) => v.contacts.iter().find(|c| c.peer == format!("{n:016x}")).map(|c| (c.state, c.checked)),
         other => panic!("{other:?}"),
     };
-    assert_eq!(of(2, 1), Some((ContactState::WaitingPartner, StateCheck::Unknown)));
-    assert_eq!(of(2, 2), Some((ContactState::WaitingPartner, StateCheck::Done)));
-    assert_eq!([of(0, 1), of(0, 2)], [Some((ContactState::WaitingPartner, StateCheck::Done)); 2], "it was here all along");
+    let waits = |checked| Some((ContactState::WaitingPartner, checked));
+    for edited in [false, true] {
+        if edited {
+            ask(&mut a, 1, 2);
+            ask(&mut a, 2, 2);
+            a.pass(1_000);
+        }
+        assert_eq!(of(&a, 2, 1), waits(StateCheck::Unknown), "{edited}");
+        assert_eq!(of(&a, 2, 2), waits(StateCheck::Done), "{edited}");
+        assert_eq!([of(&a, 0, 1), of(&a, 0, 2)], [waits(StateCheck::Done); 2], "{edited}: it was here all along");
+    }
+}
+
+/// A seat that missed the partner's answer gives its share of the old key up
+/// with the renewal. The others hold theirs and tell the partner.
+#[test]
+fn a_share_given_up_too_early_is_no_lost_connection() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    a.pass(1_000);
+    a.d.lossy = vec![2];
+    connect(&mut a, &mut b);
+    talk(&mut a, &mut b, 6);
+    assert_eq!((contact_at(&a, 0).state, contact_at(&a, 2).state), (ContactState::Active, ContactState::WaitingPartner));
+    renew(&mut a, 2);
+    assert_eq!((a.d.slots()[0].len(), &a.d.slots()[2]), (2, &vec![(2, true)]), "it gave its share up");
+    a.d.lossy.clear();
+    let seen = watch(&mut a, 7_000);
+    ends_nothing(&seen);
+    assert_eq!(seen.last(), Some(&(ContactState::Active, StateCheck::Unknown)));
+    assert_eq!(said_of(&a, 0), (ContactState::Active, StateCheck::Done));
+}
+
+/// What the others said before the outage, once more.
+#[test]
+fn a_repeated_list_restores_no_certainty() {
+    use molt_core::ext_store::Book;
+    use molt_net::ext_frames::summary_frames;
+    let rt = runtime();
+    let _guard = rt.enter();
+    for outage in [600, 5_000] {
+        let (mut a, mut b) = connected();
+        talk(&mut a, &mut b, 2);
+        a.pass(1_000);
+        assert_eq!(contact_at(&a, 2).checked, StateCheck::Done);
+        let lists: Vec<_> = (0..2)
+            .map(|i| {
+                let shelf = &a.d.seats[i].0.dip.ext.open.as_ref().expect("open").shelf;
+                summary_frames(Book::Diplomacy, shelf.meta.gen, &shelf.rows()).expect("frames")
+            })
+            .collect();
+        a.d.away = vec![0, 1];
+        a.d.seats[2].0.dao.deaf = true;
+        watch(&mut a, outage);
+        a.d.seats[2].0.dao.deaf = false;
+        for _ in 0..20 {
+            a.d.now += 10;
+            for (from, frames) in ["a", "b"].iter().zip(&lists) {
+                let (now, st) = (a.d.now, &mut a.d.seats[2].0);
+                crate::chain::membership_tests::heard(st, from, now, now);
+                st.chain.head_reports += 1;
+                st.chain.peer_head_n.insert((*from).to_string(), st.chain.head_reports);
+                for f in frames {
+                    st.cmd_net_ext_frame(from, f).expect("ack");
+                }
+            }
+            a.d.beat();
+            assert_eq!(contact_at(&a, 2).checked, StateCheck::Running, "{outage}");
+        }
+        a.d.away.clear();
+        assert_eq!(watch(&mut a, 1_000).last().map(|s| s.1), Some(StateCheck::Done));
+    }
+}
+
+/// The same while a record is missing: it is asked for once the claim is old.
+#[test]
+fn a_lone_claim_does_not_keep_a_record_away() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.pass(1_000);
+    let head = a.d.b.blocks.last().expect("tip").height;
+    a.d.seats[2].0.chain.peer_heights.extend([("b".to_string(), head + 3)]);
+    say(&mut b, "Hello");
+    a.d.lossy = vec![2];
+    talk(&mut a, &mut b, 2);
+    a.d.lossy.clear();
+    let has = |a: &Dao| a.d.seats[2].0.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
+    assert_eq!(has(&a), 0);
+    let seen = watch(&mut a, 3_000);
+    assert_eq!((has(&a), seen.last().map(|s| s.1)), (1, Some(StateCheck::Done)));
 }
