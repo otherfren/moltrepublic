@@ -26,6 +26,7 @@ use molt_net::ext_frames::{
 use molt_storage::StorageError;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use tokio::sync::oneshot;
 
 use self::consulate::{refusal, Consulate, Life};
 use self::outbox::{Outbox, OUTBOX_MAX};
@@ -204,6 +205,9 @@ pub(crate) struct Open<B: Rules = Consulate> {
     summary_step: Option<u64>,
     /// Frames of the item being sent.
     tx: VecDeque<Vec<u8>>,
+    /// The question that item is, and those that wait to hear of a relay.
+    question: Option<u64>,
+    asked: Vec<(u64, oneshot::Receiver<()>)>,
     /// The head the roots were judged on.
     head: Option<String>,
     pub(crate) swept_at: u64,
@@ -254,6 +258,8 @@ impl<B: Rules> Open<B> {
             writing: None,
             summary_step: None,
             tx: VecDeque::new(),
+            question: None,
+            asked: Vec::new(),
             head: None,
             swept_at: 0,
             beat_at: 0,
@@ -383,6 +389,19 @@ pub(crate) struct ExtRuntime<B: Rules = Consulate> {
     /// The chain wants the relays.
     #[cfg(test)]
     pub(crate) congested: bool,
+    /// What becomes of a frame; `None`: all are taken.
+    #[cfg(test)]
+    pub(crate) fate: Option<fn(&[u8]) -> Fate>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fate {
+    Taken,
+    /// No relay took it.
+    Refused,
+    /// It went with its transport, which counted nothing.
+    Dropped,
 }
 
 impl<B: Rules> ExtRuntime<B> {
@@ -406,6 +425,8 @@ impl<B: Rules> Default for ExtRuntime<B> {
             failed: 0,
             #[cfg(test)]
             congested: false,
+            #[cfg(test)]
+            fate: None,
         }
     }
 }
@@ -553,6 +574,7 @@ impl State {
                 o.heard.clear();
             }
             o.beat_at = now;
+            Self::ext_asked(o, now);
             st.ext_sweep(o, now);
             B::swept(st, o, now);
             st.ext_settle(o, now);
@@ -560,6 +582,21 @@ impl State {
             st.ext_plan_summary(o, now);
         });
         true
+    }
+
+    /// Hears what became of this seat's questions. One asked while the disk
+    /// takes nothing was not: its answer would be turned away.
+    fn ext_asked<B: Rules>(o: &mut Open<B>, now: u64) {
+        Self::ext_written(o, false);
+        let Open { asked, sync, write_failed, .. } = o;
+        asked.retain_mut(|(question, taken)| {
+            let took = match taken.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => return true,
+                done => done.is_ok(),
+            };
+            sync.asked(*question, took && !*write_failed, now);
+            false
+        });
     }
 
     /// The last write of the store failed: it takes nothing now.
@@ -773,7 +810,6 @@ impl State {
                 // nobody else tells of what was lost
                 o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now));
             }
-            o.sync.unheard(now);
             o.failed = failed;
         }
         if now < o.paced_at {
@@ -794,13 +830,25 @@ impl State {
         self.group_net.as_ref().map_or(0, |g| g.handle.control_room().saturating_sub(QUEUE_RESERVE).min(g.handle.bulk_room()))
     }
 
-    fn ext_publish<B: Rules>(&mut self, frame: Vec<u8>) -> bool {
+    /// `None`: not queued. Else who hears once a relay took it.
+    fn ext_publish<B: Rules>(&mut self, frame: Vec<u8>) -> Option<oneshot::Receiver<()>> {
         #[cfg(test)]
-        if let Some(sent) = B::runtime_mut(self).sent.as_mut() {
-            sent.push(frame);
-            return true;
+        {
+            let rt = B::runtime_mut(self);
+            if let Some(sent) = rt.sent.as_mut() {
+                let (taken, hears) = oneshot::channel();
+                match rt.fate.map_or(Fate::Taken, |f| f(&frame)) {
+                    Fate::Taken => {
+                        sent.push(frame);
+                        let _ = taken.send(());
+                    }
+                    Fate::Refused => rt.failed += 1,
+                    Fate::Dropped => {}
+                }
+                return Some(hears);
+            }
         }
-        self.group_net.as_ref().is_some_and(|g| g.handle.publish_bulk(frame))
+        self.group_net.as_ref()?.handle.publish_bulk(frame)
     }
 
     /// Sends the beat's frames. The books share one budget and take turns
@@ -835,14 +883,13 @@ impl State {
                 return false;
             }
             let Some(frame) = o.tx.front().cloned() else { return false };
-            let sent = st.ext_publish::<B>(frame);
-            if sent {
-                o.tx.pop_front();
-                o.sent_at = now;
-            } else {
-                o.sync.unheard(now);
+            let Some(hears) = st.ext_publish::<B>(frame) else { return false };
+            o.tx.pop_front();
+            o.sent_at = now;
+            if let Some(question) = o.question.take() {
+                o.asked.push((question, hears));
             }
-            sent
+            true
         })
         .unwrap_or(false)
     }
@@ -878,21 +925,23 @@ impl State {
     }
 
     fn ext_next_want<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
-        // keys and epochs come with the chain
-        if B::chain_waits(self, o) {
+        // keys and epochs come with the chain, and no answer could be kept
+        if B::chain_waits(self, o) || o.write_failed {
             return false;
         }
         let shelf = &o.shelf;
         let records = |id: &Hash| shelf.root(id).map_or(0, |e| e.records().count());
         let full = &o.full;
-        let ids =
-            o.sync.next_want(now, WANT_IDS_MAX, records, WANT_HELD_MAX, |id, from| full.contains_key(&(*id, from.to_string())));
-        if ids.is_empty() {
-            return false;
-        }
+        let next = o.sync.next_want(now, WANT_IDS_MAX, records, WANT_HELD_MAX, |id, from| full.contains_key(&(*id, from.to_string())));
+        let Some((question, ids)) = next else { return false };
         let held: BTreeSet<Hash> = ids.iter().flat_map(|id| o.held_of(id)).take(WANT_HELD_MAX).collect();
-        o.tx.extend(want_frame(B::BOOK, &ids, &held).ok());
-        !o.tx.is_empty()
+        let Ok(frame) = want_frame(B::BOOK, &ids, &held) else {
+            o.sync.asked(question, false, now);
+            return false;
+        };
+        o.tx.push_back(frame);
+        o.question = Some(question);
+        true
     }
 
     fn ext_next_summary<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
