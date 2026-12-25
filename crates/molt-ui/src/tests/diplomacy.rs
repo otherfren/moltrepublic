@@ -69,6 +69,8 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         limit_ours: None,
         limit_theirs: None,
         relays: vec!["wss://relay.example".to_string()],
+        cards: vec![CardRelays { fingerprint: fingerprint(&hex(2)), common: vec!["wss://relay.example".to_string()], others: OtherRelays::default() }],
+        vote: None,
         external: Some(outside(name)),
     }
 }
@@ -80,12 +82,14 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
         fingerprint: fingerprint(&hex(3)),
         our_fingerprint: None,
         common: vec!["wss://relay.example".to_string()],
+        others: OtherRelays::default(),
+        vote: None,
         external: outside(name),
     }
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], card: true, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.
@@ -289,6 +293,28 @@ fn every_vote_has_a_title_in_both_languages() {
     assert_eq!(op_title(0, &serde_json::json!({"op": "set_name", "value": "a"}), &group), None);
     let (off, bad) = op_notes(0, &all[6], &group);
     assert!(bad && off == "Undelivered messages are cancelled");
+}
+
+/// What the vote changes, not only what it leaves.
+#[test]
+fn a_contact_vote_names_what_it_changes() {
+    let (one, two, three) = ("wss://one.example", "wss://two.example", "wss://three.example");
+    let op = |rev, pk, name: &str, relays: &[&str]| {
+        let mut v = contact_op(PEER, rev, pk, name);
+        v["relays"] = serde_json::json!(relays);
+        v
+    };
+    let group = vec![(1, op(1, 2, "Harbour", &[one, two]))];
+    let notes = |lang, v: &Value| op_notes(lang, v, &group);
+    assert_eq!(notes(0, &op(2, 2, "Tower", &[one, two])), ("Name: Harbour → Tower".to_string(), false));
+    let moved = op(2, 2, "Harbour", &[two, three]);
+    assert_eq!(notes(0, &moved), (format!("Relay added: {three}\nRelay removed: {one}"), false));
+    assert_eq!(notes(1, &moved), (format!("Relay hinzugefügt: {three}\nRelay entfernt: {one}"), false));
+    let (key, bad) = notes(0, &op(2, 3, "Harbour", &[two]));
+    assert!(bad && key.ends_with(&format!("\nRelay removed: {one}\nRelays: {two}")), "{key}");
+    assert_eq!(op_notes(0, &op(1, 2, "Harbour", &[one, two]), &[]), (format!("Relays: {one}, {two}"), false));
+    // only their order
+    assert_eq!(notes(0, &op(2, 2, "Harbour", &[two, one])), (format!("Relays: {two}, {one}"), false));
 }
 
 /// The Consulate's switch has the same payload.
