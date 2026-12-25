@@ -338,7 +338,7 @@ mod on_screen {
         assert_eq!(g.get_selected().as_str(), hex(1));
         land(&ui, Views { list: Some(page(vec![m.clone()], 0, 1)), item: Some(Ok(m)), unread: Some(Default::default()) });
         assert_eq!(Handle::find_by_accessible_label(&ui, text).count(), 2, "list and details, as written");
-        assert_eq!(Handle::find_by_accessible_label(&ui, "From outside - not verified").count(), 2, "row and details");
+        assert_eq!(Handle::find_by_accessible_label(&ui, "External content").count(), 2, "row and details");
         assert_eq!(g.get_unread().as_str(), "");
     }
 
@@ -1020,7 +1020,7 @@ let word = g.get_item().state;
     fn a_draft_is_marked_as_from_outside() {
         let (ui, _shown) = screen("contacts", 0);
         press(&ui, true, "Lighthouse");
-        assert_eq!(Handle::find_by_accessible_label(&ui, "From outside - not verified").count(), 2, "row and details");
+        assert_eq!(Handle::find_by_accessible_label(&ui, "External content").count(), 2, "row and details");
         assert!(any(&ui, |l| l == "Calls itself Lighthouse\nwe trade"));
         press(&ui, false, "Propose contact");
         assert_eq!(ui.global::<Diplomacy>().get_form(), 2);
@@ -1183,7 +1183,7 @@ let word = g.get_item().state;
         let (ui, _shown) = screen("inbox", 1);
         ui.global::<Diplomacy>().invoke_select(hex(1).into());
         land(&ui, with_item(mail(0, 0), inbound(1, "a")));
-        for want in ["Eingang", "Neue Nachricht", "Empfangen", "Antwort vorschlagen", "Verlauf", "Von außen - ungeprüft"] {
+        for want in ["Eingang", "Neue Nachricht", "Empfangen", "Antwort vorschlagen", "Verlauf", "Externer Inhalt"] {
             assert!(shown(&ui, want), "{want}");
         }
         assert!(!any(&ui, move |l| english.contains(&l)));

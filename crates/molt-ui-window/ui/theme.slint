@@ -2634,6 +2634,24 @@ export global Strings {
     in property <string> cs-off-short;
     in property <string> cs-off;
     in property <string> cs-switch-on;
+    in property <string> cs-seen-note;
+    in property <string> cs-ck-off;
+    in property <string> cs-choose;
+    in property <string> cs-changed;
+    in property <string> cs-none-mine;
+    in property <string> cs-none-closed;
+    in property <string> cs-none-key;
+    in property <string> cs-none-yet;
+    in property <string> cs-manage-keys;
+    in property <string> cs-no-send-key;
+    in property <string> cm-loading;
+    in property <string> cm-failed;
+    in property <string> cm-stale;
+    in property <string> cm-retry;
+    in property <string> cm-behind;
+    in property <string> cm-no-hits;
+    in property <string> cm-reset;
+    in property <string> cm-propose;
     in property <string> cs-since;
     in property <string> cs-t-key-new;
     in property <string> cs-t-key;
@@ -3149,7 +3167,7 @@ export struct ConsulateRow {
     tone: int, // 0 quiet · 1 waits · 2 running · 3 good · 4 bad
     note: string, // a withdrawal, a revision
     vote-missing: bool,
-    check: string, // how the text stands with the check, "" = none
+    check: string, // the check and what agents see, "" = none
     unseen: bool, // this seat's agent does not get the text
     may-release: bool, // rejected or failed: the member's word is asked
     may-check-again: bool, // likewise, while the request is open
@@ -3175,9 +3193,18 @@ export global Consulate {
     in-out property <bool> offered;
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
-    in-out property <bool> loaded;
     in-out property <bool> synced: true;
     in-out property <bool> unreachable;
+    // ---- what is not here, and why ----
+    in-out property <bool> listed; // the list has come once
+    in-out property <bool> keyed; // so have the keys
+    // 0 has rows · 1 loading · 2 failed · 3 behind · 4 no hits · 5 nothing for me · 6 none closed · 7 no key · 8 none yet
+    in-out property <int> empty: 1;
+    in-out property <bool> stale; // the rows are of an earlier read
+    in-out property <bool> item-failed;
+    in-out property <bool> keys-failed;
+    in-out property <string> send-note; // why a message cannot go, or waits
+    in-out property <string> act-note; // the same on a request
 
     // ---- the list: what is asked for ----
     in-out property <int> filter; // 0 all · 1 waiting · 2 discussion · 3 done · 4 discarded · 5 ended
@@ -3226,6 +3253,7 @@ export global Consulate {
     in-out property <bool> version-hidden-chars;
     in-out property <bool> version-loading;
     in-out property <[ProposalRow]> cards;
+    in-out property <bool> votes-rest; // other cards just took their place
     in-out property <bool> preview;
     in-out property <string> sees;
     in-out property <string> sees-text;
@@ -3266,6 +3294,9 @@ export global Consulate {
 
     callback refresh();
     callback asked(); // the filter, the search or the order changed
+    callback reset(); // no search, no filter
+    callback retry(); // read again
+    callback manage-keys();
     callback tile(int);
     callback sort-by(string);
     callback turn(int);

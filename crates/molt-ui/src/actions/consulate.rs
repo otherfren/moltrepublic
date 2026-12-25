@@ -9,12 +9,12 @@ use molt_core::consulate::{KeyLimits, Limits, ModeValue};
 use molt_core::ext_store::{Book, Role};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 use crate::app::Ctx;
 use crate::consulate::{
-    asks_member, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
-    ConsulateUi, Views,
+    asks_member, Empty, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
+    ConsulateUi, Failed, Views,
 };
 use crate::i18n::error_toast;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -22,6 +22,8 @@ use crate::surfaces::{to_proposal_row, SurfacesBundle};
 use crate::{AppWindow, Consulate, Strings};
 
 const HOUR: u32 = 3_600;
+/// The second click of a pair must not reach the vote that moved up.
+const VOTES_REST: std::time::Duration = std::time::Duration::from_millis(500);
 
 thread_local! {
     static STATE: RefCell<ConsulateUi> = RefCell::new(ConsulateUi::default());
@@ -86,10 +88,19 @@ fn reset(ui: &AppWindow) {
 /// Re-render the global from the state.
 pub(crate) fn render(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
+    let mut rest = false;
     with(|st| {
         let l = st.lex();
         g.set_mode(mode_index(st.mode));
-        g.set_loaded(st.list.is_some() && st.keys.is_some());
+        let empty = st.empty();
+        g.set_empty(empty as i32);
+        g.set_listed(st.list.is_some());
+        g.set_keyed(st.keys.is_some());
+        g.set_stale(st.stale());
+        g.set_item_failed(st.failed.item && st.item.is_none());
+        g.set_keys_failed(st.failed.keys);
+        g.set_send_note(st.send_note().into());
+        g.set_act_note(st.act_note().into());
         g.set_synced(st.synced());
         g.set_unreachable(st.reachable < st.threshold);
         let tiles = st.list.as_ref().map(|v| v.tiles).unwrap_or_default();
@@ -98,7 +109,8 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_discussion(n(tiles.discussion));
         g.set_done(n(tiles.done));
         g.set_discarded(n(tiles.discarded));
-        let rows = st.list.iter().flat_map(|v| &v.rows).map(|r| row(&l, r, st.threshold)).collect();
+        let shown = st.list.iter().filter(|_| empty == Empty::No);
+        let rows = shown.flat_map(|v| &v.rows).map(|r| row(&l, r, st.threshold)).collect();
         sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
         g.set_page(st.list.as_ref().map_or(1, |v| n(v.page).saturating_add(1)));
         g.set_pages(st.list.as_ref().map_or(1, |v| n(v.pages)));
@@ -130,16 +142,26 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_version_loading(v.loading);
         g.set_version_prev(v.older);
         g.set_version_next(v.newer);
-        let cards = st.cards().iter().map(to_proposal_row).collect();
-        sync_model(&g.get_cards(), cards, proposal_row_eq, |m| g.set_cards(m));
+        let cards: Vec<_> = st.cards().iter().map(to_proposal_row).collect();
+        let by_hand = std::mem::take(&mut st.by_hand);
+        if replaced(&g.get_cards(), &cards, |c| c.id) {
+            rest = !by_hand && g.get_cards().row_count() > 0;
+            g.set_cards(slint::ModelRc::new(slint::VecModel::from(cards)));
+        } else {
+            sync_model(&g.get_cards(), cards, proposal_row_eq, |m| g.set_cards(m));
+        }
         let (sees, text, json) = st.sees();
         g.set_sees(sees.into());
         g.set_sees_text(text.into());
         g.set_sees_json(json.into());
         g.set_sees_hidden_chars(st.sees_hides());
 
-        let keys = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k)).collect();
-        sync_rows(&g.get_keys(), keys, |m| g.set_keys(m));
+        let keys: Vec<_> = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k)).collect();
+        if replaced(&g.get_keys(), &keys, |k| k.id.clone()) {
+            g.set_keys(slint::ModelRc::new(slint::VecModel::from(keys)));
+        } else {
+            sync_rows(&g.get_keys(), keys, |m| g.set_keys(m));
+        }
         let revoked = st.keys.as_ref().map_or(0, |k| k.revoked.len());
         g.set_revoked(if revoked == 0 { "".into() } else { l.cs_revoked_n.replacen("{}", &revoked.to_string(), 1).into() });
         g.set_dao_limits(st.keys.as_ref().map(|k| dao_limits(&l, k)).unwrap_or_default().into());
@@ -149,6 +171,33 @@ pub(crate) fn render(ui: &AppWindow) {
             st.send_ids = known.iter().map(|k| k.key.clone()).collect();
             let names: Vec<String> = known.iter().map(|k| format!("{} · {}", k.key.get(..4).unwrap_or(&k.key), key_name(k))).collect();
             sync_strings(&g.get_send_keys(), &names, |m| g.set_send_keys(m));
+        }
+    });
+    if rest {
+        rest_votes(ui);
+    }
+    let asked = g.get_release_ask();
+    if !asked.is_empty() && undecided().as_deref() != Some(asked.as_str()) {
+        g.set_release_ask("".into());
+        ui.invoke_show_toast_error(ui.global::<Strings>().get_cs_changed());
+    }
+}
+
+/// Whether other things stand in the model than before. Patched in place, a
+/// button pressed on one of them would be released on another.
+fn replaced<T: 'static, K: PartialEq>(old: &slint::ModelRc<T>, new: &[T], id: impl Fn(&T) -> K) -> bool {
+    old.row_count() != new.len() || old.iter().zip(new).any(|(a, b)| id(&a) != id(b))
+}
+
+fn rest_votes(ui: &AppWindow) {
+    thread_local!(static REST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let this = REST.get().wrapping_add(1);
+    REST.set(this);
+    ui.global::<Consulate>().set_votes_rest(true);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(VOTES_REST, move || {
+        if let Some(ui) = weak.upgrade().filter(|_| REST.get() == this) {
+            ui.global::<Consulate>().set_votes_rest(false);
         }
     });
 }
@@ -173,20 +222,25 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
         Ok(Reply::ConsulateList(v)) => Some(*v),
         _ => None,
     };
+    let mut failed = Failed { list: list.is_none(), ..Failed::default() };
     let item = if a.selected.is_empty() {
         None
     } else {
         match w.execute(Command::ConsulateRead { id: a.selected.clone() }).await {
             Ok(Reply::ConsulateItem(v)) => Some(Ok(*v)),
             Err(e) if is_gone(&e) => Some(Err(())),
-            _ => None,
+            _ => {
+                failed.item = true;
+                None
+            }
         }
     };
     let keys = match w.execute(Command::ConsulateKeys).await {
         Ok(Reply::ConsulateKeys(v)) => Some(*v),
         _ => None,
     };
-    Views { list, item, keys }
+    failed.keys = keys.is_none();
+    Views { list, item, keys, failed }
 }
 
 /// The filter row changed: the first page of the new question.
@@ -213,6 +267,24 @@ pub(crate) fn asked(ui: &AppWindow) {
     g.invoke_refresh();
 }
 
+/// Everything again, in the order it was sorted.
+pub(crate) fn reset_filters(ui: &AppWindow) {
+    let g = ui.global::<Consulate>();
+    g.set_search("".into());
+    g.set_filter(0);
+    g.set_key_index(0);
+    g.set_way(0);
+    g.set_my_vote(false);
+    asked(ui);
+}
+
+/// Ask again after a read that failed.
+fn retry(ui: &AppWindow) {
+    with(|st| st.failed = Failed::default());
+    render(ui);
+    ui.global::<Consulate>().invoke_refresh();
+}
+
 /// Turn the page by `by`.
 pub(crate) fn turn(ui: &AppWindow, by: i32) {
     let moved = with(|st| {
@@ -232,6 +304,7 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
     let changed = with(|st| {
         let changed = st.selected != id;
         st.select(id);
+        st.by_hand = changed;
         changed
     });
     if !changed {
@@ -286,6 +359,7 @@ pub(crate) fn write(ui: &AppWindow, kind: i32) {
     g.set_compose_title(match kind {
         1 => s.get_cs_propose_answer(),
         2 => s.get_cs_propose_approach(),
+        4 => s.get_cs_discard(),
         _ => s.get_cs_new_message(),
     });
     g.set_compose_about(if kind == 3 { "".into() } else { short(&id).into() });
@@ -518,6 +592,9 @@ pub(crate) fn wire_local(ui: &AppWindow) {
         }
     }
     g.on_asked(on(ui, asked));
+    g.on_reset(on(ui, reset_filters));
+    g.on_retry(on(ui, retry));
+    g.on_manage_keys(on(ui, |ui| ui.invoke_select_view("consulate".into(), "keys".into())));
     g.on_back(on(ui, back));
     g.on_follow_up(on(ui, follow_up));
     g.on_close_compose(on(ui, |ui| {
@@ -576,7 +653,10 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_version(move |by| {
         if let Some(ui) = weak.upgrade() {
-            with(|st| st.step_version(by));
+            with(|st| {
+                st.step_version(by);
+                st.by_hand = true;
+            });
             render(&ui);
         }
     });
