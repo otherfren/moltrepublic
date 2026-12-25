@@ -18,10 +18,8 @@ use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, SurfacesBundle};
-use crate::{AppWindow, Diplomacy, DiplomacyTalk, Strings, Theme};
+use crate::{AppWindow, Diplomacy, DiplomacyTalk, Strings};
 
-/// A list row's height, as `diplomacy.slint` draws it.
-const ROW: f32 = 32.0;
 
 thread_local! {
     static STATE: RefCell<DiplomacyUi> = RefCell::new(DiplomacyUi::default());
@@ -384,7 +382,7 @@ fn height(ui: &AppWindow, rows: usize) -> f32 {
     // no list has 2^24 rows
     #[allow(clippy::cast_precision_loss)]
     let rows = rows as f32;
-    rows * ROW * ui.global::<Theme>().get_ui_scale()
+    rows * ui.global::<Diplomacy>().get_row_h()
 }
 
 fn show_end(ui: &AppWindow) {
@@ -712,15 +710,17 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             13 => {
                 // `about`: "" = to whom is still open, a partner, or the message answered
                 let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| (m.peer.clone(), crate::diplomacy::start_of(m)));
-                let to = answered.as_ref().map(|(p, _)| p.as_str()).or(Some(about).filter(|a| !a.is_empty())).map(str::to_string);
+                // the filter names the partner, and so does being the only one
+                let named = || {
+                    let filter = st.spot().and_then(|s| s.query.peer.clone()).filter(|p| st.can_write(p));
+                    filter.or_else(|| st.recipients(None).0.into_iter().next().filter(|p| !p.is_empty()))
+                };
+                let to = answered.as_ref().map(|(p, _)| p.clone()).or(Some(about.to_string()).filter(|a| !a.is_empty())).or_else(named);
                 let (ids, names) = st.recipients(to.as_deref());
                 if ids.is_empty() {
                     return false;
                 }
-                let filter = st.spot().and_then(|s| s.query.peer.clone());
-                let at = ids.iter().position(|p| Some(p) == filter.as_ref()).unwrap_or(0);
                 sync_strings(&g.get_form_names(), &names, |m| g.set_form_names(m));
-                g.set_form_pick(i32::try_from(at).unwrap_or(0));
                 g.set_form_pick_first(ids.len() > 1);
                 g.set_form_fixed(to.is_some());
                 let name = if to.is_some() { names[0].as_str() } else { "" };

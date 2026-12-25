@@ -166,9 +166,10 @@ fn a_history_opens_at_its_message() {
     land(&ui, with_item(mail(100, 2), inbound(140, "text 140")));
     assert_eq!((g.get_page(), g.get_selected().as_str()), (3, hex(140).as_str()));
     let (top, room) = (-g.get_list_y(), g.get_list_room());
-    let row = 40.0 * 32.0;
-    assert!(room > 0.0 && top <= row && row + 32.0 <= top + room, "row at {row}, on screen {top} to {}", top + room);
-    assert!(top <= 50.0 * 32.0 - room + 1.0, "not past the end");
+    let h = g.get_row_h();
+    let row = 40.0 * h;
+    assert!(room > 0.0 && top <= row && row + h <= top + room, "row at {row}, on screen {top} to {}", top + room);
+    assert!(top <= 50.0 * h - room + 1.0, "not past the end");
 }
 
 #[test]
@@ -1157,7 +1158,7 @@ let word = g.get_item().state;
         let q = |ui: &AppWindow| { let _ = pane::ask(ui); pane::with(|st| st.spot().map(|s| s.query.clone()).expect("open")) };
         assert_eq!((q(&ui).page, q(&ui).oldest_first, q(&ui).peer.as_deref()), (usize::MAX, true, Some(PEER)));
         land(&ui, talk_page(50..90, 1, 2, 90));
-        let end = |n: f32| -(n * 32.0 - g.get_list_room());
+        let end = |n: f32| -(n * g.get_row_h() - g.get_list_room());
         assert!((g.get_list_y() - end(40.0)).abs() < 1.0, "{} {}", g.get_list_y(), end(40.0));
         land(&ui, talk_page(50..91, 1, 2, 91));
         assert!((g.get_list_y() - end(41.0)).abs() < 1.0 && !g.get_news());
@@ -1238,7 +1239,7 @@ let word = g.get_item().state;
 
     #[test]
     fn a_narrow_window_shows_list_and_conversation_in_turn() {
-        for (lang, back) in [(0, "‹ Back to list"), (1, "‹ Zurück zur Liste")] {
+        for (lang, back) in [(0, "‹ Conversations"), (1, "‹ Gespräche")] {
             let (ui, _shown) = screen_with("talks", lang, twins());
             let g = ui.global::<Diplomacy>();
             ui.window().set_size(slint::PhysicalSize::new(1000, 700));
@@ -1572,6 +1573,75 @@ let word = g.get_item().state;
             let right = e.absolute_position().x + e.size().width;
             assert!(right <= 1000.0, "{label} ends at {right}");
         }
+    }
+
+    /// The smallest window with large type: list and details in turn, and
+    /// nothing right of the edge or under another button.
+    #[test]
+    fn the_smallest_window_reaches_everything() {
+        let at = |ui: &AppWindow, l: &str| {
+            let e = Handle::find_by_accessible_label(ui, l).last().unwrap_or_else(|| panic!("{l}"));
+            let (p, s) = (e.absolute_position(), e.size());
+            assert!(p.x + s.width <= 990.0, "{l} ends at {}", p.x + s.width);
+            (p.y, p.y + s.height)
+        };
+        let small = |view: &str, f: Facts| {
+            let (ui, shown) = screen_with(view, 1, f);
+            ui.global::<crate::Theme>().set_fs_app(21.0);
+            ui.window().set_size(slint::PhysicalSize::new(990, 600));
+            settle();
+            (ui, shown)
+        };
+        let (ui, _shown) = small("inbox", known());
+        let g = ui.global::<Diplomacy>();
+        let mut m = inbound(1, "text 1");
+        m.reply_to = Some(hex(2));
+        land(&ui, mail(0, 0));
+        g.invoke_select(hex(1).into());
+        land(&ui, with_item(mail(0, 0), m));
+        for l in ["Antwort vorschlagen…", "Verlauf", "Original zeigen", "Nachricht vorschlagen…", "Neueste zuerst"] {
+            at(&ui, l);
+        }
+        assert!(!shown(&ui, "text 5"));
+        press(&ui, false, "‹ Nachrichten");
+        assert!(shown(&ui, "text 5") && g.get_selected().is_empty());
+        let (ui, _shown) = small("contacts", known());
+        press(&ui, true, "Harbour");
+        for l in ["Nachricht vorschlagen…", "Verbindung beenden…", "Größenlimit…"] {
+            at(&ui, l);
+        }
+        press(&ui, false, "‹ Partner");
+        assert!(ui.global::<Diplomacy>().get_chosen().is_empty());
+        ui.global::<Diplomacy>().set_tab(1);
+        settle();
+        assert!(at(&ui, "Nummer kopieren").1 <= at(&ui, "Schlüssel erneuern…").0);
+        let (ui, _shown) = small("inbox", facts(vec![], vec![], vec![profile()]));
+        land(&ui, Views { list: Some(MessagesView { total: 0, ..page(vec![], 0, 1) }), ..Views::default() });
+        at(&ui, "Link einlesen");
+    }
+
+    /// Tab reaches a row, Return opens it.
+    #[test]
+    fn a_row_is_opened_by_keyboard() {
+        let (ui, _shown) = screen("inbox", 0);
+        let g = ui.global::<Diplomacy>();
+        land(&ui, mail(0, 0));
+        let key = |k: slint::platform::Key| {
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: k.into() });
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: k.into() });
+            settle();
+        };
+        for _ in 0..200 {
+            if g.get_form() != 0 {
+                escape(&ui);
+            }
+            if !g.get_selected().is_empty() {
+                break;
+            }
+            key(slint::platform::Key::Tab);
+            key(slint::platform::Key::Return);
+        }
+        assert_ne!(g.get_selected().as_str(), "");
     }
 
     /// Header cells start where their columns do.

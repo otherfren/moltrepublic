@@ -300,7 +300,7 @@ impl Con {
             drawn.0.global::<Consulate>().invoke_select(r.id.as_str().into());
         }
         let list = ListView { synced: self.synced, ..listed(self.rows) };
-        cpane::land(&drawn.0, &cpane::ask(), crate::consulate::Views { list: Some(list), item: item.map(Ok), keys: Some(keys(f, self.keys)) });
+        cpane::land(&drawn.0, &cpane::ask(), crate::consulate::Views { list: Some(list), item: item.map(Ok), keys: Some(keys(f, self.keys)), ..Default::default() });
         settle();
         drawn
     }
@@ -425,7 +425,7 @@ fn letters(f: Frame, facts: Facts, which: &Which, at: Option<usize>, synced: boo
     let mut list = dp::page(rows, 0, 1);
     (list.total, list.synced) = (list.rows.len(), synced);
     let unread = Some([dp::hex(9)].into_iter().filter(|_| at.is_some()).collect());
-    dpane::land(&ui, &dpane::ask(), crate::diplomacy::Views { list: Some(list), item: item.map(Ok), unread });
+    dpane::land(&ui, &dpane::ask(&ui), crate::diplomacy::Views { list: Some(list), item: item.map(Ok), unread, ..Default::default() });
     settle();
     (ui, shown)
 }
@@ -438,6 +438,24 @@ fn partners(f: Frame, facts: Facts, pick: &str) -> Drawn {
     }
     settle();
     drawn
+}
+
+/// The conversations, one of them open at its end.
+fn talks(f: Frame, peer: &str) -> Drawn {
+    let mut facts = known(f);
+    let rows: Vec<_> = mail(f).into_iter().rev().collect();
+    for c in facts.book.iter_mut().flat_map(|b| &mut b.contacts) {
+        let last = rows.last().filter(|_| c.peer == dp::PEER).cloned();
+        c.talk = Some(TalkView { unread: usize::from(last.is_some()) * 2, last });
+    }
+    let (ui, shown) = window(f, "diplomacy", "talks", facts, &[], |_| {});
+    if !peer.is_empty() {
+        ui.global::<Diplomacy>().invoke_open_talk(peer.into());
+        let list = dp::page(rows, 0, 1);
+        dpane::land(&ui, &dpane::ask(&ui), crate::diplomacy::Views { list: Some(list), ..Default::default() });
+    }
+    settle();
+    (ui, shown)
 }
 
 fn our_dao(f: Frame, facts: Facts) -> Drawn {
@@ -544,6 +562,8 @@ fn scenes() -> Vec<Scene> {
         ("diplomacy-active-outbox", |f| letters(f, known(f), &Which::Out, Some(0), true, &[], |_| {})),
         ("diplomacy-active-outbox-late", |f| letters(f, known(f), &Which::Out, Some(2), true, &[], |_| {})),
         ("diplomacy-active-history", |f| letters(f, known(f), &Which::Both, Some(0), true, &[], |_| {})),
+        ("diplomacy-talks", |f| talks(f, "")),
+        ("diplomacy-talk", |f| talks(f, dp::PEER)),
         ("diplomacy-active-votes", |f| {
             let mut facts = known(f);
             facts.said.insert(61, crate::diplomacy::Said {

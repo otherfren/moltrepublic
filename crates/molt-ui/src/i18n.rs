@@ -2700,6 +2700,9 @@ lexicon! {
     dp_check_body: "The partner does not know our new key: nothing reaches it. This proposes to end the connection. Unsent messages are cancelled. Then connect anew with a new link.", "Der Partner kennt unseren neuen Schlüssel nicht: nichts erreicht ihn. Das schlägt vor, die Verbindung zu beenden. Nicht gesendete Nachrichten werden abgebrochen. Danach mit neuem Link neu verbinden.";
     dp_end_propose: "Propose to end it", "Trennung vorschlagen";
     dp_anew: "Connect anew with a new link", "Mit neuem Link neu verbinden";
+    dp_to_mails: "Messages", "Nachrichten";
+    dp_to_partners: "Partners", "Partner";
+    dp_link_copy: "Copy link", "Link kopieren";
     dp_none_got: "No message received yet", "Noch keine Nachricht eingegangen";
     dp_none_sent: "No message sent yet", "Noch keine Nachricht gesendet";
     dp_no_talk: "No messages here", "Keine Nachrichten hier";

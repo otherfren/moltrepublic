@@ -2869,6 +2869,9 @@ export global Strings {
     in property <string> dp-check-body;
     in property <string> dp-end-propose;
     in property <string> dp-anew;
+    in property <string> dp-to-mails;
+    in property <string> dp-to-partners;
+    in property <string> dp-link-copy;
     in property <string> dp-none-got;
     in property <string> dp-none-sent;
     in property <string> dp-no-talk;
@@ -3441,6 +3444,8 @@ export global Diplomacy {
     in-out property <int> pages: 1;
     in-out property <string> range;
     in-out property <length> list-y;
+    in-out property <bool> tight; // three buttons do not fit beside each other
+    in-out property <length> row-h: 32px; // a row of it
     in-out property <length> list-room; // the list's height on screen
     in-out property <length> detail-y;
     in-out property <float> split: 0.45;

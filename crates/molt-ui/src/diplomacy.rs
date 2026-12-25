@@ -539,7 +539,7 @@ pub(crate) fn contact_word(l: &Lexicon, s: ContactState) -> (&'static str, i32) 
         ContactState::WaitingPartner => (l.dp_c_waiting, 2),
         ContactState::Active => (l.dp_c_active, 3),
         ContactState::VerifyAgain => (l.dp_c_verify, 1),
-        ContactState::Relink => (l.dp_c_relink, 4),
+        ContactState::Relink => (l.dp_c_relink_why, 4),
         ContactState::EndedByPartner => (l.dp_c_ended, 1),
         ContactState::Separated => (l.dp_c_separated, 0),
     }
@@ -1040,7 +1040,7 @@ impl DiplomacyUi {
             _ => print(&l.dp_fp_new_of.replace("{a}", &(n + 1).to_string()).replace("{b}", &many.to_string()), f),
         }));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
-        let notes: Vec<String> = (line_of(c) == Line::Dead).then(|| l.dp_c_relink_why.to_string()).into_iter().collect();
+        let notes: Vec<String> = (line_of(c) == Line::Dead).then(|| l.dp_c_relink.to_string()).into_iter().collect();
         let mut limit_notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
         limit_notes.extend(c.limit_theirs.iter().map(|b| {
             l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))

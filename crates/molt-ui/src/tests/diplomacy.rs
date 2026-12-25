@@ -839,7 +839,7 @@ fn an_unchecked_connection_is_neither_dead_nor_ended() {
     for (state_, checked, word, end, dead) in [
         (C::Relink, K::Unknown, "Connection is being checked", false, false),
         (C::Relink, K::Running, "Connection is being checked", false, false),
-        (C::Relink, K::Done, "End this connection, then connect anew", true, true),
+        (C::Relink, K::Done, "Partner does not know our new key", true, true),
         (C::WaitingPartner, K::Unknown, "Waiting for the partner's approval", false, false),
         (C::WaitingPartner, K::Done, "Waiting for the partner's approval", true, false),
         (C::Active, K::Unknown, "Active", true, false),
