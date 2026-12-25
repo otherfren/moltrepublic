@@ -32,12 +32,16 @@ fn stands(lang: i32, check: Option<CheckState>, stopped: bool) -> (AppWindow, Sh
 
 fn stands_in(lang: i32, check: Option<CheckState>, stopped: bool, state: ItemState) -> (AppWindow, Shown) {
     let (ui, shown) = screen("requests", lang);
+    put(&ui, check, stopped, state);
+    (ui, shown)
+}
+
+fn put(ui: &AppWindow, check: Option<CheckState>, stopped: bool, state: ItemState) {
     let mut row = item_row(1, state, Tile::Waiting);
     (row.check, row.check_stopped) = (check, stopped);
-    land(&ui, only_list(list(vec![row.clone()], 0, 1)));
+    land(ui, only_list(list(vec![row.clone()], 0, 1)));
     ui.global::<Consulate>().invoke_select(id(1).into());
-    land(&ui, with_item(list(vec![row.clone()], 0, 1), row));
-    (ui, shown)
+    land(ui, with_item(list(vec![row.clone()], 0, 1), row));
 }
 
 #[test]
@@ -61,8 +65,9 @@ fn a_request_says_how_it_stands_and_what_agents_see() {
         ("Für Agenten verborgen", "Externer Inhalt", ["Erneut prüfen", "Für meinen Agenten freigeben"]),
     ];
     for (lang, (pill, origin, buttons)) in (0..).zip(words) {
+        let (ui, _shown) = screen("requests", lang);
         for (check, stopped, line, asks) in &cases {
-            let (ui, _shown) = stands(lang, *check, *stopped);
+            put(&ui, *check, *stopped, ItemState::Waiting);
             let got = texts(&ui);
             let line = line[usize::from(lang == 1)];
             assert!(got.iter().any(|t| t == line), "{check:?}: {got:?}");
