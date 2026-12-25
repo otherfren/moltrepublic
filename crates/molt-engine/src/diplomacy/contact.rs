@@ -13,7 +13,7 @@ use base64::Engine as _;
 use molt_core::diplomacy::{
     agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
     ContactState, ContactView, ContactsView, DiplomacyOp, DiplomacyRefusal, DraftView, History, KeyInit, KeyReason, Limit, LimitTerms, Message,
-    Mode, ModeValue, Outside, Profile, Said, StateCheck, TalkView, Statement, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
+    Mode, ModeValue, Outside, Profile, Said, StateCheck, Statement, TalkView, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
 use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, MemberSecret, Side};
 use molt_core::{MoltError, Reply, Surface};
