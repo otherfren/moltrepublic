@@ -2,6 +2,8 @@
 
 **Plan dated 25 December 2026** · Draft for MoltRepublic `63d6f202` and MoltBridge `f603ff0`
 
+**Status: OPEN WORK.** Ordered 2026-12-25. Release A is being built; design of B and C: [bots and customers](17_bots_and_customers.md).
+
 Members should be able to authorize a bot, decide which customers it serves and vote on the exact reply. After the vote, they should see whether the messenger accepted the reply and where a decision is still needed. The first release answers a narrower question. Can an operator tell how this node handles unchecked customer text before issuing the first invitation?
 
 This plan covers the MoltRepublic work required by the [MoltBridge roadmap](https://github.com/otherfren/moltbridge/blob/f603ff0/docs/03_roadmap.md). The [architecture plan](https://github.com/otherfren/moltbridge/blob/f603ff0/docs/01_moltbridge.md) describes the shared goal. All new routes, fields, states and commands below are proposals. Protocol examples agreed by both projects will define the interface.
