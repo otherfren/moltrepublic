@@ -1,0 +1,615 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the store holds of bots and their customers
+//! (`docs/17_bots_and_customers.md`), a book of its own: a bot that floods
+//! takes no room from the API clients, and no list of requests has to know
+//! these records. What a machine key signs is in [`crate::consulate::bridge`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    content_digest, gen_ok, hex_ok, parts_ok, put_all, put_parts, put_u64, seat_ok, sha256_hex, tagged, ExtFile, ExtText,
+    Intake, Mark, MemberSecret, RECORD_MAX,
+};
+use crate::consulate::bridge::{context_commitment, Contact, Event, Redemption, Report, Step};
+use crate::{put_bytes, MemberId};
+
+/// The longest a hold lasts, seconds.
+pub const HOLD_MAX_SECS: u64 = 3 * 86_400;
+/// How long a redemption is kept, seconds.
+pub const REDEMPTION_SECS: u64 = 30 * 86_400;
+/// The longest description of a customer, bytes.
+pub const NOTE_MAX: usize = 4_096;
+
+/// What a machine key can sign.
+pub trait Said {
+    /// The bot it speaks for.
+    fn bot(&self) -> &str;
+    /// The bytes under the signature.
+    fn bytes(&self, rid: &str) -> Vec<u8>;
+}
+
+macro_rules! said {
+    ($($t:ty),*) => {$(
+        impl Said for $t {
+            fn bot(&self) -> &str {
+                &self.bot
+            }
+            fn bytes(&self, rid: &str) -> Vec<u8> {
+                self.signed_bytes(rid)
+            }
+        }
+    )*};
+}
+said!(Contact, Event, Redemption, Report);
+
+/// Something a bridge said, with the machine key that signed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByMachine<T> {
+    /// What it said.
+    pub said: T,
+    /// Its public key, 64 hex.
+    pub pk: String,
+    /// The signature over [`Said::bytes`].
+    pub sig: String,
+}
+
+/// A message or an edit with the digest that tells it from another content
+/// under its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventRecord {
+    /// [`Event::digest`].
+    pub digest: String,
+    /// The event.
+    pub event: ByMachine<Event>,
+}
+
+/// A bot's context secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotSecret {
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// 32 random bytes, 64 hex.
+    pub secret: MemberSecret,
+    /// The seat that put it in.
+    pub by: MemberId,
+    /// Its clock, unix seconds.
+    pub at: u64,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// What a member wrote about a customer; an empty text takes it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    /// The customer, 16 hex.
+    pub customer: String,
+    /// The description.
+    pub text: ExtText,
+    /// The writing seat.
+    pub by: MemberId,
+    /// Its clock, unix seconds; its newest counts.
+    pub at: u64,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// One member stops a customer for a while; one per member and `rev`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hold {
+    /// The customer, 16 hex.
+    pub customer: String,
+    /// The record it stands on; the next one ends it.
+    pub rev: u32,
+    /// Its begin, unix seconds.
+    pub from: u64,
+    /// Its end, unix seconds.
+    pub until: u64,
+    /// Taken back, for good.
+    pub off: bool,
+    /// The member.
+    pub by: MemberId,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// The text of a reply put to the vote; immutable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyText {
+    /// The version id, 64 hex.
+    pub version: String,
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// The customer, 16 hex.
+    pub customer: String,
+    /// Their generation.
+    pub gen: u32,
+    /// The mode rev it was written under.
+    pub epoch: u32,
+    /// 32 random bytes, 64 hex.
+    pub salt: String,
+    /// The text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ExtText>,
+    /// The files.
+    pub files: Vec<ExtFile>,
+    /// The writing seat.
+    pub by: MemberId,
+    /// Its clock, unix seconds.
+    pub at: u64,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// Any record of the bots' book.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BotRecord {
+    /// A bot's context secret.
+    Secret(BotSecret),
+    /// What the messenger tells about a customer.
+    Contact(ByMachine<Contact>),
+    /// What a member wrote about them.
+    Note(Note),
+    /// A member's stop.
+    Hold(Hold),
+    /// A code somebody sent to the bot.
+    Redemption(ByMachine<Redemption>),
+    /// A message or an edit.
+    Event(EventRecord),
+    /// Through which seat it came in.
+    Intake(Intake),
+    /// The text of a reply.
+    Reply(ReplyText),
+    /// One step of its delivery.
+    Report(ByMachine<Report>),
+    /// A seat's own state of an event or a reply.
+    Mark(Mark),
+}
+
+fn root(tag: &str, fields: &[&str]) -> String {
+    let mut out = tagged(tag);
+    put_all(&mut out, fields);
+    sha256_hex(&out)
+}
+
+/// Where a bot's secret lies.
+#[must_use]
+pub fn bot_root(bot: &str) -> String {
+    root("molt-ext-bot-v1", &[bot])
+}
+
+/// Where what is known of a customer lies.
+#[must_use]
+pub fn customer_root(customer: &str) -> String {
+    root("molt-ext-customer-v1", &[customer])
+}
+
+/// Where a redemption lies.
+#[must_use]
+pub fn redemption_root(bot: &str, op: &str) -> String {
+    root("molt-ext-redemption-v1", &[bot, op])
+}
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+impl BotSecret {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-bot-secret-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.secret.0, &self.by]);
+        put_u64(&mut out, self.at);
+        out
+    }
+
+    /// What the bot's record says of this secret; `None`: it is no hex.
+    #[must_use]
+    pub fn commitment(&self) -> Option<String> {
+        self.raw().map(|s| context_commitment(&s))
+    }
+
+    /// The secret itself.
+    #[must_use]
+    pub fn raw(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        let mut raw = zeroize::Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(&self.secret.0, raw.as_mut_slice()).ok()?;
+        Some(raw)
+    }
+}
+
+impl Note {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-note-v1");
+        put_all(&mut out, &[rid, &self.customer, &self.text.0, &self.by]);
+        put_u64(&mut out, self.at);
+        out
+    }
+}
+
+impl Hold {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-hold-v1");
+        put_all(&mut out, &[rid, &self.customer]);
+        put_u32(&mut out, self.rev);
+        put_u64(&mut out, self.from);
+        put_u64(&mut out, self.until);
+        out.push(u8::from(self.off));
+        put_bytes(&mut out, self.by.as_bytes());
+        out
+    }
+
+    /// Whether it stops the customer now, whose record is at `rev`.
+    #[must_use]
+    pub fn stops(&self, rev: u32, now: u64) -> bool {
+        self.rev == rev && !self.off && (self.from..self.until).contains(&now)
+    }
+
+    /// Whether it wins over `other` of the same member and `rev`: the end
+    /// they gave, else the earliest, so that a second one adds no time.
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        let rank = |h: &Self| (!h.off, h.from, h.until, h.sig.clone());
+        rank(self) < rank(other)
+    }
+}
+
+/// Until when a customer whose record is at `rev` is stopped; `None`: they
+/// are not.
+#[must_use]
+pub fn held_until<'a>(holds: impl Iterator<Item = &'a Hold>, rev: u32, now: u64) -> Option<u64> {
+    holds.filter(|h| h.stops(rev, now)).map(|h| h.until).max()
+}
+
+impl ReplyText {
+    /// The version id its fields give.
+    #[must_use]
+    pub fn derived_version(&self, rid: &str) -> String {
+        let mut out = tagged("molt-ext-reply-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.customer]);
+        put_u32(&mut out, self.gen);
+        put_all(&mut out, &[&self.salt, &content_digest(self.text.as_ref(), None, &self.files)]);
+        sha256_hex(&out)
+    }
+
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-reply-text-v1");
+        put_all(&mut out, &[rid, &self.version, &self.bot, &self.customer]);
+        put_u32(&mut out, self.gen);
+        put_u32(&mut out, self.epoch);
+        put_bytes(&mut out, self.salt.as_bytes());
+        put_parts(&mut out, self.text.as_ref(), None, &self.files);
+        put_bytes(&mut out, self.by.as_bytes());
+        put_u64(&mut out, self.at);
+        out
+    }
+
+    /// Whether it wins over `other` of the same seat; see [`Intake::beats`].
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        let rank = |m: &Self| (m.epoch, m.at, m.sig.clone());
+        rank(self) < rank(other)
+    }
+}
+
+impl<T: Said> ByMachine<T> {
+    fn check(&self) -> Result<(), String> {
+        hex_ok("bot", self.said.bot(), 16)?;
+        hex_ok("pk", &self.pk, 64)?;
+        hex_ok("sig", &self.sig, 128)
+    }
+}
+
+impl BotRecord {
+    /// The one byte form a record is stored, sent and hashed in.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("a record is plain JSON")
+    }
+
+    /// Reads [`Self::to_bytes`] and nothing else.
+    ///
+    /// # Errors
+    /// Too long, not a record, or another spelling of one.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > RECORD_MAX {
+            return Err(format!("record: at most {RECORD_MAX} bytes"));
+        }
+        let r: Self = serde_json::from_slice(bytes).map_err(|_| "not a record".to_string())?;
+        if r.to_bytes() != bytes {
+            return Err("record: not canonical".to_string());
+        }
+        Ok(r)
+    }
+
+    /// What it belongs to: an event, a reply, a customer, a bot or a
+    /// redemption, 64 hex.
+    #[must_use]
+    pub fn root(&self) -> String {
+        match self {
+            Self::Secret(s) => bot_root(&s.bot),
+            Self::Contact(c) => customer_root(&c.said.customer),
+            Self::Note(n) => customer_root(&n.customer),
+            Self::Hold(h) => customer_root(&h.customer),
+            Self::Redemption(r) => redemption_root(&r.said.bot, &r.said.op),
+            Self::Event(e) => e.event.said.id(),
+            Self::Intake(i) => i.request.clone(),
+            Self::Reply(r) => r.version.clone(),
+            Self::Report(r) => r.said.action.clone(),
+            Self::Mark(m) => m.request.clone(),
+        }
+    }
+
+    /// The shape, the sizes and the ids, but for what depends on the bot's
+    /// messenger. Signatures are the caller's.
+    ///
+    /// # Errors
+    /// The first fault, one line.
+    pub fn check(&self, rid: &str) -> Result<(), String> {
+        match self {
+            Self::Secret(s) => {
+                hex_ok("bot", &s.bot, 16)?;
+                hex_ok("secret", &s.secret.0, 64)?;
+                seat_ok("by", &s.by, &s.sig)?;
+            }
+            Self::Contact(c) => c.check()?,
+            Self::Note(n) => {
+                hex_ok("customer", &n.customer, 16)?;
+                seat_ok("by", &n.by, &n.sig)?;
+                if n.text.0.len() > NOTE_MAX {
+                    return Err(format!("text: at most {NOTE_MAX} bytes"));
+                }
+            }
+            Self::Hold(h) => {
+                hex_ok("customer", &h.customer, 16)?;
+                seat_ok("by", &h.by, &h.sig)?;
+                if h.until <= h.from || h.until - h.from > HOLD_MAX_SECS {
+                    return Err("until: at most three days after its begin".to_string());
+                }
+            }
+            Self::Redemption(r) => r.check()?,
+            Self::Event(e) => {
+                e.event.check()?;
+                if e.digest != e.event.said.digest(rid) {
+                    return Err("digest: does not match the content".to_string());
+                }
+                if e.event.said.files.len() > super::FILES_MAX {
+                    return Err("files: not supported".to_string());
+                }
+            }
+            Self::Reply(r) => {
+                hex_ok("bot", &r.bot, 16)?;
+                hex_ok("customer", &r.customer, 16)?;
+                gen_ok(r.gen)?;
+                hex_ok("salt", &r.salt, 64)?;
+                seat_ok("by", &r.by, &r.sig)?;
+                parts_ok(r.text.as_ref(), None, &r.files)?;
+                if r.version != r.derived_version(rid) {
+                    return Err("version: does not match the content".to_string());
+                }
+            }
+            Self::Report(r) => {
+                r.check()?;
+                r.said.check()?;
+            }
+            Self::Intake(i) => super::ExtRecord::Intake(i.clone()).check(rid)?,
+            Self::Mark(m) => super::ExtRecord::Mark(m.clone()).check(rid)?,
+        }
+        if self.to_bytes().len() > RECORD_MAX {
+            return Err(format!("record: at most {RECORD_MAX} bytes"));
+        }
+        Ok(())
+    }
+
+    /// Whether it replaces `other` in the same place: a total order.
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Secret(a), Self::Secret(b)) => (a.at, &a.by, &a.sig) < (b.at, &b.by, &b.sig),
+            (Self::Contact(a), Self::Contact(b)) => {
+                let rank = |c: &ByMachine<Contact>| (c.said.at_ms, c.said.signed_bytes(""), c.pk.clone(), c.sig.clone());
+                rank(a) > rank(b)
+            }
+            (Self::Note(a), Self::Note(b)) => (a.at, &a.text.0, &a.sig) > (b.at, &b.text.0, &b.sig),
+            (Self::Hold(a), Self::Hold(b)) => a.beats(b),
+            (Self::Redemption(a), Self::Redemption(b)) => {
+                (a.said.signed_bytes(""), &a.pk, &a.sig) < (b.said.signed_bytes(""), &b.pk, &b.sig)
+            }
+            (Self::Event(a), Self::Event(b)) => (&a.event.pk, &a.event.sig) < (&b.event.pk, &b.event.sig),
+            (Self::Intake(a), Self::Intake(b)) => a.beats(b),
+            (Self::Reply(a), Self::Reply(b)) => a.beats(b),
+            // a repeat after a lost answer: the first stays
+            (Self::Report(a), Self::Report(b)) => (a.said.at, &a.pk, &a.sig) < (b.said.at, &b.pk, &b.sig),
+            (Self::Mark(a), Self::Mark(b)) => a.beats(b),
+            _ => false,
+        }
+    }
+}
+
+/// What a report says without its time: two of the same are one.
+#[must_use]
+pub fn report_content(r: &Report) -> String {
+    sha256_hex(&Report { at: 0, ..r.clone() }.signed_bytes(""))
+}
+
+/// The step's number, as a report has it, and the part it names.
+#[must_use]
+pub fn step_of(step: &Step) -> (u8, u32) {
+    match step {
+        Step::Begun { .. } => (1, 0),
+        Step::Accepted { part, .. } => (2, *part),
+        Step::Refused { part, .. } => (3, *part),
+        Step::Uncertain { part, .. } => (4, *part),
+        Step::Done => (5, 0),
+        Step::Cancelled => (6, 0),
+        Step::Expired => (7, 0),
+        Step::CustomerLeft => (8, 0),
+    }
+}
+
+/// What the messenger did with a part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum PartResult {
+    /// It took it, under this id.
+    Accepted {
+        /// The messenger's id of the message.
+        reference: String,
+    },
+    /// It will not take it.
+    Refused {
+        /// Why; may be empty.
+        reason: ExtText,
+    },
+    /// Nobody can tell.
+    Uncertain {
+        /// Why; may be empty.
+        reason: ExtText,
+    },
+}
+
+/// Where a delivery stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    /// Not begun.
+    Waiting,
+    /// Under way.
+    Begun,
+    /// A part waits for a human.
+    Uncertain,
+    /// Every part has its result.
+    Done,
+    /// Stopped by the DAO.
+    Cancelled,
+    /// Its time was over before it began.
+    Expired,
+    /// The customer left the bot.
+    CustomerLeft,
+}
+
+impl DeliveryState {
+    /// Nothing more comes of it.
+    #[must_use]
+    pub fn is_ended(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled | Self::Expired | Self::CustomerLeft)
+    }
+}
+
+/// What all reports on a reply say together, in whatever order they came.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Delivery {
+    /// The digests of its parts, once begun.
+    pub parts: Option<Vec<String>>,
+    /// The parts with a result.
+    pub results: BTreeMap<u32, PartResult>,
+    /// Two reports contradict each other: shown, and settled as here.
+    pub contradicted: bool,
+    ended: BTreeSet<u8>,
+}
+
+/// Puts the reports on one reply together. `accepted` wins over whatever else
+/// is said of a part, and a refusal over a doubt.
+#[must_use]
+pub fn delivery<'a>(reports: impl Iterator<Item = &'a Report>) -> Delivery {
+    let mut all: Vec<&Report> = reports.collect();
+    all.sort_by_cached_key(|r| (step_of(&r.step), r.at, report_content(r)));
+    let mut out = Delivery::default();
+    let mut firm: BTreeSet<u32> = BTreeSet::new();
+    for r in all {
+        let mut say = |part: u32, result: PartResult, is_firm: bool| {
+            // the best comes first; a doubt was settled, two results contradict
+            let is_new = if is_firm { firm.insert(part) } else { true };
+            out.contradicted |= !is_new;
+            out.results.entry(part).or_insert(result);
+        };
+        match &r.step {
+            Step::Begun { parts } => {
+                out.contradicted |= out.parts.is_some();
+                out.parts.get_or_insert_with(|| parts.clone());
+            }
+            Step::Accepted { part, reference } => say(*part, PartResult::Accepted { reference: reference.clone() }, true),
+            Step::Refused { part, reason } => say(*part, PartResult::Refused { reason: reason.clone() }, true),
+            Step::Uncertain { part, reason } => say(*part, PartResult::Uncertain { reason: reason.clone() }, false),
+            Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => drop(out.ended.insert(step_of(&r.step).0)),
+        }
+    }
+    out.contradicted |= out.ended.len() > 1;
+    out
+}
+
+impl Delivery {
+    /// The bridge began it, or says it did something with a part.
+    #[must_use]
+    pub fn is_begun(&self) -> bool {
+        // the report before `done` may still be on its way here
+        self.parts.is_some() || !self.results.is_empty() || self.ended.contains(&5)
+    }
+
+    /// Where it stands for a reply that may be begun up to `until`.
+    #[must_use]
+    pub fn state(&self, until: u64, now: u64) -> DeliveryState {
+        if self.results.values().any(|r| matches!(r, PartResult::Uncertain { .. })) {
+            return DeliveryState::Uncertain;
+        }
+        if self.parts.as_ref().is_some_and(|p| p.len() <= self.results.len()) {
+            return DeliveryState::Done;
+        }
+        // what the messenger took in part never expired
+        let took = self.results.values().any(|r| matches!(r, PartResult::Accepted { .. }));
+        let expired = if took { DeliveryState::Cancelled } else { DeliveryState::Expired };
+        let ends = [(8, DeliveryState::CustomerLeft), (6, DeliveryState::Cancelled), (7, expired)];
+        if let Some((_, end)) = ends.into_iter().find(|(n, _)| self.ended.contains(n)) {
+            return end;
+        }
+        match self.is_begun() {
+            true => DeliveryState::Begun,
+            false if now >= until => DeliveryState::Expired,
+            false => DeliveryState::Waiting,
+        }
+    }
+}
+
+/// The reply of a customer that may go out next: theirs in the order of their
+/// blocks, and one in doubt holds the later ones.
+#[must_use]
+pub fn next_out<T>(in_order: impl IntoIterator<Item = (T, DeliveryState)>) -> Option<T> {
+    let (next, state) = in_order.into_iter().find(|(_, s)| !s.is_ended())?;
+    (state != DeliveryState::Uncertain).then_some(next)
+}
+
+/// Sorts events as the messenger has them: by its time, then by the numbers
+/// of its ids.
+#[must_use]
+pub fn event_order(e: &Event) -> (u64, Vec<u64>, &str) {
+    (e.at, e.provider_event.split(':').filter_map(|n| n.parse().ok()).collect(), &e.provider_event)
+}
+
+/// Which content of an event counts: the one the chain names, else the only
+/// one; `None`: two contradict each other, or the named one is not here.
+#[must_use]
+pub fn content_that_counts<'a>(digests: &[&'a str], named: Option<&str>) -> Option<&'a str> {
+    match named {
+        Some(n) => digests.iter().find(|d| **d == n).copied(),
+        None => if let [one] = digests { Some(one) } else { None },
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1889,6 +1889,7 @@ impl State {
         self.vault_base_tick();
         self.ext_tick(now);
         self.dip_tick(now);
+        self.ext_beat::<crate::ext_store::bots::Bots>(now);
         self.dao_tick();
         // after the DAO key's frames: a signature waits for them
         self.ext_send(now);

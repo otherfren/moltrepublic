@@ -1,6 +1,6 @@
 # Bots, customers and delivery: design for releases B and C
 
-**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: step B1 is
+**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: steps B1 and B2 are
 built and switched off (`CONSULATE_BOTS_READY`), the rest is not.** Fills sections 3 and 4
 of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
@@ -105,6 +105,28 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 - Seats accept a record by any machine key the bot had. A **door** takes events, contacts and redemptions only from the present one,
   and reports also from an earlier one if that machine had begun the action.
 
+### As built (`molt-core/src/ext_store/bots.rs`, `engine/ext_store/bots.rs`)
+
+- **A book of its own beside the Consulate's and Diplomacy's**, with its own files, summaries and room. So a bot takes no
+  room from the API clients, and no list of requests has to pass over these records. The books take turns frame by frame.
+- **What a bridge brings in is charged to its bot**, by the rule that holds between seats: none has more than it leaves free.
+  Per customer a seat follows a peer up to twice the limit of open events.
+- **Two records more than the table:** `reply`, the text of a reply (its id is the version id), and the `intake` and `mark` a
+  request has too. An event needs an intake: `off` goes by its epoch.
+- **An event** closes by a reply, a `discard`, `off`, or the end of its generation. A displaced block opens it again; once the
+  block is final nothing does, as somebody new may later count from generation 1 again. It stays as long as the reply that closed it.
+- **A reply** ends with its delivery: every part accepted or refused, or a reported end, or `until` past with nothing begun. A
+  refusal settles a doubt, `accepted` wins over everything. What was begun before a block or an `off` goes on to its end. A
+  draft without a card goes after a day.
+- **Up to 4 contents** are kept under one event id, and 4 reports that contradict each other on one step.
+- **A contact** from more than a day ahead is refused by every seat, else it would stay for good. The door's 10 minutes are B3.
+- **A note** is one per member, 4 KiB. **A redemption** is kept only if its code is the invitation's.
+- **A context secret** is taken as soon as a card names its commitment, so the members can hold it before they vote.
+- **A hold** of an older rev goes once the newer record is final. Of two by one member the earlier counts.
+- **A deleted contact** leaves a tombstone, or a peer would bring it back; it is lifted when the customer returns.
+- **Not signed, by the store:** a reply or `discard` on an event that is closed, deleted or not here; a reply whose text is not
+  here; one that would push out a reply before its end, or the 33rd of a customer.
+
 ## Admission
 
 1. The bridge sends a redemption; the door stores, distributes and answers `pending`.
@@ -205,7 +227,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | | |
 |---|---|
 | B1 | BUILT 2026-12-25. Core: feature, operations, fold, checks, byte pins; random folds against a model |
-| B2 | store records, retention, order, hold |
+| B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
 | B3 | engine: admission, limits, events, actions, reports |
 | B4 | external calls, shared examples in both repositories |
 | B5 | member MCP and pre-check paths |

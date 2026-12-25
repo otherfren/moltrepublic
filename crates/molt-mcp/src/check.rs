@@ -50,7 +50,7 @@ pub(crate) fn hint(reply: &mut Value) {
 }
 
 fn store_arg(args: &Value) -> Result<Book, String> {
-    args.get("store").cloned().and_then(|v| from_value(v).ok()).ok_or_else(|| "store: consulate | diplomacy".to_string())
+    args.get("store").cloned().and_then(|v| from_value(v).ok()).filter(|b| *b != Book::Bots).ok_or_else(|| "store: consulate | diplomacy".to_string())
 }
 
 fn text_schema() -> Value {
@@ -200,5 +200,13 @@ mod tests {
     fn another_keys_try_keeps_no_argument() {
         let line = crate::call_log::entry(Scope::Seat, "check_submit", &json!(["zebra"]), crate::call_log::Ended::Refused(NOT_THIS_KEY), 1);
         assert!(!serde_json::to_string(&line).expect("json").contains("zebra"), "{line:?}");
+    }
+
+    #[test]
+    fn a_text_is_named_by_the_books_that_are_checked() {
+        let of = |s: &str| store_arg(&json!({ "store": s })).ok();
+        assert_eq!(of("consulate"), Some(Book::Consulate));
+        assert_eq!(of("diplomacy"), Some(Book::Diplomacy));
+        assert_eq!(of("bots"), None);
     }
 }

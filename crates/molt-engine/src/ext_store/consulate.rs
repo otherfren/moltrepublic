@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::shelf::{hash_of, json_len, len64, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST};
+use super::shelf::{hash_of, json_len, len64, Held, RootEntry, RootLife, Shelf, Slot, StoreRecord, Tomb, ENTRY_COST};
 use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
 use crate::consulate::release::TEXTLESS_SECS;
@@ -29,9 +29,9 @@ const CONTENTS_PER_SEAT: usize = 8;
 /// taken from a peer, whose decisions may not have come yet.
 pub(super) const MESSAGES_PER_SEAT: usize = 8;
 /// A request that arrives closed waits this long for the others' marks.
-const LATE_SECS: u64 = 60;
+pub(super) const LATE_SECS: u64 = 60;
 /// A message whose card never came is dropped after this.
-const CARDLESS_SECS: u64 = 86_400;
+pub(super) const CARDLESS_SECS: u64 = 86_400;
 /// How much of a text stays in the index.
 const PREVIEW_CHARS: usize = 120;
 
@@ -162,12 +162,12 @@ impl StoreRecord for ExtRecord {
 
 /// A mark at its longest, closed and with one version released; `name`: its
 /// seat's, as JSON. A version released after another is the seat's to pay for.
-fn mark_cost(name: u64) -> u64 {
+pub(super) fn mark_cost(name: u64) -> u64 {
     413 + ENTRY_COST + name
 }
 
 /// An intake at its longest, an inert one.
-fn intake_cost(name: u64) -> u64 {
+pub(super) fn intake_cost(name: u64) -> u64 {
     286 + ENTRY_COST + name
 }
 
@@ -501,7 +501,7 @@ impl State {
             revoked,
             signed: o.shelf.meta.signed.keys().cloned().collect(),
             settled,
-            retention: self.ext_retention(o),
+            retention: self.consulate_retention(&mut o.shelf),
         }
     }
 
@@ -529,7 +529,10 @@ impl State {
     }
 
     /// A shorter retention holds once its block is final.
-    fn ext_retention(&self, o: &mut Open) -> u64 {
+    pub(super) fn consulate_retention<R: StoreRecord, X: RootLife, K>(&self, shelf: &mut Shelf<R, X, K>) -> u64
+    where
+        K: Clone + Serialize + serde::de::DeserializeOwned,
+    {
         let group = &self.chain.consulate.group;
         let new = consulate::settings_of(group).retention_secs;
         let id = group.iter().rev().find(|(_, p)| p.get("op").and_then(Value::as_str) == Some("settings")).map(|(id, _)| *id);
@@ -538,10 +541,10 @@ impl State {
             AppliedAt::BelowAnchor => true,
             AppliedAt::Absent => false,
         });
-        let last = o.shelf.meta.retention;
+        let last = shelf.meta.retention;
         if is_final && last != Some(new) {
-            o.shelf.meta.retention = Some(new);
-            o.shelf.touch();
+            shelf.meta.retention = Some(new);
+            shelf.touch();
         }
         u64::from(if is_final { new } else { last.unwrap_or(new).max(new) })
     }
@@ -1139,6 +1142,10 @@ impl State {
     /// going by its store.
     pub(crate) fn ext_sign_blocker(&self, payload: &Value) -> Option<ConsulateRefusal> {
         let (request, key, version) = match consulate::check(payload) {
+            Ok(ConsulateOp::Reply(r)) => return self.bots_reply_blocker(&r),
+            Ok(ConsulateOp::Discard(d)) if !consulate::bots::bots_of_key(&self.chain.consulate.group, &d.key).is_empty() => {
+                return self.bots_event_blocker(&d.request, None);
+            }
             Ok(ConsulateOp::Approach(v)) => (v.request, v.key, Some((Role::Approach, v.version))),
             Ok(ConsulateOp::Answer(v)) => (v.request, v.key, Some((Role::Answer, v.version))),
             Ok(ConsulateOp::Discard(d)) => (d.request, d.key, None),

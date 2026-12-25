@@ -92,7 +92,7 @@ pub struct ExtLoaded {
 
 /// Whether `name` is a store's folder.
 pub(crate) fn is_store_dir(name: &str) -> bool {
-    [Book::Consulate, Book::Diplomacy].iter().any(|b| b.as_str() == name)
+    Book::ALL.iter().any(|b| b.as_str() == name)
 }
 
 fn rel(book: Book, file: &str) -> String {

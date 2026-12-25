@@ -1,0 +1,302 @@
+use super::*;
+use crate::consulate::bridge::{context_id, customer_id};
+
+const RID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const BOT: &str = "00000000000000b0";
+const CUSTOMER: &str = "00000000000000c0";
+
+fn h(c: &str) -> String {
+    c.repeat(32)
+}
+
+/// The framing written out once more, so a change of the shared one shows.
+fn l(s: &str) -> Vec<u8> {
+    let mut v = u32::try_from(s.len()).expect("short").to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v
+}
+
+fn ls(fields: &[&str]) -> Vec<u8> {
+    fields.iter().flat_map(|f| l(f)).collect()
+}
+
+fn x(s: &str) -> ExtText {
+    ExtText(s.to_string())
+}
+
+fn sig() -> String {
+    h("ee").repeat(2)
+}
+
+fn by_machine<T>(said: T) -> ByMachine<T> {
+    ByMachine { said, pk: h("0b"), sig: sig() }
+}
+
+fn event(provider_event: &str, text: &str) -> EventRecord {
+    let context_id = context_id(&[7; 32], "telegram", "7", "42");
+    let event = Event {
+        bot: BOT.to_string(),
+        customer: customer_id(BOT, &context_id),
+        context_id,
+        gen: 1,
+        provider_event: provider_event.to_string(),
+        at: 100,
+        edits: None,
+        reply_to: None,
+        text: Some(x(text)),
+        omitted: None,
+        files: vec![],
+    };
+    EventRecord { digest: event.digest(RID), event: by_machine(event) }
+}
+
+fn report(at: u64, step: Step) -> Report {
+    Report { bot: BOT.to_string(), action: h("0a"), at, step }
+}
+
+fn hold(from: u64, until: u64, off: bool) -> Hold {
+    Hold { customer: CUSTOMER.to_string(), rev: 3, from, until, off, by: "alice".into(), sig: sig() }
+}
+
+fn reply() -> ReplyText {
+    let mut r = ReplyText {
+        version: String::new(),
+        bot: BOT.to_string(),
+        customer: CUSTOMER.to_string(),
+        gen: 2,
+        epoch: 5,
+        salt: h("bb"),
+        text: Some(x("one")),
+        files: vec![],
+        by: "alice".into(),
+        at: 9,
+        sig: sig(),
+    };
+    r.version = r.derived_version(RID);
+    r
+}
+
+fn all() -> Vec<BotRecord> {
+    let secret = BotSecret { bot: BOT.into(), secret: MemberSecret(h("07")), by: "alice".into(), at: 9, sig: sig() };
+    let contact = Contact {
+        bot: BOT.into(),
+        customer: CUSTOMER.into(),
+        context: x("42"),
+        at_ms: 5,
+        reachable: true,
+        name: x("one"),
+        username: None,
+    };
+    let redemption =
+        Redemption { bot: BOT.into(), op: h("0f"), invite: "00000000000000d0".into(), code: crate::consulate::KeyText(h("cc")), context: x("42") };
+    let mark = Mark { request: h("dd"), by: "alice".into(), n: 1, stored: true, ack: false, closed: None, released: vec![], sig: sig() };
+    vec![
+        BotRecord::Secret(secret),
+        BotRecord::Contact(by_machine(contact)),
+        BotRecord::Note(Note { customer: CUSTOMER.into(), text: x("one"), by: "alice".into(), at: 9, sig: sig() }),
+        BotRecord::Hold(hold(9, 10, false)),
+        BotRecord::Redemption(by_machine(redemption)),
+        BotRecord::Event(event("m:1", "one")),
+        BotRecord::Intake(Intake { request: h("dd"), via: "alice".into(), at: 9, epoch: 5, sig: sig() }),
+        BotRecord::Reply(reply()),
+        BotRecord::Report(by_machine(report(9, Step::Done))),
+        BotRecord::Mark(mark),
+    ]
+}
+
+#[test]
+fn a_record_has_one_byte_form() {
+    for r in all() {
+        r.check(RID).expect("well formed");
+        let bytes = r.to_bytes();
+        assert_eq!(BotRecord::from_bytes(&bytes).expect("read"), r);
+        let spaced = String::from_utf8(bytes).expect("text").replacen(':', ": ", 1);
+        assert!(BotRecord::from_bytes(spaced.as_bytes()).is_err());
+        assert!(crate::consulate::is_lower_hex(&r.root(), 64));
+    }
+}
+
+#[test]
+fn a_seat_signs_every_field() {
+    let mut want = ls(&["molt-ext-hold-v1", RID, CUSTOMER]);
+    want.extend(3u32.to_le_bytes());
+    want.extend(9u64.to_le_bytes());
+    want.extend(10u64.to_le_bytes());
+    want.push(0);
+    want.extend(l("alice"));
+    assert_eq!(hold(9, 10, false).signed_bytes(RID), want);
+
+    let mut want = ls(&["molt-ext-note-v1", RID, CUSTOMER, "one", "alice"]);
+    want.extend(9u64.to_le_bytes());
+    let note = Note { customer: CUSTOMER.into(), text: x("one"), by: "alice".into(), at: 9, sig: sig() };
+    assert_eq!(note.signed_bytes(RID), want);
+
+    let mut want = ls(&["molt-ext-bot-secret-v1", RID, BOT, &h("07"), "alice"]);
+    want.extend(9u64.to_le_bytes());
+    let secret = BotSecret { bot: BOT.into(), secret: MemberSecret(h("07")), by: "alice".into(), at: 9, sig: sig() };
+    assert_eq!(secret.signed_bytes(RID), want);
+    assert_eq!(secret.commitment(), Some(context_commitment(&[7; 32])));
+
+    let r = reply();
+    let mut want = ls(&["molt-ext-reply-text-v1", RID, &r.version, BOT, CUSTOMER]);
+    want.extend(2u32.to_le_bytes());
+    want.extend(5u32.to_le_bytes());
+    want.extend(ls(&[&h("bb"), "one", ""]));
+    want.extend(0u32.to_le_bytes());
+    want.extend(l("alice"));
+    want.extend(9u64.to_le_bytes());
+    assert_eq!(r.signed_bytes(RID), want);
+}
+
+#[test]
+fn an_id_covers_what_it_stands_for() {
+    let r = reply();
+    let others = [
+        ReplyText { gen: 3, ..r.clone() },
+        ReplyText { text: Some(x("two")), ..r.clone() },
+        ReplyText { salt: h("bc"), ..r.clone() },
+        ReplyText { customer: "00000000000000c1".into(), ..r.clone() },
+        ReplyText { bot: "00000000000000b1".into(), ..r.clone() },
+    ];
+    for o in others {
+        assert!(BotRecord::Reply(o).check(RID).is_err());
+    }
+    let mut e = event("m:1", "one");
+    e.event.said.text = Some(x("two"));
+    assert!(BotRecord::Event(e).check(RID).is_err());
+    assert!(bot_root(BOT) != customer_root(BOT));
+}
+
+#[test]
+fn a_hold_ends_after_three_days() {
+    assert!(BotRecord::Hold(hold(10, 10 + HOLD_MAX_SECS, false)).check(RID).is_ok());
+    assert!(BotRecord::Hold(hold(10, 11 + HOLD_MAX_SECS, false)).check(RID).is_err());
+    assert!(BotRecord::Hold(hold(10, 10, false)).check(RID).is_err());
+}
+
+#[test]
+fn a_member_holds_once_per_record() {
+    let first = hold(10, 20, false);
+    let again = hold(15, 40, false);
+    let off = hold(10, 20, true);
+    assert!(first.beats(&again) && !again.beats(&first));
+    assert!(off.beats(&first) && off.beats(&again) && !first.beats(&off));
+    assert_eq!(held_until([&first].into_iter(), 3, 19), Some(20));
+    // first heard of after its end, or on another record
+    assert_eq!(held_until([&first].into_iter(), 3, 20), None);
+    assert_eq!(held_until([&first].into_iter(), 4, 15), None);
+    assert_eq!(held_until([&off].into_iter(), 3, 15), None);
+    let bob = Hold { by: "bob".into(), until: 30, ..first.clone() };
+    assert_eq!(held_until([&first, &bob].into_iter(), 3, 15), Some(30));
+}
+
+#[test]
+fn the_newest_contact_wins() {
+    let of = |at_ms, name: &str| {
+        let BotRecord::Contact(mut c) = all().remove(1) else { panic!("a contact") };
+        (c.said.at_ms, c.said.name) = (at_ms, x(name));
+        BotRecord::Contact(c)
+    };
+    assert!(of(6, "a").beats(&of(5, "z")) && !of(5, "z").beats(&of(6, "a")));
+    assert!(of(5, "a").beats(&of(5, "z")) != of(5, "z").beats(&of(5, "a")), "a total order");
+}
+
+fn accepted(part: u32, id: &str) -> Step {
+    Step::Accepted { part, reference: id.to_string() }
+}
+
+fn begun(parts: usize) -> Step {
+    Step::Begun { parts: vec![h("01"); parts] }
+}
+
+fn uncertain(part: u32) -> Step {
+    Step::Uncertain { part, reason: x("") }
+}
+
+fn refused(part: u32) -> Step {
+    Step::Refused { part, reason: x("too long") }
+}
+
+/// Where the steps lead, in whatever order they come.
+fn state(steps: &[Step], now: u64) -> (DeliveryState, bool) {
+    let reports: Vec<Report> = steps.iter().enumerate().map(|(i, s)| report(10 + u64::try_from(i).expect("few"), s.clone())).collect();
+    let one = delivery(reports.iter());
+    assert_eq!(one, delivery(reports.iter().rev()));
+    (one.state(100, now), one.contradicted)
+}
+
+#[test]
+fn a_delivery_goes_by_its_reports() {
+    use DeliveryState as S;
+    assert_eq!(state(&[], 99), (S::Waiting, false));
+    assert_eq!(state(&[], 100), (S::Expired, false), "without the bridge");
+    assert_eq!(state(&[begun(2)], 100), (S::Begun, false), "begun in time");
+    assert_eq!(state(&[begun(2), accepted(0, "1")], 1), (S::Begun, false));
+    assert_eq!(state(&[begun(2), accepted(0, "1"), refused(1)], 1), (S::Done, false));
+    assert_eq!(state(&[begun(2), accepted(0, "1"), uncertain(1)], 1), (S::Uncertain, false));
+    assert_eq!(state(&[begun(1), uncertain(0), accepted(0, "1")], 1), (S::Done, false), "a late yes");
+    assert_eq!(state(&[begun(1), uncertain(0), refused(0)], 1), (S::Done, false), "settled by hand");
+    assert_eq!(state(&[Step::Expired, begun(1), accepted(0, "1")], 1), (S::Done, false));
+    assert_eq!(state(&[Step::Cancelled], 1), (S::Cancelled, false));
+    assert_eq!(state(&[begun(2), accepted(0, "1"), Step::CustomerLeft], 1), (S::CustomerLeft, false));
+    assert_eq!(state(&[Step::Done], 200), (S::Begun, false), "the rest is on its way");
+}
+
+#[test]
+fn a_contradiction_is_shown_and_undoes_no_yes() {
+    for steps in [
+        vec![begun(1), accepted(0, "1"), refused(0)],
+        vec![begun(1), accepted(0, "1"), accepted(0, "2")],
+        vec![begun(1), begun(2), accepted(0, "1"), accepted(1, "2")],
+    ] {
+        assert_eq!(state(&steps, 1), (DeliveryState::Done, true));
+        let reports: Vec<Report> = steps.iter().map(|s| report(1, s.clone())).collect();
+        assert!(matches!(&delivery(reports.iter()).results[&0], PartResult::Accepted { reference } if reference == "1"));
+    }
+}
+
+#[test]
+fn a_repeated_report_is_the_first() {
+    let of = |at, step| BotRecord::Report(by_machine(report(at, step)));
+    assert_eq!(report_content(&report(1, begun(2))), report_content(&report(9, begun(2))));
+    assert!(report_content(&report(1, begun(2))) != report_content(&report(1, begun(3))));
+    assert!(of(1, Step::Done).beats(&of(9, Step::Done)) && !of(9, Step::Done).beats(&of(1, Step::Done)));
+}
+
+#[test]
+fn a_reply_in_doubt_holds_the_later_ones() {
+    use DeliveryState as S;
+    assert_eq!(next_out([(1, S::Done), (2, S::Waiting), (3, S::Waiting)]), Some(2));
+    assert_eq!(next_out([(1, S::Uncertain), (2, S::Waiting)]), None);
+    assert_eq!(next_out([(1, S::Expired), (2, S::Begun)]), Some(2));
+    assert_eq!(next_out([(1, S::Done)]), None);
+}
+
+#[test]
+fn events_stand_in_the_messengers_order() {
+    let mut list: Vec<Event> = ["m:10", "m:9", "e:9:100:3"].iter().map(|p| event(p, "one").event.said).collect();
+    list.push(Event { at: 99, ..event("m:11", "one").event.said });
+    list.sort_by(|a, b| event_order(a).cmp(&event_order(b)));
+    let ids: Vec<&str> = list.iter().map(|e| e.provider_event.as_str()).collect();
+    assert_eq!(ids, ["m:11", "m:9", "e:9:100:3", "m:10"]);
+}
+
+#[test]
+fn two_contents_count_only_once_one_is_named() {
+    assert_eq!(content_that_counts(&["a"], None), Some("a"));
+    assert_eq!(content_that_counts(&["a", "b"], None), None);
+    assert_eq!(content_that_counts(&["a", "b"], Some("b")), Some("b"));
+    assert_eq!(content_that_counts(&["a"], Some("b")), None);
+}
+
+/// These hold a secret, a code or what somebody outside wrote.
+#[test]
+fn a_record_does_not_print_what_is_in_it() {
+    for r in all() {
+        let shown = format!("{r:?}");
+        for hidden in [h("07"), h("cc")] {
+            assert!(!shown.contains(&hidden), "{shown}");
+        }
+        assert!(!shown.contains("\"one\""), "{shown}");
+    }
+}

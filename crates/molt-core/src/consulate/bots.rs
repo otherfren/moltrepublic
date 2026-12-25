@@ -39,6 +39,8 @@ pub const CUSTOMERS_ENDED_KEPT: usize = 2_048;
 pub const IMPORT_PART: usize = 64;
 /// The most events a reply closes, and the most replies it knows of.
 pub const CLOSES_MAX: usize = 32;
+/// The most replies to one customer that have not reached their end.
+pub const REPLIES_OPEN: usize = 32;
 /// The most replies the group keeps: the largest group has to fit a served
 /// cut.
 pub const REPLIES_KEPT: usize = 256;

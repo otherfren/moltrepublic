@@ -1116,6 +1116,7 @@ impl State {
         self.vault_seed = None;
         self.vault_rx = crate::vault::receipts::ReceiptRuntime::default();
         self.ext = Default::default();
+        self.ext_bots = Default::default();
         self.dao = Default::default();
         self.dip = Default::default();
         // consents and a waiting init name the OLD workspace; the daemon height is the node's

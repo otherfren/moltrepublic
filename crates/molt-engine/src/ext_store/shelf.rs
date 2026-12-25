@@ -842,6 +842,13 @@ where
         }
     }
 
+    /// Takes a tombstone away: what it stood for is back.
+    pub(crate) fn unbury(&mut self, id: &Hash) {
+        if self.tombs.remove(id).is_some() {
+            (self.saved_tombs, self.dirty) = (None, true);
+        }
+    }
+
     /// The oldest tombstone of the seat with most: a flood displaces its own.
     fn drop_tomb(&mut self) {
         let mut count: BTreeMap<&str, usize> = BTreeMap::new();

@@ -106,7 +106,7 @@ pub(crate) struct Kept {
 impl Kept {
     pub(crate) fn text(&self, id: &TextId) -> Option<&Text> {
         let of = match id.0 {
-            Book::Consulate => &self.texts,
+            Book::Consulate | Book::Bots => &self.texts,
             Book::Diplomacy => &self.partner_texts,
         };
         of.get(&hex::encode(id.1))
@@ -114,7 +114,7 @@ impl Kept {
 
     pub(super) fn entry(&mut self, id: &TextId) -> &mut Text {
         let of = match id.0 {
-            Book::Consulate => &mut self.texts,
+            Book::Consulate | Book::Bots => &mut self.texts,
             Book::Diplomacy => &mut self.partner_texts,
         };
         of.entry(hex::encode(id.1)).or_default()

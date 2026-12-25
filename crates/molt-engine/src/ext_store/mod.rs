@@ -7,6 +7,7 @@
 //! [`shelf`] and [`sync`] serve any book; [`consulate`] holds the rules of
 //! the Consulate, and the driver below runs any book that states its [`Rules`].
 
+pub(crate) mod bots;
 pub(crate) mod consulate;
 pub(crate) mod outbox;
 pub(crate) mod shelf;
@@ -28,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use self::bots::Bots;
 use self::consulate::{refusal, Consulate, Life};
 use self::outbox::{Outbox, OUTBOX_MAX};
 use self::shelf::{RootLife, Shelf, StoreRecord};
@@ -854,8 +856,8 @@ impl State {
 
     fn ext_room(&self) -> usize {
         #[cfg(test)]
-        if self.ext.sent.is_some() || self.dip.ext.sent.is_some() {
-            let sent = [&self.ext.sent, &self.dip.ext.sent].into_iter().flatten().map(Vec::len).sum();
+        if self.ext.sent.is_some() || self.dip.ext.sent.is_some() || self.ext_bots.sent.is_some() {
+            let sent = [&self.ext.sent, &self.dip.ext.sent, &self.ext_bots.sent].into_iter().flatten().map(Vec::len).sum();
             return (64 - QUEUE_RESERVE).saturating_sub(sent);
         }
         self.group_net.as_ref().map_or(0, |g| g.handle.control_room().saturating_sub(QUEUE_RESERVE).min(g.handle.bulk_room()))
@@ -888,24 +890,31 @@ impl State {
     }
 
     /// Sends the beat's frames. The books share one budget and take turns
-    /// frame by frame, over the beats too: a busy one leaves the other half.
+    /// frame by frame, over the beats too: a busy one leaves the others theirs.
     pub(crate) fn ext_send(&mut self, now: u64) {
-        let mut left = [self.ext_pace::<Consulate>(), self.ext_pace::<Diplomacy>()];
-        let mut all = left[0].max(left[1]);
+        let mut left = [self.ext_pace::<Consulate>(), self.ext_pace::<Diplomacy>(), self.ext_pace::<Bots>()];
+        let mut all = left.into_iter().max().unwrap_or_default();
         let clock = self.ext_clock();
         if self.ext_congested() {
             // the chain fills a slow relay by itself: never nothing, or it starves the store
-            let sent = [self.ext.open.as_ref().map(|o| o.sent_at), self.dip.ext.open.as_ref().map(|o| o.sent_at)];
+            let sent = [
+                self.ext.open.as_ref().map(|o| o.sent_at),
+                self.dip.ext.open.as_ref().map(|o| o.sent_at),
+                self.ext_bots.open.as_ref().map(|o| o.sent_at),
+            ];
             all = all.min(usize::from(sent.into_iter().flatten().all(|at| clock.abs_diff(at) >= YIELD_SECS)));
         }
-        while all > 0 && left != [0, 0] {
-            let turn = usize::from(self.ext_dip_next);
-            let book = if left[turn] > 0 { turn } else { 1 - turn };
-            let sent = if book == 0 { self.ext_send_one::<Consulate>(now) } else { self.ext_send_one::<Diplomacy>(now) };
+        while all > 0 {
+            let Some(book) = (0..left.len()).map(|n| (self.ext_turn + n) % left.len()).find(|b| left[*b] > 0) else { return };
+            let sent = match book {
+                0 => self.ext_send_one::<Consulate>(now),
+                1 => self.ext_send_one::<Diplomacy>(now),
+                _ => self.ext_send_one::<Bots>(now),
+            };
             if sent {
                 left[book] -= 1;
                 all -= 1;
-                self.ext_dip_next = book == 0;
+                self.ext_turn = (book + 1) % left.len();
             } else {
                 left[book] = 0;
             }
@@ -1047,6 +1056,7 @@ impl State {
         match ExtFrame::book_of(body) {
             Some(Book::Consulate) => self.ext_landed::<Consulate>(from, body, now),
             Some(Book::Diplomacy) => self.ext_landed::<Diplomacy>(from, body, now),
+            Some(Book::Bots) => self.ext_landed::<Bots>(from, body, now),
             None => tracing::debug!(%from, "ext_frame=dropped"),
         }
         Ok(Reply::Ack)

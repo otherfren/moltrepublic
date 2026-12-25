@@ -418,6 +418,10 @@ pub enum ConsulateRefusal {
     /// This seat has put up as many as it may.
     #[error("too many open drafts")]
     TooManyDrafts,
+    /// It would push out a reply that has not reached its end, or the customer
+    /// has too many of them.
+    #[error("earlier replies not delivered")]
+    Undelivered,
     /// The store is full.
     #[error("store full")]
     StoreFull,

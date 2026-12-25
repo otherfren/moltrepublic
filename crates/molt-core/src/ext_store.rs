@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::consulate::is_lower_hex;
 use crate::{put_bytes, put_count, MemberId};
 
+pub mod bots;
 mod dip;
 pub use dip::*;
 
@@ -37,15 +38,21 @@ pub enum Book {
     Consulate,
     /// Contacts and messages with partner DAOs.
     Diplomacy,
+    /// Customers of the bots, their messages and the replies.
+    Bots,
 }
 
 impl Book {
+    /// Every book.
+    pub const ALL: [Self; 3] = [Self::Consulate, Self::Diplomacy, Self::Bots];
+
     /// Its name: on the wire, as a folder, and in the key derivation.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Consulate => "consulate",
             Self::Diplomacy => "diplomacy",
+            Self::Bots => "bots",
         }
     }
 }
@@ -104,7 +111,7 @@ pub enum ClosedKind {
     Discard,
     /// The withdrawal quorum.
     Withdrawn,
-    /// Its key was revoked.
+    /// Its key was revoked, or its customer's generation is over.
     Revoked,
     /// The surface was switched off.
     Off,

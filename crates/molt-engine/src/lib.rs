@@ -2350,8 +2350,10 @@ pub(crate) struct State {
     pub(crate) purse: wallet::PurseRt,
     /// The open workspace's store for content from outside.
     pub(crate) ext: ext_store::ExtRuntime,
-    /// Whether Diplomacy's store sends the next frame of the two.
-    pub(crate) ext_dip_next: bool,
+    /// The book whose frame is next.
+    pub(crate) ext_turn: usize,
+    /// The bots' book.
+    pub(crate) ext_bots: ext_store::ExtRuntime<ext_store::bots::Bots>,
     /// This seat's part in the open workspace's DAO key.
     pub(crate) dao: diplomacy::DaoRt,
     /// The open workspace's partners.
@@ -2735,7 +2737,8 @@ impl State {
             backup_hold: std::collections::HashMap::new(),
             purse: wallet::PurseRt::default(),
             ext: Default::default(),
-            ext_dip_next: false,
+            ext_turn: 0,
+            ext_bots: Default::default(),
             dao: Default::default(),
             dip: Default::default(),
             consulate_keys: Default::default(),

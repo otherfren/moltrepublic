@@ -11,7 +11,7 @@ use molt_core::chain::{
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerSet, CustomerState, ImportState, Machine};
 use molt_core::consulate::bridge::{context_commitment, customer_id};
 use molt_core::consulate::{ConsulateOp, Effect, VoidReason};
-use molt_core::{MoltError, ProposalId, ProposalRecord, ProposalState, Surface, WorkspaceEvent};
+use molt_core::{MoltError, ProposalId, ProposalRecord, Surface, WorkspaceEvent};
 use serde_json::{json, Value};
 
 use super::rank_tests::{recover_request, seat, SEATS};
@@ -327,27 +327,6 @@ fn a_void_operation_gets_no_signature() {
     assert_eq!(a.chain.head.as_ref().map(|h| h.height), Some(8), "the walk refuses it");
 }
 
-/// Two open replies to one event: the block of the first leaves the other's
-/// card open, unsigned and with its reason.
-#[test]
-fn a_second_reply_is_not_signed_again() {
-    let (mut b, c) = with_customer();
-    let mut a = seat("a", &b);
-    for id in [50, 51] {
-        let payload = reply(&c.customer, 1, id, 1);
-        wire(&mut a, "b", id, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Consulate, payload });
-        a.chain_sign_and_gossip_approval(id);
-        assert!(a.own_signature_stands(id));
-    }
-    a.receive_block(b.commit(change(51, reply(&c.customer, 1, 51, 1)), &BOTH));
-    assert_eq!(a.proposals[&50].state, ProposalState::Proposed, "the card stays");
-    assert!(!a.own_signature_stands(50));
-    assert_eq!(a.view(50, &a.proposals[&50]).moot.as_deref(), Some("already decided"));
-    a.receive_block(b.commit(change(50, reply(&c.customer, 1, 50, 1)), &["b", "c"]));
-    assert_eq!(a.view(50, &a.proposals[&50]).void.as_deref(), Some("already decided"));
-    assert_eq!(bots::replies(&a.chain.consulate.group).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [51]);
-}
-
 /// A reply for a generation to come waits: it is no lost card.
 #[test]
 fn a_reply_ahead_of_its_generation_waits() {
@@ -359,7 +338,8 @@ fn a_reply_ahead_of_its_generation_waits() {
     assert_eq!(a.view(50, &a.proposals[&50]).moot, None);
     a.receive_block(put(&mut b, customer(&CustomerSet { rev: 2, state: CustomerState::Blocked, ..c.clone() })));
     a.receive_block(put(&mut b, customer(&CustomerSet { rev: 3, gen: 2, ..c })));
-    assert_eq!(a.sign_blocker(50), None);
+    // the chain has no objection left; this seat has no store to go by
+    assert_eq!(a.sign_blocker(50).as_deref(), Some("consulate: store not caught up"));
 }
 
 // --- size ---------------------------------------------------------------------------

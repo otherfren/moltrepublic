@@ -239,6 +239,7 @@ impl State {
         match id.0 {
             Book::Consulate => self.ext_request_open(&hex::encode(id.1)),
             Book::Diplomacy => self.dip_texts().contains_key(&id.1),
+            Book::Bots => false,
         }
     }
 
@@ -332,6 +333,7 @@ impl State {
         match book {
             Book::Consulate => self.ext_ready::<Consulate>(now) && self.ext_caught_up().is_some(),
             Book::Diplomacy => self.ext_ready::<Diplomacy>(now) && self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced),
+            Book::Bots => false,
         }
     }
 
@@ -425,6 +427,10 @@ impl State {
     fn check_item(&self, id: &TextId) -> Option<CheckItem> {
         if id.0 == Book::Diplomacy {
             return self.dip_check_item(&id.1);
+        }
+        if id.0 == Book::Bots {
+            // their way to the checker is not built
+            return None;
         }
         let o = self.ext.open.as_ref()?;
         let e = o.shelf.root(&id.1)?;

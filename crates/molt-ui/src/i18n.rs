@@ -97,6 +97,7 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
         C::KeyStopped => "Schlüssel hier gesperrt".into(),
         C::AboutUnknown => "Bezug nicht gefunden".into(),
         C::TooManyDrafts => "zu viele offene Entwürfe".into(),
+        C::Undelivered => "frühere Antworten nicht zugestellt".into(),
         C::StoreFull => "Speicher voll".into(),
         C::NotWritten => "nicht gespeichert".into(),
         C::Void(v) => match v {
