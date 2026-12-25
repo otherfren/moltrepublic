@@ -2797,7 +2797,9 @@ pub(crate) fn chain_runs_rank(checkpoint: Option<&molt_core::CheckpointState>, b
 
 /// The manifest version `chain` on disk needs, at least.
 pub(crate) fn chain_wall(checkpoint: Option<&molt_core::CheckpointState>, blocks: &[molt_core::ChainBlock]) -> Option<u32> {
-    if chain_enables(checkpoint, blocks, molt_core::diplomacy::DIPLOMACY_FEATURE) {
+    if chain_enables(checkpoint, blocks, molt_core::chain::CONSULATE_BOTS_FEATURE) {
+        Some(molt_core::STORAGE_VERSION_CONSULATE_BOTS)
+    } else if chain_enables(checkpoint, blocks, molt_core::diplomacy::DIPLOMACY_FEATURE) {
         Some(molt_core::STORAGE_VERSION_DIPLOMACY)
     } else if chain_enables(checkpoint, blocks, molt_core::chain::CONSULATE_FEATURE) {
         Some(molt_core::STORAGE_VERSION_CONSULATE)
@@ -3148,7 +3150,7 @@ pub fn create_workspace(
 /// [`molt_core::STORAGE_VERSION_NEWEST`]; tests open every known version,
 /// whatever is switched on.
 const VERSION_NEWEST: u32 = if cfg!(any(test, feature = "test-forge")) {
-    molt_core::STORAGE_VERSION_DIPLOMACY
+    molt_core::STORAGE_VERSION_CONSULATE_BOTS
 } else {
     molt_core::STORAGE_VERSION_NEWEST
 };
@@ -7935,7 +7937,8 @@ mod tests {
         const {
             assert!(molt_core::STORAGE_VERSION_CONSULATE == molt_core::STORAGE_VERSION_FINAL_HOLD + 1);
             assert!(molt_core::STORAGE_VERSION_DIPLOMACY == molt_core::STORAGE_VERSION_CONSULATE + 1);
-            assert!(crate::VERSION_NEWEST == molt_core::STORAGE_VERSION_DIPLOMACY);
+            assert!(molt_core::STORAGE_VERSION_CONSULATE_BOTS == molt_core::STORAGE_VERSION_DIPLOMACY + 1);
+            assert!(crate::VERSION_NEWEST == molt_core::STORAGE_VERSION_CONSULATE_BOTS);
         }
         let tmp = tempfile::tempdir().expect("tmp");
         let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
@@ -7946,6 +7949,7 @@ mod tests {
             ("block-v2 height-rank vault-rotation final-hold", molt_core::STORAGE_VERSION_FINAL_HOLD),
             (molt_core::chain::CONSULATE_FEATURE, molt_core::STORAGE_VERSION_CONSULATE),
             (molt_core::diplomacy::DIPLOMACY_FEATURE, molt_core::STORAGE_VERSION_DIPLOMACY),
+            (molt_core::chain::CONSULATE_BOTS_FEATURE, molt_core::STORAGE_VERSION_CONSULATE_BOTS),
         ];
         let mut chain = Vec::new();
         for (height, (value, wall)) in (1..).zip(steps) {

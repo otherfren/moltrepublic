@@ -1745,6 +1745,9 @@ pub(crate) struct ChainProjection {
     /// Test-only: the build's Consulate switch.
     #[cfg(test)]
     pub(crate) consulate_ready_override: Option<bool>,
+    /// Test-only: the build's switch for the Consulate's bots.
+    #[cfg(test)]
+    pub(crate) bots_ready_override: Option<bool>,
     /// Test-only: the build's Diplomacy switch.
     #[cfg(test)]
     pub(crate) diplomacy_ready_override: Option<bool>,

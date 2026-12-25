@@ -6,7 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE, CONSULATE_READY};
+use molt_core::chain::{
+    CONSULATE_BOTS_CAP, CONSULATE_BOTS_FEATURE, CONSULATE_BOTS_READY, CONSULATE_CAP, CONSULATE_FEATURE, CONSULATE_READY,
+};
+use molt_core::consulate::bots::is_bot_op;
 use molt_core::consulate::{self, ConsulateRefusal, Effect, Mode, ModeValue};
 use serde_json::Value;
 
@@ -38,6 +41,21 @@ fn followed() -> bool {
 /// The refusal of a chain that enabled the feature, with the switch off.
 const NOT_IN_THIS_BUILD: &str = "consulate: not in this build";
 
+#[cfg(test)]
+thread_local!(pub(super) static BOTS_NOT_FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// [`followed`] for the bots.
+fn bots_followed() -> bool {
+    #[cfg(test)]
+    if BOTS_NOT_FOLLOWED.with(std::cell::Cell::get) {
+        return false;
+    }
+    CONSULATE_BOTS_READY || cfg!(test)
+}
+
+const BOTS_NOT_IN_THIS_BUILD: &str = "consulate-bots: not in this build";
+const BOTS_NEED_CONSULATE: &str = "needs the consulate";
+
 /// Checks a block of a walk before anything folds: the enabling vote needs
 /// `block-v2`, an operation the enabled feature and a well-formed payload.
 pub(super) fn check_walk(state: &molt_core::CheckpointState, change: &ChainChange) -> Result<(), String> {
@@ -49,19 +67,31 @@ pub(super) fn check_walk(state: &molt_core::CheckpointState, change: &ChainChang
             return Err("the consulate requires block-v2".into());
         }
     }
+    if sets_feature(change, CONSULATE_BOTS_FEATURE) {
+        if !bots_followed() {
+            return Err(BOTS_NOT_IN_THIS_BUILD.into());
+        }
+        if !rank::blob_enables(state, CONSULATE_FEATURE) && !sets_feature(change, CONSULATE_FEATURE) {
+            return Err(format!("consulate-bots: {BOTS_NEED_CONSULATE}"));
+        }
+    }
     let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = change else {
         return Ok(());
     };
     if !rank::blob_enables(state, CONSULATE_FEATURE) {
         return Err("consulate not enabled".into());
     }
+    if is_bot_op(payload) && !rank::blob_enables(state, CONSULATE_BOTS_FEATURE) {
+        return Err("consulate-bots not enabled".into());
+    }
     consulate::check(payload).map(|_| ()).map_err(|e| format!("consulate {e}"))
 }
 
-/// Checks a served cut state: a founding never ratifies the feature, a group
-/// needs it enabled, and a fold can have made it.
+/// Checks a served cut state: a founding never ratifies either feature, a
+/// group and a bot's entry need theirs enabled, and a fold can have made it.
 pub(super) fn check_blob(blob: &molt_core::CheckpointState) -> Result<(), String> {
-    let founded = blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == CONSULATE_FEATURE));
+    let ratified = |key: &str| blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key));
+    let founded = ratified(CONSULATE_FEATURE);
     let on = rank::blob_enables(blob, CONSULATE_FEATURE);
     let group = blob.applied.iter().find(|(s, _)| *s == Surface::Consulate);
     if on && !followed() {
@@ -69,6 +99,14 @@ pub(super) fn check_blob(blob: &molt_core::CheckpointState) -> Result<(), String
     }
     if founded || (on && !blob_block_v2(blob)) || (group.is_some() && !on) {
         return Err("the consulate requires an enabling vote and block-v2".into());
+    }
+    let bots_on = rank::blob_enables(blob, CONSULATE_BOTS_FEATURE);
+    if bots_on && !bots_followed() {
+        return Err(BOTS_NOT_IN_THIS_BUILD.into());
+    }
+    let has_bots = group.is_some_and(|(_, list)| list.iter().any(|(_, p)| is_bot_op(p)));
+    if ratified(CONSULATE_BOTS_FEATURE) || (bots_on && !on) || (has_bots && !bots_on) {
+        return Err("consulate-bots requires an enabling vote and the consulate".into());
     }
     group.map_or(Ok(()), |(_, list)| consulate::check_group(list)).map_err(|e| format!("consulate {e}"))
 }
@@ -147,13 +185,45 @@ impl State {
         self.upgrade_not_ready(CONSULATE_CAP)
     }
 
-    /// Why this seat does not sign `change` now: it enables the Consulate
-    /// while a gate is shut.
-    pub(super) fn consulate_enable_blocker(&self, change: &ChainChange) -> Option<String> {
-        if !sets_feature(change, CONSULATE_FEATURE) || self.consulate_enabled() {
-            return None;
+    /// The charter enables bots, whatever the Consulate's mode.
+    pub(crate) fn bots_enabled(&self) -> bool {
+        self.effective_features().iter().any(|f| f == CONSULATE_BOTS_FEATURE)
+    }
+
+    /// This build's own switch for the bots.
+    fn bots_ready(&self) -> bool {
+        #[cfg(test)]
+        let ready = self.chain.bots_ready_override.unwrap_or(CONSULATE_BOTS_READY);
+        #[cfg(not(test))]
+        let ready = CONSULATE_BOTS_READY;
+        ready
+    }
+
+    /// [`State::consulate_not_ready`] for the bots, in a vote that sets the
+    /// Consulate too or not.
+    pub(crate) fn bots_not_ready(&self, with_consulate: bool) -> Option<String> {
+        if !self.bots_ready() {
+            return Some("bots unavailable".to_string());
         }
-        self.consulate_not_ready()
+        if !self.consulate_enabled() && !with_consulate {
+            return Some(BOTS_NEED_CONSULATE.to_string());
+        }
+        self.upgrade_not_ready(CONSULATE_BOTS_CAP)
+    }
+
+    /// Why this seat does not sign `change` now: it enables the Consulate or
+    /// its bots while a gate is shut.
+    pub(super) fn consulate_enable_blocker(&self, change: &ChainChange) -> Option<String> {
+        let sets = sets_feature(change, CONSULATE_FEATURE);
+        let new = sets && !self.consulate_enabled();
+        let bots = sets_feature(change, CONSULATE_BOTS_FEATURE) && !self.bots_enabled();
+        new.then(|| self.consulate_not_ready()).flatten().or_else(|| bots.then(|| self.bots_not_ready(sets)).flatten())
+    }
+
+    /// The feature `payload` waits for, once the Consulate is on.
+    fn bots_missing(&self, payload: &Value) -> Option<molt_core::MoltError> {
+        let missing = is_bot_op(payload) && !self.bots_enabled();
+        missing.then_some(molt_core::MoltError::FeatureDisabled(CONSULATE_BOTS_FEATURE))
     }
 
     /// [`State::require_feature`] for one operation: the switch and a revoke
@@ -166,7 +236,11 @@ impl State {
         if surface == Surface::Diplomacy && self.diplomacy_passes_off(payload) {
             return Ok(());
         }
-        self.require_feature(surface)
+        self.require_feature(surface)?;
+        match surface {
+            Surface::Consulate => self.bots_missing(payload).map_or(Ok(()), Err),
+            _ => Ok(()),
+        }
     }
 
     /// Why the fold would not take `payload` on this head.
@@ -183,6 +257,9 @@ impl State {
         if !self.consulate_enabled() {
             return Some(molt_core::MoltError::FeatureDisabled(CONSULATE_FEATURE).to_string());
         }
+        if let Some(e) = self.bots_missing(payload) {
+            return Some(e.to_string());
+        }
         self.consulate_refusal(payload)
             .or_else(|| self.ext_sign_blocker(payload))
             .map(|r| molt_core::MoltError::Consulate(r).to_string())
@@ -192,12 +269,17 @@ impl State {
     /// height. A void operation still seals.
     pub(super) fn consulate_unsealable(&self, change: &ChainChange) -> bool {
         if sets_feature(change, CONSULATE_FEATURE) && !self.consulate_enabled() {
-            return !followed() || self.block_v2_from().is_none();
+            if !followed() || self.block_v2_from().is_none() {
+                return true;
+            }
+        }
+        if sets_feature(change, CONSULATE_BOTS_FEATURE) && !self.bots_enabled() {
+            return !bots_followed() || !(self.consulate_enabled() || sets_feature(change, CONSULATE_FEATURE));
         }
         let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = change else {
             return false;
         };
-        !self.consulate_enabled() || consulate::check(payload).is_err()
+        !self.consulate_enabled() || self.bots_missing(payload).is_some() || consulate::check(payload).is_err()
     }
 
     /// Why no later block makes the open card `payload` take effect.

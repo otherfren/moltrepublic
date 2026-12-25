@@ -77,6 +77,10 @@ mod fallback_fork_tests;
 #[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
+mod bots_tests;
+#[cfg(test)]
+mod consulate_bytes_tests;
+#[cfg(test)]
 mod consulate_tests;
 #[cfg(test)]
 mod diplomacy_random_tests;

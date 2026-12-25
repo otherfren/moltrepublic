@@ -388,6 +388,9 @@ fn verify_genesis(block: &ChainBlock) -> Result<ChainHead, String> {
     if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::diplomacy::DIPLOMACY_FEATURE)) {
         return Err("diplomacy requires an upgrade vote".into());
     }
+    if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::chain::CONSULATE_BOTS_FEATURE)) {
+        return Err("consulate-bots requires an upgrade vote".into());
+    }
     crate::vault::check_roster_keys(*rule_m, *rule_n, identities, features.as_deref())?;
     let rid = molt_storage::republic_id(name, *rule_m, *rule_n, identities);
     if &rid != republic_id {

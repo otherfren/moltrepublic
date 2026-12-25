@@ -725,6 +725,7 @@ mod tests {
     fn seal_and_unseal_keep_the_wall() {
         keeps_wall("consulate", molt_core::STORAGE_VERSION_CONSULATE);
         keeps_wall("diplomacy", molt_core::STORAGE_VERSION_DIPLOMACY);
+        keeps_wall("consulate-bots", molt_core::STORAGE_VERSION_CONSULATE_BOTS);
     }
 
     fn keeps_wall(feature: &str, wall: u32) {

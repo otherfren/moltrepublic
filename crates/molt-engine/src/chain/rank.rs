@@ -152,11 +152,21 @@ impl State {
             return (!all).then(|| "a seat runs an older build".to_string());
         }
         let me = self.member();
-        self.roster().into_iter().filter(|m| *m != me).find_map(|m| match self.seat_announced(&m, cap) {
-            None => Some(format!("{m} has not announced")),
-            Some(false) => Some(format!("{m} runs an older build")),
-            Some(true) => None,
-        })
+        let (mut silent, mut older) = (Vec::new(), Vec::new());
+        for m in self.roster().into_iter().filter(|m| *m != me) {
+            match self.seat_announced(&m, cap) {
+                None => silent.push(m),
+                Some(false) => older.push(m),
+                Some(true) => {}
+            }
+        }
+        match (older.as_slice(), silent.as_slice()) {
+            ([], []) => None,
+            ([], [one]) => Some(format!("{one} has not announced")),
+            ([], _) => Some(format!("{} have not announced", silent.join(", "))),
+            ([one], _) => Some(format!("{one} runs an older build")),
+            _ => Some(format!("{} run an older build", older.join(", "))),
+        }
     }
 
     /// Only effective on an already enabled Vault.

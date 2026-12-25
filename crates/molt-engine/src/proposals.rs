@@ -644,6 +644,7 @@ fn validate_org_payload(surface: Surface, payload: &Value) -> Result<(), MoltErr
                 molt_core::chain::VAULT_ROTATION_FEATURE,
                 molt_core::chain::CONSULATE_FEATURE,
                 molt_core::diplomacy::DIPLOMACY_FEATURE,
+                molt_core::chain::CONSULATE_BOTS_FEATURE,
             ];
             let tokens: Vec<_> = tokens.into_iter().filter(|k| !upgrades.contains(&k.as_str())).collect();
             molt_core::canonical_features(&tokens)
@@ -1096,6 +1097,11 @@ impl State {
             }
             if proposed.contains(molt_core::chain::CONSULATE_FEATURE) && !self.consulate_enabled() {
                 if let Some(why) = self.consulate_not_ready() {
+                    return Err(MoltError::BadPayload(why));
+                }
+            }
+            if proposed.contains(molt_core::chain::CONSULATE_BOTS_FEATURE) && !self.bots_enabled() {
+                if let Some(why) = self.bots_not_ready(proposed.contains(molt_core::chain::CONSULATE_FEATURE)) {
                     return Err(MoltError::BadPayload(why));
                 }
             }
