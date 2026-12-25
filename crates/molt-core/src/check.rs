@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pre-check of client text (`docs_archive/consulate/client_text_precheck.md`): what a
+//! The pre-check of text from outside (`docs_archive/consulate/client_text_precheck.md`): what a
 //! checker is handed, what it may answer, and how a text stands.
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,7 @@ impl CheckResult {
 pub enum CheckState {
     /// No checker key or no command.
     NotSetUp,
-    /// It ended before anything checked it.
+    /// It ended before anything checked it, or is not here.
     NotChecked,
     /// In the queue.
     Waiting,
@@ -74,7 +74,7 @@ pub struct CheckItem {
     /// The JSON part as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<ExtText>,
-    /// The client's idempotency key.
+    /// A client's idempotency key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<ExtText>,
 }
@@ -92,6 +92,37 @@ pub fn check_digest_bytes(store: Book, id: &str, text: Option<&ExtText>, json: O
 #[must_use]
 pub fn check_digest(store: Book, id: &str, text: Option<&ExtText>, json: Option<&ExtText>, idem: Option<&ExtText>) -> String {
     sha256_hex(&check_digest_bytes(store, id, text, json, idem))
+}
+
+/// Names what a partner DAO calls itself, or what we call it: the same words
+/// of the same key keep their verdict when its card is renewed.
+#[must_use]
+pub fn partner_words_id(pk: &str, name: &str, desc: &str) -> String {
+    let mut out = tagged("molt-check-partner-words-v1");
+    put_all(&mut out, &[pk, name, desc]);
+    sha256_hex(&out)
+}
+
+/// How a text stands with the check, beside the row that carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    /// Absent with the check off, and where no text from outside is behind
+    /// the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckState>,
+    /// The texts are left out: `check` says why.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
+    /// It failed three times: nothing tries it again by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_stopped: bool,
+    /// The window offers to have it checked again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_again: bool,
+    /// Names the text to [`crate::Command::CheckRelease`] where the row's id
+    /// does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
 }
 
 /// `session.check_status`; empty: the check is off, or there is no store.
@@ -147,6 +178,17 @@ mod tests {
             want.extend_from_slice(f.as_bytes());
         }
         assert_eq!(check_digest_bytes(Book::Consulate, "ab", Some(&x("t")), None, Some(&x("k"))), want);
+    }
+
+    #[test]
+    fn the_name_of_a_partners_words_is_pinned() {
+        let mut want = Vec::new();
+        for f in ["molt-check-partner-words-v1", "ab", "n", "d"] {
+            want.extend_from_slice(&u32::try_from(f.len()).expect("short").to_le_bytes());
+            want.extend_from_slice(f.as_bytes());
+        }
+        assert_eq!(partner_words_id("ab", "n", "d"), sha256_hex(&want));
+        assert_ne!(partner_words_id("ab", "nd", ""), partner_words_id("ab", "n", "d"));
     }
 
     #[test]

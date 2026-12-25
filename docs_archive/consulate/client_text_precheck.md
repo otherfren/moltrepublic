@@ -1,9 +1,8 @@
 # Pre-check of client text
 
-Status: PARTLY EXECUTED (S1-S8, 2026-12-24). The specs are
+Status: EXECUTED (S1-S8 2026-12-24, S9 2026-12-25). The specs are
 [Consulate](consulate.md), "Pre-check", [MCP security](../security/mcp-security.md),
-"The checker's key", and the [setup](precheck_setup.md). S9 is open:
-[remainder](../../docs/13_client_text_precheck_remainder.md).
+"The checker's key", and the [setup](precheck_setup.md).
 
 A sandboxed model without tools judges the text of an external client before an
 agent sees it, and answers OK or rejected. moltd calls no model itself.
@@ -75,8 +74,9 @@ checks file alone, keeping the requests.
 - On by default, also after an update. Without a key or command the text is
   withheld and the state says "not set up"; it can be switched off.
 - Discussion and drafts are withheld too.
-- A member may release a rejected or failed text in the window, for their seat
-  only, logged.
+- A rejected or failed text may be released, or checked again, in the window
+  and with the seat key, for this seat only, logged. Until 2026-12-25 only in
+  the window.
 - Key, command and switch can be set over MCP like every other setting. An agent
   with the seat key can therefore approve text itself; the texts say so. Every
   change is logged.

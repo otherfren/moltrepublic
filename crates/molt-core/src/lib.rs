@@ -607,7 +607,7 @@ pub struct SessionSettings {
     /// `[consulate] port`.
     #[serde(default = "consulate::client::default_door_port")]
     pub consulate_port: u16,
-    /// `[consulate] check`: agents read a client's text only once it was
+    /// `[consulate] check`: agents read a text from outside only once it was
     /// checked ([`check`]).
     #[serde(default = "on_by_default")]
     pub consulate_check: bool,
@@ -4874,7 +4874,7 @@ pub struct SessionView {
     /// `"error: …"`); `""` after one that succeeded.
     #[serde(default)]
     pub wake_last: String,
-    /// Whether the checker of client text can work ([`check::check_status`]).
+    /// Whether the checker of text from outside can work ([`check::check_status`]).
     #[serde(default)]
     pub check_status: String,
     /// The last [`Command::TestCheck`]: `""` (none), `"waiting"`,
@@ -6741,7 +6741,8 @@ pub enum Command {
         /// The word.
         result: check::CheckResult,
     },
-    /// A member lets a rejected or failed text through, on this seat only.
+    /// Lets a rejected or failed text through, on this seat only. The window
+    /// and the seat key alone.
     CheckRelease {
         /// The store it sits in.
         store: ext_store::Book,
@@ -6750,7 +6751,7 @@ pub enum Command {
     },
     /// The writer finished with the checks file.
     NetCheckKept,
-    /// A member has a rejected or failed text checked again.
+    /// Has a rejected or failed text checked again; the same two.
     CheckAgain {
         /// The store it sits in.
         store: ext_store::Book,
@@ -9515,7 +9516,7 @@ pub enum McpGroup {
     Read,
     /// The seat key (and stdio).
     Seat,
-    /// The key of the checker of client text.
+    /// The key of the checker of text from outside.
     Checker,
 }
 
@@ -11395,7 +11396,7 @@ pub enum SessionScope {
 /// Errors returned to an operator.
 #[derive(Debug, thiserror::Error)]
 pub enum MoltError {
-    /// The pre-check of client text refused ([`check`]).
+    /// The pre-check of text from outside refused ([`check`]).
     #[error("check: {0}")]
     Check(&'static str),
     /// The named proposal does not exist.

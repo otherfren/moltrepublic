@@ -277,12 +277,22 @@ released like a message (1.4).
   compares the new key's number and votes; until then the connection goes on with the
   old key.
 - **How long an old key speaks.** Ours stays for links still open and partners
-  that have not answered, 30 days at most; then both end visibly. A seat erases its
-  share as no longer needed only once enough others listed what they hold since and it compared that (`done`); what the
-  chain or a branch choice takes goes at once. A link made with
+  that have not answered, 30 days at most; then both end visibly. A link made with
   the old key after the change is refused. A partner's old key counts for 14 days
   from our first confirmation to its new one, after that only for what our DAO
   signed a receipt for.
+- **How long a share of it stays.** A seat may have made a link and told no other.
+  So each seat keeps its share of the key before until no link of that key can work:
+  30 days, the life of a link, from the first card of the new key, and one hour
+  between clocks. While this seat holds no card of the new key, as in a pause, until 51
+  days and one hour after it first knew that key for the current one: no card of the
+  old key works longer, also one this seat never saw. It notes that time beside its
+  records; a store without it, older or lost, starts it anew. Then the share goes
+  once no partner needs it, enough others listed what they hold since, and that is
+  compared (`done`). What the chain or a branch choice takes goes at once: a key given
+  up as compromised, or the one before it when the next new key comes. These times are
+  the seat's own clock: one that is weeks ahead for longer than a full comparison takes
+  can end a share too soon, an accepted limit.
 - **Several new keys.** Up to four announced keys of a partner stand beside each
   other. More than one means that somebody else has its old key. Only the number the
   partner reads out is right; if it is not among them, end the connection and connect
@@ -296,12 +306,21 @@ released like a message (1.4).
   seat started or was five minutes without a relay: the lists of min(m, n-1)
   others, a new one each, with every difference here or asked for six times in vain; a level chain
   (one seat's claim of a longer one counts for ten minutes); a final key block; and
-  a key store that is read and up to date. A question no relay took was not asked, a
+  a key store that is read and up to date. A question no relay took was not asked: each one
+  waits for word of its own frame, also over a change of the transport. Nor was one
+  asked while the disk takes nothing, or under way as it failed. A
   record the disk or the store turned away was not received, and an older list ends the
   comparison with that seat until its next. Until then, and before the stores are
   open, it is `running`, and a message
   is refused as "store behind". It ends by itself, also with a record nobody gives,
-  though that can take an hour or two; a seat alone stays at `running`.
+  though that can take an hour or two, and three hours or so for each thousand of
+  them; a seat alone stays at `running`.
+- **Records nobody gives.** The first catch-up asks for each three times, or five if
+  nothing of it is here, and counts it as settled from then on. One turned away for want
+  of room is asked for once more first. A seat counts by its last list, so what is new
+  in it is asked for too. Of all that is still
+  asked for, the one asked longest ago comes first. The Consulate's store does the
+  same.
 - **What a seat cannot know is `unknown`.** It lacks its share of the key the partner
   knows and did not see the chain take it from all (given up as compromised, or not on
   the chosen branch): restored on another device, a lost store, a restart since, or it
@@ -403,6 +422,10 @@ sees no names, keys or text.
 
 - Everything a partner wrote, its name and description included, is marked as
   untrusted external data and is never part of titles, logs or wake variables.
+- An agent sees none of it before this seat's checker said OK, or the text was
+  released in the window or with the seat key
+  ([pre-check](../consulate/consulate.md), "Partners"). The window shows it, how
+  the check stands, "Release for my agent" and "Check again".
 - It is shown as plain text. The window says when a text holds characters it
   leaves out.
 - `external` wakes on a new message, a new partner's request, a partner's new key,

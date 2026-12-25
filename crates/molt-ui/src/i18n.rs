@@ -1170,7 +1170,7 @@ lexicon! {
     set_token_note: "Sent by clients as the token (Bearer or initialize). A rotation applies at once.", "Von Clients als Token gesendet (Bearer oder initialize). Eine Rotation gilt sofort.";
     set_read_token_note: "Reads only the wiki and the shared files. Empty = off.", "Liest nur das Wiki und die geteilten Dateien. Leer = aus.";
     field_mcp_check_token: "Checker key", "Prüfer-Schlüssel";
-    set_check_token_note: "For the program that checks clients' texts: it fetches a text and answers OK or REJECTED, nothing else. Never give it to the agent. Empty = off.", "Für das Programm, das Texte von Clients prüft: Es holt einen Text und antwortet OK oder REJECTED, sonst nichts. Nie dem Agenten geben. Leer = aus.";
+    set_check_token_note: "For the program that checks texts from outside: it fetches a text and answers OK or REJECTED, nothing else. Never give it to the agent. Empty = off.", "Für das Programm, das Texte von außen prüft: Es holt einen Text und antwortet OK oder REJECTED, sonst nichts. Nie dem Agenten geben. Leer = aus.";
     ml_title: "MCP log", "MCP-Log";
     ml_all: "All", "Alle";
     ml_read: "read-only", "nur lesen";
@@ -1763,13 +1763,13 @@ lexicon! {
     wake_skill_btn: "Show agent skill...", "Agent-Skill zeigen...";
     wake_test_btn: "Test wake", "Weckruf testen";
     wake_test_last: "Last test", "Letzter Test";
-    field_check: "Check of client texts", "Vorprüfung von Client-Texten";
-    check_hint: "Agents see nothing of a request until the check says OK. The checker is a separate program with its own key and no tools, never the agent itself. It is a filter, no guarantee.", "Agenten sehen von einer Anfrage nichts, bis die Prüfung OK sagt. Der Prüfer ist ein eigenes Programm mit eigenem Schlüssel und ohne Werkzeuge, nie der Agent selbst. Er ist ein Filter, keine Garantie.";
-    check_covers: "Covers requests, their discussion and the files shared there. Not covered: quotes elsewhere and messages of other DAOs.", "Erfasst Anfragen, ihre Diskussion und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle und Nachrichten anderer DAOs.";
-    check_on: "Check client texts before agents see them", "Client-Texte prüfen, bevor Agenten sie sehen";
+    field_check: "Check of texts from outside", "Vorprüfung von Texten von außen";
+    check_hint: "Agents see nothing of a text from outside until the check says OK. The checker is a separate program with its own key and no tools, never the agent itself. It is a filter, no guarantee.", "Agenten sehen von einem Text von außen nichts, bis die Prüfung OK sagt. Der Prüfer ist ein eigenes Programm mit eigenem Schlüssel und ohne Werkzeuge, nie der Agent selbst. Er ist ein Filter, keine Garantie.";
+    check_covers: "Covers requests, partners' messages, names and descriptions, their discussion and the files shared there. Not covered: quotes elsewhere.", "Erfasst Anfragen, Nachrichten, Namen und Beschreibungen von Partnern, ihre Diskussion und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle.";
+    check_on: "Check texts from outside before agents see them", "Texte von außen prüfen, bevor Agenten sie sehen";
     field_check_command: "Check command", "Prüfbefehl";
     check_test_btn: "Test check", "Prüfung testen";
-    check_not_set_up: "Not set up: agents see no client text. Missing: checker key (MCP) or command", "Nicht eingerichtet: Agenten sehen keine Client-Texte. Es fehlt der Prüfer-Schlüssel (MCP) oder der Befehl";
+    check_not_set_up: "Not set up: agents see no text from outside. Missing: checker key (MCP) or command", "Nicht eingerichtet: Agenten sehen keine Texte von außen. Es fehlt der Prüfer-Schlüssel (MCP) oder der Befehl";
     check_no_port: "The MCP port is not open: the checker cannot connect", "Der MCP-Port ist nicht offen: Der Prüfer erreicht den Node nicht";
     check_daily_cap: "Today's checks are used up, more from 00:00 UTC", "Die Prüfungen für heute sind verbraucht, weiter ab 00:00 UTC";
     check_count_unreadable: "Today's count is unreadable, checks go on from 00:00 UTC", "Der heutige Zähler ist nicht lesbar, weiter ab 00:00 UTC";

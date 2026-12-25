@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use molt_core::board_fold::BoardsState;
+use molt_core::ext_store::Book;
 use molt_core::wake::{
     board_wakes, is_external_vote, live_wait_keys, WakeAction, CHAIN_STUCK_REASON, EXTERNAL_REASON, TEST_REASON, WAKE_ENV,
 };
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
-use molt_net::ext_frames::Hash;
 
 use crate::check::runner::{BUDGET, SHARES};
 use crate::ext_store::shelf::hash_of;
@@ -94,8 +94,8 @@ pub(crate) struct WakeState {
     pub(crate) check_budget: external::Budget,
     /// Of these each client's.
     pub(crate) check_shares: BTreeMap<String, external::Budget>,
-    /// The requests the running wake was told of, until its process began.
-    covers: Vec<Hash>,
+    /// The texts the running wake was told of, until its process began.
+    covers: Vec<crate::check::TextId>,
     unstarted: bool,
     started: Arc<AtomicBool>,
     /// `external` wakes in a row whose process never began, and when the next
@@ -500,7 +500,10 @@ impl State {
         self.wake.unstarted = true;
         self.wake.covers.clear();
         if reasons.iter().any(|r| r == EXTERNAL_REASON) {
-            let told = list.iter().filter_map(|a| if let WakeAction::Request { request, .. } = a { Some(hash_of(request)) } else { None });
+            let told = list.iter().filter_map(|a| match a {
+                WakeAction::Request { request, .. } => Some((Book::Consulate, hash_of(request))),
+                a => self.dip_news_text(a).map(|id| (Book::Diplomacy, id)),
+            });
             self.wake.covers = told.chain(self.owed()).collect();
         }
         let start = if by.is_empty() {

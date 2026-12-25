@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Diplomacy's view model: no window.
 
+use molt_core::check::Checked;
 use molt_core::diplomacy::*;
 use molt_core::ext_store::ExtText;
 use molt_core::{ProposalState, ProposalView, Surface};
@@ -70,6 +71,7 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         limit_theirs: None,
         relays: vec!["wss://relay.example".to_string()],
         external: Some(outside(name)),
+        precheck: Checked::default(),
     }
 }
 
@@ -81,6 +83,7 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
         our_fingerprint: None,
         common: vec!["wss://relay.example".to_string()],
         external: outside(name),
+        precheck: Checked::default(),
     }
 }
 
@@ -104,6 +107,7 @@ pub(super) fn inbound(n: u32, text: &str) -> MessageView {
         text: None,
         json: None,
         external: Some(OutsideText { untrusted: true, text: Some(ExtText(text.to_string())), json: None }),
+        precheck: Checked::default(),
     }
 }
 

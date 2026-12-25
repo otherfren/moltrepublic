@@ -825,6 +825,8 @@ fn what_left_the_dao_is_irreversible() {
 #[test]
 fn a_shared_dump_carries_counts_and_the_mode_only() {
     let mut a = seat("a", &with_history(enabled()));
+    // the pre-check would leave out the name before the dump does
+    a.session.settings.consulate_check = false;
     let mut open = contact(2, 1);
     open["name"] = json!("an open card");
     a.propose_payload(Surface::Diplomacy, open).expect("put up");

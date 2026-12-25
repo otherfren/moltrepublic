@@ -528,8 +528,10 @@ fn a_link_from_an_outage_is_not_left_to_the_next_summary() {
     let _guard = rt.enter();
     let mut a = Dao::new("Ada");
     a.pass(200);
-    let later = a.d.now + 900;
-    a.d.all(|st| st.dip.ext.open.as_mut().expect("open").summary_due = later);
+    a.d.all(|st| {
+        let later = st.ext_clock() + 900;
+        st.dip.ext.open.as_mut().expect("open").summary_due = later;
+    });
     a.link();
     for _ in 0..30 {
         a.d.now += 1;
@@ -797,7 +799,8 @@ fn only_seats_of_the_dao_vouch() {
     assert!(!matches!(refusal(b.seat().cmd_diplomacy_key_init(molt_core::diplomacy::KeyReason::First)), DiplomacyRefusal::Void(VoidReason::Early)));
 }
 
-/// It signs the handover, and only for a partner that knows the old key.
+/// It signs the handover, for a partner that knows the old key and for one that
+/// may still come by a link of it.
 #[test]
 fn the_old_share_goes_with_the_last_handover() {
     let rt = runtime();
@@ -812,8 +815,7 @@ fn the_old_share_goes_with_the_last_handover() {
         a.decide(record);
         // the others list what they hold
         a.pass(1_000);
-        let old = usize::from(partner);
-        assert_eq!(a.d.held(), [1 + old; 3]);
+        assert_eq!(a.d.held(), [2; 3]);
         if let Some(c) = a.view().contacts.first().map(|c| c.peer.clone()) {
             a.decide(json!({ "op": "separate", "peer": c, "history": "delete" }));
             a.pass(600);
@@ -827,6 +829,9 @@ fn the_old_share_goes_with_the_last_handover() {
                 a.d.now += 10 * 86_400;
                 a.pass(300);
             }
+        } else {
+            a.d.now += 31 * 86_400;
+            a.pass(1_000);
         }
         assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);
     }

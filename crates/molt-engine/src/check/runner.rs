@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use molt_core::check::{check_digest, CheckItem, CheckResult};
 use molt_core::consulate::had_key;
+use molt_core::diplomacy::had_dao_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
 
+use super::kept::{Partner, Word};
 use super::process::Job;
 use crate::wake::check::{check_command, CheckEnv};
 use crate::State;
@@ -21,7 +23,8 @@ use crate::State;
 const RUN_SECS: u64 = 120;
 /// Texts handed to the checker a UTC day.
 pub(crate) const DAILY_MAX: u64 = 200;
-/// Of these at most so many of one client, where there are several.
+/// Of these at most so many of one store, while both have clients. And half of
+/// what a store may have for one client, where it has several.
 pub(crate) const BUDGET_SHARE: u64 = DAILY_MAX / 2;
 /// So many failures and a text waits for a member.
 pub(crate) const TRIES: u8 = 3;
@@ -210,6 +213,7 @@ impl State {
         self.check_unanswered(now);
         self.retry_count();
         self.check_history();
+        self.note_partner_words();
         self.check_prune();
         self.note_shares(now);
         self.check_switched();
@@ -233,14 +237,33 @@ impl State {
         let (had, group) = (&self.check.file.kept, &self.chain.consulate.group);
         let opened = had.opened || self.consulate_enabled();
         let keyed = had.keyed || had_key(group);
+        let partnered = had.partnered || had_dao_key(&self.chain.diplomacy.group);
         // a key that is missing may still come while the seat is behind
         let certain = self.fork_held().is_some() || !self.chain_behind();
         let fork = if certain { self.fork_seen() } else { had.fork };
         let first = || group.iter().find_map(|(_, p)| p.get("key").filter(|_| had_key(&[(0, p.clone())]))?.as_str().map(str::to_string));
         let first_key = had.first_key.clone().or_else(first);
-        if (opened, keyed, fork, &first_key) != (had.opened, had.keyed, had.fork, &had.first_key) {
-            self.check.file.edit(|k| (k.opened, k.keyed, k.fork, k.first_key) = (opened, keyed, fork, first_key));
+        if (opened, keyed, partnered, fork, &first_key) != (had.opened, had.keyed, had.partnered, had.fork, &had.first_key) {
+            self.check.file.edit(|k| (k.opened, k.keyed, k.partnered, k.fork, k.first_key) = (opened, keyed, partnered, fork, first_key));
         }
+    }
+
+    /// Notes what each partner's card says, before the store forgets the last
+    /// one: what never passed may be quoted by then.
+    fn note_partner_words(&mut self) {
+        let kept = &self.check.file.kept;
+        let moved = |(pk, id): &(String, molt_net::ext_frames::Hash)| kept.partners.get(pk).map_or(true, |p| p.words != hex::encode(id));
+        let moved: Vec<_> = self.dip_card_words().into_iter().filter(moved).collect();
+        if moved.is_empty() {
+            return;
+        }
+        let passed = |words: &str| kept.partner_texts.get(words).and_then(|t| t.judged.as_ref()).is_some_and(|j| j.word != Word::Rejected);
+        let new = moved.into_iter().map(|(pk, id)| {
+            let replaced = kept.partners.get(&pk).is_some_and(|p| p.replaced || !passed(&p.words));
+            (pk, Partner { words: hex::encode(id), replaced })
+        });
+        let new: Vec<_> = new.collect();
+        self.check.file.edit(|k| k.partners.extend(new));
     }
 
     /// Notes the fork a branch choice on the chain names.

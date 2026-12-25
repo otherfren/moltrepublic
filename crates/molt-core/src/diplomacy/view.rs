@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::ModeValue;
+use crate::check::Checked;
 use crate::ext_store::{put_all, tagged, ExtText};
 
 const GROUPS: usize = 12;
@@ -100,6 +101,9 @@ pub struct DraftView {
     pub common: Vec<String>,
     /// Its own words.
     pub external: Outside,
+    /// How they stand with the check.
+    #[serde(flatten)]
+    pub precheck: Checked,
 }
 
 /// How a connection stands.
@@ -198,6 +202,9 @@ pub struct ContactView {
     /// What it calls itself now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Outside>,
+    /// How these words and `name` stand with the check.
+    #[serde(flatten)]
+    pub precheck: Checked,
 }
 
 impl std::fmt::Debug for ContactView {
@@ -447,6 +454,10 @@ pub struct MessageView {
     /// The partner's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<OutsideText>,
+    /// How the partner's text stands with the check; on a reply of ours the
+    /// one it answers.
+    #[serde(flatten)]
+    pub precheck: Checked,
 }
 
 /// One page of a folder ([`crate::Reply::DiplomacyList`]).
@@ -501,9 +512,9 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
-            new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()),
+            new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()), precheck: Checked::default(),
         };
-        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], external };
+        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], external, precheck: Checked::default() };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {
             assert!(!shown.contains(&t) && !shown.contains(&hidden), "{shown}");
         }
