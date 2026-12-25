@@ -279,7 +279,7 @@ pub struct ContactsView {
     pub waits: Vec<WaitView>,
     /// This seat holds what the others hold; no contact is put to the vote
     /// before.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub synced: bool,
     /// The DAO's card is signed: links can be made.
     pub card: bool,
