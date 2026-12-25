@@ -29,8 +29,11 @@ neither dropping the check nor letting others speak for the member will do.
 ## What a switch by another operator still costs (2026-12-25)
 
 - **A text begun for a republic stays its own until it is sent or
-  discarded.** The chat line and the wiki draft do; the Consulate's answer,
-  the vault's seal and the Organization dialogs are dropped at the switch.
+  discarded.** The chat line and the wiki draft do; the Consulate's answer
+  and the vault's seal are dropped at the switch.
+- **An Organization dialog's draft comes back with its republic.** Name,
+  charter, description, relays: today the switch closes the dialog and
+  says that the text is gone.
 - **An answer asked before a republic closed never lands after it opened
   again.** The window sees a close only in the session it reads, so a close
   and reopen between two reads passes unseen; the engine must count the
