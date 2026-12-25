@@ -276,7 +276,7 @@ fn vault_rotation_checks_each_seat_before_a_vote() {
         ready
     );
     let refusal = st.vault_rotation_not_ready().expect("peers never announced");
-    assert!(if ready { refusal.contains("has not announced") } else { refusal.contains("unavailable") }, "{refusal}");
+    assert!(if ready { refusal == "b, c, d have not announced" } else { refusal.contains("unavailable") }, "{refusal}");
 }
 
 #[test]

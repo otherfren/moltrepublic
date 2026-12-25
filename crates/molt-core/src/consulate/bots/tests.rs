@@ -1132,7 +1132,7 @@ fn random_folds_match_the_model() {
 }
 
 #[test]
-#[ignore = "a minute"]
+#[ignore = "some minutes"]
 fn many_random_folds_match_the_model() {
     against_the_model(600, 700);
 }

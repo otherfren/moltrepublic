@@ -268,10 +268,9 @@ impl State {
     /// The walk would refuse `change` on this head: sealing it pins the
     /// height. A void operation still seals.
     pub(super) fn consulate_unsealable(&self, change: &ChainChange) -> bool {
-        if sets_feature(change, CONSULATE_FEATURE) && !self.consulate_enabled() {
-            if !followed() || self.block_v2_from().is_none() {
-                return true;
-            }
+        let new = sets_feature(change, CONSULATE_FEATURE) && !self.consulate_enabled();
+        if new && (!followed() || self.block_v2_from().is_none()) {
+            return true;
         }
         if sets_feature(change, CONSULATE_BOTS_FEATURE) && !self.bots_enabled() {
             return !bots_followed() || !(self.consulate_enabled() || sets_feature(change, CONSULATE_FEATURE));

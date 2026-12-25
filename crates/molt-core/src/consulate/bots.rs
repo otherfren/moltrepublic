@@ -732,7 +732,7 @@ pub(super) fn take(list: &mut Vec<(u64, Value)>, id: u64, op: &ConsulateOp, payl
             let theirs = |p: &Value| {
                 matches!(text(p, "op"), "invite_set" | "customer_set" | "import_set" | "import_admit") && text(p, "bot") == b.bot
             };
-            list.retain(|(_, p)| !is(p, "bot_set", "bot", &b.bot) && !(ended && theirs(p)));
+            list.retain(|(_, p)| !(is(p, "bot_set", "bot", &b.bot) || (ended && theirs(p))));
         }
         ConsulateOp::InviteEnd(i) => list.retain(|(_, p)| !is(p, "invite_set", "invite", &i.invite)),
         ConsulateOp::CustomerSet(c) => {
@@ -746,10 +746,8 @@ pub(super) fn take(list: &mut Vec<(u64, Value)>, id: u64, op: &ConsulateOp, payl
     match op {
         ConsulateOp::InviteEnd(_) => keep_newest(list, INVITES_ENDED_KEPT, |p| text(p, "op") == "invite_end"),
         ConsulateOp::Reply(_) => keep_newest(list, REPLIES_KEPT, |p| text(p, "op") == "reply"),
-        ConsulateOp::ImportAdmit(a) => {
-            if open_import(list, &a.bot).is_some_and(|(set, parts)| parts.len() == set.parts()) {
-                list.retain(|(_, p)| !is(p, "import_set", "import", &a.import));
-            }
+        ConsulateOp::ImportAdmit(a) if open_import(list, &a.bot).is_some_and(|(set, parts)| parts.len() == set.parts()) => {
+            list.retain(|(_, p)| !is(p, "import_set", "import", &a.import));
         }
         _ => {}
     }

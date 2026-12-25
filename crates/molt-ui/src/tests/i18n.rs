@@ -593,6 +593,14 @@ fn branch_and_block_format_texts_render_german_and_compact() {
         de(&MoltError::BadPayload("bo has not announced".into())),
         "Ungültige Payload: bo hat sich noch nicht gemeldet"
     );
+    for (en, german) in [
+        ("bo, cy run an older build", "bo, cy laufen mit einer älteren Version"),
+        ("bo, cy have not announced", "bo, cy haben sich noch nicht gemeldet"),
+        ("bots unavailable", "Bots nicht verfügbar"),
+        ("needs the consulate", "braucht das Konsulat"),
+    ] {
+        assert_eq!(de(&MoltError::BadPayload(en.into())), format!("Ungültige Payload: {german}"));
+    }
     assert_eq!(de(&MoltError::BadPayload("needs block-v2".into())), "Ungültige Payload: braucht Blockformat v2");
     assert_eq!(de(&MoltError::CannotSign("a cut is open".into())), "Stimme nicht signiert: ein Checkpoint ist offen");
     assert_eq!(de(&MoltError::BadPayload("a restore is open".into())), "Ungültige Payload: eine Wiederherstellung ist offen");
