@@ -199,10 +199,14 @@ impl State {
     /// [`molt_core::Command::ConsulateList`].
     pub(crate) fn cmd_consulate_list(&self, q: &ListQuery) -> Result<Reply, MoltError> {
         self.require_consulate()?;
+        if q.pick.is_some() {
+            return Err(MoltError::Engine("categories are not built yet".into()));
+        }
         let mut view = ListView {
             mode: self.consulate_mode(),
             synced: self.ext_synced(),
             tiles: Tiles::default(),
+            picks: None,
             total: 0,
             page: 0,
             pages: 1,

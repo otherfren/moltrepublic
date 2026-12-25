@@ -363,7 +363,7 @@ mod tests {
             }),
         };
         let mode = molt_core::consulate::Mode { rev: 0, value: ModeValue::On, off_rev: 0 };
-        let view = ListView { mode, synced: true, tiles: Tiles::default(), total: 1, page: 0, pages: 1, rows: vec![row] };
+        let view = ListView { mode, synced: true, tiles: Tiles::default(), picks: None, total: 1, page: 0, pages: 1, rows: vec![row] };
         let mut reply = serde_json::to_value(Reply::ConsulateList(Box::new(view))).expect("json");
         let body = Ok(reply.to_string());
         let shown = crate::call_log::entry(Scope::Seat, "consulate_list", &json!({}), crate::call_log::Ended::Done(&body), 1);
