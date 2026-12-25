@@ -2594,6 +2594,9 @@ lexicon! {
     dp_link_new: "Create link - works once", "Link erstellen - gilt einmal";
     dp_link_import: "Import link", "Link einlesen";
     dp_link_title: "Invitation link", "Einladungslink";
+    dp_link_renewed: "Our key was renewed - this number belongs to the link", "Unser Schlüssel wurde erneuert - diese Nummer gehört zum Link";
+    dp_link_elsewhere: "Invitation link ready in the other DAO - open it there", "Einladungslink liegt in der anderen DAO bereit - dort öffnen";
+    dp_link_imported: "Link imported", "Link importiert";
     dp_link_paste: "Link from the partner", "Link des Partners";
     dp_links_open: "Open links: {}", "Offene Links: {}";
     dp_no_partners: "No partners yet", "Noch keine Partner";

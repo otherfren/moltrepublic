@@ -203,9 +203,11 @@ fn a_refusal_keeps_what_was_typed() {
         }
         other => panic!("{other:?}"),
     }
-    pane::settled(&ui, "w", 2, Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::Fingerprint)));
+    let s = pane::confirm(&ui).expect("ready");
+    pane::answered(&ui, &s, Some(Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::Fingerprint))));
     assert_eq!((g.get_form(), g.get_form_print().as_str()), (2, "123"));
-    pane::settled(&ui, "w", 2, Ok(Reply::Ack));
+    let s = pane::confirm(&ui).expect("ready");
+    pane::answered(&ui, &s, Some(Ok(Reply::Ack)));
     assert_eq!((g.get_form(), g.get_form_print().as_str()), (0, ""));
 }
 
@@ -253,7 +255,7 @@ fn a_limit_is_a_number_in_range() {
 fn a_link_leaves_the_model_with_its_dialog() {
     let (ui, _shown) = screen("contacts", 0);
     let g = ui.global::<Diplomacy>();
-    pane::show_link(&ui, Reply::DiplomacyLink { link: MemberSecret("invented".into()) });
+    pane::issue(&ui, "w", &MemberSecret("invented".into()), &fingerprint(&hex(1)));
     settle();
     ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
     settle();
@@ -268,7 +270,8 @@ fn an_imported_link_opens_its_draft() {
     let g = ui.global::<Diplomacy>();
     g.invoke_open_form(1, "".into());
     g.set_form_text("invented".into());
-    pane::settled(&ui, "w", 1, Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse")))));
+    let s = pane::confirm(&ui).expect("ready");
+    pane::answered(&ui, &s, Some(Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse"))))));
     assert_eq!((g.get_form(), g.get_form_text().as_str(), g.get_chosen().as_str()), (0, "", "d1"));
     assert!(g.get_chosen_present());
 }
@@ -586,7 +589,7 @@ mod on_screen {
             ui.global::<Diplomacy>().set_tab(0);
             settle();
             assert!(!shown(&ui, &number));
-            pane::show_link(&ui, Reply::DiplomacyLink { link: MemberSecret("invented".into()) });
+            pane::issue(&ui, "w", &MemberSecret("invented".into()), &fingerprint(&hex(1)));
             settle();
             assert!(shown(&ui, &number) && shown(&ui, how));
             press(&ui, false, copy);
@@ -840,7 +843,7 @@ mod on_screen {
             let (ui, _shown) = screen_with("contacts", lang, f.clone());
             press(&ui, false, tab);
             assert!([&*now, &*old, label, hint].iter().all(|l| shown(&ui, l)));
-            pane::show_link(&ui, Reply::DiplomacyLink { link: MemberSecret("invented".into()) });
+            pane::issue(&ui, "w", &MemberSecret("invented".into()), &fingerprint(&hex(1)));
             ui.global::<Diplomacy>().set_tab(0);
             settle();
             assert!(shown(&ui, &now) && !shown(&ui, &old), "a new link is of the new key");
@@ -909,7 +912,8 @@ mod on_screen {
             press(&ui, false, "Import link");
             let g = ui.global::<Diplomacy>();
             assert_eq!(g.get_form(), 1);
-            pane::settled(&ui, "w", 1, Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse")))));
+            let s = pane::confirm(&ui).expect("ready");
+            pane::answered(&ui, &s, Some(Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse"))))));
             pane::apply(&ui, &bundle(0, "w", facts(vec![], vec![draft("d1", "Lighthouse")], vec![profile()])));
             settle();
             assert_eq!((ui.get_selected_view().as_str(), g.get_chosen().as_str(), g.get_chosen_present()), ("contacts", "d1", true));
@@ -1077,40 +1081,201 @@ let word = g.get_item().state;
         press(&ui, false, PROPOSE);
         assert!(log.borrow().is_empty() && g.get_form() == 13);
         assert!(pane::form_command(&g).is_err());
-        g.set_form_pick(2);
-        settle();
+        to(&ui, 2);
         press(&ui, false, PROPOSE);
         assert_eq!(log.take(), [(OTHER.to_string(), "hello".to_string(), None)]);
     }
 
-    /// Written before a partner was chosen: it never turns up addressed.
+    /// The recipient's list, as its entry `i` is chosen.
+    fn to(ui: &AppWindow, i: i32) {
+        let g = ui.global::<Diplomacy>();
+        g.set_form_pick(i);
+        g.invoke_recipient_picked();
+        settle();
+    }
+
+    /// A text belongs to the partner chosen while it was written.
     #[test]
-    fn a_draft_for_nobody_yet_is_not_handed_to_a_partner() {
+    fn a_draft_changes_with_its_recipient() {
         let (ui, _shown) = screen_with("inbox", 0, twins());
         let g = ui.global::<Diplomacy>();
+        let text = || g.get_form_text().to_string();
         press(&ui, false, WRITE);
-        g.set_form_pick(2);
+        to(&ui, 2);
         type_text(&ui, "for b");
+        g.set_form_json("{}".into());
+        to(&ui, 1);
+        assert_eq!((text(), g.get_form_json().as_str()), (String::new(), ""));
+        type_text(&ui, "for a");
+        to(&ui, 2);
+        assert_eq!((text(), g.get_form_json().as_str()), ("for b".to_string(), "{}"));
+        to(&ui, 0);
+        assert_eq!(text(), "");
+        to(&ui, 2);
         escape(&ui);
-        g.set_partner_index(1);
+        // opened anew it is nobody's
+        press(&ui, false, WRITE);
+        assert_eq!((g.get_form_pick(), text()), (0, String::new()));
+        let log = sent(&ui);
+        to(&ui, 1);
+        press(&ui, false, PROPOSE);
+        assert_eq!(log.take(), [(PEER.to_string(), "for a".to_string(), None)]);
+        press(&ui, false, WRITE);
+        to(&ui, 2);
+        assert_eq!(text(), "for b");
+    }
+
+    /// Written before anybody was chosen it goes along with the first choice.
+    #[test]
+    fn a_draft_for_nobody_yet_goes_to_the_first_choice() {
+        let (ui, _shown) = screen_with("inbox", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        let text = || g.get_form_text().to_string();
+        press(&ui, false, WRITE);
+        to(&ui, 1);
+        type_text(&ui, "old");
+        escape(&ui);
+        press(&ui, false, WRITE);
+        type_text(&ui, "new");
+        escape(&ui);
+        // the filter names the partner: that is no choice in the dialog
+        g.set_partner_index(2);
         g.invoke_asked();
         press(&ui, false, WRITE);
-        assert_eq!((g.get_form_fixed(), g.get_form_text().as_str()), (true, ""), "the filter names the partner");
-        assert!(shown(&ui, A));
+        assert_eq!((g.get_form_fixed(), text()), (true, String::new()));
         escape(&ui);
         g.set_partner_index(0);
         g.invoke_asked();
-        let mut f = twins();
-        f.book.as_mut().expect("book").contacts[1].state = ContactState::Separated;
-        pane::apply(&ui, &bundle(0, "w", f));
-        settle();
         press(&ui, false, WRITE);
-        assert_eq!((g.get_form_fixed(), g.get_form_text().as_str()), (true, ""), "one partner is left");
+        assert_eq!((g.get_form_pick(), text()), (0, "new".to_string()), "kept, and asks for the partner");
+        to(&ui, 1);
+        assert_eq!(text(), "old\n\nnew", "neither is lost");
+        to(&ui, 2);
+        assert_eq!(text(), "", "it went along once");
         escape(&ui);
-        pane::apply(&ui, &bundle(0, "w", twins()));
-        settle();
         press(&ui, false, WRITE);
-        assert_eq!((g.get_form_pick(), g.get_form_text().as_str()), (0, "for b"), "kept, and asks for the partner");
+        assert_eq!(text(), "");
+    }
+
+    /// A late answer finds only the dialog it came from.
+    #[test]
+    fn a_late_answer_leaves_a_newer_dialog_alone() {
+        let refused = || molt_core::MoltError::Diplomacy(DiplomacyRefusal::NotActive);
+        for (res, kept) in [(Some(Ok(Reply::Ack)), false), (Some(Err(refused())), true), (None, true)] {
+            let (ui, _shown) = screen_with("talks", 0, twins());
+            let g = ui.global::<Diplomacy>();
+            press(&ui, true, A);
+            press(&ui, false, WRITE);
+            type_text(&ui, "for a");
+            let first = pane::confirm(&ui).expect("ready");
+            escape(&ui);
+            press(&ui, true, B);
+            press(&ui, false, WRITE);
+            type_text(&ui, "for b");
+            assert!(!g.get_busy(), "the new one waits for nothing");
+            let second = pane::confirm(&ui).expect("ready");
+            pane::answered(&ui, &first, res);
+            settle();
+            assert_eq!((g.get_form(), g.get_form_text().as_str(), g.get_busy()), (13, "for b", true));
+            pane::answered(&ui, &second, Some(Ok(Reply::Ack)));
+            settle();
+            assert_eq!((g.get_form(), g.get_busy()), (0, false));
+            press(&ui, true, A);
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form_text().as_str(), if kept { "for a" } else { "" });
+        }
+    }
+
+    /// The import of a dialog put away leads nowhere.
+    #[test]
+    fn a_late_import_does_not_leave_the_message_being_written() {
+        let (ui, _shown) = screen_with("talks", 0, twins());
+        let g = ui.global::<Diplomacy>();
+        g.invoke_open_form(1, "".into());
+        g.set_form_text("a link".into());
+        let import = pane::confirm(&ui).expect("ready");
+        escape(&ui);
+        press(&ui, true, A);
+        press(&ui, false, WRITE);
+        type_text(&ui, "for a");
+        pane::answered(&ui, &import, Some(Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse"))))));
+        settle();
+        assert_eq!((g.get_form(), g.get_form_text().as_str(), ui.get_selected_view().as_str()), (13, "for a", "talks"));
+    }
+
+    /// An older version of what was sent is no draft either; what was typed
+    /// after that is one.
+    #[test]
+    fn a_sent_draft_takes_its_older_version_along() {
+        for later in [false, true] {
+            let (ui, _shown) = screen_with("talks", 0, twins());
+            let g = ui.global::<Diplomacy>();
+            press(&ui, true, A);
+            press(&ui, false, WRITE);
+            type_text(&ui, "one");
+            escape(&ui);
+            press(&ui, false, WRITE);
+            g.set_form_text("two".into());
+            let s = pane::confirm(&ui).expect("ready");
+            if later {
+                g.set_form_text("three".into());
+            }
+            pane::answered(&ui, &s, Some(Ok(Reply::Ack)));
+            settle();
+            assert_eq!(g.get_form(), if later { 13 } else { 0 });
+            if later {
+                assert_eq!(g.get_form_text().as_str(), "three");
+                escape(&ui);
+            }
+            assert_eq!(shown(&ui, "Draft"), later);
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form_text().as_str(), if later { "three" } else { "" });
+        }
+    }
+
+    /// `f` with a key of number `n`.
+    fn keyed(mut f: Facts, n: u32) -> Facts {
+        f.book.as_mut().expect("book").own_fingerprint = Some(fingerprint(&hex(n)));
+        f
+    }
+
+    /// The link and the number beside it are of one key of one republic.
+    #[test]
+    fn a_link_stands_only_beside_its_own_number() {
+        const RENEWED: &str = "Our key was renewed - this number belongs to the link";
+        let (ui, _shown) = screen_with("talks", 0, keyed(twins(), 1));
+        let g = ui.global::<Diplomacy>();
+        let (first, second, other) = (fingerprint(&hex(1)), fingerprint(&hex(2)), fingerprint(&hex(3)));
+        pane::issue(&ui, "w", &MemberSecret("link one".into()), &first);
+        settle();
+        assert!(shown(&ui, &first) && !shown(&ui, RENEWED));
+        // our key is renewed under the dialog
+        pane::apply(&ui, &bundle(0, "w", keyed(twins(), 2)));
+        settle();
+        assert!(shown(&ui, &first) && !shown(&ui, &second) && shown(&ui, RENEWED));
+        // another republic: the dialog is gone, the link is not
+        pane::apply(&ui, &bundle(0, "w2", keyed(twins(), 3)));
+        settle();
+        assert_eq!(g.get_link().as_str(), "");
+        // one that was still on its way
+        pane::issue(&ui, "w", &MemberSecret("link two".into()), &second);
+        settle();
+        assert_eq!(g.get_link().as_str(), "");
+        assert_eq!(ui.get_toast_text().as_str(), "Invitation link ready in the other DAO - open it there");
+        pane::issue(&ui, "w2", &MemberSecret("link three".into()), &other);
+        settle();
+        assert!(g.get_link() == "link three" && shown(&ui, &other));
+        pane::apply(&ui, &bundle(0, "w", keyed(twins(), 2)));
+        settle();
+        assert!(g.get_link() == "link one" && shown(&ui, &first) && shown(&ui, RENEWED));
+        g.invoke_close_link();
+        settle();
+        assert!(g.get_link() == "link two" && shown(&ui, &second) && !shown(&ui, RENEWED));
+        g.invoke_close_link();
+        assert_eq!(g.get_link().as_str(), "");
+        pane::apply(&ui, &bundle(0, "w2", keyed(twins(), 3)));
+        settle();
+        assert_eq!(g.get_link().as_str(), "link three");
     }
 
     /// Beside the messages of a partner that takes none, no other is written to.
@@ -1167,7 +1332,8 @@ let word = g.get_item().state;
         press(&ui, true, A);
         press(&ui, false, WRITE);
         type_text(&ui, "hello");
-        pane::settled(&ui, "w", 13, Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::NotActive)));
+        let s = pane::confirm(&ui).expect("ready");
+        pane::answered(&ui, &s, Some(Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::NotActive))));
         assert_eq!((g.get_form(), g.get_form_text().as_str()), (13, "hello"));
     }
 

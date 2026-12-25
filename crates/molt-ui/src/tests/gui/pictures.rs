@@ -622,7 +622,11 @@ fn scenes() -> Vec<Scene> {
         }),
         ("diplomacy-dialog-link", |f| {
             let drawn = partners(f, alone(f), "");
-            dpane::show_link(&drawn.0, molt_core::Reply::DiplomacyLink { link: MemberSecret("molt://diplomacy/invented-example-link".into()) });
+            {
+                let workspace = dpane::with(|st| st.workspace.clone());
+                let print = dpane::with(|st| st.facts.book.as_ref().and_then(|b| b.own_fingerprint.clone())).unwrap_or_default();
+                dpane::issue(&drawn.0, &workspace, &MemberSecret("molt://diplomacy/invented-example-link".into()), &print);
+            }
             settle();
             drawn
         }),

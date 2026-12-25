@@ -83,8 +83,12 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
 /// not proposed.
 fn recheck(ui: &AppWindow) {
     let g = &ui.global::<Diplomacy>();
+    // what is under way was checked on its way out
+    if with(|st| st.busy()) {
+        return;
+    }
     if g.get_form() == 5 && !with(|st| matches!((&st.ending, &st.facts.book), (Some(e), Some(b)) if e.stands(b))) {
-        return outdated(ui);
+        return outdated(ui, true);
     }
     if !matches!(g.get_form(), 2 | 3) {
         return;
@@ -148,8 +152,7 @@ fn show_partner(ui: &AppWindow, id: &str) {
     ui.invoke_select_view("diplomacy".into(), "contacts".into());
 }
 
-/// Another republic: nothing typed or filtered here belongs to it. A link on
-/// screen stays - it cannot be shown again.
+/// Another republic: nothing typed or filtered here belongs to it.
 fn reset(ui: &AppWindow) {
     let g = ui.global::<Diplomacy>();
     g.set_tab(0);
@@ -158,7 +161,6 @@ fn reset(ui: &AppWindow) {
     g.set_partner_y(0.0);
     g.set_talks_y(0.0);
     g.set_channel("".into());
-    g.set_busy(false);
     close_form(&g);
     show_spot(&g);
 }
@@ -315,6 +317,11 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_anew(c.can_anew);
         g.set_can_purge(c.can_purge);
 
+        st.own_key();
+        let link = st.talks.links.first();
+        g.set_link(link.map(|i| i.link.0.as_str()).unwrap_or_default().into());
+        g.set_link_print(link.map(|i| i.print.as_str()).unwrap_or_default().into());
+        g.set_link_renewed(link.is_some_and(|i| st.renewed(i)));
         g.set_own_print(st.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_deref()).unwrap_or_default().into());
         g.set_old_print(st.facts.book.as_ref().and_then(|b| b.old_fingerprint.as_deref()).unwrap_or_default().into());
         let key = st.key();
@@ -637,6 +644,24 @@ fn put_by(g: &Diplomacy<'_>) {
     });
 }
 
+/// Another recipient was chosen: what was written stays with the one before,
+/// or goes along if there was none.
+fn recipient(g: &Diplomacy<'_>) {
+    if g.get_form() != 13 {
+        return;
+    }
+    put_by(g);
+    let typed = (g.get_form_text().to_string(), g.get_form_json().to_string());
+    let there = with(|st| {
+        let to = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).cloned()?;
+        st.readdress(&to, typed)
+    });
+    if let Some((text, json)) = there {
+        g.set_form_text(text.into());
+        g.set_form_json(json.into());
+    }
+}
+
 fn close_form(g: &Diplomacy<'_>) {
     g.set_form(0);
     for set in [
@@ -662,7 +687,9 @@ fn close_form(g: &Diplomacy<'_>) {
         st.about.clear();
         st.ending = None;
         st.draft_of = None;
+        st.dialog = 0;
     });
+    g.set_busy(with(|st| st.busy()));
 }
 
 /// Fill a dialog and open it; `about` is a partner, a draft or a message.
@@ -748,6 +775,11 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
         true
     });
     if ready {
+        with(|st| {
+            st.openings += 1;
+            st.dialog = st.openings;
+        });
+        g.set_busy(false);
         g.set_form(form);
     }
 }
@@ -798,38 +830,12 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
     })
 }
 
-/// The engine's word on a dialog of `workspace`: accepted closes it, a
-/// refusal keeps what was typed.
-pub(crate) fn settled(ui: &AppWindow, workspace: &str, sent: i32, res: Result<Reply, MoltError>) {
-    let g = ui.global::<Diplomacy>();
-    if with(|st| st.workspace != workspace) {
-        return;
+/// What a dialog rested on is otherwise by now: nothing is proposed. `open`:
+/// it is the one on screen.
+fn outdated(ui: &AppWindow, open: bool) {
+    if open {
+        close_form(&ui.global::<Diplomacy>());
     }
-    g.set_busy(false);
-    match res {
-        Ok(reply) => {
-            // only the dialog that asked, not one opened since
-            if g.get_form() == sent {
-                close_form(&g);
-            }
-            match reply {
-                Reply::DiplomacyDraft(d) => {
-                    show_partner(ui, &d.draft);
-                }
-                _ if sent == 11 => {}
-                _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
-            }
-            render(ui);
-        }
-        Err(e) => ui.invoke_show_toast_error(error_toast(ui, &e)),
-    }
-}
-
-/// The dialog's connection stands otherwise by now: nothing is proposed.
-fn outdated(ui: &AppWindow) {
-    let g = ui.global::<Diplomacy>();
-    g.set_busy(false);
-    close_form(&g);
     ui.invoke_show_toast_error(with(|st| st.lex().dp_changed).into());
 }
 
@@ -839,6 +845,9 @@ pub(crate) struct Sending {
     /// Asked again right before the command goes out.
     ending: Option<Ending>,
     form: i32,
+    /// Its number, and what stood in its fields.
+    dialog: u64,
+    fields: Vec<String>,
     workspace: String,
     /// Whose draft it sends, and that draft.
     draft: Option<((String, String), (String, String))>,
@@ -856,17 +865,33 @@ pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
     }
 }
 
+fn fields(g: &Diplomacy<'_>) -> Vec<String> {
+    let texts = [g.get_form_text(), g.get_form_json(), g.get_form_name(), g.get_form_print(), g.get_form_number()];
+    texts.iter().map(|t| t.to_string()).chain([g.get_form_pick().to_string()]).collect()
+}
+
 fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
-    if g.get_busy() {
+    let out = with(|st| {
+        let free = !st.busy();
+        if free {
+            st.out.push(st.dialog);
+        }
+        free
+    });
+    if !out {
         return None;
     }
     g.set_busy(true);
+    // so that an older version does not outlive what is sent
+    put_by(g);
     let ending = matches!(cmd, Command::DiplomacySeparate { .. });
     let written = (g.get_form_text().to_string(), g.get_form_json().to_string());
     Some(with(|st| Sending {
         cmd,
         ending: st.ending.clone().filter(|_| ending),
         form: g.get_form(),
+        dialog: st.dialog,
+        fields: fields(g),
         workspace: st.workspace.clone(),
         draft: st.draft_of.clone().map(|of| (of, written)),
     }))
@@ -887,21 +912,52 @@ where
     Some(exec(s.cmd.clone()).await)
 }
 
+/// The engine's word on what a dialog sent. Accepted closes that dialog, unless
+/// it was written in since; a refusal keeps what was typed.
 pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
+    let g = ui.global::<Diplomacy>();
+    let own = with(|st| {
+        st.out.retain(|n| *n != s.dialog);
+        s.dialog != 0 && st.dialog == s.dialog
+    });
+    g.set_busy(with(|st| st.busy()));
+    if own {
+        put_by(&g);
+    }
     if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
         with(|st| st.drop_draft(&s.workspace, of, sent));
     }
+    if with(|st| st.workspace != s.workspace) {
+        return;
+    }
     match res {
-        Some(res) => settled(ui, &s.workspace, s.form, res),
-        None if with(|st| st.workspace == s.workspace) => outdated(ui),
-        None => {}
+        None => outdated(ui, own),
+        Some(Ok(reply)) => {
+            let close = own && fields(&g) == s.fields;
+            if close {
+                close_form(&g);
+            }
+            match reply {
+                Reply::DiplomacyDraft(d) if close => show_partner(ui, &d.draft),
+                Reply::DiplomacyDraft(_) => ui.invoke_show_toast(with(|st| st.lex().dp_link_imported).into()),
+                _ if s.form == 11 => {}
+                _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
+            }
+            render(ui);
+        }
+        Some(Err(e)) => {
+            ui.invoke_show_toast_error(error_toast(ui, &e));
+            recheck(ui);
+        }
     }
 }
 
-/// The one-time link; what is no link changes nothing.
-pub(crate) fn show_link(ui: &AppWindow, reply: Reply) {
-    if let Reply::DiplomacyLink { link } = reply {
-        ui.global::<Diplomacy>().set_link(link.0.as_str().into());
+/// A new link, shown in its own republic only.
+pub(crate) fn issue(ui: &AppWindow, workspace: &str, link: &MemberSecret, print: &str) {
+    if with(|st| st.issue(workspace, link.clone(), print.to_string())) {
+        render(ui);
+    } else {
+        ui.invoke_show_toast(with(|st| st.lex().dp_link_elsewhere).into());
     }
 }
 
@@ -944,7 +1000,16 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     let f = on(ui, |ui, ()| print_typed(&ui.global::<Diplomacy>()));
     g.on_print_typed(move || f(()));
     g.on_step(on(ui, |ui, act: slint::SharedString| step(ui, &act)));
-    let f = on(ui, |ui, ()| ui.global::<Diplomacy>().set_link("".into()));
+    let f = on(ui, |ui, ()| recipient(&ui.global::<Diplomacy>()));
+    g.on_recipient_picked(move || f(()));
+    let f = on(ui, |ui, ()| {
+        with(|st| {
+            if !st.talks.links.is_empty() {
+                st.talks.links.remove(0);
+            }
+        });
+        render(ui);
+    });
     g.on_close_link(move || f(()));
     g.on_turn(on(ui, turn));
     g.on_open_talk(on(ui, |ui, peer: slint::SharedString| open_talk(ui, &peer)));
@@ -1000,13 +1065,16 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     });
     let cx = ctx.clone();
     g.on_make_link(move || {
-        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+        let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
         cx.rt.spawn(async move {
             let res = w.execute(Command::DiplomacyLinkCreate).await;
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else { return };
                 match res {
-                    Ok(reply) => show_link(&ui, reply),
+                    Ok(Reply::DiplomacyLink { link }) => {
+                        issue(&ui, &workspace, &link, &molt_engine::link_fingerprint(&link).unwrap_or_default());
+                    }
+                    Ok(_) => {}
                     Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
                 }
             });

@@ -2763,6 +2763,9 @@ export global Strings {
     in property <string> dp-link-new;
     in property <string> dp-link-import;
     in property <string> dp-link-title;
+    in property <string> dp-link-renewed;
+    in property <string> dp-link-elsewhere;
+    in property <string> dp-link-imported;
     in property <string> dp-link-paste;
     in property <string> dp-links-open;
     in property <string> dp-no-partners;
@@ -3656,6 +3659,8 @@ export global Diplomacy {
     in-out property <bool> busy;
     // shown once; empty as soon as its dialog closes
     in-out property <string> link;
+    in-out property <string> link-print; // the number of the key it was made with
+    in-out property <bool> link-renewed; // which is not our key any more
 
     callback refresh();
     callback entered(string /* the view */);
@@ -3676,6 +3681,7 @@ export global Diplomacy {
     callback set-mode(int /* 1 on · 2 paused */);
     callback step(string /* a milestone's action */);
     callback print-typed();
+    callback recipient-picked(); // another partner to write to
     callback open-talk(string /* partner, "" = back to the list */);
     callback to-end();
     callback resized(); // the list has another height

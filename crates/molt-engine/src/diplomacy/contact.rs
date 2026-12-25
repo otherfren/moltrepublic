@@ -223,6 +223,11 @@ fn read_link(text: &str) -> Option<(Statement, Signed, MemberSecret)> {
     identity_verify(s.from(), stmt, &signed.sig).then_some((s, signed, MemberSecret(hex::encode(token))))
 }
 
+/// The number of the key a link was made with.
+pub fn link_fingerprint(link: &MemberSecret) -> Option<String> {
+    read_link(&link.0).map(|(s, _, _)| fingerprint(s.from()))
+}
+
 /// A statement as the signer names it.
 pub(super) fn named(kind: SignKind, s: &Statement) -> sign::Statement {
     sign::Statement { kind, reference: hash_of(&s.reference()) }

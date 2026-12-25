@@ -1255,6 +1255,7 @@ export component DiplomacyDialogs inherits Rectangle {
                 height: 34px * Theme.ui-scale;
                 model: Diplomacy.form-names;
                 current-index <=> Diplomacy.form-pick;
+                changed(i) => { Diplomacy.recipient-picked(); }
             }
         }
         if dlg.f == 13: Labeled {
@@ -1289,6 +1290,12 @@ export component DiplomacyDialogs inherits Rectangle {
             read-only: true;
             text: Diplomacy.link;
         }
-        if Diplomacy.own-print != "": CurrentNumber { copy(text) => { root.copy(text); } }
+        if Diplomacy.link-renewed: Banner { text: Strings.dp-link-renewed; }
+        if Diplomacy.link-print != "": OurNumber {
+            label: Diplomacy.link-renewed ? Strings.dp-fp-old : Strings.dp-fp-own;
+            digits: Diplomacy.link-print;
+            hint: Strings.dp-fp-tell;
+            copy(text) => { root.copy(text); }
+        }
     }
 }

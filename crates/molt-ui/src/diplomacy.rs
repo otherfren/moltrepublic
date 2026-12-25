@@ -10,6 +10,7 @@ use molt_core::diplomacy::{
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
     MessageView, MessagesView, ModeValue, OutsideText, StateCheck, PAGE_ROWS, WaitReason, WaitView,
 };
+use molt_core::ext_store::MemberSecret;
 use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
 use serde_json::Value;
@@ -638,6 +639,14 @@ pub(crate) struct Spot {
     pub(crate) news: bool,
 }
 
+/// An invitation link and the number of the key it was made with.
+pub(crate) struct Issued {
+    pub(crate) link: MemberSecret,
+    pub(crate) print: String,
+    /// That was our key while this was here.
+    pub(crate) current: bool,
+}
+
 /// The conversations of one republic, each with its place; a draft belongs to
 /// one partner and the message it answers ("" = none).
 #[derive(Default)]
@@ -645,6 +654,8 @@ pub(crate) struct Talks {
     pub(crate) peer: String,
     pub(crate) spots: BTreeMap<String, Spot>,
     pub(crate) drafts: BTreeMap<(String, String), (String, String)>,
+    /// Links nobody has put away yet; the first one is on screen.
+    pub(crate) links: Vec<Issued>,
 }
 
 /// The answer to one refresh.
@@ -695,9 +706,62 @@ pub(crate) struct DiplomacyUi {
     pub(crate) write_to: Vec<String>,
     /// Whose draft the writing dialog holds.
     pub(crate) draft_of: Option<(String, String)>,
+    /// Every dialog opened in this run has its number; 0 = none is open.
+    pub(crate) openings: u64,
+    pub(crate) dialog: u64,
+    /// Those whose command has no answer yet.
+    pub(crate) out: Vec<u64>,
 }
 
 impl DiplomacyUi {
+    /// The dialog on screen waits for its answer.
+    pub(crate) fn busy(&self) -> bool {
+        self.out.contains(&self.dialog)
+    }
+
+    /// What was written to `peer`, or to nobody yet.
+    pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<(String, String)> {
+        let was = self.draft_of.clone().filter(|(p, _)| p != peer)?;
+        let of = (peer.to_string(), was.1.clone());
+        let mut there = self.talks.drafts.get(&of).cloned().unwrap_or_default();
+        if was.0.is_empty() {
+            self.talks.drafts.remove(&was);
+            for (old, new) in [(&mut there.0, typed.0), (&mut there.1, typed.1)] {
+                if !old.is_empty() && !new.is_empty() {
+                    old.push_str("\n\n");
+                }
+                old.push_str(&new);
+            }
+        }
+        self.draft_of = Some(of);
+        Some(there)
+    }
+
+    /// A link of `workspace` is here; `false` = another republic is on screen.
+    pub(crate) fn issue(&mut self, workspace: &str, link: MemberSecret, print: String) -> bool {
+        let here = self.workspace == workspace;
+        let talks = if here { &mut self.talks } else { self.shelved.entry(workspace.to_string()).or_default() };
+        talks.links.push(Issued { link, print, current: false });
+        self.own_key();
+        here
+    }
+
+    /// Notes which links were made with the key of now.
+    pub(crate) fn own_key(&mut self) {
+        let own = self.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_ref());
+        for i in &mut self.talks.links {
+            i.current |= own == Some(&i.print);
+        }
+    }
+
+    /// Another key has followed the one `i` was made with.
+    pub(crate) fn renewed(&self, i: &Issued) -> bool {
+        self.facts.book.as_ref().is_some_and(|b| {
+            let other = b.own_fingerprint.as_ref().is_some_and(|own| *own != i.print);
+            other && (i.current || b.old_fingerprint.as_ref() == Some(&i.print))
+        })
+    }
+
     pub(crate) fn lex(&self) -> Lexicon {
         Lexicon::of(self.lang)
     }
@@ -717,6 +781,8 @@ impl DiplomacyUi {
             asked: self.asked,
             landed: self.asked,
             view: std::mem::take(&mut self.view),
+            openings: self.openings,
+            out: std::mem::take(&mut self.out),
             ..DiplomacyUi::default()
         };
         true
