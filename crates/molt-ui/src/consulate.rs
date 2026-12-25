@@ -3,20 +3,27 @@
 //! to rows, the selected entry and the key cards. Pure; the window wiring is
 //! `actions/consulate.rs`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use molt_core::check::CheckState;
 use molt_core::consulate::client::{ExternalAnswer, ExternalStatus};
 use molt_core::consulate::view::{
-    Direction, ItemRow, ItemState, ItemView, ListQuery, ListView, SortBy, Tile, VersionView, PAGE_DEFAULT,
+    CardView, Direction, ItemRow, ItemState, ItemView, ListQuery, ListView, Pick, SortBy, Tile, VersionView, PAGE_DEFAULT,
 };
 use molt_core::consulate::{check, ConsulateOp, KeyLimits, KeyView, KeysView, Limits, ModeValue};
 use molt_core::ext_store::Role;
 use molt_core::{MoltError, ProposalState};
 use serde_json::Value;
 
+use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::ProposalRowData;
 use crate::{ConsulateKeyRow, ConsulateRow};
+
+pub(crate) mod compare;
+pub(crate) mod steps;
+pub(crate) mod versions;
 
 /// The start of a text a list row shows, characters.
 const ROW_TEXT: usize = 200;
@@ -28,6 +35,53 @@ pub(crate) struct Views {
     /// `Err`: the selected entry is not held here any more.
     pub(crate) item: Option<Result<ItemView, ()>>,
     pub(crate) keys: Option<KeysView>,
+    /// What was asked for and did not come.
+    pub(crate) failed: Failed,
+}
+
+/// The reads that failed last.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Failed {
+    pub(crate) list: bool,
+    pub(crate) item: bool,
+    pub(crate) keys: bool,
+}
+
+/// What stands where the list has no rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Empty {
+    /// There are rows.
+    No,
+    Loading,
+    Failed,
+    /// This seat does not hold everything yet.
+    Behind,
+    NoHits,
+    NoneMine,
+    NoneClosed,
+    NoKey,
+    NoneYet,
+}
+
+/// The filters, the selection and where it was scrolled to. Nothing written
+/// is part of it.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct Place {
+    pub(crate) desk: i32,
+    pub(crate) filter: i32,
+    pub(crate) task: i32,
+    pub(crate) ended: i32,
+    pub(crate) way: i32,
+    pub(crate) key: Option<String>,
+    pub(crate) search: String,
+    pub(crate) sort: String,
+    pub(crate) ascending: bool,
+    pub(crate) page: u32,
+    pub(crate) selected: String,
+    pub(crate) version: Option<String>,
+    pub(crate) list_y: f32,
+    pub(crate) detail_y: f32,
+    pub(crate) jumped: Option<Box<(String, Place)>>,
 }
 
 /// The pane's UI-local state between pushes.
@@ -41,10 +95,17 @@ pub(crate) struct ConsulateUi {
     pub(crate) selected: String,
     /// The version on screen; a new one does not take its place.
     pub(crate) version: Option<String>,
+    /// The member's own click brought up what the next render shows.
+    pub(crate) by_hand: bool,
     pub(crate) list: Option<ListView>,
+    /// The question `list` answers.
+    pub(crate) listed: ListQuery,
+    pub(crate) failed: Failed,
     pub(crate) item: Option<ItemView>,
     pub(crate) gone: bool,
     pub(crate) keys: Option<KeysView>,
+    /// Asked again after a read that failed.
+    pub(crate) retrying: bool,
     /// The open cards of the surface.
     pub(crate) pending: Vec<ProposalRowData>,
     pub(crate) threshold: usize,
@@ -53,9 +114,37 @@ pub(crate) struct ConsulateUi {
     /// Refreshes asked for, and the latest that landed.
     pub(crate) asked: u64,
     pub(crate) landed: u64,
+    /// The version was chosen by hand.
+    pub(crate) picked: bool,
+    /// The two versions being compared.
+    pub(crate) pair: Option<[String; 2]>,
+    /// The versions to choose from: a later one goes to the end, so that no
+    /// place in an open list changes its meaning.
+    pub(crate) pair_ids: Vec<String>,
+    pub(crate) comparison: Option<versions::Comparison>,
+    /// Where the list and the details go back to once the rows are here.
+    pub(crate) scroll: Option<(f32, f32)>,
+    /// The key whose requests were asked for, and where the member came from.
+    pub(crate) jumped: Option<(String, Place)>,
+    /// The other republics as they were left.
+    pub(crate) places: BTreeMap<String, Place>,
     /// What the open dialog writes about, and its key choice.
     pub(crate) about: String,
     pub(crate) send_ids: Vec<String>,
+    pub(crate) dialogs: Dialogs,
+    /// Keys whose secret was asked for.
+    pub(crate) revealing: BTreeSet<String>,
+    /// Secrets not acknowledged yet, of every republic; the first of this one
+    /// is on screen.
+    pub(crate) secrets: Vec<Secret>,
+}
+
+/// A secret the engine gave out; it does so once.
+pub(crate) struct Secret {
+    pub(crate) workspace: String,
+    /// The key's short id and name.
+    pub(crate) label: String,
+    pub(crate) secret: molt_core::consulate::KeyText,
 }
 
 /// Text from outside, or from another seat, as the window may draw it:
@@ -157,6 +246,19 @@ pub(crate) fn tile_of(i: i32) -> Option<Tile> {
     [Tile::Waiting, Tile::Discussion, Tile::Done, Tile::Discarded, Tile::Ended].get(usize::try_from(i).ok()?.checked_sub(1)?).copied()
 }
 
+/// What a view of the list asks for: 0 everything, 1 what this seat can do
+/// (`task`: 0 all of it), 2 what is closed.
+pub(crate) fn pick_of(desk: i32, task: i32) -> Option<Pick> {
+    match (desk, task) {
+        (1, 1) => Some(Pick::MyVote),
+        (1, 2) => Some(Pick::Check),
+        (1, 3) => Some(Pick::NoAnswer),
+        (1, _) => Some(Pick::Mine),
+        (2, _) => Some(Pick::Closed),
+        _ => None,
+    }
+}
+
 pub(crate) fn way_of(i: i32) -> Option<Direction> {
     match i {
         1 => Some(Direction::In),
@@ -191,10 +293,22 @@ fn state_word(l: &Lexicon, s: ItemState) -> (&'static str, i32) {
     }
 }
 
-/// How the text stands with the check.
+/// How the text stands with the check, and what this seat's agent sees of it.
+fn check_line(l: &Lexicon, r: &ItemRow) -> String {
+    let incoming = r.direction == Direction::In;
+    let word = check_word(l, r);
+    match r.check {
+        Some(CheckState::Released) if incoming => word.to_string(),
+        Some(c) if !c.passes() => format!("{word} - {}", l.cs_unseen_note),
+        // our own words: the check says nothing of them
+        _ if !incoming => String::new(),
+        _ => format!("{word} - {}", l.cs_seen_note),
+    }
+}
+
 fn check_word(l: &Lexicon, r: &ItemRow) -> &'static str {
     match r.check {
-        None => "",
+        None => l.cs_ck_off,
         Some(CheckState::Waiting) => l.cs_ck_waiting,
         Some(CheckState::Ok) => l.cs_ck_ok,
         Some(CheckState::Rejected) => l.cs_ck_rejected,
@@ -218,6 +332,11 @@ fn may_check_again(r: &ItemRow) -> bool {
 
 fn is_open(s: ItemState) -> bool {
     matches!(s, ItemState::Waiting | ItemState::Discussion | ItemState::Vote)
+}
+
+/// A status or a category within its view.
+fn narrow(q: &ListQuery) -> bool {
+    q.filter.is_some() || q.my_vote || matches!(q.pick, Some(Pick::MyVote | Pick::Check | Pick::NoAnswer))
 }
 
 fn first_line(text: &str) -> &str {
@@ -246,7 +365,7 @@ pub(crate) fn row(l: &Lexicon, r: &ItemRow, threshold: usize) -> ConsulateRow {
         state: state.into(),
         tone,
         note: note.into(),
-        check: check_word(l, r).into(),
+        check: check_line(l, r).into(),
         unseen: r.check.is_some_and(|c| !c.passes()),
         may_release: asks_member(r),
         may_check_again: may_check_again(r),
@@ -263,18 +382,49 @@ pub(crate) fn range(l: &Lexicon, v: &ListView) -> String {
     l.cs_range.replace("{a}", &first.to_string()).replace("{b}", &last.to_string()).replace("{n}", &v.total.to_string())
 }
 
+fn has_open_answer(i: &ItemView) -> bool {
+    i.cards.iter().any(|c| c.op == "answer" && c.state == ProposalState::Proposed)
+}
+
+/// The engine's rule for the categories, for one entry.
+fn in_pick(p: Pick, i: &ItemView) -> bool {
+    let r = &i.row;
+    match p {
+        Pick::Mine => [Pick::MyVote, Pick::Check, Pick::NoAnswer].into_iter().any(|p| in_pick(p, i)),
+        Pick::MyVote => r.my_vote_missing,
+        Pick::Check => may_check_again(r),
+        Pick::NoAnswer => r.direction == Direction::In && is_open(r.state) && !r.withdrawal && !has_open_answer(i),
+        Pick::Closed => matches!(r.tile, Tile::Done | Tile::Discarded | Tile::Ended),
+    }
+}
+
 /// Whether the filter still takes the entry. The search is the engine's.
-pub(crate) fn in_filter(q: &ListQuery, r: &ItemRow) -> bool {
-    !q.filter.is_some_and(|t| r.tile != t)
+pub(crate) fn in_filter(q: &ListQuery, i: &ItemView) -> bool {
+    let r = &i.row;
+    !q.pick.is_some_and(|p| !in_pick(p, i))
+        && !q.filter.is_some_and(|t| r.tile != t)
         && !q.key.as_ref().is_some_and(|k| r.key != *k)
         && !q.direction.is_some_and(|d| r.direction != d)
         && (!q.my_vote || r.my_vote_missing)
 }
 
+/// `5 MB`, never rounded.
+fn size(n: u64) -> String {
+    match n {
+        n if n >= 1_000_000 && n % 1_000_000 == 0 => format!("{} MB", n / 1_000_000),
+        n if n >= 1000 && n % 1000 == 0 => format!("{} kB", n / 1000),
+        n => format!("{n} B"),
+    }
+}
+
 fn limits_line(l: &Lexicon, v: &Limits) -> String {
-    [(l.cs_l_open, v.open), (l.cs_l_bytes, v.bytes), (l.cs_l_min, v.per_min), (l.cs_l_hour, v.per_hour), (l.cs_l_polls, v.polls_per_min)]
-        .map(|(name, n)| format!("{name} {n}"))
-        .join(" · ")
+    let n = |n: u32| n.to_string();
+    l.cs_limits_line
+        .replace("{o}", &n(v.open))
+        .replace("{b}", &size(v.bytes.into()))
+        .replace("{m}", &n(v.per_min))
+        .replace("{h}", &n(v.per_hour))
+        .replace("{p}", &n(v.polls_per_min))
 }
 
 /// A key's own limits, only those it has.
@@ -290,13 +440,14 @@ pub(crate) fn key_name(k: &KeyView) -> String {
     one_line(first_line(&k.desc))
 }
 
-pub(crate) fn key_row(l: &Lexicon, k: &KeyView) -> ConsulateKeyRow {
+pub(crate) fn key_row(l: &Lexicon, k: &KeyView, now: u64) -> ConsulateKeyRow {
     let rest = k.desc.split_once('\n').map(|(_, rest)| rest.trim()).unwrap_or_default();
     let note = if k.stopped {
         l.cs_stopped.to_string()
     } else {
-        k.overlap_until.map(|t| fill(l.cs_overlap, &stamp_label(t))).unwrap_or_default()
+        k.overlap_until.filter(|t| *t > now).map_or_else(|| l.cs_valid.to_string(), |t| fill(l.cs_overlap, &stamp_label(t)))
     };
+    let own = k.limits != KeyLimits::default();
     ConsulateKeyRow {
         id: k.key.as_str().into(),
         short: key_short(&k.key).into(),
@@ -304,15 +455,16 @@ pub(crate) fn key_row(l: &Lexicon, k: &KeyView) -> ConsulateKeyRow {
         desc: plain(rest).into(),
         open: l.cs_open_of.replace("{a}", &k.open.to_string()).replace("{b}", &k.effective.open.to_string()).into(),
         full: k.open >= k.effective.open,
-        limits: limits_line(l, &k.effective).into(),
-        own: k.limits != KeyLimits::default(),
+        limits: if own { limits_line(l, &k.effective) } else { l.cs_dao_default.to_string() }.into(),
+        own,
         note: note.into(),
+        stopped: k.stopped,
         to_reveal: k.to_reveal,
     }
 }
 
 pub(crate) fn dao_limits(l: &Lexicon, v: &KeysView) -> String {
-    format!("{} · {} {}", limits_line(l, &v.settings.limits), l.cs_keep_hours, v.settings.retention_secs / 3600)
+    format!("{} · {}", limits_line(l, &v.settings.limits), fill(l.cs_keep_line, &(v.settings.retention_secs / 3600).to_string()))
 }
 
 /// One version on screen.
@@ -326,8 +478,6 @@ pub(crate) struct Shown {
     /// Text or JSON holds characters not shown.
     pub(crate) hidden: bool,
     pub(crate) loading: bool,
-    pub(crate) older: bool,
-    pub(crate) newer: bool,
 }
 
 fn any_hides(parts: [&Option<String>; 2]) -> bool {
@@ -368,8 +518,21 @@ impl ConsulateUi {
             lang: self.lang,
             asked: self.asked,
             landed: self.asked,
+            places: std::mem::take(&mut self.places),
+            dialogs: std::mem::take(&mut self.dialogs),
+            secrets: std::mem::take(&mut self.secrets),
             ..ConsulateUi::default()
         };
+        true
+    }
+
+    /// Another question: what was asked before it lands no more, even if the
+    /// member comes back to it.
+    pub(crate) fn want(&mut self, query: ListQuery) -> bool {
+        if self.query == query {
+            return false;
+        }
+        (self.query, self.landed, self.failed.list) = (query, self.asked, false);
         true
     }
 
@@ -378,7 +541,8 @@ impl ConsulateUi {
             return;
         }
         self.selected = id.to_string();
-        (self.item, self.version, self.gone) = (None, None, false);
+        (self.item, self.version, self.gone, self.failed.item) = (None, None, false, false);
+        (self.picked, self.pair, self.comparison) = (false, None, None);
     }
 
     /// Takes the answer to refresh `gen`, unless a later one is here or the
@@ -387,21 +551,28 @@ impl ConsulateUi {
         if gen <= self.landed || *query != self.query {
             return false;
         }
-        self.landed = gen;
+        (self.landed, self.retrying) = (gen, false);
+        self.failed.list = v.failed.list;
         if let Some(list) = v.list {
-            self.list = Some(list);
+            (self.list, self.listed) = (Some(list), query.clone());
         }
+        self.failed.keys = v.failed.keys;
         if let Some(keys) = v.keys {
             self.keys = Some(keys);
         }
         if selected == self.selected {
+            self.failed.item = v.failed.item;
             match v.item {
                 Some(Ok(item)) => {
                     let has = |id: &String| item.versions.iter().any(|x| x.version == *id);
                     let decided = item.versions.iter().find(|x| x.decided).map(|x| x.version.clone());
                     let shows_draft = decided.is_some() && self.item.as_ref().is_some_and(|i| i.versions.iter().all(|x| !x.decided));
-                    if !self.version.as_ref().is_some_and(has) || shows_draft {
-                        self.version = leading(&item);
+                    let lost = !self.version.as_ref().is_some_and(has);
+                    if lost || (shows_draft && !self.picked) {
+                        (self.version, self.picked) = (leading(&item), false);
+                    }
+                    if self.pair.as_ref().is_some_and(|p| !p.iter().all(has)) {
+                        self.pair = None;
                     }
                     (self.item, self.gone) = (Some(item), false);
                 }
@@ -412,16 +583,91 @@ impl ConsulateUi {
         true
     }
 
+    /// Whether the rows held are the answer to what is asked now.
+    pub(crate) fn answered(&self) -> bool {
+        self.list.is_some() && self.listed == self.query
+    }
+
+    fn missing(&self) -> Empty {
+        if self.failed.list && !self.retrying { Empty::Failed } else { Empty::Loading }
+    }
+
+    /// The list, if it answers what is asked now.
+    pub(crate) fn answer(&self) -> Option<&ListView> {
+        self.list.as_ref().filter(|_| self.answered())
+    }
+
+    /// The same with its counts alone: status, category, order and page do
+    /// not change them.
+    pub(crate) fn counts(&self) -> Option<&ListView> {
+        let of = |q: &ListQuery| (q.key.clone(), q.direction, q.search.clone(), q.my_vote);
+        self.list.as_ref().filter(|_| of(&self.listed) == of(&self.query))
+    }
+
+    /// The details are those of an earlier read: what they say of the check
+    /// may no longer hold.
+    pub(crate) fn outdated(&self) -> bool {
+        self.failed.item && self.item.is_some()
+    }
+
+    pub(crate) fn empty(&self) -> Empty {
+        let Some(list) = self.list.as_ref() else {
+            return self.missing();
+        };
+        if !self.answered() {
+            return self.missing();
+        }
+        if !list.rows.is_empty() {
+            return Empty::No;
+        }
+        let q = &self.query;
+        if self.failed.list {
+            self.missing()
+        } else if !list.synced {
+            Empty::Behind
+        } else if narrow(q) || q.key.is_some() || q.direction.is_some() || !q.search.trim().is_empty() {
+            Empty::NoHits
+        } else if q.pick == Some(Pick::Mine) {
+            Empty::NoneMine
+        } else if q.pick == Some(Pick::Closed) {
+            Empty::NoneClosed
+        } else if self.keys.as_ref().is_some_and(|k| k.keys.iter().all(|k| k.stopped)) {
+            Empty::NoKey
+        } else {
+            Empty::NoneYet
+        }
+    }
+
+    /// The rows are those of an earlier read.
+    pub(crate) fn stale(&self) -> bool {
+        self.failed.list && self.empty() == Empty::No
+    }
+
+    /// Why a message cannot be proposed, or will wait ("" = neither).
+    pub(crate) fn send_note(&self) -> &'static str {
+        let l = self.lex();
+        match self.keys.as_ref() {
+            _ if !self.synced() => l.cs_not_synced,
+            Some(k) if k.keys.iter().all(|k| k.stopped) => l.cs_no_send_key,
+            _ => self.act_note(),
+        }
+    }
+
+    /// The same for what is proposed on a request.
+    pub(crate) fn act_note(&self) -> &'static str {
+        let l = self.lex();
+        if !self.synced() {
+            l.cs_not_synced
+        } else if self.mode == Some(ModeValue::Paused) {
+            l.cs_paused
+        } else {
+            ""
+        }
+    }
+
     fn version_at(&self) -> Option<(usize, &VersionView)> {
         let id = self.version.as_ref()?;
         self.item.as_ref()?.versions.iter().enumerate().find(|(_, x)| x.version == *id)
-    }
-
-    pub(crate) fn step_version(&mut self, by: i32) {
-        let Some((at, _)) = self.version_at() else { return };
-        let to = if by < 0 { at.checked_sub(1) } else { at.checked_add(1) };
-        let next = to.and_then(|i| self.item.as_ref()?.versions.get(i)).map(|x| x.version.clone());
-        self.version = next.or(self.version.take());
     }
 
     pub(crate) fn shown(&self) -> Shown {
@@ -442,30 +688,33 @@ impl ConsulateUi {
             json: own(&v.json),
             hidden: any_hides([&v.text, &v.json]),
             loading: loading(v),
-            older: at > 0,
-            newer: at + 1 < item.versions.len(),
         }
     }
 
-    /// The open cards that may be voted on beside what is on screen: those of
-    /// the shown version, and those about none.
+    fn pending_of(&self, card: u64) -> Option<&ProposalRowData> {
+        self.pending.iter().find(|p| u64::try_from(p.id).is_ok_and(|id| id == card))
+    }
+
+    /// The open votes on the shown version. None beside a comparison, which
+    /// is for reading only.
     pub(crate) fn cards(&self) -> Vec<ProposalRowData> {
-        let Some(item) = self.item.as_ref() else { return Vec::new() };
-        let l = self.lex();
         let waits = self.version_at().is_some_and(|(_, v)| loading(v));
-        item.cards
-            .iter()
-            .filter(|c| c.state == ProposalState::Proposed && (c.version.is_none() || c.version == self.version))
-            .filter_map(|c| self.pending.iter().find(|p| u64::try_from(p.id).is_ok_and(|id| id == c.id)).map(|p| (c, p)))
-            .map(|(c, p)| {
-                let mut p = p.clone();
-                if !self.synced() {
-                    p.blocked = l.cs_unsynced.to_string();
-                } else if waits && c.version.is_some() {
-                    p.blocked = l.cs_loading.to_string();
-                }
-                p
-            })
+        let blocked = if waits { self.lex().cs_loading } else { "" };
+        self.open_cards(blocked, |c| c.version.is_some() && c.version == self.version)
+    }
+
+    /// The open votes about no version.
+    pub(crate) fn own_cards(&self) -> Vec<ProposalRowData> {
+        self.open_cards("", |c| c.version.is_none())
+    }
+
+    fn open_cards(&self, blocked: &str, of: impl Fn(&CardView) -> bool) -> Vec<ProposalRowData> {
+        let Some(item) = self.item.as_ref().filter(|_| self.pair.is_none()) else { return Vec::new() };
+        let blocked = if self.synced() { blocked } else { self.lex().cs_not_synced };
+        let open = item.cards.iter().filter(|c| c.state == ProposalState::Proposed && of(c));
+        open.filter_map(|c| self.pending_of(c.id))
+            .cloned()
+            .map(|p| if blocked.is_empty() { p } else { ProposalRowData { blocked: blocked.to_string(), ..p } })
             .collect()
     }
 
@@ -511,10 +760,41 @@ impl ConsulateUi {
         answer.is_some_and(|v| any_hides([&v.text, &v.json]))
     }
 
+    /// The search is the engine's: its word on an entry is only known where
+    /// one page holds every hit.
+    fn not_found(&self, id: &str) -> bool {
+        let all = |v: &&ListView| v.pages <= 1 && !self.failed.list;
+        !self.query.search.trim().is_empty() && self.answer().filter(all).is_some_and(|v| v.rows.iter().all(|r| r.id != id))
+    }
+
+    /// The selected entry's row. Outdated, it counts as withheld and offers
+    /// no word on the check.
+    pub(crate) fn item_row(&self) -> ConsulateRow {
+        let Some(i) = self.item.as_ref() else { return ConsulateRow::default() };
+        let l = self.lex();
+        let mut r = row(&l, &i.row, self.threshold);
+        if self.outdated() && !r.outgoing {
+            (r.check, r.unseen, r.may_release, r.may_check_again) = (l.cs_ck_unknown.into(), true, false, false);
+        }
+        r
+    }
+
+    /// The selected request, if a member's word on its check is asked for.
+    pub(crate) fn undecided(&self) -> Option<String> {
+        let row = &self.item.as_ref().filter(|_| !self.outdated())?.row;
+        asks_member(row).then(|| row.id.clone())
+    }
+
+    /// The secret to show: of this republic, the oldest.
+    pub(crate) fn secret(&self) -> Option<&Secret> {
+        self.secrets.iter().find(|s| s.workspace == self.workspace)
+    }
+
     /// The note once the selected entry left the filter.
     pub(crate) fn left(&self) -> String {
         match self.item.as_ref() {
-            Some(i) if !in_filter(&self.query, &i.row) => fill(self.lex().cs_left, &short(&i.row.id)),
+            Some(i) if !in_filter(&self.query, i) => fill(self.lex().cs_left, &short(&i.row.id)),
+            Some(i) if self.not_found(&i.row.id) => fill(self.lex().cs_not_found, &short(&i.row.id)),
             _ => String::new(),
         }
     }
@@ -560,6 +840,12 @@ impl ConsulateUi {
 
     pub(crate) fn may_decide(&self) -> bool {
         self.item.as_ref().is_some_and(|i| is_open(i.row.state) && !i.row.withdrawal)
+    }
+
+    /// `ab12 · shop`, or the short id alone for one revoked.
+    pub(crate) fn key_label(&self, key: &str) -> String {
+        let name = self.keys.iter().flat_map(|k| &k.keys).find(|k| k.key == key).map(key_name);
+        name.map_or_else(|| key_short(key).to_string(), |n| format!("{} · {n}", key_short(key)))
     }
 
     /// The key filter's entries and the current one; a key revoked meanwhile
@@ -651,7 +937,7 @@ pub(crate) fn op_notes(lang: i32, v: &Value, applied: &[Value]) -> (String, bool
         }
         Ok(ConsulateOp::KeyRevoke(_)) => (l.cs_revoke.to_string(), true),
         Ok(ConsulateOp::Settings(s)) => {
-            (format!("{} · {} {}", limits_line(&l, &s.limits), l.cs_keep_hours, s.retention_secs / 3600), false)
+            (format!("{} · {}", limits_line(&l, &s.limits), fill(l.cs_keep_line, &(s.retention_secs / 3600).to_string())), false)
         }
         Ok(ConsulateOp::Mode(m)) if m.value == ModeValue::Off => (l.cs_off.to_string(), true),
         Ok(ConsulateOp::Mode(m)) if m.value == ModeValue::Paused => (l.cs_paused_note.to_string(), false),

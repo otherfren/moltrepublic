@@ -59,6 +59,8 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         peer: peer.to_string(),
         name: name.to_string(),
         state,
+        checked: molt_core::diplomacy::StateCheck::Done,
+        talk: None,
         fingerprint: fingerprint(&hex(2)),
         new_fingerprints: Vec::new(),
         knows_old_key: false,

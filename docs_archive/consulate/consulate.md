@@ -14,7 +14,8 @@ the client's call to the released result, with the members' commands and tools
 (`engine/consulate/thread.rs`) and the wake reason `external`
 (`engine/wake/external.rs`); the clients' listener with REST and MCP
 (`mcp/external/`, `[consulate]` in the config); the pane (`ui/consulate.rs`,
-`ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`).**
+`ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`, shared parts in
+`ui-window/ui/communication.slint`).**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any
@@ -598,22 +599,59 @@ Sample data:
   [report.pdf]                         [Versions]  [External preview]
 ```
 
-- **Statistics.** Four clickable tiles filter the list; a second click clears.
+- **Views.** "All" opens first. "For me" holds what this seat can do: its vote
+  is missing, a check was rejected or failed and may be repeated or released,
+  no answer is up for a vote. "Closed" holds done, discarded and ended ones.
+  Each view keeps its own choice of status or category; search, key and
+  direction count in all three. The counts are the engine's (`ListView.picks`).
+- **Statistics.** Four clickable tiles filter "All"; a second click clears. In
+  a very low window the list of states beside the search stands in for them.
   Counts cover all pages within retention. Search and key filter affect them,
   the status filter does not. A request counts once. "Discarded" counts only
   discard decisions; withdrawn ones are filterable and in no tile, their number
   is in the member MCP.
 - **List.** Header click sorts. Filter, search and sort apply before paging. The
-  splitter moves; list and details scroll separately.
+  dividers move by mouse and arrow keys; the parts scroll separately. A narrow
+  list has two lines per request.
+- **Missing data** is never shown as nothing: loading, not readable (with a
+  retry), not synchronised, no hits (with a reset that keeps the order), and
+  only then the empty view and its next step. A failed refresh keeps the rows
+  and says they are old; an empty view then reads as not readable. Rows and
+  pages appear only with the answer to the question on screen, counts with one
+  to the same search, key and direction. Details that
+  could not be read anew say so, count as hidden from agents and offer neither
+  release nor another check.
+- **Dialogs.** An answer closes only the opening it was sent from, and only if
+  nothing was typed since. A new secret has a dialog of its own, in its own
+  republic; it waits there, while the program runs, until it was closed.
+- **Side by side.** Where list, request and answer each have their least width
+  (310, 370 and 464 px at normal font size, growing with it) they stand in
+  three columns, else the details lie below the list. Selection, version, draft
+  and scroll position survive the change. A message the DAO sent has no answer
+  column. `Consulate.three-columns` in `theme.slint` turns it off.
+- **Keys and requests.** A key's card leads to its requests, by the whole key
+  id; a request leads to its key's card. "Previous view" restores filters,
+  order, page, selection and scroll. Each republic comes back as it was left,
+  until the program ends.
 - **Live updates** keep the selection by request id and move neither focus nor
-  scroll position. A new proposal does not replace the version being voted on.
+  scroll position. A new proposal does not replace the version being voted on,
+  and a version chosen by hand stays. A vote counts only on the card it was
+  pressed on; cards that take another's place rest for half a second.
 - **Details** show request and answer with text, JSON and files, drafts clearly
   apart from released answers. Open requests without one offer "Propose answer".
   The external preview shows only status and the released or proposed version.
+  Above them the way (received, decision, release, pickup) and what is
+  waited for, the most urgent first.
+- **Versions** are a list with kind, author, state and whether this seat's vote
+  is missing; a choice brings its vote. Votes on no version stand apart. Two
+  versions can be compared line by line, text and JSON apart; no vote is
+  offered meanwhile. A long comparison is cut and says so. A version that comes
+  in meanwhile goes to the end of the choice.
 - **Discussion and vote** show the exact proposal, votes with reasons and the
   threshold. "Back to list" and Esc restore filter, sort, page, scroll,
   selection and focus; if the request left the filter, a short note says why.
-- **States to show:** not synchronised (voting paused), threshold unreachable,
+  A search says so only where all its hits fit on one page.
+- **States to show:** not synchronised (voting paused), seats online and needed,
   files pending, file not available, expired, paused.
 
 ## Acceptance scenarios

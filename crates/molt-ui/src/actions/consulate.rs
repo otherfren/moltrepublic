@@ -4,24 +4,29 @@
 
 use std::cell::RefCell;
 
-use molt_core::consulate::view::ListQuery;
+use molt_core::consulate::view::{ListQuery, Tile};
 use molt_core::consulate::{KeyLimits, Limits, ModeValue};
 use molt_core::ext_store::{Book, Role};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, ModelRc};
 
 use crate::app::Ctx;
+use crate::consulate::compare::Compared;
+use crate::consulate::versions::Comparison;
 use crate::consulate::{
-    asks_member, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
-    ConsulateUi, Views,
+    pick_of, Empty, Place, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
+    ConsulateUi, Failed, Secret, Views,
 };
+use crate::dialog::Sent;
 use crate::i18n::error_toast;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
-use crate::surfaces::{to_proposal_row, SurfacesBundle};
-use crate::{AppWindow, Consulate, Strings};
+use crate::surfaces::{to_proposal_row, ProposalRowData, SurfacesBundle};
+use crate::{AppWindow, Consulate, ConsulateHint, ConsulateLine, ConsulateVersionRow, ProgressStep, ProposalRow, Strings};
 
 const HOUR: u32 = 3_600;
+/// The second click of a pair must not reach the vote that moved up.
+const VOTES_REST: std::time::Duration = std::time::Duration::from_millis(500);
 
 thread_local! {
     static STATE: RefCell<ConsulateUi> = RefCell::new(ConsulateUi::default());
@@ -45,6 +50,14 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Consulate>();
     let mode = b.org_stats.consulate_mode;
     g.set_offered(molt_core::chain::CONSULATE_READY);
+    if with(|st| st.workspace != b.workspace) {
+        let left = place(ui);
+        with(|st| {
+            if !st.workspace.is_empty() {
+                st.places.insert(st.workspace.clone(), left);
+            }
+        });
+    }
     let entered = with(|st| {
         st.lang = b.lang;
         let entered = st.enter(&b.workspace);
@@ -56,6 +69,9 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     });
     if entered {
         reset(ui);
+        if let Some(p) = with(|st| st.places.remove(&st.workspace)) {
+            put(ui, p);
+        }
     }
     render(ui);
     if mode.is_some_and(|m| m != ModeValue::Off) && ui.get_selected_surface() == "consulate" {
@@ -63,46 +79,97 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
-/// Another republic: nothing typed or filtered here belongs to it. A secret
-/// on screen stays - it cannot be shown again.
-fn reset(ui: &AppWindow) {
-    let g = ui.global::<Consulate>();
+fn clear_filters(g: &Consulate<'_>) {
     g.set_search("".into());
     g.set_filter(0);
+    g.set_task(0);
+    g.set_ended(0);
+    g.set_key_index(0);
     g.set_way(0);
-    g.set_my_vote(false);
+}
+
+/// Another republic: nothing typed or filtered here belongs to it. A secret
+/// waits until its republic is open again.
+fn reset(ui: &AppWindow) {
+    let g = ui.global::<Consulate>();
+    clear_filters(&g);
+    g.set_desk(0);
+    g.set_more(false);
+    g.set_more_hints(false);
+    g.set_key_marked("".into());
     g.set_sort("received".into());
     g.set_ascending(false);
     g.set_list_y(0.0);
     g.set_detail_y(0.0);
+    g.set_answer_y(0.0);
     g.set_preview(false);
     g.set_channel("".into());
-    g.set_busy(false);
+    close_dialogs(ui);
+}
+
+/// Every dialog but the secret's.
+fn close_dialogs(ui: &AppWindow) {
+    let g = ui.global::<Consulate>();
+    with(|st| st.dialogs.close());
     close_compose(&g);
     g.set_form(0);
     g.set_release_ask("".into());
+    render_dialogs(&g);
+}
+
+/// What of the dialogs hangs on this pane's state.
+fn render_dialogs(g: &Consulate<'_>) {
+    with(|st| {
+        g.set_busy(st.dialogs.busy());
+        let s = st.secret();
+        g.set_secret_label(s.map(|s| s.label.as_str()).unwrap_or_default().into());
+        g.set_secret(s.map(|s| s.secret.0.as_str()).unwrap_or_default().into());
+    });
 }
 
 /// Re-render the global from the state.
 pub(crate) fn render(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
+    let mut rest = false;
     with(|st| {
         let l = st.lex();
         g.set_mode(mode_index(st.mode));
-        g.set_loaded(st.list.is_some() && st.keys.is_some());
+        let empty = st.empty();
+        g.set_empty(empty as i32);
+        g.set_listed(st.counts().is_some());
+        g.set_keyed(st.keys.is_some());
+        g.set_stale(st.stale());
+        g.set_item_failed(st.failed.item && st.item.is_none() && !st.retrying);
+        g.set_item_stale(st.outdated());
+        g.set_keys_failed(st.failed.keys && !(st.retrying && st.keys.is_none()));
+        g.set_send_note(st.send_note().into());
+        g.set_act_note(st.act_note().into());
         g.set_synced(st.synced());
-        g.set_unreachable(st.reachable < st.threshold);
-        let tiles = st.list.as_ref().map(|v| v.tiles).unwrap_or_default();
+        let tiles = st.counts().map(|v| v.tiles).unwrap_or_default();
         let n = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         g.set_waiting(n(tiles.waiting));
         g.set_discussion(n(tiles.discussion));
         g.set_done(n(tiles.done));
         g.set_discarded(n(tiles.discarded));
-        let rows = st.list.iter().flat_map(|v| &v.rows).map(|r| row(&l, r, st.threshold)).collect();
+        g.set_all(n(tiles.waiting + tiles.discussion + tiles.done + tiles.discarded + tiles.ended));
+        let picks = st.counts().and_then(|v| v.picks);
+        g.set_counted(picks.is_some());
+        let picks = picks.unwrap_or_default();
+        g.set_mine(n(picks.mine));
+        g.set_owed(n(picks.my_vote));
+        g.set_to_check(n(picks.check));
+        g.set_unanswered(n(picks.no_answer));
+        g.set_closed(n(picks.closed));
+        let jumped = st.jumped.as_ref().map(|(key, _)| st.key_label(key));
+        g.set_jumped(jumped.unwrap_or_default().into());
+        let key = st.item.as_ref().map(|i| i.row.key.as_str());
+        g.set_key_here(st.keys.iter().flat_map(|k| &k.keys).any(|k| Some(k.key.as_str()) == key));
+        let shown = st.list.iter().filter(|_| empty == Empty::No);
+        let rows = shown.flat_map(|v| &v.rows).map(|r| row(&l, r, st.threshold)).collect();
         sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
-        g.set_page(st.list.as_ref().map_or(1, |v| n(v.page).saturating_add(1)));
-        g.set_pages(st.list.as_ref().map_or(1, |v| n(v.pages)));
-        g.set_range(st.list.as_ref().map(|v| range(&l, v)).unwrap_or_default().into());
+        g.set_page(st.answer().map_or(1, |v| n(v.page).saturating_add(1)));
+        g.set_pages(st.answer().map_or(1, |v| n(v.pages)));
+        g.set_range(st.answer().map(|v| range(&l, v)).unwrap_or_default().into());
         let (names, _, at) = st.key_filter();
         sync_strings(&g.get_key_names(), &names, |m| g.set_key_names(m));
         g.set_key_index(i32::try_from(at).unwrap_or(0));
@@ -111,7 +178,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_present(st.item.is_some());
         g.set_gone(st.gone);
         g.set_left(st.left().into());
-        g.set_item(st.item.as_ref().map(|i| row(&l, &i.row, st.threshold)).unwrap_or_default());
+        g.set_item(st.item_row());
         g.set_open(st.may_decide());
         g.set_via(st.via().into());
         g.set_about(st.refers().into());
@@ -128,18 +195,35 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_version_json(v.json.into());
         g.set_version_hidden_chars(v.hidden);
         g.set_version_loading(v.loading);
-        g.set_version_prev(v.older);
-        g.set_version_next(v.newer);
-        let cards = st.cards().iter().map(to_proposal_row).collect();
-        sync_model(&g.get_cards(), cards, proposal_row_eq, |m| g.set_cards(m));
+        let versions = st.version_rows();
+        if replaced(&g.get_versions(), &versions, |v| v.id.clone()) {
+            g.set_versions(ModelRc::new(slint::VecModel::from(versions)));
+        } else {
+            sync_rows(&g.get_versions(), versions, |m| g.set_versions(m));
+        }
+        g.set_answer_open(st.answer_open());
+        render_compare(&g, st);
+        let steps = st.steps().into_iter().map(|s| ProgressStep { label: s.label.into(), stand: s.stand as i32 }).collect();
+        sync_rows(&g.get_steps(), steps, |m| g.set_steps(m));
+        let hints = st.hints().into_iter().map(|h| ConsulateHint { text: h.text.into(), vote: h.vote, version: h.version.into() }).collect();
+        sync_rows(&g.get_hints(), hints, |m| g.set_hints(m));
+        let by_hand = std::mem::take(&mut st.by_hand);
+        let moved = put_cards(&g.get_cards(), &st.cards(), |m| g.set_cards(m));
+        rest = put_cards(&g.get_own_cards(), &st.own_cards(), |m| g.set_own_cards(m)) || moved;
+        rest &= !by_hand;
         let (sees, text, json) = st.sees();
         g.set_sees(sees.into());
         g.set_sees_text(text.into());
         g.set_sees_json(json.into());
         g.set_sees_hidden_chars(st.sees_hides());
 
-        let keys = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k)).collect();
-        sync_rows(&g.get_keys(), keys, |m| g.set_keys(m));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let keys: Vec<_> = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k, now)).collect();
+        if replaced(&g.get_keys(), &keys, |k| k.id.clone()) {
+            g.set_keys(ModelRc::new(slint::VecModel::from(keys)));
+        } else {
+            sync_rows(&g.get_keys(), keys, |m| g.set_keys(m));
+        }
         let revoked = st.keys.as_ref().map_or(0, |k| k.revoked.len());
         g.set_revoked(if revoked == 0 { "".into() } else { l.cs_revoked_n.replacen("{}", &revoked.to_string(), 1).into() });
         g.set_dao_limits(st.keys.as_ref().map(|k| dao_limits(&l, k)).unwrap_or_default().into());
@@ -149,6 +233,74 @@ pub(crate) fn render(ui: &AppWindow) {
             st.send_ids = known.iter().map(|k| k.key.clone()).collect();
             let names: Vec<String> = known.iter().map(|k| format!("{} · {}", k.key.get(..4).unwrap_or(&k.key), key_name(k))).collect();
             sync_strings(&g.get_send_keys(), &names, |m| g.set_send_keys(m));
+        }
+    });
+    if rest {
+        rest_votes(ui);
+    }
+    render_dialogs(&g);
+    let asked = g.get_release_ask();
+    // one already sent has its own answer coming
+    if !asked.is_empty() && !g.get_busy() && undecided().as_deref() != Some(asked.as_str()) {
+        ask_release(ui, "");
+        ui.invoke_show_toast_error(ui.global::<Strings>().get_cs_changed());
+    }
+}
+
+/// Whether other things stand in the model than before. Patched in place, a
+/// button pressed on one of them would be released on another.
+fn replaced<T: 'static, K: PartialEq>(old: &ModelRc<T>, new: &[T], id: impl Fn(&T) -> K) -> bool {
+    old.row_count() != new.len() || old.iter().zip(new).any(|(a, b)| id(&a) != id(b))
+}
+
+/// Whether votes that were on screen gave way to others.
+fn put_cards(old: &ModelRc<ProposalRow>, cards: &[ProposalRowData], set: impl FnOnce(ModelRc<ProposalRow>)) -> bool {
+    let cards: Vec<_> = cards.iter().map(to_proposal_row).collect();
+    if !replaced(old, &cards, |c| c.id) {
+        sync_model(old, cards, proposal_row_eq, set);
+        return false;
+    }
+    let had = old.row_count() > 0;
+    set(ModelRc::new(slint::VecModel::from(cards)));
+    had
+}
+
+fn render_compare(g: &Consulate<'_>, st: &mut ConsulateUi) {
+    let names = st.pair_names();
+    let lines = |c: &Compared| -> Vec<ConsulateLine> {
+        c.lines.iter().map(|l| ConsulateLine { text: l.text.as_str().into(), tone: l.tone }).collect()
+    };
+    g.set_comparing(st.pair.is_some());
+    sync_strings(&g.get_cmp_names(), &names, |m| g.set_cmp_names(m));
+    let side = |n: usize| {
+        let id = st.pair.as_ref().map(|p| p[n].as_str()).unwrap_or_default();
+        let at = st.pair_ids.iter().position(|v| v == id).and_then(|at| i32::try_from(at).ok()).unwrap_or(0);
+        (at, ConsulateVersionRow { id: id.into(), name: st.version_name(id).into(), ..Default::default() })
+    };
+    let ((a, one), (b, two)) = (side(0), side(1));
+    g.set_cmp_a(a);
+    g.set_cmp_b(b);
+    g.set_cmp_one(one);
+    g.set_cmp_two(two);
+    let none = Comparison::default();
+    let c = st.compared().unwrap_or(&none);
+    g.set_cmp_loading(!c.whole);
+    g.set_cmp_same(c.text.same && c.json.same);
+    g.set_cmp_cut(c.text.cut || c.json.cut);
+    g.set_cmp_hidden(c.text.hidden || c.json.hidden);
+    sync_rows(&g.get_cmp_text(), lines(&c.text), |m| g.set_cmp_text(m));
+    sync_rows(&g.get_cmp_json(), lines(&c.json), |m| g.set_cmp_json(m));
+}
+
+fn rest_votes(ui: &AppWindow) {
+    thread_local!(static REST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let this = REST.get().wrapping_add(1);
+    REST.set(this);
+    ui.global::<Consulate>().set_votes_rest(true);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(VOTES_REST, move || {
+        if let Some(ui) = weak.upgrade().filter(|_| REST.get() == this) {
+            ui.global::<Consulate>().set_votes_rest(false);
         }
     });
 }
@@ -165,6 +317,12 @@ pub(crate) fn ask() -> Ask {
 pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
     if with(|st| st.workspace == a.workspace && st.land(a.gen, &a.query, &a.selected, v)) {
         render(ui);
+        // only now the list is as long as it was
+        if let Some((list, detail)) = with(|st| if st.answered() { st.scroll.take() } else { None }) {
+            let g = ui.global::<Consulate>();
+            g.set_list_y(list);
+            g.set_detail_y(detail);
+        }
     }
 }
 
@@ -173,20 +331,62 @@ async fn read(w: &WalletHandle, a: &Ask) -> Views {
         Ok(Reply::ConsulateList(v)) => Some(*v),
         _ => None,
     };
+    let mut failed = Failed { list: list.is_none(), ..Failed::default() };
     let item = if a.selected.is_empty() {
         None
     } else {
         match w.execute(Command::ConsulateRead { id: a.selected.clone() }).await {
             Ok(Reply::ConsulateItem(v)) => Some(Ok(*v)),
             Err(e) if is_gone(&e) => Some(Err(())),
-            _ => None,
+            _ => {
+                failed.item = true;
+                None
+            }
         }
     };
     let keys = match w.execute(Command::ConsulateKeys).await {
         Ok(Reply::ConsulateKeys(v)) => Some(*v),
         _ => None,
     };
-    Views { list, item, keys }
+    failed.keys = keys.is_none();
+    Views { list, item, keys, failed }
+}
+
+/// The next row of the page, or the one before; the first where none is chosen.
+fn step_row(ui: &AppWindow, by: i32) {
+    let g = ui.global::<Consulate>();
+    let rows = g.get_rows();
+    let selected = g.get_selected();
+    let last = i32::try_from(rows.row_count()).unwrap_or(0) - 1;
+    let here = rows.iter().position(|r| r.id == selected).and_then(|at| i32::try_from(at).ok());
+    let at = here.map_or(0, |at| (at + by).clamp(0, last.max(0)));
+    if let Some(row) = usize::try_from(at).ok().and_then(|at| rows.row_data(at)) {
+        g.set_selected_at(at);
+        g.invoke_select(row.id);
+    }
+}
+
+/// The question the filters on screen ask. `keys` are the ids behind the key
+/// filter's entries.
+fn question(g: &Consulate<'_>, keys: &[String]) -> ListQuery {
+    let desk = g.get_desk();
+    ListQuery {
+        // each view keeps its own choice; the others' rest meanwhile
+        filter: match desk {
+            1 => None,
+            2 => [None, Some(Tile::Done), Some(Tile::Discarded), Some(Tile::Ended)].get(usize::try_from(g.get_ended()).unwrap_or(0)).copied().flatten(),
+            _ => tile_of(g.get_filter()),
+        },
+        key: usize::try_from(g.get_key_index()).ok().and_then(|i| keys.get(i)).filter(|k| !k.is_empty()).cloned(),
+        my_vote: false,
+        pick: pick_of(desk, g.get_task()),
+        direction: way_of(g.get_way()),
+        search: g.get_search().to_string(),
+        sort: sort_of(&g.get_sort()),
+        ascending: g.get_ascending(),
+        page: 0,
+        page_size: 0,
+    }
 }
 
 /// The filter row changed: the first page of the new question.
@@ -194,35 +394,124 @@ pub(crate) fn asked(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
     with(|st| {
         let (_, ids, _) = st.key_filter();
-        let key = usize::try_from(g.get_key_index()).ok().and_then(|i| ids.get(i)).filter(|k| !k.is_empty()).cloned();
-        st.query = ListQuery {
-            filter: tile_of(g.get_filter()),
-            key,
-            my_vote: g.get_my_vote(),
-            direction: way_of(g.get_way()),
-            search: g.get_search().to_string(),
-            sort: sort_of(&g.get_sort()),
-            ascending: g.get_ascending(),
-            page: 0,
-            page_size: 0,
-        };
+        let query = question(&g, &ids);
+        st.want(query);
+        st.scroll = None;
+        if st.jumped.as_ref().is_some_and(|(key, _)| st.query.key.as_ref() != Some(key)) {
+            st.jumped = None;
+        }
     });
     g.set_list_y(0.0);
     render(ui);
     g.invoke_refresh();
 }
 
+/// The pane as it stands.
+fn place(ui: &AppWindow) -> Place {
+    let g = ui.global::<Consulate>();
+    with(|st| Place {
+        desk: g.get_desk(),
+        filter: g.get_filter(),
+        task: g.get_task(),
+        ended: g.get_ended(),
+        way: g.get_way(),
+        key: st.query.key.clone(),
+        search: st.query.search.clone(),
+        sort: g.get_sort().to_string(),
+        ascending: g.get_ascending(),
+        page: st.query.page,
+        selected: st.selected.clone(),
+        version: st.version.clone().filter(|_| st.picked),
+        // not scrolled back yet: what was meant counts
+        list_y: st.scroll.map_or(g.get_list_y(), |s| s.0),
+        detail_y: st.scroll.map_or(g.get_detail_y(), |s| s.1),
+        jumped: st.jumped.clone().map(Box::new),
+    })
+}
+
+/// Back to `p`. The caller asks for the rows.
+fn put(ui: &AppWindow, p: Place) {
+    let g = ui.global::<Consulate>();
+    g.set_desk(p.desk);
+    g.set_filter(p.filter);
+    g.set_task(p.task);
+    g.set_ended(p.ended);
+    g.set_way(p.way);
+    g.set_search(p.search.into());
+    g.set_sort(if p.sort.is_empty() { "received".into() } else { p.sort.into() });
+    g.set_ascending(p.ascending);
+    g.set_list_y(0.0);
+    g.set_detail_y(0.0);
+    g.set_answer_y(0.0);
+    g.set_preview(false);
+    g.set_more(false);
+    g.set_more_hints(false);
+    with(|st| {
+        st.want(ListQuery { key: p.key, page: p.page, ..question(&g, &[]) });
+        st.select(&p.selected);
+        (st.picked, st.version) = (p.version.is_some(), p.version);
+        st.scroll = Some((p.list_y, p.detail_y));
+        st.jumped = p.jumped.map(|j| *j);
+    });
+    render(ui);
+}
+
+/// All requests of one key, by its whole id: two may have the same name.
+pub(crate) fn requests_of(ui: &AppWindow, key: &str) {
+    ui.global::<Consulate>().set_key_marked("".into());
+    let here = place(ui);
+    let from = here.jumped.as_ref().map_or_else(|| here.clone(), |j| j.1.clone());
+    put(ui, Place {
+        key: Some(key.to_string()),
+        sort: here.sort,
+        ascending: here.ascending,
+        jumped: Some(Box::new((key.to_string(), from))),
+        ..Place::default()
+    });
+    ui.invoke_select_view("consulate".into(), "requests".into());
+    ui.global::<Consulate>().invoke_refresh();
+}
+
+/// Where the member was before [`requests_of`].
+fn jump_back(ui: &AppWindow) {
+    if let Some((_, from)) = with(|st| st.jumped.take()) {
+        put(ui, from);
+        ui.global::<Consulate>().invoke_refresh();
+    }
+}
+
+/// The card of the selected request's key.
+fn key_of_item(ui: &AppWindow) {
+    let Some(key) = with(|st| st.item.as_ref().map(|i| i.row.key.clone())) else { return };
+    ui.global::<Consulate>().set_key_marked(key.into());
+    ui.invoke_select_view("consulate".into(), "keys".into());
+}
+
+/// Everything again, in the order it was sorted.
+pub(crate) fn reset_filters(ui: &AppWindow) {
+    clear_filters(&ui.global::<Consulate>());
+    asked(ui);
+}
+
+/// Ask again after a read that failed.
+fn retry(ui: &AppWindow) {
+    with(|st| st.retrying = true);
+    render(ui);
+    ui.global::<Consulate>().invoke_refresh();
+}
+
 /// Turn the page by `by`.
 pub(crate) fn turn(ui: &AppWindow, by: i32) {
     let moved = with(|st| {
         // from the page on screen: the engine clamps one past the end
-        let (at, last) = st.list.as_ref().map_or((0, 0), |v| (v.page, v.pages.saturating_sub(1)));
-        let to = at.saturating_add_signed(by).min(last);
-        std::mem::replace(&mut st.query.page, to) != to
+        let Some((at, last)) = st.answer().map(|v| (v.page, v.pages.saturating_sub(1))) else { return false };
+        let page = at.saturating_add_signed(by).min(last);
+        st.want(ListQuery { page, ..st.query.clone() })
     });
     if moved {
         let g = ui.global::<Consulate>();
         g.set_list_y(0.0);
+        render(ui);
         g.invoke_refresh();
     }
 }
@@ -231,6 +520,10 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
     let changed = with(|st| {
         let changed = st.selected != id;
         st.select(id);
+        if changed {
+            st.by_hand = true;
+            st.scroll = st.scroll.map(|(list, _)| (list, 0.0));
+        }
         changed
     });
     if !changed {
@@ -238,7 +531,10 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
     }
     let g = ui.global::<Consulate>();
     g.set_detail_y(0.0);
+    g.set_answer_y(0.0);
     g.set_preview(false);
+    g.set_more(false);
+    g.set_more_hints(false);
     render(ui);
     g.invoke_refresh();
 }
@@ -285,11 +581,42 @@ pub(crate) fn write(ui: &AppWindow, kind: i32) {
     g.set_compose_title(match kind {
         1 => s.get_cs_propose_answer(),
         2 => s.get_cs_propose_approach(),
+        4 => s.get_cs_discard(),
         _ => s.get_cs_new_message(),
     });
     g.set_compose_about(if kind == 3 { "".into() } else { short(&id).into() });
     g.set_compose_key(0);
     g.set_compose(kind);
+    opened(&g);
+}
+
+/// Another dialog is on screen.
+fn opened(g: &Consulate<'_>) {
+    with(|st| st.dialogs.open());
+    render_dialogs(g);
+}
+
+/// Everything the open dialog would send.
+fn draft(g: &Consulate<'_>) -> Vec<String> {
+    let mut out = vec![g.get_compose().to_string(), g.get_compose_key().to_string(), g.get_form().to_string()];
+    let fields = [
+        g.get_compose_text(), g.get_compose_json(), g.get_form_key(), g.get_form_desc(), g.get_form_open(), g.get_form_bytes(),
+        g.get_form_min(), g.get_form_hour(), g.get_form_polls(), g.get_form_hours(), g.get_release_ask(),
+    ];
+    out.extend(fields.iter().map(ToString::to_string));
+    out
+}
+
+/// Open the question whether to release `id`; "" closes it.
+fn ask_release(ui: &AppWindow, id: &str) {
+    let g = ui.global::<Consulate>();
+    g.set_release_ask(id.into());
+    if id.is_empty() {
+        with(|st| st.dialogs.close());
+        render_dialogs(&g);
+    } else {
+        opened(&g);
+    }
 }
 
 /// A message that refers to the selected request, under its key.
@@ -376,6 +703,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, key: &str) {
         g.set_form_key(key.into());
         g.set_form_bad(false);
         g.set_form(form);
+        opened(&g);
     }
 }
 
@@ -417,89 +745,122 @@ pub(crate) fn form_command(g: &Consulate<'_>) -> Result<Command, ()> {
     })
 }
 
-/// The engine's word on a dialog of `workspace`: accepted closes it, a
-/// refusal keeps what was typed.
-pub(crate) fn settled(ui: &AppWindow, workspace: &str, sent: (i32, i32), res: Result<Reply, MoltError>) {
+/// What is on its way: from which republic and which opening.
+pub(crate) struct Out {
+    workspace: String,
+    sent: Sent,
+}
+
+/// `None` while the last one from here is still out.
+pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
     let g = ui.global::<Consulate>();
-    if with(|st| st.workspace != workspace) {
-        return;
-    }
-    g.set_busy(false);
+    let draft = draft(&g);
+    let out = with(|st| Some(Out { workspace: st.workspace.clone(), sent: st.dialogs.send(draft)? }));
+    render_dialogs(&g);
+    out
+}
+
+/// The engine's word: accepted closes the dialog that asked, if it still
+/// holds what was sent; a refusal keeps it. Whether it was accepted here.
+pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, done: slint::SharedString) -> bool {
+    let draft = draft(&ui.global::<Consulate>());
+    let (own, here) = with(|st| (st.dialogs.answered(&out.sent, &draft), st.workspace == out.workspace));
+    render_dialogs(&ui.global::<Consulate>());
     match res {
+        _ if !here => false,
         Ok(_) => {
-            // only the dialog that asked, not one opened since
-            if (g.get_compose(), g.get_form()) == sent {
-                close_compose(&g);
-                g.set_form(0);
+            if own {
+                close_dialogs(ui);
             }
-            ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed());
+            ui.invoke_show_toast(done);
             render(ui);
+            true
         }
-        Err(e) => ui.invoke_show_toast_error(error_toast(ui, &e)),
+        Err(e) => {
+            ui.invoke_show_toast_error(error_toast(ui, &e));
+            false
+        }
     }
 }
 
-/// The one-time key; what is no key changes nothing.
-pub(crate) fn show_secret(ui: &AppWindow, reply: Reply) {
-    let Reply::ConsulateKey { key, secret } = reply else { return };
-    let g = ui.global::<Consulate>();
-    let name = with(|st| st.keys.as_ref().and_then(|v| v.keys.iter().find(|k| k.key == key).map(key_name)));
-    g.set_form_name(format!("{} · {}", key.get(..4).unwrap_or(&key), name.unwrap_or_default()).into());
-    g.set_secret(secret.0.as_str().into());
+/// Whether the secret of `key` may be asked for now: one at a time, and not
+/// while one waits to be copied.
+pub(crate) fn revealing(key: &str) -> Option<String> {
+    with(|st| {
+        if !st.revealing.is_empty() || st.secret().is_some() {
+            return None;
+        }
+        st.revealing.insert(key.to_string());
+        Some(st.workspace.clone())
+    })
+}
+
+/// The one-time key of `workspace`; what is no key changes nothing. It is
+/// kept until the member closes its dialog, in its own republic.
+pub(crate) fn show_secret(ui: &AppWindow, workspace: &str, asked: &str, res: Result<Reply, MoltError>) {
+    let here = with(|st| {
+        let here = st.workspace == workspace;
+        if here {
+            st.revealing.remove(asked);
+        }
+        here
+    });
+    match res {
+        Ok(Reply::ConsulateKey { key, secret }) => {
+            with(|st| {
+                let label = if here { st.key_label(&key) } else { key.get(..4).unwrap_or(&key).to_string() };
+                st.secrets.push(Secret { workspace: workspace.to_string(), label, secret });
+            });
+            render_dialogs(&ui.global::<Consulate>());
+            if !here {
+                ui.invoke_show_toast(ui.global::<Strings>().get_cs_secret_waits());
+            }
+        }
+        Err(e) if here => ui.invoke_show_toast_error(error_toast(ui, &e)),
+        _ => {}
+    }
+}
+
+/// The member has the secret on screen; the next one comes up.
+fn close_secret(ui: &AppWindow) {
+    with(|st| {
+        if let Some(at) = st.secrets.iter().position(|s| s.workspace == st.workspace) {
+            st.secrets.remove(at);
+        }
+    });
+    render_dialogs(&ui.global::<Consulate>());
 }
 
 /// Send a dialog's command; one at a time.
 fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
-    let g = ui.global::<Consulate>();
-    if g.get_busy() {
-        return;
-    }
-    g.set_busy(true);
-    let sent = (g.get_compose(), g.get_form());
-    let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+    let done = ui.global::<Strings>().get_toast_proposed();
+    let Some(out) = sending(ui) else { return };
+    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                settled(&ui, &workspace, sent, res);
+                settled(&ui, &out, res, done);
             }
         });
     });
 }
 
-/// The selected request, if a member's word on its check is asked for.
 fn undecided() -> Option<String> {
-    with(|st| {
-        let row = &st.item.as_ref()?.row;
-        asks_member(row).then(|| row.id.clone())
-    })
+    with(|st| st.undecided())
 }
 
 /// The member's word on the selected text. Reached by hand alone: no
 /// `ui_action` verb leads here (`docs_archive/security/mcp-security.md`).
-fn on_check(cx: &Ctx, ui: &AppWindow, cmd: Command, done: fn(&Strings<'_>) -> slint::SharedString) {
-    let g = ui.global::<Consulate>();
-    if g.get_busy() {
-        return;
-    }
-    g.set_busy(true);
-    let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+fn on_check(cx: &Ctx, ui: &AppWindow, cmd: Command, done: slint::SharedString) {
+    let Some(out) = sending(ui) else { return };
+    let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if with(|st| st.workspace != workspace) {
-                return;
-            }
-            let g = ui.global::<Consulate>();
-            g.set_busy(false);
-            match res {
-                Ok(_) => {
-                    g.set_release_ask("".into());
-                    ui.invoke_show_toast(done(&ui.global::<Strings>()));
-                    g.invoke_refresh();
-                }
-                Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+            if settled(&ui, &out, res, done) {
+                ui.global::<Consulate>().invoke_refresh();
             }
         });
     });
@@ -517,15 +878,19 @@ pub(crate) fn wire_local(ui: &AppWindow) {
         }
     }
     g.on_asked(on(ui, asked));
+    g.on_reset(on(ui, reset_filters));
+    g.on_retry(on(ui, retry));
+    g.on_manage_keys(on(ui, |ui| ui.invoke_select_view("consulate".into(), "keys".into())));
     g.on_back(on(ui, back));
     g.on_follow_up(on(ui, follow_up));
     g.on_close_compose(on(ui, |ui| {
-        close_compose(&ui.global::<Consulate>());
+        close_dialogs(ui);
         render(ui);
     }));
-    g.on_ask_release(on(ui, |ui| ui.global::<Consulate>().set_release_ask(undecided().unwrap_or_default().into())));
-    g.on_close_form(on(ui, |ui| ui.global::<Consulate>().set_form(0)));
-    g.on_close_secret(on(ui, |ui| ui.global::<Consulate>().set_secret("".into())));
+    g.on_ask_release(on(ui, |ui| ask_release(ui, &undecided().unwrap_or_default())));
+    g.on_close_release(on(ui, close_dialogs));
+    g.on_close_form(on(ui, close_dialogs));
+    g.on_close_secret(on(ui, close_secret));
     g.on_discuss(on(ui, |ui| {
         let found = with(|st| st.item.as_ref().map(|i| (i.row.id.clone(), i.row.key.clone())));
         if let Some((id, key)) = found {
@@ -572,11 +937,66 @@ pub(crate) fn wire_local(ui: &AppWindow) {
             ui.invoke_select_view("consulate".into(), "requests".into());
         }
     });
+    g.on_jump_back(on(ui, jump_back));
+    g.on_key_of_item(on(ui, key_of_item));
+    g.on_compare(on(ui, |ui| {
+        with(ConsulateUi::open_compare);
+        render(ui);
+    }));
+    g.on_close_compare(on(ui, |ui| {
+        with(|st| (st.pair, st.by_hand) = (None, true));
+        render(ui);
+    }));
     let weak = ui.as_weak();
-    g.on_version(move |by| {
-        if let Some(ui) = weak.upgrade() {
-            with(|st| st.step_version(by));
+    g.on_compare_with(move |side, at| {
+        if let (Some(ui), Ok(side), Ok(at)) = (weak.upgrade(), usize::try_from(side), usize::try_from(at)) {
+            with(|st| st.compare_with(side, at));
             render(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_pick_version(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            with(|st| st.pick_version(&id));
+            render(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_step_row(move |by| {
+        if let Some(ui) = weak.upgrade() {
+            step_row(&ui, by);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_show_vote(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            with(|st| st.pick_version(&id));
+            render(&ui);
+            // the vote comes up where the pointer is
+            rest_votes(&ui);
+            let g = ui.global::<Consulate>();
+            g.set_to_votes(g.get_to_votes().wrapping_add(1));
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_requests_of(move |key| {
+        if let Some(ui) = weak.upgrade() {
+            requests_of(&ui, &key);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_to_desk(move |desk| {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<Consulate>().set_desk(desk);
+            asked(&ui);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_to_task(move |task| {
+        if let Some(ui) = weak.upgrade() {
+            let g = ui.global::<Consulate>();
+            g.set_task(if g.get_task() == task { 0 } else { task });
+            asked(&ui);
         }
     });
     let weak = ui.as_weak();
@@ -622,7 +1042,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_check_again(move || {
         let (Some(ui), Some(id)) = (cx.weak.upgrade(), undecided()) else { return };
-        on_check(&cx, &ui, Command::CheckAgain { store: Book::Consulate, id }, |s| s.get_cs_asked_again());
+        on_check(&cx, &ui, Command::CheckAgain { store: Book::Consulate, id }, ui.global::<Strings>().get_cs_asked_again());
     });
     let cx = ctx.clone();
     g.on_confirm_release(move || {
@@ -630,7 +1050,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         // the one the dialog was opened for
         let id = ui.global::<Consulate>().get_release_ask().to_string();
         if !id.is_empty() {
-            on_check(&cx, &ui, Command::CheckRelease { store: Book::Consulate, id }, |s| s.get_cs_released());
+            on_check(&cx, &ui, Command::CheckRelease { store: Book::Consulate, id }, ui.global::<Strings>().get_cs_released());
         }
     });
     let cx = ctx.clone();
@@ -649,17 +1069,14 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     });
     let cx = ctx.clone();
     g.on_reveal(move |key| {
+        let Some(workspace) = revealing(&key) else { return };
         let (w, weak, key) = (cx.wallet.clone(), cx.weak.clone(), key.to_string());
         cx.rt.spawn(async move {
-            let res = w.execute(Command::ConsulateKeyReveal { key }).await;
+            let res = w.execute(Command::ConsulateKeyReveal { key: key.clone() }).await;
             let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else { return };
-                match res {
-                    Ok(reply) => {
-                        show_secret(&ui, reply);
-                        ui.global::<Consulate>().invoke_refresh();
-                    }
-                    Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+                if let Some(ui) = weak.upgrade() {
+                    show_secret(&ui, &workspace, &key, res);
+                    ui.global::<Consulate>().invoke_refresh();
                 }
             });
         });

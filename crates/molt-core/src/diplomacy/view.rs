@@ -123,6 +123,28 @@ pub enum ContactState {
     Separated,
 }
 
+/// How far this seat has compared what [`ContactView::state`] rests on with the
+/// other seats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateCheck {
+    /// Nobody can say.
+    #[default]
+    Unknown,
+    /// Under way: the state may change by itself.
+    Running,
+    /// The state is what the DAO knows.
+    Done,
+}
+
+/// The conversation of one connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkView {
+    /// The newest message of its history, with the start of its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<MessageView>,
+}
+
 /// A contact.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactView {
@@ -132,6 +154,13 @@ pub struct ContactView {
     pub name: String,
     /// Where it stands.
     pub state: ContactState,
+    /// Whether that can be relied on: end nothing over a state that is not
+    /// [`StateCheck::Done`].
+    #[serde(default)]
+    pub checked: StateCheck,
+    /// The conversation; `None`: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk: Option<TalkView>,
     /// The fingerprint of its key we voted on.
     pub fingerprint: String,
     /// The fingerprint of each new key it told of, on
@@ -463,13 +492,27 @@ mod tests {
         let external = Outside { untrusted: true, name: t.clone(), desc: t.clone() };
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
-            peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
+            peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
             new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {
             assert!(!shown.contains(&t) && !shown.contains(&hidden), "{shown}");
         }
+    }
+
+    /// An older engine says neither.
+    #[test]
+    fn a_contact_without_the_new_fields_is_not_known() {
+        let old = serde_json::json!({ "peer": "01", "name": "P", "state": "relink", "fingerprint": "1", "relays": [] });
+        let mut c: ContactView = serde_json::from_value(old).expect("an older view");
+        assert_eq!((c.checked, &c.talk), (StateCheck::Unknown, &None));
+        assert_eq!(serde_json::to_value(&c).expect("json")["checked"], "unknown");
+        c.checked = StateCheck::Running;
+        c.talk = Some(TalkView { last: None });
+        let json = serde_json::to_value(&c).expect("json");
+        assert_eq!((&json["checked"], &json["talk"]), (&serde_json::json!("running"), &serde_json::json!({})));
+        assert_eq!(serde_json::from_value::<ContactView>(json).expect("read back"), c);
     }
 
     #[test]

@@ -33,7 +33,7 @@ fn ring(ui: &AppWindow) -> Option<(f32, f32, f32, f32)> {
 }
 
 /// The control of `role` called `label` that carries the ring.
-fn ringed(ui: &AppWindow, role: AccessibleRole, label: &str) -> bool {
+pub(super) fn ringed(ui: &AppWindow, role: AccessibleRole, label: &str) -> bool {
     let Some((x, y, w, h)) = ring(ui) else { return false };
     Handle::find_by_accessible_label(ui, label).any(|e| {
         let (p, s) = (e.absolute_position(), e.size());
@@ -41,7 +41,7 @@ fn ringed(ui: &AppWindow, role: AccessibleRole, label: &str) -> bool {
     })
 }
 
-fn tab_to(ui: &AppWindow, role: AccessibleRole, label: &str) {
+pub(super) fn tab_to(ui: &AppWindow, role: AccessibleRole, label: &str) {
     for _ in 0..80 {
         press(ui, Key::Tab);
         if ringed(ui, role, label) {
@@ -333,8 +333,9 @@ fn a_pane_title_stands_level_with_the_controls_beside_it() {
     wait(300);
     let mid = |e: &Handle| e.absolute_position().y + e.size().height / 2.0;
     let title = Handle::find_by_element_id(&ui, "PaneHeader::ph-title").next().expect("the title");
-    let check = Handle::find_by_element_type_name(&ui, "AppCheck").next().expect("the check");
-    assert!((mid(&title) - mid(&check)).abs() <= 1.0, "{} {}", mid(&title), mid(&check));
+    let label = format!("{}…", ui.global::<Strings>().get_cs_new_message());
+    let button = Handle::find_by_accessible_label(&ui, &label).next().expect("the button");
+    assert!((mid(&title) - mid(&button)).abs() <= 1.0, "{} {}", mid(&title), mid(&button));
 }
 
 /// One key held: the press and `n` repeats, in frames; still down after.
