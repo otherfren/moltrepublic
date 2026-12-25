@@ -351,4 +351,124 @@ mod tests {
         let log = serde_json::to_string(&log).expect("json");
         assert!(log.contains("chat_send") && !log.contains("aB3_"), "{log}");
     }
+
+    /// Fields that hold no text a partner wrote, or that may quote it.
+    const PLAIN: [&str; 24] = [
+        "mode", "key", "own_fingerprint", "old_fingerprint", "key_trouble", "why", "seats", "joined", "attested", "draft", "fingerprint",
+        "our_fingerprint", "new_fingerprints", "common", "peer", "state", "checked", "relays", "id", "by", "reply_to", "reply", "folder", "around",
+    ];
+
+    fn logged(tool: &str, args: &Value, reply: &Value) -> String {
+        let body = Ok(reply.to_string());
+        let e = crate::call_log::entry(Scope::Seat, tool, args, crate::call_log::Ended::Done(&body), 1);
+        serde_json::to_string(&e).expect("json")
+    }
+
+    /// Every text of `v` names its field.
+    fn mark(v: &mut Value, field: &str, fields: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                *s = format!("zebra-{field}-text");
+                fields.push(field.to_string());
+            }
+            Value::Array(a) => a.iter_mut().for_each(|c| mark(c, field, fields)),
+            Value::Object(o) => o.iter_mut().for_each(|(k, c)| mark(c, k, fields)),
+            _ => {}
+        }
+    }
+
+    /// One of each, every field filled: a new field does not compile here.
+    fn replies() -> Vec<Reply> {
+        use molt_core::diplomacy::*;
+        let t = || "a".to_string();
+        let outside = || Outside { untrusted: true, name: t(), desc: t() };
+        let wait = || WaitView { why: WaitReason::Heads, seats: vec![t()], secs: Some(1) };
+        let message = || MessageView {
+            id: t(), peer: t(), state: MessageState::Received, at: 1, by: Some(t()), reply_to: Some(t()), answered: true, other_reply: true,
+            unconfirmed_since: Some(1), waits: vec![wait()], text: Some(ExtText(t())), json: Some(ExtText(t())),
+            external: Some(OutsideText { untrusted: true, text: Some(ExtText(t())), json: Some(ExtText(t())) }),
+        };
+        let draft = || DraftView { draft: t(), imported: true, fingerprint: t(), our_fingerprint: Some(t()), common: vec![t()], external: outside() };
+        let contact = ContactView {
+            peer: t(), name: t(), state: ContactState::Active, checked: StateCheck::Done, talk: Some(TalkView { last: Some(message()), unread: 1 }),
+            fingerprint: t(), new_fingerprints: vec![t()], knows_old_key: true, our_fingerprint: Some(t()), limit: Some(1), limit_ours: Some(1),
+            limit_theirs: Some(1), relays: vec![t()], external: Some(outside()),
+        };
+        let failed = KeyRunFailure { why: KeyRunFault::BadShare, seats: vec![t()] };
+        let book = ContactsView {
+            mode: ModeValue::On, key: Some(t()), own_fingerprint: Some(t()), old_fingerprint: Some(t()), key_trouble: Some(KeyTrouble::NoRoom),
+            key_shares: Some(KeyShares { own: true, known: 1, needed: 1 }),
+            key_run: Some(KeyRunView { gen: 1, joined: vec![t()], attested: vec![t()], vote: Some(1), failed: Some(failed), stuck: true }),
+            waits: vec![wait()], card: true, links: 1, drafts: vec![draft()], contacts: vec![contact],
+        };
+        vec![
+            Reply::DiplomacyContacts(Box::new(book)),
+            Reply::DiplomacyLink { link: MemberSecret(t()) },
+            Reply::DiplomacyDraft(Box::new(draft())),
+            Reply::DiplomacyList(Box::new(MessagesView { mode: ModeValue::On, synced: true, total: 1, page: 0, pages: 1, rows: vec![message()] })),
+            Reply::DiplomacyMessage(Box::new(message())),
+        ]
+    }
+
+    /// The call log keeps no text of a partner's, nor what may quote it. What
+    /// stays is named: a new reply, field or argument fails until it is.
+    #[test]
+    fn no_text_of_a_partner_reaches_the_call_log() {
+        let mut said = Vec::new();
+        for r in replies() {
+            let mut v = serde_json::to_value(r).expect("json");
+            let name = v["reply"].as_str().expect("a name").to_string();
+            let mut fields = Vec::new();
+            v.as_object_mut().expect("an object").iter_mut().filter(|(k, _)| *k != "reply").for_each(|(k, c)| mark(c, k, &mut fields));
+            let l = logged("diplomacy_contacts", &json!({}), &v);
+            for f in fields {
+                assert_eq!(l.contains(&format!("zebra-{f}-text")), PLAIN.contains(&f.as_str()), "{name}.{f} {l}");
+            }
+            said.push(name);
+        }
+        let all = serde_json::from_value::<Reply>(json!({ "reply": "none" })).expect_err("lists them").to_string();
+        let all: Vec<&str> = all.split('`').filter(|n| n.starts_with("diplomacy_")).collect();
+        assert_eq!(all, said, "each has its reply here");
+
+        let full = json!({
+            "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "relays": ["a"], "desc": "a", "value": "off", "reason": "first", "confirm": true,
+            "peer": "a", "text": "a", "json": "a", "reply_to": "a", "bytes": 5_000, "id": "a", "history": "keep", "folder": "inbox", "search": "a",
+            "oldest_first": true, "around": "a", "page": 0,
+        });
+        for t in tools() {
+            let schema = (t.schema)();
+            for (field, sub) in schema["properties"].as_object().expect("arguments") {
+                let mut args = full.clone();
+                args.as_object_mut().expect("an object").retain(|k, _| schema["properties"].get(k).is_some());
+                assert!(args.get(field).is_some(), "{}.{field} needs a value here", t.name);
+                if sub.get("enum").is_some() || matches!(sub["type"].as_str(), Some("integer" | "boolean")) {
+                    continue;
+                }
+                mark(&mut args[field], field, &mut Vec::new());
+                assert!((t.build)(&args).is_ok(), "{} {args}", t.name);
+                let l = logged(t.name, &args, &json!({ "reply": "ack" }));
+                // the profile is what we call ourselves
+                let plain = PLAIN.contains(&field.as_str()) || t.name == "diplomacy_profile";
+                assert_eq!(l.contains("zebra"), plain, "{}.{field} {l}", t.name);
+            }
+        }
+    }
+
+    /// Votes carry the name of a contact, and their discussion may quote it.
+    #[test]
+    fn nor_from_a_vote_on_a_partner() {
+        use molt_core::diplomacy::{Contact, DiplomacyOp};
+        let t = "zebra-marker text".to_string();
+        let op = DiplomacyOp::Contact(Contact { peer: "a".into(), rev: 1, pk: "b".into(), name: t.clone(), nonce: "c".into(), relays: vec![] });
+        let op = serde_json::to_value(op).expect("json");
+        for (tool, reply) in [
+            ("read_state", json!({ "reply": "state", "surface": "diplomacy", "applied": [op], "pending": [{ "payload": op }] })),
+            ("list_proposals", json!({ "reply": "proposals", "proposals": [{ "id": 1, "payload": op }] })),
+        ] {
+            let l = logged(tool, &json!({}), &reply);
+            assert!(!l.contains("zebra") && l.contains("nonce"), "{tool} {l}");
+        }
+        let page = json!({ "reply": "wiki_document", "props": { "name": "a page", "peer": "b" } });
+        assert!(logged("wiki_get", &json!({}), &page).contains("a page"));
+    }
 }

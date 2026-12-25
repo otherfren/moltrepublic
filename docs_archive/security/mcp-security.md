@@ -355,7 +355,10 @@ Consequences worth knowing before opening the port:
   - a call to an unknown tool, a refused call and one its tool cannot
     parse keep argument names only, never a value;
   - answers: the same names wherever the reply's structure carries
-    them, plus `vault_text` `text` and the session's `notice`; fields
+    them, plus `vault_text` `text` and the session's `notice`; no text of
+    a client or a partner DAO, nor what may quote one: `external`, the
+    texts beside it, a partner's name, notes on votes, and the discussion
+    of a request or of a Diplomacy vote; fields
     holding documents or proposal payloads (`props`, `payload`,
     `applied`, `value`, `args`, `terms`, `reactions`) are not descended;
   - every redacted value of 8 bytes or more is also scrubbed wherever

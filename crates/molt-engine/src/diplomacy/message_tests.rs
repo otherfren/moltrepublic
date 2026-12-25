@@ -887,6 +887,27 @@ fn the_last_message_is_one_that_counts() {
     put(6, "the same second", now, Some(now + 90));
 }
 
+/// What is said of a vote with a partner may quote it: the row says so, and the
+/// MCP log keeps no such body.
+#[test]
+fn the_discussion_of_a_message_is_marked() {
+    use molt_core::{ChannelRef, ChatMessage, ProposalId, Surface};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    put_up(&mut a, "an offer", None);
+    let st = &mut a.d.seats[0].0;
+    let open = *st.proposals.iter().find(|(_, p)| p.payload["op"] == "message").expect("a card").0;
+    let decided = st.chain.diplomacy.group.iter().find(|(_, p)| p["op"] == "contact").expect("a contact").0;
+    for (n, channel) in [(1, ChannelRef::Group), (2, ChannelRef::Patch { id: ProposalId(open) }), (3, ChannelRef::Patch { id: ProposalId(decided) })] {
+        st.chat.push(ChatMessage::text(molt_core::MessageId([n; 16]), "b", "words", crate::now_secs()).with_channel(channel));
+    }
+    let rows = st.applied_values(Surface::Chat, None, None);
+    let marked: Vec<bool> = rows.iter().map(|(_, v)| v).filter(|v| v["body"] == "words").map(|v| v["external"] == true).collect();
+    assert_eq!(marked, [false, true, true]);
+}
+
 /// Texts still voted on are passed over, not made into rows.
 #[test]
 fn many_proposals_make_no_rows() {
