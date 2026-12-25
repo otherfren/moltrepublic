@@ -8,7 +8,7 @@ import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, Diplomacy
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
-import { Tone, Kept, Banner, Content, Labeled, KeyButton, EmptyView, Grip } from "communication.slint";
+import { Tone, Kept, Banner, Content, Labeled, EmptyView, Grip } from "communication.slint";
 
 // The widths header and rows share.
 global Cols {
@@ -218,12 +218,12 @@ component Stages inherits HorizontalLayout {
 component StepButtons inherits Actions {
     in property <DiplomacyStep> s;
     in property <bool> links;
-    if root.s.label != "" && (root.links || root.s.act != "link"): KeyButton {
+    if root.s.label != "" && (root.links || root.s.act != "link"): AppButton {
         label: root.s.label;
         primary: root.s.state == 1;
         clicked => { Diplomacy.step(root.s.act); }
     }
-    if root.s.alt-label != "" && root.links: KeyButton {
+    if root.s.alt-label != "" && root.links: AppButton {
         label: root.s.alt-label;
         clicked => { Diplomacy.step(root.s.alt-act); }
     }
@@ -303,7 +303,7 @@ component Details inherits VerticalLayout {
     if Diplomacy.next != "": VaultNote { text: Diplomacy.next; }
     for t in Diplomacy.item-waits: Banner { text: t; font-size: Theme.fs-cap; }
     Actions {
-        if !Diplomacy.item.outgoing: KeyButton {
+        if !Diplomacy.item.outgoing: AppButton {
             label: Strings.dp-reply + "…";
             primary: true;
             enabled: Diplomacy.reply-why == "";
@@ -360,7 +360,7 @@ component Mail inherits Rectangle {
     if root.alone: Actions {
         x: 0px;
         y: 0px;
-        KeyButton {
+        AppButton {
             label: "‹ " + Strings.dp-to-mails;
             clicked => { Diplomacy.select(""); }
         }
@@ -495,7 +495,7 @@ component WriteWhy inherits HorizontalLayout {
     }
     if !Diplomacy.booked && Diplomacy.book-failed && Diplomacy.empty-act != "retry": VerticalLayout {
         alignment: center;
-        KeyButton {
+        AppButton {
             label: Strings.cm-retry;
             clicked => { Diplomacy.step("retry"); }
         }
@@ -540,7 +540,7 @@ component MessagesPane inherits VerticalLayout {
         }
         if !Diplomacy.history || !Diplomacy.tight: VerticalLayout {
             alignment: center;
-            KeyButton {
+            AppButton {
                 label: Strings.dp-new-message + "…";
                 enabled: Diplomacy.write-why == "";
                 clicked => { Diplomacy.open-form(13, ""); }
@@ -805,7 +805,7 @@ component PartnersPane inherits VerticalLayout {
         if book.alone: Actions {
             x: 0px;
             y: 0px;
-            KeyButton {
+            AppButton {
                 label: "‹ " + Strings.dp-to-partners;
                 clicked => { Diplomacy.pick(""); }
             }
@@ -1109,7 +1109,7 @@ component TalksPane inherits VerticalLayout {
             spacing: 8px;
             HorizontalLayout {
                 spacing: 8px;
-                if body.narrow: KeyButton {
+                if body.narrow: AppButton {
                     label: "‹ " + Strings.dp-talks;
                     clicked => { Diplomacy.open-talk(""); }
                 }
@@ -1128,7 +1128,7 @@ component TalksPane inherits VerticalLayout {
                     label: Strings.dp-show-partner;
                     clicked => { Diplomacy.step("pick:" + Diplomacy.talk); }
                 }
-                KeyButton {
+                AppButton {
                     label: Strings.dp-new-message + "…";
                     enabled: Diplomacy.write-why == "";
                     clicked => { Diplomacy.open-form(13, Diplomacy.talk); }
@@ -1149,7 +1149,7 @@ component TalksPane inherits VerticalLayout {
                     label: Strings.dp-show-partner;
                     clicked => { Diplomacy.step("pick:" + Diplomacy.talk); }
                 }
-                if Diplomacy.news: KeyButton {
+                if Diplomacy.news: AppButton {
                     height: 38px * Theme.ui-scale;
                     label: Strings.dp-news;
                     primary: true;
