@@ -63,7 +63,7 @@ external blob server is ruled out as in `file_transfer_nostr.md` §1.
 | Call | |
 |---|---|
 | `POST /v1/files` (raw body, `Content-Length` required) | `{"sha256", "size"}`; kept one hour for this key until a request names it |
-| `POST /v1/requests` with `files: [{"name", "mime", "sha256"}]` | an accepted identical request is recognised first, from its stored metadata; only a new one needs its uploads, made at this same door |
+| `POST /v1/requests` with `files: [{"name", "mime", "size", "sha256"}]` | an accepted identical request is recognised first, from its stored metadata; only a new one needs its uploads, made at this same door |
 | `GET /v1/answers/{answer_id}/files/{sha256}`, `GET /v1/messages/{id}/files/{sha256}` | the bytes, as attachment; only of the answer or message released now, never of a draft or a displaced one |
 | MCP `file_upload`, `file_download` | base64, at most 1 MiB of file; larger ones over REST |
 
@@ -75,21 +75,27 @@ identical retry uploads nothing twice. Answers without files stay byte-identical
 
 - The signed statement stays as it is: its content digest covers name, type, size and hash. **A new
   envelope kind** carries text, JSON, the file list and `R` (never the salt itself); `Inbound` gains both
-  as additive fields, and the digest is checked over all parts. Messages without files go out
+  as additive fields, and the digest is checked over all parts. With files the statement's content value is
+  `SHA-256("molt-dip-files-v1", content digest, SHA-256(R))`, so nobody can hand two receivers different keys. Messages without files go out
   byte for byte as today.
 - Pieces travel in the mailbox lane as envelope kind `file piece` (message id, file index, piece
   index, payload under `K`), under the same tags and proof, unsigned. A build that does not know a kind drops it.
 - **Ability of the partner.** An unsigned envelope `abilities`, bound to connection and card revision,
-  goes with every repeat of card and confirmation, also to say "none"; asked for again when older than 7
+  goes with every repeat of card and confirmation, also to say "none"; a counter in it lets an older one
+  never replace a newer; asked for again when older than 7
   days, not trusted after 30. Without it no file can be proposed to that partner: "partner cannot take files yet".
   It decides nothing else.
 - The seat whose turn it is sends message, then pieces, within the partner's reading rate and
   our relays' budget. The partner asks for what is missing by `file want` (message id, ranges) at most every
   10 minutes; unasked repeats after a day, until the receipt.
-- The two listening seats stay two. What they received whole goes to the others as the
+- The two listening seats stay two. Each piece they took in and checked against the key can be asked for by the other
+  seats at once, so two halves make a whole; what is whole goes out as the
   internal series of the section above, with the handler that serves mandatory vault payloads as
   the model.
 - The receipt follows rule 1: each seat signs only for files on its own disk.
+
+- **A bridge** ([bots](17_bots_and_customers.md)) uses `/v1/files` too, and its events carry files like requests. An event that
+  names a file no longer staged gets `file_missing` and the bridge uploads again. Each file is a delivery part of its own.
 
 ## Logo
 
