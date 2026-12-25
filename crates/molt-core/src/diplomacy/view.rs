@@ -517,7 +517,7 @@ mod tests {
         assert_eq!((c.checked, &c.talk), (StateCheck::Unknown, &None));
         assert_eq!(serde_json::to_value(&c).expect("json")["checked"], "unknown");
         c.checked = StateCheck::Running;
-        c.talk = Some(TalkView { last: None });
+        c.talk = Some(TalkView { last: None, unread: 0 });
         let json = serde_json::to_value(&c).expect("json");
         assert_eq!((&json["checked"], &json["talk"]), (&serde_json::json!("running"), &serde_json::json!({})));
         assert_eq!(serde_json::from_value::<ContactView>(json).expect("read back"), c);
