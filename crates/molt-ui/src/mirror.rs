@@ -622,6 +622,7 @@ pub(crate) fn apply_session(
     }
     // before the surfaces are read: until then nothing of the republic left may show
     crate::actions::consulate::enter_workspace(ui, &sv.active_workspace);
+    crate::actions::diplomacy::enter_workspace(ui, &sv.active_workspace);
     let (a_state, a_status) = active
         .map(|w| {
             (

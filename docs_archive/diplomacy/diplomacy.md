@@ -451,7 +451,8 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 - **Writing:** a reply, and a message written from a partner, go to that partner
   only. From the folders a partner has to be chosen when there are several. A
   draft belongs to the partner chosen while it was written; one written before
-  that goes along with the first choice. Two partners of one name carry the start
+  that goes along with the first choice, a JSON part only where that partner has
+  none waiting. Two partners of one name carry the start
   of their id.
 - **Setup:** until a partner is active, the empty folders and the address book
   list four steps, read from the state of the DAO: key, profile, signed card,
@@ -486,6 +487,8 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   the key with its number and seats, the profile and the switch. A new link
   shows the number of the key that made it, also after that key was renewed, and
   only in its own republic, until somebody closes it.
+- **Another republic:** the pane follows the session, before the surfaces are
+  read.
 - **Only over the member MCP so far:** renaming a contact, and changing its relays
   alone. The window proposes a contact with all common relays and lists them; for
   a new number it does not, the vote card does.

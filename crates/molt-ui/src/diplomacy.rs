@@ -4,6 +4,7 @@
 //! `actions/diplomacy.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, ContactState,
@@ -11,6 +12,7 @@ use molt_core::diplomacy::{
     MessageView, MessagesView, ModeValue, OutsideText, StateCheck, PAGE_ROWS, WaitReason, WaitView,
 };
 use molt_core::ext_store::MemberSecret;
+use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
 use serde_json::Value;
@@ -69,11 +71,42 @@ impl Said {
     }
 }
 
+/// Reads the address book, and tells when: every one shown is read here,
+/// one at a time, so a higher count is a newer one.
+pub(crate) async fn read_book<F>(exec: impl Fn(Command) -> F, unread: bool) -> (u64, Option<ContactsView>, Option<BTreeSet<String>>)
+where
+    F: Future<Output = Result<Reply, MoltError>>,
+{
+    static READS: tokio::sync::Mutex<u64> = tokio::sync::Mutex::const_new(0);
+    let mut reads = READS.lock().await;
+    *reads += 1;
+    let book = match exec(Command::DiplomacyContacts).await {
+        Ok(Reply::DiplomacyContacts(b)) => Some(*b),
+        _ => None,
+    };
+    if !unread {
+        return (*reads, book, None);
+    }
+    let marks = match exec(Command::ReadActions).await {
+        Ok(Reply::Actions { actions }) => {
+            let id = |a| match a {
+                WakeAction::Partner { news: PartnerNews::Message, id, .. } => Some(id),
+                _ => None,
+            };
+            Some(actions.into_iter().filter_map(id).collect())
+        }
+        _ => None,
+    };
+    (*reads, book, marks)
+}
+
 /// One mirror pass's facts.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
     pub(crate) mode: Option<ModeValue>,
     pub(crate) book: Option<ContactsView>,
+    /// When the engine was asked for it.
+    pub(crate) read_at: u64,
     /// The decided operations with their proposals.
     pub(crate) group: Vec<(u64, Value)>,
     /// By open vote: the text it is about, where this seat has it.
@@ -277,10 +310,7 @@ pub(crate) fn waiting(all: &[molt_core::EffectWaiting]) -> Vec<u64> {
 
 /// Reads what the cards and the address book need beside the surface.
 pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &SurfaceSnapshot) -> Facts {
-    let book = match w.execute(Command::DiplomacyContacts).await {
-        Ok(Reply::DiplomacyContacts(v)) => Some(*v),
-        _ => None,
-    };
+    let (read_at, book, _) = read_book(|cmd| w.execute(cmd), false).await;
     let group = Facts::group_of(&snap.applied, &snap.applied_ids);
     let mut said = BTreeMap::new();
     for p in &snap.pending {
@@ -294,7 +324,7 @@ pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &S
         said.insert(p.id.0, Said::of(&v, answered.as_ref()));
     }
     let settling = settling(lang, &org.diplomacy_waiting, &group);
-    Facts { mode: org.diplomacy_mode, book, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
+    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
 }
 
 /// The titles of the decisions that are not final.
@@ -654,6 +684,8 @@ pub(crate) struct Spot {
     /// The last question and the page its answer turned it into: a second one
     /// asked before that still counts.
     pub(crate) same: Option<(Query, Query)>,
+    /// What stands here has to be read once more.
+    pub(crate) again: bool,
 }
 
 impl Spot {
@@ -708,6 +740,8 @@ pub(crate) struct Views {
     pub(crate) item: Option<Result<MessageView, MoltError>>,
     pub(crate) unread: Option<BTreeSet<String>>,
     pub(crate) book: Option<ContactsView>,
+    /// When the engine was asked for these two.
+    pub(crate) read_at: u64,
     pub(crate) failed: bool,
     pub(crate) book_failed: bool,
 }
@@ -731,10 +765,14 @@ pub(crate) struct DiplomacyUi {
     pub(crate) in_history: bool,
     pub(crate) spots: [Spot; 3],
     pub(crate) unread: BTreeSet<String>,
+    /// When that was read.
+    pub(crate) unread_at: u64,
     pub(crate) talks: Talks,
     /// Those of the other republics opened in this run.
     pub(crate) shelved: BTreeMap<String, Talks>,
     pub(crate) book_failed: bool,
+    /// The republic the session is in; `None` = it has not said yet.
+    pub(crate) session: Option<String>,
     /// The chosen contact's `peer`, or a draft's id.
     pub(crate) chosen: String,
     pub(crate) asked: u64,
@@ -746,26 +784,37 @@ pub(crate) struct DiplomacyUi {
     pub(crate) write_to: Vec<String>,
     /// Whose draft the writing dialog holds.
     pub(crate) draft_of: Option<(String, String)>,
+    /// It was sent as it stood there: no draft any more.
+    pub(crate) consumed: Option<((String, String), (String, String))>,
     pub(crate) dialogs: Dialogs,
 }
 
 impl DiplomacyUi {
-    /// What was written to `peer`, or to nobody yet.
-    pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<(String, String)> {
+    /// Turns the dialog to `peer`: what stands there then, and whether a JSON
+    /// document written for nobody yet stayed behind.
+    pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<((String, String), bool)> {
         let was = self.draft_of.clone().filter(|(p, _)| p != peer)?;
         let of = (peer.to_string(), was.1.clone());
         let mut there = self.talks.drafts.get(&of).cloned().unwrap_or_default();
+        let mut apart = false;
         if was.0.is_empty() {
             self.talks.drafts.remove(&was);
-            for (old, new) in [(&mut there.0, typed.0), (&mut there.1, typed.1)] {
-                if !old.is_empty() && !new.is_empty() {
-                    old.push_str("\n\n");
+            let (text, json) = typed;
+            if there.0 != text {
+                if !there.0.is_empty() && !text.is_empty() {
+                    there.0.push_str("\n\n");
                 }
-                old.push_str(&new);
+                there.0.push_str(&text);
+            }
+            if there.1.is_empty() {
+                there.1 = json;
+            } else if !json.is_empty() && json != there.1 {
+                apart = true;
+                self.talks.drafts.insert(was, (String::new(), json));
             }
         }
         self.draft_of = Some(of);
-        Some(there)
+        Some((there, apart))
     }
 
     /// A link of `workspace` is here; `false` = another republic is on screen.
@@ -813,6 +862,7 @@ impl DiplomacyUi {
             landed: self.asked,
             view: std::mem::take(&mut self.view),
             dialogs: std::mem::take(&mut self.dialogs),
+            session: self.session.take(),
             ..DiplomacyUi::default()
         };
         self.dialogs.close();
@@ -864,6 +914,19 @@ impl DiplomacyUi {
         !self.spot().and_then(|s| s.list.as_ref()).is_some_and(|v| !v.synced)
     }
 
+    /// Takes an address book, unless a newer one is here. A failed read keeps
+    /// the last one and says so.
+    pub(crate) fn take_book(&mut self, read_at: u64, book: Option<ContactsView>) {
+        if read_at < self.facts.read_at {
+            return;
+        }
+        self.facts.read_at = read_at;
+        self.book_failed = book.is_none();
+        if book.is_some() {
+            self.facts.book = book;
+        }
+    }
+
     /// Takes the answer to refresh `gen`, unless a later one is here; of the list
     /// and of the message what is still asked for. `true` in the second place:
     /// the page came by a message, which has to be brought into view.
@@ -872,12 +935,11 @@ impl DiplomacyUi {
             return (false, false);
         }
         self.landed = gen;
-        if let Some(unread) = v.unread {
-            self.unread = unread;
+        if let Some(unread) = v.unread.filter(|_| v.read_at >= self.unread_at) {
+            (self.unread, self.unread_at) = (unread, v.read_at);
         }
-        self.book_failed = v.book_failed;
-        if let Some(book) = v.book {
-            self.facts.book = Some(book);
+        if v.book.is_some() || v.book_failed {
+            self.take_book(v.read_at, v.book);
         }
         let l = self.lex();
         let lang = self.lang;
@@ -891,8 +953,9 @@ impl DiplomacyUi {
                     s.known = list.total;
                 }
                 (s.to_end, s.news) = (false, list.total > s.known);
-                // the end is on another page by now
-                let away = query.page == usize::MAX && !s.follow && list.page != s.query.page;
+                // the end moved on to another page: the one being read is asked for
+                let away = query.page == usize::MAX && !s.follow && list.page > s.query.page;
+                s.again = away;
                 match s.list.as_mut().filter(|_| away) {
                     Some(old) => (old.total, old.pages) = (list.total, list.pages),
                     None => {

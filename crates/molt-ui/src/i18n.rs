@@ -2750,6 +2750,7 @@ lexicon! {
     dp_to_book: "Open address book", "Adressbuch öffnen";
     dp_pick: "Choose a message", "Nachricht wählen";
     dp_pick_partner: "Choose a partner", "Partner wählen";
+    dp_json_apart: "This partner has a JSON draft - the new one waits under \"Choose a partner\"", "Für diesen Partner gibt es schon einen JSON-Entwurf - der neue wartet unter \"Partner wählen\"";
     dp_talks: "Conversations", "Gespräche";
     dp_pick_talk: "Choose a conversation", "Gespräch wählen";
     dp_news: "New messages", "Neue Nachrichten";
