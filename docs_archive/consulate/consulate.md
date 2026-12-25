@@ -582,21 +582,16 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
 Sample data:
 
 ```text
+  [All 48]  [For me 5]  [Closed 31]
   12 Waiting    5 Discussion / vote     28 Done     3 Discarded
+  [Search …]  [Status ▾]  [API key ▾]  [Both directions ▾]
  --------------------------------------------------------------------------
-  [Search …]     [Status ▾]   [API key ▾]   [My vote missing □]
-  Received ↓   Request                   Key     Status         Activity
-  10:42        #c41e Data analysis       7F2A    Waiting             -
-▸ 10:35        #9b07 Check report        8E14    Vote           6 💬  2/3
-  10:27        #5da2 Compare sources     7F2A    Discussion     4 💬
-                                             1-3 of 48      ‹  1 / 16  ›
- ==========================================================================
-  #9b07  Check report               [Discussion · 6]  [Vote · 2 of 3 needed]
-  8E14 · internal description of the key        came in through: seat B
-
-  Request                              Draft answer · v2
-  Please check the report …            We found three points …
-  [report.pdf]                         [Versions]  [External preview]
+  Received ↓     Request           │ Request             │ Answer
+  10:42  #c41e   Data analysis     │ External content    │ ▸ Answer v2 · B
+▸ 10:35  #9b07   Check report      │ Please check the    │   Answer v1 · A
+  10:27  #5da2   Compare sources   │ report …            │ [Compare]
+                                   │ [report.pdf]        │ We found three …
+               1-3 of 48  ‹ 1/16 › │                     │ [2 of 3 needed]
 ```
 
 - **Views.** "All" opens first. "For me" holds what this seat can do: its vote
@@ -647,19 +642,28 @@ Sample data:
   and a version chosen by hand stays. A vote counts only on the card it was
   pressed on; cards that take another's place rest for half a second.
 - **Details** show request and answer with text, JSON and files, drafts clearly
-  apart from released answers. Open requests without one offer "Propose answer".
+  apart from released answers. "Propose answer" is highlighted until an answer
+  is up for a vote; follow-up and discard stand under "More actions".
   The external preview shows only status and the released or proposed version.
   Above them the way (received, decision, release, pickup) and what is
   waited for, the most urgent first.
+- **Client text** is marked "External content". Beside that stand its check and
+  whether agents see it. "Release for my agent" holds for this seat only.
 - **Versions** are a list with kind, author, state and whether this seat's vote
   is missing; a choice brings its vote. Votes on no version stand apart. Two
-  versions can be compared line by line, text and JSON apart; no vote is
-  offered meanwhile. A long comparison is cut and says so. A version that comes
-  in meanwhile goes to the end of the choice.
+  versions can be compared line by line, text and JSON apart, at first the shown
+  one and the one before; two lists change the pair, "Show" leads to each whole
+  text. No vote is offered meanwhile. Past 300 lines, or 600 characters in one,
+  it is cut and says so. A version that comes in meanwhile goes to the end of
+  the choice.
 - **Discussion and vote** show the exact proposal, votes with reasons and the
   threshold. "Back to list" and Esc restore filter, sort, page, scroll,
-  selection and focus; if the request left the filter, a short note says why.
-  A search says so only where all its hits fit on one page.
+  selection and focus. A short note says if the request left the filter; for a
+  search only where all hits fit on one page.
+- **Keyboard.** Tab reaches buttons, checks, dropdowns and dividers and shows a
+  ring; Enter or Space presses, once per press. The request list is one Tab stop,
+  Up and Down move the selection. A dialog keeps Tab, Escape closes it. A button
+  whose row comes to stand for something else loses the focus.
 - **States to show:** not synchronised (voting paused), seats online and needed,
   files pending, file not available, expired, paused.
 

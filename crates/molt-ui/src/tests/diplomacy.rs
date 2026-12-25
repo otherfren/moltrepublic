@@ -328,9 +328,12 @@ fn a_message_says_how_it_stands() {
     for r in stand(ContactState::Relink, StateCheck::Done) {
         assert_eq!((r.0.as_str(), r.1), ("Cannot be sent - connect anew", 4));
     }
-    for open in [StateCheck::Unknown, StateCheck::Running] {
-        for r in stand(ContactState::Relink, open) {
-            assert_eq!((r.0.as_str(), r.1), ("Connection is being checked", 1));
+    for r in stand(ContactState::Relink, StateCheck::Running) {
+        assert_eq!((r.0.as_str(), r.1), ("Connection is being checked", 1));
+    }
+    for lost in [ContactState::Relink, ContactState::WaitingPartner] {
+        for r in stand(lost, StateCheck::Unknown) {
+            assert_eq!((r.0.as_str(), r.1), ("Connection uncertain", 1));
         }
     }
     assert!(stand(ContactState::Active, StateCheck::Running).iter().all(|r| r.1 != 4), "it goes out later");
@@ -833,15 +836,17 @@ fn the_most_urgent_reason_comes_first() {
     assert_eq!(st.progress().2, [l.dp_w_fork]);
 }
 
-/// Before this seat knows what the others do, nothing advises or offers an end.
+/// An end is advised only once this seat knows what the others do, and offered
+/// unless that is still being found out.
 #[test]
 fn an_unchecked_connection_is_neither_dead_nor_ended() {
     use {ContactState as C, StateCheck as K};
     for (state_, checked, word, end, dead) in [
-        (C::Relink, K::Unknown, "Connection is being checked", false, false),
+        (C::Relink, K::Unknown, "Connection uncertain", true, false),
         (C::Relink, K::Running, "Connection is being checked", false, false),
         (C::Relink, K::Done, "Partner does not know our new key", true, true),
-        (C::WaitingPartner, K::Unknown, "Waiting for the partner's approval", false, false),
+        (C::WaitingPartner, K::Unknown, "Connection uncertain", true, false),
+        (C::WaitingPartner, K::Running, "Waiting for the partner's approval", false, false),
         (C::WaitingPartner, K::Done, "Waiting for the partner's approval", true, false),
         (C::Active, K::Unknown, "Active", true, false),
         (C::Active, K::Done, "Active", true, false),
@@ -852,7 +857,18 @@ fn an_unchecked_connection_is_neither_dead_nor_ended() {
         let mut st = state(facts(vec![c], vec![], vec![]));
         st.chosen = PEER.into();
         let got = st.chosen().expect("chosen");
-        assert_eq!((got.row.state.as_str(), got.can_end, got.dead, got.notes.is_empty()), (word, end, dead, !dead), "{state_:?} {checked:?}");
+        assert_eq!((got.row.state.as_str(), got.can_end, got.dead), (word, end, dead), "{state_:?} {checked:?}");
+        let note = match word {
+            "Connection uncertain" => vec!["This seat cannot tell whether the connection still works."],
+            _ if dead => vec!["End this connection, then connect anew"],
+            _ => vec![],
+        };
+        assert_eq!(got.notes, note, "{state_:?} {checked:?}");
+        if state_ == C::WaitingPartner {
+            st.facts.mode = Some(ModeValue::On);
+            let steps = st.steps();
+            assert_eq!(steps.last().expect("partner step").note.as_str(), format!("Harbour - {word}"));
+        }
         assert_eq!(st.contacts()[0].state.as_str(), word, "row and details");
         assert_eq!(can_end(st.contact(PEER).expect("known")), end);
     }

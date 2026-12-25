@@ -635,8 +635,8 @@ mod on_screen {
             (0, "Connection is being checked", "Active", ["End connection…", "Check connection…"]),
             (1, "Verbindung wird überprüft", "Aktiv", ["Verbindung beenden…", "Verbindung prüfen…"]),
         ] {
-            for checked in [StateCheck::Unknown, StateCheck::Running] {
-                let (ui, _shown) = screen_with("contacts", lang, standing(ContactState::Relink, checked));
+            {
+                let (ui, _shown) = screen_with("contacts", lang, standing(ContactState::Relink, StateCheck::Running));
                 press(&ui, true, "Harbour");
                 assert_eq!(Handle::find_by_accessible_label(&ui, checking).count(), 2, "row and details");
                 assert!(ends.iter().all(|e| !shown(&ui, e)));
@@ -658,6 +658,39 @@ mod on_screen {
                 settle();
                 assert_eq!(Handle::find_by_accessible_label(&ui, active).count(), 2);
             }
+        }
+    }
+
+    #[test]
+    fn an_uncertain_connection_can_be_ended_but_nothing_says_to() {
+        use {ContactState as C, StateCheck as K};
+        for (lang, word, why, end, check, body) in [
+            (0, "Connection uncertain", "This seat cannot tell whether the connection still works.", "End connection…", "Check connection…", "Final. Unsent messages are cancelled."),
+            (1, "Verbindung unklar", "Dieser Sitz kann nicht sagen, ob die Verbindung noch funktioniert.", "Verbindung beenden…", "Verbindung prüfen…", "Endgültig. Nicht gesendete Nachrichten werden abgebrochen."),
+        ] {
+            for at in [C::Relink, C::WaitingPartner] {
+                let (ui, _shown) = screen_with("contacts", lang, standing(at, K::Unknown));
+                press(&ui, true, "Harbour");
+                assert!(shown(&ui, word) && shown(&ui, why) && !shown(&ui, check));
+                press(&ui, false, end);
+                let g = ui.global::<Diplomacy>();
+                assert_eq!((g.get_form(), g.get_form_body().as_str(), g.get_dead()), (5, body, false));
+                // a message to it advises nothing either
+                g.invoke_close_form();
+                ui.invoke_select_view("diplomacy".into(), "outbox".into());
+                settle();
+                let m = ours(1, MessageState::Signing, "a");
+                ui.global::<Diplomacy>().invoke_select(hex(1).into());
+                land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
+                assert!(shown(&ui, word) && shown(&ui, why) && !shown(&ui, check) && !shown(&ui, end));
+            }
+        }
+        for (now, stands) in [(K::Unknown, true), (K::Running, false), (K::Done, false)] {
+            let (ui, _shown) = screen_with("contacts", 0, standing(C::Relink, K::Unknown));
+            press(&ui, true, "Harbour");
+            press(&ui, false, "End connection…");
+            let want: &[&str] = if stands { &["diplomacy_contacts", "diplomacy_separate"] } else { &["diplomacy_contacts"] };
+            assert_eq!(propose_end(&ui, standing(C::Relink, now)), want, "{now:?}");
         }
     }
 
