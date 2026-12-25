@@ -321,16 +321,16 @@ fn a_notice_and_a_toast_name_no_file_to_an_agent() {
 
 /// `early` seals on both branches, `kept` on the chosen one alone; the other
 /// had the first API key.
-fn chosen_seat() -> (Builder, State, tempfile::TempDir) {
+fn chosen_seat() -> (Builder, State, (tempfile::TempDir, std::path::PathBuf)) {
     seat_after(true)
 }
 
 /// `choice`: the chain says that there was another branch.
-fn seat_after(choice: bool) -> (Builder, State, tempfile::TempDir) {
+fn seat_after(choice: bool) -> (Builder, State, (tempfile::TempDir, std::path::PathBuf)) {
     crate::chain::branch::ARMED_HERE.with(|a| a.set(true));
     let keep = |id: u64, n: u8, name: &str| ChainChange::Applied { proposal_id: id, surface: Surface::Files, payload: kept(&MessageId([n; 16]), n, name, 1_000) };
     let mut x = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
-    let (mut st, tmp, _dir) = crate::tests::stored_chain_signer(&x, "a", &ABC);
+    let (mut st, tmp, dir) = crate::tests::stored_chain_signer(&x, "a", &ABC);
     st.receive_block(x.commit(keep(1, 1, "early.pdf"), &ABC[..2]));
     let base_hash = x.head_hash.clone();
     let mut y = x.clone();
@@ -346,7 +346,7 @@ fn seat_after(choice: bool) -> (Builder, State, tempfile::TempDir) {
     let on = json!({ "op": "set_features", "value": CONSULATE_FEATURE });
     st.receive_block(x.commit(ChainChange::Applied { proposal_id: 4, surface: Surface::Organization, payload: on }, &ABC[..2]));
     assert_eq!(st.chain.blocks.len(), if choice { 6 } else { 5 }, "all of it is held");
-    (x, st, tmp)
+    (x, st, (tmp, dir))
 }
 
 /// What was kept above the fork may quote a client of the dropped branch.
@@ -419,6 +419,59 @@ fn a_later_key_does_not_make_a_file_above_a_fork_early() {
         look(&mut st);
         assert!(body(st.ask(Caller::Window, Command::ReadUploads)).contains("above.pdf"));
     }
+}
+
+/// A cut may take the only trace of a fork: its note is on the disk before.
+#[test]
+fn the_fork_is_on_the_disk_before_the_choice_is_dropped() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    for writable in [true, false] {
+        let (mut x, mut st, (_tmp, dir)) = chosen_seat();
+        // the choice and the cut without a beat between them
+        let held = st.chain.blocks.len();
+        if !writable {
+            let _ = std::fs::remove_dir_all(dir.join("consulate"));
+            std::fs::write(dir.join("consulate"), b"in the way").expect("blocked");
+        }
+        let state = crate::chain::checkpoint_state(&x.blocks, 5).expect("a state");
+        let cut = ChainChange::Checkpoint { upto: 5, state_hash: crate::chain::checkpoint_state_hash(&state) };
+        st.receive_block(x.commit(cut, &ABC[..2]));
+        if !writable {
+            assert_eq!(st.chain.blocks.len(), held + 1, "the choice stays");
+            continue;
+        }
+        assert_eq!(st.chain.blocks.len(), 1);
+        // the program dies here
+        let file = st.active.as_ref().expect("active").handle.__ext_checks_on_disk(BOOK);
+        st.check.reset_workspace();
+        st.check_adopt(file);
+        st.receive_block(x.commit(applied(5, key_set(&ConsulateKey::draw().expect("random"))), &ABC[..2]));
+        st.check_tick();
+        let got = body(st.ask(Caller::Seat, Command::ReadUploads));
+        assert!(!got.contains("above.pdf") && !got.contains("tip.pdf"), "{got}");
+    }
+}
+
+/// A restart may bring back the chain before it.
+#[test]
+fn a_chain_that_is_not_saved_leaves_no_note() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut x, mut st, _tmp) = seat_after(false);
+    st.check_tick();
+    st.chain.lock.fail_chain_writes = true;
+    let before = st.check.file.kept.clone();
+    let key = ConsulateKey::draw().expect("random");
+    st.receive_block(x.commit(applied(5, key_set(&key)), &ABC[..2]));
+    assert!(st.chain.unsaved);
+    st.check_tick();
+    let kept = &st.check.file.kept;
+    assert_eq!((kept.keyed, &kept.first_key, kept.fork), (false, &None, before.fork));
+    st.chain.lock.fail_chain_writes = false;
+    assert!(st.persist_chain_now());
+    st.check_tick();
+    assert_eq!(st.check.file.kept.first_key.as_deref(), Some(key.id()));
 }
 
 /// The key the seat saw is gone and another one came with the same step.

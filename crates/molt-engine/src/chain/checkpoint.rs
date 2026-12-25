@@ -552,10 +552,14 @@ impl State {
                 self.refuse_final(&from, None, &candidate[0], since);
                 false
             }
+            // tried again with the next block
+            Ok(_) if !self.check_before_cut() => {
+                tracing::error!("checks=not_written action=keep_history");
+                false
+            }
             Ok(head) => {
                 let new_height = head.height;
                 self.chain.served_blobs.clear();
-                self.check_history();
                 self.set_checkpoint_blob(Some(std::sync::Arc::unwrap_or_clone(blob)));
                 self.chain.blocks = candidate.clone();
                 self.chain.fresh_memo.take();

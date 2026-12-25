@@ -225,9 +225,12 @@ impl State {
 
     /// What the republic once had decides what an unknown topic or card may
     /// be, also after a change of branch.
-    pub(crate) fn check_history(&mut self) {
-        let had = &self.check.file.kept;
-        let group = &self.chain.consulate.group;
+    pub(super) fn check_history(&mut self) {
+        if self.chain.unsaved {
+            // a restart may bring back the chain before it
+            return self.note_choice();
+        }
+        let (had, group) = (&self.check.file.kept, &self.chain.consulate.group);
         let opened = had.opened || self.consulate_enabled();
         let keyed = had.keyed || had_key(group);
         // a key that is missing may still come while the seat is behind
@@ -238,6 +241,23 @@ impl State {
         if (opened, keyed, fork, &first_key) != (had.opened, had.keyed, had.fork, &had.first_key) {
             self.check.file.edit(|k| (k.opened, k.keyed, k.fork, k.first_key) = (opened, keyed, fork, first_key));
         }
+    }
+
+    /// Notes the fork a branch choice on the chain names.
+    fn note_choice(&mut self) {
+        let had = self.check.file.kept.fork;
+        let fork = self.fork_held().into_iter().chain(had).min();
+        if fork != had {
+            self.check.file.edit(|k| k.fork = fork);
+        }
+    }
+
+    /// Before a cut drops blocks: what only they tell is on the disk.
+    /// `false`: it is not. What came with the cut is not saved yet, so a key
+    /// is not noted here; the cut carries it.
+    pub(crate) fn check_before_cut(&mut self) -> bool {
+        self.note_choice();
+        self.active.is_none() || self.check_write_out()
     }
 
     fn check_ended(&mut self, outcome: &str, now: u64) {

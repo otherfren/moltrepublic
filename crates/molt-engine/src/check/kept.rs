@@ -283,10 +283,16 @@ impl State {
     /// is woken any more.
     pub(crate) fn check_flush(&mut self) {
         self.wake_started();
+        self.check_write_out();
+    }
+
+    /// Waits until everything is written, waking nobody. `false`: it is not.
+    pub(super) fn check_write_out(&mut self) -> bool {
         self.check.closing = true;
         self.check_settle(true);
         self.check_save();
         self.check_settle(true);
         self.check.closing = false;
+        !self.check.file.dirty
     }
 }

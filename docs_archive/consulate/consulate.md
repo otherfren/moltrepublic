@@ -183,8 +183,9 @@ The DAO may combine the votes.
 2. **Intake.** The instance stores and distributes the request. The
    acknowledgement means "stored here", not accepted by the DAO; "replicated"
    once another seat holds everything.
-   On the way to the other seats the API keys take turns, record by record; what
-   the DAO itself has to say, and a withdrawal, gets every second turn
+   On the way to the other seats the API keys take turns, a request with its
+   intake at a time; what the DAO itself has to say, and a withdrawal, gets every
+   second turn, or leaves with the request if that still waits
    (`engine/ext_store/outbox.rs`).
 3. **Discuss** in the request thread and propose an approach or an answer.
 4. **Work** on the answer.
@@ -516,7 +517,9 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   where the Consulate ever was, unless the chain kept it before the first API
   key. After a branch choice only what lies at or below the fork counts as
   before; a seat that saw a key its chain does not have counts nothing. It
-  notes both for good: neither a cut nor a later key makes such a file early.
+  notes both for good: neither a cut nor a later key makes such a file early. The fork is on the
+  disk before a cut drops the choice; where it cannot be written, the chain stays
+  uncut.
 - **Notice and toast:** where the Consulate ever was an MCP client gets
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.

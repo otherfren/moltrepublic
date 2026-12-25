@@ -1742,6 +1742,9 @@ impl State {
                 // writes the chain once after it (the seal, the tie-break,
                 // the catch-up batch), and the cut is part of that write
                 match self.own_cut_state(upto, kind) {
+                    Ok(_) if !self.check_before_cut() => {
+                        tracing::error!("checks=not_written action=keep_history");
+                    }
                     // K6: the folded tree reaches the DISK before the
                     // patches that produce it are dropped. Losing that
                     // order once loses the wiki: the blocks are gone and
@@ -1764,7 +1767,6 @@ impl State {
                         if let Some(base) = folded.vault {
                             self.set_vault_base(Some(base));
                         }
-                        self.check_history();
                         self.set_checkpoint_blob(Some(blob));
                         self.latch_pruned_anchor(anchor_height);
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
