@@ -26,16 +26,22 @@ pub const MACHINES_MAX: usize = 64;
 pub const BOT_NAME_MAX: usize = 64;
 /// The most open invitations.
 pub const INVITES_MAX: usize = 64;
-/// The most ended invitations the group keeps.
-pub const INVITES_ENDED_KEPT: usize = 64;
+/// The most used and ended invitations the group keeps.
+pub const INVITES_CLOSED_KEPT: usize = 64;
+/// The most ended bots the group keeps.
+pub const BOTS_ENDED_KEPT: usize = 32;
 /// The most customers that have not ended.
 pub const CUSTOMERS_MAX: usize = 1_024;
+/// The most ended customers the group keeps. Whoever is dropped comes back
+/// as somebody new, with generation 1.
+pub const CUSTOMERS_ENDED_KEPT: usize = 2_048;
 /// The most customers of one [`ImportAdmit`].
 pub const IMPORT_PART: usize = 64;
 /// The most events a reply closes, and the most replies it knows of.
 pub const CLOSES_MAX: usize = 32;
-/// The most replies the group keeps.
-pub const REPLIES_KEPT: usize = 512;
+/// The most replies the group keeps: the largest group has to fit a served
+/// cut.
+pub const REPLIES_KEPT: usize = 256;
 
 /// A time a block may name, unix seconds; to the year 9999.
 const TIME: std::ops::RangeInclusive<u64> = 1..=253_402_300_799;
@@ -175,6 +181,39 @@ pub struct CustomerSet {
     pub invite: Option<String>,
 }
 
+impl CustomerSet {
+    /// The lowest `rev` that reaches this generation and state. An invited
+    /// customer began active, and one an import brought in can have begun
+    /// blocked; an import and a later invitation leave `invite` set too.
+    fn least_rev(&self, began_blocked: bool) -> u64 {
+        let (gen, active) = (u64::from(self.gen), self.state == CustomerState::Active);
+        if !began_blocked {
+            return 2 * gen - u64::from(active);
+        }
+        match (gen, self.state) {
+            (1, CustomerState::Blocked) => 1,
+            (1, _) => 2,
+            // the invitation takes an end first
+            (2, _) if self.invite.is_some() => 4 - u64::from(active),
+            _ => 2 * gen - 1 - u64::from(active),
+        }
+    }
+
+    /// Whether generation 1 can have been active.
+    fn can_have_begun_active(&self) -> bool {
+        u64::from(self.rev) >= self.least_rev(false)
+    }
+
+    /// Whether the rules lead to this record.
+    fn reachable(&self) -> bool {
+        // an invited one in generation 1 never was blocked at first
+        let blocked_first = !(self.gen == 1 && (self.invite.is_some() || self.state == CustomerState::Active));
+        let least = if blocked_first { self.least_rev(true) } else { self.least_rev(false) };
+        let as_imported = self.invite.is_some() || self.rev > 1 || self.limits == CustomerLimits::default();
+        as_imported && u64::from(self.rev) >= least
+    }
+}
+
 /// Opens the import of a bridge's customers; replaces an open one of the bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,8 +268,19 @@ pub struct Imported {
     pub state: ImportState,
 }
 
-/// Admits a part of the list, in any order. Somebody the DAO knows already
-/// keeps the record they have.
+impl Imported {
+    fn record(&self, bot: &str) -> CustomerSet {
+        let state = match self.state {
+            ImportState::Active => CustomerState::Active,
+            ImportState::Blocked => CustomerState::Blocked,
+        };
+        let (customer, bot) = (self.customer.clone(), bot.to_string());
+        CustomerSet { customer, bot, rev: 1, gen: 1, state, limits: CustomerLimits::default(), invite: None }
+    }
+}
+
+/// Admits a part of the list, in any order. Void if the DAO knows one of
+/// them, of whatever bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportAdmit {
@@ -270,6 +320,70 @@ pub struct Reply {
     pub until: u64,
     /// The version ids of deliveries begun for a reply no longer on the chain.
     pub after: Vec<String>,
+}
+
+/// What the group remembers of a used or ended invitation, under the proposal
+/// that closed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InviteClosed {
+    /// The invitation.
+    pub invite: String,
+    /// The bot it was for.
+    pub bot: String,
+    /// The hash of its code.
+    pub code: String,
+    /// Whom it let in; `None`: ended.
+    pub customer: Option<String>,
+}
+
+/// A part an open import has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportPart {
+    import: String,
+    bot: String,
+    part: u32,
+}
+
+/// The entries of the group that no member signs: a block with one is
+/// refused as an unknown operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Kept {
+    InviteClosed(InviteClosed),
+    ImportPart(ImportPart),
+}
+
+fn entry_of(op: &ConsulateOp) -> Value {
+    serde_json::to_value(op).expect("plain fields")
+}
+
+impl Kept {
+    fn entry(&self) -> Value {
+        serde_json::to_value(self).expect("plain fields")
+    }
+}
+
+/// Whether `entry` is one only a group holds.
+#[must_use]
+pub fn is_kept(entry: &Value) -> bool {
+    matches!(text(entry, "op"), "invite_closed" | "import_part")
+}
+
+pub(super) fn check_kept(entry: &Value) -> Result<(), String> {
+    match Kept::deserialize(entry).map_err(|e| e.to_string())? {
+        Kept::InviteClosed(i) => {
+            hex_field("invite", &i.invite, 16)?;
+            hex_field("bot", &i.bot, 16)?;
+            hex_field("code", &i.code, 64)?;
+            i.customer.as_ref().map_or(Ok(()), |c| hex_field("customer", c, 16))
+        }
+        Kept::ImportPart(p) => {
+            hex_field("import", &p.import, 16)?;
+            hex_field("bot", &p.bot, 16)
+        }
+    }
 }
 
 /// Whether `payload` is one of the operations this module adds.
@@ -409,7 +523,7 @@ fn ops<'a>(list: &'a List, op: &'a str) -> impl Iterator<Item = (u64, ConsulateO
     list.iter().filter(move |(_, p)| fits(p)).filter_map(|(id, p)| Some((*id, ConsulateOp::deserialize(p).ok()?)))
 }
 
-/// Every bot, the ended ones too, by its last vote.
+/// Every bot and the newest ended ones, by their last votes.
 #[must_use]
 pub fn bots(list: &List) -> Vec<BotSet> {
     let bot = |(_, op)| if let ConsulateOp::BotSet(b) = op { Some(b) } else { None };
@@ -445,10 +559,18 @@ pub enum InviteFate {
     Used(String),
     /// Ended by a vote.
     Ended,
-    /// Not applied here, or closed longer ago than the group tells: ended
-    /// before [`INVITES_ENDED_KEPT`] others, of an ended bot, or of a
-    /// customer another one let in since.
+    /// Not applied here, or closed before [`INVITES_CLOSED_KEPT`] others.
     Unknown,
+}
+
+/// The newest used and ended invitations, the oldest first.
+#[must_use]
+pub fn closed_invites(list: &List) -> Vec<InviteClosed> {
+    let closed = |(_, p): &(u64, Value)| match Kept::deserialize(p) {
+        Ok(Kept::InviteClosed(i)) => Some(i),
+        _ => None,
+    };
+    list.iter().filter(|(_, p)| text(p, "op") == "invite_closed").filter_map(closed).collect()
 }
 
 /// What became of `invite`.
@@ -457,43 +579,31 @@ pub fn invite_fate(list: &List, invite: &str) -> InviteFate {
     if let Some(i) = open_invites(list).into_iter().find(|i| i.invite == invite) {
         return InviteFate::Open(i);
     }
-    let used = list.iter().find(|(_, p)| text(p, "op") == "customer_set" && text(p, "invite") == invite);
-    if let Some((_, p)) = used {
-        return InviteFate::Used(text(p, "customer").to_string());
+    if let Some(i) = closed_invites(list).into_iter().find(|i| i.invite == invite) {
+        return i.customer.map_or(InviteFate::Ended, InviteFate::Used);
     }
-    let ended = list.iter().any(|(_, p)| text(p, "op") == "invite_end" && text(p, "invite") == invite);
-    if ended { InviteFate::Ended } else { InviteFate::Unknown }
+    let by = list.iter().find(|(_, p)| text(p, "op") == "customer_set" && text(p, "invite") == invite);
+    by.map_or(InviteFate::Unknown, |(_, p)| InviteFate::Used(text(p, "customer").to_string()))
 }
 
-/// Every customer of a bot that has not ended, with the proposal that set
-/// them last. The customers of an ended bot are gone.
+/// Every customer of a bot that has not ended and the newest ended ones,
+/// with the proposal that set them last. The customers of an ended bot are
+/// gone.
 #[must_use]
 pub fn customers(list: &List) -> BTreeMap<String, (u64, CustomerSet)> {
-    let mut out = BTreeMap::new();
-    for (id, op) in ops(list, "import_admit") {
-        let ConsulateOp::ImportAdmit(a) = op else { continue };
-        for c in a.customers {
-            let state = match c.state {
-                ImportState::Active => CustomerState::Active,
-                ImportState::Blocked => CustomerState::Blocked,
-            };
-            let (customer, bot, limits) = (c.customer, a.bot.clone(), CustomerLimits::default());
-            let set = CustomerSet { customer: customer.clone(), bot, rev: 1, gen: 1, state, limits, invite: None };
-            out.entry(customer).or_insert((id, set));
-        }
-    }
-    for (id, op) in ops(list, "customer_set") {
-        if let ConsulateOp::CustomerSet(c) = op {
-            out.insert(c.customer.clone(), (id, c));
-        }
-    }
-    out
+    let set = |(id, op)| if let ConsulateOp::CustomerSet(c) = op { Some((c.customer.clone(), (id, c))) } else { None };
+    ops(list, "customer_set").filter_map(set).collect()
 }
 
 /// A customer's record, with the proposal that set it.
 #[must_use]
 pub fn customer_of(list: &List, customer: &str) -> Option<(u64, CustomerSet)> {
-    customers(list).remove(customer)
+    let theirs = |p: &Value| text(p, "op") == "customer_set" && text(p, "customer") == customer;
+    let (id, p) = list.iter().find(|(_, p)| theirs(p))?;
+    match ConsulateOp::deserialize(p) {
+        Ok(ConsulateOp::CustomerSet(c)) => Some((*id, c)),
+        _ => None,
+    }
 }
 
 /// The customer a context id is.
@@ -512,16 +622,25 @@ pub fn open_import(list: &List, bot: &str) -> Option<(ImportSet, BTreeSet<u32>)>
 }
 
 fn parts_of(list: &List, import: &str) -> BTreeSet<u32> {
-    let of = list.iter().filter(|(_, p)| text(p, "op") == "import_admit" && text(p, "import") == import);
+    let of = list.iter().filter(|(_, p)| text(p, "op") == "import_part" && text(p, "import") == import);
     of.filter_map(|(_, p)| p.get("part").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())).collect()
 }
 
 /// The replies the group keeps, in the order of their blocks, with their
-/// proposals. One whose customer the group no longer has went with its bot.
+/// proposals. A customer the group no longer has went with their bot or ended
+/// before [`CUSTOMERS_ENDED_KEPT`] others.
 #[must_use]
 pub fn replies(list: &List) -> Vec<(u64, Reply)> {
     let reply = |(id, op)| if let ConsulateOp::Reply(r) = op { Some((id, r)) } else { None };
     ops(list, "reply").filter_map(reply).collect()
+}
+
+/// The reply the next one pushes out. No seat proposes or signs a new one
+/// while this one has not reached its end.
+#[must_use]
+pub fn next_pushed_out(list: &List) -> Option<(u64, Reply)> {
+    let all = replies(list);
+    if all.len() < REPLIES_KEPT { None } else { all.into_iter().next() }
 }
 
 /// A reply by its version id.
@@ -530,7 +649,8 @@ pub fn reply_of(list: &List, version: &str) -> Option<(u64, Reply)> {
     replies(list).into_iter().find(|(_, r)| r.version == version)
 }
 
-/// The reply that closed an event, and the digest of the content that counts.
+/// The reply that closed an event, and the digest of the content that counts;
+/// `None` too when [`REPLIES_KEPT`] newer replies stand.
 #[must_use]
 pub fn closed_event<'a>(list: &'a List, event: &str) -> Option<(u64, &'a str)> {
     list.iter().filter(|(_, p)| text(p, "op") == "reply").find_map(|(id, p)| {
@@ -579,8 +699,12 @@ fn live_bot(list: &List, bot: &str) -> Result<BotSet, VoidReason> {
     }
 }
 
-fn room(all: &BTreeMap<String, (u64, CustomerSet)>, more: usize) -> Result<(), VoidReason> {
-    let there = all.values().filter(|(_, c)| c.state != CustomerState::Ended).count();
+fn is_ended(p: &Value, op: &str) -> bool {
+    text(p, "op") == op && text(p, "state") == "ended"
+}
+
+fn room(list: &List, more: usize) -> Result<(), VoidReason> {
+    let there = list.iter().filter(|(_, p)| text(p, "op") == "customer_set" && text(p, "state") != "ended").count();
     if there + more > CUSTOMERS_MAX {
         return Err(VoidReason::TooManyCustomers);
     }
@@ -624,17 +748,16 @@ fn admit_bot(list: &List, b: &BotSet) -> Result<(), VoidReason> {
 
 fn admit_customer(list: &List, c: &CustomerSet) -> Result<(), VoidReason> {
     live_bot(list, &c.bot)?;
-    let all = customers(list);
-    let cur = all.get(&c.customer).map(|(_, c)| c);
-    if cur.is_some_and(|cur| cur.bot != c.bot) {
+    let cur = customer_of(list, &c.customer).map(|(_, c)| c);
+    if cur.as_ref().is_some_and(|cur| cur.bot != c.bot) {
         return Err(VoidReason::CustomerChange);
     }
-    let before = cur.and_then(|c| c.invite.as_ref());
+    let before = cur.as_ref().and_then(|c| c.invite.as_ref());
     if let Some(invite) = c.invite.as_ref().filter(|i| Some(*i) != before) {
         let i = open_invite(list, invite)?;
-        let (rev, gen) = cur.map_or((0, 0), |c| (c.rev, c.gen));
+        let (rev, gen) = cur.as_ref().map_or((0, 0), |c| (c.rev, c.gen));
         follows(c.rev, rev)?;
-        match cur.map(|c| c.state) {
+        match cur.as_ref().map(|c| c.state) {
             Some(CustomerState::Active) => return Err(VoidReason::CustomerActive),
             Some(CustomerState::Blocked) => return Err(VoidReason::CustomerBlocked),
             Some(CustomerState::Ended) | None => {}
@@ -643,7 +766,7 @@ fn admit_customer(list: &List, c: &CustomerSet) -> Result<(), VoidReason> {
         if !fits || gen.checked_add(1) != Some(c.gen) {
             return Err(VoidReason::CustomerChange);
         }
-        return room(&all, 1);
+        return room(list, 1);
     }
     let cur = cur.ok_or(VoidReason::UnknownCustomer)?;
     follows(c.rev, cur.rev)?;
@@ -667,12 +790,20 @@ fn admit_part(list: &List, a: &ImportAdmit) -> Result<(), VoidReason> {
     if !set.fits(a) {
         return Err(VoidReason::ImportPart);
     }
-    let all = customers(list);
-    room(&all, a.customers.iter().filter(|c| !all.contains_key(&c.customer)).count())
+    // else a part would speak for somebody whose record another vote holds
+    let known: BTreeSet<&str> =
+        list.iter().filter(|(_, p)| text(p, "op") == "customer_set").map(|(_, p)| text(p, "customer")).collect();
+    if a.customers.iter().any(|c| known.contains(c.customer.as_str())) {
+        return Err(VoidReason::CustomerKnown);
+    }
+    room(list, a.customers.len())
 }
 
 fn admit_reply(list: &List, r: &Reply) -> Result<(), VoidReason> {
     let (_, c) = customer_of(list, &r.customer).ok_or(VoidReason::UnknownCustomer)?;
+    if r.gen > c.gen {
+        return Err(VoidReason::GenerationAhead);
+    }
     if c.state != CustomerState::Active || c.gen != r.gen {
         return Err(VoidReason::GenerationOver);
     }
@@ -690,7 +821,8 @@ pub(super) fn admit(list: &List, op: &ConsulateOp) -> Result<(), VoidReason> {
         ConsulateOp::InviteSet(i) => {
             live_bot(list, &i.bot)?;
             let open = open_invites(list);
-            if invite_fate(list, &i.invite) != InviteFate::Unknown || open.iter().any(|o| o.code == i.code) {
+            let code = |p: &Value| matches!(text(p, "op"), "invite_set" | "invite_closed") && text(p, "code") == i.code;
+            if invite_fate(list, &i.invite) != InviteFate::Unknown || list.iter().any(|(_, p)| code(p)) {
                 return Err(VoidReason::InviteKnown);
             }
             if open.len() >= INVITES_MAX { Err(VoidReason::TooManyInvites) } else { Ok(()) }
@@ -699,7 +831,7 @@ pub(super) fn admit(list: &List, op: &ConsulateOp) -> Result<(), VoidReason> {
         ConsulateOp::CustomerSet(c) => admit_customer(list, c),
         ConsulateOp::ImportSet(i) => {
             live_bot(list, &i.bot)?;
-            let known = |p: &Value| matches!(text(p, "op"), "import_set" | "import_admit") && text(p, "import") == i.import;
+            let known = |p: &Value| text(p, "op") == "import_set" && text(p, "import") == i.import;
             if list.iter().any(|(_, p)| known(p)) { Err(VoidReason::ImportKnown) } else { Ok(()) }
         }
         ConsulateOp::ImportAdmit(a) => admit_part(list, a),
@@ -708,51 +840,56 @@ pub(super) fn admit(list: &List, op: &ConsulateOp) -> Result<(), VoidReason> {
     }
 }
 
-/// Drops the parts of closed imports whose every customer has a later record.
-fn prune(list: &mut Vec<(u64, Value)>) {
-    if !list.iter().any(|(_, p)| text(p, "op") == "import_admit") {
-        return;
-    }
-    let all = customers(list);
-    let open: BTreeSet<String> =
-        list.iter().filter(|(_, p)| text(p, "op") == "import_set").map(|(_, p)| text(p, "import").to_string()).collect();
-    let says = |id: u64, p: &Value| {
-        let theirs = p.get("customers").and_then(Value::as_array).into_iter().flatten();
-        theirs.into_iter().any(|c| all.get(text(c, "customer")).is_some_and(|(by, _)| *by == id))
-    };
-    list.retain(|(id, p)| text(p, "op") != "import_admit" || open.contains(text(p, "import")) || says(*id, p));
-}
-
 /// Takes an admitted bot operation into the group.
 pub(super) fn take(list: &mut Vec<(u64, Value)>, id: u64, op: &ConsulateOp, payload: &Value) {
     let is = |p: &Value, op: &str, field: &str, v: &str| text(p, "op") == op && text(p, field) == v;
+    let closed = |i: InviteSet, customer: Option<&String>| {
+        let InviteSet { invite, bot, code, .. } = i;
+        (id, Kept::InviteClosed(InviteClosed { invite, bot, code, customer: customer.cloned() }).entry())
+    };
     match op {
         ConsulateOp::BotSet(b) => {
             let ended = b.state == BotState::Ended;
+            let open: Vec<_> = open_invites(list).into_iter().filter(|i| ended && i.bot == b.bot).collect();
             let theirs = |p: &Value| {
-                matches!(text(p, "op"), "invite_set" | "customer_set" | "import_set" | "import_admit") && text(p, "bot") == b.bot
+                matches!(text(p, "op"), "invite_set" | "customer_set" | "import_set" | "import_part") && text(p, "bot") == b.bot
             };
             list.retain(|(_, p)| !(is(p, "bot_set", "bot", &b.bot) || (ended && theirs(p))));
+            list.push((id, payload.clone()));
+            list.extend(open.into_iter().map(|i| closed(i, None)));
+            keep_newest(list, BOTS_ENDED_KEPT, |p| is_ended(p, "bot_set"));
         }
-        ConsulateOp::InviteEnd(i) => list.retain(|(_, p)| !is(p, "invite_set", "invite", &i.invite)),
+        ConsulateOp::InviteEnd(e) => {
+            let open = open_invites(list).into_iter().find(|i| i.invite == e.invite);
+            list.retain(|(_, p)| !is(p, "invite_set", "invite", &e.invite));
+            list.extend(open.map(|i| closed(i, None)));
+        }
         ConsulateOp::CustomerSet(c) => {
+            let by = open_invites(list).into_iter().find(|i| Some(&i.invite) == c.invite.as_ref());
             let invite = c.invite.as_deref().unwrap_or_default();
             list.retain(|(_, p)| !is(p, "customer_set", "customer", &c.customer) && !is(p, "invite_set", "invite", invite));
+            list.push((id, payload.clone()));
+            list.extend(by.map(|i| closed(i, Some(&c.customer))));
+            keep_newest(list, CUSTOMERS_ENDED_KEPT, |p| is_ended(p, "customer_set"));
         }
-        ConsulateOp::ImportSet(i) => list.retain(|(_, p)| !is(p, "import_set", "bot", &i.bot)),
-        _ => {}
+        ConsulateOp::ImportSet(i) => {
+            list.retain(|(_, p)| !(is(p, "import_set", "bot", &i.bot) || is(p, "import_part", "bot", &i.bot)));
+            list.push((id, payload.clone()));
+        }
+        ConsulateOp::ImportAdmit(a) => {
+            // one record each, so nobody comes back from a part later
+            list.extend(a.customers.iter().map(|c| (id, entry_of(&ConsulateOp::CustomerSet(c.record(&a.bot))))));
+            let part = ImportPart { import: a.import.clone(), bot: a.bot.clone(), part: a.part };
+            list.push((id, Kept::ImportPart(part).entry()));
+            if open_import(list, &a.bot).is_some_and(|(set, parts)| parts.len() == set.parts()) {
+                list.retain(|(_, p)| !(is(p, "import_set", "import", &a.import) || is(p, "import_part", "import", &a.import)));
+            }
+        }
+        _ => list.push((id, payload.clone())),
     }
-    list.push((id, payload.clone()));
     match op {
-        ConsulateOp::InviteEnd(_) => keep_newest(list, INVITES_ENDED_KEPT, |p| text(p, "op") == "invite_end"),
         ConsulateOp::Reply(_) => keep_newest(list, REPLIES_KEPT, |p| text(p, "op") == "reply"),
-        ConsulateOp::ImportAdmit(a) if open_import(list, &a.bot).is_some_and(|(set, parts)| parts.len() == set.parts()) => {
-            list.retain(|(_, p)| !is(p, "import_set", "import", &a.import));
-        }
-        _ => {}
-    }
-    if matches!(op, ConsulateOp::CustomerSet(_) | ConsulateOp::ImportSet(_) | ConsulateOp::ImportAdmit(_)) {
-        prune(list);
+        _ => keep_newest(list, INVITES_CLOSED_KEPT, |p| text(p, "op") == "invite_closed"),
     }
 }
 
@@ -762,17 +899,20 @@ fn need(ok: bool, why: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(why.to_string()) }
 }
 
-/// Whether a fold can have made the bot entries of a group whose payloads
-/// all passed [`super::check`].
+/// Whether a fold can have made the bot entries of a group whose entries all
+/// passed [`super::check`] or [`check_kept`].
 pub(super) fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
-    if !list.iter().any(|(_, p)| is_bot_op(p)) {
+    if !list.iter().any(|(_, p)| is_bot_op(p) || is_kept(p)) {
         return Ok(());
     }
+    let transient = |p: &Value| matches!(text(p, "op"), "invite_end" | "import_admit");
+    need(!list.iter().any(|(_, p)| transient(p)), "an entry no group keeps")?;
     let all_bots = bots(list);
     distinct("bot", all_bots.iter().map(|b| &b.bot))?;
     let live: BTreeMap<&str, &BotSet> =
         all_bots.iter().filter(|b| b.state != BotState::Ended).map(|b| (b.bot.as_str(), b)).collect();
     need(live.len() <= BOTS_MAX, "bot: too many")?;
+    need(all_bots.len() - live.len() <= BOTS_ENDED_KEPT, "bot: too many ended")?;
     let accounts: BTreeSet<_> = live.values().map(|b| (&b.provider, &b.account)).collect();
     need(accounts.len() == live.len(), "bot: an account twice")?;
     for b in &all_bots {
@@ -783,28 +923,29 @@ pub(super) fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
     }
     let of_live = |bot: &str| need(live.contains_key(bot), "an entry of no bot");
 
+    let all = customers(list);
+    let sets: Vec<&CustomerSet> = all.values().map(|(_, c)| c).collect();
+    need(sets.len() == list.iter().filter(|(_, p)| text(p, "op") == "customer_set").count(), "customer: one twice")?;
+    for c in &sets {
+        of_live(&c.bot)?;
+        need(c.reachable(), "customer: rev too low")?;
+    }
+    room(list, 0).map_err(|e| e.to_string())?;
+    let ended = sets.iter().filter(|c| c.state == CustomerState::Ended).count();
+    need(ended <= CUSTOMERS_ENDED_KEPT, "customer: too many ended")?;
+
     let open = open_invites(list);
     need(open.len() <= INVITES_MAX, "invite: too many")?;
-    distinct("invite code", open.iter().map(|i| &i.code))?;
     open.iter().try_for_each(|i| of_live(&i.bot))?;
-    let ended: Vec<String> =
-        list.iter().filter(|(_, p)| text(p, "op") == "invite_end").map(|(_, p)| text(p, "invite").to_string()).collect();
-    need(ended.len() <= INVITES_ENDED_KEPT, "invite: too many ended")?;
-
-    let all = customers(list);
-    let mut sets = Vec::new();
-    for (_, op) in ops(list, "customer_set") {
-        let ConsulateOp::CustomerSet(c) = op else { continue };
-        of_live(&c.bot)?;
-        need(c.gen <= c.rev && 2 * u64::from(c.gen - 1) <= u64::from(c.rev), "customer: rev too low")?;
-        let admitted = c.invite.is_some() && c.state == CustomerState::Active;
-        need(c.rev > 1 || admitted, "customer: never admitted")?;
-        sets.push(c);
+    let closed = closed_invites(list);
+    need(closed.len() <= INVITES_CLOSED_KEPT, "invite: too many closed")?;
+    distinct("invite", open.iter().map(|i| &i.invite).chain(closed.iter().map(|i| &i.invite)))?;
+    distinct("invite code", open.iter().map(|i| &i.code).chain(closed.iter().map(|i| &i.code)))?;
+    distinct("invite", open.iter().map(|i| &i.invite).chain(sets.iter().filter_map(|c| c.invite.as_ref())))?;
+    for i in &closed {
+        let by = sets.iter().find(|c| c.invite.as_ref() == Some(&i.invite));
+        need(by.map_or(true, |c| i.customer.as_ref() == Some(&c.customer) && i.bot == c.bot), "invite: used by another")?;
     }
-    distinct("customer", sets.iter().map(|c| &c.customer))?;
-    let used = sets.iter().filter_map(|c| c.invite.as_ref());
-    distinct("invite", open.iter().map(|i| &i.invite).chain(&ended).chain(used))?;
-    room(&all, 0).map_err(|e| e.to_string())?;
 
     let imports: Vec<ImportSet> =
         ops(list, "import_set").filter_map(|(_, op)| if let ConsulateOp::ImportSet(i) = op { Some(i) } else { None }).collect();
@@ -815,26 +956,31 @@ pub(super) fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
         need(parts_of(list, &i.import).len() < i.parts(), "import: complete and still open")?;
     }
     let mut parts = BTreeSet::new();
-    for (_, op) in ops(list, "import_admit") {
-        let ConsulateOp::ImportAdmit(a) = op else { continue };
-        of_live(&a.bot)?;
-        need(imports.iter().find(|i| i.import == a.import).map_or(true, |i| i.fits(&a)), "import: a part that does not fit")?;
-        need(parts.insert((a.import, a.part)), "import: a part twice")?;
+    for (_, p) in list.iter().filter(|(_, p)| text(p, "op") == "import_part") {
+        let Ok(Kept::ImportPart(p)) = Kept::deserialize(p) else { continue };
+        let of = imports.iter().find(|i| i.import == p.import && i.bot == p.bot);
+        let fits = of.is_some_and(|i| usize::try_from(p.part).is_ok_and(|n| n < i.parts()));
+        need(fits, "import: a part of no open one")?;
+        need(parts.insert((p.import, p.part)), "import: a part twice")?;
     }
-    let mut pruned = list.to_vec();
-    prune(&mut pruned);
-    need(pruned.len() == list.len(), "import: a part nobody needs")?;
 
     let replies = replies(list);
     need(replies.len() <= REPLIES_KEPT, "reply: too many")?;
     distinct("reply", replies.iter().map(|(_, r)| &r.version))?;
     distinct("event", replies.iter().flat_map(|(_, r)| r.closes.iter().map(|c| &c.event)))?;
+    // A customer goes only with their bot, which leaves an ended one behind,
+    // or past the newest ended ones. Of those each stays ended or came back,
+    // so their number tells.
+    let returned = sets.iter().filter(|c| c.state != CustomerState::Ended && c.gen > 1).count();
+    let forgot = live.len() < all_bots.len() || ended + returned >= CUSTOMERS_ENDED_KEPT;
     for (_, r) in &replies {
         need(r.closes.iter().all(|c| decision_of(list, &c.event).is_none()), "event: closed twice")?;
         match all.get(&r.customer) {
-            // a customer goes only with their bot
-            _ if live.len() < all_bots.len() => {}
-            Some((_, c)) => need(r.gen <= c.gen, "reply: a generation to come")?,
+            _ if forgot => {}
+            Some((_, c)) => {
+                need(r.gen <= c.gen, "reply: a generation to come")?;
+                need(r.gen > 1 || c.can_have_begun_active(), "reply: a generation never active")?;
+            }
             None => need(false, "reply: to nobody")?,
         }
     }

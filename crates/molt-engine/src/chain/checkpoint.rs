@@ -14,6 +14,8 @@ use super::*;
 pub(crate) const CUT_BASE_LOADING: &str = "base loading";
 /// A seat computes another state at the cut (5c).
 pub(crate) const CUT_STATE_DIFFERS: &str = "state differs";
+/// No seat could hand the cut's state to one that lacks it.
+pub(crate) const CUT_TOO_LARGE: &str = "too large";
 
 /// WP4b automation: the chain length (blocks held locally, anchor
 /// included) at which the lowest-named member auto-proposes the next
@@ -170,9 +172,11 @@ impl State {
         // the SAME fold every co-signer and the receive path run (D9); a
         // vault republic's cut is always the vault variant (plan 1.3.6)
         let kind = self.cut_kind(folded);
-        let state_hash = self
-            .own_cut_hash(upto, kind)
-            .map_err(molt_core::MoltError::BadPayload)?;
+        let (state, cut) = self.own_cut_state(upto, kind).map_err(molt_core::MoltError::BadPayload)?;
+        if !Self::can_serve(&state) {
+            return Err(molt_core::MoltError::BadPayload(CUT_TOO_LARGE.into()));
+        }
+        let state_hash = cut.hash;
         // a second id for the same cut would split its n signatures
         let open = kind.change(upto, state_hash.clone());
         if let Some(id) = self.chain.proposal_changes.iter().find(|(_, c)| **c == open).map(|(id, _)| *id) {
@@ -256,8 +260,8 @@ impl State {
         }
         // the variant comes from OUR genesis; `folded` is the wiki choice
         let kind = self.cut_kind(folded);
-        let ours = match self.own_cut_hash(upto, kind) {
-            Ok(hash) => hash,
+        let (state, ours) = match self.own_cut_state(upto, kind) {
+            Ok((state, cut)) => (state, cut.hash),
             Err(_) if self.wiki_base_pending() || self.vault_base_pending() => {
                 self.chain.cut_waiting.insert(from.to_string(), (id, upto, state_hash.to_string(), folded));
                 self.tell_the_proposer_why(id, upto, CUT_BASE_LOADING);
@@ -270,7 +274,12 @@ impl State {
         };
         if ours != state_hash {
             tracing::warn!(%id, "refusing to co-sign a checkpoint that does not match our own projection");
-            self.tell_the_proposer_it_differs(from, id, upto);
+            self.tell_the_proposer_once(from, id, upto, CUT_STATE_DIFFERS);
+            return;
+        }
+        if !Self::can_serve(&state) {
+            tracing::warn!(id, upto, "cut=refused reason=too_large");
+            self.tell_the_proposer_once(from, id, upto, CUT_TOO_LARGE);
             return;
         }
         // NO id-collision signing (review finding): the peer chose the id,
@@ -351,12 +360,12 @@ impl State {
 
     /// 5c: once per proposer at this head, so fresh ids cannot turn a
     /// mismatch into a frame stream.
-    fn tell_the_proposer_it_differs(&mut self, from: &str, id: u64, upto: u64) {
+    fn tell_the_proposer_once(&mut self, from: &str, id: u64, upto: u64, reason: &str) {
         self.chain.cut_differs_sent.retain(|(u, _)| *u == upto);
         if !self.chain.cut_differs_sent.insert((upto, from.to_string())) {
             return;
         }
-        self.send_cut_refusal(id, upto, CUT_STATE_DIFFERS);
+        self.send_cut_refusal(id, upto, reason);
     }
 
     fn send_cut_refusal(&mut self, id: u64, upto: u64, reason: &str) {
@@ -375,7 +384,7 @@ impl State {
         if !open {
             return;
         }
-        let reason = [CUT_BASE_LOADING, CUT_STATE_DIFFERS].into_iter().find(|r| *r == reason).unwrap_or("unknown");
+        let reason = [CUT_BASE_LOADING, CUT_STATE_DIFFERS, CUT_TOO_LARGE].into_iter().find(|r| *r == reason).unwrap_or("unknown");
         self.chain.cut_refusals.retain(|(i, _), _| self.chain.proposal_changes.contains_key(i));
         self.chain.cut_refusals.insert((id, seat.to_string()), reason.to_string());
     }

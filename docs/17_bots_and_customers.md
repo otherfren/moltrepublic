@@ -30,18 +30,18 @@ layout changes.
 | Operation | Fields | Rule |
 |---|---|---|
 | `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 64. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
-| `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use |
+| `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use per invitation id. A code hash still known is void in another |
 | `customer_set` | customer, bot, rev, gen, state `active`, `blocked`, `ended`, limits, invite that let them in last | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
-| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration; 1,024 customers are 16 blocks |
-| `reply` | customer, gen, version, `closes` (0 to 32 events, each with its content digest), until (at most 30 days), `after` (deliveries it knows of) | Void if the generation is over or an event has its end. For a conflicting event the first valid reply decides which content counts |
+| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration to a new bot; 1,024 customers are 16 blocks. A part naming anybody the DAO knows, of whatever bot, is void |
+| `reply` | customer, gen, version, `closes` (0 to 32 events, each with its content digest), until (at most 30 days), `after` (deliveries it knows of) | Void if the generation is over or an event has its end, as far as the chain still knows it: the newest closings. A generation not begun is "not now", not "never". For a conflicting event the first valid reply decides which content counts |
 
 - **Context id** = `HMAC-SHA-256(context secret, provider ‖ account ‖ chat id)`, length-prefixed. The secret is 32 random
   bytes, drawn by the proposer, matching the commitment. **Customer id** = the first 16 hex of
   `SHA-256(tag, bot, context id)`. So one chat is one customer for good: a second invitation does not pass a block.
 - Admission sets rev 1, gen 1, `active`; for a customer that `ended` the next rev and gen; for a blocked one it is void.
 - Telegram ids, names, codes and texts are never on the chain.
-- Caps: 16 bots, 64 open invites, 1,024 customers not ended. The newest 512 replies are kept; no new one is proposed while 32
-  of a customer or 256 of the DAO have not reached their end, so an open one is not pushed out.
+- Caps: 16 bots, 64 open invites, 1,024 customers not ended. The newest 256 replies are kept. A new one is neither proposed
+  nor signed while it would push out one that has not reached its end, or while 32 of its customer have not.
 
 ### As built (`molt-core/src/consulate/bots.rs`, `engine/chain/consulate.rs`)
 
@@ -51,20 +51,26 @@ checkpoint layout alone just as well, but would need a fold over two groups, a r
 second gate. The entries are the voted payloads, unchanged, so a cut needs no format of its own. The readers of the
 group pick entries by `op` and pass over the new ones. Without the feature no block can carry them: the walk refuses it.
 
-- **What stays:** every bot, the ended ones too; open invitations and the newest 64 ended; each customer's last record,
-  the ended ones too, as `rev` and `gen` go on from it; an open import and its parts; a part of a closed import while it is the
-  last word on one customer; the newest 512 replies. With the end of a bot its customers, invitations and imports go.
+- **What stays:** the bots, of the ended ones the newest 32; open invitations, and of the used and ended ones together the
+  newest 64 with id and code hash; each customer's last record, of the ended ones the newest 2,048; an open import and the
+  numbers of its parts; the newest 256 replies. With the end of a bot its customers, invitations and imports end.
+- **Whoever was dropped comes back as new:** rev 1, gen 1. Event ids of that generation are the same as before, and only the
+  stores still know them, within their retention.
+- **Entries no member signs:** a used or ended invitation stays as `invite_closed`, a part of an open import as `import_part`,
+  and its 64 entries become one `customer_set` each. The first two in a block are refused as unknown operations.
+- **Size:** the largest group is about two thirds of what a served cut may carry (`the_largest_group_fits_a_served_cut`); with
+  512 replies it would not have fitted. A cut no seat could serve is neither proposed nor signed.
 - **An admission** is a `customer_set` naming another invitation than the record before. Later sets carry the
   invitation on, so a used one is known as used for as long as the customer is.
 - **`gen`** rises with each return to `active`. Out of `ended` only an invitation leads back.
-- **An import** takes its parts in any order, each once and whole. Somebody the DAO knows keeps their record. A new
+- **An import** takes its parts in any order, each once and whole; a part with anybody the DAO knows is void. A new
   import replaces an open one of the bot. The chain cannot compare a part with the digest: seats do before they sign (B3).
 - **One bot per messenger account** among those not ended. One key may run several bots.
 - **Discarding an event** is the existing `discard` with the event id and the bridge's key. It names no digest, as nothing is
   answered. `approach`, `answer` and `message` for a bridge's key are void.
 - **The version id is the reply's id.** `after` holds such ids.
 - **Not on the chain, for lack of a clock or a store (B3):** `until`, "second vote", the bot being `on`, a key without open
-  requests, the 32 and 256 undelivered replies.
+  requests, the replies that have not reached their end (`next_pushed_out` names the one at risk).
 - **A build before this one** cannot open the folder of a DAO with the feature (storage version 11).
 
 `omitted` is one of the 24 words of `OMITTED`: the kinds the Telegram parser knows, and `other`. A chat id of Telegram is a plain
@@ -91,6 +97,8 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
   messenger says**, so every machine builds the same bytes: `edits` always names `m:<message id>`, `reply_to` that or the messenger's
   reference of a bot message, known to the bridge or not. The DAO finds the part by its `accepted` report and shows an
   unknown target as "not known here". What is left out has a fixed word; a file without a name gets one from the message id.
+- **An event is closed once, within bounds, as with answers today.** The chain knows the closings of the newest 256 replies
+  and 128 other decisions. Beyond that no seat signs anything for an event its store holds as closed or holds no longer.
 - **Newest contact:** its time must rise. The door refuses one more than 10 minutes ahead and answers an outdated one with the
   stored time. Repeated reports are compared without their time, the first stays.
 - **Two contents under one id** are both kept; the event reads `conflict` until a reply names one by its digest or a discard closes it.

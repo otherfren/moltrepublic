@@ -76,9 +76,29 @@ fn is_gate_cap(c: &str) -> bool {
     .contains(&c)
 }
 
+/// This build's compiled switches that a capability follows.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ready {
+    pub(crate) rotation: bool,
+    pub(crate) consulate: bool,
+    pub(crate) diplomacy: bool,
+    pub(crate) bots: bool,
+}
+
+pub(crate) const READY: Ready = Ready {
+    rotation: crate::VAULT_ROTATION_READY,
+    consulate: molt_core::chain::CONSULATE_READY,
+    diplomacy: molt_core::diplomacy::DIPLOMACY_READY,
+    bots: molt_core::chain::CONSULATE_BOTS_READY,
+};
+
 /// What this build knows and, with `lock`, announces in its declaration
 /// and its restore request.
 pub(crate) fn own_caps(lock: bool) -> Vec<String> {
+    caps_of(lock, READY)
+}
+
+pub(crate) fn caps_of(lock: bool, ready: Ready) -> Vec<String> {
     let mut caps = vec![
         molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string(),
         molt_core::chain::BLOCK_V2_CAP.to_string(),
@@ -86,16 +106,16 @@ pub(crate) fn own_caps(lock: bool) -> Vec<String> {
         molt_core::chain::FINAL_HOLD_CAP.to_string(),
         molt_core::board_marks::TASK_MARKS_CAP.to_string(),
     ];
-    if crate::VAULT_ROTATION_READY {
+    if ready.rotation {
         caps.push(molt_core::chain::VAULT_ROTATION_CAP.to_string());
     }
-    if molt_core::chain::CONSULATE_READY {
+    if ready.consulate {
         caps.push(molt_core::chain::CONSULATE_CAP.to_string());
     }
-    if molt_core::diplomacy::DIPLOMACY_READY {
+    if ready.diplomacy {
         caps.push(molt_core::diplomacy::DIPLOMACY_CAP.to_string());
     }
-    if molt_core::chain::CONSULATE_BOTS_READY {
+    if ready.bots {
         caps.push(molt_core::chain::CONSULATE_BOTS_CAP.to_string());
     }
     if lock {

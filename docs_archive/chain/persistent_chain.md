@@ -732,7 +732,9 @@ gap 5e) has two triggers. No wire or signed-layout change.
   r·60 s of quiet head, so the old seat's cut arrives first. No gate.
 - **Why a seat does not sign** (`status.chain_sync.cut_wait`): `base
   loading`, `offline`, `state differs` (the seat recomputed another hash
-  and said so, once per proposer and head), `unknown`.
+  and said so, once per proposer and head), `too large`, `unknown`.
+- **A cut nobody could hand on is not made**: a seat neither proposes nor
+  signs one whose state does not fit the 128 parts of a served blob.
   An older proposer reads `state differs` as `unknown`.
 
 ### 7.7 The fallback waits for answers (v0.1.7)

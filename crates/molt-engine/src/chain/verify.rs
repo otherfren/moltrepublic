@@ -1622,6 +1622,10 @@ pub(crate) fn walk_suffix_chain(
             return Err("vault rotation requires an enabled vault, block-v2 and a unanimous checkpoint".into());
         }
     }
+    // every reader takes the first group; no fold writes a second
+    if blob.applied.iter().enumerate().any(|(i, (s, _))| blob.applied[..i].iter().any(|(t, _)| t == s)) {
+        return Err("checkpoint state: a surface twice".into());
+    }
     super::consulate::check_blob(blob)?;
     super::diplomacy::check_blob(blob)?;
     if let Some(rule) = cuts_need_every_seat(blob) {

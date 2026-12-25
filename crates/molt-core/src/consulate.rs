@@ -344,8 +344,14 @@ pub enum VoidReason {
     /// The reply is for a generation that is not the present one.
     #[error("customer's generation over")]
     GenerationOver,
-    /// The import's id was used before.
-    #[error("import id used before")]
+    /// The part names somebody who is or was a customer.
+    #[error("names a known customer")]
+    CustomerKnown,
+    /// The reply is for a generation that has not begun.
+    #[error("customer's generation not begun")]
+    GenerationAhead,
+    /// An open import has the id.
+    #[error("import id in use")]
     ImportKnown,
     /// No such import of that bot is open.
     #[error("unknown import")]
@@ -501,7 +507,8 @@ pub struct KeysView {
 }
 
 impl VoidReason {
-    /// On the newest head: no later block makes the operation take effect.
+    /// On the newest head: no later block makes the operation take effect,
+    /// save by pushing its rival out of the group.
     #[must_use]
     pub fn is_lasting(self) -> bool {
         !matches!(
@@ -518,6 +525,9 @@ impl VoidReason {
                 | Self::UnknownCustomer
                 | Self::TooManyCustomers
                 | Self::UnknownImport
+                | Self::ImportKnown
+                | Self::CustomerKnown
+                | Self::GenerationAhead
         )
     }
 }
@@ -855,6 +865,10 @@ pub fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
     let mut slots = std::collections::BTreeSet::new();
     let mut counts = [0; 4];
     for (_, p) in list {
+        if bots::is_kept(p) {
+            bots::check_kept(p)?;
+            continue;
+        }
         let (slot, kept) = match check(p)? {
             ConsulateOp::KeySet(k) => (("key", k.key), Some((0, KEYS_MAX))),
             // never dropped

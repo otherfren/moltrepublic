@@ -19,6 +19,18 @@ pub(crate) const MAX_SERVED_EVENT: usize = 48 * 1024;
 /// Room for the event fields around a part's data.
 const PART_RESERVE: usize = 512;
 
+/// The most bytes of data one part carries within `cap`: base64 grows them
+/// by 4/3.
+fn chunk_of(cap: usize) -> usize {
+    cap.min(MAX_SERVED_EVENT).saturating_sub(PART_RESERVE).saturating_mul(3) / 4
+}
+
+/// Whether [`blob_events`] can carry `blob` within `cap`.
+pub(crate) fn fits(blob: &CheckpointState, cap: usize) -> bool {
+    let most = chunk_of(cap).saturating_mul(usize::try_from(MAX_BLOB_PARTS).unwrap_or(usize::MAX));
+    serde_json::to_vec(blob).is_ok_and(|b| b.len() <= most)
+}
+
 /// The events that carry `blob` within `cap` bytes per event: one
 /// `CheckpointServed` when it fits, else its parts. `None` = too large even
 /// in parts.
@@ -30,8 +42,7 @@ pub(crate) fn blob_events(blob: &CheckpointState, cap: usize) -> Option<Vec<Work
         return Some(vec![whole]);
     }
     let bytes = serde_json::to_vec(blob).ok()?;
-    // base64 grows the data by 4/3
-    let chunk = cap.saturating_sub(PART_RESERVE).saturating_mul(3) / 4;
+    let chunk = chunk_of(cap);
     if chunk == 0 {
         return None;
     }

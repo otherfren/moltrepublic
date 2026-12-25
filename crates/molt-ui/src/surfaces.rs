@@ -362,6 +362,7 @@ pub(crate) fn cut_line(lang: i32, me: &str, wait: &[molt_core::CutWait]) -> Stri
         .filter_map(|w| {
             let why = match w.reason.as_str() {
                 "base loading" => l.os_cut_base_loading,
+                "too large" => l.os_cut_too_large,
                 "offline" => l.os_cut_offline,
                 "state differs" => l.os_cut_state_differs,
                 _ => return None,

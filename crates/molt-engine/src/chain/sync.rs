@@ -1240,6 +1240,12 @@ impl State {
         super::blob_parts::blob_events(blob, Self::served_blob_cap()).unwrap_or_default()
     }
 
+    /// Whether this seat could hand `blob` to one that lacks it. Else no cut
+    /// is made: it would drop the history that seat needs instead.
+    pub(crate) fn can_serve(blob: &molt_core::CheckpointState) -> bool {
+        super::blob_parts::fits(blob, Self::served_blob_cap())
+    }
+
     /// The most a served blob event may serialize to: one frame, less a
     /// generous reserve for the envelope around it. An over-budget event is
     /// a PERMANENT publish stall (K6 §4.9.8), so nothing larger is ever

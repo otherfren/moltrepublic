@@ -158,7 +158,13 @@ fn enabling_waits_for_every_seat() {
 /// The compiled switch decides what a seat announces.
 #[test]
 fn the_compiled_switch_decides() {
-    assert_eq!(crate::net::mirror::own_caps(true).iter().any(|c| c == CONSULATE_BOTS_CAP), CONSULATE_BOTS_READY);
+    use crate::net::mirror::{caps_of, own_caps, READY};
+    assert_eq!(READY.bots, CONSULATE_BOTS_READY);
+    assert_eq!(own_caps(true), caps_of(true, READY));
+    for bots in [true, false] {
+        let caps = caps_of(true, crate::net::mirror::Ready { bots, ..READY });
+        assert_eq!(caps.iter().any(|c| c == CONSULATE_BOTS_CAP), bots);
+    }
 }
 
 #[test]
@@ -211,6 +217,17 @@ fn the_walk_refuses_what_no_vote_enabled() {
         list.1.retain(|(_, p)| p["op"] != "key_set");
     };
     assert!(edited(&no_key).expect_err("no fold makes it").contains("key never set"));
+    for surface in [Surface::Consulate, Surface::Organization] {
+        let twice = edited(&|s| {
+            let group = s.applied.iter().find(|(s, _)| *s == surface).cloned().expect("there");
+            s.applied.push(group);
+        });
+        assert!(twice.expect_err("a second group").contains("a surface twice"));
+    }
+    let kept = group(&blob).into_iter().map(|(_, p)| p).find(bots::is_kept).expect("a used invitation");
+    let mut forged = b.clone();
+    put(&mut forged, kept);
+    assert!(verify_chain(&forged.blocks).is_err(), "an entry is no operation");
 }
 
 #[test]
@@ -281,9 +298,14 @@ fn a_card_waits_for_the_enabling_vote() {
 #[test]
 fn a_void_operation_gets_no_signature() {
     let (mut b, c) = with_customer();
-    let mut a = seat("a", &b);
     let twice = customer(&CustomerSet { customer: hx(5, 16), ..c.clone() });
-    let over = reply(&c.customer, 2, 1, 1);
+    let over = reply(&c.customer, 1, 1, 1);
+    for state in [CustomerState::Blocked, CustomerState::Active] {
+        let gen = if state == CustomerState::Active { 2 } else { 1 };
+        let rev = gen + 1;
+        put(&mut b, customer(&CustomerSet { rev, gen, state, ..c.clone() }));
+    }
+    let mut a = seat("a", &b);
     for (id, p, why) in [(50, twice, "invitation used"), (51, over, "customer's generation over")] {
         let e = a.propose_payload(Surface::Consulate, p.clone()).expect_err("not put up");
         assert_eq!(e.to_string(), format!("consulate: {why}"));
@@ -293,7 +315,7 @@ fn a_void_operation_gets_no_signature() {
         assert!(a.cmd_approve(ProposalId(id), None).is_err());
         assert_eq!(a.lock_forced_invalid(id, &change(id, p), head(&b) + 1), None, "sealed by others it is a void block");
     }
-    let mut bad = reply(&c.customer, 1, 1, 1);
+    let mut bad = reply(&c.customer, 2, 1, 1);
     bad["until"] = json!(0);
     assert!(a.propose_payload(Surface::Consulate, bad.clone()).is_err());
     wire(&mut a, "b", 60, WorkspaceEvent::Proposed { id: ProposalId(60), surface: Surface::Consulate, payload: bad.clone() });
@@ -302,7 +324,7 @@ fn a_void_operation_gets_no_signature() {
     assert!(a.sign_blocker(61).is_some());
     let block = put(&mut b, bad);
     a.receive_block(block);
-    assert_eq!(a.chain.head.as_ref().map(|h| h.height), Some(6), "the walk refuses it");
+    assert_eq!(a.chain.head.as_ref().map(|h| h.height), Some(8), "the walk refuses it");
 }
 
 /// Two open replies to one event: the block of the first leaves the other's
@@ -324,6 +346,112 @@ fn a_second_reply_is_not_signed_again() {
     a.receive_block(b.commit(change(50, reply(&c.customer, 1, 50, 1)), &["b", "c"]));
     assert_eq!(a.view(50, &a.proposals[&50]).void.as_deref(), Some("already decided"));
     assert_eq!(bots::replies(&a.chain.consulate.group).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [51]);
+}
+
+/// A reply for a generation to come waits: it is no lost card.
+#[test]
+fn a_reply_ahead_of_its_generation_waits() {
+    let (mut b, c) = with_customer();
+    let mut a = seat("a", &b);
+    let payload = reply(&c.customer, 2, 1, 1);
+    wire(&mut a, "b", 50, WorkspaceEvent::Proposed { id: ProposalId(50), surface: Surface::Consulate, payload });
+    assert_eq!(a.sign_blocker(50).as_deref(), Some("consulate: customer's generation not begun"));
+    assert_eq!(a.view(50, &a.proposals[&50]).moot, None);
+    a.receive_block(put(&mut b, customer(&CustomerSet { rev: 2, state: CustomerState::Blocked, ..c.clone() })));
+    a.receive_block(put(&mut b, customer(&CustomerSet { rev: 3, gen: 2, ..c })));
+    assert_eq!(a.sign_blocker(50), None);
+}
+
+// --- size ---------------------------------------------------------------------------
+
+/// Everything at its bound and in its longest form.
+fn largest_group() -> Vec<(u64, Value)> {
+    let far = u64::MAX;
+    let mut l = vec![(far, key(1))];
+    let id16 = |kind: u64, n: u64| hx(kind << 32 | n, 16);
+    let id64 = |kind: u64, n: u64| hx(kind << 32 | n, 64);
+    let most = u32::MAX;
+    for n in 0..48 {
+        let ended = n >= 16;
+        let past = (0..63).map(|p| id64(0x10 + n, p)).collect();
+        let b = BotSet {
+            bot: id16(1, n),
+            rev: most,
+            provider: "p".repeat(32),
+            account: format!("{n:\">128}"),
+            name: "\"".repeat(bots::BOT_NAME_MAX),
+            state: if ended { BotState::Ended } else { BotState::Paused },
+            machine: Some(Machine { key: hx(1, 16), pk: id64(2, n) }),
+            past,
+            ..new_bot(n)
+        };
+        l.push((far, bot(&b)));
+    }
+    for n in 0..64 {
+        let mut i = invite(1, 1);
+        (i["invite"], i["bot"], i["code"]) = (json!(id16(3, n)), json!(id16(1, 0)), json!(id64(3, n)));
+        i["until"] = json!(253_402_300_799u64);
+        i["limits"] = json!({ "open": 100, "bytes": 65_536, "per_min": 1_000, "per_hour": 1_000 });
+        l.push((far, i));
+        l.push((far, json!({ "op": "invite_closed", "invite": id16(4, n), "bot": id16(1, 0), "code": id64(4, n), "customer": id16(9, n) })));
+    }
+    for n in 0..3_072 {
+        let c = CustomerSet {
+            customer: id16(5, n),
+            bot: id16(1, 0),
+            rev: most,
+            gen: 1_000_000_000,
+            state: if n < 1_024 { CustomerState::Blocked } else { CustomerState::Ended },
+            limits: bots::CustomerLimits { open: Some(100), bytes: Some(65_536), per_min: Some(1_000), per_hour: Some(1_000) },
+            invite: Some(id16(6, n)),
+        };
+        l.push((far, customer(&c)));
+    }
+    for n in 0..16 {
+        l.push((far, json!({ "op": "import_set", "import": id16(7, n), "bot": id16(1, n), "digest": id64(7, n), "count": 1_024 })));
+        l.extend((0..15).map(|p| (far, json!({ "op": "import_part", "import": id16(7, n), "bot": id16(1, n), "part": p }))));
+    }
+    for n in 0..256 {
+        let closes: Vec<Value> = (0..32).map(|e| json!({ "event": id64(0x100 + n, e), "digest": id64(0x100 + n, e) })).collect();
+        let after: Vec<String> = (0..32).map(|e| id64(0x300 + n, e)).collect();
+        l.push((far, json!({
+            "op": "reply", "customer": id16(5, n), "gen": 1_000_000_000, "version": id64(8, n), "closes": closes,
+            "until": 253_402_300_799u64, "after": after,
+        })));
+    }
+    l
+}
+
+/// A third of what a served cut can carry stays for everything else.
+#[test]
+fn the_largest_group_fits_a_served_cut() {
+    let (b, _) = with_customer();
+    let mut blob = checkpoint_state(&b.blocks, head(&b)).expect("state");
+    let largest = largest_group();
+    molt_core::consulate::check_group(&largest).expect("a fold can make it");
+    // the keys, votes and settings of before: under 100 KB (molt-core)
+    let bytes = serde_json::to_vec(&largest).expect("json").len() + 100_000;
+    let parts = |b: &molt_core::CheckpointState| crate::State::served_blob_events(b).len();
+    let list = blob.applied.iter_mut().find(|(s, _)| *s == Surface::Consulate).expect("the group");
+    list.1 = largest;
+    let most = usize::try_from(super::blob_parts::MAX_BLOB_PARTS).expect("small");
+    assert!(crate::State::can_serve(&blob));
+    assert!((1..=most * 2 / 3).contains(&parts(&blob)), "{} parts, {bytes} bytes", parts(&blob));
+    assert!(bytes < 3_112_000, "{bytes}");
+}
+
+/// A cut nobody could hand on is neither put up nor signed.
+#[test]
+fn a_cut_too_large_to_serve_is_not_made() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    let text = "x".repeat(4_700_000);
+    b.commit(ChainChange::Applied { proposal_id: 1, surface: Surface::Quests, payload: json!({ "op": "add", "text": text }) }, &BOTH);
+    let mut a = seat("a", &b);
+    assert_eq!(a.cmd_propose_checkpoint().expect_err("not put up").to_string(), "bad payload: too large");
+    let state = checkpoint_state(&b.blocks, 1).expect("state");
+    assert!(crate::State::served_blob_events(&state).is_empty(), "it could not be served");
+    a.receive_checkpoint_proposal_from("b", 60, 1, &checkpoint_state_hash(&state), false);
+    assert!(a.chain.proposal_changes.is_empty() && !a.own_signature_stands(60));
 }
 
 #[test]

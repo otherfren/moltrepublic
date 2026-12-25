@@ -54,7 +54,7 @@ pub(crate) fn localize_consulate_moot(lang: i32, why: &str) -> String {
         V::BridgeKey, V::UnknownBot, V::BotEnded, V::BotChange, V::AccountTaken, V::TooManyBots, V::InviteKnown,
         V::UnknownInvite, V::InviteUsed, V::InviteEnded, V::TooManyInvites, V::UnknownCustomer, V::CustomerChange,
         V::CustomerActive, V::CustomerBlocked, V::CustomerEnded, V::TooManyCustomers, V::GenerationOver, V::ImportKnown,
-        V::UnknownImport, V::ImportPart,
+        V::UnknownImport, V::ImportPart, V::CustomerKnown, V::GenerationAhead,
     ];
     match all.into_iter().map(C::Void).find(|r| lang == 1 && r.to_string() == why) {
         Some(r) => consulate_refusal_de(&r),
@@ -127,9 +127,11 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
             V::CustomerEnded => "Kunde beendet",
             V::TooManyCustomers => "zu viele Kunden",
             V::GenerationOver => "Generation des Kunden vorbei",
-            V::ImportKnown => "Import schon einmal benutzt",
+            V::ImportKnown => "Import-Id schon in Gebrauch",
             V::UnknownImport => "unbekannter Import",
             V::ImportPart => "kein Teil des Imports",
+            V::CustomerKnown => "nennt bekannte Kunden",
+            V::GenerationAhead => "Generation des Kunden noch nicht begonnen",
         }
         .into(),
     }
@@ -1425,6 +1427,7 @@ lexicon! {
     os_final_kept: "Final block {h} kept - {s} is on another branch", "Finaler Block {h} bleibt - {s} ist auf einem anderen Zweig";
     os_cut_waits_for: "Checkpoint waits for {c}", "Checkpoint wartet auf {c}";
     os_cut_base_loading: "base loading", "Basis lädt";
+    os_cut_too_large: "too large", "zu groß";
     os_cut_offline: "offline", "offline";
     os_cut_state_differs: "state differs", "Zustand weicht ab";
     os_cut_this_seat: "this seat", "diesen Sitz";

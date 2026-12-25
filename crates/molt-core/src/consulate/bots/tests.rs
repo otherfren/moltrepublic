@@ -420,7 +420,8 @@ fn an_ended_bot_takes_its_customers_along() {
     assert_eq!(step(&mut l, &reply(&a.customer, 1, 1, &[])), TOOK);
     let one = new_bot(1);
     assert_eq!(step(&mut l, &bot(&after(&one, BotState::Ended, one.machine.clone()))), TOOK);
-    assert_eq!(l.iter().map(|(_, p)| text(p, "op")).collect::<Vec<_>>(), ["key_set", "reply", "bot_set"]);
+    assert_eq!(l.iter().map(|(_, p)| text(p, "op")).collect::<Vec<_>>(), ["key_set", "invite_closed", "reply", "bot_set", "invite_closed"]);
+    assert_eq!(invite_fate(&l, &hx(2, 16)), InviteFate::Ended, "the open one ended with it");
     assert_eq!(step(&mut l, &reply(&a.customer, 1, 2, &[])), void(VoidReason::UnknownCustomer));
     assert_eq!(step(&mut l, &set(&turned(&a, CustomerState::Blocked))), void(VoidReason::BotEnded));
     assert_eq!(step(&mut l, &invite(4, 1)), void(VoidReason::BotEnded));
@@ -446,6 +447,35 @@ fn one_code_lets_one_person_in() {
     assert_eq!(step(&mut l, &set(&turned(&a, CustomerState::Blocked))), TOOK);
     assert_eq!(invite_fate(&l, &hx(1, 16)), InviteFate::Used(a.customer));
     assert_eq!(step(&mut l, &invite(1, 1)), void(VoidReason::InviteKnown));
+}
+
+/// A used or ended code opens nothing again, also not under another id, and
+/// also not once its customer came back by another invitation.
+#[test]
+fn a_code_serves_one_invitation() {
+    let mut l = with_bot();
+    let a = admit_by(&mut l, 1, 1);
+    let again = |i: u64, of: u64| {
+        let mut p = invite(i, 1);
+        p["code"] = invite(of, 1)["code"].clone();
+        p
+    };
+    assert_eq!(step(&mut l, &again(9, 1)), void(VoidReason::InviteKnown));
+    assert_eq!(step(&mut l, &set(&turned(&a, CustomerState::Ended))), TOOK);
+    admit_by(&mut l, 2, 1);
+    for p in [again(9, 1), invite(1, 1), again(1, 9)] {
+        assert_eq!(step(&mut l, &p), void(VoidReason::InviteKnown), "{p}");
+    }
+    assert_eq!(invite_fate(&l, &hx(1, 16)), InviteFate::Used(a.customer));
+    // 64 closed later push it out
+    for i in 10..=73 {
+        assert_eq!(step(&mut l, &invite(i, 1)), TOOK);
+        assert_eq!(step(&mut l, &invite_end(i)), TOOK);
+    }
+    assert_eq!(count(&l, "invite_closed"), INVITES_CLOSED_KEPT);
+    assert_eq!(invite_fate(&l, &hx(1, 16)), InviteFate::Unknown);
+    assert_eq!(step(&mut l, &invite(2, 1)), void(VoidReason::InviteKnown), "the customer still names it");
+    assert_eq!(step(&mut l, &again(9, 1)), TOOK, "the bound of the promise");
 }
 
 /// One chat, two invitations: it stays one customer, and the second one
@@ -538,13 +568,11 @@ fn row(from: u64, n: u64, state: ImportState) -> Vec<(String, ImportState)> {
     (from..from + n).map(|c| (customer_id(&hx(1, 16), &ctx(c)), state)).collect()
 }
 
-/// Parts come in any order, each once and whole; somebody the DAO knows
-/// keeps their record; a part goes with the last customer it speaks for.
+/// Parts come in any order, each once and whole.
 #[test]
 fn an_import_takes_every_part_once() {
     use ImportState::{Active, Blocked};
     let mut l = with_bot();
-    let known = admit_by(&mut l, 1, 1);
     assert_eq!(step(&mut l, &import(5, 1, 66)), TOOK);
     let tail = row(200, 2, Blocked);
     assert_eq!(step(&mut l, &part(5, 1, 0, &tail)), void(VoidReason::ImportPart), "too short");
@@ -556,19 +584,30 @@ fn an_import_takes_every_part_once() {
     assert_eq!(step(&mut l, &part(5, 1, 0, &row(1, 64, Blocked))), TOOK);
     assert_eq!(open_import(&l, &hx(1, 16)), None);
     assert_eq!(step(&mut l, &part(5, 1, 0, &row(1, 64, Active))), void(VoidReason::UnknownImport));
-    let all = customers(&l);
-    assert_eq!((all.len(), all[&known.customer].1.clone()), (66, known));
+    assert_eq!((count(&l, "import_set"), count(&l, "import_part"), count(&l, "customer_set")), (0, 0, 66));
     let imported = customer_of(&l, &tail[0].0).expect("imported").1;
     assert_eq!((imported.rev, imported.gen, imported.state), (1, 1, CustomerState::Blocked));
-    assert_eq!(count(&l, "import_admit"), 2);
     let back = turned(&imported, CustomerState::Active);
     assert_eq!((back.gen, back.invite.clone()), (2, None));
     assert_eq!(step(&mut l, &set(&back)), TOOK);
-    assert_eq!(count(&l, "import_admit"), 2, "it still speaks for the other");
-    let other = customer_of(&l, &tail[1].0).expect("imported").1;
-    assert_eq!(step(&mut l, &set(&turned(&other, CustomerState::Ended))), TOOK);
-    assert_eq!(count(&l, "import_admit"), 1);
-    assert_eq!(customers(&l).len(), 66, "nobody is forgotten");
+    assert_eq!(customers(&l).len(), 66);
+}
+
+/// A part speaks for nobody the DAO knows, so no record comes back later.
+#[test]
+fn a_part_with_a_known_customer_is_void() {
+    let mut l = with_bot();
+    assert_eq!(step(&mut l, &bot(&new_bot(2))), TOOK);
+    let gone = turned(&admit_by(&mut l, 1, 1), CustomerState::Ended);
+    assert_eq!(step(&mut l, &set(&gone)), TOOK);
+    for b in [1, 2] {
+        assert_eq!(step(&mut l, &import(b, b, 2)), TOOK);
+        let p = part(b, b, 0, &row(1, 2, ImportState::Active));
+        assert_eq!(step(&mut l, &p), void(VoidReason::CustomerKnown), "bot {b}");
+    }
+    let one = new_bot(1);
+    assert_eq!(step(&mut l, &bot(&after(&one, BotState::Ended, None))), TOOK);
+    assert_eq!(step(&mut l, &part(2, 2, 0, &row(1, 2, ImportState::Active))), TOOK, "that bot took its customers along");
 }
 
 #[test]
@@ -578,11 +617,12 @@ fn a_new_import_replaces_the_open_one() {
     assert_eq!(step(&mut l, &part(5, 1, 0, &row(1, 64, ImportState::Active))), TOOK);
     assert_eq!(step(&mut l, &import(5, 1, 64)), void(VoidReason::ImportKnown));
     assert_eq!(step(&mut l, &import(6, 1, 64)), TOOK);
+    assert_eq!(count(&l, "import_part"), 0);
     assert_eq!(step(&mut l, &part(5, 1, 1, &row(65, 64, ImportState::Active))), void(VoidReason::UnknownImport));
     assert_eq!(customers(&l).len(), 64, "who came in stays");
-    assert_eq!(step(&mut l, &part(6, 1, 0, &row(1, 64, ImportState::Blocked))), TOOK);
-    assert!(customers(&l).values().all(|(_, c)| c.state == CustomerState::Active));
-    assert_eq!((count(&l, "import_set"), count(&l, "import_admit")), (0, 1), "the second part spoke for nobody");
+    assert_eq!(step(&mut l, &part(6, 1, 0, &row(64, 64, ImportState::Blocked))), void(VoidReason::CustomerKnown));
+    assert_eq!(step(&mut l, &part(6, 1, 0, &row(65, 64, ImportState::Blocked))), TOOK);
+    assert_eq!((customers(&l).len(), count(&l, "import_set")), (128, 0));
 }
 
 // --- replies ----------------------------------------------------------------------
@@ -615,7 +655,9 @@ fn a_reply_needs_the_present_generation() {
     let mut l = with_bot();
     let a = admit_by(&mut l, 1, 1);
     assert_eq!(step(&mut l, &reply(&hx(0xbad, 16), 1, 1, &[])), void(VoidReason::UnknownCustomer));
-    assert_eq!(step(&mut l, &reply(&a.customer, 2, 1, &[])), over);
+    let ahead = VoidReason::GenerationAhead;
+    assert_eq!(step(&mut l, &reply(&a.customer, 2, 1, &[])), void(ahead));
+    assert!(!ahead.is_lasting() && VoidReason::GenerationOver.is_lasting());
     let blocked = turned(&a, CustomerState::Blocked);
     assert_eq!(step(&mut l, &set(&blocked)), TOOK);
     assert_eq!(step(&mut l, &reply(&a.customer, 1, 1, &[])), over);
@@ -670,40 +712,83 @@ fn the_bounds_hold() {
     }
     assert_eq!(step(&mut l, &invite(65, 1)), TOOK);
     assert_eq!(step(&mut l, &invite_end(65)), TOOK);
-    assert_eq!(count(&l, "invite_end"), INVITES_ENDED_KEPT);
+    assert_eq!((count(&l, "invite_closed"), count(&l, "invite_end")), (INVITES_CLOSED_KEPT, 0));
     assert_eq!((invite_fate(&l, &hx(1, 16)), invite_fate(&l, &hx(2, 16))), (InviteFate::Unknown, InviteFate::Ended));
 }
 
 #[test]
 fn a_full_house_takes_nobody() {
     let mut l = with_bot();
-    let known = admit_by(&mut l, 1, 1);
     assert_eq!(step(&mut l, &import(5, 1, 1_024)), TOOK);
     for p in 0..15 {
         assert_eq!(step(&mut l, &part(5, 1, p, &row(u64::from(p) * 64 + 2, 64, ImportState::Blocked))), TOOK);
     }
-    let last = |from| part(5, 1, 15, &row(from, 64, ImportState::Blocked));
-    assert_eq!(step(&mut l, &last(962)), void(VoidReason::TooManyCustomers));
-    assert_eq!(step(&mut l, &last(961)), TOOK, "one of them is here already");
-    assert_eq!(customers(&l).len(), CUSTOMERS_MAX);
+    let known = admit_by(&mut l, 1, 1);
+    let last = part(5, 1, 15, &row(962, 64, ImportState::Blocked));
+    assert_eq!(step(&mut l, &last), void(VoidReason::TooManyCustomers));
+    assert_eq!(step(&mut l, &set(&turned(&known, CustomerState::Ended))), TOOK);
+    assert_eq!(step(&mut l, &last), TOOK, "an ended one does not count");
     assert_eq!(step(&mut l, &invite(2, 1)), TOOK);
     let a = admission(&l, &hx(2, 16), &ctx(5_000)).expect("drafted");
     assert_eq!(step(&mut l, &set(&a)), void(VoidReason::TooManyCustomers));
-    assert_eq!(step(&mut l, &set(&turned(&known, CustomerState::Ended))), TOOK);
-    assert_eq!(step(&mut l, &set(&a)), TOOK, "an ended one does not count");
     assert_eq!(customers(&l).len(), CUSTOMERS_MAX + 1, "but stays known");
+}
+
+/// Whoever ended before 2,048 others comes back as somebody new, and their
+/// kept replies still pass in a cut.
+#[test]
+fn the_newest_ended_customers_stay() {
+    let mut l = with_bot();
+    let first = admit_by(&mut l, 1, 1);
+    assert_eq!(step(&mut l, &reply(&first.customer, 1, 1, &[])), TOOK);
+    let ended = |c: u64| {
+        let customer = customer_id(&hx(1, 16), &ctx(c));
+        CustomerSet { customer, rev: 2, state: CustomerState::Ended, limits: CustomerLimits::default(), invite: None, ..first.clone() }
+    };
+    assert_eq!(step(&mut l, &set(&turned(&first, CustomerState::Ended))), TOOK);
+    for c in 2..=2_048 {
+        l.push((c + 100, set(&ended(c))));
+    }
+    assert_eq!(step(&mut l, &import(5, 1, 1)), TOOK);
+    assert_eq!(step(&mut l, &part(5, 1, 0, &row(3_000, 1, ImportState::Active))), TOOK);
+    assert_eq!(customers(&l).len(), CUSTOMERS_ENDED_KEPT + 1);
+    let last = customer_of(&l, &customer_id(&hx(1, 16), &ctx(3_000))).expect("there").1;
+    assert_eq!(step(&mut l, &set(&turned(&last, CustomerState::Ended))), TOOK);
+    assert_eq!(customers(&l).len(), CUSTOMERS_ENDED_KEPT);
+    assert_eq!(customer_of(&l, &first.customer), None);
+    let new = admit_by(&mut l, 2, 1);
+    assert_eq!((new.rev, new.gen), (1, 1));
+    // one that comes back later still tells that somebody was dropped
+    let second = admit_by(&mut l, 3, 2);
+    assert_eq!(second.gen, 2);
+}
+
+#[test]
+fn the_newest_ended_bots_stay() {
+    let mut l = with_bot();
+    for b in 2..=34 {
+        assert_eq!(step(&mut l, &bot(&new_bot(b))), TOOK);
+        assert_eq!(step(&mut l, &bot(&after(&new_bot(b), BotState::Ended, None))), TOOK);
+    }
+    assert_eq!(bots(&l).len(), BOTS_ENDED_KEPT + 1);
+    assert_eq!((bot_of(&l, &hx(2, 16)), bot_of(&l, &hx(3, 16)).is_some()), (None, true));
 }
 
 #[test]
 fn the_newest_replies_stay() {
     let mut l = with_bot();
     let a = admit_by(&mut l, 1, 1);
-    for v in 1..=513 {
+    for v in 1..=256 {
+        assert_eq!(next_pushed_out(&l), None);
         assert_eq!(step(&mut l, &reply(&a.customer, 1, v, &[&hx(0xe000 + v, 64)])), TOOK);
     }
+    assert_eq!(next_pushed_out(&l).map(|(_, r)| r.version), Some(hx(1, 64)));
+    assert_eq!(step(&mut l, &reply(&a.customer, 1, 257, &[])), TOOK);
     assert_eq!(count(&l, "reply"), REPLIES_KEPT);
     assert_eq!((reply_of(&l, &hx(1, 64)), closed_event(&l, &hx(0xe001, 64))), (None, None));
     assert!(reply_of(&l, &hx(2, 64)).is_some());
+    let again = reply(&a.customer, 1, 258, &[&hx(0xe001, 64)]);
+    assert_eq!(step(&mut l, &again), TOOK, "beyond the kept ones the store decides");
 }
 
 // --- a served cut -------------------------------------------------------------------
@@ -723,6 +808,10 @@ fn a_group_no_fold_makes_is_refused() {
     };
     let without = |op: &str| check_group(&l.iter().filter(|(_, p)| p["op"] != op).cloned().collect::<Owned>());
     let one = new_bot(1);
+    let closed = |i: u64, code: u64, customer: Option<&String>| {
+        json!({ "op": "invite_closed", "invite": hx(i, 16), "bot": hx(1, 16), "code": invite(code, 1)["code"], "customer": customer })
+    };
+    let done = |i: u64, b: u64, part: u32| json!({ "op": "import_part", "import": hx(i, 16), "bot": hx(b, 16), "part": part });
     let other = CustomerSet { customer: hx(0xcc, 16), invite: Some(hx(8, 16)), ..a.clone() };
     let bad = [
         ("a bot twice", bot(&after(&one, BotState::On, None))),
@@ -731,19 +820,26 @@ fn a_group_no_fold_makes_is_refused() {
         ("a history without changes", bot(&BotSet { past: vec![hx(9, 64)], ..new_bot(2) })),
         ("ended at once", bot(&BotSet { state: BotState::Ended, ..new_bot(2) })),
         ("an invitation twice", invite(2, 1)),
-        ("ended and open", invite_end(2)),
+        ("ended and open", closed(2, 2, None)),
+        ("closed twice", closed(1, 1, Some(&a.customer))),
+        ("a code twice", closed(8, 2, None)),
+        ("an entry a fold turns into another", invite_end(8)),
+        ("a whole part", part(5, 1, 1, &row(300, 64, ImportState::Active))),
         ("used and open", invite(1, 1)),
         ("an invitation of no bot", invite(8, 7)),
         ("a customer twice", set(&CustomerSet { rev: 2, ..a.clone() })),
         ("one invitation, two customers", set(&CustomerSet { invite: a.invite.clone(), ..other.clone() })),
         ("a customer of no bot", set(&CustomerSet { bot: hx(7, 16), ..other.clone() })),
-        ("never admitted", set(&CustomerSet { invite: None, ..other.clone() })),
-        ("too many generations", set(&CustomerSet { rev: 3, gen: 3, ..other })),
+        ("too many generations", set(&CustomerSet { rev: 3, gen: 3, ..other.clone() })),
+        ("back before gone", set(&CustomerSet { rev: 2, gen: 2, ..other.clone() })),
+        ("imported with limits", set(&CustomerSet { invite: None, ..other.clone() })),
+        ("used by another", set(&CustomerSet { invite: Some(hx(3, 16)), ..other })),
         ("two imports of a bot", import(6, 1, 1)),
-        ("a part twice", part(5, 1, 0, &row(300, 64, ImportState::Active))),
-        ("the last part, import still open", part(5, 1, 1, &row(300, 64, ImportState::Active))),
-        ("a part that does not fit", part(5, 1, 1, &row(300, 2, ImportState::Active))),
-        ("a part for nobody", part(7, 1, 0, &row(2, 5, ImportState::Active))),
+        ("a part twice", done(5, 1, 0)),
+        ("the last part, import still open", done(5, 1, 1)),
+        ("a part beyond the end", done(5, 1, 2)),
+        ("a part of a closed import", done(7, 1, 0)),
+        ("a part of another bot", done(5, 2, 1)),
         ("a version twice", reply(&a.customer, 1, 1, &[])),
         ("an event twice", reply(&a.customer, 1, 2, &[&hx(0xe1, 64)])),
         ("an event with a discard", discard(&hx(0xe1, 64))),
@@ -757,6 +853,77 @@ fn a_group_no_fold_makes_is_refused() {
     for op in ["key_set", "bot_set"] {
         assert!(without(op).is_err(), "without {op}");
     }
+    // imported blocked: generation 1 never was active
+    let shut = row(300, 1, ImportState::Blocked);
+    assert_eq!(step(&mut l, &bot(&new_bot(2))), TOOK);
+    assert_eq!(step(&mut l, &import(6, 2, 1)), TOOK);
+    assert_eq!(step(&mut l, &part(6, 2, 0, &shut)), TOOK);
+    let mut never = l.clone();
+    never.push((99, reply(&shut[0].0, 1, 2, &[])));
+    assert!(check_group(&never).is_err(), "a reply to a generation never active");
+}
+
+/// Every record the rules lead to passes, and no other: all roads of up to
+/// nine changes.
+#[test]
+fn reachable_records_are_exactly_those() {
+    use CustomerState::{Active, Blocked, Ended};
+    let base = CustomerSet {
+        customer: hx(5, 16),
+        bot: hx(1, 16),
+        rev: 1,
+        gen: 1,
+        state: Active,
+        limits: CustomerLimits::default(),
+        invite: None,
+    };
+    let by = Some(hx(2, 16));
+    let mut now = vec![
+        (true, CustomerSet { invite: by.clone(), ..base.clone() }),
+        (true, base.clone()),
+        (false, CustomerSet { state: Blocked, ..base.clone() }),
+    ];
+    // (rev, gen, state, invited) and whether generation 1 can have been active
+    let mut seen: BTreeMap<(u32, u32, String, bool), bool> = BTreeMap::new();
+    for _ in 1..=9 {
+        let mut next = Vec::new();
+        for (active, c) in now {
+            let at = (c.rev, c.gen, format!("{:?}", c.state), c.invite.is_some());
+            if seen.get(&at).is_some_and(|was| *was || !active) {
+                continue;
+            }
+            seen.insert(at, active);
+            if c.state == Ended {
+                next.push((active, CustomerSet { invite: by.clone(), ..turned(&c, Active) }));
+            } else {
+                next.extend([Active, Blocked, Ended].map(|s| (active, turned(&c, s))));
+            }
+        }
+        now = next;
+    }
+    for rev in 1..=9 {
+        for gen in 1..=10 {
+            for state in [Active, Blocked, Ended] {
+                for invite in [None, by.clone()] {
+                    let c = CustomerSet { rev, gen, state, invite, ..base.clone() };
+                    let was = seen.get(&(rev, gen, format!("{state:?}"), c.invite.is_some()));
+                    assert_eq!(c.reachable(), was.is_some(), "{c:?}");
+                    if let Some(active) = was {
+                        assert_eq!(c.can_have_begun_active(), *active, "{c:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// No block carries what only a group holds.
+#[test]
+fn a_kept_entry_is_no_operation() {
+    let mut l = with_bot();
+    admit_by(&mut l, 1, 1);
+    let kept = l.iter().map(|(_, p)| p.clone()).find(is_kept).expect("closed");
+    assert!(!is_bot_op(&kept) && check(&kept).is_err());
 }
 
 // --- at random --------------------------------------------------------------------
@@ -798,7 +965,7 @@ struct Import {
     id: u64,
     name: String,
     count: usize,
-    done: BTreeSet<u32>,
+    done: BTreeMap<u32, u64>,
 }
 
 /// The rules written a second time: maps instead of a list of payloads.
@@ -808,11 +975,10 @@ struct Model {
     off: Option<(u64, u32, bool)>,
     bots: BTreeMap<String, (u64, BotSet)>,
     invites: BTreeMap<String, (u64, InviteSet)>,
-    closed: Vec<(u64, String)>,
+    /// Id, invitation, code.
+    closed: Vec<(u64, String, String)>,
     people: BTreeMap<String, Person>,
     imports: BTreeMap<String, Import>,
-    /// Id, import, bot.
-    parts: Vec<(u64, String, String)>,
     replies: Vec<(u64, String, Vec<String>)>,
     discards: BTreeMap<String, u64>,
 }
@@ -822,15 +988,15 @@ impl Model {
         self.bots.get(bot).is_some_and(|(_, b)| b.state != BotState::Ended)
     }
 
-    fn part_ids(&self) -> Vec<u64> {
-        let open = |i: &str| self.imports.values().any(|o| o.name == i);
-        let used = |id: u64| self.people.values().any(|p| p.id == id);
-        self.parts.iter().filter(|(id, i, _)| open(i) || used(*id)).map(|(id, _, _)| *id).collect()
+    fn close(&mut self, id: u64, i: InviteSet) {
+        self.closed.push((id, i.invite, i.code));
+        if self.closed.len() > 64 {
+            self.closed.remove(0);
+        }
     }
 
     fn ids(&self) -> BTreeSet<u64> {
-        let parts = self.part_ids();
-        let mut out: BTreeSet<u64> = parts.iter().copied().collect();
+        let mut out: BTreeSet<u64> = self.imports.values().flat_map(|i| i.done.values().copied()).collect();
         out.extend(self.keys.values().map(|k| k.0));
         out.extend(self.off.iter().map(|m| m.0));
         out.extend(self.bots.values().map(|b| b.0));
@@ -879,7 +1045,7 @@ impl Model {
             ConsulateOp::BotSet(b) => self.bot(id, b),
             ConsulateOp::InviteSet(i) => {
                 let known = self.invites.contains_key(&i.invite)
-                    || self.closed.iter().any(|c| c.1 == i.invite)
+                    || self.closed.iter().any(|c| c.1 == i.invite || c.2 == i.code)
                     || self.people.values().any(|p| p.invite.as_ref() == Some(&i.invite))
                     || self.invites.values().any(|(_, o)| o.code == i.code);
                 let fits = self.live(&i.bot) && !known && self.invites.len() < 64;
@@ -889,26 +1055,15 @@ impl Model {
                 fits
             }
             ConsulateOp::InviteEnd(i) => {
-                let open = self.invites.remove(&i.invite).is_some();
-                if open {
-                    self.closed.push((id, i.invite.clone()));
-                    if self.closed.len() > 64 {
-                        self.closed.remove(0);
-                    }
-                }
-                open
+                let open = self.invites.remove(&i.invite);
+                open.map(|(_, i)| self.close(id, i)).is_some()
             }
             ConsulateOp::CustomerSet(c) => self.person(id, c),
             ConsulateOp::ImportSet(i) => {
-                let alive = self.part_ids();
-                let seen = self.imports.values().any(|o| o.name == i.import)
-                    || self.parts.iter().any(|p| p.1 == i.import && alive.contains(&p.0));
-                let fits = self.live(&i.bot) && !seen;
+                let fits = self.live(&i.bot) && self.imports.values().all(|o| o.name != i.import);
                 if fits {
-                    // parts nobody needs would make the id look used later
-                    self.parts.retain(|p| alive.contains(&p.0));
                     let count = usize::try_from(i.count).expect("small");
-                    let done = BTreeSet::new();
+                    let done = BTreeMap::new();
                     self.imports.insert(i.bot.clone(), Import { id, name: i.import.clone(), count, done });
                 }
                 fits
@@ -922,7 +1077,7 @@ impl Model {
                 if fits {
                     let events = r.closes.iter().map(|c| c.event.clone()).collect();
                     self.replies.push((id, r.version.clone(), events));
-                    if self.replies.len() > 512 {
+                    if self.replies.len() > 256 {
                         self.replies.remove(0);
                     }
                 }
@@ -956,10 +1111,14 @@ impl Model {
             return false;
         }
         if b.state == BotState::Ended {
-            self.invites.retain(|_, (_, i)| i.bot != b.bot);
+            let mut open: Vec<_> = self.invites.values().filter(|(_, i)| i.bot == b.bot).cloned().collect();
+            open.sort_by_key(|(id, _)| *id);
+            for (_, i) in open {
+                self.invites.remove(&i.invite);
+                self.close(id, i);
+            }
             self.people.retain(|_, p| p.bot != b.bot);
             self.imports.remove(&b.bot);
-            self.parts.retain(|p| p.2 != b.bot);
         }
         self.bots.insert(b.bot.clone(), (id, b.clone()));
         true
@@ -987,8 +1146,8 @@ impl Model {
         if !fits || c.rev != rev + 1 {
             return false;
         }
-        if let Some(i) = c.invite.as_ref().filter(|_| by_new) {
-            self.invites.remove(i);
+        if let Some((_, i)) = c.invite.as_ref().filter(|_| by_new).and_then(|i| self.invites.remove(i)) {
+            self.close(id, i);
         }
         let (bot, invite) = (c.bot.clone(), c.invite.clone());
         self.people.insert(c.customer.clone(), Person { id, bot, rev: c.rev, gen: c.gen, state: c.state, invite });
@@ -996,21 +1155,21 @@ impl Model {
     }
 
     fn part(&mut self, id: u64, a: &ImportAdmit) -> bool {
+        let known = a.customers.iter().any(|c| self.people.contains_key(&c.customer));
         let Some(i) = self.imports.get_mut(&a.bot).filter(|i| i.name == a.import) else { return false };
         let cut: Vec<usize> = (0..i.count).step_by(64).map(|at| (i.count - at).min(64)).collect();
         let at = usize::try_from(a.part).expect("small");
-        if cut.get(at) != Some(&a.customers.len()) || !i.done.insert(a.part) {
+        if known || cut.get(at) != Some(&a.customers.len()) || i.done.contains_key(&a.part) {
             return false;
         }
+        i.done.insert(a.part, id);
         if i.done.len() == cut.len() {
             self.imports.remove(&a.bot);
         }
         for c in &a.customers {
             let state = if c.state == ImportState::Active { CustomerState::Active } else { CustomerState::Blocked };
-            let new = Person { id, bot: a.bot.clone(), rev: 1, gen: 1, state, invite: None };
-            self.people.entry(c.customer.clone()).or_insert(new);
+            self.people.insert(c.customer.clone(), Person { id, bot: a.bot.clone(), rev: 1, gen: 1, state, invite: None });
         }
-        self.parts.push((id, a.import.clone(), a.bot.clone()));
         true
     }
 }
@@ -1075,7 +1234,7 @@ fn draw(g: &mut Rng, l: &Owned, id: u64) -> Value {
             let Some((open, done)) = open_import(l, &hx(b, 16)) else { return part(g.n(6) + 1, b, 0, &row(1, 3, ImportState::Active)) };
             let p = if g.n(6) == 0 { 0 } else { (0..3).find(|p| !done.contains(p)).unwrap_or(0) };
             let size = u64::from(open.count).saturating_sub(u64::from(p) * 64).clamp(1, 64);
-            let from = g.n(90);
+            let from = if g.n(3) == 0 { g.n(90) } else { 100 + g.n(2_000) };
             let who: Vec<_> = (from..from + size)
                 .map(|c| (customer_id(&open.bot, &ctx(c)), if c % 3 == 0 { ImportState::Blocked } else { ImportState::Active }))
                 .collect();

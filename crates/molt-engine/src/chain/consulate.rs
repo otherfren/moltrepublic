@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::chain::{
     CONSULATE_BOTS_CAP, CONSULATE_BOTS_FEATURE, CONSULATE_BOTS_READY, CONSULATE_CAP, CONSULATE_FEATURE, CONSULATE_READY,
 };
-use molt_core::consulate::bots::is_bot_op;
+use molt_core::consulate::bots::{is_bot_op, is_kept};
 use molt_core::consulate::{self, ConsulateRefusal, Effect, Mode, ModeValue};
 use serde_json::Value;
 
@@ -104,7 +104,7 @@ pub(super) fn check_blob(blob: &molt_core::CheckpointState) -> Result<(), String
     if bots_on && !bots_followed() {
         return Err(BOTS_NOT_IN_THIS_BUILD.into());
     }
-    let has_bots = group.is_some_and(|(_, list)| list.iter().any(|(_, p)| is_bot_op(p)));
+    let has_bots = group.is_some_and(|(_, list)| list.iter().any(|(_, p)| is_bot_op(p) || is_kept(p)));
     if ratified(CONSULATE_BOTS_FEATURE) || (bots_on && !on) || (has_bots && !bots_on) {
         return Err("consulate-bots requires an enabling vote and the consulate".into());
     }
