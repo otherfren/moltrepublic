@@ -237,6 +237,11 @@ impl Sync {
         self.peers.iter().map(|(from, p)| (from.clone(), p.top)).collect()
     }
 
+    /// Whether `from` listed again since `since`, which [`Self::tops`] gave.
+    pub(crate) fn listed_since(&self, from: &str, since: &BTreeMap<String, u64>) -> bool {
+        since.get(from).map_or(true, |gen| self.peers.get(from).is_some_and(|p| p.top > *gen))
+    }
+
     /// A record of `id` came and this seat could not keep it, whoever sent it:
     /// asking in vain is not what keeps it away.
     pub(crate) fn turned_away(&mut self, id: &Hash) {
@@ -574,6 +579,20 @@ mod tests {
         assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 1));
         assert_eq!(s.next_want(2, 8, |_| 1, 8, |_, _| false).len(), 1);
         assert_eq!(s.compared([&p].into_iter(), |_, _| false), (0, 0), "it may come now");
+    }
+
+    /// Any number is well formed, also the last one.
+    #[test]
+    fn a_peer_may_list_under_the_highest_number() {
+        let mut s = Sync::default();
+        let p = "p".to_string();
+        for (gen, after) in [(u64::MAX - 1, u64::MAX), (u64::MAX, u64::MAX)] {
+            s.listing(&p, (gen, BTreeMap::new()), 1, &BTreeSet::new(), |_| Mine::None);
+            let since = s.tops();
+            assert!(!s.listed_since(&p, &since));
+            s.listing(&p, (after, BTreeMap::new()), 2, &BTreeSet::new(), |_| Mine::None);
+            assert_eq!(s.listed_since(&p, &since), after > gen);
+        }
     }
 
     /// The last answer came and found no room.

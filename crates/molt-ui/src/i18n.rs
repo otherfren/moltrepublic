@@ -341,6 +341,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
             None => format!("Einstellungen: {t}"),
         },
         E::UnknownWorkspace(w) => format!("Unbekannter Workspace `{w}`"),
+        E::OtherWorkspace => "Eine andere Republik ist offen".to_string(),
         E::WorkspaceBusy(t) => format!("Workspace ist belegt: {t}"),
         E::WorkspaceEncrypted(w) => format!("Workspace `{w}` ist versiegelt - erst entsiegeln"),
         E::Storage(t) => format!("Speicher: {t}"),

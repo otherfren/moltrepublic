@@ -464,3 +464,27 @@ fn an_older_list_replaces_no_comparison() {
     a.d.away.clear();
     assert_eq!(watch(&mut a, 1_000).last().map(|s| s.1), Some(StateCheck::Done));
 }
+
+/// Right after a start nothing is compared yet, and it will be; a store that
+/// does not open promises nothing.
+#[test]
+fn a_store_that_opens_soon_is_no_uncertain_contact() {
+    use std::os::unix::fs::PermissionsExt;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = connected();
+    a.pass(1_000);
+    a.d.reopen_seat(2);
+    assert_eq!(contact_at(&a, 2).checked, StateCheck::Running, "before the first beat");
+    assert_eq!(watch(&mut a, 2_000).last().map(|s| s.1), Some(StateCheck::Done));
+
+    let dir = super::contact_tests::find(a.d.seats[2].1.path(), "diplomacy");
+    let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+    mode(0o000);
+    a.d.reopen_seat(2);
+    a.pass(20);
+    let shut = contact_at(&a, 2).checked;
+    mode(0o700);
+    assert_eq!(shut, StateCheck::Unknown);
+    assert_eq!(watch(&mut a, 6_000).last().map(|s| s.1), Some(StateCheck::Done), "tried again");
+}

@@ -385,6 +385,13 @@ pub(crate) struct ExtRuntime<B: Rules = Consulate> {
     pub(crate) congested: bool,
 }
 
+impl<B: Rules> ExtRuntime<B> {
+    /// It is open, or the next beat opens it: no try failed.
+    pub(crate) fn may_open(&self) -> bool {
+        self.open.is_some() || self.retry_at == 0
+    }
+}
+
 impl<B: Rules> Default for ExtRuntime<B> {
     fn default() -> Self {
         Self {
@@ -445,7 +452,7 @@ impl State {
     /// The same of lists newer than those in `since` alone.
     pub(crate) fn ext_compared_since<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>) -> Option<bool> {
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
-        let (done, short) = o.sync.compared(o.heard.iter().filter(|m| since.get(*m).map_or(true, |gen| !o.sync.is_news(m, *gen + 1))), |id, from| o.full.contains_key(&(*id, from.to_string())));
+        let (done, short) = o.sync.compared(o.heard.iter().filter(|m| o.sync.listed_since(m, since)), |id, from| o.full.contains_key(&(*id, from.to_string())));
         if !o.shelf.meta.synced || o.write_failed || done + short < need {
             return Some(false);
         }
