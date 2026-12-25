@@ -136,7 +136,7 @@ Today `Confirm` removes an entry from the queue. That establishes pickup. The ne
 
 ### C2 · UI and MCP
 
-Coordinate with P2, P4 and P6 through P8 of the existing UX draft `docs/14_consulate_diplomacy_ux.md`. Keep origin and check status visible on each request. Link the work list to the customer relationship and back. Show decision, release, pickup and provider acceptance as separate steps.
+Coordinate with P2, P4 and P6 through P8 of the executed [UX plan](../docs_archive/consulate/consulate_diplomacy_ux.md). Keep origin and check status visible on each request. Link the work list to the customer relationship and back. Show decision, release, pickup and provider acceptance as separate steps.
 
 | Member task | Proposed MCP tools | Shared engine check |
 |---|---|---|
