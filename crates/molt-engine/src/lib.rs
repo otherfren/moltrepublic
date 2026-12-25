@@ -63,6 +63,7 @@ mod proposals;
 mod recovery;
 mod ritual_member;
 mod relay_msg;
+pub use diplomacy::link_fingerprint;
 pub use founding::HANDLE_CHARSET_REFUSAL;
 pub use relay_msg::known_headlines;
 pub use relay_msg::{known_log_shapes, LogShape};
@@ -214,6 +215,8 @@ pub(crate) struct Envelope {
     pub(crate) reply: oneshot::Sender<Result<Reply, MoltError>>,
     pub(crate) caller: Caller,
     pub(crate) by: Option<Admission>,
+    /// The only workspace it may run in.
+    pub(crate) workspace: Option<WorkspaceId>,
 }
 
 /// The key a client showed, and the workspace open then: asked again when its
@@ -237,7 +240,13 @@ pub const KEY_REVOKED: &str = "unauthorized: key revoked";
 impl Envelope {
     /// One of the engine's own.
     pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
-        Self { cmd, reply, caller: Caller::Internal, by: None }
+        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None }
+    }
+
+    /// The rest of a command that went off the actor, for the workspace it was
+    /// given in.
+    pub(crate) fn internal_in(workspace: WorkspaceId, cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
+        Self { workspace: Some(workspace), ..Self::internal(cmd, reply) }
     }
 }
 
@@ -262,6 +271,7 @@ pub struct WalletHandle {
     /// Who gives the commands; [`WalletHandle::for_caller`].
     caller: Caller,
     by: Option<Admission>,
+    workspace: Option<WorkspaceId>,
     cmd_tx: mpsc::Sender<Envelope>,
     ev_tx: broadcast::Sender<Event>,
     vault_seams: std::sync::Arc<net::vault_payload::VaultSeams>,
@@ -371,11 +381,19 @@ impl WalletHandle {
         Self { by: Some(by), ..self.clone() }
     }
 
+    /// This handle, each command refused with [`MoltError::OtherWorkspace`]
+    /// unless `id` is [`SessionView::active_workspace`] when it runs; an empty
+    /// one: unless none is open.
+    #[must_use]
+    pub fn for_workspace(&self, id: impl Into<WorkspaceId>) -> Self {
+        Self { workspace: Some(id.into()), ..self.clone() }
+    }
+
     /// Execute one command and await its reply.
     pub async fn execute(&self, cmd: Command) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone() })
+            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone() })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -1024,10 +1042,12 @@ fn spawn_actor(
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
             state.caller = env.caller;
-            let res = if state.still_admits(env.caller, env.by.as_ref()) {
-                state.handle(env.cmd)
-            } else {
+            let res = if !state.still_admits(env.caller, env.by.as_ref()) {
                 Err(MoltError::Engine(KEY_REVOKED.to_string()))
+            } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) {
+                Err(MoltError::OtherWorkspace)
+            } else {
+                state.handle(env.cmd)
             };
             state.note_check_settings();
             state.caller = Caller::Internal;
@@ -1046,6 +1066,7 @@ fn spawn_actor(
     WalletHandle {
         caller: Caller::Internal,
         by: None,
+        workspace: None,
         cmd_tx,
         ev_tx,
         vault_seams,

@@ -265,6 +265,20 @@ async fn a_reseal_is_a_vote_and_restores_the_threshold() {
     assert!(!logs.contains(TEXT), "a log line carries the text");
 }
 
+/// The payload is read off the actor; its text never seals once the
+/// republic is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reseal_runs_in_its_own_republic_alone() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (all, sid) = deposit_with(tmp.path(), &url, None, false, 1).await;
+    let (sealed, closed) =
+        tokio::join!(all[0].execute(Command::VaultReseal { secret_id: sid }), all[0].execute(Command::CloseWorkspace));
+    closed.expect("closed");
+    assert!(matches!(sealed, Err(MoltError::OtherWorkspace)), "{sealed:?}");
+}
+
 fn deposits_of(chain: &[molt_core::ChainBlock]) -> Vec<VaultDeposit> {
     chain
         .iter()

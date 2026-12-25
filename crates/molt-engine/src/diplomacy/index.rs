@@ -14,6 +14,9 @@ use crate::ext_store::shelf::hash_of;
 
 /// Roots by a number that grows, and the root where two share one.
 type Newest = BTreeSet<(u32, Hash)>;
+/// Messages as a history has them, the newest last: when, and the root
+/// [`turned`]. One whose time is not known here yet is last.
+type Dated = BTreeSet<(u64, Hash)>;
 
 /// The order of these is the other way round.
 fn turned(id: &Hash) -> Hash {
@@ -30,13 +33,15 @@ pub(super) struct Told {
     /// It has our receipt, and a seat says it sent that.
     receipted: bool,
     answered: bool,
+    /// When it came, as the seats that took it in say.
+    at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Row {
     Told(Box<Told>),
     /// The parts of one of our messages.
-    Content,
+    Content { peer: String, at: u64 },
     InboxKey,
     /// A link's token; ours, or one we took in.
     Invite(bool),
@@ -52,6 +57,7 @@ pub(crate) struct Index {
     separates: BTreeMap<String, BTreeSet<Hash>>,
     /// A partner can say two things under one id.
     messages: BTreeMap<String, BTreeMap<String, BTreeSet<Hash>>>,
+    dated: BTreeMap<String, Dated>,
     limits: BTreeMap<String, Newest>,
     rekeys: BTreeMap<String, Newest>,
     own_cards: BTreeMap<String, Newest>,
@@ -63,6 +69,8 @@ pub(crate) struct Index {
     own_rekeys: BTreeMap<String, Newest>,
     own_digests: BTreeMap<String, Hash>,
     contents: BTreeSet<Hash>,
+    /// By their peer.
+    dated_contents: BTreeMap<String, Dated>,
     pub(super) inbox_keys: BTreeSet<Hash>,
     pub(super) links: BTreeSet<Hash>,
     pub(super) taken: BTreeSet<Hash>,
@@ -82,26 +90,34 @@ fn cut<K: Ord, S, T>(map: &mut BTreeMap<K, S>, key: &K, f: impl FnOnce(&mut S) -
     }
 }
 
+fn date(map: &mut BTreeMap<String, Dated>, of: &str, at: (u64, Hash), add: bool) {
+    if add {
+        map.entry(of.to_string()).or_default().insert(at);
+    } else {
+        cut(map, &of.to_string(), |s| s.remove(&at), BTreeSet::is_empty);
+    }
+}
+
 fn read(old: Option<&Row>, records: &mut dyn Iterator<Item = &DipRecord>) -> Option<Row> {
-    let (mut told, mut receipted, mut answered) = (None, false, false);
+    let (mut told, mut receipted, mut answered, mut at) = (None, false, false, None::<u64>);
     for r in records {
         match r {
-            DipRecord::Content(_) => return Some(Row::Content),
+            DipRecord::Content(c) => return Some(Row::Content { peer: c.peer.clone(), at: c.at }),
             DipRecord::InboxKey(_) => return Some(Row::InboxKey),
             DipRecord::Invite(i) => return Some(Row::Invite(i.card.is_none())),
             DipRecord::Statement(s) => told = Some((true, &s.stmt)),
             DipRecord::Inbound(i) => told = Some((false, &i.stmt)),
             DipRecord::Receipt(r) => receipted |= r.side == Side::Ours,
             DipRecord::Mark(m) => answered |= m.sent.is_some(),
-            DipRecord::Arrival(_) => {}
+            DipRecord::Arrival(a) => at = Some(at.map_or(a.at, |t| t.min(a.at))),
         }
     }
     let (ours, hex) = told?;
     if let Some(Row::Told(t)) = old.filter(|o| matches!(o, Row::Told(t) if t.hex == *hex)) {
-        return Some(Row::Told(Box::new(Told { receipted, answered, ..(**t).clone() })));
+        return Some(Row::Told(Box::new(Told { receipted, answered, at, ..(**t).clone() })));
     }
     let said = Statement::from_bytes(&hex::decode(hex).ok()?).ok()?;
-    Some(Row::Told(Box::new(Told { digest: said.digest(), said, ours, hex: hex.clone(), receipted, answered })))
+    Some(Row::Told(Box::new(Told { digest: said.digest(), said, ours, hex: hex.clone(), receipted, answered, at })))
 }
 
 impl Index {
@@ -124,7 +140,10 @@ impl Index {
             if add && yes { set.insert(*id) } else { set.remove(id) };
         };
         match row {
-            Row::Content => flip(&mut self.contents, true),
+            Row::Content { peer, at } => {
+                flip(&mut self.contents, true);
+                date(&mut self.dated_contents, peer, (*at, turned(id)), add);
+            }
             Row::InboxKey => flip(&mut self.inbox_keys, true),
             Row::Invite(ours) => {
                 flip(&mut self.links, *ours);
@@ -167,6 +186,9 @@ impl Index {
                 _ => {}
             }
             return;
+        }
+        if matches!(t.said.said(), Said::Message { .. }) {
+            date(&mut self.dated, conn, (t.at.unwrap_or(u64::MAX), turned(id)), add);
         }
         match t.said.said() {
             Said::Card(c) => {
@@ -283,6 +305,26 @@ impl Index {
 
     pub(super) fn all_messages(&self) -> impl Iterator<Item = &Hash> {
         self.messages.values().flat_map(BTreeMap::values).filter_map(|texts| self.counts(texts))
+    }
+
+    /// The partner's messages that count, the newest first; `false`: its time
+    /// is not known here, and these come before all others.
+    pub(super) fn latest(&self, conn: &str) -> impl Iterator<Item = (bool, Hash)> + '_ {
+        let mut counts: BTreeMap<&str, Option<&Hash>> = BTreeMap::new();
+        let all = self.messages.get(conn);
+        self.dated.get(conn).into_iter().flatten().rev().filter_map(move |(_, root)| {
+            let root = turned(root);
+            let t = self.inbound(&root)?;
+            let Said::Message { id, .. } = t.said.said() else { return None };
+            // once per id: a partner can say many things under one
+            let one = *counts.entry(id).or_insert_with(|| self.counts(all?.get(id)?));
+            (one == Some(&root)).then_some((t.at.is_some(), root))
+        })
+    }
+
+    /// Our texts for `peer`, the newest first.
+    pub(super) fn latest_contents(&self, peer: &str) -> impl Iterator<Item = Hash> + '_ {
+        self.dated_contents.get(peer).into_iter().flatten().rev().map(|(_, root)| turned(root))
     }
 
     pub(super) fn all_contents(&self) -> impl Iterator<Item = &Hash> {

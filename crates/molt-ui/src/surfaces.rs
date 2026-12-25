@@ -827,6 +827,9 @@ pub(crate) struct ChatUiState {
     pub(crate) workspace: String,
     /// The channel the chat pane shows; compose files new messages here.
     pub(crate) selected: ChannelRef,
+    /// Whose text the chat field holds, and the others' (kept over a switch).
+    pub(crate) typed_at: Option<crate::actions::chat::Place>,
+    pub(crate) typed: HashMap<crate::actions::chat::Place, crate::actions::chat::Typed>,
     /// A person chose it or came to the chat, and has not left since.
     looked_at: bool,
     /// The chat was on screen at the last push.
@@ -900,6 +903,9 @@ impl ChatUiState {
                 link_relays_off: std::mem::take(&mut self.link_relays_off),
                 link_pool: std::mem::take(&mut self.link_pool),
                 link_clearnet: self.link_clearnet,
+                // each under its own republic
+                typed_at: self.typed_at.take(),
+                typed: std::mem::take(&mut self.typed),
                 ..ChatUiState::default()
             };
         }
@@ -1373,6 +1379,29 @@ pub(crate) async fn gather_surfaces(
     wallet: &WalletHandle,
     chat_ui: &Arc<Mutex<ChatUiState>>,
 ) -> Option<(u64, SurfacesBundle)> {
+    // the chat-bus UI state is per-workspace: bind it to the active id so
+    // a workspace switch drops the previous selection/unread/first-seen
+    // (the language rides along — a SetLanguage emits a Full session
+    // change, which re-runs this push, so the nav labels stay live)
+    // The chat is ONE window (`Surface::Chat` has a single view), so the GUI
+    // never narrows the read: `ReadState { view: None }` IS the General
+    // pane. The engine's `view` axis survives for the agent-facing "unread"
+    // slice, which is deliberately not somewhere a human navigates.
+    let (active_ws, lang, chat_on_screen, mark_read_active, groups_open) = match wallet.execute(Command::ReadSession).await {
+        Ok(Reply::Session(s)) => (
+            s.active_workspace.clone(),
+            i32::from(s.language == "de"),
+            s.surface == Surface::Chat,
+            // only auto-confirm reads when the chat surface is on screen AND
+            // this node's read receipts are enabled (off = reveal nothing, so
+            // do not even issue the no-op'd command)
+            s.surface == Surface::Chat && s.settings.read_receipts,
+            s.settings.discussion_groups_open.clone(),
+        ),
+        _ => (String::new(), 0, false, false, Vec::new()),
+    };
+    // one bundle is one republic's: a switch in between refuses the rest
+    let wallet = &wallet.for_workspace(&active_ws);
     let mirror = match wallet.execute(Command::ReadMirror).await {
         Ok(Reply::Mirror(m)) => Some(m),
         _ => None,
@@ -1446,27 +1475,6 @@ pub(crate) async fn gather_surfaces(
             (s.seats, s.persistent_files, s.inbound_held, s.behind),
         ),
         _ => return None,
-    };
-    // the chat-bus UI state is per-workspace: bind it to the active id so
-    // a workspace switch drops the previous selection/unread/first-seen
-    // (the language rides along — a SetLanguage emits a Full session
-    // change, which re-runs this push, so the nav labels stay live)
-    // The chat is ONE window (`Surface::Chat` has a single view), so the GUI
-    // never narrows the read: `ReadState { view: None }` IS the General
-    // pane. The engine's `view` axis survives for the agent-facing "unread"
-    // slice, which is deliberately not somewhere a human navigates.
-    let (active_ws, lang, chat_on_screen, mark_read_active, groups_open) = match wallet.execute(Command::ReadSession).await {
-        Ok(Reply::Session(s)) => (
-            s.active_workspace.clone(),
-            i32::from(s.language == "de"),
-            s.surface == Surface::Chat,
-            // only auto-confirm reads when the chat surface is on screen AND
-            // this node's read receipts are enabled (off = reveal nothing, so
-            // do not even issue the no-op'd command)
-            s.surface == Surface::Chat && s.settings.read_receipts,
-            s.settings.discussion_groups_open.clone(),
-        ),
-        _ => (String::new(), 0, false, false, Vec::new()),
     };
     // stamp this push BEFORE the surface reads: any selection change or
     // newer push from here on makes this pass stale, and a stale pass must
@@ -1958,6 +1966,8 @@ pub(crate) async fn gather_surfaces(
         board_pending,
         diplomacy,
     };
+    // what a refused read left out is not empty
+    wallet.execute(Command::ReadSession).await.ok()?;
     tracing::debug!(
         ws = %active_ws,
         gen = my_gen,
@@ -3080,4 +3090,6 @@ pub(crate) fn apply_vault(ui: &crate::AppWindow, b: &SurfacesBundle) {
     sync_rows(&ui.get_vault_grants(), grants, |m| ui.set_vault_grants(m));
     let seats: Vec<String> = b.members.iter().map(|m| m.name.clone()).collect();
     crate::models::sync_strings(&ui.get_vault_seats(), &seats, |m| ui.set_vault_seats(m));
+    let at = seats.iter().position(|s| *s == ui.get_vt_grant_who().as_str());
+    ui.set_vt_grant_reader(at.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
 }

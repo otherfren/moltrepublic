@@ -1160,6 +1160,7 @@ impl State {
         let Some(reply) = self.deferred_reply.take() else {
             return Err(MoltError::Engine("support dump: no reply channel".to_string()));
         };
+        let workspace = self.session.active_workspace.clone();
         tokio::spawn(async move {
             let written = tokio::task::spawn_blocking(move || crate::support_dump::write(&dump))
                 .await
@@ -1175,7 +1176,7 @@ impl State {
             let (shared, share_error) = match share {
                 None => (None, String::new()),
                 Some(Err(why)) => (None, why),
-                Some(Ok(tx)) => crate::support_dump::share(&tx, &written.path).await,
+                Some(Ok(tx)) => crate::support_dump::share(&tx, &written.path, workspace).await,
             };
             let _ = reply.send(Ok(Reply::SupportDump {
                 path: written.path,

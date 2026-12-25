@@ -20,7 +20,7 @@ impl Node {
     pub(super) fn ctx(&self, rt: &tokio::runtime::Runtime) -> Ctx {
         Ctx {
             rt: rt.handle().clone(),
-            wallet: self.w.clone(),
+            wallet: self.w.clone().into(),
             weak: self.ui.as_weak(),
             last_settings: self.last.clone(),
             chat_ui: self.chat_ui.clone(),
@@ -86,7 +86,7 @@ fn the_skill_modal_shows_the_mcp_skill() {
     let ui = AppWindow::new().expect("headless window");
     let ctx = Ctx {
         rt: rt.handle().clone(),
-        wallet: w,
+        wallet: w.into(),
         weak: ui.as_weak(),
         last_settings: Arc::new(Mutex::new(None)),
         chat_ui: Arc::new(Mutex::new(ChatUiState::default())),

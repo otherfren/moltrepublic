@@ -11,6 +11,7 @@ use molt_core::diplomacy::{key_of, DIPLOMACY_CAP, DIPLOMACY_FEATURE};
 use molt_core::{Command, ProposalState, Surface};
 use molt_daokey::{aggregate, commit, verify, Package};
 use molt_net::dip_frames::DipFrame;
+use molt_net::ext_frames::ExtFrame;
 use rand_chacha::rand_core::SeedableRng;
 use serde_json::{json, Value};
 
@@ -51,6 +52,10 @@ pub(super) struct Desk {
     pub(super) unsure: Vec<usize>,
     /// Seats that are off.
     pub(super) away: Vec<usize>,
+    /// Seats that hear what the others hold and get none of it.
+    pub(super) lossy: Vec<usize>,
+    /// Seats whose store frames no relay takes.
+    pub(super) mute: Vec<usize>,
 }
 
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
@@ -79,7 +84,7 @@ impl Desk {
                 (st, tmp)
             })
             .collect();
-        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new(), away: Vec::new() };
+        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new(), away: Vec::new(), lossy: Vec::new(), mute: Vec::new() };
         d.pass(1);
         d
     }
@@ -117,7 +122,7 @@ impl Desk {
 
     pub(super) fn beat(&mut self) {
         let (now, names) = (self.now, self.names.clone());
-        let (unsure, away) = (self.unsure.clone(), self.away.clone());
+        let (unsure, away, lossy) = (self.unsure.clone(), self.away.clone(), self.lossy.clone());
         let on = |i: &usize| !away.contains(i);
         for (i, (st, _)) in self.seats.iter_mut().enumerate().filter(|(i, _)| on(i)) {
             let me = st.member();
@@ -140,8 +145,15 @@ impl Desk {
                 }
             }
             let frames = self.seats[from].0.dip.ext.sent.replace(Vec::new()).unwrap_or_default();
+            if self.mute.contains(&from) {
+                self.seats[from].0.dip.ext.failed += u64::try_from(frames.len()).expect("few");
+                continue;
+            }
             for frame in frames {
                 for to in (0..self.seats.len()).filter(|to| *to != from && on(to)) {
+                    if lossy.contains(&to) && !matches!(ExtFrame::from_frame(&frame), Ok(ExtFrame::Summary { .. })) {
+                        continue;
+                    }
                     self.seats[to].0.cmd_net_ext_frame(name, &frame).expect("ack");
                 }
             }
@@ -156,6 +168,18 @@ impl Desk {
         let st = &mut self.seats[i].0;
         (st.dao, st.dip) = Default::default();
         still(st);
+    }
+
+    /// Seat `i` restored on another device: the chain, and an empty store of
+    /// each kind.
+    pub(super) fn new_device(&mut self, i: usize) {
+        let relays = self.seats[i].0.chain.member_relays.clone();
+        let (mut st, tmp, _) = crate::tests::stored_chain_signer(&self.b, self.names[i], &self.names);
+        st.replica.as_mut().expect("a genesis").rule_m = self.m;
+        st.chain.member_relays = relays;
+        still(&mut st);
+        finalize(&mut st);
+        self.seats[i] = (st, tmp);
     }
 
     pub(super) fn held(&self) -> Vec<usize> {

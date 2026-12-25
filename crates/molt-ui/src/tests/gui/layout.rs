@@ -259,6 +259,48 @@ fn the_details_panel_pulls_the_phrase_and_drops_it_on_hide() {
     assert_eq!(asked.borrow().len(), 1, "hiding asks nothing");
 }
 
+/// A phrase that comes late stays out of a panel chosen since, and off
+/// another screen.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_late_phrase_shows_only_in_the_panel_that_asked() {
+    use crate::actions::workspace::{land_seed, seed_asked};
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    ui.window().set_size(slint::PhysicalSize::new(1400, 900));
+    apply_strings(&ui, 0);
+    ui.set_screen(AppScreen::Open);
+    ui.set_ws_list(ModelRc::new(VecModel::from(vec![WorkspaceItem {
+        id: "a".into(),
+        name: "First".into(),
+        has_seed: true,
+        ..WorkspaceItem::default()
+    }])));
+    let _shown = show_headless(&ui);
+    let choose = || {
+        let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "First").next().expect("the row");
+        super::click(&ui, &row);
+    };
+    let seed = || Ok(molt_core::Reply::Seed { seed: "word1 word2".into() });
+    choose();
+    assert_eq!(ui.get_open_id(), "a");
+    let there = seed_asked(&ui);
+    // a click on the chosen row lets it go
+    choose();
+    choose();
+    assert_eq!(ui.get_open_id(), "a");
+    land_seed(&ui, &there, seed());
+    assert_eq!((ui.get_open_seed().as_str(), ui.get_seed_shown()), ("", false), "chosen again");
+
+    let there = seed_asked(&ui);
+    ui.set_screen(AppScreen::Settings);
+    land_seed(&ui, &there, seed());
+    assert_eq!(ui.get_open_seed(), "", "another screen");
+    ui.set_screen(AppScreen::Open);
+    land_seed(&ui, &there, seed());
+    assert_eq!(ui.get_open_seed(), "word1 word2");
+}
+
 #[cfg(feature = "live-preview")]
 #[test]
 fn every_button_keeps_its_label_at_the_largest_font() {
@@ -982,7 +1024,9 @@ fn the_mcp_tab_carries_its_own_read_only_key() {
             .expect("the revoke button renders")
     };
     let count = |label: &str| {
-        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).count()
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .filter(|e| e.type_name().is_some_and(|t| t == "Text"))
+            .count()
     };
     let revoked = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let seen = revoked.clone();

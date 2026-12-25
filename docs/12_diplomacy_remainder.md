@@ -12,5 +12,19 @@
 - An outside review of the DAO key is recommended; it is no condition for
   shipping.
 - Whether partners should be told of a pause or a switch-off.
-- A seat just restored can show `relink` for up to 40 s after a planned key
-  renewal; it must not advise ending the connection before it is level.
+- Store sync, both books, with very many records a peer lists and nobody
+  supplies. Neither loses a record that others hold and serve.
+  - The first catch-up ends only when every such record has used up its tries at
+    the same time, and each regains them after an hour. At 128 at once and 45
+    seconds each, about 10,000 are too many. Rule: what was asked in vain stays
+    so for the catch-up too.
+  - After a comparison, repeats start from the lowest hash. From about 400 on
+    the last ones may never be asked for again, also once somebody has them.
+    Rule: the one asked longest ago comes first.
+- What a seat takes for certain about contacts. Rules to reach:
+  - A share of an old key stays for as long as a link that no other seat has
+    heard of could still work.
+  - A question counts as asked only once its own frame was published, also over
+    a change of the transport and in the first catch-up.
+  - A question asked while the disk takes nothing does not count as asked.
+  - A failed frame voids only the question it carried.

@@ -353,7 +353,7 @@ fn the_export_dialog_issues_the_command_with_the_picked_path_and_the_proof_flag(
     let ui = AppWindow::new().expect("headless window");
     let cx = Ctx {
         rt: rt.handle().clone(),
-        wallet: w.clone(),
+        wallet: w.clone().into(),
         weak: ui.as_weak(),
         last_settings: Arc::new(Mutex::new(None)),
         chat_ui: Arc::new(Mutex::new(ChatUiState::default())),
@@ -1992,7 +1992,7 @@ fn dropping_a_tag_row_redraws_the_rows_that_stay() {
     g.invoke_nav_open(id);
 
     let shown = |ui: &AppWindow| -> Vec<String> {
-        i_slint_backend_testing::ElementHandle::find_by_element_id(ui, "AppField::input")
+        i_slint_backend_testing::ElementHandle::find_by_element_id(ui, "Editor::input")
             .filter_map(|e| e.accessible_value().map(|v| v.to_string()))
             .filter(|v| !v.is_empty())
             .collect()
@@ -2006,7 +2006,7 @@ fn dropping_a_tag_row_redraws_the_rows_that_stay() {
 
     // REAL typing into the first row: that is what kills the one-way
     // binding, and without it this test would pass either way
-    let field = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppField::input")
+    let field = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "Editor::input")
         .find(|e| e.accessible_value().is_some_and(|v| v == "berlin"))
         .expect("the first row renders");
     click(&ui, &field);
@@ -2838,7 +2838,7 @@ fn a_vote_over_unfetched_bytes_is_queued_and_fires_on_arrival() {
     let (model, last) = wire_wiki(&ui);
     let cx = Ctx {
         rt: rt.handle().clone(),
-        wallet: w.clone(),
+        wallet: w.clone().into(),
         weak: ui.as_weak(),
         last_settings: Arc::new(Mutex::new(None)),
         chat_ui: Arc::new(Mutex::new(ChatUiState::default())),

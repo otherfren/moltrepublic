@@ -429,6 +429,13 @@ fn of(ui: &AppWindow, ty: &str, label: &str) -> Vec<i_slint_backend_testing::Ele
         .collect()
 }
 
+/// The member takes a moment between two clicks.
+#[cfg(feature = "live-preview")]
+fn click(ui: &AppWindow, area: &i_slint_backend_testing::ElementHandle) {
+    targets_settled();
+    super::click(ui, area);
+}
+
 /// The AppButtons labelled `label`.
 #[cfg(feature = "live-preview")]
 fn buttons(ui: &AppWindow, label: &str) -> Vec<i_slint_backend_testing::ElementHandle> {
@@ -439,7 +446,10 @@ fn buttons(ui: &AppWindow, label: &str) -> Vec<i_slint_backend_testing::ElementH
 
 #[cfg(feature = "live-preview")]
 fn shown_text(ui: &AppWindow, text: &str) -> usize {
-    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text).filter(|e| e.size().width > 0.0).count()
+    // the text itself: a button or check carries the same label once more
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text)
+        .filter(|e| e.size().width > 0.0 && e.type_name().is_some_and(|t| t == "Text"))
+        .count()
 }
 
 #[cfg(feature = "live-preview")]
@@ -1096,8 +1106,7 @@ fn every_field_keeps_its_label() {
     for label in ["Title", "Details", "Acceptance criteria", "Out of scope", "Preconditions"] {
         assert_eq!(shown_text(&ui, label), 1, "{label} stays when filled");
     }
-    let handles = of(&ui, "Rectangle", "Waits for").len();
-    assert_eq!(shown_text(&ui, "Waits for"), handles + 1, "the cards' handles and the label");
+    assert_eq!(shown_text(&ui, "Waits for"), 1, "the label, beside the cards' handles");
 }
 
 /// The modal widens by its grip, never narrower than it opened.
@@ -1315,7 +1324,7 @@ impl Node {
     }
 
     fn ctx(&self, rt: &tokio::runtime::Runtime) -> Ctx {
-        Ctx { rt: rt.handle().clone(), wallet: self.w.clone(), weak: self.ui.as_weak(), last_settings: self.last.clone(), chat_ui: self.chat_ui.clone() }
+        Ctx { rt: rt.handle().clone(), wallet: self.w.clone().into(), weak: self.ui.as_weak(), last_settings: self.last.clone(), chat_ui: self.chat_ui.clone() }
     }
 
     fn nav(&self) -> Vec<String> {

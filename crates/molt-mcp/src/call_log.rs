@@ -42,6 +42,11 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("consulate_answer", "json"),
     ("consulate_send", "text"),
     ("consulate_send", "json"),
+    // what a partner DAO wrote or calls itself, or what may quote it
+    ("diplomacy_list", "search"),
+    ("diplomacy_message", "text"),
+    ("diplomacy_message", "json"),
+    ("diplomacy_contact_propose", "name"),
     ("approve", "note"),
     ("decline", "note"),
     ("withdraw", "note"),
@@ -59,17 +64,29 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("consulate_item", "text"),
     ("consulate_item", "json"),
     ("consulate_item", "versions"),
+    ("diplomacy_contacts", "external"),
+    ("diplomacy_contacts", "text"),
+    ("diplomacy_contacts", "json"),
+    ("diplomacy_contacts", "name"),
+    ("diplomacy_draft", "external"),
+    ("diplomacy_list", "external"),
+    ("diplomacy_list", "text"),
+    ("diplomacy_list", "json"),
+    ("diplomacy_message", "external"),
+    ("diplomacy_message", "text"),
+    ("diplomacy_message", "json"),
     ("ui_state", "chat_last"),
 ];
 
-/// A post or file for a request's thread or a card's, which may quote a client.
+/// A post or file for a request's thread or a card's, which may quote a client
+/// or a partner.
 fn may_quote(tool: &str, args: &Value) -> bool {
     let channel = args.get("channel");
     let at = |key: &str| channel.and_then(|c| c.get(key)).and_then(Value::as_str).unwrap_or_default();
     ["chat_send", "share_file"].contains(&tool) && (at("kind") == "patch" || at("name").trim_start().starts_with("request:"))
 }
 
-/// The chat rows the engine marks as being about a client's text go whole.
+/// The chat rows the engine marks as being about a text from outside go whole.
 fn drop_external_rows(v: &mut Value) {
     for row in v.get_mut("applied").and_then(Value::as_array_mut).into_iter().flatten() {
         if row.get("external") == Some(&Value::Bool(true)) {
@@ -94,6 +111,23 @@ fn drop_file_names(v: &mut Value, found: &mut Vec<String>) {
             o.values_mut().for_each(|c| drop_file_names(c, found));
         }
         Value::Array(a) => a.iter_mut().for_each(|c| drop_file_names(c, found)),
+        _ => {}
+    }
+}
+
+/// The name in a vote on a partner goes: it may be the partner's own word.
+fn drop_partner_names(v: &mut Value, found: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            if o.get("op").and_then(Value::as_str) == Some("contact") && o.contains_key("nonce") {
+                if let Some(name) = o.get_mut("name") {
+                    collect_strings(name, found);
+                    *name = Value::String(REDACTED.to_string());
+                }
+            }
+            o.values_mut().for_each(|c| drop_partner_names(c, found));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|c| drop_partner_names(c, found)),
         _ => {}
     }
 }
@@ -402,6 +436,12 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
         collect_strings(body, &mut found);
         *body = Value::String(REDACTED.to_string());
     }
+    // its own commands say what may be kept
+    let own = ["diplomacy", "consulate"].iter().any(|s| args.get("surface").and_then(Value::as_str) == Some(s));
+    if let (true, Some(payload)) = (tool == "propose" && own, args.get_mut("payload")) {
+        collect_strings(payload, &mut found);
+        *payload = Value::String(REDACTED.to_string());
+    }
     let def = crate::tools().into_iter().find(|t| t.name == tool);
     // whoever steers the checker could write a text into any of it, and digest
     // and length let a guess at a withheld text be tried
@@ -447,6 +487,7 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
                 let reply = v.get("reply").and_then(Value::as_str).unwrap_or_default().to_string();
                 drop_external_rows(&mut v);
                 drop_file_names(&mut v, &mut found);
+                drop_partner_names(&mut v, &mut found);
                 redact_answer(&reply, &mut v, &mut found);
                 serde_json::to_string(&v).unwrap_or_default()
             }

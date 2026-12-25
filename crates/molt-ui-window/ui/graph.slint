@@ -3,6 +3,7 @@
 // Generic pieces of a 2D graph canvas (docs_archive/robo_scrum/board_graph.md, S0): no
 // board semantics here. Every coordinate is in the canvas viewport.
 
+import { Press } from "components.slint";
 import { Theme } from "theme.slint";
 
 // One axis-parallel stroke from (x0, y0) to (x1, y1).
@@ -201,10 +202,11 @@ export component DragCard inherits Rectangle {
             GraphDrag.key = "";
         }
     }
-    ta := TouchArea {
+    ta := Press {
+        target: root.key;
         mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
         clicked => {
-            if (!root.drag-was) {
+            if (!root.drag-was && self.same()) {
                 root.clicked(root.key);
             }
             root.drag-was = false;
@@ -231,7 +233,7 @@ export component DragCard inherits Rectangle {
                 root.drag-moved(root.drag-key, root.x + self.mouse-x, root.y + self.mouse-y);
             }
         }
-        pointer-event(ev) => {
+        pointer(ev) => {
             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                 root.drag-was = false;
             }

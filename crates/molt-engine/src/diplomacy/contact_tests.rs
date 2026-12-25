@@ -160,20 +160,24 @@ pub(super) fn said(parcel: &Parcel) -> Vec<Statement> {
 /// `b` takes `a`'s link and both decide.
 pub(super) fn connected() -> (Dao, Dao) {
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    connect(&mut a, &mut b);
+    (a, b)
+}
+
+pub(super) fn connect(a: &mut Dao, b: &mut Dao) {
     let link = a.link();
     let draft = b.import(&link);
     let vote = b.propose(&draft);
     b.decide(vote);
     b.pass(120);
-    a.hear(&mut b);
+    a.hear(b);
     let draft = a.view().drafts.remove(0);
     let vote = a.propose(&draft);
     a.decide(vote);
     a.pass(120);
-    b.hear(&mut a);
+    b.hear(a);
     b.pass(120);
-    a.hear(&mut b);
-    (a, b)
+    a.hear(b);
 }
 
 #[test]
@@ -806,7 +810,8 @@ fn the_old_share_goes_with_the_last_handover() {
         let record = a.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2);
         let record = record.expect("put up").payload.clone();
         a.decide(record);
-        a.pass(60);
+        // the others list what they hold
+        a.pass(1_000);
         let old = usize::from(partner);
         assert_eq!(a.d.held(), [1 + old; 3]);
         if let Some(c) = a.view().contacts.first().map(|c| c.peer.clone()) {
@@ -815,7 +820,7 @@ fn the_old_share_goes_with_the_last_handover() {
             // the partner may still get the notice, with the key it knows
             assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3]);
             a.d.now += 31 * 86_400;
-            a.pass(120);
+            a.pass(1_000);
             // whatever else of the partner has left the store
             for _ in 0..2 {
                 assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);
@@ -954,6 +959,7 @@ async fn two_daos_connect_over_a_relay() {
     let (x, y) = (tmp.path().join("a"), tmp.path().join("b"));
     let (a, b) = tokio::join!(with_key(&x, &url, &ADA, "Ada"), with_key(&y, &url, &BEN, "Ben"));
     let Reply::DiplomacyLink { link } = a[2].execute(Command::DiplomacyLinkCreate).await.expect("a link") else { panic!() };
+    assert_eq!(super::link_fingerprint(&link), contacts(&a[0]).await.own_fingerprint);
     let Reply::DiplomacyDraft(draft) = b[0].execute(Command::DiplomacyLinkImport { link }).await.expect("a draft") else { panic!() };
     decide(&b, *draft).await;
     common::eventually("the draft at the inviting DAO", 300, || async { !contacts(&a[0]).await.drafts.is_empty() }).await;

@@ -806,7 +806,12 @@ impl State {
         let ChainChange::BranchChosen { base_height, base_hash, tip_height, tip_hash, .. } = &change else {
             return;
         };
-        let probe = ChainBlock { height: tip_height + 1, prev: tip_hash.clone(), change: change.clone(), sigs: Vec::new() };
+        // a peer's number: no block follows the last height
+        let Some(height) = tip_height.checked_add(1) else {
+            tracing::warn!(id, %by, error = "tip height", "branch=card_refused");
+            return;
+        };
+        let probe = ChainBlock { height, prev: tip_hash.clone(), change: change.clone(), sigs: Vec::new() };
         // a fork point this chain does not hold is no choice it can judge
         if let Err(e) = check_shape(&probe).and_then(|()| {
             if self.holds_block(*base_height, base_hash) { Ok(()) } else { Err("base not held here".to_string()) }

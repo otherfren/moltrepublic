@@ -10,3 +10,5 @@ The executed plan:
 - Diplomacy (S9): a partner DAO's texts pass the same check. Verdict, digest and
   the two checker tools already carry a store (`consulate` | `diplomacy`); the
   gate, the queue and the window's release for the diplomacy store are missing.
+  The gate has to cover `diplomacy_contacts` too: it shows each partner's last
+  message.

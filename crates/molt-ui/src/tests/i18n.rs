@@ -352,8 +352,8 @@ fn diplomacy_refusals_render_in_german() {
         views.map(|(k, en)| super::view_label(lang, k, en)).collect::<Vec<_>>()
     };
     assert_eq!(super::surface_name(1, molt_core::Surface::Diplomacy), "Diplomatie");
-    assert_eq!(names(1), ["Eingang", "Ausgang", "Vorschläge", "Adressbuch"]);
-    assert_eq!(names(0), ["Inbox", "Outbox", "Proposals", "Contacts"]);
+    assert_eq!(names(1), ["Eingang", "Ausgang", "Gespräche", "Vorschläge", "Adressbuch"]);
+    assert_eq!(names(0), ["Inbox", "Outbox", "Conversations", "Proposals", "Contacts"]);
 }
 
 /// Every purse refusal has a German arm; English stays the MCP text but

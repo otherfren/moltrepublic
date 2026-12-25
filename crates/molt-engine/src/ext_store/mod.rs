@@ -98,6 +98,10 @@ pub(crate) trait Rules: Sized + 'static {
     fn place(st: &State, o: &mut Open<Self>, rec: &Self::Rec, now: u64, local: bool) -> Verdict;
     /// After the roots were judged.
     fn swept(_: &State, _: &mut Open<Self>, _: u64) {}
+    /// Nothing is asked for while blocks may be missing here.
+    fn chain_waits(st: &State, _: &Open<Self>) -> bool {
+        st.chain_behind()
+    }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
         false
@@ -274,6 +278,13 @@ impl<B: Rules> Open<B> {
         }
     }
 
+    /// This seat was away: what it heard before says nothing of now, and it
+    /// asks what it missed.
+    pub(crate) fn forget_heard(&mut self) {
+        (self.summary_due, self.again) = (0, AGAIN);
+        self.heard.clear();
+    }
+
     pub(crate) fn take_news(&mut self) -> BTreeSet<Hash> {
         std::mem::take(&mut self.news)
     }
@@ -374,6 +385,13 @@ pub(crate) struct ExtRuntime<B: Rules = Consulate> {
     pub(crate) congested: bool,
 }
 
+impl<B: Rules> ExtRuntime<B> {
+    /// It is open, or the next beat opens it: no try failed.
+    pub(crate) fn may_open(&self) -> bool {
+        self.open.is_some() || self.retry_at == 0
+    }
+}
+
 impl<B: Rules> Default for ExtRuntime<B> {
     fn default() -> Self {
         Self {
@@ -422,6 +440,23 @@ impl State {
             return secs;
         }
         self.ext.started.map_or(0, |at| at.elapsed().as_secs())
+    }
+
+    /// Whether the store holds what enough others listed since this seat
+    /// started or was away, and could take it; `None`: it kept not all that
+    /// came. Stricter than `synced`, which stays set for good.
+    pub(crate) fn ext_compared<B: Rules>(&self, o: &Open<B>) -> Option<bool> {
+        self.ext_compared_since(o, &BTreeMap::new())
+    }
+
+    /// The same of lists newer than those in `since` alone.
+    pub(crate) fn ext_compared_since<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>) -> Option<bool> {
+        let need = self.threshold().min(self.roster().len().saturating_sub(1));
+        let (done, short) = o.sync.compared(o.heard.iter().filter(|m| o.sync.listed_since(m, since)), |id, from| o.full.contains_key(&(*id, from.to_string())));
+        if !o.shelf.meta.synced || o.write_failed || done + short < need {
+            return Some(false);
+        }
+        (done >= need).then_some(true)
     }
 
     /// The store is open and holds what the others listed.
@@ -738,6 +773,7 @@ impl State {
                 // nobody else tells of what was lost
                 o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now));
             }
+            o.sync.unheard(now);
             o.failed = failed;
         }
         if now < o.paced_at {
@@ -803,6 +839,8 @@ impl State {
             if sent {
                 o.tx.pop_front();
                 o.sent_at = now;
+            } else {
+                o.sync.unheard(now);
             }
             sent
         })
@@ -841,7 +879,7 @@ impl State {
 
     fn ext_next_want<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         // keys and epochs come with the chain
-        if self.chain_behind() {
+        if B::chain_waits(self, o) {
             return false;
         }
         let shelf = &o.shelf;
@@ -958,10 +996,16 @@ impl State {
                 Err(_) => o.note(now, from, "form"),
             },
             Accepted::Summary { gen, rows, .. } => {
-                o.heard.insert(from.to_string());
+                let news = o.sync.is_news(from, gen);
                 let (shelf, refused) = (&o.shelf, &o.refused);
                 let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
                 let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine::<B>(shelf, refused, id));
+                // an older one took the place of the one compared
+                match differs {
+                    Some(_) if news => drop(o.heard.insert(from.to_string())),
+                    Some(_) => drop(o.heard.remove(from)),
+                    None => {}
+                }
                 if shelf.meta.synced && shelf.meta.unheard.contains(from) {
                     Self::ext_give_up(o, from);
                 }
@@ -992,6 +1036,7 @@ impl State {
     /// waited for it.
     fn ext_take<B: Rules>(&self, o: &mut Open<B>, w: Waits<B::Rec>, now: u64, local: bool) -> Verdict {
         if o.write_failed && !local {
+            o.sync.turned_away(&w.root);
             return Verdict::No("disk");
         }
         let opens = o.shelf.root(&w.root).is_none();
@@ -1016,6 +1061,7 @@ impl State {
             Verdict::No(why) => o.note(now, &w.from, why),
             Verdict::Full(why) => {
                 o.note(now, &w.from, why);
+                o.sync.turned_away(&w.root);
                 if opens {
                     // its other half need not wait
                     o.waiting.list.retain(|x| x.root != w.root || x.from != w.from);

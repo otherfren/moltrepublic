@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What the Consulate and Diplomacy panes share.
+
+import { Theme, Strings, ProgressStep } from "theme.slint";
+import { AppButton, ScrollHint, CodeBlock, GripKeys, Sight } from "components.slint";
+import { HiddenNote } from "parts.slint";
+
+export global Tone {
+    pure public function of(t: int) -> color {
+        return t == 1 ? Theme.warn : t == 2 ? Theme.accent : t == 3 ? Theme.good : t == 4 ? Theme.bad : Theme.faint;
+    }
+}
+
+// A scrolling body whose position lives in the global: it survives the pane.
+export component Kept inherits Rectangle {
+    in-out property <length> at;
+    in property <length> pad: 0px;
+    in property <length> gap: 0px;
+    clip: true;
+    fl := Flickable {
+        width: 100%;
+        height: 100%;
+        viewport-width: self.width;
+        viewport-height: body.preferred-height;
+        viewport-y <=> root.at;
+        body := VerticalLayout {
+            padding: root.pad;
+            spacing: root.gap;
+            alignment: start;
+            @children
+        }
+    }
+    Sight { }
+    ScrollHint {
+        x: parent.width - 7px;
+        view-h: fl.height;
+        content-h: fl.viewport-height;
+        scroll-y: fl.viewport-y;
+    }
+}
+
+export component Banner inherits Text {
+    color: Theme.warn;
+    font-size: Theme.fs-body;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+// A text and its JSON, one above the other.
+export component Content inherits VerticalLayout {
+    in property <string> text;
+    in property <string> json;
+    in property <bool> hidden; // they hold characters not shown
+    spacing: 8px;
+    alignment: start;
+    if root.text != "": Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+    if root.json != "": CodeBlock { text: root.json; }
+    if root.hidden: HiddenNote { }
+}
+
+export component Labeled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.fs-cap;
+    }
+    @children
+}
+
+// What stands where there is nothing: why, and the way on if there is one.
+export component EmptyView inherits VerticalLayout {
+    in property <string> text;
+    in property <string> action;
+    callback acted();
+    padding: 12px;
+    spacing: 8px;
+    alignment: start;
+    Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+    if root.action != "": HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: root.action;
+            target: root.action;
+            clicked => { root.acted(); }
+        }
+    }
+}
+
+// The edge between two parts, moved by the mouse or the arrow keys.
+export component Grip inherits Rectangle {
+    in property <bool> upright; // it moves sideways
+    in property <float> share; // where it stands, 0..1
+    callback shift(length);
+    Rectangle {
+        width: root.upright ? 4px : 40px;
+        height: root.upright ? 40px : 4px;
+        border-radius: Theme.win95 ? 0px : 2px;
+        background: ta.pressed || ta.has-hover ? Theme.accent : Theme.line;
+    }
+    GripKeys {
+        share: root.share;
+        moved(by) => { root.shift(by); }
+    }
+    ta := TouchArea {
+        mouse-cursor: root.upright ? col-resize : row-resize;
+        // the grip moves with the edge, so the drift settles to zero
+        moved => { root.shift(root.upright ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y); }
+    }
+}
+
+// How far an entry is: a sign and a word per step, never the colour alone.
+export component Progress inherits HorizontalLayout {
+    in property <[ProgressStep]> steps;
+    pure function said(s: int) -> string {
+        return s == 2 ? Strings.cm-step-done : s == 1 ? Strings.cm-step-now : s == 3 ? Strings.cm-step-ended : Strings.cm-step-next;
+    }
+    pure function ink(s: int) -> color {
+        return s == 2 ? Theme.good : s == 1 ? Theme.accent : s == 3 ? Theme.bad : Theme.faint;
+    }
+    spacing: 4px;
+    alignment: start;
+    for s[i] in root.steps: HorizontalLayout {
+        spacing: 4px;
+        if i > 0: Text {
+            text: "→";
+            color: Theme.faint;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: (s.stand == 2 ? "✓ " : s.stand == 1 ? "● " : s.stand == 3 ? "✕ " : "○ ") + s.label;
+            color: root.ink(s.stand);
+            font-size: Theme.fs-cap;
+            font-weight: s.stand == 1 ? 700 : 400;
+            vertical-alignment: center;
+            accessible-label: s.label + ": " + root.said(s.stand);
+        }
+    }
+}

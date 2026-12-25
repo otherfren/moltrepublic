@@ -341,6 +341,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
             None => format!("Einstellungen: {t}"),
         },
         E::UnknownWorkspace(w) => format!("Unbekannter Workspace `{w}`"),
+        E::OtherWorkspace => "Eine andere Republik ist offen".to_string(),
         E::WorkspaceBusy(t) => format!("Workspace ist belegt: {t}"),
         E::WorkspaceEncrypted(w) => format!("Workspace `{w}` ist versiegelt - erst entsiegeln"),
         E::Storage(t) => format!("Speicher: {t}"),
@@ -412,6 +413,10 @@ fn handle_err_de(t: &str) -> &str {
 /// rendering (E2). Reads the language off the window, so it must run on
 /// the UI thread.
 pub(crate) fn error_toast(ui: &AppWindow, e: &molt_core::MoltError) -> slint::SharedString {
+    if matches!(e, molt_core::MoltError::OtherWorkspace) {
+        // the window shows a republic that is not open any more
+        ui.global::<crate::WikiState>().invoke_republic_moved();
+    }
     format!("⚠ {}", localize_error(ui.get_lang_index(), e)).into()
 }
 
@@ -1542,6 +1547,7 @@ lexicon! {
     ow_seed_note: "Every secret key of this workspace is derived deterministically from this seed. Never share it.", "Alle geheimen Schlüssel dieses Workspace werden deterministisch aus diesem Seed abgeleitet. Niemals weitergeben.";
     ow_copy: "Copy", "Kopieren";
     ow_hold_tip: "Hold to reveal", "Halten zum Anzeigen";
+    toast_republic_changed: "Another republic is open now - unfinished text discarded", "Eine andere Republik ist offen - angefangener Text verworfen";
     toast_copied: "Copied to clipboard", "In die Zwischenablage kopiert";
     del_ws_title: "Delete workspace?", "Workspace löschen?";
     del_ws_body: "This moves the republic's folder into the trash on this device - recoverable for 30 days, then purged. Type its name to confirm.", "Dies verschiebt den Ordner der Republik in den Papierkorb dieses Geräts - 30 Tage wiederherstellbar, danach entfernt. Tippe zur Bestätigung ihren Namen aus.";
@@ -1918,6 +1924,8 @@ lexicon! {
     dm_title: "Delete message?", "Nachricht löschen?";
     dm_body: "The text disappears for everyone and only a deletion notice remains - a replicated tombstone addressed by message id, kept in the event log.", "Der Text verschwindet für alle, nur ein Lösch-Hinweis bleibt - ein replizierter Tombstone, per Nachrichten-ID adressiert und im Event-Log gehalten.";
     dm_confirm: "Delete", "Löschen";
+    grip: "Divider", "Trennlinie";
+    nav_fold: "Sidebar", "Seitenleiste";
     mv_close_ws: "Close workspace", "Workspace schließen";
     close_ws_title: "Close workspace?", "Workspace schließen?";
     close_ws_body: "You'll return to the start screen. Closing cleanly persists the group and transport state, so reopening resumes the live mesh where you left off.", "Du kehrst zum Startbildschirm zurück. Ein sauberes Schließen sichert den Gruppen- und Transport-Zustand, sodass das erneute Öffnen das Live-Mesh dort fortsetzt, wo du aufgehört hast.";
@@ -2361,7 +2369,7 @@ lexicon! {
     cs_incoming: "Incoming", "Eingehend";
     cs_outgoing: "Outgoing", "Ausgehend";
     cs_my_vote: "My vote missing", "Meine Stimme fehlt";
-    cs_new_message: "New message", "Neue Nachricht";
+    cs_new_message: "Propose message", "Nachricht vorschlagen";
     cs_col_received: "Received", "Eingang";
     cs_col_text: "Request", "Anfrage";
     cs_col_key: "Key", "Schlüssel";
@@ -2383,28 +2391,29 @@ lexicon! {
     cs_unseen: "Hidden from agents", "Für Agenten verborgen";
     cs_unseen_note: "agents do not see it", "Agenten sehen ihn nicht";
     cs_check_again: "Check again", "Erneut prüfen";
-    cs_release_btn: "Release", "Freigeben";
-    cs_release_title: "Release this text for agents?", "Diesen Text für Agenten freigeben?";
+    cs_release_btn: "Release for my agent", "Für meinen Agenten freigeben";
+    cs_release_title: "Release this text for my agent?", "Diesen Text für meinen Agenten freigeben?";
     cs_release_body: "It holds for this seat's agent only. The check did not let the text pass.", "Das gilt nur für den Agenten dieses Sitzes. Die Prüfung hat den Text nicht durchgelassen.";
-    cs_ck_waiting: "Check: waiting", "Prüfung: wartet";
-    cs_ck_ok: "Check: OK", "Prüfung: OK";
+    cs_seen_note: "agents see it", "Agenten sehen ihn";
+    cs_ck_off: "Check is off", "Prüfung ist aus";
+    cs_ck_waiting: "Check pending", "Prüfung steht aus";
+    cs_ck_ok: "Automatic check passed", "Automatische Prüfung bestanden";
     cs_ck_rejected: "Check: rejected", "Prüfung: abgelehnt";
     cs_ck_failed: "Check: failed", "Prüfung: fehlgeschlagen";
-    cs_ck_stopped: "Check: failed three times", "Prüfung: dreimal fehlgeschlagen";
+    cs_ck_stopped: "Check: failed three times, no more tries", "Prüfung: dreimal fehlgeschlagen, kein weiterer Versuch";
     cs_ck_unchecked: "Not checked", "Nicht geprüft";
     cs_ck_not_set_up: "Check: not set up", "Prüfung: nicht eingerichtet";
-    cs_ck_released: "Released by this seat", "Von diesem Sitz freigegeben";
+    cs_ck_released: "Released for this seat's agent", "Für den Agenten dieses Sitzes freigegeben";
     cs_released: "Released for this seat's agent", "Für den Agenten dieses Sitzes freigegeben";
     cs_asked_again: "Will be checked again", "Wird erneut geprüft";
     cs_revised: "Answer taken back", "Antwort zurückgenommen";
     cs_unsynced: "Not synchronised - voting paused", "Nicht synchron - Abstimmung ruht";
     cs_paused: "Paused", "Pausiert";
     cs_paused_note: "Paused - no new requests, nothing leaves", "Pausiert - keine neuen Anfragen, nichts geht hinaus";
-    cs_unreachable: "Threshold unreachable", "Schwelle nicht erreichbar";
     cs_loading: "Content still loading", "Inhalt lädt noch";
     cs_expired: "Expired", "Abgelaufen";
     cs_left: "No longer in this filter: {}", "Nicht mehr im Filter: {}";
-    cs_outside: "From outside - not verified", "Von außen - ungeprüft";
+    cs_outside: "External content", "Externer Inhalt";
     cs_via: "came in through", "eingegangen über";
     cs_request: "Request", "Anfrage";
     cs_message: "Message", "Nachricht";
@@ -2416,8 +2425,8 @@ lexicon! {
     cs_sees: "The client sees", "Der Client sieht";
     cs_propose_answer: "Propose answer", "Antwort vorschlagen";
     cs_propose_approach: "Propose approach", "Vorgehen vorschlagen";
-    cs_discard: "Discard request", "Anfrage verwerfen";
-    cs_follow_up: "Follow-up", "Nachtrag";
+    cs_discard: "Propose discarding", "Verwerfen vorschlagen";
+    cs_follow_up: "Propose follow-up", "Nachtrag vorschlagen";
     cs_text: "Text", "Text";
     cs_json: "JSON (optional)", "JSON (optional)";
     cs_about: "Refers to {}", "Bezug: {}";
@@ -2431,6 +2440,56 @@ lexicon! {
     cs_h_chain: "chain not settled", "Kette nicht geklärt";
     cs_back: "Back to list", "Zurück zur Liste";
     cs_pick: "Choose an entry", "Eintrag wählen";
+    cs_choose: "Choose a request or message", "Anfrage oder Nachricht auswählen";
+    cs_all: "All", "Alle";
+    cs_mine: "For me", "Für mich";
+    cs_closed: "Closed", "Abgeschlossen";
+    cs_to_check: "Check needed", "Prüfung nötig";
+    cs_unanswered: "No answer proposed", "Ohne Antwortvorschlag";
+    cs_owed: "Your vote is missing: {}", "Deine Stimme fehlt: {}";
+    cs_show: "Show", "Anzeigen";
+    cs_online: "{a} seats online, {b} needed", "{a} Sitze online, {b} benötigt";
+    cs_p_received: "Received", "Eingang";
+    cs_p_decision: "Decision", "Beschluss";
+    cs_p_release: "Release", "Freigabe";
+    cs_p_pickup: "Pickup", "Abholung";
+    cs_v_rejected: "Not accepted", "Nicht angenommen";
+    cs_v_no_vote: "No vote", "Keine Abstimmung";
+    cs_compare: "Compare", "Vergleichen";
+    cs_compare_end: "End comparison", "Vergleich beenden";
+    cs_same: "No difference", "Kein Unterschied";
+    cs_cut: "Too long to compare in full", "Zu lang für einen vollständigen Vergleich";
+    cs_differ_json: "JSON", "JSON";
+    cs_more: "More actions", "Weitere Aktionen";
+    cs_requests_of: "Show requests", "Anfragen anzeigen";
+    cs_jump_back: "Previous view", "Vorherige Ansicht";
+    cs_valid: "Valid", "Gültig";
+    cs_way: "Direction", "Richtung";
+    cs_not_found: "Not in the current results: {}", "Nicht in den aktuellen Treffern: {}";
+    cs_ck_unknown: "Check not known - counts as hidden from agents", "Prüfung nicht bekannt - gilt als für Agenten verborgen";
+    cs_secret_waits: "A new API key waits in the republic it belongs to", "Ein neuer API-Key wartet in seiner Republik";
+    cs_changed: "Changed meanwhile - nothing was sent", "Inzwischen geändert - nichts gesendet";
+    cs_none_mine: "Nothing needs you right now", "Aktuell ist keine Aktion von dir nötig";
+    cs_none_closed: "Nothing is closed yet", "Noch nichts abgeschlossen";
+    cs_none_key: "No usable API key - no client can write", "Kein nutzbarer API-Schlüssel - kein Client kann schreiben";
+    cs_none_yet: "No requests have come in yet", "Noch keine Anfragen eingegangen";
+    cs_manage_keys: "Manage API keys", "API-Schlüssel verwalten";
+    cs_no_send_key: "No usable API key", "Kein nutzbarer API-Schlüssel";
+    // both features (communication.slint)
+    cm_loading: "Loading", "Wird geladen";
+    cm_failed: "Could not be read", "Abruf fehlgeschlagen";
+    cm_stale: "Not up to date - reading failed", "Nicht aktuell - Abruf fehlgeschlagen";
+    cm_retry: "Try again", "Erneut versuchen";
+    cm_behind: "Still catching up - entries can be missing", "Wird noch abgeglichen - Einträge können fehlen";
+    cm_no_hits: "No matches", "Keine Treffer";
+    cm_reset: "Reset filters", "Filter zurücksetzen";
+    cm_step_done: "done", "erledigt";
+    cm_step_now: "now", "jetzt";
+    cm_step_next: "to come", "steht aus";
+    cm_step_ended: "ended", "beendet";
+    cm_more_hints: "more", "weitere";
+    cm_less_hints: "Fewer", "Weniger";
+    cm_propose: "Propose to the DAO", "Der DAO vorschlagen";
     cs_open_request: "Open request", "Anfrage öffnen";
     cs_open_of: "{a} of {b} open", "{a} von {b} offen";
     cs_new_key: "New key", "Neuer Schlüssel";
@@ -2440,9 +2499,11 @@ lexicon! {
     cs_l_min: "Requests per minute", "Anfragen je Minute";
     cs_l_hour: "Requests per hour", "Anfragen je Stunde";
     cs_l_polls: "Polls per minute", "Abfragen je Minute";
+    cs_limits_line: "{o} open, {b} each · {m} per minute, {h} per hour · {p} polls per minute", "{o} offen, je {b} · {m} pro Minute, {h} pro Stunde · {p} Abfragen pro Minute";
+    cs_keep_line: "closed requests stay {} h", "geschlossene Anfragen bleiben {} h";
     cs_dao_default: "DAO default", "DAO-Standard";
     cs_own: "own value", "eigener Wert";
-    cs_stopped: "Stopped on this seat", "Auf diesem Sitz gesperrt";
+    cs_stopped: "Revocation up for a vote - stopped on this seat", "Sperrung in Abstimmung - auf diesem Sitz schon gesperrt";
     cs_overlap: "Old key works until {}", "Alter Schlüssel gilt bis {}";
     cs_reveal: "Show key", "Schlüssel anzeigen";
     cs_once: "Shown once - copy it now", "Nur einmal sichtbar - jetzt kopieren";
@@ -2457,9 +2518,9 @@ lexicon! {
     cs_keep_hours: "Keep closed requests (hours)", "Geschlossene Anfragen behalten (Stunden)";
     cs_bad_number: "Not a valid number", "Keine gültige Zahl";
     cs_no_keys: "No API keys yet", "Noch keine API-Schlüssel";
-    cs_revoked_n: "{} revoked", "{} gesperrt";
-    cs_pause: "Pause", "Pausieren";
-    cs_resume: "Resume", "Fortsetzen";
+    cs_revoked_n: "Revoked for good: {}", "Endgültig gesperrt: {}";
+    cs_pause: "Propose pause", "Pause vorschlagen";
+    cs_resume: "Propose resuming", "Fortsetzen vorschlagen";
     cs_off_short: "Switch off", "Abschalten";
     cs_off: "Switch off - discards open requests", "Abschalten - verwirft offene Anfragen";
     cs_switch_on: "Switch on", "Einschalten";
@@ -2478,7 +2539,7 @@ lexicon! {
     cs_n_secret: "New secret - the old one works for {} h", "Neues Geheimnis - das alte gilt noch {} h";
     // Diplomacy
     feat_diplomacy: "Diplomacy", "Diplomatie";
-    dp_new_message: "New message", "Neue Nachricht";
+    dp_new_message: "Propose message", "Nachricht vorschlagen";
     dp_reply: "Propose reply", "Antwort vorschlagen";
     dp_hidden_chars: "Contains invisible characters not shown here", "Enthält unsichtbare Zeichen, die hier fehlen";
     dp_other_reply: "Another reply is already approved", "Eine andere Antwort ist schon angenommen";
@@ -2494,7 +2555,7 @@ lexicon! {
     dp_ours: "Ours", "Von uns";
     dp_st_received: "Received", "Empfangen";
     dp_st_settling: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
-    dp_st_signing: "Waiting for signers - {a} of {b} online", "Wartet auf Unterzeichner - {a} von {b} online";
+    dp_st_signing: "Waiting for signers - {a} online, {b} needed", "Wartet auf Unterzeichner - {a} online, {b} nötig";
     dp_st_sending: "Sending", "Wird zugestellt";
     dp_st_unconfirmed: "Unconfirmed since {}", "Unbestätigt seit {}";
     dp_st_delivered: "Delivered", "Zugestellt";
@@ -2534,7 +2595,7 @@ lexicon! {
     dp_show_original: "Show original", "Original zeigen";
     dp_history: "History", "Verlauf";
     dp_history_with: "History with {}", "Verlauf mit {}";
-    dp_take_back: "Take back", "Zurücknehmen";
+    dp_take_back: "Propose taking back", "Rücknahme vorschlagen";
     dp_paused: "Paused - nothing is sent", "Pausiert - nichts wird gesendet";
     dp_gone: "No longer here", "Nicht mehr hier";
     dp_waits_final: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
@@ -2544,6 +2605,9 @@ lexicon! {
     dp_link_new: "Create link - works once", "Link erstellen - gilt einmal";
     dp_link_import: "Import link", "Link einlesen";
     dp_link_title: "Invitation link", "Einladungslink";
+    dp_link_renewed: "Our key was renewed - this number belongs to the link", "Unser Schlüssel wurde erneuert - diese Nummer gehört zum Link";
+    dp_link_elsewhere: "Invitation link ready in the other DAO - open it there", "Einladungslink liegt in der anderen DAO bereit - dort öffnen";
+    dp_link_imported: "Link imported", "Link importiert";
     dp_link_paste: "Link from the partner", "Link des Partners";
     dp_links_open: "Open links: {}", "Offene Links: {}";
     dp_no_partners: "No partners yet", "Noch keine Partner";
@@ -2638,4 +2702,65 @@ lexicon! {
     dp_t_purge: "Delete the history with {}", "Verlauf mit {} löschen";
     dp_n_new_key: "New key of a known partner", "Neuer Schlüssel eines bekannten Partners";
     dp_n_unsent: "Unsent messages are cancelled", "Nicht gesendete Nachrichten werden abgebrochen";
+    dp_step_key: "DAO key", "DAO-Schlüssel";
+    dp_step_card: "Signed contact card", "Signierte Kontaktkarte";
+    dp_step_partner: "First active partner", "Erster aktiver Partner";
+    dp_step_done: "Done", "Erledigt";
+    dp_step_next: "Next", "Als Nächstes";
+    dp_step_later: "Later", "Später";
+    dp_step_voting: "Vote is open", "Abstimmung läuft";
+    dp_step_card_note: "The seats sign it by themselves - {a} online, {b} needed", "Die Sitze signieren sie von selbst - {a} online, {b} nötig";
+    dp_step_draft: "Compare the number and propose: {}", "Nummer vergleichen und vorschlagen: {}";
+    dp_step_link: "Create a link or import the partner's", "Link erstellen oder den des Partners einlesen";
+    dp_to_vote: "To the vote", "Zur Abstimmung";
+    dp_progress: "Show progress", "Fortschritt zeigen";
+    dp_show_partner: "Show partner", "Partner zeigen";
+    dp_profile_set: "Set profile", "Profil festlegen";
+    dp_sec_identity: "Identity and connection", "Identität und Verbindung";
+    dp_sec_admin: "Administration", "Verwaltung";
+    dp_fp_before: "Number of its previous key", "Nummer seines bisherigen Schlüssels";
+    dp_fp_new_of: "Number of its new key ({a} of {b})", "Nummer seines neuen Schlüssels ({a} von {b})";
+    dp_fp_changed: "Its numbers changed - ask the partner again", "Seine Nummern haben sich geändert - den Partner neu fragen";
+    dp_fp_fits: "Matches the partner's key", "Stimmt mit dem Schlüssel des Partners überein";
+    dp_fp_is_before: "That is the number of its previous key", "Das ist die Nummer seines bisherigen Schlüssels";
+    dp_fp_is_ours: "That is our own number", "Das ist unsere eigene Nummer";
+    dp_fp_wrong: "Matches no number of this partner", "Stimmt mit keiner Nummer dieses Partners überein";
+    dp_changed: "Changed meanwhile - nothing proposed", "Inzwischen geändert - nichts vorgeschlagen";
+    dp_look_again: "Changed meanwhile - check it again", "Inzwischen geändert - neu prüfen";
+    dp_sg_vote: "Vote", "Abstimmung";
+    dp_sg_final: "Final", "Endgültig";
+    dp_sg_signed: "Signed", "Unterzeichnet";
+    dp_sg_sent: "Sent", "Übermittelt";
+    dp_sg_now: "Now", "Jetzt";
+    dp_sg_stopped: "Stopped", "Angehalten";
+    dp_nx_final: "Goes out by itself once the decision is final", "Geht von selbst hinaus, sobald der Beschluss endgültig ist";
+    dp_nx_sign: "Is signed by itself", "Wird von selbst unterzeichnet";
+    dp_nx_seats: "Goes on once enough seats are online", "Geht weiter, sobald genug Sitze online sind";
+    dp_nx_sending: "Sent again until the partner confirms it", "Wird wiederholt, bis der Partner bestätigt";
+    dp_nx_held: "Goes on once Diplomacy is resumed", "Geht weiter, sobald Diplomatie fortgesetzt wird";
+    dp_nx_cancelled: "Is not sent any more", "Wird nicht mehr gesendet";
+    dp_more_hints: "More reasons: {}", "Weitere Gründe: {}";
+    dp_fewer_hints: "Fewer", "Weniger";
+    dp_c_checking: "Connection is being checked", "Verbindung wird überprüft";
+    dp_c_unsure: "Connection uncertain", "Verbindung unklar";
+    dp_c_unsure_why: "This seat cannot tell whether the connection still works.", "Dieser Sitz kann nicht sagen, ob die Verbindung noch funktioniert.";
+    dp_check_conn: "Check connection", "Verbindung prüfen";
+    dp_check_body: "The partner does not know our new key: nothing reaches it. This proposes to end the connection. Unsent messages are cancelled. Then connect anew with a new link.", "Der Partner kennt unseren neuen Schlüssel nicht: nichts erreicht ihn. Das schlägt vor, die Verbindung zu beenden. Nicht gesendete Nachrichten werden abgebrochen. Danach mit neuem Link neu verbinden.";
+    dp_end_propose: "Propose to end it", "Trennung vorschlagen";
+    dp_anew: "Connect anew with a new link", "Mit neuem Link neu verbinden";
+    dp_to_mails: "Messages", "Nachrichten";
+    dp_to_partners: "Partners", "Partner";
+    dp_link_copy: "Copy link", "Link kopieren";
+    dp_none_got: "No message received yet", "Noch keine Nachricht eingegangen";
+    dp_none_sent: "No message sent yet", "Noch keine Nachricht gesendet";
+    dp_no_talk: "No messages here", "Keine Nachrichten hier";
+    dp_no_active: "No active partner", "Kein aktiver Partner";
+    dp_to_book: "Open address book", "Adressbuch öffnen";
+    dp_pick: "Choose a message", "Nachricht wählen";
+    dp_pick_partner: "Choose a partner", "Partner wählen";
+    dp_json_apart: "This partner has a JSON draft - the new one waits under \"Choose a partner\"", "Für diesen Partner gibt es schon einen JSON-Entwurf - der neue wartet unter \"Partner wählen\"";
+    dp_talks: "Conversations", "Gespräche";
+    dp_pick_talk: "Choose a conversation", "Gespräch wählen";
+    dp_news: "New messages", "Neue Nachrichten";
+    dp_draft: "Draft", "Entwurf";
 }

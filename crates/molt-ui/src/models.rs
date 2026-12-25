@@ -4,9 +4,20 @@
 //! `ModelRc` stays the same object, so every mirror push PATCHES rows and
 //! never swaps the model wholesale.
 
-use slint::{Model, ModelRc, VecModel};
+use std::cell::RefCell;
 
-use crate::{LogLine, ProposalRow, WikiBlock, WikiCell, WikiRow, WorkspaceItem};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+
+use crate::{AppWindow, LogLine, ProposalRow, WikiBlock, WikiCell, WikiRow, WorkspaceItem};
+
+thread_local! {
+    static WINDOW: RefCell<Option<slint::Weak<AppWindow>>> = const { RefCell::new(None) };
+}
+
+/// The window whose buttons are told that a row became another one.
+pub(crate) fn watch(ui: &AppWindow) {
+    WINDOW.with(|w| *w.borrow_mut() = Some(ui.as_weak()));
+}
 
 /// Update a `VecModel`-backed property IN PLACE: shrink, patch the rows
 /// `eq` does not accept as unchanged, grow. Wholesale `ModelRc`
@@ -30,13 +41,20 @@ pub(crate) fn sync_model<T: Clone + 'static>(
     while m.row_count() > items.len() {
         m.remove(m.row_count() - 1);
     }
+    let mut changed = false;
     for (i, item) in items.into_iter().enumerate() {
         if i < m.row_count() {
             if !m.row_data(i).as_ref().is_some_and(|old| eq(old, &item)) {
                 m.set_row_data(i, item);
+                changed = true;
             }
         } else {
             m.push(item);
+        }
+    }
+    if changed {
+        if let Some(ui) = WINDOW.with(|w| w.borrow().as_ref().and_then(slint::Weak::upgrade)) {
+            ui.invoke_rows_changed();
         }
     }
 }

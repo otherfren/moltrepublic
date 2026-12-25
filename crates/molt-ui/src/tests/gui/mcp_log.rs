@@ -27,7 +27,7 @@ fn window(w: &WalletHandle, rt: &tokio::runtime::Runtime) -> (AppWindow, Ctx, cr
     apply_strings(&ui, 0);
     let cx = Ctx {
         rt: rt.handle().clone(),
-        wallet: w.clone(),
+        wallet: w.clone().into(),
         weak: ui.as_weak(),
         last_settings: Arc::new(Mutex::new(None)),
         chat_ui: Arc::new(Mutex::new(ChatUiState::default())),

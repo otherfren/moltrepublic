@@ -40,6 +40,8 @@ mod founding_fold;
 mod graph;
 #[cfg(feature = "live-preview")]
 mod lab;
+#[cfg(feature = "live-preview")]
+mod keyboard;
 mod layout;
 #[cfg(feature = "live-preview")]
 mod link_relays;
@@ -57,6 +59,9 @@ mod mirror;
 #[cfg(feature = "live-preview")]
 mod modals;
 mod org_clock;
+mod other_republic;
+#[cfg(feature = "live-preview")]
+mod pictures;
 mod poke;
 mod recovery_backup;
 mod ritual_log;
@@ -83,6 +88,8 @@ mod wiki;
 #[cfg(feature = "live-preview")]
 mod wiki_files;
 mod wiki_file_picker;
+#[cfg(feature = "live-preview")]
+mod replaced;
 #[cfg(feature = "live-preview")]
 mod window_lifetime;
 
@@ -112,6 +119,7 @@ impl Drop for Shown {
 /// Show `ui` on the testing backend; the returned guard hides it again
 /// when the test is done with it. The ONLY way a GUI test shows a window.
 fn show_headless(ui: &AppWindow) -> Shown {
+    crate::models::watch(ui);
     ui.show().expect("show headless");
     Shown(ui.clone_strong())
 }
@@ -204,6 +212,48 @@ fn click(ui: &AppWindow, area: &i_slint_backend_testing::ElementHandle) {
         position: at,
         button: slint::platform::PointerEventButton::Left,
     });
+}
+
+/// Until a press on something that just became another one counts (`Press`).
+#[cfg(feature = "live-preview")]
+fn targets_settled() {
+    (0..5).for_each(|_| i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(110)));
+}
+
+/// The left button goes down (or up) at the centre of `area`.
+#[cfg(feature = "live-preview")]
+fn button(ui: &AppWindow, area: &i_slint_backend_testing::ElementHandle, down: bool) -> slint::LogicalPosition {
+    let (pos, size) = (area.absolute_position(), area.size());
+    let position = slint::LogicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height / 2.0);
+    button_at(ui, position, down);
+    // a Flickable holds a press back for 100 ms: it may become a drag
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(150));
+    position
+}
+
+#[cfg(feature = "live-preview")]
+fn button_at(ui: &AppWindow, position: slint::LogicalPosition, down: bool) {
+    let button = slint::platform::PointerEventButton::Left;
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(if down {
+        slint::platform::WindowEvent::PointerPressed { position, button }
+    } else {
+        slint::platform::WindowEvent::PointerReleased { position, button }
+    });
+}
+
+/// Ctrl (and Shift) with a letter.
+#[cfg(feature = "live-preview")]
+fn chord(ui: &AppWindow, shift: bool, letter: &str) {
+    use slint::platform::{Key, WindowEvent};
+    let held: Vec<slint::SharedString> = [Some(Key::Control), shift.then_some(Key::Shift)].into_iter().flatten().map(Into::into).collect();
+    for k in &held {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+    }
+    type_char(ui, letter);
+    for k in held {
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: k });
+    }
 }
 
 /// The open poke menu, found by the title its single item carries.

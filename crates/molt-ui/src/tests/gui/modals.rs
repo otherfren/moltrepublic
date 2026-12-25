@@ -21,19 +21,19 @@ fn dialog_window() -> (AppWindow, Shown) {
     (ui, shown)
 }
 
-/// One frame, so a freshly created dialog runs its `init`.
+/// Some frames: the dialog is made, then its inputs, then they have the focus.
 #[cfg(feature = "live-preview")]
 fn frame() {
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    for _ in 0..3 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    }
 }
 
-/// The open dialog's inputs, in visual (tree) order.
+/// The open dialog's inputs, in visual (tree) order; the screen below has
+/// none.
 #[cfg(feature = "live-preview")]
 fn inputs(ui: &AppWindow) -> Vec<i_slint_backend_testing::ElementHandle> {
-    let modal = i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "ConfirmModal")
-        .next()
-        .expect("the dialog is up");
-    modal.query_descendants().match_type_name("TextInput").find_all()
+    i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "TextInput").collect()
 }
 
 /// What the input at `i` holds (`TextInput` publishes its text as the
@@ -78,9 +78,9 @@ struct Dialog {
     up: Box<dyn Fn(&AppWindow) -> bool>,
     /// what to type into the field it opens on
     first: &'static str,
-    /// the field that still gates the confirm: Tab steps away, and what
-    /// to type there
-    also: Option<(usize, &'static str)>,
+    /// the field that still gates the confirm: its index, the Tab presses
+    /// to it (buttons between are stops too), and what to type there
+    also: Option<(usize, usize, &'static str)>,
     /// a dialog whose confirming field is multi-line keeps Return for
     /// the newline and confirms on Ctrl+Return
     ctrl: bool,
@@ -117,7 +117,7 @@ fn table() -> Vec<Dialog> {
             up: Box::new(AppWindow::get_backup_modal_open),
             first: "~/b.enc",
             // the export passphrase has a ten-character floor
-            also: Some((1, "0123456789")),
+            also: Some((1, 1, "0123456789")),
             ctrl: false,
         },
         Dialog {
@@ -156,16 +156,17 @@ fn table() -> Vec<Dialog> {
                 let weak = ui.as_weak();
                 ui.on_vault_seal_confirm(move || {
                     if let Some(ui) = weak.upgrade() {
-                        crate::actions::vault::seal_issued(&ui);
-                        crate::actions::vault::seal_settled(&ui, true);
+                        let out = crate::actions::vault::seal_issued(&ui).expect("sent");
+                        crate::actions::vault::seal_settled(&ui, &out, Ok(molt_core::Reply::Ack));
                     }
                 });
                 ui.set_vt_seal_open(true);
+                crate::actions::vault::seal_opened(ui);
             }),
             up: Box::new(AppWindow::get_vt_seal_open),
             first: "keys",
-            // name, kind, and the secret itself two Tabs on
-            also: Some((2, "s3cret")),
+            // name, kind, its four buttons, and the secret itself
+            also: Some((2, 6, "s3cret")),
             ctrl: true,
         },
         Dialog {
@@ -253,12 +254,12 @@ fn every_dialog_opens_on_its_first_input_and_enter_confirms() {
         type_text(&ui, d.first);
         assert_eq!(held(&ui, 0), d.first, "{}: the first input has the focus", d.what);
 
-        if let Some((steps, text)) = d.also {
+        if let Some((at, steps, text)) = d.also {
             for _ in 0..steps {
                 press(&ui, slint::platform::Key::Tab);
             }
             type_text(&ui, text);
-            assert_eq!(held(&ui, steps), text, "{}: Tab walks to input {steps}", d.what);
+            assert_eq!(held(&ui, at), text, "{}: Tab walks to input {at}", d.what);
             assert_eq!(held(&ui, 0), d.first, "{}: …and leaves the first alone", d.what);
         }
 
@@ -348,6 +349,7 @@ fn the_grant_dialog_confirms_and_cancels_on_the_keys() {
     }
     let seats: Vec<slint::SharedString> = vec!["b".into(), "c".into()];
     ui.set_vault_seats(slint::ModelRc::new(slint::VecModel::from(seats)));
+    ui.set_vt_grant_who("b".into());
     ui.set_vt_grant_open(true);
     frame();
     press(&ui, slint::platform::Key::Return);

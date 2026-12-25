@@ -72,6 +72,22 @@ pub enum Tile {
     Ended,
 }
 
+/// What a member has to do with an entry. One can be in several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pick {
+    /// Any of the next three.
+    Mine,
+    /// A card waits for this seat's vote.
+    MyVote,
+    /// An open request whose text was rejected or could not be checked.
+    Check,
+    /// An open request without an open vote on an answer.
+    NoAnswer,
+    /// Done, discarded or ended.
+    Closed,
+}
+
 /// The column a list is sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +113,9 @@ pub struct ListQuery {
     pub key: Option<String>,
     /// Only what waits for this seat's vote.
     pub my_vote: bool,
+    /// One category; beside `filter` and `my_vote` all have to fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pick: Option<Pick>,
     /// Requests or messages only.
     pub direction: Option<Direction>,
     /// In the ids, the key's description and the start of the text.
@@ -219,6 +238,23 @@ pub struct Tiles {
     pub ended: u32,
 }
 
+/// How many per [`Pick`]: after the search, the key and the direction, whatever
+/// else the query asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picks {
+    /// Entries in any of the next three, each once.
+    pub mine: u32,
+    /// [`Pick::MyVote`].
+    pub my_vote: u32,
+    /// [`Pick::Check`].
+    pub check: u32,
+    /// [`Pick::NoAnswer`].
+    pub no_answer: u32,
+    /// [`Pick::Closed`].
+    pub closed: u32,
+}
+
 /// One page of requests and messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListView {
@@ -228,6 +264,9 @@ pub struct ListView {
     pub synced: bool,
     /// The tiles.
     pub tiles: Tiles,
+    /// The categories; `None`: not counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<Picks>,
     /// Rows on all pages.
     pub total: u32,
     /// This page, from 0.

@@ -374,6 +374,18 @@ fn cards_and_signatures_are_checked_on_arrival() {
     assert!(!b.chain.branch.file.cards.contains_key(&901), "a base not held here");
 }
 
+#[test]
+fn a_card_at_the_last_height_is_refused() {
+    arm();
+    let (x, y, _, mut b, _) = seats();
+    let mut last = super::branch_tests::keep_x(&x, &y);
+    if let ChainChange::BranchChosen { tip_height, .. } = &mut last {
+        *tip_height = u64::MAX;
+    }
+    b.receive_branch_card("c", 901, last);
+    assert!(b.chain.branch.file.cards.is_empty());
+}
+
 /// `tie_break` keeps a choice at the tip against a lower-hash plain block.
 #[test]
 fn a_choice_at_the_tip_survives_a_lower_hash_contender() {

@@ -24,10 +24,9 @@ import "assets/fonts/DejaVuSansMono.ttf";
 import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
-    ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip
-} from "components.slint";
+    ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, Editor, Press, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
 import {
-    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
+    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
@@ -113,6 +112,7 @@ component LanguageAppearanceGroup inherits DetailGroup {
     FieldLabel {
         label: Strings.field-language;
         AppDropdown {
+            name: Strings.field-language;
             width: 200px;
             model: ["English", "Deutsch"];
             current-index: root.lang-index;
@@ -124,6 +124,7 @@ component LanguageAppearanceGroup inherits DetailGroup {
     FieldLabel {
         label: Strings.field-theme;
         AppDropdown {
+            name: Strings.field-theme;
             width: 200px;
             model: ["Classic", "Dark", "Brutalism"];
             current-index <=> Theme.theme-index;
@@ -164,6 +165,7 @@ component SoundPickerRow inherits FieldLabel {
     HorizontalLayout {
         spacing: 8px;
         AppDropdown {
+            name: root.label;
             width: 200px;
             model: [Strings.sound-off, "Bell", "Chime", "Pop"];
             current-index <=> root.index;
@@ -316,6 +318,7 @@ component AnonNetworkGroup inherits DetailGroup {
     // form panel: content hugs the top, the panel takes its content height
     pack: true;
     AppDropdown {
+        name: Strings.field-network;
         width: 200px;
         model: ["tor", "none"];
         current-index <=> root.network-index;
@@ -325,6 +328,7 @@ component AnonNetworkGroup inherits DetailGroup {
     if root.network-index == 0: FieldLabel {
         label: Strings.field-tor-mode;
         AppDropdown {
+            name: Strings.field-tor-mode;
             width: 200px;
             model: ["local", "embedded", "whonix"];
             // "embedded" greys out unless this binary was built with
@@ -479,6 +483,7 @@ component RelayRow inherits Rectangle {
             icon-size: 14px * Theme.ui-scale;
             tooltip: Strings.rp-copy;
             tooltip-left: true;
+            target: root.r.url;
             clicked => {
                 root.copied(root.r.url);
             }
@@ -492,6 +497,7 @@ component RelayRow inherits Rectangle {
             enabled: !root.r.first;
             tooltip: Strings.rp-up;
             tooltip-left: true;
+            target: root.r.url;
             clicked => {
                 root.moved(true);
             }
@@ -503,6 +509,7 @@ component RelayRow inherits Rectangle {
             enabled: !root.r.last;
             tooltip: Strings.rp-down;
             tooltip-left: true;
+            target: root.r.url;
             clicked => {
                 root.moved(false);
             }
@@ -512,6 +519,7 @@ component RelayRow inherits Rectangle {
             pad: 10px;
             height: 26px * Theme.ui-scale;
             primary: true;
+            target: root.r.url;
             clicked => {
                 root.confirm(root.r.url, root.r.kind);
             }
@@ -522,6 +530,7 @@ component RelayRow inherits Rectangle {
             height: 26px * Theme.ui-scale;
             tooltip: Strings.rp-revoke-tip;
             tooltip-left: true;
+            target: root.r.url;
             clicked => {
                 root.revoke(root.r.url);
             }
@@ -532,6 +541,7 @@ component RelayRow inherits Rectangle {
             height: 26px * Theme.ui-scale;
             tooltip: Strings.rp-remove;
             tooltip-left: true;
+            target: root.r.url;
             clicked => {
                 root.removed(root.r.url);
             }
@@ -1104,6 +1114,7 @@ component UploadsTable inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             emoji: "ℹ️";
                             enabled: u.checksum-full != "";
+                            target: u.id;
                             clicked => {
                                 root.show-checksum(u.name, u.checksum-full);
                             }
@@ -1177,6 +1188,7 @@ component UploadsTable inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 label: "\u{00d7}";
                                 tooltip: Strings.ou-cancel;
+                                target: u.id;
                                 clicked => {
                                     root.cancel-download(u.id);
                                 }
@@ -1193,6 +1205,7 @@ component UploadsTable inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 label: u.status-kind == 3 ? Strings.ou-retry : Strings.ou-download;
                                 enabled: u.available && u.id != "";
+                                target: u.id;
                                 clicked => {
                                     root.download(u.id, u.name);
                                 }
@@ -1280,6 +1293,7 @@ component UploadsTable inherits Rectangle {
                             label: u.vote != "" ? u.vote
                                 : (root.persistent ? Strings.ou-unpersist : Strings.ou-persist);
                             enabled: u.vote == "" && u.delete-vote == "" && u.id != "";
+                            target: u.id + (root.persistent ? "+" : "");
                             clicked => {
                                 if (root.persistent) {
                                     root.unpersist(u.id);
@@ -1299,6 +1313,7 @@ component UploadsTable inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             label: u.delete-vote != "" ? u.delete-vote : Strings.ou-delete;
                             enabled: u.vote == "" && u.delete-vote == "" && u.id != "";
+                            target: u.id;
                             clicked => {
                                 root.delete(u.id);
                             }
@@ -1443,6 +1458,7 @@ component FounderSeats inherits Rectangle {
                                 pad: 10px;
                                 y: (parent.height - self.height) / 2;
                                 label: Strings.ow-copy;
+                                target: seat.detail;
                                 clicked => {
                                     root.copy(seat.detail);
                                 }
@@ -1758,9 +1774,9 @@ export component AppWindow inherits Window {
     // the compose row's send: the own message is shown, wherever the reader was
     public function send-draft() {
         root.chat-stick = true;
-        root.send-chat(root.mv-draft, root.mv-quote-id);
-        root.mv-draft = "";
-        root.mv-quote-id = "";
+        root.send-chat(root.chat-draft, root.chat-quote);
+        root.chat-draft = "";
+        root.chat-quote = "";
     }
     callback propose(string, string);
     // an Organization change (charter / image / …): op, display title, and
@@ -1916,6 +1932,9 @@ export component AppWindow inherits Window {
         root.chat-stick = true;
     }
     in property <string> selected-view: "today";
+    // the view the nav marks: a partner's history lies over the one it was opened from
+    out property <string> nav-view: root.selected-surface == "diplomacy" && Diplomacy.history && root.selected-view != "proposals"
+        ? "talks" : root.selected-view;
     // sidebar mode: expanded (labels) or collapsed to an icon rail. Toggled
     // by clicking the vertical divider on the sidebar's right edge. Off the
     // main screen the sidebar carries no navigation, so the default is the
@@ -1965,11 +1984,23 @@ export component AppWindow inherits Window {
     // focus while it is up (Enter = action, Escape = cancel); when the LAST
     // modal closes — by button, key or scrim — the root scope re-takes
     // focus so the global key handler keeps hearing the keyboard
-    property <bool> any-modal-open: root.checksum-modal-open || root.confirm-close-open
-        || root.confirm-leave-open
-        || root.confirm-abort-ritual-open
-        || root.confirm-leave-join-open
-        || root.confirm-quit-open
+    property <bool> join-busy: root.screen == AppScreen.join && root.jw-running && !root.jw-awaiting-ratify && !root.jw-awaiting-backup && !root.jw-sealed;
+    // the purse stage over the main window
+    property <bool> purse-stage: root.screen == AppScreen.main && (Purse.run-active || Purse.run-finished)
+        && !Purse.panel-dismissed && Purse.confirm-kind == 0;
+    // the questions and busy cards that lie over any other dialog
+    property <int> modal-level: root.closing ? 4 : root.confirm-quit-open ? 3
+        : root.confirm-leave-open || root.confirm-leave-join-open || root.confirm-abort-ritual-open ? 2
+        : root.join-busy ? 1 : 0;
+    changed modal-level => {
+        KeyFocus.level = root.modal-level;
+        if (root.any-modal-open) {
+            KeyFocus.reclaim += 1;
+        }
+    }
+    property <bool> any-modal-open: root.modal-level > 0
+        || root.purse-stage
+        || root.checksum-modal-open || root.confirm-close-open
         || root.confirm-delete-open
         || root.confirm-delmsg-open
         || root.tor-reset-confirm-open
@@ -1984,9 +2015,8 @@ export component AppWindow inherits Window {
         || root.os-resync-member != ""
         || root.org-release-open
         || root.org-bv2-modal-open
-        || root.org-branch-open >= 0
+        || (root.org-branch-open >= 0 && root.org-branch-open < root.org-fork-lines.length)
         || root.ob-ev-mode != ""
-        || root.closing
         || root.org-features-modal-open
         || root.decrypt-modal-open
         || root.charter-view-open
@@ -2018,10 +2048,130 @@ export component AppWindow inherits Window {
         || Diplomacy.form != 0
         || Diplomacy.link != ""
         || root.vt-grant-open
+        || root.confirm-forget-open
+        || root.skill-open
+        || root.wiki-model-modal-open
+        || root.cfg-s3-pt-url != ""
+        || Purse.loss-open
+        || Purse.confirm-kind > 0
         || root.wizard-log-open;
     changed any-modal-open => {
+        KeyFocus.modal = root.any-modal-open;
         if (!root.any-modal-open) {
             esc.focus();
+        }
+    }
+    // counts the openings a native picker may answer
+    out property <int> pick-seq;
+    changed mem-export-open => { root.pick-seq += 1; }
+    changed files-export-open => { root.pick-seq += 1; }
+    changed org-logo-modal-open => { root.pick-seq += 1; }
+    changed mp-img-open => { root.pick-seq += 1; }
+    // Another republic is on screen: every dialog about the one before
+    // closes. True when that dropped something typed.
+    public function leave-republic() -> bool {
+        root.pick-seq += 1;
+        root.left-text = root.mv-draft != ""
+            || (root.org-charter-modal-open && root.org-charter-draft != root.active-agenda)
+            || (root.org-name-modal-open && root.org-name-draft != root.active-workspace)
+            || (root.mp-desc-open && root.mp-desc-draft != root.mp-desc-was)
+            || (root.org-relays-modal-open && root.org-relay-add-draft != "")
+            || (root.nt-open && root.nt-draft != "")
+            || (root.vt-seal-open && root.vt-seal-text != "")
+            || (Board.ed-kind != "" && !Board.ed-readonly && (Board.ed-title != "" || Board.ed-a != ""))
+            || (Consulate.compose != 0 && (Consulate.compose-text != "" || Consulate.compose-json != ""));
+        root.mv-draft = "";
+        if (root.recover-link-open) {
+            root.close-recover-link();
+        }
+        root.override-ask-open = false;
+        root.confirm-close-open = false;
+        root.confirm-delmsg-open = false;
+        root.confirm-forget-open = false;
+        root.nt-open = false;
+        root.nt-draft = "";
+        root.org-logo-modal-open = false;
+        root.org-charter-modal-open = false;
+        root.org-name-modal-open = false;
+        root.org-retention-modal-open = false;
+        root.org-relays-modal-open = false;
+        root.org-relay-add-draft = "";
+        root.org-release-open = false;
+        root.org-bv2-modal-open = false;
+        root.org-branch-open = -1;
+        root.org-features-modal-open = false;
+        root.os-resync-member = "";
+        root.ob-ev-mode = "";
+        root.ob-ev-pass = "";
+        root.mp-img-open = false;
+        root.mp-desc-open = false;
+        root.charter-view-open = false;
+        root.mem-cs-confirm-open = false;
+        root.mem-cs-stack-open = false;
+        root.mem-export-open = false;
+        root.mem-export-dir = "";
+        root.files-export-open = false;
+        root.files-export-dir = "";
+        root.patch-view-open = false;
+        root.checksum-modal-open = false;
+        WikiState.schema-list-open = false;
+        WikiState.tag-modal-open = false;
+        WikiState.file-view-open = false;
+        WikiState.link-modal-open = false;
+        WikiState.file-modal-open = false;
+        Board.guard-on = false;
+        Board.ed-kind = "";
+        Board.discard-open = false;
+        Board.take-over-ask = false;
+        Board.join-open = false;
+        Purse.loss-open = false;
+        Purse.confirm-kind = 0;
+        root.wl-node-ack = false;
+        return root.left-text;
+    }
+    property <bool> left-text;
+    function refocus() {
+        if (root.any-modal-open) {
+            KeyFocus.reclaim += 1;
+        } else {
+            esc.focus();
+        }
+    }
+    property <int> let-go: KeyFocus.let-go;
+    changed let-go => { root.refocus(); }
+    Timer {
+        interval: 100ms;
+        running: KeyFocus.ticks-left > 0;
+        triggered => {
+            KeyFocus.clock += 1;
+            KeyFocus.ticks-left -= 1;
+        }
+    }
+    out property <int> target-clock: KeyFocus.clock;
+    // a model's rows changed: `models::sync_model` says so
+    public function rows-changed() {
+        KeyFocus.wake();
+    }
+    // every other thing the targets hang on
+    property <string> aims: WikiState.shown-ws + "|" + root.selected-channel + (root.selected-thread-closed ? "+" : "")
+        + "|" + root.selected-decision.id + "|" + Board.selected + "|" + Board.viewing + "|" + Purse.workspace
+        + "|" + Consulate.item.id + "|" + Consulate.mode + "|" + Consulate.cmp-one.id + "|" + Consulate.cmp-two.id
+        + "|" + Diplomacy.item.id + "|" + Diplomacy.answers + "|" + Diplomacy.dead-end + "|" + Diplomacy.empty-label + "|" + Diplomacy.talk
+        + "|" + (Diplomacy.history ? "+" : "") + Diplomacy.history-peer + "|" + (Diplomacy.key-running ? "+" : "") + "|" + Diplomacy.mode
+        + "|" + Diplomacy.partner.id + (Diplomacy.partner.draft ? "+" : "") + "|" + Diplomacy.own-print + "|" + Diplomacy.old-print
+        + "|" + Diplomacy.link-print + "|" + Diplomacy.read-out.digits;
+    changed aims => { KeyFocus.wake(); }
+    // …and for whatever went away with the focus (KeyFocus)
+    Timer {
+        interval: 200ms;
+        running: KeyFocus.owner != 0;
+        triggered => {
+            if (KeyFocus.pong == KeyFocus.ping) {
+                KeyFocus.ping += 1;
+                return;
+            }
+            KeyFocus.release();
+            root.refocus();
         }
     }
     // same lifeline for the wiki's raw editor: its FocusScope dies with
@@ -2180,12 +2330,14 @@ export component AppWindow inherits Window {
     // a task chat's name (`task:`) is the engine's to give
     pure callback topic-reserved(string) -> bool;
     property <string> mv-draft;
+    // the chat's field and quote, each channel's own (Rust swaps them)
+    in-out property <string> chat-draft;
     // compose quote state: the id of the message the next send replies to
     // ("" = none); the scroll target stays a row index (chat-scroll-to).
     // Quoting ACROSS channels is allowed — it is one log, the quote is the
     // sanctioned cross-post.
-    property <string> mv-quote-id: "";
-    property <string> mv-quote-label;
+    in-out property <string> chat-quote: "";
+    in-out property <string> chat-quote-label;
     // one-shot scroll request: the ChatRow with this index brings itself
     // into view and resets it to -1
     property <int> chat-scroll-to: -1;
@@ -2437,6 +2589,9 @@ export component AppWindow inherits Window {
     in-out property <string> vt-grant-secret;
     in-out property <string> vt-grant-name;
     in-out property <int> vt-grant-reader: 0;
+    // the chosen seat itself: the list is sorted anew under the choice
+    in-out property <string> vt-grant-who;
+    callback vault-seal-opened();
     callback vault-seal-confirm();
     callback vault-grant-confirm();
     callback vault-read(string /* secret-id */);
@@ -2962,6 +3117,8 @@ export component AppWindow inherits Window {
     in-out property <bool> open-has-seed: false;
     // the revealed phrase: filled by reveal-seed's answer, emptied on hide
     in-out property <string> open-seed;
+    // counts the selections: an answer to an earlier one is dropped
+    out property <int> open-seq;
     // LIVE binding into the list row (never assigned!) — the other open-*
     // fields are click-time copies, but encrypting/decrypting the selected
     // row must fold the seed/members groups immediately
@@ -3039,6 +3196,7 @@ export component AppWindow inherits Window {
     // locally, or a repaint would resurrect it.)
     function select-workspace(i: int, w: WorkspaceItem) {
         root.open-selected = i;
+        root.open-seq += 1;
         root.open-id = w.id;
         root.open-name = w.name;
         root.open-detail = w.detail;
@@ -3054,6 +3212,7 @@ export component AppWindow inherits Window {
 
     // Deselect the current row: the details panel folds back to its hint.
     function deselect-workspace() {
+        root.open-seq += 1;
         root.open-selected = -1;
         root.open-id = "";
         root.open-seed = "";
@@ -3114,7 +3273,17 @@ export component AppWindow inherits Window {
     property <bool> from-diplomacy: root.screen == AppScreen.main && root.selected-surface == "chat"
         && Diplomacy.channel != "" && root.selected-channel == Diplomacy.channel;
     function handle-escape() {
-        if (GraphDrag.live) {
+        if (root.closing) {
+            // nothing to cancel
+        } else if (root.confirm-quit-open) {
+            root.confirm-quit-open = false;
+        } else if (root.confirm-leave-open) {
+            root.confirm-leave-open = false;
+        } else if (root.confirm-leave-join-open) {
+            root.confirm-leave-join-open = false;
+        } else if (root.confirm-abort-ritual-open) {
+            root.confirm-abort-ritual-open = false;
+        } else if (GraphDrag.live) {
             GraphDrag.live = false;
             GraphDrag.key = "";
         } else if (root.wizard-log-open) {
@@ -3125,14 +3294,6 @@ export component AppWindow inherits Window {
             root.close-recover-link();
         } else if (root.skill-open) {
             root.skill-open = false;
-        } else if (root.confirm-quit-open) {
-            root.confirm-quit-open = false;
-        } else if (root.confirm-abort-ritual-open) {
-            root.confirm-abort-ritual-open = false;
-        } else if (root.confirm-leave-join-open) {
-            root.confirm-leave-join-open = false;
-        } else if (root.confirm-leave-open) {
-            root.confirm-leave-open = false;
         } else if (root.confirm-close-open) {
             root.confirm-close-open = false;
         } else if (root.confirm-delete-open) {
@@ -3174,7 +3335,7 @@ export component AppWindow inherits Window {
         } else if (Consulate.secret != "") {
             // only its button closes it: it cannot be shown again
         } else if (Consulate.release-ask != "") {
-            Consulate.release-ask = "";
+            Consulate.close-release();
         } else if (Consulate.compose != 0) {
             Consulate.close-compose();
         } else if (Consulate.form != 0) {
@@ -3231,6 +3392,7 @@ export component AppWindow inherits Window {
             root.org-release-open = false;
         } else if (root.ob-ev-mode != "") {
             root.ob-ev-mode = "";
+            root.ob-ev-pass = "";
         } else if (root.org-branch-open >= 0) {
             root.org-branch-open = -1;
         } else if (root.org-bv2-modal-open) {
@@ -3242,6 +3404,22 @@ export component AppWindow inherits Window {
         } else if (root.relay-clearnet-modal-open) {
             // Escape = cancel: the acknowledgement drops with it
             root.close-clearnet-warning();
+        } else if (root.confirm-forget-open) {
+            root.confirm-forget-open = false;
+        } else if (root.checksum-modal-open) {
+            root.checksum-modal-open = false;
+        } else if (root.cfg-s3-pt-url != "") {
+            root.cfg-s3-pt-url = "";
+            root.cfg-s3-pt-ack = false;
+        } else if (Purse.loss-open) {
+            Purse.loss-open = false;
+        } else if (Purse.confirm-kind > 0) {
+            Purse.confirm-kind = 0;
+            root.wl-node-ack = false;
+        } else if (root.wiki-model-modal-open) {
+            root.wiki-model-modal-open = false;
+        } else if (root.purse-stage) {
+            Purse.panel-dismissed = true;
         } else if (Board.connecting) {
             Board.connect-end();
         } else if (root.from-consulate) {
@@ -3299,7 +3477,9 @@ export component AppWindow inherits Window {
         root.cw-fold = -1;
     }
 
+    changed height => { KeyFocus.window-h = self.height; }
     init => {
+        KeyFocus.window-h = self.height;
         esc.focus();
     }
 
@@ -3308,15 +3488,34 @@ export component AppWindow inherits Window {
     // this handler and presses the active screen's × via handle-escape().
     // (Children keep their indentation, like the list+details group idiom.)
     esc := FocusScope {
+        focus-gained(reason) => {
+            KeyFocus.release();
+            // Tab with nothing focused starts here: not behind a dialog
+            if (reason == FocusReason.tab-navigation && root.any-modal-open) {
+                KeyFocus.reclaim += 1;
+            }
+        }
+        // One press, one action: a held Enter or Space goes on only as text.
+        capture-key-pressed(event) => {
+            if ((event.text == Key.Return || event.text == " ")
+                && KeyFocus.spent(event.text == Key.Return, event.modifiers.control, event.repeat)) {
+                return accept;
+            }
+            reject
+        }
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.handle-escape();
                 return accept;
             }
+            // the screen below an open dialog hears nothing
+            if (root.any-modal-open) {
+                return reject;
+            }
             // welcome screen keyboard driving: Up/Down mark a card (hover
             // look), Enter/Space/Right click it, a title's hotkey letter
             // fires it directly
-            if (root.screen == AppScreen.choice && !root.confirm-quit-open) {
+            if (root.screen == AppScreen.choice) {
                 if (event.text == Key.DownArrow) {
                     root.choice-focus = root.choice-focus < 0 ? 0 : Math.mod(root.choice-focus + 1, 4);
                     return accept;
@@ -3359,7 +3558,7 @@ export component AppWindow inherits Window {
                     WikiState.close-active();
                     return accept;
                 }
-                if (event.text == Key.Tab && WikiState.doc-open && !root.any-modal-open) {
+                if (event.text == Key.Tab && !event.modifiers.shift && WikiState.doc-open) {
                     WikiState.edit-toggle();
                     return accept;
                 }
@@ -3474,9 +3673,35 @@ export component AppWindow inherits Window {
                 // sub-views. The selected surface's group is the open one
                 // (accordion — mirrored: an MCP select opens it too).
                 // Scrolls when it outgrows the window, so the footer stays put.
-                Rectangle {
+                nav-pane := Rectangle {
                     vertical-stretch: 1;
                     clip: true;
+                    // what can put the active row out of sight
+                    property <string> nav-at: root.nav-expanded + "/" + root.selected-surface + "/" + root.selected-view + "/" + root.selected-channel + "/" + Board.selected + (root.nav-collapsed ? "-" : "+");
+                    property <length> nav-room: self.height;
+                    property <float> nav-scale: Theme.ui-scale;
+                    property <bool> nav-due: true;
+                    changed nav-at => { self.nav-due = true; }
+                    changed nav-room => { self.nav-due = true; }
+                    changed nav-scale => { self.nav-due = true; }
+                    Timer {
+                        // the rows of a surface just opened need a frame
+                        interval: 20ms;
+                        running: nav-pane.nav-due;
+                        triggered => {
+                            nav-pane.nav-due = false;
+                            NavReveal.ask += 1;
+                        }
+                    }
+                    property <int> nav-told: NavReveal.told;
+                    changed nav-told => {
+                        // upwards, the row above it comes along
+                        if (NavReveal.y - 48px * Theme.ui-scale < self.absolute-position.y) {
+                            nav-fl.viewport-y = min(0px, nav-fl.viewport-y + self.absolute-position.y + 48px * Theme.ui-scale - NavReveal.y);
+                        } else if (NavReveal.y + NavReveal.h + 4px > self.absolute-position.y + self.height) {
+                            nav-fl.viewport-y += self.absolute-position.y + self.height - NavReveal.y - NavReveal.h - 4px;
+                        }
+                    }
                     nav-fl := Flickable {
                         width: 100%;
                         height: 100%;
@@ -3539,6 +3764,7 @@ export component AppWindow inherits Window {
                                                 // localized like the old group channel
                                                 // row it replaces
                                                 label: s.key == "chat" && v.key == "today" ? Strings.ch-group : v.name;
+                                                target: s.key + "/" + v.key;
                                                 icon: v.icon;
                                                 // exactly ONE active sub-item per surface:
                                                 // while an OPEN discussion is the chat
@@ -3556,7 +3782,7 @@ export component AppWindow inherits Window {
                                                 // highlight itself. Standing in for a
                                                 // listed channel is how a topic could be
                                                 // on screen while the nav said "Gruppe".
-                                                selected: v.key == root.selected-view
+                                                selected: v.key == root.nav-view
                                                     && (s.key != "chat" || v.key != "today"
                                                         || root.selected-channel == "group"
                                                         || !root.selected-channel-listed);
@@ -3567,6 +3793,9 @@ export component AppWindow inherits Window {
                                                 alert-total: v.key == "pending" || (s.key == "wallet" && v.key == "status") ? s.pending-count : 0;
                                                 chosen => {
                                                     root.mv-draft = "";
+                                                    if (s.key == "diplomacy" && Diplomacy.history) {
+                                                        Diplomacy.close-history();
+                                                    }
                                                     root.select-view(s.key, v.key);
                                                     // entering ANY chat view resets the
                                                     // channel filter (the Gruppe row
@@ -3593,6 +3822,7 @@ export component AppWindow inherits Window {
                                                     if !b.header: BoardRow {
                                                         label: b.label;
                                                         state: b.group;
+                                                        target: b.id;
                                                         waits: b.waits;
                                                         done: b.done;
                                                         total: b.total;
@@ -3641,6 +3871,7 @@ export component AppWindow inherits Window {
                                                 for p in s.pending: ViewRow {
                                                     label: p.text;
                                                     icon: "🗳";
+                                                    target: p.id;
                                                     // one level deeper than the view rows
                                                     // they hang under — these are the
                                                     // first sub-sub-items in this nav, so
@@ -3688,6 +3919,7 @@ export component AppWindow inherits Window {
                                         for c in root.chat-channels: VerticalLayout {
                                             if c.header: GroupRow {
                                                 label: c.label;
+                                                target: c.group;
                                                 open: c.open;
                                                 pending: c.unread;
                                                 toggled => {
@@ -3697,6 +3929,7 @@ export component AppWindow inherits Window {
                                             if !c.header: ViewRow {
                                                 label: c.label;
                                                 icon: c.icon;
+                                                target: c.key;
                                                 indent: c.group != "" ? 14px : 0px;
                                                 // …and a discussion row only while the log
                                                 // view shows it (Archive selected = only the
@@ -3706,8 +3939,6 @@ export component AppWindow inherits Window {
                                                 pending: c.unread;
                                                 quorum: c.note;
                                                 chosen => {
-                                                    // channel switches keep the compose
-                                                    // draft — only the filter changes
                                                     root.select-view("chat", "today");
                                                     root.select-channel(c.key);
                                                 }
@@ -3739,6 +3970,9 @@ export component AppWindow inherits Window {
                     padding-top: 10px;
                     AppButton {
                         label: Strings.mv-close-ws;
+                        // the sidebar keeps its width: a large font takes two lines
+                        wrap-label: true;
+                        height: (Theme.ui-scale > 1.2 ? 42px : 34px) * Theme.ui-scale;
                         clicked => {
                             root.confirm-close-open = true;
                         }
@@ -3755,6 +3989,7 @@ export component AppWindow inherits Window {
                         padding-right: 10px;
                         alignment: center;
                         ChromeControls {
+                            avail: 232px;
                             popup-up: true;
                             controls-enabled: !root.run-active;
                             lang-index: root.lang-index;
@@ -3827,6 +4062,20 @@ export component AppWindow inherits Window {
                 clicked => {
                     root.nav-collapsed = !root.nav-collapsed;
                 }
+            }
+            KeyStop {
+                x: nav-grip.x - 3px;
+                y: nav-grip.y - 3px;
+                width: nav-grip.width + 6px;
+                height: nav-grip.height + 6px;
+                arrows: true;
+                accessible-role: button;
+                accessible-label: Strings.nav-fold;
+                accessible-expandable: true;
+                accessible-expanded: !root.nav-collapsed;
+                accessible-action-default => { self.pressed(); }
+                pressed => { root.nav-collapsed = !root.nav-collapsed; }
+                step(d) => { root.nav-collapsed = d < 0; }
             }
             nav-grip := Rectangle {
                 x: parent.width - 6px;
@@ -4246,6 +4495,7 @@ export component AppWindow inherits Window {
                                                 pad: 0px;
                                                 emoji: r.picked ? "✅" : "⬜";
                                                 tooltip: Strings.cw-relays-toggle;
+                                                target: r.url;
                                                 clicked => {
                                                     root.cw-toggle-relay(i);
                                                 }
@@ -4815,8 +5065,9 @@ export component AppWindow inherits Window {
                                 background: i == root.open-selected ? Theme.raised : (rw-ta.has-hover ? Theme.panel-2 : transparent);
                                 // Row-wide touch area first, so the per-row Open
                                 // button (later in the tree) sits above it.
-                                rw-ta := TouchArea {
-                                    clicked => {
+                                rw-ta := Press {
+                                    target: w.id;
+                                    hit => {
                                         // clicking the selected row again deselects
                                         if (root.open-selected == i) {
                                             root.deselect-workspace();
@@ -4922,6 +5173,7 @@ export component AppWindow inherits Window {
                                         label: Strings.ow-open;
                                         primary: true;
                                         enabled: !w.encrypted;
+                                        target: w.id;
                                         clicked => {
                                             root.select-workspace(i, w);
                                             root.open-workspace(w.id);
@@ -4933,6 +5185,7 @@ export component AppWindow inherits Window {
                                         height: 32px * Theme.ui-scale;
                                         y: (parent.height - self.height) / 2;
                                         label: w.encrypted ? Strings.ow-decrypt : Strings.ow-encrypt;
+                                        target: w.id;
                                         clicked => {
                                             // both directions prompt for the
                                             // recovery phrase — sealing needs
@@ -4949,6 +5202,7 @@ export component AppWindow inherits Window {
                                         height: 32px * Theme.ui-scale;
                                         y: (parent.height - self.height) / 2;
                                         label: Strings.ow-delete;
+                                        target: w.id;
                                         clicked => {
                                             root.delete-id = w.id;
                                             root.delete-name = w.name;
@@ -5668,6 +5922,7 @@ export component AppWindow inherits Window {
                                         emoji: r.block != 0 ? "➕" : (r.picked ? "✅" : "⬜");
                                         tooltip: r.block != 0 ? Strings.rw-rl-adopt : Strings.cw-relays-toggle;
                                         tooltip-overlay: true;
+                                        target: r.url;
                                         clicked => {
                                             if (r.block == 0) {
                                                 root.rw-relay-toggle(i);
@@ -6309,6 +6564,7 @@ export component AppWindow inherits Window {
                                         height: 26px * Theme.ui-scale;
                                         pad: 10px * Theme.ui-scale;
                                         label: root.selected-thread-closed ? Strings.th-reopen : Strings.th-close;
+                                        target: root.selected-channel + (root.selected-thread-closed ? "+" : "");
                                         clicked => {
                                             if (root.selected-thread-closed) {
                                                 root.thread-reopen();
@@ -6322,6 +6578,7 @@ export component AppWindow inherits Window {
                                         height: 26px * Theme.ui-scale;
                                         pad: 10px * Theme.ui-scale;
                                         label: Strings.th-forget;
+                                        target: root.selected-channel;
                                         clicked => {
                                             root.confirm-forget-open = true;
                                         }
@@ -6378,15 +6635,20 @@ export component AppWindow inherits Window {
                                             border-radius: Theme.win95 ? 0px : 2px;
                                             background: dvta.pressed || dvta.has-hover ? Theme.accent : Theme.line;
                                         }
+                                        function drag(by: length) {
+                                            // current height + pointer drift —
+                                            // a size frozen at press time
+                                            // oscillates (the wiki splitter's
+                                            // lesson)
+                                            root.patch-split = dv-wrap.clamp-dv(cdv.height + by) / max(dv-wrap.avail, 1px);
+                                        }
+                                        GripKeys {
+                                            share: root.patch-split;
+                                            moved(by) => { parent.drag(by); }
+                                        }
                                         dvta := TouchArea {
                                             mouse-cursor: MouseCursor.row-resize;
-                                            moved => {
-                                                // current height + pointer drift —
-                                                // a size frozen at press time
-                                                // oscillates (the wiki splitter's
-                                                // lesson)
-                                                root.patch-split = dv-wrap.clamp-dv(cdv.height + (self.mouse-y - self.pressed-y)) / max(dv-wrap.avail, 1px);
-                                            }
+                                            moved => { parent.drag(self.mouse-y - self.pressed-y); }
                                         }
                                     }
                                 }
@@ -6403,6 +6665,7 @@ export component AppWindow inherits Window {
                                     border-width: Theme.border-w;
                                     border-color: Theme.line;
                                     clip: true;
+                                    Sight { }
                                     chfl := Flickable {
                                         width: 100%;
                                         height: 100%;
@@ -6506,9 +6769,9 @@ export component AppWindow inherits Window {
                                                     }
                                                     quote-requested => {
                                                         if (l.id != "") {
-                                                            root.mv-quote-id = l.id;
-                                                            root.mv-quote-label = l.lead + ": " + l.text;
-                                                            chat-in.focus();
+                                                            root.chat-quote = l.id;
+                                                            root.chat-quote-label = l.lead + ": " + l.text;
+                                                            chat-in.grab();
                                                         }
                                                     }
                                                     quote-jump => {
@@ -6643,7 +6906,7 @@ export component AppWindow inherits Window {
 
                             // replying? a quiet banner names the quoted
                             // message; × drops the quote again
-                            if root.mv-quote-id != "": Rectangle {
+                            if root.chat-quote != "": Rectangle {
                                 height: 26px * Theme.ui-scale;
                                 background: Theme.panel;
                                 border-radius: Theme.win95 ? 0px : 6px;
@@ -6660,7 +6923,7 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: root.mv-quote-label;
+                                        text: root.chat-quote-label;
                                         color: Theme.faint;
                                         font-size: Theme.fs-cap;
                                         vertical-alignment: center;
@@ -6683,7 +6946,7 @@ export component AppWindow inherits Window {
                                         qx-ta := TouchArea {
                                             mouse-cursor: MouseCursor.pointer;
                                             clicked => {
-                                                root.mv-quote-id = "";
+                                                root.chat-quote = "";
                                             }
                                         }
                                     }
@@ -6712,7 +6975,7 @@ export component AppWindow inherits Window {
                                     // top of the row as soon as the app font
                                     // scaled the buttons past it
                                     height: min(122px * Theme.ui-scale,
-                                        max(38px * Theme.ui-scale, chat-in.preferred-height + 16px));
+                                        max(38px * Theme.ui-scale, chat-in.text-h + 16px));
                                     background: Theme.panel;
                                     border-radius: Theme.radius;
                                     border-width: Theme.border-w;
@@ -6721,7 +6984,7 @@ export component AppWindow inherits Window {
                                     // placeholder and text share one baseline:
                                     // both centred in the box, so they cannot
                                     // drift apart at a bigger app font
-                                    if root.mv-draft == "": ch-ph := Text {
+                                    if root.chat-draft == "": ch-ph := Text {
                                         x: 12px;
                                         width: parent.width - 24px;
                                         height: parent.height;
@@ -6730,7 +6993,7 @@ export component AppWindow inherits Window {
                                         color: Theme.faint;
                                         font-size: Theme.fs-body;
                                     }
-                                    chat-in := TextInput {
+                                    chat-in := Editor {
                                         x: 12px;
                                         y: 8px;
                                         width: parent.width - 24px;
@@ -6738,11 +7001,12 @@ export component AppWindow inherits Window {
                                         // centred while it fits; a draft taller
                                         // than the capped box keeps its top, or
                                         // its first line would scroll away too
-                                        vertical-alignment: self.preferred-height <= self.height
+                                        vertical-alignment: self.text-h <= self.height
                                             ? TextVerticalAlignment.center
                                             : TextVerticalAlignment.top;
-                                        text <=> root.mv-draft;
-                                        color: Theme.text;
+                                        text <=> root.chat-draft;
+                                        draft: WikiState.shown-ws + " " + root.selected-channel;
+                                        ink: Theme.text;
                                         font-size: Theme.fs-body;
                                         font-family: "Twemoji Mozilla";
                                         single-line: false;
@@ -6752,16 +7016,18 @@ export component AppWindow inherits Window {
                                         // keyboard focus lands here the moment
                                         // it opens and you can just type
                                         init => {
-                                            self.focus();
+                                            self.grab();
                                         }
-                                        key-pressed(event) => {
+                                        key(event) => {
                                             // plain Enter sends; Alt+Enter (and
                                             // Shift+Enter) fall through to the
                                             // TextInput, which inserts the break
                                             if (event.text == Key.Return && !event.modifiers.alt && !event.modifiers.shift) {
-                                                root.send-draft();
+                                                if (!event.repeat && self.settled()) {
+                                                    root.send-draft();
+                                                }
                                                 // keep typing: the focus stays here
-                                                self.focus();
+                                                self.grab();
                                                 return accept;
                                             }
                                             reject
@@ -6862,7 +7128,7 @@ export component AppWindow inherits Window {
                                             y: -54px;
                                             EmojiGrid {
                                                 emoji-picked(emoji) => {
-                                                    root.mv-draft += emoji;
+                                                    root.chat-draft += emoji;
                                                     compose-emoji.close();
                                                 }
                                             }
@@ -6875,10 +7141,11 @@ export component AppWindow inherits Window {
                                         height: 38px * Theme.ui-scale;
                                         label: Strings.mv-send;
                                         primary: true;
+                                        target: root.selected-channel + " " + chat-in.edition;
                                         clicked => {
                                             root.send-draft();
                                             // keep typing: focus returns to the box
-                                            chat-in.focus();
+                                            chat-in.grab();
                                         }
                                     }
                                 }
@@ -7274,6 +7541,7 @@ export component AppWindow inherits Window {
                                                     height: 26px * Theme.ui-scale;
                                                     pad: 8px;
                                                     label: Strings.oa-list-pending;
+                                                    target: st.key;
                                                     clicked => {
                                                         root.mv-draft = "";
                                                         if (st.key == "organization") {
@@ -7538,6 +7806,7 @@ export component AppWindow inherits Window {
                                                             primary: true;
                                                             height: 22px * Theme.ui-scale;
                                                             pad: 8px * Theme.ui-scale;
+                                                            target: seat.member;
                                                             clicked => {
                                                                 root.os-resync-mode = 0;
                                                                 root.os-resync-member = seat.member;
@@ -7551,6 +7820,7 @@ export component AppWindow inherits Window {
                                                             label: Strings.os-resync;
                                                             height: 22px * Theme.ui-scale;
                                                             pad: 8px * Theme.ui-scale;
+                                                            target: seat.member;
                                                             clicked => {
                                                                 root.os-resync-mode = 1;
                                                                 root.os-resync-member = seat.member;
@@ -7570,6 +7840,7 @@ export component AppWindow inherits Window {
                                                             label: Strings.os-give-up;
                                                             height: 22px * Theme.ui-scale;
                                                             pad: 8px * Theme.ui-scale;
+                                                            target: seat.member;
                                                             clicked => {
                                                                 root.os-resync-mode = 2;
                                                                 root.os-resync-member = seat.member;
@@ -7600,6 +7871,7 @@ export component AppWindow inherits Window {
                                                 label: Strings.ob-details;
                                                 height: 24px * Theme.ui-scale;
                                                 pad: 8px * Theme.ui-scale;
+                                                target: line;
                                                 clicked => {
                                                     root.org-branch-open = i;
                                                 }
@@ -7876,6 +8148,7 @@ export component AppWindow inherits Window {
                                                         y: parent.height - self.height + 6px;
                                                         label: "✎";
                                                         tooltip: Strings.mp-img-edit;
+                                                        target: m.name;
                                                         clicked => {
                                                             root.mp-member = m.name;
                                                             root.mp-img = m.avatar;
@@ -7951,6 +8224,7 @@ export component AppWindow inherits Window {
                                                         y: parent.height - self.height;
                                                         label: "✎";
                                                         tooltip: Strings.mp-desc-edit;
+                                                        target: m.name;
                                                         clicked => {
                                                             root.mp-member = m.name;
                                                             root.mp-desc-draft = m.desc;
@@ -7984,6 +8258,7 @@ export component AppWindow inherits Window {
                                                         icon: @image-url("assets/copy.svg");
                                                         icon-set: true;
                                                         tooltip: Strings.ow-copy;
+                                                        target: m.id;
                                                         clicked => {
                                                             root.copy-text(m.id);
                                                             root.show-toast(Strings.toast-copied);
@@ -8011,6 +8286,7 @@ export component AppWindow inherits Window {
                                                         icon: @image-url("assets/copy.svg");
                                                         icon-set: true;
                                                         tooltip: Strings.ow-copy;
+                                                        target: m.pk;
                                                         clicked => {
                                                             root.copy-text(m.pk);
                                                             root.show-toast(Strings.toast-copied);
@@ -8040,6 +8316,7 @@ export component AppWindow inherits Window {
                                                         height: 28px * Theme.ui-scale;
                                                         pad: 10px;
                                                         label: "📎 \{m.uploads}";
+                                                        target: m.name;
                                                         clicked => {
                                                             root.jump-member-uploads(m.name);
                                                         }
@@ -8066,6 +8343,7 @@ export component AppWindow inherits Window {
                                                         height: 28px * Theme.ui-scale;
                                                         pad: 10px;
                                                         label: Strings.om-recover-link;
+                                                        target: m.name;
                                                         clicked => {
                                                             root.recover-link-member = m.name;
                                                             root.recover-invite(m.name);
@@ -8129,13 +8407,13 @@ export component AppWindow inherits Window {
                                     color: Theme.faint;
                                     font-size: Theme.fs-body;
                                 }
-                                ou-filter-in := TextInput {
+                                ou-filter-in := Editor {
                                     x: 10px;
                                     height: 100%;
                                     vertical-alignment: center;
                                     width: parent.width - 44px;
                                     text <=> root.ou-filter;
-                                    color: Theme.text;
+                                    ink: Theme.text;
                                     font-size: Theme.fs-body;
                                     single-line: true;
                                     edited => {
@@ -8214,6 +8492,7 @@ export component AppWindow inherits Window {
                                         alignment: center;
                                         ou-mirror-check := AppCheck {
                                             label: Strings.ou-mirror-switch;
+                                            controlled: true;
                                             checked: root.org-mirror-on;
                                             toggled(on) => {
                                                 root.set-mirror(on, root.org-mirror-quota);
@@ -8513,8 +8792,9 @@ export component AppWindow inherits Window {
                                                 overflow: elide;
                                                 vertical-alignment: center;
                                             }
-                                            mlta := TouchArea {
-                                                clicked => {
+                                            mlta := Press {
+                                                target: r.seq;
+                                                hit => {
                                                     root.ml-selected = r.seq;
                                                     root.mcp-log-render();
                                                 }
@@ -8534,11 +8814,16 @@ export component AppWindow inherits Window {
                                     border-radius: Theme.win95 ? 0px : 2px;
                                     background: mlsta.pressed || mlsta.has-hover ? Theme.accent : Theme.line;
                                 }
+                                function drag(by: length) {
+                                    root.ml-split = ml-wrap.clamp-ml(ml-list.height + by) / max(ml-wrap.avail, 1px);
+                                }
+                                GripKeys {
+                                    share: root.ml-split;
+                                    moved(by) => { parent.drag(by); }
+                                }
                                 mlsta := TouchArea {
                                     mouse-cursor: MouseCursor.row-resize;
-                                    moved => {
-                                        root.ml-split = ml-wrap.clamp-ml(ml-list.height + (self.mouse-y - self.pressed-y)) / max(ml-wrap.avail, 1px);
-                                    }
+                                    moved => { parent.drag(self.mouse-y - self.pressed-y); }
                                 }
                             }
                             VerticalLayout {
@@ -8772,11 +9057,13 @@ export component AppWindow inherits Window {
                                 root.vt-seal-kind = "text";
                                 root.vt-seal-text = "";
                                 root.vt-seal-open = true;
+                                root.vault-seal-opened();
                             }
                             grant-clicked(id, name) => {
                                 root.vt-grant-secret = id;
                                 root.vt-grant-name = name;
                                 root.vt-grant-reader = 0;
+                                root.vt-grant-who = root.vault-seats[0];
                                 root.vt-grant-open = true;
                             }
                             read-clicked(id) => {
@@ -9308,6 +9595,7 @@ export component AppWindow inherits Window {
                     // max(content, pane) so a list tab still claims the
                     // leftover height instead of collapsing its own scroller.
                     clip: true;
+                    Sight { }
                     set-fl := Flickable {
                         width: 100%;
                         height: 100%;
@@ -9844,10 +10132,11 @@ export component AppWindow inherits Window {
                                             height: 34px * Theme.ui-scale;
                                             border-radius: Theme.win95 ? 0px : 4px;
                                             background: bkr-ta.has-hover ? Theme.raised : transparent;
-                                            bkr-ta := TouchArea {
+                                            bkr-ta := Press {
+                                                target: r.id;
                                                 // the whole orphan row is the affordance too
                                                 double-clicked => {
-                                                    if (!r.has-local && r.id != "") {
+                                                    if (self.same() && !r.has-local && r.id != "") {
                                                         root.bk-restore-arm(r.id);
                                                     }
                                                 }
@@ -9879,6 +10168,7 @@ export component AppWindow inherits Window {
                                                         pad: 9px;
                                                         primary: true;
                                                         label: Strings.bk-restore;
+                                                        target: r.id;
                                                         clicked => {
                                                             root.bk-restore-arm(r.id);
                                                         }
@@ -9926,8 +10216,9 @@ export component AppWindow inherits Window {
                                                             horizontal-alignment: center;
                                                             vertical-alignment: center;
                                                         }
-                                                        TouchArea {
-                                                            clicked => {
+                                                        Press {
+                                                            target: r.id + (r.auto ? " on" : "");
+                                                            hit => {
                                                                 root.set-ws-backup(r.id, !r.auto);
                                                             }
                                                         }
@@ -10165,6 +10456,7 @@ export component AppWindow inherits Window {
                                         emoji: "➕";
                                         tooltip: Strings.rw-rl-adopt;
                                         tooltip-overlay: true;
+                                        target: r.url;
                                         clicked => {
                                             root.rp-missing-adopt(r.url);
                                         }
@@ -10279,6 +10571,7 @@ export component AppWindow inherits Window {
                                 FieldLabel {
                                     label: Strings.field-consulate-bind;
                                     AppDropdown {
+                                        name: Strings.field-consulate-bind;
                                         width: 200px;
                                         model: ["127.0.0.1", "::1"];
                                         current-index <=> root.cfg-consulate-bind-index;
@@ -10377,6 +10670,7 @@ export component AppWindow inherits Window {
                                     spacing: 6px;
                                     AppCheck {
                                         label: Strings.set-agent-search-note;
+                                        controlled: true;
                                         checked: root.wiki-agent-search;
                                         toggled(on) => {
                                             root.agent-search-toggled(on);
@@ -10400,7 +10694,8 @@ export component AppWindow inherits Window {
                                         AppCheck {
                                             horizontal-stretch: 0;
                                             label: Strings.set-wiki-meaning;
-                                            checked <=> root.wiki-semantic;
+                                            controlled: true;
+                                            checked: root.wiki-semantic;
                                             // a nested switch: needs the agent switch and a ready model
                                             enabled: root.wiki-semantic || (root.wiki-agent-search && root.wiki-model-ready);
                                             toggled(on) => {
@@ -10459,6 +10754,7 @@ export component AppWindow inherits Window {
                                                 icon: @image-url("assets/copy.svg");
                                                 icon-set: true;
                                                 label: r.kind == 1 ? Strings.set-copy-address : Strings.set-copy-hash;
+                                                target: r.copy;
                                                 clicked => {
                                                     root.copy-text(r.copy);
                                                     root.show-toast(Strings.toast-copied);
@@ -10744,6 +11040,7 @@ export component AppWindow inherits Window {
                                 // binding holds the newest line in view until
                                 // the first scroll replaces it
                                 for gen in [root.log-gen]: Rectangle {
+                                    Sight { }
                                     log-fl := Flickable {
                                         // a drag selects text, it does not pan
                                         interactive: false;
@@ -10770,7 +11067,7 @@ export component AppWindow inherits Window {
                                         // the same rows as one text, invisible
                                         // but for its selection: drag, Ctrl+A,
                                         // Ctrl+C like any text field
-                                        log-sel := TextInput {
+                                        log-sel := KeyInput {
                                             x: 8px;
                                             y: 6px;
                                             width: log-fl.width - 20px;
@@ -11003,8 +11300,7 @@ export component AppWindow inherits Window {
 
     // Modal: the purse stage over the main window (W10) while a set-up
     // runs; closing it leaves the run going, the bar stays in the pane.
-    if root.screen == AppScreen.main && (Purse.run-active || Purse.run-finished)
-        && !Purse.panel-dismissed && Purse.confirm-kind == 0: ConfirmModal {
+    if root.purse-stage: ConfirmModal {
         dialog-width: 560px;
         fixed-warning: Purse.phase == 4 && Purse.address != "" ? Strings.wl-warning : "";
         title: Strings.wl-stage-title;
@@ -11033,86 +11329,6 @@ export component AppWindow inherits Window {
         confirmed => {
             Purse.loss-open = false;
             Purse.acknowledge-loss();
-        }
-    }
-
-    // Modal: confirm quitting the program while a workspace is open
-    // (raised from Rust's window close-requested handler).
-    // Modal: leaving the settings screen with unsaved draft edits. Three ways
-    // out: save to config.toml and leave, discard the draft and leave, or
-    // stay (cancel / Escape / scrim click).
-    // Modal: abort a RUNNING founding ritual — every distributed invite
-    // link becomes invalid and each participant's join ends; the founding
-    // can be started fresh afterwards.
-    if root.confirm-abort-ritual-open: ConfirmModal {
-        title: Strings.cw-abort-title;
-        body: Strings.cw-abort-body;
-        dialog-width: 520px;
-        confirm-label: Strings.cw-abort-confirm;
-        alt-label: Strings.run-keep;
-        dismissed => {
-            root.confirm-abort-ritual-open = false;
-        }
-        alted => {
-            root.confirm-abort-ritual-open = false;
-            root.navigate(AppScreen.choice);
-        }
-        confirmed => {
-            root.confirm-abort-ritual-open = false;
-            root.create-cancel();
-        }
-    }
-
-    if root.confirm-leave-join-open: ConfirmModal {
-        title: Strings.jw-leave-title;
-        dialog-width: 520px;
-        confirm-label: Strings.jw-leave-confirm;
-        alt-label: Strings.run-keep;
-        dismissed => {
-            root.confirm-leave-join-open = false;
-        }
-        alted => {
-            root.confirm-leave-join-open = false;
-            root.navigate(AppScreen.choice);
-        }
-        confirmed => {
-            root.confirm-leave-join-open = false;
-            root.join-cancel();
-        }
-    }
-
-    if root.confirm-leave-open: ConfirmModal {
-        title: Strings.unsaved-title;
-        body: Strings.unsaved-body;
-        // three buttons in the row (cancel / discard / save) need more width
-        // than the two-button default
-        dialog-width: 520px;
-        confirm-label: Strings.unsaved-save;
-        alt-label: Strings.unsaved-discard;
-        cancel-label: Strings.unsaved-cancel;
-        confirmed => {
-            root.confirm-leave-open = false;
-            root.save-and-leave();
-        }
-        alted => {
-            root.confirm-leave-open = false;
-            root.discard-and-leave();
-        }
-        dismissed => {
-            root.confirm-leave-open = false;
-        }
-    }
-
-    if root.confirm-quit-open: ConfirmModal {
-        title: Strings.quit-title;
-        body: Strings.quit-body;
-        confirm-label: Strings.quit-confirm;
-        dismissed => {
-            root.confirm-quit-open = false;
-        }
-        confirmed => {
-            root.confirm-quit-open = false;
-            root.quit();
         }
     }
 
@@ -11868,7 +12084,7 @@ export component AppWindow inherits Window {
         title: "\{Strings.vt-grant-title}: \{root.vt-grant-name}";
         body: Strings.vt-grant-body;
         confirm-label: Strings.oc-propose;
-        confirm-enabled: root.vault-seats.length > 0;
+        confirm-enabled: root.vt-grant-reader >= 0 && root.vt-grant-who != "";
         dismissed => {
             root.vt-grant-open = false;
         }
@@ -11879,9 +12095,11 @@ export component AppWindow inherits Window {
         FieldLabel {
             label: Strings.vt-f-reader;
             AppDropdown {
+                name: Strings.vt-f-reader;
                 height: 34px * Theme.ui-scale;
                 model: root.vault-seats;
                 current-index <=> root.vt-grant-reader;
+                changed(i) => { root.vt-grant-who = root.vault-seats[i]; }
             }
         }
     }
@@ -11988,29 +12206,6 @@ export component AppWindow inherits Window {
     // becomes a real proposal the members approve by threshold. Applying
     // it does not yet rename the shown republic (mock effect).
     // =================================================================
-    // A join in flight blocks the screen: the work is remote and can take a
-    // while, so the operator gets a spinner (something IS happening, even
-    // before the bar moves), the bar, and a way out that really aborts —
-    // `JoinCancel` bumps the generation and aborts the task.
-    // …but NOT while the charter awaits ratification: that step is still
-    // "running" and needs the joiner's decision, so blocking the screen there
-    // would hang the join on a panel the operator cannot reach.
-    if root.screen == AppScreen.join && root.jw-running && !root.jw-awaiting-ratify && !root.jw-awaiting-backup && !root.jw-sealed: BusyModal {
-        title: root.jw-republic == "" ? Strings.jw-busy-title : root.jw-republic;
-        detail: root.jw-progress < 0.3 ? Strings.jw-ph1
-            : (root.jw-progress < 0.5 ? Strings.jw-ph-founder
-            : (root.jw-progress < 0.75 ? Strings.jw-ph2 : Strings.jw-ph3));
-        progress: root.jw-progress;
-        cancel-label: Strings.jw-busy-cancel;
-        alt-label: Strings.run-keep;
-        alted => {
-            root.navigate(AppScreen.choice);
-        }
-        cancelled => {
-            root.join-cancel();
-        }
-    }
-
     // Modal: a share's full sha256 (the table shows an info button, not an
     // elided hash); Copy puts it on the clipboard and closes
     if root.checksum-modal-open: ConfirmModal {
@@ -12436,6 +12631,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 height: min(trows.preferred-height, clamp(root.height * 0.34, 100px, 300px));
                 clip: true;
+                Sight { in-dialog: true; }
                 tgfl := Flickable {
                     width: 100%;
                     height: 100%;
@@ -12473,6 +12669,7 @@ export component AppWindow inherits Window {
                                 pad: 10px;
                                 height: 38px * Theme.ui-scale;
                                 enabled: WikiState.tag-rows.length > 1;
+                                target: t;
                                 clicked => {
                                     WikiState.tag-remove(i);
                                 }
@@ -12525,9 +12722,10 @@ export component AppWindow inherits Window {
                         color: tva.has-hover ? Theme.accent : Theme.dim;
                         font-size: Theme.fs-cap;
                     }
-                    tva := TouchArea {
+                    tva := Press {
+                        target: v;
                         mouse-cursor: MouseCursor.pointer;
-                        clicked => {
+                        hit => {
                             WikiState.tag-add(v);
                         }
                     }
@@ -12543,10 +12741,15 @@ export component AppWindow inherits Window {
         width: 100%;
         height: 100%;
         background: #0000008c;
-        fv-kb := FocusScope {
+        property <int> reclaim: KeyFocus.reclaim;
+        changed reclaim => { if (KeyFocus.level == 0) { fv-kb.focus(); } }
+        fv-kb := KeyScope {
             width: 0;
             height: 0;
             key-pressed(event) => {
+                if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                    fv-tail.focus();
+                }
                 if (event.text == Key.Escape) {
                     WikiState.file-view-open = false;
                     return accept;
@@ -12590,6 +12793,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        fv-tail := TabTail { wrapped => { fv-kb.focus(); } }
     }
 
     // Modal: a SEMANTIC link. An agent reading this wiki has no
@@ -12707,9 +12911,10 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            lta := TouchArea {
+                            lta := Press {
+                                target: t;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.set-link-target(t);
                                 }
                             }
@@ -12775,9 +12980,10 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            rla := TouchArea {
+                            rla := Press {
+                                target: r.key;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.link-toggle(r.key);
                                 }
                             }
@@ -12932,9 +13138,10 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                             }
-                            fpa := TouchArea {
+                            fpa := Press {
+                                target: f.checksum;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.file-pick(f.checksum);
                                     // a refusal keeps the picker up with
                                     // its reason
@@ -13107,9 +13314,10 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             overflow: elide;
                             max-width: 260px;
-                            TouchArea {
+                            Press {
+                                target: r.path;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.schema-list-open = false;
                                     WikiState.open-link(r.path);
                                 }
@@ -13334,13 +13542,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.closing: BusyModal {
-        title: Strings.close-busy;
-        detail: "";
-        progress: -1;
-        cancel-label: "";
-    }
-
     // the operator release: at this seat's own risk, one confirm
     if root.org-release-open: ConfirmModal {
         title: Strings.os-release-title;
@@ -13426,6 +13627,7 @@ export component AppWindow inherits Window {
                                 label: "✕";
                                 tooltip: Strings.ocr2-remove;
                                 tooltip-left: true;
+                                target: r;
                                 clicked => {
                                     root.relays-draft-remove(i);
                                 }
@@ -13806,6 +14008,123 @@ export component AppWindow inherits Window {
                 root.recover-invite-override(root.override-ask-member);
             }
         }
+    }
+
+    // From here on `modal-level` order: these lie over any other dialog.
+    // A join in flight blocks the screen: the work is remote and can take a
+    // while, so the operator gets a spinner (something IS happening, even
+    // before the bar moves), the bar, and a way out that really aborts —
+    // `JoinCancel` bumps the generation and aborts the task.
+    // …but NOT while the charter awaits ratification: that step is still
+    // "running" and needs the joiner's decision, so blocking the screen there
+    // would hang the join on a panel the operator cannot reach.
+    if root.join-busy: BusyModal {
+        level: 1;
+        title: root.jw-republic == "" ? Strings.jw-busy-title : root.jw-republic;
+        detail: root.jw-progress < 0.3 ? Strings.jw-ph1
+            : (root.jw-progress < 0.5 ? Strings.jw-ph-founder
+            : (root.jw-progress < 0.75 ? Strings.jw-ph2 : Strings.jw-ph3));
+        progress: root.jw-progress;
+        cancel-label: Strings.jw-busy-cancel;
+        alt-label: Strings.run-keep;
+        alted => {
+            root.navigate(AppScreen.choice);
+        }
+        cancelled => {
+            root.join-cancel();
+        }
+    }
+
+    // Modal: confirm quitting the program while a workspace is open
+    // (raised from Rust's window close-requested handler).
+    // Modal: leaving the settings screen with unsaved draft edits. Three ways
+    // out: save to config.toml and leave, discard the draft and leave, or
+    // stay (cancel / Escape / scrim click).
+    // Modal: abort a RUNNING founding ritual — every distributed invite
+    // link becomes invalid and each participant's join ends; the founding
+    // can be started fresh afterwards.
+    if root.confirm-abort-ritual-open: ConfirmModal {
+        level: 2;
+        title: Strings.cw-abort-title;
+        body: Strings.cw-abort-body;
+        dialog-width: 520px;
+        confirm-label: Strings.cw-abort-confirm;
+        alt-label: Strings.run-keep;
+        dismissed => {
+            root.confirm-abort-ritual-open = false;
+        }
+        alted => {
+            root.confirm-abort-ritual-open = false;
+            root.navigate(AppScreen.choice);
+        }
+        confirmed => {
+            root.confirm-abort-ritual-open = false;
+            root.create-cancel();
+        }
+    }
+
+    if root.confirm-leave-join-open: ConfirmModal {
+        level: 2;
+        title: Strings.jw-leave-title;
+        dialog-width: 520px;
+        confirm-label: Strings.jw-leave-confirm;
+        alt-label: Strings.run-keep;
+        dismissed => {
+            root.confirm-leave-join-open = false;
+        }
+        alted => {
+            root.confirm-leave-join-open = false;
+            root.navigate(AppScreen.choice);
+        }
+        confirmed => {
+            root.confirm-leave-join-open = false;
+            root.join-cancel();
+        }
+    }
+
+    if root.confirm-leave-open: ConfirmModal {
+        level: 2;
+        title: Strings.unsaved-title;
+        body: Strings.unsaved-body;
+        // three buttons in the row (cancel / discard / save) need more width
+        // than the two-button default
+        dialog-width: 520px;
+        confirm-label: Strings.unsaved-save;
+        alt-label: Strings.unsaved-discard;
+        cancel-label: Strings.unsaved-cancel;
+        confirmed => {
+            root.confirm-leave-open = false;
+            root.save-and-leave();
+        }
+        alted => {
+            root.confirm-leave-open = false;
+            root.discard-and-leave();
+        }
+        dismissed => {
+            root.confirm-leave-open = false;
+        }
+    }
+
+    if root.confirm-quit-open: ConfirmModal {
+        level: 3;
+        title: Strings.quit-title;
+        body: Strings.quit-body;
+        confirm-label: Strings.quit-confirm;
+        dismissed => {
+            root.confirm-quit-open = false;
+        }
+        confirmed => {
+            root.confirm-quit-open = false;
+            root.quit();
+        }
+    }
+
+    if root.closing: BusyModal {
+        level: 4;
+        title: Strings.close-busy;
+        detail: "";
+        progress: -1;
+        cancel-label: "";
     }
 
     // =================================================================

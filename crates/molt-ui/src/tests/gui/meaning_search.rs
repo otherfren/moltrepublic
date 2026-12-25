@@ -37,7 +37,7 @@ fn session_ok(w: &WalletHandle, rt: &tokio::runtime::Runtime, until: impl Fn(&Se
 fn ctx(rt: &tokio::runtime::Runtime, w: &WalletHandle, ui: &AppWindow) -> Ctx {
     Ctx {
         rt: rt.handle().clone(),
-        wallet: w.clone(),
+        wallet: w.clone().into(),
         weak: ui.as_weak(),
         last_settings: Arc::new(Mutex::new(None)),
         chat_ui: Arc::new(Mutex::new(ChatUiState::default())),
@@ -449,6 +449,7 @@ mod rendered {
         frame();
         click(&ui, &check());
         assert_eq!(*toggled.borrow(), [true]);
+        ui.set_wiki_semantic(true); // the engine agreed
         ui.set_wiki_model_ready(false);
         ui.set_wiki_agent_search(false);
         frame();

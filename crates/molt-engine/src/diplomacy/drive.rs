@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement, WaitReason, WaitView,
+    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, StateCheck, Statement as DaoStatement, WaitReason, WaitView,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -52,6 +52,8 @@ const FRAMES_PER_MIN: u32 = 240;
 pub(crate) struct DaoRt {
     open: Option<Box<Open>>,
     retry_at: u64,
+    /// The last try to read the key store failed.
+    unread: bool,
     /// Since when a relay is connected.
     heard: Option<u64>,
     /// None was on the last beat.
@@ -62,8 +64,16 @@ pub(crate) struct DaoRt {
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
+    /// Generations whose share the chain took from every seat, as this one saw
+    /// since it started: their key was given up, or is not on the chain.
+    dropped: BTreeSet<u32>,
+    /// The key since which this seat sees no need for the one before, and the
+    /// newest list of each peer then.
+    unneeded: Option<(u32, BTreeMap<String, u64>)>,
     /// The waits as last told to the window, in minutes.
     waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
+    /// The same of how far the contacts were compared.
+    checked: StateCheck,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(super) sent: Option<Vec<Vec<u8>>>,
@@ -90,12 +100,24 @@ impl DaoRt {
     }
 
     /// After a branch choice: this key of ours can tell nobody of a new one, as
-    /// its shares went by a block that is no more. A share this seat has lost by
-    /// itself says nothing of the others.
+    /// its shares went by a block that is no more. Only where this seat saw that:
+    /// a share it lacks says nothing of the others.
     pub(super) fn cut_off(&self, known: u32) -> bool {
         let Some((o, (gen, _))) = self.open.as_deref().zip(self.key.as_ref()) else { return false };
-        let dropped = known > o.lost_up_to && !o.finals.contains_key(&known);
-        dropped && (known < *gen || o.displaced)
+        let lacks = known > o.lost_up_to && !o.finals.contains_key(&known);
+        lacks && if known < *gen { self.dropped.contains(&known) } else { o.displaced }
+    }
+
+    /// This seat lacks its share of an older key and does not know why.
+    pub(super) fn unknown_of(&self, known: u32) -> bool {
+        let Some((o, (gen, _))) = self.open.as_deref().zip(self.key.as_ref()) else { return true };
+        known < *gen && !o.finals.contains_key(&known) && !self.cut_off(known)
+    }
+
+    /// The store is read, follows the chain, and no step waits for it.
+    pub(super) fn level(&self) -> bool {
+        let gen = self.key.as_ref().map(|(gen, _)| *gen);
+        self.open.as_deref().is_some_and(|o| !o.stale && o.todo.is_empty() && o.told.current.map(|(gen, _)| gen) == gen)
     }
 }
 
@@ -273,8 +295,9 @@ impl State {
     }
 
     /// `held`: a key whose share this seat finished was final here, whatever an
-    /// open fork says now.
-    fn dao_facts(&self, held: &dyn Fn(u32, &Hash) -> bool) -> Facts {
+    /// open fork says now. `unneeded`: the final key that no partner still has to
+    /// be told of, [`Self::dao_unneeded`].
+    fn dao_facts(&self, held: &dyn Fn(u32, &Hash) -> bool, unneeded: Option<u32>) -> Facts {
         let group = &self.chain.diplomacy.group;
         let init = key_init_of(group);
         let given_up = is_compromised(group);
@@ -290,7 +313,7 @@ impl State {
         let settled: Vec<_> = keys.iter().rev().filter(|(.., fin)| *fin).map(|(gen, run, _)| (*gen, *run)).collect();
         let current = settled.last().copied();
         // one key back: it signs the handover, or its removal is not final
-        let owed = |run: &Hash| still.iter().any(|(_, r)| *r == Some(*run)) || current.map_or(true, |(gen, _)| self.dip_owes_handover(gen));
+        let owed = |run: &Hash| still.iter().any(|(_, r)| *r == Some(*run)) || current.map_or(true, |(gen, _)| unneeded != Some(gen));
         let handover = settled.iter().rev().nth(1).map(|(_, run)| *run).filter(owed);
         let vote = match init.as_ref().filter(|(_, i)| i.gen > newest) {
             // the key before it comes first
@@ -304,7 +327,7 @@ impl State {
             // the next key is here, and only the vote before it is final
             _ => {
                 let lost = still.iter().filter(|(r, _)| r.given_up.is_some_and(|vote| self.dao_settled(vote)));
-                lost.filter_map(|(_, run)| keys.iter().find(|(_, k, _)| Some(*k) == *run)).map(|(gen, ..)| gen + 1).max()
+                lost.filter_map(|(_, run)| keys.iter().find(|(_, k, _)| Some(*k) == *run)).map(|(gen, ..)| gen.saturating_add(1)).max()
             }
         };
         Facts { past: Past { current, handover }, keys: settled, vote, dropped }
@@ -320,6 +343,10 @@ impl State {
     pub(super) fn dao_is_ours(&self, key: &str) -> bool {
         let named = |r: &RemovedKey| serde_json::from_value(r.entry.1.clone()).is_ok_and(|op| matches!(op, DiplomacyOp::KeySet(k) if k.key() == key));
         self.dip_group().own_keys.contains(key) || self.dao_removed().any(named)
+    }
+
+    fn dao_names(&self, run: &Hash) -> bool {
+        self.chain.diplomacy.group.iter().any(|(_, p)| self.dao_entry_run(p).as_ref() == Some(run))
     }
 
     fn dao_entry_run(&self, p: &serde_json::Value) -> Option<Hash> {
@@ -362,13 +389,18 @@ impl State {
     /// and for fewer this seat waits only so long at each height of its own.
     /// Each has its own time, or a false claim made early would use up that of
     /// a true one.
-    fn dao_behind(&self) -> bool {
+    pub(super) fn dao_behind(&self) -> bool {
         let m = self.replica.as_ref().map_or(1, |r| usize::from(r.rule_m));
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let (at, claims) = &self.dao.claimed;
         let since = |seat: &String| claims.get(seat).filter(|_| *at == head);
         let counts = |seat| since(seat).map_or(true, |since| self.dao_running() < since.saturating_add(CLAIM_SECS));
         self.peers_ahead().count() >= m || self.peers_ahead().any(counts)
+    }
+
+    /// A relay was there within [`AWAY_SECS`].
+    pub(super) fn dao_in_touch(&self) -> bool {
+        self.dao.level.hears_at.is_some_and(|at| self.presence_now() <= at.saturating_add(AWAY_SECS))
     }
 
     /// No signature stands on a chain that may change.
@@ -421,11 +453,13 @@ impl State {
         })
     }
 
-    /// The window reads again when a wait changes; of its time only the minutes.
+    /// The window reads again when a wait or the comparison changes; of a wait's
+    /// time only the minutes.
     fn dao_tell_waits(&mut self) {
         let waits = self.dip_waits().into_iter().map(|w| (w.why, w.seats, w.secs.map(|s| s.div_ceil(60)))).collect();
-        if self.dao.waits != waits {
-            self.dao.waits = waits;
+        let checked = self.dip_checked();
+        if self.dao.waits != waits || self.dao.checked != checked {
+            (self.dao.waits, self.dao.checked) = (waits, checked);
             self.emit_session(crate::SessionScope::Full);
         }
     }
@@ -442,7 +476,11 @@ impl State {
             if level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
                 // at the start all that was heard since the workspace opened counts
                 let heads = level.hears_at.map_or(0, |_| reports);
+                let away = level.hears_at.is_some();
                 *level = Level { heads, secs: level.secs, ..Level::default() };
+                if let Some(o) = self.dip.ext.open.as_mut().filter(|_| away) {
+                    o.forget_heard();
+                }
             }
             let more = level.beat.map_or(0, |at| now.saturating_sub(at));
             level.secs = level.secs.saturating_add(more);
@@ -513,7 +551,7 @@ impl State {
         }
         let handle = self.active.as_ref().map(|a| a.handle.clone()).ok_or_else(behind)?;
         let keys = handle.load_dao_keys_blocking().map_err(|e| MoltError::Engine(e.to_string()))?;
-        let vote = self.dao_facts(&|_, _| false).vote.flatten();
+        let vote = self.dao_facts(&|_, _| false, None).vote.flatten();
         let old = |s: &&molt_storage::DaoSlot| {
             !s.is_final && vote.zip(vote_of(&s.bytes)).is_some_and(|(now, then)| now.init != then.init)
         };
@@ -565,6 +603,11 @@ impl State {
         }))
     }
 
+    /// The DAO's key is known, or the next beats read it.
+    pub(super) fn dao_key_may_come(&self) -> bool {
+        self.dao.key.is_some() || self.dao.open.is_none() && !self.dao.unread && self.identity_sk.is_some()
+    }
+
     fn dao_open(&mut self, now: u64) {
         if self.dao.open.is_some() || now < self.dao.retry_at || self.identity_sk.is_none() {
             return;
@@ -574,17 +617,19 @@ impl State {
         let own = self.member();
         let Some(me) = table.iter().position(|r| r.member == own).and_then(|i| u16::try_from(i + 1).ok()) else { return };
         let Ok(n) = u16::try_from(table.len()) else { return };
-        let newest = self.dao_facts(&|_, _| false).past.current.map_or(0, |(gen, _)| gen);
+        let newest = self.dao_facts(&|_, _| false, None).past.current.map_or(0, |(gen, _)| gen);
         let keys = match load(&active.handle, newest) {
             Ok(keys) => keys,
             Err(e) => {
                 tracing::warn!(error = %e, "dao_key_store=unavailable");
+                self.dao.unread = true;
                 self.dao.retry_at = now.saturating_add(RETRY_SECS);
                 return;
             }
         };
+        self.dao.unread = false;
         let held: BTreeMap<u32, Hash> = keys.slots.iter().filter(|s| s.is_final).map(|s| (s.generation, s.run)).collect();
-        let facts = self.dao_facts(&|gen, run| held.get(&gen) == Some(run));
+        let facts = self.dao_facts(&|gen, run| held.get(&gen) == Some(run), None);
         let m = self.replica.as_ref().map_or(0, |r| r.rule_m);
         let seats: Vec<MemberId> = table.iter().map(|r| r.member.clone()).collect();
         let mut runs = KeyRuns::new(me, n);
@@ -669,11 +714,13 @@ impl State {
             // a displaced enabling vote; the file stays for its return
             (self.dao.open, self.dao.key) = (None, None);
             self.dao.waits.clear();
+            self.dao.checked = StateCheck::Unknown;
             return;
         }
         self.dao_open(now);
+        let unneeded = self.dao_unneeded();
         self.with_dao(|st, o| {
-            st.dao_follow(o, now);
+            st.dao_follow(o, now, unneeded);
             if !o.stale {
                 st.dao_match(o);
                 st.dao_step(o, now, |runs, env| runs.tick(env));
@@ -699,11 +746,28 @@ impl State {
         }
     }
 
+    /// The current key, once the one before it has no partner left to tell. A
+    /// share is gone for good, so this seat's own view is not enough: enough
+    /// others must have listed what they hold since it came to that view.
+    fn dao_unneeded(&mut self) -> Option<u32> {
+        let gen = self.dao.key().map(|(gen, _)| gen)?;
+        if self.dip_owes_handover(gen) {
+            self.dao.unneeded = None;
+            return None;
+        }
+        let o = self.dip.ext.open.as_ref()?;
+        if self.dao.unneeded.as_ref().map(|(g, _)| *g) != Some(gen) {
+            self.dao.unneeded = Some((gen, o.sync.tops()));
+        }
+        let (_, since) = self.dao.unneeded.as_ref()?;
+        (self.dip_checked() == StateCheck::Done && self.ext_compared_since(o, since) == Some(true)).then_some(gen)
+    }
+
     /// Tells the runs what became final since.
-    fn dao_follow(&mut self, o: &mut Open, now: u64) {
+    fn dao_follow(&mut self, o: &mut Open, now: u64, unneeded: Option<u32>) {
         let facts = self.dao_facts(&|gen, run| {
             o.told.current == Some((gen, *run)) || o.shares.get(&gen).is_some_and(|s| s.run == *run)
-        });
+        }, unneeded);
         let current = facts.past.current;
         let stands = |(gen, run): (u32, Hash)| current.is_some_and(|(g, r)| g > gen || (g, r) == (gen, run));
         if !o.told.current.map_or(true, stands) {
@@ -741,6 +805,10 @@ impl State {
         let gone: Vec<(u32, Hash)> = o.finals.iter().filter(|(gen, run)| over(**gen, run)).map(|(g, r)| (*g, *r)).collect();
         for (gen, run) in gone {
             o.finals.remove(&gen);
+            // else this seat alone found that no partner needs it
+            if facts.dropped.is_some_and(|d| gen < d) || !self.dao_names(&run) {
+                self.dao.dropped.insert(gen);
+            }
             o.shares.remove(&gen);
             o.runs.ended(&run);
             o.signer.set_key(gen, None);
@@ -1008,6 +1076,16 @@ impl State {
 
 #[cfg(test)]
 impl State {
+    /// The store is not to be had, as after a write that failed.
+    pub(super) fn dao_shut(&mut self) {
+        (self.dao.open, self.dao.retry_at) = (None, u64::MAX);
+    }
+
+    /// A step waits for a busy store.
+    pub(super) fn dao_jam(&mut self) {
+        self.dao.open.as_mut().expect("open").todo.push_back(Out::End { run: [9; 32], given_up: true });
+    }
+
     pub(super) fn dao_is_open(&self) -> bool {
         self.dao.open.is_some()
     }

@@ -22,7 +22,7 @@
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, GripKeys, KeyInput, Sight } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
 // ---------------------------------------------------------------------------
@@ -73,6 +73,8 @@ export component PaneHeader inherits VerticalLayout {
     // a real pane (the vault) carries no mock badge
     in property <bool> mock: true;
     spacing: 5px;
+    // level with the taller controls a row puts beside it
+    alignment: center;
     HorizontalLayout {
         spacing: 10px;
         // fixed clip box, like the nav rows: an oversized emoji glyph must
@@ -91,7 +93,7 @@ export component PaneHeader inherits VerticalLayout {
                 vertical-alignment: center;
             }
         }
-        Text {
+        ph-title := Text {
             text: root.title;
             color: Theme.text;
             font-size: Theme.fs-h2;
@@ -137,6 +139,7 @@ export component PanePanel inherits Rectangle {
             @children
         }
     }
+    Sight { }
     ScrollHint {
         x: parent.width - 7px;
         view-h: fl.height;
@@ -343,6 +346,7 @@ component ScrollBody inherits Rectangle {
             @children
         }
     }
+    Sight { }
     ScrollHint {
         x: parent.width - 5px;
         view-h: fl.height;
@@ -387,9 +391,10 @@ component LinkRun inherits Rectangle {
         height: 1px;
         background: Theme.accent;
     }
-    lta := TouchArea {
+    lta := Press {
+        target: root.target;
         mouse-cursor: MouseCursor.pointer;
-        clicked => {
+        hit => {
             WikiState.open-link(root.target);
         }
         // the overlay is shared, so the writer marks its own bubble and
@@ -459,9 +464,10 @@ component FileRun inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    fa := TouchArea {
+    fa := Press {
+        target: root.target;
         mouse-cursor: MouseCursor.pointer;
-        clicked => {
+        hit => {
             WikiState.jump-upload(root.target);
         }
     }
@@ -529,6 +535,7 @@ component FileCard inherits Rectangle {
                 // why it is dead, only where it IS dead
                 tooltip: root.b.file-can-fetch ? "" : root.b.file-avail;
                 tooltip-left: true;
+                target: root.ref-hex;
                 clicked => {
                     WikiState.file-fetch(root.ref-hex);
                 }
@@ -537,6 +544,7 @@ component FileCard inherits Rectangle {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.mem-file-retry;
+                target: root.ref-hex;
                 clicked => {
                     WikiState.file-retry(root.ref-hex);
                 }
@@ -546,6 +554,7 @@ component FileCard inherits Rectangle {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.mem-file-show;
+                target: root.ref-hex;
                 clicked => {
                     WikiState.jump-upload(root.ref-hex);
                 }
@@ -575,9 +584,10 @@ component PropChip inherits Rectangle {
         color: pca.has-hover ? Theme.accent : Theme.faint;
         font-size: Theme.fs-cap;
     }
-    pca := TouchArea {
+    pca := Press {
+        target: root.label;
         mouse-cursor: MouseCursor.pointer;
-        clicked => {
+        hit => {
             root.clicked();
         }
         property <int> tip-gen;
@@ -1155,11 +1165,12 @@ component WikiTab inherits Rectangle {
                 }
             }
         }
-        tab-ta := TouchArea {
-            clicked => {
+        tab-ta := Press {
+            target: root.tab.id;
+            hit => {
                 WikiState.tab-focus(root.tab.id);
             }
-            pointer-event(ev) => {
+            pointer(ev) => {
                 // a TouchArea starves the menu area of the right click
                 if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
                     tmenu.show({ x: self.mouse-x, y: self.mouse-y });
@@ -1193,11 +1204,12 @@ component WikiTab inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                close-ta := TouchArea {
-                    clicked => {
+                close-ta := Press {
+                    target: root.tab.id;
+                    hit => {
                         WikiState.tab-close(root.tab.id);
                     }
-                    pointer-event(ev) => {
+                    pointer(ev) => {
                         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
                             tmenu.show({
                                 x: self.absolute-position.x - tmenu.absolute-position.x + self.mouse-x,
@@ -1536,7 +1548,8 @@ export component MemoryPane inherits VerticalLayout {
                 // navigator was clicked (the row click below hands this
                 // scope the focus); anything else bubbles to the window
                 // handler, which carries the same routes as a fallback
-                nav-scope := FocusScope {
+                nav-scope := KeyScope {
+                    focus-on-click: true;
                     key-pressed(event) => {
                         if (event.text == Key.Return && WikiState.has-marked) {
                             WikiState.open-marked();
@@ -1718,9 +1731,10 @@ export component MemoryPane inherits VerticalLayout {
                                     wrap: word-wrap;
                                 }
                             }
-                            hta := TouchArea {
+                            hta := Press {
+                                target: h.path;
                                 mouse-cursor: MouseCursor.pointer;
-                                clicked => {
+                                hit => {
                                     WikiState.open-link(h.path);
                                 }
                             }
@@ -1813,7 +1827,8 @@ export component MemoryPane inherits VerticalLayout {
                                     }
                                     // inline rename: Enter commits, Escape
                                     // cancels (a fresh folder starts here)
-                                    if r.renaming: FocusScope {
+                                    if r.renaming: KeyScope {
+                                        focus-on-click: true;
                                         horizontal-stretch: 1;
                                         key-pressed(event) => {
                                             if (event.text == Key.Escape) {
@@ -1822,7 +1837,7 @@ export component MemoryPane inherits VerticalLayout {
                                             }
                                             reject
                                         }
-                                        TextInput {
+                                        KeyInput {
                                             width: 100%;
                                             height: 100%;
                                             text: r.label;
@@ -1834,19 +1849,20 @@ export component MemoryPane inherits VerticalLayout {
                                                 WikiState.nav-folder-rename-commit(r.path, self.text);
                                             }
                                             init => {
-                                                self.focus();
+                                                self.grab();
                                                 self.select-all();
                                             }
                                         }
                                     }
                                 }
-                                fta := TouchArea {
+                                fta := Press {
+                                    target: r.path;
                                     mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         // a click that ended a drag is the
                                         // drop, not a fold toggle
                                         nav-scope.focus();
-                                        if (!root.drag-was) {
+                                        if (!root.drag-was && self.same()) {
                                             WikiState.nav-mark-folder(r.path);
                                             WikiState.nav-toggle-folder(r.path);
                                         }
@@ -1860,7 +1876,7 @@ export component MemoryPane inherits VerticalLayout {
                                             root.drag-to = max(0, idx + Math.floor(self.mouse-y / 28px));
                                         }
                                     }
-                                    pointer-event(ev) => {
+                                    pointer(ev) => {
                                         // the right-click MARKS the row and
                                         // opens the pane's one menu at the
                                         // pointer - the menu is built from
@@ -1904,14 +1920,15 @@ export component MemoryPane inherits VerticalLayout {
                                     height: parent.height;
                                     background: r.marked ? Theme.accent : transparent;
                                 }
-                                ta := TouchArea {
+                                ta := Press {
+                                    target: r.id;
                                     mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         // one click opens (and marks); a
                                         // click that ended a drag is the
                                         // drop, not an open
                                         nav-scope.focus();
-                                        if (!root.drag-was) {
+                                        if (!root.drag-was && self.same()) {
                                             WikiState.nav-open(r.id);
                                         }
                                         root.drag-was = false;
@@ -1924,7 +1941,7 @@ export component MemoryPane inherits VerticalLayout {
                                             root.drag-to = max(0, idx + Math.floor(self.mouse-y / 28px));
                                         }
                                     }
-                                    pointer-event(ev) => {
+                                    pointer(ev) => {
                                         // the right-click MARKS the row and
                                         // opens the pane's one menu at the
                                         // pointer - the menu is built from
@@ -2013,7 +2030,8 @@ export component MemoryPane inherits VerticalLayout {
                                     }
                                     // inline rename: Enter commits, Escape
                                     // cancels, focus is taken on creation
-                                    if r.renaming: FocusScope {
+                                    if r.renaming: KeyScope {
+                                        focus-on-click: true;
                                         horizontal-stretch: 1;
                                         key-pressed(event) => {
                                             if (event.text == Key.Escape) {
@@ -2022,7 +2040,7 @@ export component MemoryPane inherits VerticalLayout {
                                             }
                                             reject
                                         }
-                                        rin := TextInput {
+                                        rin := KeyInput {
                                             width: 100%;
                                             height: 100%;
                                             text: r.label;
@@ -2034,7 +2052,7 @@ export component MemoryPane inherits VerticalLayout {
                                                 WikiState.nav-rename-commit(r.id, self.text);
                                             }
                                             init => {
-                                                self.focus();
+                                                self.grab();
                                                 self.select-all();
                                             }
                                         }
@@ -2066,6 +2084,13 @@ export component MemoryPane inherits VerticalLayout {
                     border-radius: Theme.win95 ? 0px : 2px;
                     background: sta.pressed || sta.has-hover ? Theme.accent : Theme.line;
                 }
+                function drag(by: length) {
+                    root.split = srow.clamp-nav(srow.nav-w + by) / max(srow.avail, 1px);
+                }
+                GripKeys {
+                    share: root.split;
+                    moved(by) => { parent.drag(by); }
+                }
                 sta := TouchArea {
                     mouse-cursor: MouseCursor.col-resize;
                     moved => {
@@ -2077,7 +2102,7 @@ export component MemoryPane inherits VerticalLayout {
                         // (A width frozen at press time double-corrects:
                         // every event undershoots by the already-applied
                         // delta and the splitter oscillates.)
-                        root.split = srow.clamp-nav(srow.nav-w + (self.mouse-x - self.pressed-x)) / max(srow.avail, 1px);
+                        parent.drag(self.mouse-x - self.pressed-x);
                     }
                 }
             }
@@ -2397,7 +2422,8 @@ export component MemoryPane inherits VerticalLayout {
                         // Escape leaves the raw editor back to the preview:
                         // the inner TextInput rejects the key, so it
                         // bubbles up here (the inline-rename pattern)
-                        FocusScope {
+                        KeyScope {
+                            focus-on-click: true;
                             x: 8px;
                             y: 8px;
                             width: parent.width - 16px;
@@ -2412,6 +2438,7 @@ export component MemoryPane inherits VerticalLayout {
                             AppArea {
                                 width: 100%;
                                 height: 100%;
+                                draft: WikiState.ws-id + " " + WikiState.doc-path;
                                 font-size: Theme.fs-editor;
                                 extra-label: WikiState.can-write-body
                                     ? Strings.mem-menu-relate : "";
@@ -2712,8 +2739,9 @@ component TaskCard inherits DragCard {
                     height: self.width;
                     colorize: Theme.dim;
                 }
-                lta := TouchArea {
-                    clicked => {
+                lta := Press {
+                    target: c.id;
+                    hit => {
                         Board.connect(c.id);
                     }
                 }
@@ -2756,8 +2784,9 @@ component TaskCard inherits DragCard {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                mta := TouchArea {
-                    clicked => {
+                mta := Press {
+                    target: c.id;
+                    hit => {
                         root.menu(c.id);
                     }
                 }
@@ -2807,7 +2836,8 @@ component JoinNode inherits Rectangle {
         }
         Rectangle { }
     }
-    TouchArea {
+    Press {
+        target: j.k;
         changed has-hover => {
             if (self.has-hover) {
                 Board.hot-join = j.k;
@@ -2815,7 +2845,7 @@ component JoinNode inherits Rectangle {
                 Board.hot-join = -1;
             }
         }
-        clicked => {
+        hit => {
             Board.guard-on = true;
             Board.open-join(j.k);
         }
@@ -2876,8 +2906,9 @@ component WaitPill inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            xta := TouchArea {
-                clicked => {
+            xta := Press {
+                target: p.id;
+                hit => {
                     root.drop(p.id);
                 }
             }
@@ -2961,6 +2992,7 @@ export component WaitPicker inherits VerticalLayout {
     if !root.read-only && root.adds.length > 1: HorizontalLayout {
         alignment: start;
         AppDropdown {
+            name: root.adds[0];
             width: 300px * Theme.ui-scale;
             model: root.adds;
             current-index: 0;
@@ -3002,6 +3034,7 @@ component BoardFilterBar inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         AppDropdown {
+            name: Strings.bd-filter;
             width: 170px * Theme.ui-scale;
             height: 28px * Theme.ui-scale;
             model: [Strings.bd-show-everything, Strings.bd-show-mine, Strings.bd-show-problem, Strings.bd-show-human];
@@ -3070,9 +3103,10 @@ component PriorityRow inherits Rectangle {
         }
         TaskIcon { tone: root.c.tone; }
     }
-    hit := TouchArea {
+    hit := Press {
+        target: root.c.id;
         mouse-cursor: pointer;
-        clicked => { Board.focus-task(root.c.id); }
+        hit => { Board.focus-task(root.c.id); }
     }
 }
 
@@ -3122,6 +3156,7 @@ component TaskDetails inherits VerticalLayout {
         label: Strings.bd-task-chat;
         icon-set: true;
         icon: @image-url("assets/chat.svg");
+        target: root.c.id;
         clicked => { Board.task-chat(root.c.id); }
     }
     if Board.editing && (Board.task-can-close || Board.task-can-edit): VerticalLayout {
@@ -3137,12 +3172,14 @@ component TaskDetails inherits VerticalLayout {
             label: root.c.time ? Strings.bd-edit-cond : Strings.bd-edit-task;
             icon: @image-url("assets/task-edit.svg");
             icon-set: true;
+            target: root.c.id;
             clicked => { Board.open-edit(root.c.id); }
         }
         if Board.task-can-close: AppButton {
             label: Strings.bd-act-done;
             icon: @image-url("assets/task-done.svg");
             icon-set: true;
+            target: root.c.id;
             clicked => { Board.act(root.c.id, "done"); }
         }
     }
@@ -3160,6 +3197,7 @@ component TaskDetails inherits VerticalLayout {
             icon: @image-url("assets/task-play.svg");
             icon-set: true;
             primary: Board.task-my-mark == 1;
+            target: root.c.id;
             clicked => { Board.mark-task(root.c.id, "working"); }
         }
         AppButton {
@@ -3167,6 +3205,7 @@ component TaskDetails inherits VerticalLayout {
             icon: @image-url("assets/task-done.svg");
             icon-set: true;
             primary: Board.task-my-mark == 2;
+            target: root.c.id;
             clicked => { Board.mark-task(root.c.id, "done"); }
         }
         AppButton {
@@ -3174,10 +3213,12 @@ component TaskDetails inherits VerticalLayout {
             icon: @image-url("assets/task-problem.svg");
             icon-set: true;
             primary: Board.task-my-mark == 3;
+            target: root.c.id;
             clicked => { Board.mark-task(root.c.id, "problem"); }
         }
         if Board.task-my-mark > 0: AppButton {
             label: Strings.bd-mark-none;
+            target: root.c.id;
             clicked => { Board.mark-task(root.c.id, "none"); }
         }
     }
@@ -3277,6 +3318,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Strings.mv-approve;
                 emoji: "👍";
                 enabled: Board.view-my-vote == 0 && Board.view-blocked == "";
+                target: Board.viewing;
                 clicked => {
                     Board.approve-proposal(Board.viewing);
                 }
@@ -3287,6 +3329,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Strings.mv-decline;
                 emoji: "👎";
                 enabled: Board.view-my-vote != 2;
+                target: Board.viewing;
                 clicked => {
                     Board.decline-proposal(Board.viewing);
                 }
@@ -3297,6 +3340,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Strings.bd-take-over;
                 emoji: "✏️";
                 primary: true;
+                target: Board.viewing;
                 clicked => {
                     Board.take-over(false);
                 }
@@ -3493,6 +3537,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Board.empty ? Strings.bd-plan-tasks : Strings.bd-edit;
                 icon: @image-url("assets/task-edit.svg");
                 icon-set: true;
+                target: Board.selected;
                 clicked => {
                     Board.edit();
                 }
@@ -3503,6 +3548,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Strings.bd-new-task;
                 icon-set: true;
                 icon: @image-url("assets/task-plus.svg");
+                target: Board.selected;
                 clicked => {
                     Board.open-new("task", Board.selected);
                 }
@@ -3513,6 +3559,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Strings.bd-new-cond;
                 icon-set: true;
                 icon: @image-url("assets/task-wait.svg");
+                target: Board.selected;
                 clicked => {
                     Board.open-new("time", Board.selected);
                 }
@@ -3583,6 +3630,7 @@ export component BoardPane inherits VerticalLayout {
             label: Strings.bd-new-task;
             icon-set: true;
             icon: @image-url("assets/task-plus.svg");
+            target: Board.selected;
             clicked => {
                 Board.open-new("task", Board.selected);
             }
@@ -3923,9 +3971,10 @@ component DepositCard inherits Rectangle {
             wrap: word-wrap;
         }
     }
-    hit := TouchArea {
+    hit := Press {
+        target: root.d.secret-id;
         mouse-cursor: pointer;
-        clicked => { root.choose(); }
+        hit => { root.choose(); }
     }
 }
 
@@ -3950,12 +3999,14 @@ component DepositDetails inherits VerticalLayout {
         icon-set: true;
         icon: @image-url("assets/eye.svg");
         primary: true;
+        target: root.d.secret-id;
         clicked => { root.read(); }
     }
     if root.d.can-grant: AppButton {
         label: Strings.vt-grant;
         icon-set: true;
         icon: @image-url("assets/key.svg");
+        target: root.d.secret-id;
         clicked => { root.grant(); }
     }
     if root.d.frozen || root.d.paused: VaultNote {
@@ -3963,10 +4014,12 @@ component DepositDetails inherits VerticalLayout {
     }
     if root.d.protected-mode: AppButton {
         label: root.d.frozen ? Strings.vt-thaw : Strings.vt-freeze;
+        target: root.d.secret-id + (root.d.frozen ? "+" : "");
         clicked => { root.freeze(!root.d.frozen); }
     }
     if root.d.reseal: AppButton {
         label: root.d.protected-mode ? Strings.vt-rot-now : Strings.vt-reseal;
+        target: root.d.secret-id;
         clicked => { root.reseal(); }
     }
 }
@@ -4003,6 +4056,7 @@ component GrantCard inherits Rectangle {
         if root.g.state == 0 && root.g.proposal >= 0: AppButton {
             label: Strings.mv-approve;
             enabled: root.g.can-vote;
+            target: root.g.proposal;
             clicked => { root.approve(root.g.proposal); }
         }
         if root.g.waiting != "" && root.g.mine && root.g.state == 1: ProgressBar {
@@ -4061,6 +4115,7 @@ component UnsealedCard inherits Rectangle {
                 icon-set: true;
                 primary: root.shown;
                 tooltip: root.shown ? Strings.peek-hide : Strings.peek-show;
+                target: root.u.secret-id;
                 clicked => {
                     root.shown = !root.shown;
                 }
@@ -4068,6 +4123,7 @@ component UnsealedCard inherits Rectangle {
             if root.u.status == "": AppButton {
                 pad: 10px;
                 label: Strings.vt-copy;
+                target: root.u.secret-id;
                 clicked => {
                     root.copy(root.u.text);
                 }
@@ -4451,12 +4507,14 @@ export component PurseStage inherits VerticalLayout {
             AppButton {
                 label: Strings.wl-agree;
                 primary: true;
+                target: Purse.workspace;
                 clicked => {
                     Purse.consent(true);
                 }
             }
             AppButton {
                 label: Strings.wl-decline;
+                target: Purse.workspace;
                 clicked => {
                     Purse.consent(false);
                 }
@@ -4513,7 +4571,7 @@ component WalletReceipt inherits Rectangle {
     // made on, not whatever the row shows by now
     property <string> picked;
     property <string> menu-txid;
-    property <bool> selected: keys.has-focus && root.picked == root.tx.txid;
+    property <bool> selected: keys.owns && root.picked == root.tx.txid;
     accessible-role: list-item;
     accessible-label: tx.dust ? tx.amount : tx.amount + " · " + tx.date + " · " + tx.conf;
     background: root.selected ? Theme.accent-soft : Theme.panel-2;
@@ -4521,7 +4579,8 @@ component WalletReceipt inherits Rectangle {
     border-width: root.selected ? 2px : Theme.border-w;
     border-color: root.selected ? Theme.accent : Theme.line;
     height: body.preferred-height;
-    keys := FocusScope {
+    keys := KeyScope {
+        focus-on-click: true;
         enabled: !root.tx.dust;
         focus-gained(reason) => {
             // the window or a popup handing the focus back is no new choice
@@ -4539,15 +4598,16 @@ component WalletReceipt inherits Rectangle {
             reject
         }
     }
-    hit := TouchArea {
+    hit := Press {
+        target: root.tx.txid;
         enabled: !root.tx.dust;
         mouse-cursor: pointer;
-        clicked => {
+        hit => {
             // a row that already has the focus gains none
             root.picked = root.tx.txid;
             keys.focus();
         }
-        pointer-event(ev) => {
+        pointer(ev) => {
             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
                 root.menu-txid = root.tx.txid;
                 txmenu.show({ x: self.mouse-x, y: self.mouse-y });

@@ -1251,6 +1251,77 @@ fn tiles_count_all_pages() {
     assert!(sorted.rows.windows(2).all(|r| r[0].state <= r[1].state));
 }
 
+/// Two answers proposed, one of them without this seat's vote, one text
+/// rejected, one request discarded, one message out: counted before paging.
+#[test]
+fn categories_are_counted_over_all_pages() {
+    use molt_core::check::CheckResult;
+    use molt_core::consulate::view::{Direction, Pick, Picks};
+    let mut w = World::serving(&ABC);
+    w.set_up("a");
+    let mut ids: Vec<String> = Vec::new();
+    for n in 0..5 {
+        ids.push(w.submit("a", &format!("r{n}"), &format!("Text {n}")));
+        w.run(2);
+    }
+    let note = w.write("a", 1);
+    w.run(6);
+    let version = "0".repeat(64);
+    w.card("a", 70, &answer(&w, &ids[1], &version));
+    w.card("a", 71, &answer(&w, &ids[2], &version));
+    w.st("a").proposals.get_mut(&71).expect("a card").decliners.push("a".into());
+    let approach = json!({ "op": "approach", "request": ids[3], "key": w.key.id(), "version": version });
+    w.card("a", 72, &approach);
+    while let Some(i) = w.next("a") {
+        let word = if i.id == ids[1] || i.id == ids[0] { CheckResult::Rejected } else { CheckResult::Ok };
+        w.submit_word("a", &i, word).expect("taken");
+    }
+    w.commit(discard(&w, &ids[0]));
+    w.run(1);
+
+    let q = ListQuery { page_size: 2, ..ListQuery::default() };
+    // the vote and the check of 1 overlap; 3 has a vote and no answer; 4 nothing at all
+    let all = Picks { mine: 3, my_vote: 2, check: 1, no_answer: 2, closed: 1 };
+    let v = w.list("a", &q);
+    assert_eq!((v.picks, v.total, v.rows.len()), (Some(all), 6, 2));
+    let held = |w: &mut World, pick: Pick| -> Vec<String> {
+        let (mut out, mut page) = (Vec::new(), 0);
+        loop {
+            let v = w.list("a", &ListQuery { pick: Some(pick), page, ..q.clone() });
+            assert_eq!(v.picks, Some(all), "the counts stay");
+            out.extend(v.rows.into_iter().map(|r| r.id));
+            page += 1;
+            if page >= v.pages {
+                assert_eq!(usize::try_from(v.total), Ok(out.len()));
+                out.sort();
+                return out;
+            }
+        }
+    };
+    let of = |ns: &[usize]| {
+        let mut v: Vec<String> = ns.iter().map(|n| ids[*n].clone()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(held(&mut w, Pick::Mine), of(&[1, 3, 4]));
+    assert_eq!(held(&mut w, Pick::MyVote), of(&[1, 3]));
+    assert_eq!(held(&mut w, Pick::Check), of(&[1]));
+    assert_eq!(held(&mut w, Pick::NoAnswer), of(&[3, 4]));
+    assert_eq!(held(&mut w, Pick::Closed), of(&[0]));
+
+    let last = w.list("a", &ListQuery { pick: Some(Pick::Mine), page: 9, ..q.clone() });
+    assert_eq!((last.page, last.pages, last.rows.len(), last.total), (1, 2, 1, 3));
+    for other in [ListQuery { my_vote: true, ..q.clone() }, ListQuery { filter: Some(Tile::Waiting), ..q.clone() }] {
+        assert_eq!(w.list("a", &other).picks, Some(all));
+    }
+    let out = w.list("a", &ListQuery { direction: Some(Direction::Out), ..q.clone() });
+    assert_eq!((out.picks, out.rows[0].id.as_str()), (Some(Picks::default()), note.as_str()));
+    let one = w.list("a", &ListQuery { search: "text 3".into(), ..q.clone() });
+    assert_eq!(one.picks, Some(Picks { mine: 1, my_vote: 1, no_answer: 1, ..Picks::default() }));
+    let none = w.list("a", &ListQuery { key: Some("of nobody".into()), ..q });
+    assert_eq!(none.picks, Some(Picks::default()));
+}
+
 /// The counts add up to the list.
 #[test]
 fn an_ended_row_is_counted() {

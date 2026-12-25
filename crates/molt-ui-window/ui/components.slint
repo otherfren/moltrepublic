@@ -5,7 +5,7 @@
 // three runtime palettes (Monero light / dark.fi dark / Win95 Brutalism). Every
 // control reads Theme.active, so switching themes restyles them live.
 
-import { Theme, Strings, HintTip } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState } from "theme.slint";
 
 // A small hover bubble. The caller positions it (x/y) and toggles `shown`;
 // it sizes itself to its text. Used for icon-button hover hints.
@@ -27,6 +27,511 @@ export component HoverTip inherits Rectangle {
         font-size: Theme.fs-cap;
         vertical-alignment: center;
     }
+}
+
+// Who has the keyboard: one owner, by number. Slint drops the focus silently
+// when the focused element goes away, and a scope disabled with the focus
+// goes on claiming it. So the window pings; only the owner answers, and
+// where nobody does the window takes the focus back.
+export global KeyFocus {
+    // the owner, 0 = the window itself
+    out property <int> owner;
+    property <int> last;
+    // it is a text input; `multi`: one that takes Enter as text
+    out property <bool> text;
+    out property <bool> multi;
+    in-out property <int> ping;
+    in-out property <int> pong;
+    // tenths of a second, for `Press` and `Editor`; it goes for half a
+    // second after what a target can hang on changed (`wake`)
+    in-out property <int> clock;
+    in-out property <int> ticks-left;
+    public function wake() {
+        root.ticks-left = 5;
+    }
+    public pure function settled(since: int) -> bool {
+        return root.ticks-left == 0 || root.clock - since > 2;
+    }
+    // where a text input stood at the last ping; `placed`: it said so
+    out property <bool> placed;
+    out property <length> top;
+    out property <length> bottom;
+    out property <length> left;
+    out property <length> right;
+    // bumped: the topmost dialog takes the focus
+    in-out property <int> reclaim;
+    // bumped: what had the focus is to lose it
+    in-out property <int> let-go;
+    // layer of the topmost dialog, 0 = an ordinary one (`modal-level`)
+    in-out property <int> level;
+    // any dialog is open
+    in-out property <bool> modal;
+    in-out property <length> window-h;
+    // in whose text a held Enter or Space goes on, 0 = nowhere
+    property <int> enter-in;
+    property <int> space-in;
+
+    public function take(text: bool, multi: bool) -> int {
+        root.last += 1;
+        root.owner = root.last;
+        root.text = text;
+        root.multi = text && multi;
+        root.placed = false;
+        root.pong = root.ping;
+        return root.last;
+    }
+    public function release() {
+        root.owner = 0;
+        root.text = false;
+        root.multi = false;
+    }
+    public function here(x: length, y: length, w: length, h: length) {
+        root.left = x;
+        root.right = x + w;
+        root.top = y;
+        root.bottom = y + h;
+        root.placed = true;
+        root.pong = root.ping;
+    }
+    // each `Editor` by number: the one with the focus, 0 = none; and what
+    // one was asked last (1 focus, 2 cut, 3 copy, 4 paste)
+    in-out property <int> editor;
+    property <int> editors;
+    in-out property <int> asked;
+    out property <int> asks;
+    out property <int> act;
+    public function new-editor() -> int {
+        root.editors += 1;
+        return root.editors;
+    }
+    public function ask(who: int, what: int) {
+        root.act = what;
+        root.asks += 1;
+        root.asked = who;
+    }
+    // Whether this press of Enter or Space is to be swallowed: a repeat does
+    // nothing but go on in the text it began in.
+    public function spent(enter: bool, control: bool, repeat: bool) -> bool {
+        if (!repeat || !(enter ? root.multi && !control : root.text)) {
+            if (enter) {
+                root.enter-in = (root.multi && !control) && !repeat ? root.owner : 0;
+            } else {
+                root.space-in = root.text && !repeat ? root.owner : 0;
+            }
+            return repeat;
+        }
+        return (enter ? root.enter-in : root.space-in) != root.owner;
+    }
+}
+
+export component KeyScope inherits FocusScope {
+    focus-on-click: false;
+    // while it has the focus, with every ping
+    callback beat();
+    property <int> mine;
+    // the window or a menu has the focus for now and gives it back
+    property <bool> lent;
+    // `has-focus` alone stays true on a scope disabled with the focus
+    out property <bool> owns: self.has-focus && root.mine == KeyFocus.owner;
+    property <int> echo: root.mine != 0 && root.mine == KeyFocus.owner ? KeyFocus.ping : -1;
+    changed echo => {
+        if (root.mine != 0 && root.mine == KeyFocus.owner && root.enabled && (root.has-focus || root.lent)) {
+            KeyFocus.pong = KeyFocus.ping;
+            if (root.has-focus) {
+                root.beat();
+            }
+        }
+    }
+    focus-changed-event(reason) => {
+        if (self.has-focus) {
+            root.lent = false;
+            root.mine = KeyFocus.take(false, false);
+        } else {
+            root.lent = reason == FocusReason.window-activation || reason == FocusReason.popup-activation;
+        }
+    }
+}
+
+// Every text input is one of these. It does not hear why it lost the focus;
+// `Sight` tells when it went out of view with it.
+export component KeyInput inherits TextInput {
+    in property <bool> inside; // of an `Editor`, which says where it stands
+    // instead of `edited` and `key-pressed`, which are taken
+    callback typed();
+    callback key(KeyEvent) -> EventResult;
+    // Slint keeps the undo steps when the program replaces the text, and
+    // applies them to the new one: another text's words, or a panic.
+    // `stale`: that happened, `Editor` starts over.
+    property <string> known;
+    property <bool> used;
+    out property <bool> stale: root.used && root.text != root.known;
+    // it also keeps the redo steps over an edit: only these many are good
+    property <int> undone;
+    property <int> way;
+    edited => {
+        root.known = root.text;
+        root.used = true;
+        root.undone = root.way == 0 ? 0 : root.undone + root.way;
+        root.way = 0;
+        root.typed();
+    }
+    key-pressed(ev) => {
+        root.way = 0;
+        if (ev.modifiers.control && (ev.text.to-lowercase() == "z" || ev.text == "y")) {
+            if (root.stale) {
+                return accept;
+            }
+            if (ev.modifiers.shift || ev.text == "y") {
+                if (root.undone <= 0) {
+                    return accept;
+                }
+                root.way = -1;
+            } else {
+                root.way = 1;
+            }
+        }
+        return root.key(ev);
+    }
+    key-released(ev) => {
+        root.way = 0;
+        reject
+    }
+    property <int> mine;
+    // read once: the element `single-line` is bound to may be gone by then
+    property <bool> multi;
+    init => { root.multi = !root.single-line; }
+    // it has the focus and does not own it yet
+    property <bool> due: self.has-focus && (root.mine == 0 || root.mine != KeyFocus.owner);
+    property <int> echo: root.due ? -2 - KeyFocus.owner
+        : root.mine != 0 && root.mine == KeyFocus.owner ? KeyFocus.ping : -1;
+    changed echo => {
+        if (root.due) {
+            root.mine = KeyFocus.take(true, root.multi);
+        }
+        if (root.mine != 0 && root.mine == KeyFocus.owner) {
+            if (root.inside) {
+                KeyFocus.pong = KeyFocus.ping;
+            } else {
+                KeyFocus.here(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            }
+        }
+    }
+    // for an `init`: no change handler hears the focus it takes there
+    public function grab() {
+        root.focus();
+        if (root.has-focus) {
+            root.mine = KeyFocus.take(true, root.multi);
+        }
+    }
+}
+
+// The input of every editable text. When the program replaces the text it is
+// made anew, with the focus and the caret, but without the undo steps.
+// The input may outlive this element by a moment: its `changed` handlers and
+// what they read touch only itself and globals, or Slint panics (issue 6426).
+export component Editor inherits Rectangle {
+    in-out property <string> text;
+    // whose text it is, where one field serves several: another one gets a
+    // new input even if both say the same
+    in property <string> draft;
+    in property <color> ink: Theme.text;
+    in property <length> font-size: Theme.fs-body;
+    in property <string> font-family;
+    in property <bool> single-line: true;
+    in property <TextWrap> wrap: TextWrap.no-wrap;
+    in property <TextVerticalAlignment> vertical-alignment: TextVerticalAlignment.top;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> read-only;
+    // what is to be seen of it, where a scroller cuts it
+    in property <length> seen-y: self.absolute-position.y;
+    in property <length> seen-h: self.height;
+    callback accepted();
+    callback edited();
+    callback key(KeyEvent) -> EventResult;
+    out property <bool> has-focus: root.me != 0 && KeyFocus.editor == root.me;
+    out property <length> text-h: lay.preferred-height;
+    out property <int> caret; // a BYTE offset into `text`
+    // counts the texts put here from outside; `settled`: the last one some
+    // 300 ms ago
+    out property <int> edition;
+    property <int> since: -9;
+    public pure function settled() -> bool {
+        return KeyFocus.settled(root.since);
+    }
+    property <int> me;
+    // the text as last typed
+    property <string> known;
+    property <bool> used;
+    function ask(act: int) {
+        if (root.me == 0) {
+            root.me = KeyFocus.new-editor();
+        }
+        KeyFocus.ask(root.me, act);
+    }
+    public function grab() { root.ask(1); }
+    public function cut() { root.ask(2); }
+    public function copy() { root.ask(3); }
+    public function paste() { root.ask(4); }
+    init => {
+        if (root.me == 0) {
+            root.me = KeyFocus.new-editor();
+        }
+    }
+    // not `changed text`: Slint hangs that on the input
+    property <bool> stale: root.used && root.text != root.known;
+    changed stale => {
+        if (root.stale) {
+            root.used = false;
+            root.edition += 1;
+            if (root.text != "") {
+                root.since = KeyFocus.clock;
+                KeyFocus.wake();
+            }
+        }
+    }
+    changed draft => {
+        root.used = false;
+        root.edition += 1;
+        root.since = KeyFocus.clock;
+        KeyFocus.wake();
+    }
+    property <int> echo: root.has-focus ? KeyFocus.ping : -1;
+    changed echo => {
+        if (root.has-focus) {
+            KeyFocus.here(root.absolute-position.x, root.seen-y, root.width, root.seen-h);
+        }
+    }
+
+    lay := VerticalLayout {
+        for n in [root.edition]: input := KeyInput {
+            inside: true;
+            property <int> tag;
+            text <=> root.text;
+            color: root.ink;
+            font-size: root.font-size;
+            font-family: root.font-family;
+            single-line: root.single-line;
+            wrap: root.wrap;
+            vertical-alignment: root.vertical-alignment;
+            input-type: root.input-type;
+            read-only: root.read-only;
+            accepted => { root.accepted(); }
+            typed => {
+                root.known = self.text;
+                root.used = true;
+                root.edited();
+            }
+            key(ev) => { root.key(ev) }
+            cursor-position-changed(p) => { root.caret = self.cursor-position-byte-offset; }
+            changed has-focus => {
+                if (self.has-focus) {
+                    KeyFocus.editor = self.tag;
+                } else if (KeyFocus.editor == self.tag) {
+                    KeyFocus.editor = 0;
+                }
+            }
+            property <int> asks: self.tag != 0 && KeyFocus.asked == self.tag ? KeyFocus.asks : 0;
+            changed asks => {
+                if (self.asks != 0) {
+                    self.obey();
+                }
+            }
+            function obey() {
+                KeyFocus.asked = 0;
+                if (KeyFocus.act == 1) {
+                    self.grab();
+                    KeyFocus.editor = self.tag;
+                } else if (KeyFocus.act == 2) {
+                    self.cut();
+                } else if (KeyFocus.act == 3) {
+                    self.copy();
+                } else if (KeyFocus.act == 4) {
+                    self.paste();
+                }
+            }
+            init => {
+                self.tag = root.me;
+                if (KeyFocus.asked == root.me) {
+                    self.obey();
+                } else if (KeyFocus.editor == root.me) {
+                    self.set-selection-offsets(root.caret, root.caret);
+                    self.grab();
+                }
+            }
+        }
+    }
+}
+
+// A TouchArea in a row or on an id: rows are patched in place, so a click
+// counts only if `target` and the republic are what the button went down on,
+// and were for some 300 ms: a Flickable holds a press back for 100, and the
+// hand was on its way before. `target` is an id, never a wording. Handlers of
+// its own: `hit` for `clicked`, `pointer` for `pointer-event`; a `clicked`
+// that has more to do asks `same()`.
+export component Press inherits TouchArea {
+    in property <string> target;
+    out property <string> down;
+    property <string> down-place;
+    property <bool> steady;
+    property <string> seen;
+    property <string> place;
+    property <int> since: -9;
+    callback hit();
+    callback pointer(PointerEvent);
+    // the press was aimed at `down`, whatever stands there now
+    public pure function aimed() -> bool {
+        return root.steady && root.down-place == WikiState.shown-ws;
+    }
+    public pure function same() -> bool {
+        return root.aimed() && root.down == root.target;
+    }
+    // what appears where nothing was is new, not changed; with the clock at
+    // rest the change is an old one
+    function look() {
+        if ((root.seen != "" && root.seen != root.target) || (root.place != "" && root.place != WikiState.shown-ws)) {
+            root.since = KeyFocus.clock;
+        }
+        root.seen = root.target;
+        root.place = WikiState.shown-ws;
+    }
+    init => {
+        root.seen = root.target;
+        root.place = WikiState.shown-ws;
+    }
+    // not `changed target`: Slint panics when that binding outlives its row
+    property <int> beat: KeyFocus.clock;
+    changed beat => { root.look(); }
+    pointer-event(ev) => {
+        root.look();
+        if (ev.kind == PointerEventKind.down) {
+            root.down = root.target;
+            root.down-place = WikiState.shown-ws;
+            root.steady = KeyFocus.settled(root.since);
+        }
+        root.pointer(ev);
+    }
+    clicked => {
+        if (root.same()) {
+            root.hit();
+        }
+    }
+}
+
+// Lay it over a scroller: an input scrolled out of it gives the focus up.
+// Slint would drop it at the next key, and that key with it.
+export component Sight inherits Rectangle {
+    in property <bool> in-dialog;
+    property <int> seen;
+    property <bool> holds;
+    property <int> beat: KeyFocus.text ? KeyFocus.ping : -1;
+    changed beat => {
+        if (root.beat < 0 || !KeyFocus.placed) {
+            return;
+        }
+        if (root.seen != KeyFocus.owner) {
+            root.seen = KeyFocus.owner;
+            root.holds = root.shows() && (root.in-dialog || !KeyFocus.modal);
+        } else if (root.holds && !root.shows()) {
+            root.holds = false;
+            KeyFocus.let-go += 1;
+        }
+    }
+    function shows() -> bool {
+        return KeyFocus.bottom >= self.absolute-position.y && KeyFocus.top <= self.absolute-position.y + self.height
+            && KeyFocus.right >= self.absolute-position.x && KeyFocus.left <= self.absolute-position.x + self.width;
+    }
+}
+
+// The last Tab stop of a dialog: Tab reaching it goes back to the start.
+export component TabTail inherits KeyScope {
+    callback wrapped();
+    width: 0;
+    height: 0;
+    focus-gained(reason) => {
+        if (reason == FocusReason.tab-navigation) {
+            root.wrapped();
+        }
+    }
+}
+
+// Keyboard access for a hand-drawn control: lay it over the control. Tab
+// stops here, the ring shows it, Enter/Space presses, with `arrows` the
+// arrow keys step (Up/Left -1, Down/Right +1). It never takes the pointer.
+// Rows are patched by index: set `target` to the id the press acts on, and a
+// key acts only on the id that was there when the focus came.
+export component KeyStop inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> arrows;
+    in property <color> ring: Theme.accent;
+    in property <string> target;
+    property <string> picked;
+    property <string> place; // the republic it was picked in
+    out property <bool> has-focus: ks.owns;
+    pure function same() -> bool {
+        return root.picked == root.target && root.place == WikiState.shown-ws;
+    }
+    function check-target() {
+        if (ks.has-focus && !root.same()) {
+            KeyFocus.let-go += 1;
+        }
+    }
+    callback pressed();
+    callback step(int);
+    ks := KeyScope {
+        // no `changed target`: Slint panics when that binding outlives its row
+        beat => { root.check-target(); }
+        enabled: root.enabled;
+        focus-gained(reason) => {
+            // the window or a popup handing the focus back is no new choice
+            if (reason != FocusReason.window-activation && reason != FocusReason.popup-activation) {
+                root.picked = root.target;
+                root.place = WikiState.shown-ws;
+            }
+            root.check-target();
+        }
+        key-pressed(ev) => {
+            if (!root.enabled) {
+                return reject;
+            }
+            if (ev.text == Key.Return || ev.text == " ") {
+                // a held key presses once
+                if (!ev.repeat && root.same()) {
+                    root.pressed();
+                }
+                return accept;
+            }
+            if (root.arrows && (ev.text == Key.UpArrow || ev.text == Key.LeftArrow)) {
+                root.step(-1);
+                return accept;
+            }
+            if (root.arrows && (ev.text == Key.DownArrow || ev.text == Key.RightArrow)) {
+                root.step(1);
+                return accept;
+            }
+            reject
+        }
+    }
+    if ks.owns && root.enabled: key-ring := Rectangle {
+        border-width: 2px;
+        border-color: root.ring;
+        border-radius: Theme.radius;
+    }
+}
+
+// The keys of a splitter grip: `moved` is how far one arrow press drags it.
+export component GripKeys inherits KeyStop {
+    // where the edge stands, 0..1
+    in property <float> share;
+    callback moved(length);
+    accessible-role: slider;
+    accessible-label: Strings.grip;
+    accessible-value: Math.round(root.share * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-action-increment => { root.moved(24px); }
+    accessible-action-decrement => { root.moved(-24px); }
+    arrows: true;
+    step(d) => { root.moved(d * 24px); }
 }
 
 // Primary / secondary button. In Win95 it gets a raised bevel (white top-left)
@@ -60,7 +565,17 @@ export component AppButton inherits Rectangle {
     // gives the button a min-width that no chunk of the label can undercut
     // (see SettingsTab and Strings.set-tab-*-floor).
     in property <bool> wrap-label: false;
+    // the id a press acts on, wherever another one can take its place (KeyStop)
+    in property <string> target;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.label != "" ? root.label : root.tooltip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
 
     // the box follows the font: a fixed height cuts the label off as soon
     // as the operator raises the app font size
@@ -127,9 +642,18 @@ export component AppButton inherits Rectangle {
                 wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
             }
         }
-        ta := TouchArea {
+        KeyStop {
             enabled: root.enabled;
-            clicked => {
+            ring: root.primary ? Theme.text : Theme.accent;
+            target: root.target;
+            pressed => {
+                root.clicked();
+            }
+        }
+        ta := Press {
+            target: root.target;
+            enabled: root.enabled;
+            hit => {
                 root.clicked();
             }
         }
@@ -186,7 +710,10 @@ export component AppField inherits Rectangle {
     // the dialog that owns this field hands it the focus on open, so the
     // member can type without clicking first
     public function focus-input() {
-        input.focus();
+        // not from under a question that lies on top
+        if (KeyFocus.level == 0) {
+            input.grab();
+        }
     }
 
     // the box follows the font (Theme.ui-scale), like every control
@@ -212,11 +739,11 @@ export component AppField inherits Rectangle {
             font-weight: root.hero ? 600 : 400;
             vertical-alignment: center;
         }
-        input := TextInput {
+        input := Editor {
             width: 100%;
             height: 100%;
             text <=> root.text;
-            color: Theme.text;
+            ink: Theme.text;
             font-size: Theme.fs-body;
             vertical-alignment: center;
             single-line: true;
@@ -242,9 +769,47 @@ export component AppDropdown inherits Rectangle {
     in-out property <int> current-index: 0;
     callback changed(int);
 
+    // what a screen reader calls it: the caption beside it
+    in property <string> name;
+    // what each entry stands for, where its wording can change
+    in property <[string]> ids;
+    // rows keep their place while it is open, only their wording changes
+    in property <bool> steady;
+    // the row the arrow keys mark while the list is open
+    property <int> marked;
+    // …and what stood there: the list can change under the mark
+    property <string> marked-id;
+    property <string> place; // the republic it was opened in
+    pure function id-of(i: int) -> string {
+        root.steady ? "" : i < root.ids.length ? root.ids[i] : root.model[i]
+    }
+
     pure function row-enabled(i: int) -> bool {
         root.enabled.length == 0 || root.enabled[i]
     }
+    function mark(i: int) {
+        root.marked = i;
+        root.marked-id = root.id-of(i);
+    }
+    function open-list() {
+        root.place = WikiState.shown-ws;
+        root.mark(root.current-index);
+        pop.show();
+    }
+    function pick(i: int) {
+        if (i >= 0 && i < root.model.length && root.row-enabled(i)) {
+            root.current-index = i;
+            root.changed(i);
+            pop.close();
+        }
+    }
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.model[root.current-index];
+    accessible-expandable: true;
+    accessible-expanded: pop.is-open;
+    accessible-action-default => { root.open-list(); }
+    accessible-action-expand => { root.open-list(); }
 
     height: 38px * Theme.ui-scale;
     background: Theme.panel;
@@ -269,61 +834,94 @@ export component AppDropdown inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    KeyStop {
+        arrows: true;
+        pressed => { root.open-list(); }
+        step(d) => { root.open-list(); }
+    }
     ta := TouchArea {
         clicked => {
-            pop.show();
+            root.open-list();
         }
     }
+    property <length> row-h: 31px * Theme.ui-scale;
+    property <length> list-h: root.model.length * root.row-h + 8px;
     pop := PopupWindow {
         x: 0;
         y: parent.height + 2px;
         width: root.width;
+        height: KeyFocus.window-h > 0px ? min(root.list-h, KeyFocus.window-h - 16px) : root.list-h;
+        forward-focus: list-keys;
+        list-keys := KeyScope {
+            key-pressed(ev) => {
+                if (ev.text == Key.UpArrow) {
+                    root.mark(max(0, root.marked - 1));
+                } else if (ev.text == Key.DownArrow) {
+                    root.mark(min(root.model.length - 1, root.marked + 1));
+                } else if (ev.text == Key.Return || ev.text == " ") {
+                    if (!ev.repeat && root.place == WikiState.shown-ws && root.id-of(root.marked) == root.marked-id) {
+                        root.pick(root.marked);
+                    } else if (!ev.repeat) {
+                        // seen by now: the next press takes it
+                        root.mark(root.marked);
+                    }
+                } else if (ev.text == Key.Escape || ev.text == Key.Tab || ev.text == Key.Backtab) {
+                    pop.close();
+                }
+                accept
+            }
+        }
         Rectangle {
             background: Theme.panel;
             border-width: Theme.border-w;
             border-color: Theme.line;
             border-radius: Theme.radius;
-            VerticalLayout {
-                padding: 4px;
-                spacing: 1px;
-                for opt[i] in root.model: Rectangle {
-                    height: 30px * Theme.ui-scale;
-                    accessible-role: list-item;
-                    accessible-label: opt;
-                    accessible-action-default => {
-                        if (root.row-enabled(i)) {
-                            root.current-index = i;
-                            root.changed(i);
-                            pop.close();
-                        }
-                    }
-                    border-radius: Theme.win95 ? 0px : 4px;
-                    background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        spacing: 6px;
-                        Text {
-                            text: opt;
-                            color: root.row-enabled(i) ? Theme.text : Theme.dim;
-                            font-size: Theme.fs-body;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.row-enabled(i) ? "" : Strings.not-implemented-yet;
-                            color: Theme.dim;
-                            font-size: Theme.fs-cap;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            horizontal-alignment: right;
-                        }
-                    }
-                    row-ta := TouchArea {
-                        clicked => {
-                            if (root.row-enabled(i)) {
-                                root.current-index = i;
-                                root.changed(i);
-                                pop.close();
+            fl := Flickable {
+                y: 4px;
+                height: parent.height - 8px;
+                viewport-width: self.width;
+                viewport-height: root.list-h - 8px;
+                property <int> marked: root.marked;
+                function show() {
+                    self.viewport-y = max(self.height - (self.marked + 1) * root.row-h, min(self.viewport-y, -self.marked * root.row-h));
+                }
+                changed marked => { self.show(); }
+                init => { self.show(); }
+                VerticalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    alignment: start;
+                    for opt[i] in root.model: Rectangle {
+                        height: root.row-h;
+                        accessible-role: list-item;
+                        accessible-label: opt;
+                        accessible-item-selected: i == root.current-index;
+                        accessible-action-default => { root.pick(i); }
+                        border-radius: Theme.win95 ? 0px : 4px;
+                        border-width: i == root.marked ? 2px : 0px;
+                        border-color: Theme.accent;
+                        background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 6px;
+                            Text {
+                                text: opt;
+                                color: root.row-enabled(i) ? Theme.text : Theme.dim;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
                             }
+                            Text {
+                                text: root.row-enabled(i) ? "" : Strings.not-implemented-yet;
+                                color: Theme.dim;
+                                font-size: Theme.fs-cap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: right;
+                            }
+                        }
+                        row-ta := Press {
+                            target: root.id-of(i);
+                            hit => { root.pick(i); }
                         }
                     }
                 }
@@ -411,6 +1009,27 @@ export component AppCheck inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     callback toggled(bool);
+    // `checked` shows the engine's state: a press only asks, or the
+    // assignment would cut the binding
+    in property <bool> controlled;
+    function flip() {
+        if (root.controlled) {
+            root.toggled(!root.checked);
+        } else {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.flip();
+        }
+    }
     height: 28px * Theme.ui-scale;
 
     // on a layer, not the root: see AppButton
@@ -444,12 +1063,13 @@ export component AppCheck inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        KeyStop {
+            enabled: root.enabled;
+            pressed => { root.flip(); }
+        }
         ta := TouchArea {
             enabled: root.enabled;
-            clicked => {
-                root.checked = !root.checked;
-                root.toggled(root.checked);
-            }
+            clicked => { root.flip(); }
         }
     }
 }
@@ -505,11 +1125,14 @@ export component ChromeControls inherits HorizontalLayout {
     opacity: root.controls-enabled ? 1.0 : 0.45;
     callback open-settings();
     callback set-language(int);
+    // the room it has: at a large font the buttons get narrower, not wider
+    in property <length> avail: 1000px;
+    property <float> fit: min(1, (root.avail - 2 * root.spacing) / (140px * Theme.ui-scale));
     spacing: 10px;
 
     // ---- theme select button + popup ----
-    Rectangle {
-        width: 52px * Theme.ui-scale;
+    cc-theme := Rectangle {
+        width: 52px * Theme.ui-scale * root.fit;
         height: 32px * Theme.ui-scale;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.radius;
@@ -578,8 +1201,8 @@ export component ChromeControls inherits HorizontalLayout {
     }
 
     // ---- language flag button + popup ----
-    Rectangle {
-        width: 52px * Theme.ui-scale;
+    cc-lang := Rectangle {
+        width: 52px * Theme.ui-scale * root.fit;
         height: 32px * Theme.ui-scale;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.radius;
@@ -672,8 +1295,8 @@ export component ChromeControls inherits HorizontalLayout {
     }
 
     // ---- gear -> settings ----
-    Rectangle {
-        width: 36px * Theme.ui-scale;
+    cc-gear := Rectangle {
+        width: 36px * Theme.ui-scale * root.fit;
         height: 36px * Theme.ui-scale;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.radius;
@@ -753,7 +1376,7 @@ export component CodeBlock inherits Rectangle {
         viewport-width: max(self.width, cb-t.preferred-width + 20px);
         viewport-height: self.height;
         // read-only input: the code is selectable, Ctrl+C copies it
-        cb-t := TextInput {
+        cb-t := KeyInput {
             x: 10px;
             y: 8px;
             text: root.text;
@@ -786,10 +1409,30 @@ export component FixedWarning inherits Text {
     preferred-width: 0;
 }
 
+// The grip on a dialog's right edge.
+component WidthGrip inherits Rectangle {
+    in property <float> share;
+    callback dragged(length);
+    width: 8px;
+    Rectangle {
+        width: 3px;
+        height: 40px;
+        border-radius: Theme.win95 ? 0px : 1.5px;
+        background: ta.pressed || ta.has-hover ? Theme.accent : Theme.line;
+    }
+    GripKeys {
+        share: root.share;
+        moved(by) => { root.dragged(by); }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.col-resize;
+        moved => { root.dragged(self.mouse-x - self.pressed-x); }
+    }
+}
+
 // The one confirm-dialog skeleton every modal shares: dimmed scrim (click
 // dismisses), a centred dialog with title + body, an optional extra-content
-// slot (`@children`) and the Cancel/Confirm row. Escape handling stays with
-// the window's handle-escape(), which closes modals first.
+// slot (`@children`) and the Cancel/Confirm row.
 export component ConfirmModal inherits Rectangle {
     in property <string> fixed-warning;
     in property <string> title;
@@ -823,23 +1466,16 @@ export component ConfirmModal inherits Rectangle {
         }
     }
     // keyboard: the dialog takes focus while it is up — Enter presses the
-    // (enabled) confirm button, Escape presses cancel. Zero-sized so clicks
-    // never route focus here; a child field that holds the focus keeps its
-    // own Return (`confirm-from-field` above) while its Escape bubbles to
-    // the window's handler, which closes the same flag.
-    kb := FocusScope {
-        width: 0;
-        height: 0;
-        key-pressed(event) => {
-            if (event.text == Key.Return && root.confirm-enabled) {
-                root.confirmed();
-                return accept;
-            }
-            if (event.text == Key.Escape) {
-                root.dismissed();
-                return accept;
-            }
-            reject
+    // (enabled) confirm button, Escape presses cancel. A child field that
+    // holds the focus keeps its own Return (`confirm-from-field` above).
+    // Tab stays inside: `tail` stands behind the last control and hands over
+    // to `kb`, Shift+Tab from `kb` starts again at the end.
+    // the layer it lies on: only the topmost takes the focus (`modal-level`)
+    in property <int> level: 0;
+    property <int> reclaim: KeyFocus.reclaim;
+    changed reclaim => {
+        if (root.level == KeyFocus.level) {
+            kb.focus();
         }
     }
     // opt-in for a dialog a click opened: the rest of a double or triple
@@ -851,141 +1487,159 @@ export component ConfirmModal inherits Rectangle {
     property <length> gx;
     property <length> gy;
     init => {
-        if (!root.child-focus) {
+        if (!root.child-focus && root.level >= KeyFocus.level) {
             kb.focus();
         }
     }
-    // scrim: absorbs clicks to the app behind; outside click cancels
-    TouchArea {
-        clicked => {
-            root.dismissed();
+    kb := KeyScope {
+        key-pressed(event) => {
+            // from the dialog's controls too, whatever has the focus
+            if (event.text == Key.Escape) {
+                root.dismissed();
+                return accept;
+            }
+            if (!self.has-focus) {
+                return reject;
+            }
+            if (event.text == Key.Return && !event.repeat && root.confirm-enabled) {
+                root.confirmed();
+                return accept;
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                // rejected on purpose: the focus walk steps back from here
+                tail.focus();
+            }
+            reject
         }
-    }
-    cm-card := Rectangle {
-        // never narrower than the content wants: a third button or a larger
-        // app font must widen the dialog, not poke out of it
-        width: min(max(root.dialog-width + root.grown, dlg.preferred-width), root.width - 48px);
-        // a taller dialog scrolls its body; title and buttons stay
-        height: min(dlg.preferred-height, root.height - 48px);
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        background: Theme.panel;
-        border-radius: Theme.win95 ? 0px : 12px;
-        border-width: Theme.border-w;
-        border-color: Theme.line;
-        // absorb clicks inside the dialog so the scrim doesn't cancel
-        TouchArea { }
-        dlg := VerticalLayout {
-            padding: 22px;
-            // the gaps of the former single 12px-spaced column: none above
-            // an empty body
-            spacing: 0px;
-            cm-title := Text {
-                text: root.title;
-                color: Theme.text;
-                font-size: Theme.fs-h2;
-                font-weight: 700;
-                wrap: word-wrap;
+        // scrim: absorbs clicks to the app behind; outside click cancels
+        TouchArea {
+            clicked => {
+                root.dismissed();
             }
-            Rectangle {
-                height: cm-content.preferred-height > 0 ? 12px : 0px;
-            }
-            if root.fixed-warning != "": FixedWarning {
-                text: root.fixed-warning;
-            }
-            // not interactive: a flick would steal a drag inside (a grip, a
-            // text selection); the wheel still scrolls
-            cm-body := Flickable {
-                interactive: false;
-                min-height: min(cm-content.preferred-height, 48px);
-                preferred-height: cm-content.preferred-height;
+        }
+        cm-card := Rectangle {
+            // never narrower than the content wants: a third button or a larger
+            // app font must widen the dialog, not poke out of it
+            width: min(max(root.dialog-width + root.grown, dlg.preferred-width), root.width - 48px);
+            // a taller dialog scrolls its body; title and buttons stay
+            height: min(dlg.preferred-height, root.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: Theme.win95 ? 0px : 12px;
+            border-width: Theme.border-w;
+            border-color: Theme.line;
+            // absorb clicks inside the dialog so the scrim doesn't cancel
+            TouchArea { }
+            dlg := VerticalLayout {
+                padding: 22px;
+                // the gaps of the former single 12px-spaced column: none above
+                // an empty body
+                spacing: 0px;
+                cm-title := Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: Theme.fs-h2;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: cm-content.preferred-height > 0 ? 12px : 0px;
+                }
+                if root.fixed-warning != "": FixedWarning {
+                    text: root.fixed-warning;
+                }
+                // not interactive: a flick would steal a drag inside (a grip, a
+                // text selection); the wheel still scrolls
+                cm-view := Rectangle {
+                min-height: cm-body.min-height;
+                preferred-height: cm-body.preferred-height;
                 min-width: cm-content.min-width;
                 preferred-width: cm-content.preferred-width;
-                viewport-width: self.width;
-                viewport-height: cm-content.preferred-height;
-                cm-content := VerticalLayout {
-                    width: cm-body.width;
-                    height: self.preferred-height;
-                    spacing: 12px;
-                    if root.body != "": Text {
-                        text: root.body;
-                        color: Theme.dim;
-                        font-size: Theme.fs-body;
-                        wrap: word-wrap;
-                        // a wrapping Text reports its UNwrapped line as preferred
-                        // width, which would balloon the dialog to the window edge
-                        // on a long body - wrap at dialog-width instead of driving it
-                        preferred-width: 0;
+                Sight { in-dialog: true; }
+                cm-body := Flickable {
+                    interactive: false;
+                    min-height: min(cm-content.preferred-height, 48px);
+                    preferred-height: cm-content.preferred-height;
+                    min-width: cm-content.min-width;
+                    preferred-width: cm-content.preferred-width;
+                    viewport-width: self.width;
+                    viewport-height: cm-content.preferred-height;
+                    cm-content := VerticalLayout {
+                        width: cm-body.width;
+                        height: self.preferred-height;
+                        spacing: 12px;
+                        if root.body != "": Text {
+                            text: root.body;
+                            color: Theme.dim;
+                            font-size: Theme.fs-body;
+                            wrap: word-wrap;
+                            // a wrapping Text reports its UNwrapped line as preferred
+                            // width, which would balloon the dialog to the window edge
+                            // on a long body - wrap at dialog-width instead of driving it
+                            preferred-width: 0;
+                        }
+                        @children
                     }
-                    @children
                 }
-            }
-            Rectangle {
-                height: 28px;
-            }
-            HorizontalLayout {
-                spacing: 10px;
+                }
                 Rectangle {
-                    horizontal-stretch: 1;
+                    height: 28px;
                 }
-                // a read-only dialog blanks the cancel label — the confirm
-                // button is then its single (closing) action
-                if root.cancel-label != "": AppButton {
-                    label: root.cancel-label;
-                    clicked => {
-                        root.dismissed();
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        horizontal-stretch: 1;
                     }
-                }
-                if root.alt-label != "": AppButton {
-                    label: root.alt-label;
-                    clicked => {
-                        root.alted();
+                    // a read-only dialog blanks the cancel label — the confirm
+                    // button is then its single (closing) action
+                    if root.cancel-label != "": AppButton {
+                        label: root.cancel-label;
+                        clicked => {
+                            root.dismissed();
+                        }
                     }
-                }
-                AppButton {
-                    label: root.confirm-label;
-                    primary: true;
-                    enabled: root.confirm-enabled;
-                    clicked => {
-                        root.confirmed();
+                    if root.alt-label != "": AppButton {
+                        label: root.alt-label;
+                        clicked => {
+                            root.alted();
+                        }
+                    }
+                    AppButton {
+                        label: root.confirm-label;
+                        primary: true;
+                        enabled: root.confirm-enabled;
+                        clicked => {
+                            root.confirmed();
+                        }
                     }
                 }
             }
-        }
-        Rectangle {
-            x: parent.width - 9px;
-            y: cm-body.y;
-            width: 4px;
-            height: cm-body.height;
-            ScrollHint {
-                x: 0px;
-                view-h: cm-body.height;
-                content-h: cm-body.viewport-height;
-                scroll-y: cm-body.viewport-y;
-            }
-        }
-        if root.width-grip: cm-wgrip := Rectangle {
-            x: parent.width - 8px;
-            width: 8px;
-            height: parent.height;
             Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 3px;
-                height: 40px;
-                border-radius: Theme.win95 ? 0px : 1.5px;
-                background: wgrip-ta.pressed || wgrip-ta.has-hover ? Theme.accent : Theme.line;
+                x: parent.width - 9px;
+                y: cm-body.y;
+                width: 4px;
+                height: cm-body.height;
+                ScrollHint {
+                    x: 0px;
+                    view-h: cm-body.height;
+                    content-h: cm-body.viewport-height;
+                    scroll-y: cm-body.viewport-y;
+                }
             }
-            // the card stays centred: twice the drift keeps the edge under
-            // the pointer, so the drift settles to zero
-            wgrip-ta := TouchArea {
-                mouse-cursor: MouseCursor.col-resize;
-                moved => {
-                    root.grown = max(0px, min(root.width - 48px - root.dialog-width, cm-card.width - root.dialog-width + 2 * (self.mouse-x - self.pressed-x)));
+            if root.width-grip: cm-wgrip := WidthGrip {
+                x: parent.width - 8px;
+                height: parent.height;
+                share: cm-card.width / root.width;
+                // the card stays centred: twice the drift keeps the edge under
+                // the pointer, so the drift settles to zero
+                dragged(by) => {
+                    root.grown = max(0px, min(root.width - 48px - root.dialog-width, cm-card.width - root.dialog-width + 2 * by));
                 }
             }
         }
     }
+    tail := TabTail { wrapped => { kb.focus(); } }
     if !root.armed: TouchArea {
         pointer-event(ev) => {
             if (!root.seen) {
@@ -1053,6 +1707,7 @@ export component SkillModal inherits ConfirmModal {
 // fully readable and editable.
 export component AppArea inherits Rectangle {
     in-out property <string> text;
+    in property <string> draft; // see `Editor`
     in property <string> placeholder;
     in property <length> font-size: Theme.fs-body;
     // one caller-supplied menu item under cut/copy/paste ("" = none), so
@@ -1062,10 +1717,13 @@ export component AppArea inherits Rectangle {
     callback extra-activated();
     // the caret, so a caller can insert at the member's writing position
     // (the wiki's inline relation). A BYTE offset into `text`.
-    out property <int> cursor-byte-offset: input.cursor-position-byte-offset;
+    out property <int> cursor-byte-offset: input.caret;
     // hand the caret to the inner input (e.g. right after click-to-edit)
     public function focus-input() {
-        input.focus();
+        // not from under a question that lies on top
+        if (KeyFocus.level == 0) {
+            input.grab();
+        }
     }
     // Ctrl+Enter confirms the dialog this area sits in. Return itself
     // belongs to the text, so the combination has to be CAPTURED on the
@@ -1094,7 +1752,9 @@ export component AppArea inherits Rectangle {
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if (event.text == Key.Return && event.modifiers.control) {
-                root.ctrl-accepted();
+                if (!event.repeat) {
+                    root.ctrl-accepted();
+                }
                 return accept;
             }
             reject
@@ -1136,7 +1796,7 @@ export component AppArea inherits Rectangle {
                 width: parent.width - 24px;
                 height: parent.height - 16px;
                 viewport-width: self.width;
-                viewport-height: max(self.height, input.preferred-height);
+                viewport-height: max(self.height, input.text-h);
                 if root.text == "": Text {
                     width: 100%;
                     text: root.placeholder;
@@ -1144,11 +1804,14 @@ export component AppArea inherits Rectangle {
                     font-size: root.font-size;
                     wrap: word-wrap;
                 }
-                input := TextInput {
+                input := Editor {
                     width: 100%;
                     height: fl.viewport-height;
+                    seen-y: fl.absolute-position.y;
+                    seen-h: fl.height;
                     text <=> root.text;
-                    color: Theme.text;
+                    draft: root.draft;
+                    ink: Theme.text;
                     font-size: root.font-size;
                     single-line: false;
                     wrap: word-wrap;
@@ -1176,6 +1839,10 @@ export component AppArea inherits Rectangle {
         }
         // current height + pointer drift: the grip moves with the edge, so
         // the drift settles to zero (the splitter idiom)
+        GripKeys {
+            share: root.height / root.grip-max;
+            moved(by) => { root.chosen = root.clamp-h(root.height + by); }
+        }
         grip-ta := TouchArea {
             mouse-cursor: MouseCursor.row-resize;
             moved => {

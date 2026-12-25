@@ -791,7 +791,15 @@ export global WikiState {
     // the model and loads that workspace's stored draft (WP-D)
     in-out property <string> ws-id;
     callback workspace-changed();
+    // whose cards are on screen: behind `ws-id` until its surfaces are read
+    in-out property <string> shown-ws;
+    // a command was refused: another republic is open than the one shown
+    callback republic-moved();
     callback draft-loaded(string);
+    // store what is typed now, ahead of a switch
+    callback flush-draft();
+    // the engine has this republic's draft: no longer kept in memory
+    callback draft-stored(string /* workspace */, string);
     in-out property <[WikiTabRow]> tabs;
     // the active doc (empty state when doc-open is false)
     in-out property <bool> doc-open;
@@ -1717,6 +1725,7 @@ export global Strings {
     in property <string> ow-copy;
     in property <string> ow-hold-tip;
     in property <string> toast-copied;
+    in property <string> toast-republic-changed;
     in property <string> del-ws-title;
     in property <string> del-ws-body;
     in property <string> del-ws-confirm;
@@ -2093,6 +2102,8 @@ export global Strings {
     in property <string> dm-title;
     in property <string> dm-body;
     in property <string> dm-confirm;
+    in property <string> grip; // screen reader: a splitter
+    in property <string> nav-fold; // screen reader: the sidebar grip
     in property <string> mv-close-ws;
     in property <string> close-ws-title;
     in property <string> close-ws-body;
@@ -2571,7 +2582,6 @@ export global Strings {
     in property <string> cs-unsynced;
     in property <string> cs-paused;
     in property <string> cs-paused-note;
-    in property <string> cs-unreachable;
     in property <string> cs-loading;
     in property <string> cs-expired;
     in property <string> cs-left;
@@ -2612,6 +2622,8 @@ export global Strings {
     in property <string> cs-l-hour;
     in property <string> cs-l-polls;
     in property <string> cs-dao-default;
+    in property <string> cs-limits-line;
+    in property <string> cs-keep-line;
     in property <string> cs-own;
     in property <string> cs-stopped;
     in property <string> cs-overlap;
@@ -2634,6 +2646,57 @@ export global Strings {
     in property <string> cs-off-short;
     in property <string> cs-off;
     in property <string> cs-switch-on;
+    in property <string> cs-all;
+    in property <string> cs-mine;
+    in property <string> cs-closed;
+    in property <string> cs-to-check;
+    in property <string> cs-unanswered;
+    in property <string> cs-owed;
+    in property <string> cs-show;
+    in property <string> cs-online;
+    in property <string> cs-p-received;
+    in property <string> cs-p-decision;
+    in property <string> cs-p-release;
+    in property <string> cs-p-pickup;
+    in property <string> cs-v-rejected;
+    in property <string> cs-v-no-vote;
+    in property <string> cs-compare;
+    in property <string> cs-compare-end;
+    in property <string> cs-same;
+    in property <string> cs-cut;
+    in property <string> cs-differ-json;
+    in property <string> cs-more;
+    in property <string> cs-requests-of;
+    in property <string> cs-jump-back;
+    in property <string> cs-valid;
+    in property <string> cs-way;
+    in property <string> cm-step-done;
+    in property <string> cm-step-now;
+    in property <string> cm-step-next;
+    in property <string> cm-step-ended;
+    in property <string> cm-more-hints;
+    in property <string> cm-less-hints;
+    in property <string> cs-seen-note;
+    in property <string> cs-ck-off;
+    in property <string> cs-choose;
+    in property <string> cs-not-found;
+    in property <string> cs-ck-unknown;
+    in property <string> cs-secret-waits;
+    in property <string> cs-changed;
+    in property <string> cs-none-mine;
+    in property <string> cs-none-closed;
+    in property <string> cs-none-key;
+    in property <string> cs-none-yet;
+    in property <string> cs-manage-keys;
+    in property <string> cs-no-send-key;
+    in property <string> cm-loading;
+    in property <string> cm-failed;
+    in property <string> cm-stale;
+    in property <string> cm-retry;
+    in property <string> cm-behind;
+    in property <string> cm-no-hits;
+    in property <string> cm-reset;
+    in property <string> cm-propose;
     in property <string> cs-since;
     in property <string> cs-t-key-new;
     in property <string> cs-t-key;
@@ -2714,6 +2777,9 @@ export global Strings {
     in property <string> dp-link-new;
     in property <string> dp-link-import;
     in property <string> dp-link-title;
+    in property <string> dp-link-renewed;
+    in property <string> dp-link-elsewhere;
+    in property <string> dp-link-imported;
     in property <string> dp-link-paste;
     in property <string> dp-links-open;
     in property <string> dp-no-partners;
@@ -2808,6 +2874,67 @@ export global Strings {
     in property <string> dp-t-purge;
     in property <string> dp-n-new-key;
     in property <string> dp-n-unsent;
+    in property <string> dp-step-key;
+    in property <string> dp-step-card;
+    in property <string> dp-step-partner;
+    in property <string> dp-step-done;
+    in property <string> dp-step-next;
+    in property <string> dp-step-later;
+    in property <string> dp-step-voting;
+    in property <string> dp-step-card-note;
+    in property <string> dp-step-draft;
+    in property <string> dp-step-link;
+    in property <string> dp-to-vote;
+    in property <string> dp-progress;
+    in property <string> dp-show-partner;
+    in property <string> dp-profile-set;
+    in property <string> dp-sec-identity;
+    in property <string> dp-sec-admin;
+    in property <string> dp-fp-before;
+    in property <string> dp-fp-new-of;
+    in property <string> dp-fp-changed;
+    in property <string> dp-fp-fits;
+    in property <string> dp-fp-is-before;
+    in property <string> dp-fp-is-ours;
+    in property <string> dp-fp-wrong;
+    in property <string> dp-changed;
+    in property <string> dp-look-again;
+    in property <string> dp-sg-vote;
+    in property <string> dp-sg-final;
+    in property <string> dp-sg-signed;
+    in property <string> dp-sg-sent;
+    in property <string> dp-sg-now;
+    in property <string> dp-sg-stopped;
+    in property <string> dp-nx-final;
+    in property <string> dp-nx-sign;
+    in property <string> dp-nx-seats;
+    in property <string> dp-nx-sending;
+    in property <string> dp-nx-held;
+    in property <string> dp-nx-cancelled;
+    in property <string> dp-more-hints;
+    in property <string> dp-fewer-hints;
+    in property <string> dp-c-checking;
+    in property <string> dp-c-unsure;
+    in property <string> dp-c-unsure-why;
+    in property <string> dp-check-conn;
+    in property <string> dp-check-body;
+    in property <string> dp-end-propose;
+    in property <string> dp-anew;
+    in property <string> dp-to-mails;
+    in property <string> dp-to-partners;
+    in property <string> dp-link-copy;
+    in property <string> dp-none-got;
+    in property <string> dp-none-sent;
+    in property <string> dp-no-talk;
+    in property <string> dp-no-active;
+    in property <string> dp-to-book;
+    in property <string> dp-pick;
+    in property <string> dp-pick-partner;
+    in property <string> dp-json-apart;
+    in property <string> dp-talks;
+    in property <string> dp-pick-talk;
+    in property <string> dp-news;
+    in property <string> dp-draft;
 }
 
 export global Board {
@@ -3106,12 +3233,40 @@ export struct ConsulateRow {
     tone: int, // 0 quiet · 1 waits · 2 running · 3 good · 4 bad
     note: string, // a withdrawal, a revision
     vote-missing: bool,
-    check: string, // how the text stands with the check, "" = none
+    check: string, // the check and what agents see, "" = none
     unseen: bool, // this seat's agent does not get the text
     may-release: bool, // rejected or failed: the member's word is asked
     may-check-again: bool, // likewise, while the request is open
     received: string,
     active: string,
+}
+
+// One step on the way of an entry of the Consulate or Diplomacy.
+export struct ProgressStep {
+    label: string,
+    stand: int, // 0 to come · 1 now · 2 done · 3 ended otherwise
+}
+
+export struct ConsulateHint {
+    text: string,
+    vote: bool, // it asks for this seat's vote
+    version: string, // on which version, "" = none
+}
+
+export struct ConsulateVersionRow {
+    id: string,
+    name: string, // `Answer 2`
+    by: string,
+    state: string,
+    tone: int, // as a row's
+    owed: bool, // it waits for this seat's vote
+    shown: bool,
+}
+
+// One line of a comparison.
+export struct ConsulateLine {
+    text: string, // with its sign
+    tone: int, // 0 the same · 1 added · 2 gone · 3 a gap
 }
 
 export struct ConsulateKeyRow {
@@ -3123,7 +3278,8 @@ export struct ConsulateKeyRow {
     full: bool,
     limits: string,
     own: bool,
-    note: string,
+    note: string, // how long it holds
+    stopped: bool,
     to-reveal: bool,
 }
 
@@ -3132,15 +3288,26 @@ export global Consulate {
     in-out property <bool> offered;
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
-    in-out property <bool> loaded;
     in-out property <bool> synced: true;
-    in-out property <bool> unreachable;
+    // ---- what is not here, and why ----
+    in-out property <bool> listed; // the list has come once
+    in-out property <bool> keyed; // so have the keys
+    // 0 has rows · 1 loading · 2 failed · 3 behind · 4 no hits · 5 nothing for me · 6 none closed · 7 no key · 8 none yet
+    in-out property <int> empty: 1;
+    in-out property <bool> stale; // the rows are of an earlier read
+    in-out property <bool> item-failed;
+    in-out property <bool> keys-failed;
+    in-out property <string> send-note; // why a message cannot go, or waits
+    in-out property <string> act-note; // the same on a request
 
     // ---- the list: what is asked for ----
     in-out property <int> filter; // 0 all · 1 waiting · 2 discussion · 3 done · 4 discarded · 5 ended
     in-out property <int> key-index; // into key-names, 0 = all
     in-out property <int> way; // 0 both · 1 in · 2 out
-    in-out property <bool> my-vote;
+    // 0 everything · 1 for me · 2 closed; each keeps its own choice below
+    in-out property <int> desk;
+    in-out property <int> task; // for me: 0 all · 1 my vote · 2 check · 3 no answer
+    in-out property <int> ended; // closed: 0 all · 1 done · 2 discarded · 3 ended
     in-out property <string> search;
     in-out property <string> sort: "received";
     in-out property <bool> ascending;
@@ -3149,7 +3316,16 @@ export global Consulate {
     in-out property <int> discussion;
     in-out property <int> done;
     in-out property <int> discarded;
+    in-out property <int> all;
+    in-out property <bool> counted; // the next five are known
+    in-out property <int> mine;
+    in-out property <int> owed;
+    in-out property <int> to-check;
+    in-out property <int> unanswered;
+    in-out property <int> closed;
+    in-out property <string> jumped; // the key whose requests were asked for
     in-out property <[string]> key-names;
+    in-out property <[string]> key-ids;
     in-out property <[ConsulateRow]> rows;
     in-out property <int> page: 1;
     in-out property <int> pages: 1;
@@ -3157,6 +3333,12 @@ export global Consulate {
     in-out property <length> list-y;
     in-out property <length> detail-y;
     in-out property <float> split: 0.45;
+    // list, request and answer side by side where all three have room
+    in-out property <bool> three-columns: true;
+    in-out property <int> selected-at; // the selected row's place on the page
+    in-out property <float> split-list: 0.3;
+    in-out property <float> split-request: 0.33;
+    in-out property <length> answer-y;
 
     // ---- the selected entry ----
     in-out property <string> selected;
@@ -3173,16 +3355,38 @@ export global Consulate {
     in-out property <string> release;
     // the request whose release is being confirmed
     in-out property <string> release-ask;
+    in-out property <bool> item-stale; // the details are of an earlier read
     in-out property <string> version-line;
     in-out property <string> version-by;
     in-out property <string> version-state;
-    in-out property <bool> version-prev;
-    in-out property <bool> version-next;
+    in-out property <[ConsulateVersionRow]> versions;
+    in-out property <bool> answer-open; // an answer is up for a vote
+    in-out property <[ProgressStep]> steps;
+    in-out property <[ConsulateHint]> hints; // the most urgent first
+    in-out property <int> to-votes; // counts up: bring the votes into view
+    in-out property <bool> more-hints;
+    in-out property <bool> more; // the rarer actions
+    in-out property <bool> key-here; // the entry's key has a card
+    // ---- two versions compared ----
+    in-out property <bool> comparing;
+    in-out property <[string]> cmp-names;
+    in-out property <int> cmp-a;
+    in-out property <int> cmp-b;
+    in-out property <ConsulateVersionRow> cmp-one; // the two chosen: id and name
+    in-out property <ConsulateVersionRow> cmp-two;
+    in-out property <bool> cmp-loading;
+    in-out property <bool> cmp-same;
+    in-out property <bool> cmp-cut;
+    in-out property <bool> cmp-hidden;
+    in-out property <[ConsulateLine]> cmp-text;
+    in-out property <[ConsulateLine]> cmp-json;
     in-out property <string> version-text;
     in-out property <string> version-json;
     in-out property <bool> version-hidden-chars;
     in-out property <bool> version-loading;
-    in-out property <[ProposalRow]> cards;
+    in-out property <[ProposalRow]> cards; // on the shown version
+    in-out property <[ProposalRow]> own-cards; // on no version
+    in-out property <bool> votes-rest; // other cards just took their place
     in-out property <bool> preview;
     in-out property <string> sees;
     in-out property <string> sees-text;
@@ -3200,10 +3404,13 @@ export global Consulate {
     in-out property <int> compose-key;
     in-out property <bool> compose-key-fixed;
     in-out property <[string]> send-keys;
+    in-out property <[bool]> send-gone; // which of them were revoked meanwhile
     in-out property <bool> busy;
 
     // ---- the API keys ----
     in-out property <[ConsulateKeyRow]> keys;
+    in-out property <string> key-marked; // the card a request led to
+    in-out property <length> keys-y;
     in-out property <string> revoked;
     in-out property <string> dao-limits;
     // 0 nothing · 1 new · 2 edit · 3 renew · 4 revoke · 5 DAO limits · 6 off
@@ -3220,14 +3427,29 @@ export global Consulate {
     in-out property <bool> form-bad;
     // shown once; empty as soon as its dialog closes
     in-out property <string> secret;
+    in-out property <string> secret-label; // whose it is
 
     callback refresh();
     callback asked(); // the filter, the search or the order changed
+    callback reset(); // no search, no filter
+    callback retry(); // read again
+    callback manage-keys();
     callback tile(int);
     callback sort-by(string);
     callback turn(int);
     callback select(string);
-    callback version(int /* -1 older, 1 newer */);
+    callback close-release();
+    callback step-row(int); // select the next (1) or the one before (-1)
+    callback pick-version(string);
+    callback show-vote(string /* on that version, "" = as shown */);
+    callback compare();
+    callback compare-with(int /* side */, int /* its version */);
+    callback close-compare();
+    callback to-desk(int);
+    callback to-task(int);
+    callback requests-of(string);
+    callback jump-back();
+    callback key-of-item();
     callback discuss();
     callback discuss-card(int);
     callback back();
@@ -3282,6 +3504,36 @@ export struct DiplomacySeat {
     tone: int,
 }
 
+// A conversation in the list of partners.
+export struct DiplomacyTalk {
+    id: string, // the partner
+    name: string,
+    at: string,
+    text: string, // the start of its newest message
+    outside: bool, // which the partner wrote
+    state: string,
+    tone: int,
+    unread: string, // "" = none
+    draft: bool, // something written here waits
+}
+
+// A step of one of our messages.
+export struct DiplomacyStage {
+    label: string,
+    state: int, // 0 done · 1 now · 2 later · 3 stopped
+}
+
+// A milestone on the way to the first partner.
+export struct DiplomacyStep {
+    title: string,
+    note: string,
+    state: int, // 0 done · 1 next · 2 later
+    label: string, // its action ("" = none)
+    act: string,
+    alt-label: string,
+    alt-act: string,
+}
+
 export global Diplomacy {
     // this build offers the feature in the feature lists
     in-out property <bool> offered;
@@ -3296,47 +3548,77 @@ export global Diplomacy {
     in-out property <string> read-out-why;
     // it told of more than one new key
     in-out property <bool> many-prints;
-    in-out property <bool> must-end; // the chosen connection leads nowhere
+    in-out property <bool> unlisted; // and that is all of them
+    in-out property <bool> dead; // the chosen connection leads nowhere, for certain
+    in-out property <bool> can-anew;
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;
     in-out property <string> unread; // "" = none
-    in-out property <bool> writable; // some partner takes a message now
     // decided, not final yet: the titles
     in-out property <[string]> settling;
-    // what this seat, and the next key, wait for by design
-    in-out property <[string]> waits;
+    // why nothing moves, the most urgent first
+    in-out property <[string]> hints;
+    in-out property <string> more-hints;
+    in-out property <bool> hints-open;
+    // what the next key waits for by design
     in-out property <[string]> key-waits;
 
     // ---- the list: what is asked for ----
     in-out property <bool> history; // one partner's, over the view it was opened from
     in-out property <string> history-title;
+    in-out property <string> history-peer;
     in-out property <int> partner-index; // into partner-names, 0 = all
     in-out property <string> search;
     in-out property <bool> oldest-first;
     // ---- and what the engine answered ----
     in-out property <bool> loaded;
     in-out property <[string]> partner-names;
+    in-out property <[string]> partner-ids;
     in-out property <[DiplomacyRow]> rows;
     in-out property <int> page: 1;
     in-out property <int> pages: 1;
     in-out property <string> range;
     in-out property <length> list-y;
+    in-out property <bool> tight; // three buttons do not fit beside each other
+    in-out property <length> row-h: 32px; // a row of it
     in-out property <length> list-room; // the list's height on screen
     in-out property <length> detail-y;
     in-out property <float> split: 0.45;
 
+    // nothing is listed: why, and what leads on ("" = nothing to say)
+    in-out property <string> empty;
+    in-out property <string> empty-label;
+    in-out property <string> empty-act;
+    in-out property <bool> empty-steps; // the way to the first partner instead
+    in-out property <bool> stale; // what is listed could not be read again
+    // why no message can be proposed ("" = it can)
+    in-out property <string> write-why;
+    in-out property <string> reply-why;
+
+    // ---- the conversations ----
+    in-out property <[DiplomacyTalk]> talks;
+    in-out property <length> talks-y;
+    in-out property <string> talk; // the open one's partner ("" = none)
+    in-out property <DiplomacyTalk> talk-row;
+    in-out property <bool> talking; // the list is one conversation
+    in-out property <bool> news; // it has messages below what is read
+
     // ---- the selected message ----
+    in-out property <bool> item-failed; // also of one that is still shown
     in-out property <string> selected;
     in-out property <bool> present;
     in-out property <string> trouble; // why it is not shown
     in-out property <DiplomacyRow> item;
     in-out property <string> by;
+    in-out property <[DiplomacyStage]> stages; // of one of ours still on its way or there
+    in-out property <string> next; // what happens now
+    in-out property <string> dead-end; // the partner it cannot reach any more
+    in-out property <[string]> item-waits; // what it alone waits for
     in-out property <string> answers; // the message it answers, "" = none
     in-out property <string> text;
     in-out property <string> json;
     in-out property <bool> hidden-chars; // text or json holds some not shown
-    in-out property <bool> can-reply;
     in-out property <bool> can-cancel;
     in-out property <[ProposalRow]> cards;
     // the chat channel opened from here: it offers the way back
@@ -3345,7 +3627,10 @@ export global Diplomacy {
     // ---- the address book ----
     in-out property <int> tab; // 0 partners · 1 our DAO
     in-out property <[DiplomacyContactRow]> contacts;
+    in-out property <bool> booked; // the address book is here
+    in-out property <bool> book-failed;
     in-out property <string> setup; // what is missing before a partner can be met
+    in-out property <[DiplomacyStep]> steps; // to the first partner, none once met
     in-out property <string> links;
     in-out property <length> book-y;
     in-out property <length> partner-y;
@@ -3356,6 +3641,7 @@ export global Diplomacy {
     in-out property <bool> claims-hidden-chars;
     in-out property <[DiplomacyPrint]> prints;
     in-out property <[string]> notes;
+    in-out property <[string]> limit-notes;
     in-out property <string> relays;
     in-out property <bool> no-relay;
     in-out property <string> limit;
@@ -3389,15 +3675,24 @@ export global Diplomacy {
     in-out property <bool> form-answered; // the message has a decided reply
     in-out property <string> form-name;
     in-out property <string> form-print;
+    in-out property <string> form-fit; // what the typed number is
+    in-out property <bool> form-fits;
+    in-out property <string> form-note; // changed under the dialog
+    in-out property <string> form-relays; // the vote names these
     in-out property <string> form-text;
     in-out property <string> form-json;
     in-out property <string> form-number;
     in-out property <int> form-pick;
     in-out property <[string]> form-names;
+    in-out property <[string]> form-whys; // why nothing can go to them now
+    in-out property <bool> form-fixed; // the partner is settled
+    in-out property <bool> form-pick-first; // the first entry is none
     in-out property <bool> form-bad;
     in-out property <bool> busy;
     // shown once; empty as soon as its dialog closes
     in-out property <string> link;
+    in-out property <string> link-print; // the number of the key it was made with
+    in-out property <bool> link-renewed; // which is not our key any more
 
     callback refresh();
     callback entered(string /* the view */);
@@ -3416,4 +3711,10 @@ export global Diplomacy {
     callback make-link();
     callback close-link();
     callback set-mode(int /* 1 on · 2 paused */);
+    callback step(string /* a milestone's action */);
+    callback print-typed();
+    callback recipient-picked(); // another partner to write to
+    callback open-talk(string /* partner, "" = back to the list */);
+    callback to-end();
+    callback resized(); // the list has another height
 }

@@ -188,8 +188,13 @@ fn a_size_capped_relay_says_so_in_the_pool() {
 const RESYNC: &str = "Fetch history again";
 const SKIP: &str = "Resume at next message";
 
+/// Everything called `label` but the button itself: its text, a menu item.
+fn called(ui: &AppWindow, label: &str) -> Vec<Handle> {
+    Handle::find_by_accessible_label(ui, label).filter(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)).collect()
+}
+
 fn visible(ui: &AppWindow, label: &str) -> Vec<Rect> {
-    Handle::find_by_accessible_label(ui, label).map(|e| rect(&e)).filter(|r| r.2 > 0.0).collect()
+    called(ui, label).iter().map(rect).filter(|r| r.2 > 0.0).collect()
 }
 
 /// Every other seat offers the skip and, second, the re-fetch in its
@@ -228,8 +233,8 @@ fn every_other_seat_offers_the_skip_and_the_refetch() {
     right_click(&ui, &menus[0], 0.5);
     assert_eq!(visible(&ui, SKIP).len(), 1, "the own seat offers nothing");
     right_click(&ui, &menus[1], 0.5);
-    assert!(Handle::find_by_accessible_label(&ui, SKIP).count() > 1, "bo's menu skips");
-    assert!(Handle::find_by_accessible_label(&ui, RESYNC).count() > 1, "and re-fetches");
+    assert!(called(&ui, SKIP).len() > 1, "bo's menu skips");
+    assert!(called(&ui, RESYNC).len() > 1, "and re-fetches");
 }
 
 /// The skip's confirm says what happens in one line and hands
@@ -300,7 +305,7 @@ fn a_confirmed_resync_reaches_the_engine_and_a_second_says_running() {
     apply_strings(&o.ui, 0);
     let cx = Ctx {
         rt: o.rt.handle().clone(),
-        wallet: o.w.clone(),
+        wallet: o.w.clone().into(),
         weak: o.ui.as_weak(),
         last_settings: o.last.clone(),
         chat_ui: o.chat_ui.clone(),
@@ -374,11 +379,11 @@ fn stop_waiting_is_offered_only_while_fetching() {
     let menus: Vec<_> = Handle::find_by_element_id(&ui, "AppWindow::os-seat-menu").collect();
     right_click(&ui, &menus[1], 0.5);
     assert_eq!(visible(&ui, GIVE_UP).len(), 1, "bo's menu does not offer it");
-    assert!(Handle::find_by_accessible_label(&ui, RESYNC).count() > 0, "bo's menu fetches");
+    assert!(!called(&ui, RESYNC).is_empty(), "bo's menu fetches");
     press(&ui, slint::platform::Key::Escape);
-    assert_eq!(Handle::find_by_accessible_label(&ui, RESYNC).count(), 0, "bo's menu closed");
+    assert_eq!(called(&ui, RESYNC).len(), 0, "bo's menu closed");
     right_click(&ui, &menus[2], 0.5);
-    assert!(Handle::find_by_accessible_label(&ui, GIVE_UP).count() > 1, "ed's menu offers it");
+    assert!(called(&ui, GIVE_UP).len() > 1, "ed's menu offers it");
 }
 
 /// The confirm states the price and hands `give_up: true` for that seat to

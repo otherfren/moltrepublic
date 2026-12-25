@@ -19,6 +19,7 @@ mod sign;
 mod waits;
 
 pub(crate) use book::Diplomacy;
+pub use contact::link_fingerprint;
 pub(crate) use drive::DaoRt;
 
 pub(crate) use message::Listing;
@@ -54,6 +55,8 @@ mod line_tests;
 mod message_tests;
 #[cfg(test)]
 mod rekey_tests;
+#[cfg(test)]
+mod restored_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

@@ -783,3 +783,35 @@ fn a_group_a_fold_made_always_passes() {
     }
     assert!(check_group(&[]).is_err(), "a fold leaves no empty group");
 }
+
+/// An older engine refuses a field it does not know.
+#[test]
+fn a_query_without_a_category_reads_as_before() {
+    use super::view::ListQuery;
+    let q = serde_json::to_value(ListQuery::default()).expect("json");
+    let old = ["filter", "key", "my_vote", "direction", "search", "sort", "ascending", "page", "page_size"];
+    assert!(q.as_object().expect("an object").keys().all(|k| old.contains(&k.as_str())), "{q}");
+}
+
+/// An older caller names no category, an older engine counts none.
+#[test]
+fn categories_are_optional_on_both_sides() {
+    use super::view::{ListQuery, ListView, Pick, Picks};
+    let q: ListQuery = serde_json::from_value(json!({ "my_vote": true })).expect("an older query");
+    assert_eq!(q, ListQuery { my_vote: true, ..ListQuery::default() });
+    assert_eq!(q.pick, None);
+    for (pick, name) in [(Pick::Mine, "mine"), (Pick::MyVote, "my_vote"), (Pick::Check, "check"), (Pick::NoAnswer, "no_answer"), (Pick::Closed, "closed")] {
+        let q: ListQuery = serde_json::from_value(json!({ "pick": name })).expect("a query");
+        assert_eq!(q.pick, Some(pick));
+        assert_eq!(serde_json::to_value(&q).expect("json")["pick"], name);
+    }
+    let tiles = json!({ "waiting": 1, "discussion": 0, "done": 0, "discarded": 0 });
+    let old = json!({ "mode": Mode::default(), "synced": true, "tiles": tiles, "total": 1, "page": 0, "pages": 1, "rows": [] });
+    let mut v: ListView = serde_json::from_value(old.clone()).expect("an older view");
+    assert_eq!(v.picks, None);
+    assert!(serde_json::to_value(&v).expect("json").get("picks").is_none());
+    v.picks = Some(Picks { mine: 2, my_vote: 1, ..Picks::default() });
+    let json = serde_json::to_value(&v).expect("json");
+    assert_eq!(json["picks"], json!({ "mine": 2, "my_vote": 1, "check": 0, "no_answer": 0, "closed": 0 }));
+    assert_eq!(serde_json::from_value::<ListView>(json).expect("read back"), v);
+}
