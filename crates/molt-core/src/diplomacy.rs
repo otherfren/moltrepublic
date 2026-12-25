@@ -506,6 +506,9 @@ pub enum DiplomacyRefusal {
     /// It is so already.
     #[error("no change")]
     NoChange,
+    /// The contact is no longer the one the proposer saw.
+    #[error("the contact changed meanwhile")]
+    Changed,
     /// The partner has not decided yet.
     #[error("the partner has not confirmed yet")]
     NotActive,

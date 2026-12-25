@@ -522,6 +522,8 @@ pub(crate) struct Basis {
 /// What a dialog that puts a contact up shows of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PutUp {
+    /// 0 for a draft.
+    rev: u32,
     name: String,
     cards: Vec<CardRelays>,
     vote: Option<u64>,
@@ -543,14 +545,14 @@ impl Basis {
         if let Some(d) = book.drafts.iter().find(|d| d.draft == about) {
             let (about, fingerprint, relays) = (d.draft.clone(), d.fingerprint.clone(), d.common.clone());
             let card = CardRelays { fingerprint: fingerprint.clone(), common: relays.clone(), others: d.others.clone() };
-            let put_up = shown(PutUp { name: String::new(), cards: vec![card], vote: d.vote });
+            let put_up = shown(PutUp { rev: 0, name: String::new(), cards: vec![card], vote: d.vote });
             return Some(Basis { form, about, state: None, checked: StateCheck::Done, fingerprint, new: Vec::new(), relays, put_up });
         }
         let c = book.contacts.iter().find(|c| c.peer == about)?;
         let (about, fingerprint, relays) = (c.peer.clone(), c.fingerprint.clone(), c.relays.clone());
         // neither dialog says anything of the check
         let checked = if matches!(form, RENAME | RELAYS) { StateCheck::Done } else { c.checked };
-        let put_up = shown(PutUp { name: c.name.clone(), cards: c.cards.clone(), vote: c.vote });
+        let put_up = shown(PutUp { rev: c.rev, name: c.name.clone(), cards: c.cards.clone(), vote: c.vote });
         Some(Basis { form, about, state: Some(c.state), checked, fingerprint, new: c.new_fingerprints.clone(), relays, put_up })
     }
 
@@ -573,6 +575,18 @@ impl Basis {
             b
         };
         bare(self) == bare(other)
+    }
+
+    /// Which contact its vote is to change.
+    pub(crate) fn rev(&self) -> Option<u32> {
+        self.put_up.as_ref().map(|p| p.rev)
+    }
+
+    /// The contact is still the one voted on last: title and fields hold.
+    pub(crate) fn same_contact(&self, other: &Basis) -> bool {
+        let of = |b: &Basis| (b.put_up.as_ref().map(|p| (p.rev, p.name.clone())), b.state, b.fingerprint.clone());
+        // a draft's are those it could get
+        of(self) == of(other) && (self.state.is_none() || self.relays == other.relays)
     }
 
     pub(crate) fn voted(&self) -> bool {
@@ -1401,15 +1415,15 @@ impl DiplomacyUi {
 
     /// Why the open dialog's vote on a contact cannot be proposed as it stands
     /// ("" = it can, or a field is empty).
-    pub(crate) fn form_block(&self, name: &str, typed: &str) -> &'static str {
-        let (l, name) = (self.lex(), name.trim());
+    pub(crate) fn form_block(&self, typed_name: &str, typed: &str) -> &'static str {
+        let (l, name) = (self.lex(), typed_name.trim());
         let Some(b) = self.basis.as_ref().filter(|b| b.put_up.is_some()) else { return "" };
         let edit = self.contact(&b.about).filter(|_| matches!(b.form, RENAME | RELAYS));
         let why = edit.map_or_else(|| self.vote_why(), |c| self.edit_why(c, b.form));
         if !why.is_empty() {
             return why;
         }
-        if matches!(b.form, NEW_CONTACT | RENAME) && !name.is_empty() && !dip::is_name(name) {
+        if matches!(b.form, NEW_CONTACT | RENAME) && !typed_name.is_empty() && !dip::is_name(name) {
             return l.dp_name_rule;
         }
         if b.form == RENAME {

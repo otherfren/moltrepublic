@@ -126,7 +126,7 @@ fn recheck(ui: &AppWindow) {
         return;
     };
     if now.as_ref() != Some(&was) {
-        let Some(now) = now.filter(|now| form != 5 && now.state == was.state) else { return outdated(ui, true) };
+        let Some(now) = now.filter(|now| form != 5 && now.same_contact(&was)) else { return outdated(ui, true) };
         if !now.same_but_vote(&was) {
             let numbers = (&now.fingerprint, &now.new) != (&was.fingerprint, &was.new);
             g.set_form_print("".into());
@@ -882,6 +882,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                     name: matches!(form, NEW_CONTACT | RENAME).then(|| g.get_form_name().trim().to_string()),
                     // none would stand for all of them
                     relays: if form == RENAME { b.relays.clone() } else { st.relays_on(&typed) },
+                    rev: b.rev(),
                 }
             }
             4 => {

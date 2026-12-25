@@ -231,6 +231,9 @@ pub struct ContactView {
     pub limit_theirs: Option<u32>,
     /// Where the partner is met.
     pub relays: Vec<String>,
+    /// Counts the votes that changed it; a proposal names the one it rests on.
+    #[serde(default)]
+    pub rev: u32,
     /// What a vote on it can name: the card of its key, or of each new one.
     /// None of a key whose card is not here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -548,7 +551,7 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
-            cards: Vec::new(), vote: None,
+            rev: 1, cards: Vec::new(), vote: None,
             new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], others: OtherRelays { count: 1, urls: relays }, vote: None, external };

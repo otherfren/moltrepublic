@@ -128,6 +128,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::UnknownDraft => "unbekannter Entwurf".into(),
         D::NameNeeded => "dem Partner einen Namen geben".into(),
         D::Fingerprint => "nicht die Nummer des Partner-Schlüssels".into(),
+        D::Changed => "der Kontakt hat sich inzwischen geändert".into(),
         D::NoCommonRelay => "kein gemeinsames Relay".into(),
         D::NoChange => "keine Änderung".into(),
         D::NotActive => "der Partner hat noch nicht zugestimmt".into(),
@@ -2742,6 +2743,7 @@ lexicon! {
     dp_same: "Nothing changed yet", "Noch nichts geändert";
     dp_no_card: "The partner's card is not here yet", "Die Karte des Partners ist noch nicht hier";
     dp_vote_open: "A vote on this partner is open - only the first one accepted counts", "Zu diesem Partner läuft eine Abstimmung - nur die zuerst angenommene zählt";
+    dp_open_votes: "Open proposals", "Vorschläge öffnen";
     dp_n_relay_new: "Relay added: {}", "Relay hinzugefügt: {}";
     dp_n_relay_gone: "Relay removed: {}", "Relay entfernt: {}";
     dp_sg_vote: "Vote", "Abstimmung";

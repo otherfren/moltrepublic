@@ -1168,6 +1168,7 @@ impl State {
                 peer: c.peer,
                 name: c.name,
                 relays: c.relays,
+                rev: c.rev,
                 cards,
                 vote,
             }})
@@ -1247,10 +1248,14 @@ impl State {
         typed: &str,
         name: Option<String>,
         relays: Vec<String>,
+        rev: Option<u32>,
     ) -> Result<Reply, MoltError> {
         self.dip_ready_key()?;
         let o = self.dip_store()?;
         let old = self.dip_contacts().into_iter().map(|(_, c)| c).find(|c| c.peer == draft);
+        if rev.is_some_and(|r| r != old.as_ref().map_or(0, |c| c.rev)) {
+            return Err(refused(DiplomacyRefusal::Changed));
+        }
         let missing = || refused(DiplomacyRefusal::UnknownDraft);
         let wrong = || refused(DiplomacyRefusal::Fingerprint);
         let (pk, card) = match &old {
@@ -1275,8 +1280,10 @@ impl State {
             return Err(refused(DiplomacyRefusal::NoCommonRelay));
         }
         let name = name.or_else(|| old.as_ref().map(|c| c.name.clone())).ok_or(refused(DiplomacyRefusal::NameNeeded))?;
+        // their order means nothing
+        let set = |r: &[String]| r.iter().cloned().collect::<BTreeSet<_>>();
         let op = match old {
-            Some(c) if c.relays == relays && c.name == name && c.pk == pk => return Err(refused(DiplomacyRefusal::NoChange)),
+            Some(c) if set(&c.relays) == set(&relays) && c.name == name && c.pk == pk => return Err(refused(DiplomacyRefusal::NoChange)),
             Some(c) => Contact { rev: next(c.rev)?, pk, name, relays, ..c },
             None => {
                 let dry = || MoltError::Engine("no random numbers".into());

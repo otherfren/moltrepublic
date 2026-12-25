@@ -426,6 +426,10 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 | `diplomacy_profile`, `diplomacy_mode` | what partners see; the switch |
 | `diplomacy_key_init`, `diplomacy_key_restart` | vote on a key; give up this seat's unfinished shares |
 
+A proposal can name the `rev` of the contact it rests on (0 for a draft; the window
+always does): if the contact changed since, it is refused. Other relays are only a
+change as a set, not by their order.
+
 Contacts and drafts show the relays a vote can name (`cards`, `common`) and the
 open vote on them. Of the partner's other relays a member tool gets the number
 only: their addresses are its own text. The window shows them.
@@ -494,7 +498,7 @@ only: their addresses are its own text. The window shows them.
   not. A new contact or key starts with all of these, a change with those in use.
   For a new key they are those of the card whose number was typed. While a new key
   is announced, or a relay in use can no longer be named, there is no vote on the
-  name alone. An open vote on the partner is named and leads there.
+  name alone. An open vote on the partner is named, and a button opens the proposals.
 - **A partner that may not know our key** (`relink`), by `checked`:
   - `running`: the contact and its messages say "Connection is being checked"; no
     end is offered.
@@ -507,7 +511,8 @@ only: their addresses are its own text. The window shows them.
   whatever `checked` says.
 - **What a dialog showed:** right before a contact or an end is proposed, the state,
   numbers, name, relays, card, open vote and the check are read again; if any that
-  the dialog shows differs, nothing is proposed. An answer that comes late touches only the dialog that asked.
+  the dialog shows differs, nothing is proposed. When a contact's name, voted
+  relays, key or state change under its open dialog, the dialog closes. An answer that comes late touches only the dialog that asked.
 - **Waiting:** the most urgent reason stands, the others open on demand. A line says when this seat waits by design, for whom and for how long
   at most: after a start it signs nothing before it has heard where the others
   stand, or for ten minutes, longer after an outage; a new key needs a step of every seat.

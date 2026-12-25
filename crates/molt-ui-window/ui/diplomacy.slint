@@ -679,13 +679,13 @@ component PartnerHistory inherits Actions {
 }
 
 // A vote on this contact is under way: what a second one means, and the way
-// to the first.
+// to all open ones.
 component VoteOpen inherits VerticalLayout {
     spacing: 4px;
     Banner { text: Strings.dp-vote-open; font-size: Theme.fs-cap; preferred-width: 0px; }
     Actions {
         AppButton {
-            label: Strings.dp-to-vote;
+            label: Strings.dp-open-votes;
             clicked => { Diplomacy.step("vote"); }
         }
     }

@@ -197,7 +197,8 @@ fn a_refusal_keeps_what_was_typed() {
     g.set_form_name("Tower".into());
     g.set_form_print("123".into());
     match pane::form_command(&g) {
-        Ok(Command::DiplomacyContactPropose { draft, fingerprint, name, relays }) => {
+        Ok(Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev }) => {
+            assert_eq!(rev, Some(0));
             assert_eq!((draft.as_str(), fingerprint.as_str(), name.as_deref()), ("d1", "123", Some("Tower")));
             assert_eq!(relays, ["wss://relay.example"]);
         }
@@ -2405,7 +2406,8 @@ let word = g.get_item().state;
 
     fn proposal(sent: &[Command]) -> (Option<&str>, Vec<&str>) {
         match sent {
-            [Command::DiplomacyContacts, Command::DiplomacyContactPropose { draft, fingerprint: key, name, relays }] => {
+            [Command::DiplomacyContacts, Command::DiplomacyContactPropose { draft, fingerprint: key, name, relays, rev }] => {
+                assert_eq!(*rev, Some(1), "the one shown");
                 assert_eq!((draft.as_str(), key.as_str()), (PEER, fingerprint(&hex(2)).as_str()));
                 (name.as_deref(), relays.iter().map(String::as_str).collect())
             }
@@ -2434,6 +2436,12 @@ let word = g.get_item().state;
             assert!(shown(&ui, "1 to 64 bytes, no invisible characters"), "{bad:?}");
             assert!(proposed(&ui, PROPOSE, now()).is_empty(), "{bad:?}");
         }
+        reopened(&ui, now(), 15);
+        g.set_form_name("   ".into());
+        g.invoke_form_edited();
+        settle();
+        assert!(shown(&ui, "1 to 64 bytes, no invisible characters"), "blanks are no name");
+        assert!(proposed(&ui, PROPOSE, now()).is_empty());
     }
 
     #[test]
@@ -2582,7 +2590,8 @@ let word = g.get_item().state;
         assert_eq!(proposal(&proposed(&ui, PROPOSE, voted(Some(7)))).0, Some("Old Harbour"));
         g.invoke_open_form(16, PEER.into());
         settle();
-        press(&ui, false, "To the vote");
+        assert!(!shown(&ui, "To the vote"), "it opens all of them");
+        press(&ui, false, "Open proposals");
         assert_eq!((g.get_form(), ui.get_selected_view().as_str()), (0, "proposals"));
         // a draft's too
         let d = DraftView { vote: Some(8), ..draft("d1", "Lighthouse") };
@@ -2590,6 +2599,10 @@ let word = g.get_item().state;
         g.invoke_open_form(2, "d1".into());
         settle();
         assert!(shown(&ui, told));
+        type_text(&ui, "  ");
+        g.set_form_print(fingerprint(&hex(3)).into());
+        settle();
+        assert!(shown(&ui, "1 to 64 bytes, no invisible characters") && pane::confirm(&ui).is_none());
     }
 
     #[test]
@@ -2599,7 +2612,15 @@ let word = g.get_item().state;
         renamed.name = "Mill".into();
         let mut ended = was();
         ended.state = ContactState::EndedByPartner;
-        let changed = [(renamed, 15), (partner(&[TWO], &[ONE, TWO], &[FEW]), 15), (partner(&[ONE], &[ONE, TWO, FEW], &[]), 15), (ended, 0)];
+        let mut keyed = was();
+        keyed.fingerprint = fingerprint(&hex(5));
+        let mut voted = was();
+        voted.rev = 2;
+        // what the title or the field still says would become a vote back
+        let changed = [
+            (renamed, false), (partner(&[TWO], &[ONE, TWO], &[FEW]), false), (keyed, false), (voted, false), (ended, false),
+            (partner(&[ONE], &[ONE, TWO, FEW], &[]), true),
+        ];
         let (ui, _shown) = screen_with("contacts", 0, with_partner(was()));
         let g = ui.global::<Diplomacy>();
         for form in [15, 16] {
@@ -2613,8 +2634,9 @@ let word = g.get_item().state;
                 open();
                 pane::apply(&ui, &bundle(0, "w", with_partner(now)));
                 settle();
-                assert_eq!(g.get_form(), if stays == 0 { 0 } else { form });
-                assert!(stays == 0 || shown(&ui, "Changed meanwhile - check it again"));
+                assert_eq!(g.get_form(), if stays { form } else { 0 });
+                assert_eq!(shown(&ui, "Changed meanwhile - check it again"), stays);
+                assert!(stays || pane::confirm(&ui).is_none());
             }
             // whether the connection still works is no matter here
             let mut checked = was();

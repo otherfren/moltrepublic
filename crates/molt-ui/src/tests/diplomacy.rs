@@ -69,6 +69,7 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         limit_ours: None,
         limit_theirs: None,
         relays: vec!["wss://relay.example".to_string()],
+        rev: 1,
         cards: vec![CardRelays { fingerprint: fingerprint(&hex(2)), common: vec!["wss://relay.example".to_string()], others: OtherRelays::default() }],
         vote: None,
         external: Some(outside(name)),
