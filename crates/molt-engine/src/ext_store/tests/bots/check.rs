@@ -398,9 +398,14 @@ fn quotes_of_a_text_that_went_stay_shut() {
         assert!(release(&mut t, Caller::Seat, &its).is_err(), "nothing is left to release");
         release(&mut t, Caller::Window, &reply).expect("let through");
         t.live(1);
+        let kept = &t.w.st("a").check.file.kept;
+        assert!([&its, &reply].iter().all(|id| kept.customer_texts[*id].judged.is_some() && !kept.customer_texts[*id].owed), "no news to wake for");
         t.run(65);
         t.w.reopen("a");
         t.live(65);
+        t.w.check_beat("a");
+        t.live(1);
+        assert!(t.w.st("a").check.pruned);
         let (notes, replies) = read(&mut t, Caller::Seat);
         assert!(notes.iter().all(|(text, id)| text.is_some() && id.is_none()) && replies[0].0.is_some(), "that is kept");
     }
@@ -423,6 +428,23 @@ fn a_missing_file_shuts_the_quotes_there_were() {
     note(&mut t, "c", "later");
     t.live(2);
     assert!(t.read().contains("later") && !t.read().contains(MARK));
+}
+
+/// Nor does it matter that the clock of who wrote one ran ahead.
+#[test]
+fn a_note_dated_ahead_is_shut_too() {
+    let (mut t, _) = Town::checked();
+    t.w.seats.iter_mut().find(|s| s.name == "b").expect("a seat").ahead = 60;
+    t.live(1);
+    let note = Command::ConsulateNote { customer: person(1), text: MARK.into() };
+    t.ask("b", Caller::Seat, note).expect("kept");
+    t.live(2);
+    assert!(t.read().contains(MARK));
+    t.w.st("a").check_adopt(Ok(None));
+    t.live(3);
+    t.w.check_beat("a");
+    t.live(3);
+    assert!(!t.w.st("a").check.file.kept.lost_any && !t.read().contains(MARK));
 }
 
 /// While the disk does not say whose a text was, it stays.
