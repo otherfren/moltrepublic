@@ -356,6 +356,11 @@ impl Index {
         self.own_messages.get(id)
     }
 
+    #[cfg(test)]
+    pub(super) fn own_messages(&self) -> usize {
+        self.own_messages.len()
+    }
+
     /// Our limits on this connection, as signed.
     pub(super) fn own_limits(&self, conn: &str) -> impl Iterator<Item = &Hash> {
         self.own_limits.get(conn).into_iter().flatten().map(|(_, id)| id)

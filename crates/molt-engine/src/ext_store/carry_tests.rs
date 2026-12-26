@@ -124,6 +124,60 @@ fn the_pieces_of_an_ended_fetch_stay_known() {
     }
 }
 
+/// The last look at the disk is what counts, whichever way the pieces came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_file_takes_the_knowledge_of_its_pieces_along() {
+    use base64::Engine as _;
+    let mut s = seat();
+    let b = bytes(3 * PIECE_PAYLOAD_LEN, 1);
+    let (w, root) = (s.wants(&b), [1; 32]);
+    s.book.__ahead(root, &w);
+    let sealed = |i: u32, from: &[u8]| {
+        let text = molt_net::file_plane::seal_piece(&ext_file_key(&w.key, &hash_of(&w.id.sha256)), i, 3, piece(from, usize::try_from(i).expect("fits"))).expect("sealed");
+        base64::engine::general_purpose::STANDARD.decode(text).expect("base64")
+    };
+    let other = bytes(3 * PIECE_PAYLOAD_LEN, 2);
+    assert!(s.book.mailed(&root, 0, vec![sealed(0, &b), sealed(1, &other)], 0));
+    s.book.mail_news(1);
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 2, 3)], 2)));
+    // five minutes later the other seats are asked, and the fetch finds a wrong piece
+    s.book.mail_news(400);
+    let (_relay, url) = common::relay().await;
+    let chan = channel(&url);
+    publish(&chan, &w, &b).await;
+    let (ask, _asks) = mpsc::channel(64);
+    let seen = Shared::default();
+    s.book.carry.started(&w, Way::default(), None, seen.clone(), 400);
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 2, 3)], 2)), "it has not looked yet");
+    tokio::time::timeout(WAIT, s.asks(&w, &chan, ask, seen.clone())).await.expect("in time").expect_err("another content");
+    look(&seen, |s| s.end = Some(End::Failed));
+    let news = s.book.carry.news(401);
+    assert_eq!(news, [(w.id.clone(), 0, Some(End::Failed))]);
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 0, 3)], 0)), "nothing is here any more");
+
+    // the mailbox brings another content
+    assert!(s.book.mailed(&root, 0, (0..3).map(|i| sealed(i, &other)).collect(), 500));
+    s.book.mail_news(501);
+    assert_eq!(s.book.__held(&w.id), Some(0), "none of it is here");
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 0, 3)], 0)));
+}
+
+/// All pieces were here and are not the file: none is, afterwards.
+#[tokio::test]
+async fn a_file_that_fails_at_the_end_is_not_here() {
+    let s = seat();
+    let (b, other) = (bytes(PIECE_PAYLOAD_LEN + 5, 1), bytes(PIECE_PAYLOAD_LEN + 5, 2));
+    let w = s.wants(&b);
+    let mut part = s.part(&w);
+    part.put(0, piece(&other, 0)).expect("put");
+    part.put(1, piece(&other, 1)).expect("put");
+    drop(part);
+    let (ask, _asks) = mpsc::channel(64);
+    let seen = Shared::default();
+    s.asks(&w, &channel("ws://127.0.0.1:9"), ask, seen.clone()).await.expect_err("another content");
+    assert_eq!(look(&seen, |s| (s.looked, s.here.len())), (true, 0));
+}
+
 /// A fetch that stands still ends though no other file waits, and so does one
 /// whose series nobody sends any more or whose relays are others now: each
 /// begins anew.

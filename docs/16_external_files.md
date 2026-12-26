@@ -116,7 +116,9 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
 - **Going back to v0.2.1.** That build reads the index in one go, starts an empty store at the first record it does
   not know and removes every record its index does not list. Every root that holds one therefore lies in a folder of its own,
   `<store>/later/`, with an index of its own; that build looks into no folder there. The next newer build joins the two by
-  root and record before it sweeps or counts anything. Seats that stay lose nothing either way.
+  root and record before it sweeps or counts anything. Seats that stay lose nothing either way. Our own messages with files
+  lie there too: v0.2.1 knows their file list, though not the key that the digest of such a message covers, and would sign a
+  statement that no partner accepts. It never sees them, so one that is not signed yet waits for the next upgrade.
 - **A seat on v0.2.1 among newer ones** is offered records it cannot read. It must not ask for ever nor hold the others
   up. While a seat does not read them, summaries name such roots for a day after they came, and later once a day, or
   when a seat that reads them catches up.
@@ -186,17 +188,23 @@ over the test relay, one seat late, one restarted.
   goes again after a day.
 - **Landing** (`engine/ext_store/landing.rs`). The listening seat writes the pieces down as they come and keeps its fetch
   off the file until 5 minutes pass without one. Four enclosures of all files wait for the disk at most, the rest is
-  asked for again. What it has whole goes out within the DAO, from the first of the two listening seats. A partner whose pieces made up another file three times sends no more for that file.
+  asked for again. What it has whole goes out within the DAO, from the first of the two listening seats; the second does it
+  after 5 minutes and 15 s a piece, unless the DAO's receipt shows by then that another seat has it. What the last look at the
+  disk found is all that counts as here; of another content nothing does. A partner whose pieces made up another file three times sends no more for that file.
 - **Want.** A listening seat asks after 10 minutes without progress, then half as often each time, down to every 6 hours. It is
-  answered by the first listening seat of the partner, at the second want by the other as well. Each seat sends of each
-  message at most four times its bytes a day, every piece being padded to 44,000; it counts in memory, so a restart begins anew. A file whose pieces no
-  fetch has looked at since the start is left out of the question.
+  answered by the first listening seat of the partner, at the second want by the other as well. Questions about one message
+  add up while files go out and for 5 minutes after an answer; what is still to come, or was just sent, is not sent twice. A
+  file whose pieces no fetch has looked at since the start is left out of the question.
+- **The daily limit** is one of each answering seat: of a message it sends at most four times the bytes a day, counted as
+  they travel, every piece padded to 44,000. At most two seats answer, so a partner can get twice that. It counts in
+  memory: a restart begins anew, which no partner can bring about. It protects a seat's own traffic, not a total.
 - **Seats on v0.2.1** count for what a DAO says it can take, and are never the ones expected to send a word, an answer or
-  the files on.
+  the files on. Where one of them is a listening seat, the next one that knows these envelopes listens as well.
 - **Between seats** a file nobody has whole goes out piece by piece without its manifest. The hash of the whole decides.
 - **Logo:** at most 2048 pixels a side and 200 KB, PNG, JPEG or WebP, 64 MB while decoding. It goes along with the
-  abilities when the card is new, and every 15 days. One that is ahead of its card waits for it in memory. The record names
-  the card; when the next card names the same image, a seat that has it writes the record anew.
+  abilities when the card is new, and every 15 days. The image the newest card names goes to the disk
+  first; of those no card names yet the last one waits in memory. The record names the card; when the next card names the same
+  image, the seats that have it write the record anew.
 
 For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 

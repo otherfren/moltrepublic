@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use molt_core::diplomacy::{DiplomacyRefusal, ModeValue, Said, Statement, RELAYS_MAX};
-use molt_core::ext_store::{Book, DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side};
+use molt_core::ext_store::{Book, DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side, EXT_FILES_CAP};
 use molt_core::vault::SecretBytes;
 use molt_core::{put_bytes, Command, MoltError, Reply};
 use molt_daokey::rand_core::SeedableRng;
@@ -839,12 +839,25 @@ impl State {
     }
 
     /// Two seats per mailbox and day; the next steps in for a silent one.
+    /// Where one of them is on v0.2.1, a seat that knows the envelopes of files
+    /// listens as well.
     pub(super) fn dip_listens(&self, mailbox: &str, relays: &[String], now: u64) -> bool {
-        self.dip_listeners(mailbox, relays, now).contains(&self.member())
+        let line = self.dip_listeners(mailbox, relays, now);
+        let is_old = |s: &String| self.seat_announced(s, EXT_FILES_CAP) == Some(false);
+        line.contains(&self.member()) || line.iter().any(is_old) && self.dip_file_listeners(mailbox, relays, now).contains(&self.member())
     }
 
     pub(super) fn dip_listeners(&self, mailbox: &str, relays: &[String], now: u64) -> Vec<String> {
         let mut all = order(&format!("{mailbox}/{}", now / DAY), &self.dip_near(relays));
+        all.truncate(LISTENERS);
+        all
+    }
+
+    /// The two that files are left to: seats that know their envelopes.
+    pub(super) fn dip_file_listeners(&self, mailbox: &str, relays: &[String], now: u64) -> Vec<String> {
+        let mut near = self.dip_near(relays);
+        near.retain(|s| self.dip_speaks_aside(s));
+        let mut all = order(&format!("{mailbox}/{}", now / DAY), &near);
         all.truncate(LISTENERS);
         all
     }

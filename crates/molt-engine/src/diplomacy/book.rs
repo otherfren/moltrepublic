@@ -221,7 +221,11 @@ impl StoreRecord for DipRecord {
     }
 
     fn is_later(&self) -> bool {
-        matches!(self, Self::Inbound(Inbound { key: Some(_), .. }) | Self::Abilities(_) | Self::Logo(_))
+        match self {
+            // that build knows the field, and would sign it without the files' key
+            Self::Content(c) => !c.files.is_empty(),
+            _ => matches!(self, Self::Inbound(Inbound { key: Some(_), .. }) | Self::Abilities(_) | Self::Logo(_)),
+        }
     }
 
     fn made_at(&self) -> Option<u64> {
@@ -450,8 +454,7 @@ impl Rules for Diplomacy {
         st.dip_judge(o, facts, id);
     }
 
-    /// Both listening seats got them: the first in their order does it.
-    fn hands_on(st: &State, o: &Open<Self>, root: &Hash) -> bool {
+    fn hands_on(st: &State, o: &Open<Self>, root: &Hash) -> Option<u64> {
         st.dip_hands_on(o, root)
     }
 

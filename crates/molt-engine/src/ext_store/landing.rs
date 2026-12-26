@@ -35,6 +35,8 @@ pub(crate) type Lacking = (u8, u32, u32);
 #[derive(Default)]
 struct Seen {
     here: BTreeSet<u32>,
+    /// The disk was read: `here` is all there is.
+    looked: bool,
     /// It is whole, or was another file.
     end: Option<bool>,
 }
@@ -46,7 +48,7 @@ struct Landing {
     seen: Arc<Mutex<Seen>>,
     held: usize,
     moved_at: u64,
-    /// The other seats are asked; what is here stays known.
+    /// The other seats are asked: the fetch has the file.
     quiet: bool,
 }
 
@@ -76,9 +78,10 @@ impl Mail {
         self.files.get(id).is_some_and(|l| !l.quiet)
     }
 
-    /// The pieces of `id` that are here.
+    /// The pieces of `id` that are here, while they come this way.
     pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
-        self.files.get(id).map(|l| look(&l.seen, |s| s.here.clone()))
+        let l = self.files.get(id).filter(|l| !l.quiet)?;
+        look(&l.seen, |s| s.looked.then(|| s.here.clone()))
     }
 
     /// `None`: as many wait as may.
@@ -109,7 +112,7 @@ fn land(part: &Mutex<Option<BlobPart>>, seen: &Mutex<Seen>, blobs: &ExtBlobs, w:
             std::thread::sleep(Duration::from_millis(200));
         };
         let held = new.held()?;
-        look(seen, |s| s.here = held.into_iter().collect());
+        look(seen, |s| (s.here, s.looked) = (held.into_iter().collect(), true));
         *part = Some(new);
     }
     let Some(to) = part.as_mut() else { return Ok(()) };
@@ -159,8 +162,9 @@ impl FileBook {
         }
         self.carry.leave(&w.id);
         let l = self.mail.files.entry(w.id.clone()).or_insert_with(|| Landing { moved_at: clock, ..Landing::default() });
-        if std::mem::take(&mut l.quiet) {
-            l.moved_at = clock;
+        if l.quiet {
+            // the fetch may have changed what is on the disk
+            *l = Landing { moved_at: clock, ..Landing::default() };
         }
         let (part, seen, blobs) = (l.part.clone(), l.seen.clone(), self.blobs.clone());
         let Some(mine) = self.mail.place() else { return false };
@@ -189,11 +193,13 @@ impl FileBook {
         }
         let (mut done, mut new) = (BTreeSet::new(), BTreeSet::new());
         for (id, held, end) in &news {
-            done.extend(self.landed(id, u32::try_from(*held).unwrap_or(u32::MAX), *end == Some(true), clock));
+            // of another content nothing stays
+            let held = if *end == Some(false) { 0 } else { u32::try_from(*held).unwrap_or(u32::MAX) };
+            done.extend(self.landed(id, held, *end == Some(true), clock));
             match end {
                 Some(true) => new.extend(self.records_of(id)),
                 Some(false) => {
-                    self.carry.forget(|x| x != id);
+                    self.carry.knows(id, BTreeSet::new());
                     tracing::warn!(size = id.size, "store_file=another_content");
                     *self.mail.spoiled.entry(id.clone()).or_default() += 1;
                 }
@@ -206,9 +212,12 @@ impl FileBook {
         let missing: BTreeSet<FileId> = self.missing().into_iter().collect();
         self.mail.files.retain(|id, _| missing.contains(id));
         self.carry.forget(|id| missing.contains(id));
-        for l in self.mail.files.values_mut().filter(|l| !l.quiet && clock.saturating_sub(l.moved_at) >= QUIET_SECS) {
+        for (id, l) in self.mail.files.iter_mut().filter(|(_, l)| !l.quiet && clock.saturating_sub(l.moved_at) >= QUIET_SECS) {
             // the fetch takes the file over
             (l.quiet, l.part) = (true, Arc::default());
+            if let Some(here) = look(&l.seen, |s| s.looked.then(|| s.here.clone())) {
+                self.carry.knows(id, here);
+            }
         }
         self.mail.spoiled.retain(|id, _| missing.contains(id));
         (!news.is_empty(), done, new)

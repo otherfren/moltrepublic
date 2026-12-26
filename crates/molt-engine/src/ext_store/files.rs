@@ -850,10 +850,7 @@ impl FileBook {
 
     /// The pieces of an unfinished file, if this seat knows them.
     pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
-        let known = match (self.mail.here(id), self.carry.here(id)) {
-            (Some(a), Some(b)) => Some(a.union(&b).copied().collect()),
-            (a, b) => a.or(b),
-        };
+        let known = self.mail.here(id).or_else(|| self.carry.here(id));
         // one restarted has them on the disk, and has not looked yet
         known.or_else(|| {
             let f = self.files.get(id)?;
@@ -890,6 +887,27 @@ impl FileBook {
             }
         };
         a.files.iter().map(view).collect()
+    }
+
+    /// The record under `root` came before its one file `w`.
+    #[cfg(test)]
+    pub(super) fn __ahead(&mut self, root: Hash, w: &Wanted) {
+        let rec = Rec { root, since: 0, from: 0, key: w.key, files: [w.id.clone()].into(), order: vec![w.id.clone()], ahead: true, over: false, room: true };
+        self.recs.insert(root, rec);
+        self.by_root.insert(root, [root].into());
+        let mut f = One::new(w.name.clone(), false);
+        f.recs.insert(root);
+        self.files.insert(w.id.clone(), f);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn __went(&self) -> usize {
+        self.carry.went
+    }
+
+    #[cfg(test)]
+    pub(super) fn __held(&self, id: &FileId) -> Option<u32> {
+        self.files.get(id).map(|f| f.held)
     }
 
     /// Spoken for: all bytes and those of `group`.

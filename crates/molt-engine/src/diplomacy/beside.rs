@@ -6,12 +6,13 @@
 //! the logo. All but the pieces may be lost: it is said again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use base64::Engine as _;
 use molt_core::diplomacy::{profile_of, Contact, ModeValue};
 use molt_core::ext_store::{
-    abilities_ok, DipRecord, ExtFile, ExtText, MemberSecret, PartnerAbilities, PartnerLogo, EXT_FILES_CAP, LOGO_MAX, LOGO_MIME,
+    abilities_ok, DipRecord, ExtFile, ExtText, MemberSecret, PartnerAbilities, PartnerLogo, Side, EXT_FILES_CAP, LOGO_MAX, LOGO_MIME,
     LOGO_NAME,
 };
 use molt_core::{MoltError, Reply};
@@ -23,7 +24,7 @@ use molt_storage::identity_sign;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
-use super::book::{abilities, content, logo, Diplomacy, ABLE_AHEAD_SECS};
+use super::book::{abilities, content, logo, receipt, Diplomacy, ABLE_AHEAD_SECS};
 use super::contact::{card_of, Gate, Signed};
 use super::group::Party;
 use super::post::{order, Attempting, Parcel};
@@ -76,6 +77,8 @@ struct Wants {
     /// When it was counted last.
     heard: u64,
     served: Option<u64>,
+    /// What went out then.
+    last: Pieces,
     day: u64,
     bytes: u64,
 }
@@ -95,7 +98,10 @@ enum Step {
     Keeping(u64, oneshot::Receiver<std::io::Result<()>>),
 }
 
-type Due = (Hash, Option<Vec<Range>>);
+type Due = (Hash, Option<Pieces>);
+/// Pieces of a message, by file and number.
+type Pieces = BTreeSet<(u8, u32)>;
+type Left = std::sync::Arc<std::sync::Mutex<Pieces>>;
 
 /// This traffic's place in the engine.
 #[derive(Default)]
@@ -105,13 +111,19 @@ pub(super) struct Beside {
     lacks: BTreeMap<Hash, Lack>,
     wants: BTreeMap<Hash, Wants>,
     pushed: BTreeMap<Hash, u64>,
-    /// Pieces under way: one message per partner.
-    loads: BTreeMap<String, (Hash, Attempting)>,
+    /// Pieces under way: one message per partner, and which still come.
+    loads: BTreeMap<String, (Hash, Attempting, Left)>,
     /// Messages whose pieces go out next, by partner; `None`: all of them.
     due: BTreeMap<String, Vec<Due>>,
+    /// The one the newest card names, on its way to the disk.
     images: BTreeMap<String, Image>,
+    /// One that no card names yet: the last that came.
+    early: BTreeMap<String, Image>,
     /// The newest word of a partner about a card that is not here yet.
     words: BTreeMap<String, (u32, u32, Vec<String>)>,
+    /// How often files had to wait for others.
+    #[cfg(test)]
+    pub(super) waited: usize,
     /// The rest that is under way.
     small: Vec<(String, Attempting)>,
     /// Our logo as last looked at: its proposal, and its hash if it may be shown.
@@ -123,9 +135,14 @@ pub(super) struct Beside {
 
 #[cfg(test)]
 impl Beside {
+    pub(super) fn asked(&self, peer: &str) -> Vec<(u8, u32)> {
+        self.due.get(peer).into_iter().flatten().filter_map(|(_, p)| p.as_ref()).flatten().copied().collect()
+    }
+
     /// The lane to `peer` is taken by the files under `root`, until [`Self::release`].
-    pub(super) fn occupy(&mut self, peer: &str, root: Hash) {
-        self.loads.insert(peer.to_string(), (root, Attempting::endless()));
+    pub(super) fn occupy(&mut self, peer: &str, root: Hash, left: &[(u8, u32)]) {
+        let left = Left::new(std::sync::Mutex::new(left.iter().copied().collect()));
+        self.loads.insert(peer.to_string(), (root, Attempting::endless(), left));
     }
 
     pub(super) fn release(&mut self, peer: &str) {
@@ -133,9 +150,9 @@ impl Beside {
     }
 
     /// The disk still works on an image of `peer`, under `ticket`.
-    pub(super) fn staging(&mut self, peer: &str, ticket: u64) -> oneshot::Sender<std::io::Result<StagedBlob>> {
+    pub(super) fn staging(&mut self, peer: &str, ticket: u64, bytes: &[u8]) -> oneshot::Sender<std::io::Result<StagedBlob>> {
         let (say, hear) = oneshot::channel();
-        let image = Image { bytes: std::sync::Arc::default(), sha256: "one".into(), step: Step::Staging(ticket, hear) };
+        let image = Image { bytes: std::sync::Arc::new(bytes.to_vec()), sha256: sha256(bytes), step: Step::Staging(ticket, hear) };
         self.images.insert(peer.to_string(), image);
         say
     }
@@ -155,32 +172,72 @@ pub(super) struct Load {
     blobs: ExtBlobs,
     message: [u8; 32],
     items: Vec<Item>,
+    left: Left,
 }
 
 impl Beside {
     /// The pieces of the message under `root` go out when their turn comes.
-    fn queue(&mut self, peer: &str, root: Hash, ranges: Option<Vec<Range>>) {
-        if self.loads.get(peer).is_some_and(|(r, _)| *r == root) {
+    fn queue(&mut self, peer: &str, root: Hash, mut pieces: Option<Pieces>) {
+        #[cfg(test)]
+        {
+            self.waited += usize::from(self.loads.contains_key(peer));
+        }
+        if let Some((_, _, left)) = self.loads.get(peer).filter(|(r, ..)| *r == root) {
+            let left = left.lock().unwrap_or_else(PoisonError::into_inner);
+            pieces.iter_mut().for_each(|p| p.retain(|n| !left.contains(n)));
+            if pieces.is_none() {
+                return;
+            }
+        }
+        if pieces.as_ref().is_some_and(BTreeSet::is_empty) {
             return;
         }
         let due = self.due.entry(peer.to_string()).or_default();
         match due.iter_mut().find(|(r, _)| *r == root) {
-            Some((_, None)) => {}
-            Some((_, old)) => *old = ranges,
-            None => due.push((root, ranges)),
+            Some((_, old)) => match (old.as_mut(), pieces) {
+                (Some(old), Some(more)) => old.extend(more),
+                _ => *old = None,
+            },
+            None => due.push((root, pieces)),
         }
     }
 }
 
+impl Beside {
+    /// The newest word of `peer` that is not written down yet.
+    fn keep_word(&mut self, peer: &str, word: (u32, u32, Vec<String>)) {
+        if self.words.get(peer).map_or(true, |w| *w < word) {
+            self.words.insert(peer.to_string(), word);
+        }
+    }
+}
+
+impl Wants {
+    /// An answer went out a moment ago.
+    fn rests(&self, passed: u64) -> bool {
+        self.served.is_some_and(|at| passed.saturating_sub(at) < WANT_SECS / 2)
+    }
+}
+
 impl Load {
-    /// Leaves only what `ranges` ask for; one that names a piece twice gets it
+    /// The pieces that `ranges` ask for; one that names a piece twice gets it
     /// once.
-    fn only(&mut self, ranges: &[Range]) {
-        for i in &mut self.items {
+    fn asked(&self, ranges: &[Range]) -> Pieces {
+        let of = |i: &Item| -> Vec<(u8, u32)> {
             let last = i.ranges.first().map_or(0, |(_, b)| *b);
             let asked = ranges.iter().filter(|r| r.file == i.place && r.first < r.end && r.first <= last);
-            let pieces: BTreeSet<u32> = asked.flat_map(|r| r.first..=last.min(r.end - 1)).collect();
-            i.ranges = pieces.into_iter().map(|n| (n, n)).collect();
+            asked.flat_map(|r| r.first..=last.min(r.end - 1)).map(|n| (i.place, n)).collect()
+        };
+        self.items.iter().flat_map(of).collect()
+    }
+
+    fn pieces(&self) -> Pieces {
+        self.items.iter().flat_map(|i| i.ranges.iter().flat_map(|(a, b)| *a..=*b).map(|n| (i.place, n))).collect()
+    }
+
+    fn only(&mut self, pieces: &Pieces) {
+        for i in &mut self.items {
+            i.ranges = pieces.range((i.place, 0)..=(i.place, u32::MAX)).map(|(_, n)| (*n, *n)).collect();
         }
     }
 
@@ -204,7 +261,11 @@ impl Load {
                 let sent = line.send(&sealed).await;
                 tries += 1;
                 match sent {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        let place = load.items.get(item).map_or(0, |i| i.place);
+                        load.left.lock().unwrap_or_else(PoisonError::into_inner).retain(|(p, n)| *p != place || !pieces.contains(n));
+                        break;
+                    }
                     Err(e) if tries >= TRIES => return Err(e),
                     Err(_) => tokio::time::sleep(TRY_AGAIN).await,
                 }
@@ -319,7 +380,7 @@ impl State {
         let e = o.shelf.root(&root)?;
         let l = logo(e)?;
         let (_, card) = self.dip_beside(o, peer).ok()?;
-        if card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
+        if card.digest != l.card || card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
             return None;
         }
         let rec = e.records().find(|h| matches!(h.rec, DipRecord::Logo(_)))?.hash;
@@ -361,18 +422,20 @@ impl State {
     }
 
     /// Whether `seat` runs a build that knows these envelopes.
-    fn dip_speaks_aside(&self, seat: &str) -> bool {
+    pub(super) fn dip_speaks_aside(&self, seat: &str) -> bool {
         seat == self.member() || self.seat_announced(seat, EXT_FILES_CAP) == Some(true)
     }
 
-    /// Whether this seat is the one to pass on what the listening seats got
-    /// under `root`.
-    pub(super) fn dip_hands_on(&self, o: &Open<Diplomacy>, root: &Hash) -> bool {
+    /// This seat's place among those that pass on what came under `root`.
+    /// `None`: our receipt shows that another seat has it whole.
+    pub(super) fn dip_hands_on(&self, o: &Open<Diplomacy>, root: &Hash) -> Option<u64> {
         let now = self.presence_now();
-        let Some(e) = o.shelf.root(root) else { return false };
+        let e = o.shelf.root(root)?;
         let relays = self.dip_mailboxes(o, now).remove(&e.group).map(|m| m.relays).unwrap_or_default();
-        let first = self.dip_listeners(&e.group, &relays, now).into_iter().find(|s| self.dip_speaks_aside(s));
-        first.map_or(true, |s| s == self.member())
+        let line = self.dip_file_listeners(&e.group, &relays, now);
+        let place = line.iter().position(|s| *s == self.member()).unwrap_or(line.len());
+        let is_receipted = self.threshold() > 1 && receipt(e, Side::Ours).is_some();
+        (place == 0 || !is_receipted).then(|| u64::try_from(place).unwrap_or(u64::MAX))
     }
 
     /// The beat of all this.
@@ -380,7 +443,7 @@ impl State {
         let passed = self.dip_running();
         let b = &mut self.dip.post.beside;
         b.small.retain(|(_, a)| !a.is_over());
-        b.loads.retain(|_, (_, a)| !a.is_over());
+        b.loads.retain(|_, (_, a, _)| !a.is_over());
         b.wants.retain(|_, w| passed.saturating_sub(w.heard) < 2 * AGAIN_SECS);
         let Some(o) = self.dip.ext.open.as_ref() else { return };
         let hearers = self.dip_hearers(o, now);
@@ -406,6 +469,7 @@ impl State {
         let b = &mut self.dip.post.beside;
         b.due.retain(|p, _| g.peer(p).is_some_and(|p| p.is_live()));
         b.images.retain(|p, _| g.peer(p).is_some_and(|p| p.is_live()));
+        b.early.retain(|p, _| g.peer(p).is_some_and(|p| p.is_live()));
         b.words.retain(|p, _| g.peer(p).is_some_and(|p| p.is_live()));
         for (peer, word) in b.words.clone() {
             self.dip_put_abilities(&peer, word);
@@ -414,6 +478,9 @@ impl State {
         let (due, images): (Vec<String>, Vec<String>) = (b.due.keys().cloned().collect(), b.images.keys().cloned().collect());
         due.iter().for_each(|p| self.dip_start(p));
         images.iter().for_each(|p| self.dip_take_logo(p));
+        for (peer, image) in std::mem::take(&mut self.dip.post.beside.early) {
+            self.dip_sort_logo(&peer, image);
+        }
         self.dip_renew_logos(&hearers);
     }
 
@@ -488,7 +555,7 @@ impl State {
 
     /// The message with files under the statement `root`, if this partner still
     /// is to hear it.
-    fn dip_loaded(&self, o: &Open<Diplomacy>, peer: &str, is_it: impl Fn(&molt_core::diplomacy::Statement) -> bool) -> Option<(Hash, Load)> {
+    pub(super) fn dip_loaded(&self, o: &Open<Diplomacy>, peer: &str, is_it: impl Fn(&molt_core::diplomacy::Statement) -> bool) -> Option<(Hash, Load)> {
         let g = self.dip_group();
         let said = g.messages.iter().filter(|d| d.message.peer == peer).filter_map(|d| Some((self.dip_message_due(o, &g, d)?, d)));
         let (s, d) = said.into_iter().find(|(s, _)| is_it(s))?;
@@ -504,7 +571,7 @@ impl State {
             Some(Item { place, name, id, key, ranges: vec![(0, count.checked_sub(1)?)] })
         });
         let items: Option<Vec<Item>> = items.collect();
-        let load = Load { blobs: book.blobs.clone(), message: hash_of(&s.digest()), items: items? };
+        let load = Load { blobs: book.blobs.clone(), message: hash_of(&s.digest()), items: items?, left: Left::default() };
         (!load.items.is_empty()).then(|| (hash_of(&s.reference()), load))
     }
 
@@ -525,11 +592,10 @@ impl State {
     fn dip_serve(&mut self, peer: &str, message: [u8; 32], ranges: Vec<Range>, now: u64) {
         let passed = self.dip_running();
         let Some(o) = self.dip.ext.open.as_ref() else { return };
-        let Some((root, _)) = self.dip_loaded(o, peer, |s| hash_of(&s.digest()) == message) else { return };
+        let Some((root, load)) = self.dip_loaded(o, peer, |s| hash_of(&s.digest()) == message) else { return };
+        let mut pieces = load.asked(&ranges);
         let relays = self.dip_mailboxes(o, now).remove(peer).map(|m| m.relays).unwrap_or_default();
-        let mut line = self.dip_listeners(peer, &relays, now);
-        line.retain(|s| self.dip_speaks_aside(s));
-        let place = line.iter().position(|s| *s == self.member());
+        let place = self.dip_file_listeners(peer, &relays, now).iter().position(|s| *s == self.member());
         let w = self.dip.post.beside.wants.entry(root).or_default();
         let quiet = passed.saturating_sub(w.heard);
         if quiet > WANT_LAST_SECS + WANT_SECS {
@@ -539,8 +605,12 @@ impl State {
         if w.times == 0 || quiet >= WANT_SECS / 2 {
             (w.heard, w.times) = (passed, w.times.saturating_add(1));
         }
+        if w.rests(passed) {
+            // these are on their way
+            pieces.retain(|n| !w.last.contains(n));
+        }
         if place.is_some_and(|p| p < w.times) {
-            self.dip.post.beside.queue(peer, root, Some(ranges));
+            self.dip.post.beside.queue(peer, root, Some(pieces));
             self.dip_start(peer);
         }
     }
@@ -548,10 +618,12 @@ impl State {
     /// Sends the pieces that are due next to this partner, if none are under
     /// way.
     fn dip_start(&mut self, peer: &str) {
-        while !self.dip.post.beside.loads.contains_key(peer) {
-            let Some((root, ranges)) = self.dip.post.beside.due.get(peer).and_then(|d| d.first()).cloned() else { break };
-            if !self.dip_load(peer, root, ranges.as_deref()) {
-                return;
+        for (root, pieces) in self.dip.post.beside.due.get(peer).cloned().unwrap_or_default() {
+            if self.dip.post.beside.loads.contains_key(peer) {
+                break;
+            }
+            if !self.dip_load(peer, root, pieces.as_ref()) {
+                continue;
             }
             if let Some(due) = self.dip.post.beside.due.get_mut(peer) {
                 due.retain(|(r, _)| *r != root);
@@ -561,7 +633,7 @@ impl State {
     }
 
     /// `false`: it cannot go now, but later.
-    fn dip_load(&mut self, peer: &str, root: Hash, ranges: Option<&[Range]>) -> bool {
+    fn dip_load(&mut self, peer: &str, root: Hash, pieces: Option<&Pieces>) -> bool {
         let (now, passed) = (self.presence_now(), self.dip_running());
         let Some(o) = self.dip.ext.open.as_ref() else { return false };
         let to = self.dip_hearers(o, now).into_iter().find(|(c, _)| c.peer == peer);
@@ -569,24 +641,26 @@ impl State {
         let Some((_, mut load)) = self.dip_loaded(o, peer, |s| hash_of(&s.reference()) == root) else { return true };
         let whole = load.bytes();
         let mut served = None;
-        if let Some(ranges) = ranges {
-            load.only(ranges);
+        if let Some(pieces) = pieces {
+            load.only(pieces);
             let (more, day) = (load.bytes(), passed / AGAIN_SECS);
             let w = self.dip.post.beside.wants.get(&root);
             let spent = w.filter(|w| w.day == day).map_or(0, |w| w.bytes).saturating_add(more);
-            let rests = w.and_then(|w| w.served).is_some_and(|at| passed.saturating_sub(at) < WANT_SECS / 2);
-            if more == 0 || rests || spent > whole.saturating_mul(SERVED_A_DAY) {
+            if w.is_some_and(|w| w.rests(passed)) {
+                return false;
+            }
+            if more == 0 || spent > whole.saturating_mul(SERVED_A_DAY) {
                 return true;
             }
-            served = Some((day, spent));
+            served = Some((day, spent, pieces.clone()));
         }
         if !self.dip_send_load(peer, root, parcel, load) {
             return false;
         }
         let b = &mut self.dip.post.beside;
-        if let Some((day, bytes)) = served {
+        if let Some((day, bytes, last)) = served {
             let w = b.wants.entry(root).or_default();
-            (w.served, w.day, w.bytes) = (Some(passed), day, bytes);
+            (w.served, w.day, w.bytes, w.last) = (Some(passed), day, bytes, last);
         } else {
             b.pushed.insert(root, passed);
         }
@@ -600,9 +674,11 @@ impl State {
             self.dip.post.beside.out.push(Parcel { envelopes: enclosures, ..parcel });
             return true;
         }
+        let left = load.left.clone();
+        *left.lock().unwrap_or_else(PoisonError::into_inner) = load.pieces();
         let Some(task) = self.dip_spawn(parcel, Some(load)) else { return false };
         tracing::info!(%peer, "diplomacy_files=sending");
-        self.dip.post.beside.loads.insert(peer.to_string(), (root, task));
+        self.dip.post.beside.loads.insert(peer.to_string(), (root, task, left));
         true
     }
 
@@ -658,49 +734,63 @@ impl State {
 
     fn dip_put_abilities(&mut self, peer: &str, word: (u32, u32, Vec<String>)) {
         let Some(o) = self.dip.ext.open.as_ref() else { return };
-        let Ok((_, known)) = self.dip_beside(o, peer) else { return };
-        let words = &mut self.dip.post.beside.words;
-        if word.0 > known.card.rev {
+        let known = self.dip_beside(o, peer).ok().map(|(_, known)| known.card.rev);
+        if known.map_or(true, |rev| word.0 > rev) {
             // the card comes another way, and maybe later
-            if words.get(peer).map_or(true, |w| *w < word) {
-                words.insert(peer.to_string(), word);
-            }
-            return;
+            return self.dip.post.beside.keep_word(peer, word);
         }
-        words.remove(peer);
+        let words = &mut self.dip.post.beside.words;
+        if words.get(peer).is_some_and(|w| *w <= word) {
+            words.remove(peer);
+        }
         // the newest is kept though it says the same: an older word may come after
         let held = o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(peer))).and_then(abilities);
         if held.is_some_and(|a| (a.card, a.at, &a.names) >= (word.0, word.1, &word.2)) {
             return;
         }
         let Some(sk) = self.identity_sk.as_ref() else { return };
-        let (card, at, names) = word;
+        let (card, at, names) = word.clone();
         let mut r = PartnerAbilities { peer: peer.to_string(), card, at, names, via: self.member(), sig: String::new() };
         r.sig = identity_sign(sk, &r.signed_bytes(&self.republic_id()));
         match self.ext_put::<Diplomacy>(vec![DipRecord::Abilities(r)]) {
             Ok(()) => tracing::info!(%peer, "diplomacy_abilities=stored"),
-            Err(why) => tracing::debug!(%peer, %why, "diplomacy_abilities=refused"),
+            Err(why) => {
+                tracing::debug!(%peer, %why, "diplomacy_abilities=refused");
+                self.dip.post.beside.keep_word(peer, word);
+            }
         }
     }
 
     fn dip_note_logo(&mut self, c: &Contact, bytes: Vec<u8>) {
-        let sha256 = sha256(&bytes);
+        let image = Image { sha256: sha256(&bytes), bytes: std::sync::Arc::new(bytes), step: Step::Waits };
+        self.dip_sort_logo(&c.peer, image);
+    }
+
+    /// The image the newest card names goes to the disk, another one waits for a
+    /// card.
+    fn dip_sort_logo(&mut self, peer: &str, image: Image) {
         let Some(o) = self.dip.ext.open.as_ref() else { return };
-        let held = o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(&c.peer))).and_then(logo);
-        let comes = self.dip.post.beside.images.get(&c.peer);
-        if held.is_some_and(|l| l.file.sha256 == sha256) || comes.is_some_and(|i| i.sha256 == sha256) {
+        let is_it = |l: &PartnerLogo| l.file.sha256 == image.sha256;
+        // a record another seat made is not the image
+        let held = o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(peer)));
+        let held = held.is_some_and(|e| logo(e).is_some_and(|l| is_it(l) && o.is_whole(e, &DipRecord::Logo(l.clone()))));
+        let named = self.dip_beside(o, peer).is_ok_and(|(_, card)| card.card.logo.as_deref() == Some(image.sha256.as_str()));
+        let b = &mut self.dip.post.beside;
+        if held || b.images.get(peer).is_some_and(|i| i.sha256 == image.sha256) {
             return;
         }
-        let image = Image { bytes: std::sync::Arc::new(bytes), sha256, step: Step::Waits };
-        let old = self.dip.post.beside.images.insert(c.peer.clone(), image);
+        if !named {
+            b.early.insert(peer.to_string(), image);
+            return;
+        }
+        let old = b.images.insert(peer.to_string(), image);
         if let Some(Step::Staging(ticket, _) | Step::Keeping(ticket, _)) = old.map(|i| i.step) {
             drop(self.ext_file_staged::<Diplomacy>(ticket, None));
         }
-        self.dip_take_logo(&c.peer);
+        self.dip_take_logo(peer);
     }
 
-    /// Brings a partner's image as far as it gets now; it waits for its card, and
-    /// for the disk.
+    /// Brings a partner's image as far as it gets now.
     fn dip_take_logo(&mut self, peer: &str) {
         while let Some(mut i) = self.dip.post.beside.images.remove(peer) {
             let card = self.dip.ext.open.as_ref().and_then(|o| self.dip_beside(o, peer).ok()).map(|(_, card)| card);
@@ -708,8 +798,11 @@ impl State {
             let size = u64::try_from(i.bytes.len()).unwrap_or(u64::MAX);
             i.step = match i.step {
                 Step::Waits => {
-                    let begun = card.and_then(|_| self.ext_file_begin::<Diplomacy>(peer, false, size).ok());
-                    let Some((ticket, blobs)) = begun else {
+                    if card.is_none() {
+                        self.dip.post.beside.early.entry(peer.to_string()).or_insert(i);
+                        return;
+                    }
+                    let Ok((ticket, blobs)) = self.ext_file_begin::<Diplomacy>(peer, false, size) else {
                         self.dip.post.beside.images.insert(peer.to_string(), i);
                         return;
                     };
@@ -757,9 +850,15 @@ impl State {
     }
 
     fn dip_logo_came(&mut self, peer: &str, card: Option<Signed>, sha256: String, size: u64) {
+        let Some(card) = card else { return };
         let file = ExtFile { name: ExtText(LOGO_NAME.into()), mime: ExtText(LOGO_MIME.into()), size, sha256 };
-        if let Some(card) = card {
-            self.dip_put_logo(peer, card.digest, file);
+        // another seat's record of it is here, and the others may lack the image too
+        let e = self.dip.ext.open.as_ref().and_then(|o| o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(peer))));
+        let held = e.filter(|e| logo(e).is_some_and(|l| l.card == card.digest && l.file == file));
+        let rec = held.and_then(|e| e.records().find(|h| matches!(h.rec, DipRecord::Logo(_)))).map(|h| h.hash);
+        match rec {
+            Some(rec) => drop(self.with_ext::<Diplomacy, _>(|st, o| st.ext_files_publish(o, &rec))),
+            None => self.dip_put_logo(peer, card.digest, file),
         }
     }
 
@@ -773,8 +872,8 @@ impl State {
         }
     }
 
-    /// A partner's next card names the image that is here: one seat that has it
-    /// says so, and it need not come again.
+    /// A partner's next card names the image that is here: who has it says so, and
+    /// it need not come again.
     fn dip_renew_logos(&mut self, hearers: &[(Contact, Signed)]) {
         if self.ext_files_unready().is_some() {
             return;
@@ -787,10 +886,7 @@ impl State {
             if l.card == card.digest || card.card.logo.as_deref() != Some(l.file.sha256.as_str()) || !o.is_whole(e, &DipRecord::Logo(l.clone())) {
                 continue;
             }
-            let first = order(&format!("logo/{}/{}", c.peer, card.digest), &self.dip_near(&c.relays)).into_iter().next();
-            if first == Some(self.member()) {
-                out.push((c.peer.clone(), card.digest, l.file.clone()));
-            }
+            out.push((c.peer.clone(), card.digest, l.file.clone()));
         }
         for (peer, card, file) in out {
             self.dip_put_logo(&peer, card, file);

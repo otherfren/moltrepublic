@@ -113,10 +113,10 @@ pub(crate) trait Rules: Sized + 'static {
     fn takes_from(_: &State, _group: &str) -> bool {
         true
     }
-    /// Whether this seat hands on the files of `root` that came another way than
-    /// from the group.
-    fn hands_on(_: &State, _: &Open<Self>, _root: &Hash) -> bool {
-        true
+    /// This seat's place among those that may hand on the files of `root` that
+    /// came another way than from the group. `None`: others have them already.
+    fn hands_on(_: &State, _: &Open<Self>, _root: &Hash) -> Option<u64> {
+        Some(0)
     }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {

@@ -1169,9 +1169,16 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     a[0].execute(Command::DiplomacyProfile { name: "Ada".into(), desc: String::new(), logo: Some(true) }).await.expect("put up");
     common::approve_op(&a[1], "profile").await;
 
-    // the first takes three enclosures, the second is decided meanwhile
+    let went = |s: &'static str| on(s, |st| st.dip.ext.open.as_ref().and_then(|o| o.files.as_ref()).map_or(0, |f| f.__went()));
+    let mut before = 0;
+    for s in &BEN {
+        before += went(s).await;
+    }
+    // the first takes over a minute; more follow until one seat has two to send
     let of = |seed: u8, n: usize| -> Vec<u8> { (0..n).map(|i| i.to_le_bytes()[usize::from(i % 3 == 0)] ^ seed).collect() };
-    for (i, bytes) in [of(1, 700_000), of(2, 60_000)].into_iter().enumerate() {
+    let mut sent = 0usize;
+    for seed in 0..8u8 {
+        let bytes = of(seed, if seed == 0 { 1_800_000 } else { 60_000 });
         on(ADA[0], move |st| {
             let peer = st.dip_contacts()[0].1.peer.clone();
             let size = u64::try_from(bytes.len()).expect("fits");
@@ -1179,32 +1186,46 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
             let mut w = blobs.stage(size).expect("stage");
             w.push(&bytes).expect("push");
             st.ext_file_staged::<super::Diplomacy>(ticket, Some(w.finish().expect("whole"))).expect("in");
-            let f = ExtFile { name: ExtText(format!("{i}")), mime: ExtText("a/b".into()), size, sha256: sha256_hex(&bytes) };
-            st.dip_message_with(peer, Some(ExtText(format!("see {i}"))), None, vec![f], None).map(drop).expect("put up");
+            let f = ExtFile { name: ExtText(format!("{seed}")), mime: ExtText("a/b".into()), size, sha256: sha256_hex(&bytes) };
+            st.dip_message_with(peer, Some(ExtText(format!("see {seed}"))), None, vec![f], None).map(drop).expect("put up");
         })
         .await;
+        sent += 1;
+        common::eventually("the files at the second voice", 180, || async { on(ADA[1], whole).await >= sent }).await;
+        common::approve_op(&a[1], "message").await;
+        common::eventually("it is signed", 120, || on(ADA[0], move |st| st.dip.ext.open.as_ref().is_some_and(|o| o.shelf.index().own_messages() == sent))).await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let mut waited = 0;
+        for s in &ADA {
+            waited += on(s, |st| st.dip.post.beside.waited).await;
+        }
+        if waited > 0 {
+            break;
+        }
+        assert!(seed < 7, "no two went out at once");
     }
-    common::eventually("the files at the second voice", 120, || async { on(ADA[1], whole).await >= 2 }).await;
-    common::approve_op(&a[1], "message").await;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    common::approve_op(&a[1], "message").await;
 
     // sooner than anybody asks the partner for what stays away
-    common::eventually("both files and the logo at every seat of the partner", 420, || async {
+    common::eventually("all files and the logo at every seat of the partner", 420, || async {
         let mut all = true;
         for s in &BEN {
-            all &= on(s, |st| whole(st) >= 3 && logo_here(st)).await;
+            all &= on(s, move |st| whole(st) > sent && logo_here(st)).await;
         }
         all
     })
     .await;
-    common::eventually("both receipts", 300, || async {
+    let mut after = 0;
+    for s in &BEN {
+        after += went(s).await;
+    }
+    assert!(after - before >= sent, "each went out to the own seats unasked: {before} {after} {sent}");
+    common::eventually("all receipts", 300, || async {
         let rows = on(ADA[2], |st| match st.cmd_diplomacy_list(&super::message_tests::listing(molt_core::diplomacy::Folder::Outbox)) {
             Ok(Reply::DiplomacyList(v)) => v.rows,
             other => panic!("{other:?}"),
         })
         .await;
-        rows.len() == 2 && rows.iter().all(|r| r.state == molt_core::diplomacy::MessageState::Delivered)
+        rows.len() == sent && rows.iter().all(|r| r.state == molt_core::diplomacy::MessageState::Delivered)
     })
     .await;
 
@@ -1225,5 +1246,5 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     b[i].execute(Command::CloseWorkspace).await.expect("close");
     b[i].execute(Command::OpenWorkspace { id }).await.expect("open");
     on(BEN[i], |st| st.chain.diplomacy_ready_override = Some(true)).await;
-    common::eventually("all of it after a restart", 60, || on(BEN[i], |st| whole(st) >= 3 && logo_here(st))).await;
+    common::eventually("all of it after a restart", 60, || on(BEN[i], move |st| whole(st) > sent && logo_here(st))).await;
 }

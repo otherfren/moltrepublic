@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use molt_core::ext_store::Book;
+use molt_core::ext_store::{Book, EXT_FILES_CAP};
 use molt_core::{Command, ExtSource, MessageId, PublishJob};
 use molt_net::ext_frames::Hash;
 use molt_net::file_plane::{ext_file_key, fetch_series_v2_with, FetchOpts, Manifest, PieceSink, SeriesExpect, FETCH_QUIET};
@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::files::{FileId, Wanted};
+use super::landing::QUIET_SECS;
 use super::shelf::hash_of;
 use super::{Open, Rules};
 use crate::diplomacy::Diplomacy;
@@ -117,6 +118,12 @@ pub(super) struct Carry {
     turns: u64,
     wants: BTreeMap<(MessageId, String), Asked>,
     answered: BTreeMap<MessageId, u64>,
+    /// Records whose files came by the mailbox and may have to go out from here,
+    /// since when.
+    owed: BTreeMap<Hash, u64>,
+    /// Whole files that went out unasked.
+    #[cfg(test)]
+    pub(super) went: usize,
 }
 
 impl Carry {
@@ -140,9 +147,14 @@ impl Carry {
 
     /// The pieces of `id` on the disk, as far as a fetch found out.
     pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
-        let runs = self.running.get(id).map(|f| look(&f.seen, |s| s.here.clone()));
         // one that just began has not looked yet
-        runs.filter(|h| !h.is_empty() || !self.known.contains_key(id)).or_else(|| self.known.get(id).cloned())
+        let runs = self.running.get(id).and_then(|f| look(&f.seen, |s| s.looked.then(|| s.here.clone())));
+        runs.or_else(|| self.known.get(id).cloned())
+    }
+
+    /// The disk holds these pieces of `id`, as another reader left it.
+    pub(super) fn knows(&mut self, id: &FileId, here: BTreeSet<u32>) {
+        self.known.insert(id.clone(), here);
     }
 
     /// Ends the fetch of `id`: it comes another way.
@@ -153,7 +165,7 @@ impl Carry {
         }
     }
 
-    /// Forgets the pieces of files that are not `missing`, or are another file.
+    /// Forgets the pieces of files that are not `missing`.
     pub(super) fn forget(&mut self, missing: impl Fn(&FileId) -> bool) {
         self.known.retain(|id, _| missing(id));
     }
@@ -299,8 +311,20 @@ struct Job {
     ask: mpsc::Sender<Envelope>,
 }
 
+/// How long a seat takes over each piece it hands on.
+const PIECE_SECS: u64 = 15;
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(std::io::Error::other)?
+}
+
+/// One that fails here is gone from the disk.
+async fn finish(part: BlobPart, seen: &Shared) -> Result<(), String> {
+    let done = blocking(move || part.finish()).await;
+    if done.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidData) {
+        look(seen, |s| s.here.clear());
+    }
+    done.map_err(|e| e.to_string())
 }
 
 async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
@@ -324,7 +348,7 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let count = Manifest::piece_count_for(id.size);
     look(&seen, |s| (s.here, s.looked) = (held.iter().copied().collect(), true));
     if held.len() == usize::try_from(count).unwrap_or(usize::MAX) {
-        return blocking(move || part.finish()).await.map_err(|e| e.to_string());
+        return finish(part, &seen).await;
     }
     let stale = Arc::new(AtomicBool::new(false));
     let over = seen.clone();
@@ -357,8 +381,8 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let done = fetch_series_v2_with(&channel, &key, from, &expect, &mut sink, opts).await;
     let part = sink.part.into_inner().unwrap_or_else(PoisonError::into_inner);
     match done {
-        Ok(_) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
-        Err(_) if enough.load(Ordering::SeqCst) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
+        Ok(_) => finish(part, &over).await,
+        Err(_) if enough.load(Ordering::SeqCst) => finish(part, &over).await,
         Err(e) => {
             drop(part);
             if stale.load(Ordering::SeqCst) {
@@ -411,12 +435,7 @@ impl State {
         let (moved, done, new) = book.mail_news(clock);
         o.changed |= moved;
         o.touched.extend(done);
-        // one of the seats that got them hands them on; who misses one asks
-        for rec in new {
-            let root = o.files.as_ref().and_then(|b| b.root_of(&rec));
-            let hands_on = root.is_some_and(|root| B::hands_on(self, o, &root));
-            self.ext_files_hand_out::<B>(o, &rec, hands_on);
-        }
+        self.ext_files_hand_on(o, new, clock);
         let Some(book) = o.files.as_mut() else { return };
         let mut wanted = book.wanted();
         wanted.retain(|w| !book.mail.has(&w.id));
@@ -453,16 +472,40 @@ impl State {
     /// once, by the seat that took them in, and no longer than the record is
     /// here. The job outlives a restart.
     pub(crate) fn ext_files_publish<B: Rules>(&self, o: &mut Open<B>, rec: &Hash) {
-        self.ext_files_hand_out(o, rec, true);
-    }
-
-    /// `goes`: from here, else another seat does it.
-    fn ext_files_hand_out<B: Rules>(&self, o: &mut Open<B>, rec: &Hash, goes: bool) {
         let Some(book) = o.files.as_mut() else { return };
-        for w in book.hand_out(rec).into_iter().filter(|_| goes) {
+        for w in book.hand_out(rec) {
             if let Some(layout) = Manifest::layout_for(Manifest::piece_count_for(w.id.size)) {
+                #[cfg(test)]
+                {
+                    book.carry.went += 1;
+                }
                 self.spawn_enqueue_publish(w.job(B::BOOK, molt_net::trickle::whole_series_ranges(layout)));
             }
+        }
+    }
+
+    /// One of the seats that got the files of `new` from outside hands them on;
+    /// the next in line does when the one before had the time for it and nothing
+    /// shows that others have them. Who misses one asks.
+    fn ext_files_hand_on<B: Rules>(&self, o: &mut Open<B>, new: BTreeSet<Hash>, clock: u64) {
+        let Some(book) = o.files.as_mut() else { return };
+        let mut owed = std::mem::take(&mut book.carry.owed);
+        owed.extend(new.into_iter().map(|rec| (rec, clock)));
+        let line = |o: &Open<B>, rec: &Hash| {
+            let book = o.files.as_ref()?;
+            let pieces: u64 = book.of_record(rec).iter().map(|w| u64::from(Manifest::piece_count_for(w.id.size))).sum();
+            Some(B::hands_on(self, o, &book.root_of(rec)?)?.saturating_mul(pieces.saturating_mul(PIECE_SECS).saturating_add(QUIET_SECS)))
+        };
+        owed.retain(|rec, since| {
+            let Some(wait) = line(o, rec) else { return false };
+            let goes = clock.saturating_sub(*since) >= wait;
+            if goes {
+                self.ext_files_publish(o, rec);
+            }
+            !goes
+        });
+        if let Some(book) = o.files.as_mut() {
+            book.carry.owed = owed;
         }
     }
 
@@ -477,7 +520,7 @@ impl State {
             let book = o.files.as_mut()?;
             let (w, whole) = book.of_series(id)?;
             let me = st.member();
-            let mut line: Vec<String> = st.roster().into_iter().filter(|n| *n == me || st.member_online(n)).collect();
+            let mut line: Vec<String> = st.roster().into_iter().filter(|n| *n == me || st.member_online(n) && st.seat_announced(n, EXT_FILES_CAP) != Some(false)).collect();
             line.sort_unstable();
             let layout = Manifest::layout_for(Manifest::piece_count_for(w.id.size))?;
             let ranges = crate::net::files::bounded_want_ranges(ranges, layout.top);
