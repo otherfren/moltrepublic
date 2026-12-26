@@ -151,8 +151,15 @@ fn a_preview_is_bounded_and_open_to_nobody_else() {
     assert_eq!(look(&mut w, Caller::Window, &sha, size), Some(b));
     assert_eq!(look(&mut w, Caller::Window, &sha, size - 1), None, "over the cap");
     assert_eq!(look(&mut w, Caller::Window, &"0".repeat(64), size), None, "no such file");
+    // neither before the text passed, nor by the text alone
+    for _ in 0..2 {
+        for caller in OTHERS {
+            assert_eq!(look(&mut w, caller, &sha, size), None, "{caller:?}");
+        }
+        w.judge(CheckResult::Ok);
+    }
     for caller in OTHERS {
-        assert_eq!(look(&mut w, caller, &sha, size), None, "{caller:?}");
+        assert!(look(&mut w, caller, &sha, size).is_some(), "{caller:?}");
     }
 }
 
