@@ -1404,6 +1404,29 @@ fn a_begun_reply_is_ended_under_a_lasting_stop() {
     }
 }
 
+/// An end of the present machine needs no other seat: also while its beginning
+/// still waits for them.
+#[test]
+fn a_reply_that_waits_for_seats_can_be_ended() {
+    for sent in [false, true] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        t.up("a");
+        let now = t.w.now;
+        let told = |stop| Ok(ReportTold { result: ReportResult::Stored, stop });
+        assert_eq!(b.report_told(t.st("a"), &id, now, begun(2)), told(ONE));
+        if sent {
+            assert_eq!(b.report_told(t.st("a"), &id, now, accepted(0)), told(ONE));
+        }
+        assert_eq!(b.report_told(t.st("a"), &id, now, Step::Cancelled), told(Some(Stop::Ended)));
+        assert!(b.actions(t.st("a")).is_empty());
+        t.up("abc");
+        t.live(200);
+        assert_eq!(view(&b, &mut t, &id).state, DeliveryState::Cancelled, "at every seat");
+    }
+}
+
 /// The messenger links an answer to what it answers.
 #[test]
 fn a_reply_names_the_messages_it_answers() {
