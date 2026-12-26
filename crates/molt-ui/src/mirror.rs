@@ -625,6 +625,7 @@ pub(crate) fn apply_session(
     }
     // before the surfaces are read: until then nothing of the republic left may show
     crate::actions::consulate::enter_workspace(ui, &sv.active_workspace);
+    crate::actions::customers::enter_workspace(ui, &sv.active_workspace);
     crate::actions::diplomacy::enter_workspace(ui, &sv.active_workspace);
     let (a_state, a_status) = active
         .map(|w| {
@@ -1590,8 +1591,12 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
                         .collect();
                     if sf == Surface::Consulate {
                         let l = crate::i18n::Lexicon::of(b.lang);
+                        if !b.org_stats.features.iter().any(|f| f == molt_core::chain::CONSULATE_BOTS_FEATURE) {
+                            views.retain(|row| row.key != "customers");
+                        }
                         for row in &mut views {
                             match row.key.as_str() {
+                                "customers" => row.name = l.bc_title.into(),
                                 "requests" => row.name = l.cs_title_requests.into(),
                                 "keys" => row.name = l.cs_title_keys.into(),
                                 _ => {}
@@ -1984,6 +1989,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::actions::wake::adopt(&b.workspace, b.lang);
     crate::actions::board::apply(ui, b);
     crate::actions::consulate::apply(ui, b);
+    crate::actions::customers::apply(ui, b);
     crate::actions::diplomacy::apply(ui, b);
 }
 

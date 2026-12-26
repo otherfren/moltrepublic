@@ -335,6 +335,7 @@ fn view_icon(key: &str) -> &'static str {
         "inbox" => "📥",
         "outbox" => "📤",
         "talks" => "🗣️",
+        "customers" => "👥",
         "contacts" => "📇",
         "unsealed" => "🔓",
         "balance" => "🪙",

@@ -8,6 +8,7 @@ mod board;
 mod channels;
 mod chat_log;
 mod consulate;
+mod customers;
 mod diplomacy;
 mod gui;
 mod i18n;

@@ -2730,6 +2730,63 @@ export global Strings {
     in property <string> cs-none-yet;
     in property <string> cs-manage-keys;
     in property <string> cs-no-send-key;
+    in property <string> bc-title;
+    in property <string> bc-all-bots;
+    in property <string> bc-none;
+    in property <string> bc-pick;
+    in property <string> bc-gone;
+    in property <string> bc-no-talk;
+    in property <string> bc-notes;
+    in property <string> bc-open-n;
+    in property <string> bc-blocked;
+    in property <string> bc-ended;
+    in property <string> bc-left;
+    in property <string> bc-held-until;
+    in property <string> bc-pending;
+    in property <string> bc-file;
+    in property <string> bc-file-comes;
+    in property <string> bc-file-no-room;
+    in property <string> bc-left-out;
+    in property <string> bc-deleted;
+    in property <string> bc-why-large;
+    in property <string> bc-why-gone;
+    in property <string> bc-why-refused;
+    in property <string> bc-om-video;
+    in property <string> bc-om-audio;
+    in property <string> bc-om-document;
+    in property <string> bc-om-photo;
+    in property <string> bc-om-sticker;
+    in property <string> bc-om-location;
+    in property <string> bc-om-contact;
+    in property <string> bc-om-poll;
+    in property <string> bc-om-card;
+    in property <string> bc-om-other;
+    in property <string> bc-edited;
+    in property <string> bc-conflict;
+    in property <string> bc-version-n;
+    in property <string> bc-ev-open;
+    in property <string> bc-ev-answered;
+    in property <string> bc-ev-closed;
+    in property <string> bc-rp-vote;
+    in property <string> bc-rp-dropped;
+    in property <string> bc-rp-decided;
+    in property <string> bc-rp-parts;
+    in property <string> bc-rp-doubt;
+    in property <string> bc-rp-done;
+    in property <string> bc-rp-cancelled;
+    in property <string> bc-rp-expired;
+    in property <string> bc-rp-left;
+    in property <string> bc-stop-waits;
+    in property <string> bc-stop-displaced;
+    in property <string> bc-stop-paused;
+    in property <string> bc-stop-over;
+    in property <string> bc-stop-earlier;
+    in property <string> bc-stop-doubt;
+    in property <string> bc-stop-seats;
+    in property <string> bc-stop-contradicts;
+    in property <string> bc-closes;
+    in property <string> bc-part-refused;
+    in property <string> bc-part-doubt;
     in property <string> cm-loading;
     in property <string> cm-failed;
     in property <string> cm-stale;
@@ -3280,6 +3337,75 @@ export global Purse {
 // The Consulate: requests from outside and the DAO's own messages. The rows
 // come from the engine, filtered, sorted and paged there.
 // ---------------------------------------------------------------------------
+
+// A customer of a bot in the list.
+export struct CustomerRow {
+    id: string,
+    name: string, // from outside, like `under`
+    under: string,
+    state: string, // "" = served as usual
+    tone: int, // as ConsulateRow's
+    open: string, // messages without an end, "" = none
+    at: string,
+    unseen: bool, // agents do not see the names
+}
+
+// One content of a message or a reply.
+export struct CustomerBody {
+    head: string, // which of two, "" = the only one
+    text: string,
+    omitted: string,
+    files: [string],
+    hidden: bool, // it holds characters not shown
+    check: string,
+    unseen: bool,
+}
+
+// A message, an edit or a reply.
+export struct CustomerEntry {
+    id: string,
+    ours: bool, // else it is from outside
+    head: string,
+    state: string,
+    tone: int,
+    notes: [string],
+    bodies: [CustomerBody],
+}
+
+export struct CustomerNote {
+    head: string,
+    text: string,
+}
+
+export global Customers {
+    // 0 has rows · 1 loading · 2 failed · 3 behind · 4 no hits · 5 none yet
+    in-out property <int> empty: 1;
+    in-out property <bool> stale; // the rows are of an earlier read
+    in-out property <[CustomerRow]> rows;
+    in-out property <int> page: 1;
+    in-out property <int> pages: 1;
+    in-out property <string> search;
+    in-out property <[string]> bot-names; // the first: all
+    in-out property <int> bot-index;
+    in-out property <length> list-y;
+    // ---- the chosen one ----
+    in-out property <string> selected;
+    in-out property <bool> present;
+    in-out property <bool> gone;
+    in-out property <bool> item-failed;
+    in-out property <CustomerRow> item;
+    in-out property <string> home; // the organisation, from outside
+    in-out property <string> check; // of the names
+    in-out property <[CustomerNote]> notes;
+    in-out property <[CustomerEntry]> entries;
+    in-out property <length> talk-y;
+
+    callback refresh();
+    callback asked();
+    callback reset();
+    callback select(string);
+    callback turn(int);
+}
 
 export struct ConsulateRow {
     id: string,

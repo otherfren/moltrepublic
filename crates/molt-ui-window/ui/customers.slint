@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The bots' customers (docs/17_bots_and_customers.md): who writes, and the
+// conversation with each. Names, texts and files of a customer are from
+// outside: plain text, marked as such, never markup or a link.
+
+import { Theme, Strings, Customers, CustomerRow, CustomerEntry, CustomerBody } from "theme.slint";
+import { AppButton, AppField, AppDropdown, KeyStop, Press } from "components.slint";
+import { PagerRow, HiddenNote } from "parts.slint";
+import { PaneHeader, VaultNote } from "surfaces.slint";
+import { Tone, Kept, EmptyView, Labeled } from "communication.slint";
+
+component Cell inherits Text {
+    color: Theme.dim;
+    font-size: Theme.fs-cap;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Card inherits Rectangle {
+    background: Theme.panel;
+    border-radius: Theme.win95 ? 0px : 8px;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    clip: true;
+}
+
+component Said inherits Text {
+    color: Theme.text;
+    font-size: Theme.fs-body;
+    wrap: word-wrap;
+    preferred-width: 0px;
+}
+
+component Globe inherits Text {
+    text: "🌐";
+    font-family: "Twemoji Mozilla";
+    font-size: Theme.fs-cap;
+    vertical-alignment: center;
+    accessible-label: Strings.cs-outside;
+}
+
+component Unseen inherits Text {
+    text: "⚠";
+    color: Theme.warn;
+    font-size: Theme.fs-cap;
+    vertical-alignment: center;
+    accessible-label: Strings.cs-unseen;
+}
+
+component Row inherits Rectangle {
+    in property <CustomerRow> c;
+    in property <bool> selected;
+    in property <length> room; // the list's height on screen
+    accessible-role: list-item;
+    accessible-label: root.c.name;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { Customers.select(root.c.id); }
+    height: 52px * Theme.ui-scale;
+    background: root.selected ? Theme.accent-soft : ta.has-hover ? Theme.raised : transparent;
+    ta := Press {
+        target: root.c.id;
+        mouse-cursor: pointer;
+        hit => { Customers.select(root.c.id); }
+    }
+    KeyStop {
+        target: root.c.id;
+        pressed => { Customers.select(root.c.id); }
+        changed has-focus => {
+            if (self.has-focus && root.y + Customers.list-y < 0px) {
+                Customers.list-y = -root.y;
+            } else if (self.has-focus && root.y + root.height + Customers.list-y > root.room) {
+                Customers.list-y = root.room - root.y - root.height;
+            }
+        }
+    }
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 6px;
+            Globe { }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: root.c.name;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: root.c.open != "" ? 700 : 400;
+                overflow: elide;
+            }
+            if root.c.unseen: Unseen { }
+            if root.c.open != "": Cell { text: root.c.open; color: Theme.accent; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Cell {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: root.c.under;
+            }
+            Cell {
+                text: root.c.state != "" ? root.c.state : root.c.at;
+                color: root.c.state != "" ? Tone.of(root.c.tone) : Theme.dim;
+            }
+        }
+    }
+}
+
+component ListState inherits VerticalLayout {
+    if Customers.stale: EmptyView {
+        text: Strings.cm-stale;
+        action: Strings.cm-retry;
+        acted => { Customers.refresh(); }
+    }
+    if Customers.empty != 0: EmptyView {
+        text: Customers.empty == 1 ? Strings.cm-loading
+            : Customers.empty == 2 ? Strings.cm-failed
+            : Customers.empty == 3 ? Strings.cm-behind
+            : Customers.empty == 4 ? Strings.cm-no-hits : Strings.bc-none;
+        action: Customers.empty == 2 ? Strings.cm-retry : Customers.empty == 4 ? Strings.cm-reset : "";
+        acted => {
+            if (Customers.empty == 4) { Customers.reset(); } else { Customers.refresh(); }
+        }
+    }
+}
+
+component BodyView inherits VerticalLayout {
+    in property <CustomerBody> b;
+    spacing: 4px;
+    alignment: start;
+    if root.b.head != "": Cell { text: root.b.head; font-weight: 700; }
+    if root.b.text != "": Said { text: root.b.text; }
+    if root.b.omitted != "": Said { text: root.b.omitted; color: Theme.dim; font-italic: true; }
+    for f in root.b.files: HorizontalLayout {
+        spacing: 6px;
+        Text { text: "📎"; font-family: "Twemoji Mozilla"; font-size: Theme.fs-cap; }
+        Said { horizontal-stretch: 1; min-width: 0px; text: f; font-size: Theme.fs-cap; }
+    }
+    if root.b.hidden: HiddenNote { }
+    if root.b.check != "": Said {
+        text: root.b.check;
+        color: root.b.unseen ? Theme.warn : Theme.dim;
+        font-size: Theme.fs-cap;
+    }
+}
+
+// Theirs stand to the left, ours to the right.
+component Entry inherits HorizontalLayout {
+    in property <CustomerEntry> e;
+    in property <length> room;
+    padding-left: root.e.ours ? root.room * 15% : 0px;
+    padding-right: root.e.ours ? 0px : root.room * 15%;
+    Rectangle {
+        accessible-role: list-item;
+        accessible-label: (root.e.ours ? "" : Strings.cs-outside + ", ") + root.e.head + ", " + root.e.state;
+        background: root.e.ours ? Theme.accent-soft : Theme.panel-2;
+        border-radius: Theme.win95 ? 0px : 8px;
+        border-width: Theme.border-w;
+        border-color: Theme.line;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                if !root.e.ours: Globe { }
+                Cell {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: root.e.head;
+                }
+                Cell { text: "● " + root.e.state; color: Tone.of(root.e.tone); }
+            }
+            for b in root.e.bodies: BodyView { b: b; }
+            for n in root.e.notes: Said { text: n; color: Theme.dim; font-size: Theme.fs-cap; }
+        }
+    }
+}
+
+component Talk inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        if root.narrow: AppButton {
+            label: "‹ " + Strings.bc-title;
+            clicked => { Customers.select(""); }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                min-width: 0px;
+                preferred-width: 0px;
+                text: Customers.item.name;
+                color: Theme.text;
+                font-size: Theme.fs-h2;
+                font-weight: 700;
+                overflow: elide;
+            }
+            if Customers.present: HorizontalLayout {
+                spacing: 6px;
+                Globe { }
+                Cell {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: Customers.item.under + (Customers.home != "" ? " · " + Customers.home : "");
+                }
+                if Customers.item.state != "": Cell {
+                    text: "● " + Customers.item.state;
+                    color: Tone.of(Customers.item.tone);
+                }
+            }
+        }
+    }
+    if Customers.check != "": Said {
+        text: Customers.check;
+        color: Customers.item.unseen ? Theme.warn : Theme.dim;
+        font-size: Theme.fs-cap;
+    }
+    Card {
+        vertical-stretch: 1;
+        Kept {
+            at <=> Customers.talk-y;
+            pad: 12px;
+            gap: 10px;
+            if !Customers.present: EmptyView {
+                padding: 0px;
+                text: Customers.gone ? Strings.bc-gone : Customers.item-failed ? Strings.cm-failed : Strings.cm-loading;
+                action: Customers.item-failed ? Strings.cm-retry : "";
+                acted => { Customers.refresh(); }
+            }
+            if Customers.present && Customers.item-failed: EmptyView {
+                padding: 0px;
+                text: Strings.cm-stale;
+                action: Strings.cm-retry;
+                acted => { Customers.refresh(); }
+            }
+            if Customers.notes.length > 0: Labeled {
+                label: Strings.bc-notes;
+                for n in Customers.notes: VerticalLayout {
+                    Cell { text: n.head; }
+                    Said { text: n.text; }
+                }
+            }
+            if Customers.present && Customers.entries.length == 0: VaultNote { text: Strings.bc-no-talk; }
+            for e in Customers.entries: Entry { e: e; room: root.width; }
+        }
+    }
+}
+
+export component CustomersPane inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        PaneHeader {
+            horizontal-stretch: 1;
+            glyph: "👥";
+            title: Strings.bc-title;
+            mock: false;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AppField {
+            horizontal-stretch: 1;
+            min-width: 90px;
+            placeholder: Strings.cs-search;
+            text <=> Customers.search;
+            edited => { Customers.asked(); }
+        }
+        // one bot needs no filter
+        if Customers.bot-names.length > 2: AppDropdown {
+            width: 200px * Theme.ui-scale;
+            name: Strings.bc-all-bots;
+            model: Customers.bot-names;
+            current-index <=> Customers.bot-index;
+            changed(i) => { Customers.asked(); }
+        }
+    }
+    body := Rectangle {
+        vertical-stretch: 1;
+        // one after the other where both do not fit
+        property <bool> narrow: self.width < 820px * Theme.ui-scale;
+        property <length> side: self.narrow ? self.width : 290px * Theme.ui-scale;
+        property <length> from: self.narrow ? 0px : self.side + 10px;
+        if !body.narrow || Customers.selected == "": Card {
+            x: 0px;
+            y: 0px;
+            width: body.side;
+            height: min(body.height, list.want + (Customers.pages > 1 ? 40px * Theme.ui-scale : 0px));
+            VerticalLayout {
+                list := Kept {
+                    property <length> want: state.preferred-height + Customers.rows.length * 52px * Theme.ui-scale;
+                    vertical-stretch: 1;
+                    at <=> Customers.list-y;
+                    state := ListState { }
+                    for c in Customers.rows: Row {
+                        c: c;
+                        selected: c.id == Customers.selected;
+                        room: list.height;
+                    }
+                }
+                if Customers.pages > 1: HorizontalLayout {
+                    padding: 4px;
+                    PagerRow {
+                        page: Customers.page;
+                        pages: Customers.pages;
+                        paged(d) => { Customers.turn(d); }
+                    }
+                }
+            }
+        }
+        if !body.narrow && Customers.selected == "" && Customers.rows.length > 0: VaultNote {
+            x: body.from + 14px;
+            y: 14px;
+            text: Strings.bc-pick;
+        }
+        if Customers.selected != "": Talk {
+            x: body.from;
+            y: 0px;
+            width: body.width - body.from;
+            height: body.height;
+            narrow: body.narrow;
+        }
+    }
+}

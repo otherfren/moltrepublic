@@ -21,7 +21,7 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Customers, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
 import { EmojiIcon } from "icons.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
@@ -34,9 +34,10 @@ import {
 import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, WalletDetails, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
 import { GraphDrag } from "graph.slint";
 import { ConsulatePane, ConsulateDialogs } from "consulate.slint";
+import { CustomersPane } from "customers.slint";
 import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Diplomacy, Purse, GraphDrag }
+export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Diplomacy, Purse, GraphDrag }
 
 // What a lost seat costs the DAO key.
 component KeyLoss inherits Text {
@@ -9130,7 +9131,8 @@ export component AppWindow inherits Window {
                             navigate(key) => { root.wallet-view(key); }
                         }
 
-                        if s.key == "consulate" && root.selected-view != "proposals": ConsulatePane {
+                        if s.key == "consulate" && root.selected-view == "customers": CustomersPane { vertical-stretch: 1; }
+                        if s.key == "consulate" && root.selected-view != "proposals" && root.selected-view != "customers": ConsulatePane {
                             vertical-stretch: 1;
                             view: root.selected-view;
                             approve(id) => { root.approve(id); }
