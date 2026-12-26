@@ -67,6 +67,21 @@ fn of_a_machine_that_left_twice_the_last_time_counts() {
     }
 }
 
+/// One that runs the bot again is heard on what was decided while it did not.
+#[test]
+fn a_machine_that_came_back_is_heard_on_all() {
+    let (mut t, old) = Town::served();
+    let first = t.bot().machine.expect("a machine");
+    t.takes_over();
+    let between = t.decided(1, "hello", &[]);
+    t.runs(first);
+    t.gate();
+    t.w.finalize();
+    t.live(3);
+    heard(&mut t, &said(&old, &between, T0, begun(1)));
+    assert_eq!(ABC.map(|name| reports_at(&mut t, name, &between)), [1; 3]);
+}
+
 /// While the order of the blocks may still change it is kept and counts for
 /// nothing.
 #[test]
