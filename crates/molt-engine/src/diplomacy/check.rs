@@ -18,6 +18,7 @@ use serde_json::Value;
 use super::book::{content, inbound_hash, Diplomacy};
 use super::contact::{card_of, cards, signed_card};
 use super::group::Party;
+use crate::check::held::{HeldTexts, Owners};
 use crate::check::{Caller, Open as OpenText, ABOUT_DEPTH};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
@@ -36,29 +37,35 @@ pub(crate) fn is_partner(client: &str) -> bool {
     client.starts_with("p-")
 }
 
-/// What a partner is called, by itself or by us.
+/// What a partner is called, by itself or by us; of a card also the relays,
+/// which are its own text too.
 #[derive(Clone)]
 struct Words {
     pk: String,
     name: String,
     desc: String,
+    relays: Vec<String>,
 }
 
 impl Words {
     fn of_card(pk: &str, c: &Card) -> Self {
-        Self { pk: pk.to_string(), name: c.name.clone(), desc: c.desc.clone() }
+        Self { pk: pk.to_string(), name: c.name.clone(), desc: c.desc.clone(), relays: c.relays.clone() }
     }
 
     fn named(pk: &str, name: &str) -> Self {
-        Self { pk: pk.to_string(), name: name.to_string(), desc: String::new() }
+        Self { pk: pk.to_string(), name: name.to_string(), desc: String::new(), relays: Vec::new() }
     }
 
     fn id(&self) -> Hash {
-        hash_of(&partner_words_id(&self.pk, &self.name, &self.desc))
+        hash_of(&partner_words_id(&self.pk, &self.name, &self.desc, &self.relays))
     }
 
     fn json(&self) -> ExtText {
-        ExtText(serde_json::json!({ "name": self.name, "description": self.desc }).to_string())
+        let mut out = serde_json::json!({ "name": self.name, "description": self.desc });
+        if !self.relays.is_empty() {
+            out["relays"] = self.relays.clone().into();
+        }
+        ExtText(out.to_string())
     }
 }
 
@@ -69,8 +76,9 @@ pub(crate) enum Talk {
     Reply { peer: String, to: String },
     /// The contact `peer` with `pk` under `name`.
     Contact { peer: String, pk: String, name: String },
-    /// The partner on the connection `peer`, whatever it wrote.
-    Peer { peer: String },
+    /// The partner on the connection `peer`, whatever it wrote; `named`: the
+    /// key and the name a vote gives it.
+    Peer { peer: String, named: Option<(String, String)> },
     Unknown,
 }
 
@@ -88,8 +96,9 @@ impl State {
         let Ok(op) = serde_json::from_value(payload.clone()) else { return Talk::Unknown };
         match op {
             DiplomacyOp::Message(m) => reply(m.peer, m.reply_to),
+            DiplomacyOp::Contact(c) if c.rev > 1 || self.dip_group().peer(&c.peer).is_some() => Talk::Peer { peer: c.peer, named: Some((c.pk, c.name)) },
             DiplomacyOp::Contact(c) => Talk::Contact { peer: c.peer, pk: c.pk, name: c.name },
-            DiplomacyOp::Limit(Limit { peer, .. }) | DiplomacyOp::Separate(Separate { peer, .. }) | DiplomacyOp::Purge(Purge { peer }) => Talk::Peer { peer },
+            DiplomacyOp::Limit(Limit { peer, .. }) | DiplomacyOp::Separate(Separate { peer, .. }) | DiplomacyOp::Purge(Purge { peer }) => Talk::Peer { peer, named: None },
             DiplomacyOp::KeyInit(_) | DiplomacyOp::KeySet(_) | DiplomacyOp::Profile(_) | DiplomacyOp::Mode(_) => Talk::Nothing,
             DiplomacyOp::Cancel(CancelMessage { id }) => {
                 if let Some(d) = self.dip_group().message(&id) {
@@ -107,11 +116,11 @@ impl State {
             Talk::Nothing => true,
             Talk::Unknown => false,
             Talk::Reply { peer, to } => self.dip.ext.open.as_ref().is_some_and(|o| self.dip_reply_check(o, peer, to, 0).map_or(true, CheckState::passes)),
-            Talk::Contact { peer, pk, name } => {
-                let Some(o) = self.dip.ext.open.as_ref() else { return false };
-                card_of(o, pk).is_some() && self.dip_words_pass(&Words::named(pk, name)) && self.dip_key_passes(o, pk) && self.dip_keys_pass(o, peer)
-            }
-            Talk::Peer { peer } => {
+            Talk::Contact { peer, pk, name } => self.dip_named_passes(peer, pk, name),
+            Talk::Peer { peer, named } => {
+                if named.as_ref().is_some_and(|(pk, name)| !self.dip_named_passes(peer, pk, name)) {
+                    return false;
+                }
                 let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return false };
                 let g = self.dip_group();
                 let Some(party) = g.peer(peer) else { return false };
@@ -126,6 +135,22 @@ impl State {
         }
     }
 
+    /// Whether agents may read what the contact `peer` is called with `pk` and
+    /// `name`.
+    fn dip_named_passes(&self, peer: &str, pk: &str, name: &str) -> bool {
+        let Some(o) = self.dip.ext.open.as_ref() else { return false };
+        card_of(o, pk).is_some() && self.dip_words_pass(&Words::named(pk, name)) && self.dip_key_passes(o, pk) && self.dip_keys_pass(o, peer)
+    }
+
+    /// What the card of the vote `payload` itself shows of a partner.
+    pub(crate) fn dip_card_talk(&self, payload: &Value) -> Talk {
+        match self.dip_talk(payload) {
+            Talk::Peer { peer, named: Some((pk, name)) } => Talk::Contact { peer, pk, name },
+            Talk::Peer { named: None, .. } => Talk::Nothing,
+            talk => talk,
+        }
+    }
+
     /// What `talk` is about is no longer held.
     pub(crate) fn dip_talk_gone(&self, talk: &Talk) -> bool {
         let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return false };
@@ -133,15 +158,14 @@ impl State {
             Talk::Nothing | Talk::Unknown => false,
             Talk::Reply { peer, to } => self.dip_texts_under(o, peer, to).is_empty() && o.shelf.root(&hash_of(to)).and_then(content).is_none(),
             Talk::Contact { pk, .. } => card_of(o, pk).is_none(),
-            Talk::Peer { peer } => self.dip_group().peer(peer).is_none(),
+            Talk::Peer { peer, .. } => self.dip_group().peer(peer).is_none(),
         }
     }
 
-    /// Whether agents may read what the partner calls itself under `pk`, and
-    /// what it did before: that may be quoted.
+    /// Whether agents may read what the partner calls itself under `pk`.
     fn dip_key_passes(&self, o: &Open<Diplomacy>, pk: &str) -> bool {
-        let earlier = self.check.file.kept.partners.get(pk).is_some_and(|p| p.replaced);
-        !earlier && card_of(o, pk).map_or(true, |c| self.dip_words_pass(&Words::of_card(pk, &c.card)))
+        // one that another took the place of counts until it is gone
+        o.shelf.index().cards_of(pk).filter_map(|id| signed_card(o, &id)).all(|c| self.dip_words_pass(&Words::of_card(pk, &c.card)))
     }
 
     /// The same of every key of the connection `peer`, if there is one.
@@ -152,12 +176,6 @@ impl State {
     /// The keys of `c` before the one we voted on, and its new ones.
     fn dip_other_keys(&self, o: &Open<Diplomacy>, c: &Contact) -> BTreeSet<String> {
         self.dip_priors(o, c).into_iter().chain(self.dip_announced(o, c)).filter(|pk| *pk != c.pk).collect()
-    }
-
-    /// Each contact's key with its others.
-    pub(crate) fn dip_partner_keys(&self) -> Vec<(String, BTreeSet<String>)> {
-        let Some(o) = self.dip.ext.open.as_ref() else { return Vec::new() };
-        self.dip_group().parties().map(|p| (p.contact().pk.clone(), self.dip_other_keys(o, p.contact()))).collect()
     }
 
     fn dip_words_pass(&self, w: &Words) -> bool {
@@ -286,7 +304,7 @@ impl State {
             let of = client(&c.peer);
             words(&Words::named(&c.pk, &c.name), &of);
             if p.is_live() {
-                for pk in std::iter::once(c.pk.clone()).chain(self.dip_announced(o, c)) {
+                for pk in std::iter::once(c.pk.clone()).chain(self.dip_other_keys(o, c)) {
                     if let Some(card) = card_of(o, &pk) {
                         words(&Words::of_card(&pk, &card.card), &of);
                     }
@@ -320,16 +338,16 @@ impl State {
         of.map(|(_, t)| t.client).collect::<BTreeSet<_>>().len()
     }
 
-    /// A member opened message `root` while agents could not read it.
+    /// A member opened message `root` and no agent has read it.
     pub(super) fn dip_unseen_by_agent(&self, root: &Hash) -> bool {
         self.check.file.kept.text(&(Book::Diplomacy, *root)).is_some_and(|t| t.unseen)
     }
 
-    /// Notes who has looked at message `root`: what a member opens before an
-    /// agent may read it waits for the agent until an agent reads it.
-    pub(super) fn dip_note_read(&mut self, root: &Hash, passes: bool) {
+    /// Notes who has looked at message `root`, `new` until now: what a member
+    /// opens stays news for the agent until an agent has read it.
+    pub(super) fn dip_note_read(&mut self, root: &Hash, new: bool, passes: bool) {
         let had = self.dip_unseen_by_agent(root);
-        let unseen = if self.caller == Caller::Window { had || !passes } else { had && !passes };
+        let unseen = if self.caller == Caller::Window { had || !passes || new && self.session.settings.consulate_check } else { had && !passes };
         if unseen != had {
             self.check.file.edit_text(&(Book::Diplomacy, *root), |t| t.unseen = unseen);
         }
@@ -353,18 +371,72 @@ impl State {
 
     /// The texts of partners that are held, in use or not; `None`: the store
     /// may still lose some.
-    pub(crate) fn dip_texts_held(&self) -> Option<(BTreeSet<Hash>, BTreeSet<String>)> {
+    pub(crate) fn dip_texts_held(&self) -> Option<BTreeSet<Hash>> {
         let o = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced)?;
-        let words = self.dip_words(o);
-        let messages = o.shelf.index().all_texts().copied();
-        let keys = words.iter().map(|w| w.pk.clone()).collect();
-        Some((messages.chain(words.iter().map(Words::id)).collect(), keys))
+        Some(self.dip_held(o).texts.into_keys().collect())
     }
 
-    /// The words each partner's card has now, by its key.
-    pub(crate) fn dip_card_words(&self) -> Vec<(String, Hash)> {
-        let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return Vec::new() };
-        cards(o).map(|(pk, s)| (pk.clone(), Words::of_card(&pk, &s.card).id())).collect()
+    /// Whose the words under key `pk` are: the key's, and those of every
+    /// connection that has or had it.
+    fn dip_owners_of(&self, o: &Open<Diplomacy>, pk: &str) -> Owners {
+        let g = self.dip_group();
+        let has = |p: &Party<'_>| p.contact().pk == pk || self.dip_other_keys(o, p.contact()).contains(pk);
+        g.parties().filter(has).map(|p| client(&p.contact().peer)).chain([pk.to_string()]).collect()
+    }
+
+    /// The text of record `id`, a message or a card, and whose it is.
+    pub(crate) fn dip_text_of(&self, o: &Open<Diplomacy>, id: &Hash) -> Option<(Hash, Owners)> {
+        let t = o.shelf.index().inbound(id)?;
+        match t.said.said() {
+            Said::Message { .. } => {
+                let g = self.dip_group();
+                let its = g.parties().filter(|p| self.dip_conn(o, p.contact()).as_deref() == t.said.conn());
+                Some((*id, its.map(|p| client(&p.contact().peer)).collect()))
+            }
+            Said::Card(c) => Some((Words::of_card(t.said.from(), c).id(), self.dip_owners_of(o, t.said.from()))),
+            _ => None,
+        }
+    }
+
+    /// Every text of a partner that is held: messages, each card that is still
+    /// there, and the names in use.
+    pub(crate) fn dip_held(&self, o: &Open<Diplomacy>) -> HeldTexts {
+        let (g, ix) = (self.dip_group(), o.shelf.index());
+        let mut texts: BTreeMap<Hash, Owners> = ix.all_texts().map(|id| (*id, Owners::new())).collect();
+        for p in g.parties() {
+            let Some(conn) = self.dip_conn(o, p.contact()) else { continue };
+            for id in ix.messages_of(&conn) {
+                texts.entry(*id).or_default().insert(client(&p.contact().peer));
+            }
+        }
+        for pk in ix.carded() {
+            let of = self.dip_owners_of(o, pk);
+            for card in ix.cards_of(pk).filter_map(|id| signed_card(o, &id)) {
+                texts.entry(Words::of_card(pk, &card.card).id()).or_default().extend(of.iter().cloned());
+            }
+        }
+        let names = self.dip_names_ever();
+        for (id, of, _) in names.iter().filter(|(_, _, used)| *used) {
+            texts.entry(*id).or_default().extend(of.iter().cloned());
+        }
+        HeldTexts { texts, names }
+    }
+
+    /// The names the votes that are known here gave partners, and whether each
+    /// is in use: adopted, or up for a vote.
+    pub(crate) fn dip_names_ever(&self) -> Vec<(Hash, Owners, bool)> {
+        let g = self.dip_group();
+        let mut used: BTreeSet<Hash> = g.parties().map(|p| Words::named(&p.contact().pk, &p.contact().name).id()).collect();
+        used.extend(self.dip_names_proposed().map(|(_, w)| w.id()));
+        let cards = self.proposals.values().filter(|p| p.surface == Surface::Diplomacy).map(|p| &p.payload);
+        let all = cards.chain(self.chain.diplomacy.group.iter().map(|(_, p)| p));
+        let mut out: BTreeMap<Hash, Owners> = BTreeMap::new();
+        for p in all.filter(|p| p.get("op").and_then(Value::as_str) == Some("contact")) {
+            let pk = text_of(p, "pk");
+            let id = Words::named(&pk, &text_of(p, "name")).id();
+            out.entry(id).or_default().extend([client(&text_of(p, "peer")), pk]);
+        }
+        out.into_iter().map(|(id, of)| (id, of, used.contains(&id))).collect()
     }
 
     /// Whether a member sees texts `a` and `b` in one row now, neither passed.
@@ -426,7 +498,7 @@ impl State {
     pub(crate) fn dip_waits_for_agent(&self) -> impl Fn(&Hash) -> bool {
         let mut texts: BTreeSet<Hash> = self.partner_news().iter().filter_map(|(_, a)| self.dip_news_text(a)).collect();
         for (_, p) in self.proposals.iter().filter(|(id, p)| p.surface == Surface::Diplomacy && self.external_vote_waits(**id)) {
-            texts.extend(self.dip_talk_texts(&self.dip_talk(&p.payload)));
+            texts.extend(self.dip_talk_texts(&self.dip_card_talk(&p.payload)));
         }
         move |id| texts.contains(id)
     }
@@ -457,19 +529,16 @@ impl State {
         self.caller == Caller::Window || self.dip_passes(&Words::of_card(pk, card).id())
     }
 
+    /// Whether the running command's caller gets the addresses on this card
+    /// that are no relays of ours: an agent only after the check.
+    pub(super) fn dip_relays_shown(&self, pk: &str, card: &Card) -> bool {
+        self.caller == Caller::Window || self.session.settings.consulate_check && self.dip_card_passes(pk, card)
+    }
+
     /// Whether agents may read text `id` of a partner.
     pub(crate) fn dip_passes(&self, id: &Hash) -> bool {
         !self.session.settings.consulate_check || self.check_state(&(Book::Diplomacy, *id), true).passes()
     }
-}
-
-/// The words of the card the new record `id` takes the place of.
-pub(super) fn card_words_before(o: &Open<Diplomacy>, id: &Hash) -> Option<(String, Hash)> {
-    let ix = o.shelf.index();
-    let t = ix.inbound(id).filter(|t| matches!(t.said.said(), Said::Card(_)))?;
-    let pk = t.said.from();
-    let before = ix.cards_of(pk).rev().find(|r| r != id).and_then(|r| signed_card(o, &r))?;
-    Some((pk.to_string(), Words::of_card(pk, &before.card).id()))
 }
 
 /// A partner's text without its content.

@@ -24,6 +24,9 @@ const TRIES_PART: u8 = 3;
 const TRIES_UNKNOWN: u8 = 5;
 /// A row left alone is asked for again after this.
 const TRIES_RESET_SECS: u64 = 3_600;
+/// What a peer lists anew this long after a first catch-up began was not there
+/// as it began: it is asked for, but does not hold it up.
+const LATE_SECS: u64 = 3_600;
 /// A difference brings the next summary forward until it has been asked
 /// for this often, or told this long.
 const TELL_TRIES: u8 = 3;
@@ -112,6 +115,8 @@ struct Row {
     vain: bool,
     /// It came and could not be kept, and was not asked for since.
     short: bool,
+    /// Listed anew after [`LATE_SECS`].
+    late: bool,
 }
 
 impl Row {
@@ -172,6 +177,8 @@ struct Seen {
 pub(crate) struct Sync {
     /// This seat has not caught up: it asks sooner and more.
     pub(crate) catching_up: bool,
+    /// Since when, in this run of the program.
+    since: Option<u64>,
     peers: BTreeMap<String, Peer>,
     serves: BTreeMap<String, Serve>,
     seen: BTreeMap<Hash, Seen>,
@@ -215,6 +222,8 @@ impl Sync {
         let only: Hash = only.finalize().into();
         let lacks = old.map(|p| p.lacks).filter(|(set, _)| *set == only).unwrap_or((only, now));
         let mut differs = any && now.saturating_sub(lacks.1) < TELL_SECS;
+        // all of a first list counts, whenever it comes
+        let late = old.is_some() && self.since.is_some_and(|at| now.saturating_sub(at) >= LATE_SECS);
         let mut diff = BTreeMap::new();
         for (id, theirs) in rows {
             let here = mine(&id);
@@ -222,7 +231,7 @@ impl Sync {
                 continue;
             }
             let before = old.and_then(|p| p.diff.get(&id)).filter(|r| r.theirs == theirs && r.mine == here);
-            let mut row = before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0, on_way: None, old: false, asks: 0, spent: false, vain: false, short: false });
+            let mut row = before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0, on_way: None, old: false, asks: 0, spent: false, vain: false, short: false, late });
             row.old |= row.tries >= TELL_TRIES;
             if now.saturating_sub(row.asked) >= TRIES_RESET_SECS {
                 row.tries = 0;
@@ -314,9 +323,10 @@ impl Sync {
 
     /// Drops the rows that are settled by now and counts the peers whose last
     /// listing is met: each row that is not has been asked for in vain, not all
-    /// of them at the same time. `full` says there was no room for a root as
+    /// of them at the same time, or is late. `full` says there was no room for a root as
     /// a peer sent it.
     pub(crate) fn settle(&mut self, now: u64, mine: impl Fn(&Hash) -> Mine, full: impl Fn(&Hash, &str) -> bool) -> usize {
+        self.since = self.catching_up.then(|| self.since.unwrap_or(now));
         let mut peers = std::mem::take(&mut self.peers);
         for (from, p) in &mut peers {
             p.diff.retain(|id, row| {
@@ -338,7 +348,7 @@ impl Sync {
             }
         }
         self.peers = peers;
-        self.peers.values().filter(|p| p.diff.values().all(|row| row.vain)).count()
+        self.peers.values().filter(|p| p.diff.values().all(|row| row.vain || row.late)).count()
     }
 
     /// Of `heard`: how many listed nothing that may still come, and how many
@@ -880,5 +890,30 @@ mod tests {
             coming.extend(ask(&mut s, now).into_iter().map(|id| (now + 10, id)));
         }
         assert!(ended.is_some(), "never");
+    }
+
+    /// One more every ten seconds, and nobody gives any: those of the first hour
+    /// are each asked for in vain, the later ones hold nothing up.
+    #[test]
+    fn a_first_catch_up_ends_though_new_ones_never_come() {
+        let mut s = Sync { catching_up: true, ..Sync::default() };
+        let row = |n: u64| -> Hash { Sha256::digest(n.to_le_bytes()).into() };
+        let (mut asked, mut ended) = (BTreeMap::<Hash, u8>::new(), None);
+        for beat in 0..6 * 3_600_u64 {
+            let now = 1_000_000 + beat;
+            if beat % 60 == 0 {
+                let rows = (0..10 + beat / 10).map(|n| (row(n), [1; 16])).collect();
+                s.listing("b", (now, rows), now, &BTreeSet::new(), |_| Mine::None);
+            }
+            if s.settle(now, |_| Mine::None, |_, _| false) == 1 {
+                ended = Some(beat);
+                break;
+            }
+            for id in ask(&mut s, now) {
+                *asked.entry(id).or_default() += 1;
+            }
+        }
+        assert!(ended.is_some_and(|secs| secs > 3_600), "{ended:?}");
+        assert!((0..360).all(|n| asked.get(&row(n)).is_some_and(|n| *n >= TRIES_UNKNOWN)));
     }
 }

@@ -89,6 +89,10 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
 
 /// Everything logged while `f` runs.
 pub(super) fn logged_during(f: impl FnOnce()) -> String {
+    // with one dispatcher alive, tracing asks only the thread that reaches a
+    // log line first, and another test's thread switches it off for this one
+    static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     let buf = LogBuf::default();
     let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
     tracing::subscriber::with_default(subscriber, f);

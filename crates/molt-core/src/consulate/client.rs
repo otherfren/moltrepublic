@@ -127,6 +127,8 @@ pub enum ExternalAsk {
         /// The `answer_id`, or the message's id.
         id: ExtText,
     },
+    /// What this instance does with a client's text.
+    Capabilities,
 }
 
 /// What a client is told of a request.
@@ -253,6 +255,72 @@ pub struct QueueEntry {
     pub available_until: u64,
 }
 
+/// The layout of [`Capabilities`]. A new field keeps it; a new word in a field
+/// or another meaning raises it.
+pub const CAPABILITIES_SCHEMA: u32 = 1;
+
+/// How this instance stands, for whoever runs a client. The examples both
+/// projects test against: `crates/molt-core/tests/capabilities.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// [`CAPABILITIES_SCHEMA`].
+    pub schema_version: u32,
+    /// What it speaks for.
+    pub scope: ReportScope,
+    /// Whether it takes requests. Switched off it answers `paused` to all.
+    pub consulate: Serving,
+    /// The check of client text.
+    pub text_precheck: TextPrecheck,
+    /// The protocols for paired bridges: none yet.
+    pub bridge_protocols: Vec<String>,
+}
+
+/// What a report speaks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportScope {
+    /// This node, no other of the DAO.
+    LocalNode,
+}
+
+/// Whether requests are taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Serving {
+    /// They are.
+    Active,
+    /// Not now; what there is can be read.
+    Paused,
+}
+
+/// The check of client text on this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextPrecheck {
+    /// This build has it.
+    pub supported: bool,
+    /// This node can start a checker: its key and command, the seat key, an open
+    /// MCP port. Without them one may still connect by itself.
+    pub configured: bool,
+    /// Agents of this node do not get a client's text that has not passed.
+    pub withholding_enforced: bool,
+    /// The last sign of the checker.
+    pub last_observed_run: LastRun,
+}
+
+/// What this node last saw of its checker, since it opened the DAO and since
+/// key, command or switch changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LastRun {
+    /// It gave a word on a text.
+    Ok,
+    /// It ended, or its time did, without one.
+    Unavailable,
+    /// Nothing was seen.
+    #[default]
+    Unknown,
+}
+
 /// What a call gives. The variants serialise as their contents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -303,6 +371,8 @@ pub enum ExternalAnswer {
         /// What the client named.
         id: String,
     },
+    /// To [`ExternalAsk::Capabilities`].
+    Capabilities(Capabilities),
 }
 
 impl ExternalAnswer {

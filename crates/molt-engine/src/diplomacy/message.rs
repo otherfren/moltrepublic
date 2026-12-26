@@ -377,7 +377,8 @@ impl State {
             _ => return Err(refused(DiplomacyRefusal::NoContent)),
         }
         if row.external.is_some() {
-            self.dip_note_read(&root, row.precheck.check.map_or(true, CheckState::passes));
+            let new = e.life.unread;
+            self.dip_note_read(&root, new, row.precheck.check.map_or(true, CheckState::passes));
         }
         if let Some(o) = self.dip.ext.open.as_mut().filter(|o| o.shelf.root(&root).is_some_and(|e| e.life.unread)) {
             o.shelf.edit(&root, |l| l.unread = false);

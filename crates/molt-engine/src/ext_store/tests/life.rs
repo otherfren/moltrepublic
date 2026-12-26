@@ -14,7 +14,7 @@ use super::messages::send;
 use super::*;
 use crate::consulate::release::RELEASE_WAIT_SECS;
 
-type Door = Result<ExternalAnswer, ExternalError>;
+pub(super) type Door = Result<ExternalAnswer, ExternalError>;
 
 fn x(t: &str) -> ExtText {
     ExtText(t.to_string())
@@ -28,13 +28,13 @@ fn refusal(r: Result<Reply, molt_core::MoltError>) -> String {
     r.expect_err("refused").to_string()
 }
 
-fn code(d: Door) -> Code {
+pub(super) fn code(d: Door) -> Code {
     d.expect_err("refused").code
 }
 
 impl World {
     /// Seats that hold the head everybody has, as `reporters` tell them.
-    fn heads(&mut self, reporters: &[&str]) {
+    pub(super) fn heads(&mut self, reporters: &[&str]) {
         let top = self.b.blocks.last().expect("a head").height;
         let hash = self.seats[0].st.chain.head.as_ref().expect("a head").hash.clone();
         for s in self.seats.iter_mut().filter(|s| s.up) {
@@ -47,7 +47,7 @@ impl World {
     }
 
     /// Everybody up and serving.
-    fn serving(names: &[&str]) -> Self {
+    pub(super) fn serving(names: &[&str]) -> Self {
         let mut w = Self::new(names);
         w.heads(names);
         w
@@ -61,7 +61,7 @@ impl World {
         }
     }
 
-    fn call(&mut self, name: &str, ask: ExternalAsk) -> Door {
+    pub(super) fn call(&mut self, name: &str, ask: ExternalAsk) -> Door {
         let key = ConsulateKey::parse(&self.key.to_text()).expect("a key");
         self.call_as(&key, name, ask)
     }
@@ -74,7 +74,7 @@ impl World {
         }
     }
 
-    fn take_in(&mut self, name: &str, idem: &str) -> String {
+    pub(super) fn take_in(&mut self, name: &str, idem: &str) -> String {
         let (s, created) = self.request_call(name, submission(idem, "text"));
         assert!(created);
         s.id
@@ -999,7 +999,9 @@ fn a_revoked_key_reads_nothing() {
     let revoke = json!({ "op": "key_revoke", "key": w.key.id() });
     w.card("b", 71, &revoke);
     w.st("b").chain_sign_and_gossip_approval(71);
-    assert_eq!(code(w.call("b", ExternalAsk::Status { id: x(&id) })), Code::InvalidKey);
+    for ask in [ExternalAsk::Status { id: x(&id) }, ExternalAsk::Capabilities] {
+        assert_eq!(code(w.call("b", ask)), Code::InvalidKey);
+    }
     let more = w.message("b", 9, None, 0);
     w.st("b").ext_put_local(vec![ExtRecord::Message(more.clone())]).expect("kept");
     let vote = send(&w, &more.id);
@@ -1008,7 +1010,7 @@ fn a_revoked_key_reads_nothing() {
     w.commit(revoke);
     w.heads(&ABC);
     w.run(2);
-    for ask in [ExternalAsk::Status { id: x(&id) }, ExternalAsk::Queue, ExternalAsk::Message { id: x(&note) }] {
+    for ask in [ExternalAsk::Status { id: x(&id) }, ExternalAsk::Queue, ExternalAsk::Message { id: x(&note) }, ExternalAsk::Capabilities] {
         assert_eq!(code(w.call("a", ask)), Code::InvalidKey);
     }
     assert_eq!(w.closed("a", &open).map(|c| c.kind), Some(ClosedKind::Revoked));

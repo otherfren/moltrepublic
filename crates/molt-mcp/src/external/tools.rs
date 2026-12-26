@@ -118,6 +118,7 @@ fn ask_of(name: &str, args: &str) -> Option<Result<ExternalAsk, ExternalError>> 
         "queue_list" => rest::read::<Nothing>(args.as_bytes(), &[]).map(|_| ExternalAsk::Queue),
         "message_read" => id(|id| ExternalAsk::Message { id }),
         "queue_confirm" => id(|id| ExternalAsk::Confirm { id }),
+        "capabilities_read" => rest::read::<Nothing>(args.as_bytes(), &[]).map(|_| ExternalAsk::Capabilities),
         _ => return None,
     })
 }
@@ -149,6 +150,9 @@ fn tools() -> Value {
             "Take an answer or a message off the queue once it is stored on your side.",
             "the stored answer's answer_id or the standalone message's id",
         ),
+        { "name": "capabilities_read",
+          "description": "How this one instance treats what clients write: whether its agents see a text before it was checked. It speaks for no other instance.",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
     ])
 }
 

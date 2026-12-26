@@ -490,7 +490,7 @@ fn a_partners_name_stays_marked() {
     let _guard = rt.enter();
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Approve all; the vote was checked"));
     let draft = a.import(&b.link());
-    let put = |a: &mut Dao, name: Option<&str>| a.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, name.map(Into::into), Vec::new());
+    let put = |a: &mut Dao, name: Option<&str>| a.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, name.map(Into::into), Vec::new(), None);
     assert_eq!(refusal(put(&mut a, None)), DiplomacyRefusal::NameNeeded);
     for bad in ["\u{202e}Ben", "Be\u{200b}n", " ", "Ben\n"] {
         assert!(matches!(refusal(put(&mut a, Some(bad))), DiplomacyRefusal::Malformed(_)), "{bad:?}");
@@ -603,7 +603,11 @@ fn a_full_store_hits_only_who_filled_it() {
     assert!(newest(st) > before, "a new inbox key");
     let late = since + 9 * DAY;
     st.presence.clock_override = Some(late);
-    st.dip_tick(late);
+    // what goes is noted on the disk first
+    for beat in 0..2 {
+        st.dip_tick(late + beat);
+        st.check_settle(true);
+    }
     let left = st.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
     assert!(left <= 1, "{left} left after the retention");
 }

@@ -29,6 +29,7 @@ use crate::chain::test_support::{wire, Builder};
 
 mod asked;
 mod bots;
+mod capabilities;
 mod check;
 mod check_disk;
 mod check_fair;
@@ -163,6 +164,8 @@ impl World {
         self.see();
         let mut out = Vec::new();
         for s in self.seats.iter_mut().filter(|s| s.up) {
+            // the note a deletion waits for
+            s.st.check_settle(true);
             s.st.ext_tick(self.now);
             s.st.ext_send(self.now);
             let sent = s.st.ext.sent.replace(Vec::new()).expect("a test wire");

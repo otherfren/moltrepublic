@@ -95,12 +95,13 @@ pub fn check_digest(store: Book, id: &str, text: Option<&ExtText>, json: Option<
     sha256_hex(&check_digest_bytes(store, id, text, json, idem))
 }
 
-/// Names what a partner DAO calls itself, or what we call it: the same words
-/// of the same key keep their verdict when its card is renewed.
+/// Names what a partner DAO writes on its card, or what we call it: the same
+/// words of the same key keep their verdict when its card is renewed.
 #[must_use]
-pub fn partner_words_id(pk: &str, name: &str, desc: &str) -> String {
+pub fn partner_words_id(pk: &str, name: &str, desc: &str, relays: &[String]) -> String {
     let mut out = tagged("molt-check-partner-words-v1");
     put_all(&mut out, &[pk, name, desc]);
+    relays.iter().for_each(|r| put_all(&mut out, &[r]));
     sha256_hex(&out)
 }
 
@@ -192,8 +193,10 @@ mod tests {
             want.extend_from_slice(&u32::try_from(f.len()).expect("short").to_le_bytes());
             want.extend_from_slice(f.as_bytes());
         }
-        assert_eq!(partner_words_id("ab", "n", "d"), sha256_hex(&want));
-        assert_ne!(partner_words_id("ab", "nd", ""), partner_words_id("ab", "n", "d"));
+        assert_eq!(partner_words_id("ab", "n", "d", &[]), sha256_hex(&want));
+        assert_ne!(partner_words_id("ab", "nd", "", &[]), partner_words_id("ab", "n", "d", &[]));
+        let of = |r: &[&str]| partner_words_id("ab", "n", "d", &r.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert!(of(&[]) != of(&["a"]) && of(&["a", "b"]) != of(&["ab"]));
     }
 
     #[test]

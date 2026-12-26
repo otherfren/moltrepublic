@@ -4,6 +4,7 @@
 //! who asks, and what is kept from them. The partners' part is in
 //! `crate::diplomacy::check`.
 
+pub(crate) mod held;
 pub(crate) mod kept;
 mod process;
 pub(crate) mod runner;
@@ -14,6 +15,7 @@ use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
+use molt_core::consulate::client::TextPrecheck;
 use molt_core::consulate::{had_key, ConsulateOp, KeyRevoke, KeySet};
 use molt_core::diplomacy::had_dao_key;
 use molt_core::ext_store::Book;
@@ -23,7 +25,7 @@ use molt_net::ext_frames::Hash;
 use crate::chain::finality::AppliedAt;
 use crate::consulate::root_of;
 use crate::consulate::thread::half_of;
-use crate::diplomacy::check::{client, Talk};
+use crate::diplomacy::check::Talk;
 use crate::ext_store::consulate::{messages, request_of};
 use crate::ext_store::shelf::hash_of;
 use crate::State;
@@ -144,6 +146,17 @@ impl State {
         Some(CheckState::NotChecked)
     }
 
+    /// What a client is told of the check. Whether texts are withheld is asked
+    /// of the gate every read goes through, with a request nobody has.
+    pub(crate) fn precheck_report(&self) -> TextPrecheck {
+        TextPrecheck {
+            supported: true,
+            configured: self.check_ready(),
+            withholding_enforced: self.check_of(&Hash::default()).is_some_and(|c| !c.passes()),
+            last_observed_run: self.check.runner.last(),
+        }
+    }
+
     /// Whether a text the agent may read stands behind `request`: only then
     /// it is woken.
     pub(crate) fn check_passed(&self, request: &str) -> bool {
@@ -175,13 +188,13 @@ impl State {
                 share.filter(|_| depth < ABOUT_DEPTH).map_or(About::Unknown, |s| self.share_talks_of(&s, early, depth + 1))
             }
             ChannelRef::Patch { id: ProposalId(id) } => match self.proposals.get(id) {
-                Some(_) if self.may_quote_a_gone_text(*id) => About::Unknown,
+                Some(p) if self.may_quote_a_gone_text(*id, p.surface, &p.payload) => About::Unknown,
                 Some(p) if p.surface == Surface::Diplomacy => self.talks_of_vote(&p.payload),
                 Some(p) if p.surface != Surface::Consulate => About::Nothing,
                 Some(p) => talks_of_card(&p.payload),
-                None => match self.chain.consulate.group.iter().chain(&self.chain.diplomacy.group).find(|(pid, _)| pid == id) {
-                    Some(_) if self.may_quote_a_gone_text(*id) => About::Unknown,
-                    Some((_, p)) if self.chain.diplomacy.group.iter().any(|(pid, _)| pid == id) => self.talks_of_vote(p),
+                None => match self.decided_outside(*id) {
+                    Some((surface, p)) if self.may_quote_a_gone_text(*id, surface, p) => About::Unknown,
+                    Some((Surface::Diplomacy, p)) => self.talks_of_vote(p),
                     Some((_, p)) => talks_of_card(p),
                     None if self.no_request_card(*id) => About::Nothing,
                     // its card may come yet, and the vote that opens the
@@ -192,38 +205,18 @@ impl State {
         }
     }
 
+    /// The decided vote `id` of the Consulate or of Diplomacy.
+    fn decided_outside(&self, id: u64) -> Option<(Surface, &serde_json::Value)> {
+        let of = [(Surface::Consulate, &self.chain.consulate.group), (Surface::Diplomacy, &self.chain.diplomacy.group)];
+        of.into_iter().find_map(|(surface, group)| group.iter().find(|(pid, _)| *pid == id).map(|(_, p)| (surface, p)))
+    }
+
     fn talks_of_vote(&self, payload: &serde_json::Value) -> About {
         match self.dip_talk(payload) {
             Talk::Nothing => About::Nothing,
             Talk::Unknown => About::Unknown,
             talk => About::Partner(talk),
         }
-    }
-
-    /// Whether vote `id` was about a client or partner a text of which went
-    /// without having passed. Until the next beat has noted one, any may be.
-    fn may_quote_a_gone_text(&self, id: u64) -> bool {
-        let pending = || self.ext.open.as_ref().is_some_and(|o| !o.texts_gone.is_empty()) || self.dip.ext.open.as_ref().is_some_and(|o| !o.texts_gone.is_empty());
-        self.check.file.kept.quoting.contains(&id) || pending()
-    }
-
-    /// Every vote on a client or partner as such, open or decided.
-    fn votes_on_clients(&self) -> Vec<(u64, Book, String)> {
-        let open = self.proposals.iter().map(|(id, p)| (*id, p.surface, &p.payload));
-        let requests = self.chain.consulate.group.iter().map(|(id, p)| (*id, Surface::Consulate, p));
-        let messages = self.chain.diplomacy.group.iter().map(|(id, p)| (*id, Surface::Diplomacy, p));
-        let of = |(id, surface, p): (u64, Surface, &serde_json::Value)| match surface {
-            Surface::Consulate => match talks_of_card(p) {
-                About::Client(key) => Some((id, Book::Consulate, key)),
-                _ => None,
-            },
-            Surface::Diplomacy => match self.dip_talk(p) {
-                Talk::Peer { peer } => Some((id, Book::Diplomacy, client(&peer))),
-                _ => None,
-            },
-            _ => None,
-        };
-        open.chain(requests).chain(messages).filter_map(of).collect()
     }
 
     /// Whether every text held of the client with `key` passed.
@@ -289,9 +282,10 @@ impl State {
         message && root_of(&p.payload).is_some_and(|r| !self.check_passed(r))
     }
 
-    /// Whether agents may read what the Diplomacy vote `payload` is about.
+    /// Whether agents may read what the card of the Diplomacy vote `payload`
+    /// shows.
     pub(crate) fn partner_vote_passed(&self, payload: &serde_json::Value) -> bool {
-        !self.session.settings.consulate_check || !self.is_kept_from_agents(&self.talks_of_vote(payload))
+        !self.session.settings.consulate_check || self.dip_talk_passes(&self.dip_card_talk(payload))
     }
 
     /// [`State::withholds`] for what is said in `channel`.

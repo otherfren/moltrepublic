@@ -6,8 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::consulate::client::{
-    ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, IntakeState,
-    JsonPart, QueueEntry, QueueKind, RequestResult, RequestStatus, POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
+    Capabilities, ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, IntakeState,
+    JsonPart, QueueEntry, QueueKind, ReportScope, RequestResult, RequestStatus, Serving, CAPABILITIES_SCHEMA,
+    POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
 };
 use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
 use molt_core::ext_store::{
@@ -205,6 +206,13 @@ impl State {
             ExternalAsk::Queue => self.external_queue(&caller),
             ExternalAsk::Message { id } => self.external_message(&caller, id),
             ExternalAsk::Confirm { id } => self.external_confirm(&caller, id, now),
+            ExternalAsk::Capabilities => Ok(ExternalAnswer::Capabilities(Capabilities {
+                schema_version: CAPABILITIES_SCHEMA,
+                scope: ReportScope::LocalNode,
+                consulate: if self.consulate_mode().value == ModeValue::Paused { Serving::Paused } else { Serving::Active },
+                text_precheck: self.precheck_report(),
+                bridge_protocols: Vec::new(),
+            })),
         }?;
         // a repeat may have met a record still on its way to the disk
         let acknowledges = matches!(ask, ExternalAsk::Submit { .. } | ExternalAsk::Cancel { .. } | ExternalAsk::Confirm { .. });

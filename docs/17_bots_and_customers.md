@@ -219,7 +219,8 @@ clients keep their share.
 The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
 
 - **Left for B4:** files (an event with one reads `file_missing`), poll budgets, a bridge key at `/v1/requests`, `capabilities`.
-  **For B5:** the pre-check of events. With the check on, an event wakes nobody until then.
+  **For B5:** the pre-check of events, and what becomes of a text that goes without
+  having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
 - **The door answers only** while this seat is up to date and its bots' store is synced. A call refused as a whole has a code
   (`BridgeRefusal`); one event of another bridge or with a wrong field refuses all of the call.
 - **An event** is told first whether it is here already. Then: customer, generation, bot, hold, size, files, limits. After `limit`,

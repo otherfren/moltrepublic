@@ -270,3 +270,147 @@ async fn a_long_refetch_republishes_each_owed_frame_once() {
     assert!(out.full_answers * 10 >= (out.resent / 16) * 8, "turns of 16: {}", out.full_answers);
     assert_eq!(out.applied, chats);
 }
+
+/// Which own frames a sender puts before the next re-offer of a rewound
+/// walk (§18).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Order {
+    TailFirst,
+    /// Fresh ones up to `FRESH_AHEAD_MAX` above the receiver's floor.
+    FreshFirst,
+    /// Fresh ones however far ahead.
+    Unbounded,
+}
+
+/// What a re-offer walk drew from the seat that missed the tail.
+#[derive(Debug)]
+struct Walked {
+    republished: u64,
+    named_asks: u64,
+    /// Seqs the order bound released.
+    released: usize,
+    /// Chats applied before an older one.
+    out_of_order: usize,
+    missing: usize,
+    level_at: Option<u64>,
+}
+
+/// A reopened sender re-offers a 1,500-chat tail at `ms` per publish, a
+/// chat every 2 s meanwhile: `nostr_fresh_first_long_walk.rs` on the
+/// virtual clock, so a slow machine is a number here.
+async fn long_walk(order: Order, ms: u64) -> Walked {
+    const TAIL: u64 = 1_500;
+    const ROUND_AFTER: u64 = 3;
+    let (mut st, mut bob, mut prev, _) = behind(0, 0, 1);
+    let env = |bob: &Bob, seq: u64| bob.log[usize::try_from(seq - 1).expect("small")].clone();
+    let mut walk = prev;
+    for _ in 0..TAIL {
+        prev = bob.push(true, prev);
+    }
+    // the reopened sender's catch-up request goes out before the round
+    prev = bob.push(false, prev);
+    let tail_end = prev;
+    let mut offered = tail_end - 1;
+    let fresh_for = TAIL * ms / 1_000;
+    let mut budget = 0;
+    let (mut named_asks, mut released, mut level_at) = (0, BTreeSet::new(), None);
+    for t in 1..=3_600 {
+        st.presence.clock_override = Some(T + t);
+        // the floor the sender read off the last ack sheet
+        let floor = st.delivery.inbound.get("bob").map_or(0, |h| h.frontier);
+        if t % 2 == 0 && t <= fresh_for {
+            prev = bob.push(true, prev);
+        }
+        budget += 1_000;
+        while budget >= ms {
+            let fresh = (offered + 1..=bob.cursor()).find(|s| bob.own(*s).is_some());
+            let ahead = match order {
+                Order::TailFirst => 0,
+                Order::FreshFirst => floor + molt_net::group_runtime::FRESH_AHEAD_MAX,
+                Order::Unbounded => u64::MAX,
+            };
+            let walking = t > ROUND_AFTER && walk < tail_end;
+            let seq = match fresh {
+                Some(s) if !walking || s <= ahead => {
+                    offered = s;
+                    s
+                }
+                _ if walking => {
+                    walk = (walk + 1..=tail_end).find(|s| bob.own(*s).is_some()).unwrap_or(tail_end);
+                    walk
+                }
+                _ => {
+                    budget = 0;
+                    break;
+                }
+            };
+            budget -= ms;
+            let env = env(&bob, seq);
+            st.cmd_net_delivered("bob".to_string(), env, None).expect("delivery");
+        }
+        st.cmd_net_delivery_tick().expect("tick");
+        tokio::task::yield_now().await;
+        if let Some(h) = st.delivery.inbound.get("bob") {
+            released.extend(h.released.keys().copied());
+            released.extend(h.settled.iter().copied());
+        }
+        let (named, range) = asked(&st, T + t);
+        if !named.is_empty() {
+            named_asks += 1;
+            bob.name(named);
+        }
+        if range.is_some() {
+            bob.range = range;
+            bob.queued = true;
+        }
+        bob.turn(&mut st, t);
+        if t > fresh_for && st.delivery.inbound.get("bob").map_or(0, |h| h.frontier) >= prev {
+            level_at = Some(t);
+            break;
+        }
+    }
+    let applied: Vec<u64> =
+        st.chat.iter().filter(|m| m.from == "bob").filter_map(|m| m.body.strip_prefix('b')?.parse().ok()).collect();
+    let mut oldest_after = u64::MAX;
+    let mut out_of_order = 0;
+    for s in applied.iter().rev() {
+        out_of_order += usize::from(*s > oldest_after);
+        oldest_after = oldest_after.min(*s);
+    }
+    let chats = bob.log.iter().filter(|e| e.by == "bob" && matches!(e.body, WorkspaceEvent::Chat(_))).count();
+    Walked { republished: bob.resent, named_asks, released: released.len(), out_of_order, missing: chats - applied.len(), level_at }
+}
+
+/// §18 and §20 at the pace the relay twin publishes and a little slower:
+/// fresh frames first draw what the tail-first order draws, and nothing
+/// is applied out of order.
+#[tokio::test]
+async fn a_long_walk_draws_the_same_whichever_order_it_goes() {
+    for ms in [50, 60] {
+        let before = long_walk(Order::TailFirst, ms).await;
+        assert_eq!((before.missing, before.released, before.out_of_order), (0, 0, 0), "{ms} ms: {before:?}");
+        assert!(before.republished <= 448 && before.named_asks <= 40, "{ms} ms: {before:?}");
+        for order in [Order::FreshFirst, Order::Unbounded] {
+            let after = long_walk(order, ms).await;
+            let both = format!("{ms} ms {order:?}: {after:?} vs {before:?}");
+            assert_eq!((after.missing, after.released, after.out_of_order), (0, 0, 0), "{both}");
+            assert!(after.republished <= before.republished + 64, "{both}");
+            assert!(after.named_asks <= before.named_asks + 8, "{both}");
+            assert!(after.level_at.zip(before.level_at).is_some_and(|(a, b)| a <= b + 30), "{both}");
+        }
+    }
+}
+
+/// A sender so slow that the walk outlasts the order bound: chats are
+/// released before older ones (§18, *Receivers*), none is lost, and the
+/// draw stays that of the tail-first order.
+#[tokio::test]
+async fn a_walk_past_the_order_bound_loses_order_but_no_chat() {
+    let before = long_walk(Order::TailFirst, 100).await;
+    let after = long_walk(Order::FreshFirst, 100).await;
+    let both = format!("{after:?} vs {before:?}");
+    assert_eq!((before.missing, after.missing), (0, 0), "{both}");
+    assert!(after.released > 0 && after.out_of_order > 0, "{both}");
+    assert!(after.republished <= before.republished + 64, "{both}");
+    assert!(after.named_asks <= before.named_asks + 8, "{both}");
+}
