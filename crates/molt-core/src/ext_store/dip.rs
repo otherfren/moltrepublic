@@ -508,7 +508,7 @@ impl PartnerLogo {
         out
     }
 
-    /// Whether it wins over `other` for the same card.
+    /// Whether it wins over `other` of the same seat for the same card.
     #[must_use]
     pub fn beats(&self, other: &Self) -> bool {
         (&self.via, &self.sig) < (&other.via, &other.sig)

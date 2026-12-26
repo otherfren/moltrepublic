@@ -14,6 +14,7 @@ mod group;
 mod inbox_key;
 mod index;
 mod keyrun;
+mod logo_check;
 mod message;
 mod news;
 mod post;

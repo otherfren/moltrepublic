@@ -50,7 +50,7 @@ const ARRIVAL: u8 = 3;
 const MARK: u8 = 7;
 const INVITE: Slot = Slot(6, String::new());
 const ABILITIES: Slot = Slot(8, String::new());
-const LOGO: Slot = Slot(9, String::new());
+const LOGO: u8 = 9;
 
 fn receipt_slot(side: Side) -> Slot {
     Slot(4, if side == Side::Ours { "ours" } else { "theirs" }.to_string())
@@ -165,7 +165,8 @@ impl StoreRecord for DipRecord {
             Self::Invite(_) => INVITE,
             Self::Mark(m) => Slot(MARK, m.by.clone()),
             Self::Abilities(_) => ABILITIES,
-            Self::Logo(_) => LOGO,
+            // one per seat: none can take the place of another's word
+            Self::Logo(l) => Slot(LOGO, l.via.clone()),
         }
     }
 
@@ -377,8 +378,14 @@ pub(super) fn abilities(e: &Entry) -> Option<&PartnerAbilities> {
     if let DipRecord::Abilities(a) = &e.at(&ABILITIES)?.rec { Some(a) } else { None }
 }
 
-pub(super) fn logo(e: &Entry) -> Option<&PartnerLogo> {
-    if let DipRecord::Logo(l) = &e.at(&LOGO)?.rec { Some(l) } else { None }
+/// What the seats say of the partner's image, each for itself.
+pub(super) fn logos(e: &Entry) -> impl Iterator<Item = &PartnerLogo> {
+    e.records().filter_map(|h| if let DipRecord::Logo(l) = &h.rec { Some(l) } else { None })
+}
+
+/// One of them whose image is whole here: its hash says that the size is right.
+pub(super) fn logo<'a>(o: &Open<Diplomacy>, e: &'a Entry) -> Option<&'a PartnerLogo> {
+    e.records().filter(|h| o.is_whole(e, &h.rec)).find_map(|h| if let DipRecord::Logo(l) = &h.rec { Some(l) } else { None })
 }
 
 pub(super) fn arrivals(e: &Entry) -> impl Iterator<Item = &Arrival> {
@@ -663,14 +670,23 @@ impl State {
                 if card.digest != l.card || card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
                     return Err(Verdict::Wait);
                 }
-                // one of a card before goes, whoever took it in
-                let old = o.shelf.root(&id).and_then(logo).is_some_and(|x| x.card != l.card);
-                if old {
-                    o.shelf.take_out(&id, &LOGO);
-                }
+                // those of a card before go; our own keeps the image here until it is
+                // made anew
+                let me = self.member();
+                let over = |x: &PartnerLogo, whole: bool| x.card != l.card && (x.via == l.via || x.via != me || !whole);
+                self.dip_drop_logos(o, &id, over);
                 self.dip_add(o, rec, &partner(&c), now, local)
             }
         }
+    }
+
+    /// Takes out what `goes` says of a partner's image; it also hears whether the
+    /// image is whole here.
+    fn dip_drop_logos(&self, o: &mut Open<Diplomacy>, id: &Hash, goes: impl Fn(&PartnerLogo, bool) -> bool) {
+        let Some(e) = o.shelf.root(id) else { return };
+        let whole = |l: &PartnerLogo| o.is_whole(e, &DipRecord::Logo(l.clone()));
+        let over: Vec<Slot> = logos(e).filter(|l| goes(l, whole(l))).map(|l| Slot(LOGO, l.via.clone())).collect();
+        over.iter().for_each(|slot| o.shelf.take_out(id, slot));
     }
 
     /// The live contact and its newest card: what is known beside its
@@ -1240,9 +1256,9 @@ impl State {
                 return o.shelf.bury(id, tomb);
             }
         }
-        let logo = o.shelf.root(id).and_then(logo).cloned();
-        if logo.is_some_and(|l| self.dip_beside(o, &l.peer).is_ok_and(|(_, c)| c.card.logo.as_deref() != Some(l.file.sha256.as_str()))) {
-            o.shelf.take_out(id, &LOGO);
+        let peer = o.shelf.root(id).and_then(|e| logos(e).next()).map(|l| l.peer.clone());
+        if let Some((_, card)) = peer.and_then(|p| self.dip_beside(o, &p).ok()) {
+            self.dip_drop_logos(o, id, |l, _| card.card.logo.as_deref() != Some(l.file.sha256.as_str()));
         }
         // who holds a share is said beside the inbox secret in use
         if f.epoch.is_some_and(|epoch| hash_of(&inbox_root(epoch)) == *id) {

@@ -8,6 +8,7 @@ Own workspace, nightly only, not part of the main build.
 | `events` | stored and wire events |
 | `wiki` | wiki patches and the folded base |
 | `mls` | group messages |
+| `logo` | a partner's image |
 
 ```
 cp Cargo.lock fuzz/    # fuzz the shipped versions

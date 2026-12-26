@@ -12,7 +12,7 @@ use molt_core::{Command, Reply};
 use molt_storage::identity_sign;
 use serde_json::{json, Value};
 
-use super::book::{abilities, logo, Diplomacy, ABLE_AHEAD_SECS};
+use super::book::{abilities, logos, Diplomacy, ABLE_AHEAD_SECS};
 use super::contact_tests::Dao;
 use super::drive_tests::runtime;
 use super::review_tests::{hand, Ghost};
@@ -73,7 +73,7 @@ fn known(a: &Dao, i: usize, peer: &str) -> Option<(u32, u32, Vec<String>)> {
 
 fn logo_of(a: &Dao, i: usize, peer: &str) -> Option<String> {
     let o = a.d.seats[i].0.dip.ext.open.as_ref().expect("open");
-    logo(o.shelf.root(&hash_of(&beside_root(peer)))?).map(|r| r.file.sha256.clone())
+    logos(o.shelf.root(&hash_of(&beside_root(peer)))?).next().map(|r| r.file.sha256.clone())
 }
 
 /// The logo of `peer` as seat `st` shows it.
@@ -474,7 +474,7 @@ fn lend(d: &mut Dao, all: &[Vec<u8>]) {
         let o = st.dip.ext.open.as_mut().expect("open");
         let book = o.files.as_mut().expect("files");
         for w in book.wanted() {
-            let Some(b) = all.iter().find(|b| sha256_hex(b) == w.id.sha256) else { continue };
+            let Some(b) = all.iter().find(|b| u64::try_from(b.len()) == Ok(w.id.size) && sha256_hex(b) == w.id.sha256) else { continue };
             let mut part = book.blobs.resume(&w.name, &w.id.sha256, w.id.size).expect("nobody writes it");
             for (i, piece) in (0..).zip(b.chunks(44_000)) {
                 part.put(i, piece).expect("put");
@@ -671,7 +671,7 @@ fn vote_image(a: &mut Dao, bytes: &[u8]) {
 
 #[test]
 fn a_logo_goes_with_the_card_and_comes_in_checked() {
-    use super::beside::is_logo;
+    use super::logo_check::is_logo;
     let rt = runtime();
     let _guard = rt.enter();
     let good = picture(64, image::ImageFormat::Png);
@@ -738,9 +738,11 @@ fn a_partner_cannot_fill_the_disk() {
     assert_eq!(super::message_tests::state(&a, &id), MessageState::Sending);
 }
 
-/// Whoever sends other bytes under a file's key is not listened to for ever.
+/// Whoever sends other bytes under a file's key is asked less and less often,
+/// but never for the last time: any seat of ours could have sent them. A
+/// restart is no way round it.
 #[test]
-fn pieces_of_another_file_are_given_up() {
+fn a_file_that_came_wrong_too_often_rests_and_is_asked_for_again() {
     use base64::Engine as _;
     use molt_daokey::seal::Enclosure;
     use molt_net::file_plane::{ext_file_key, ext_files_key, seal_piece};
@@ -773,14 +775,38 @@ fn pieces_of_another_file_are_given_up() {
         b.pass(20);
     }
     assert_eq!(files_whole(&b), [0, 0, 0]);
+    let wrong = with(0, vec![sealed(&key, 0, 1, b"other")]);
+    let start_again = |b: &mut Dao| b.d.all(|st| {
+        let (mut o, now) = (st.dip.ext.open.take().expect("open"), st.presence_now());
+        assert!(st.ext_write(&mut o, now));
+    });
+    let took = |b: &mut Dao, load: &super::post::Parcel| {
+        b.aside.clear();
+        // to all three: who listens changes with the day
+        for (st, _) in &mut b.d.seats {
+            let mailbox = st.dip_mailbox_of(&load.nonce).expect("known");
+            st.cmd_net_dip_mail(&mailbox, &molt_core::vault::SecretBytes(load.envelopes[0].to_vec()), None).expect("taken");
+        }
+        b.pass(30);
+        files_whole(b).iter().any(|n| *n > 0)
+    };
     for _ in 0..3 {
-        b.take_aside(&with(0, vec![sealed(&key, 0, 1, b"other")]));
-        b.pass(20);
+        assert!(!took(&mut b, &wrong));
     }
-    b.take_aside(&good);
-    b.pass(1_500);
-    assert_eq!(files_whole(&b), [0, 0, 0], "too often");
-    assert!(!b.aside.iter().any(is_want), "nor asked again");
+    for (rest, restart) in [(900, false), (3_600, true), (4 * 3_600, false), (6 * 3_600, true)] {
+        if restart {
+            start_again(&mut b);
+            b.pass(10);
+        }
+        b.pass_by(rest - 200, 200, 2);
+        assert!(!took(&mut b, &good), "{rest}: it rests");
+        assert!(!b.aside.iter().any(is_want), "{rest}: nor is it asked for");
+        b.pass_by(200 + 700, 50, 2);
+        assert!(b.aside.iter().any(is_want), "{rest}: it is asked for again");
+        assert!(!took(&mut b, &wrong));
+    }
+    b.pass_by(6 * 3_600, 200, 2);
+    assert!(took(&mut b, &good), "and taken");
 }
 
 fn save(d: &mut Dao, caller: Caller, id: &str, sha256: &str, dest: &std::path::Path) -> Result<Vec<u8>, String> {
@@ -1271,7 +1297,7 @@ fn a_file_not_looked_at_holds_up_no_question() {
     b.d.reopen();
     b.pass(10);
     let root = *b.seat().dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").awaited().iter().next().expect("awaited");
-    let asks = |st: &State| st.dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").mail_lacks(&root);
+    let asks = |st: &State| st.dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").mail_lacks(&root, 1 << 40);
     let known: Vec<_> = b.d.seats.iter().filter_map(|(st, _)| asks(st)).collect();
     assert_eq!(known.len(), 3, "every seat knows that the short one is missing");
     assert!(known.iter().all(|(r, _)| r.iter().any(|(file, ..)| *file == 1)), "{known:?}");
@@ -1287,7 +1313,7 @@ fn a_whole_file_counts_all_its_pieces() {
     send_files(&mut a, &all);
     b.hear(&mut a);
     let root = *b.seat().dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").awaited().iter().next().expect("awaited");
-    let held = |b: &Dao| b.d.seats[0].0.dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").mail_lacks(&root).map(|(_, held)| held);
+    let held = |b: &Dao| b.d.seats[0].0.dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").mail_lacks(&root, 1 << 40).map(|(_, held)| held);
     assert_eq!(held(&b), Some(0));
     lend(&mut b, &all[..1]);
     assert_eq!(held(&b), Some(12));
@@ -1405,7 +1431,7 @@ fn card_with(p: &Ghost, rev: u32, sha: &str, till: u64) -> Statement {
 /// The card seat `i` has the logo of.
 fn logo_card(a: &Dao, i: usize, p: &Ghost) -> Option<String> {
     let o = a.d.seats[i].0.dip.ext.open.as_ref().expect("open");
-    logo(o.shelf.root(&hash_of(&beside_root(&p.peer)))?).map(|l| l.card.clone())
+    logos(o.shelf.root(&hash_of(&beside_root(&p.peer)))?).next().map(|l| l.card.clone())
 }
 
 fn mail_logo(st: &mut State, p: &Ghost, image: &[u8]) {
@@ -1742,4 +1768,156 @@ fn an_image_the_disk_failed_on_is_tried_again() {
         let there = !["never", "wrong"].contains(&case);
         assert_eq!(shown(a.seat(), &p.peer).is_some(), there, "{case}");
     }
+}
+
+/// The size under which a record names an image is one seat's word, and no part
+/// of what the partner signed: a wrong one keeps no seat from the image, whoever
+/// says it and whenever.
+#[test]
+fn a_wrong_size_keeps_no_seat_from_the_logo() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let good = picture(64, image::ImageFormat::Png);
+    let (sha, size) = (sha256_hex(&good), u64::try_from(good.len()).expect("fits"));
+    for liar in 0..3usize {
+        for (when, wrong) in [("before", size + 1), ("after", 100_000), ("next card", size - 1), ("next card", 100_000), ("instead", 0)] {
+            let mut a = Dao::new("Ada");
+            let p = Ghost::new(&mut a, 1, "P");
+            declare(&mut a, true);
+            let till = a.d.now + 300 * 86_400;
+            let (c2, c3) = (card_with(&p, 2, &sha, till), card_with(&p, 3, &sha, till));
+            let holder = (liar + 1) % 3;
+            let me = a.d.seats[liar].0.member();
+            let say = |a: &mut Dao, rec: &DipRecord| (0..3).filter(|i| *i != liar).for_each(|i| hand(&mut a.d.seats[i].0, &me, rec));
+            p.mail(&mut a.d.seats[holder].0, &c2, None);
+            a.pass(60);
+            if when == "before" {
+                let lie = sized_image(&a, liar, &p, &c2, &sha, wrong);
+                say(&mut a, &lie);
+                a.pass(60);
+            }
+            let first = if when == "instead" { liar } else { holder };
+            mail_logo(&mut a.d.seats[first].0, &p, &good);
+            a.pass(60);
+            lend(&mut a, std::slice::from_ref(&good));
+            match when {
+                "after" => {
+                    let lie = sized_image(&a, liar, &p, &c2, &sha, wrong);
+                    say(&mut a, &lie);
+                }
+                "next card" => {
+                    (0..3).for_each(|i| p.mail(&mut a.d.seats[i].0, &c3, None));
+                    let lie = sized_image(&a, liar, &p, &c3, &sha, wrong);
+                    say(&mut a, &lie);
+                }
+                // it said the right one before
+                "instead" => (1..9).map(|n| sized_image(&a, liar, &p, &c2, &sha, n)).collect::<Vec<_>>().iter().for_each(|lie| say(&mut a, lie)),
+                _ => {}
+            }
+            a.pass(300);
+            lend(&mut a, std::slice::from_ref(&good));
+            a.pass(120);
+            let has: Vec<bool> = (0..3).map(|i| shown(&a.d.seats[i].0, &p.peer).as_ref() == Some(&good)).collect();
+            assert_eq!(has, [true; 3], "{liar} lies {when}: {wrong}");
+            for (st, _) in &a.d.seats {
+                let o = st.dip.ext.open.as_ref().expect("open");
+                assert!(o.files.as_ref().expect("files").wanted().is_empty(), "{liar} lies {when}: {wrong}: nothing is left to fetch");
+            }
+            let rows: Vec<_> = (0..3).map(|i| a.d.seats[i].0.dip.ext.open.as_ref().expect("open").shelf.rows()).collect();
+            assert!(rows.iter().all(|r| *r == rows[0]), "{liar} lies {when}: the seats hold the same");
+        }
+    }
+}
+
+/// Whatever comes first, the same records stay.
+#[test]
+fn the_records_of_a_logo_come_to_the_same_in_every_order() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let sha = sha256_hex(b"one");
+    let mut ends = std::collections::BTreeSet::new();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    declare(&mut a, true);
+    let c2 = card_with(&p, 2, &sha, a.d.now + 300 * 86_400);
+    p.mail(a.seat(), &c2, None);
+    a.pass(60);
+    let recs = [(0, 3), (0, 4), (1, 3), (2, 5)].map(|(seat, size)| sized_image(&a, seat, &p, &c2, &sha, size));
+    let id = hash_of(&beside_root(&p.peer));
+    for n in 0..256usize {
+        let order = [n % 4, n / 4 % 4, n / 16 % 4, n / 64];
+        if (0..4).any(|i| !order.contains(&i)) {
+            continue;
+        }
+        let open = |a: &mut Dao| a.seat().dip.ext.open.as_mut().expect("open").shelf.root(&id).map(|e| e.digest());
+        a.seat().dip.ext.open.as_mut().expect("open").shelf.discard(&id);
+        for i in order {
+            judge(a.seat(), &recs[i]);
+        }
+        ends.insert(open(&mut a));
+    }
+    assert_eq!(ends.len(), 1);
+}
+
+/// Several records name one image: one that goes takes nothing from the others.
+#[test]
+fn an_image_is_served_as_long_as_one_record_names_it() {
+    use molt_net::file_plane::{ext_file_series, ext_files_key};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let good = picture(64, image::ImageFormat::Png);
+    let (sha, size) = (sha256_hex(&good), u64::try_from(good.len()).expect("fits"));
+    for goes in [1, 2] {
+        let mut a = Dao::new("Ada");
+        let p = Ghost::new(&mut a, 1, "P");
+        declare(&mut a, true);
+        let c2 = card_with(&p, 2, &sha, a.d.now + 300 * 86_400);
+        p.mail(a.seat(), &c2, None);
+        a.pass(60);
+        mail_logo(a.seat(), &p, &good);
+        let tell = |a: &mut Dao, by: usize, size: u64| {
+            let (me, rec) = (a.d.seats[by].0.member(), sized_image(a, by, &p, &c2, &sha, size));
+            hand(a.seat(), &me, &rec);
+        };
+        (1..3).for_each(|by| tell(&mut a, by, size));
+        a.pass(60);
+        let sizes = |a: &Dao| -> Vec<u64> {
+            let o = a.d.seats[0].0.dip.ext.open.as_ref().expect("open");
+            logos(o.shelf.root(&hash_of(&beside_root(&p.peer))).expect("held")).map(|l| l.file.size).collect()
+        };
+        assert_eq!(sizes(&a), [size; 3]);
+        (3..20).for_each(|n| tell(&mut a, goes, n));
+        a.pass(10);
+        assert_eq!(sizes(&a).iter().filter(|n| **n == size).count(), 2);
+        let series = molt_core::MessageId(ext_file_series(&ext_files_key(&hash_of(&c2.digest())), &hash_of(&sha), size));
+        let asker = a.d.seats[1].0.member();
+        assert!(a.seat().serve_ext_files(&asker, series, &[(0, 0)]), "{goes}");
+        assert_eq!(shown(a.seat(), &p.peer).as_ref(), Some(&good));
+    }
+}
+
+/// What did not go out is no word said: it is said again, less often each time,
+/// and then no more.
+#[test]
+fn a_word_that_did_not_go_out_is_said_again() {
+    use molt_daokey::seal::Enclosure;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let good = picture(64, image::ImageFormat::Png);
+    let has_logo = |p: &super::post::Parcel| p.envelopes.iter().any(|e| matches!(Enclosure::decode(e), Ok(Enclosure::Logo(_))));
+    let (mut a, mut b) = with_files();
+    vote_image(&mut a, &good);
+    a.d.all(|st| st.dip.post.beside.lost = 3);
+    a.seat().cmd_diplomacy_profile("Ada".into(), String::new(), Some(true)).expect("put up");
+    let put = a.seat().proposals.values().find(|p| p.payload["op"] == "profile" && p.payload["logo"] == true).expect("a card").payload.clone();
+    a.decide(put);
+    a.aside.clear();
+    a.pass_by(120, 20, 2);
+    assert!(!a.aside.iter().any(has_logo), "lost");
+    a.pass_by(1_800, 20, 2);
+    assert_eq!(a.aside.iter().filter(|p| has_logo(p)).count(), 1);
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    let peer = super::message_tests::peer(&mut b);
+    assert!(b.d.seats.iter().any(|(st, _)| shown(st, &peer).as_ref() == Some(&good)));
 }

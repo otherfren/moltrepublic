@@ -12,6 +12,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = { version = "1", features = ["raw_value"] }
+# as in the main workspace
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 molt-core = { path = "../crates/molt-core" }
 molt-net = { path = "../crates/molt-net" }
 molt-storage = { path = "../crates/molt-storage" }
@@ -40,6 +42,13 @@ bench = false
 [[bin]]
 name = "mls"
 path = "fuzz_targets/mls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "logo"
+path = "fuzz_targets/logo.rs"
 test = false
 doc = false
 bench = false

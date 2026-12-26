@@ -406,7 +406,7 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
 impl Wanted {
     /// The series it travels as.
     pub(super) fn series(&self) -> MessageId {
-        MessageId(molt_net::file_plane::ext_file_series(&self.key, &hash_of(&self.id.sha256)))
+        MessageId(molt_net::file_plane::ext_file_series(&self.key, &hash_of(&self.id.sha256), self.id.size))
     }
 
     fn job(&self, book: Book, ranges: Vec<(u32, u32)>) -> PublishJob {
@@ -442,6 +442,10 @@ impl State {
             }
         }
         let (moved, done, new) = book.mail_news(clock);
+        if let Some(spoiled) = book.mail.spoiled_news(clock, self.presence_now()) {
+            o.shelf.meta.spoiled = spoiled;
+            o.shelf.touch();
+        }
         o.changed |= moved;
         o.touched.extend(done);
         self.ext_files_hand_on(o, new, clock);
