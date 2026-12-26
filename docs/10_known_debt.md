@@ -46,7 +46,7 @@ neither dropping the check nor letting others speak for the member will do.
 It draws no colour font, so with `[ui] renderer = "software"` (or as the
 fallback without OpenGL) these places, where a glyph is the only visible
 sign, show nothing: discuss and rescue in the table of decided votes, save
-image, adopt relay, delete workspace; the relay choice; the vote per
+image, adopt relay, delete a tag; the relay choice; the vote per
 member; chat reactions and the chat's send and emoji buttons; the task
 marks. Fix direction: `EmojiIcon` (`icons.slint`), as in the navigation and
 the pane titles; `AppButton.emoji` covers most of them.
