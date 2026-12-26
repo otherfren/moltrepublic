@@ -777,3 +777,30 @@ fn a_file_name_is_fit_for_a_disk() {
     let endless = clean_file_name(&"a.".repeat(400));
     assert!(!endless.is_empty() && endless.len() <= FILE_NAME_MAX);
 }
+
+/// A seat set back to an older copy may sign a mark that names less under a
+/// number it used before. Such a mark tells no end, so the one before stays.
+#[test]
+fn of_two_marks_with_one_number_the_one_that_says_more_wins() {
+    let names = |k: usize, c: &str| (0..k).map(|n| if n == 0 { h("11") } else { h(c) }).collect::<Vec<_>>();
+    let ends = [
+        None,
+        Some(Closed { kind: ClosedKind::Answer, at: 0 }),
+        Some(Closed { kind: ClosedKind::Sent, at: 1 }),
+        Some(Closed { kind: ClosedKind::Withdrawn, at: u64::MAX }),
+    ];
+    let of = |k: usize, c: &str, closed: Option<Closed>| Mark { released: names(k, c), closed, ..mark() };
+    for less in 0..=64 {
+        let early = of(less, "ff", None);
+        for more in less..=64 {
+            for end in ends {
+                let before = of(more, if more == less { "ff" } else { "00" }, end);
+                assert!(!early.beats(&before), "{less} {more} {end:?}");
+                assert_eq!(before.beats(&early), before != early, "{less} {more} {end:?}");
+            }
+        }
+        for end in ends.into_iter().skip(1) {
+            assert!(of(0, "00", end).beats(&early), "any end goes above {less} without one");
+        }
+    }
+}

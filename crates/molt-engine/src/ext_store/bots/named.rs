@@ -199,9 +199,14 @@ impl State {
         }
         let id = hash_of(&m.request);
         let written = |h: &BotRecord| if let BotRecord::Reply(r) = h { Some(r.at) } else { None };
+        let here = o.shelf.root(&id).is_some();
         let at = o.shelf.root(&id).and_then(|e| e.records().find_map(|h| written(&h.rec))).unwrap_or(now);
         let all = o.shelf.meta.choices.get_or_insert_with(Choices::default);
         let c = all.of.entry(hex::encode(id)).or_insert(Choice { at, ..Choice::default() });
+        if c.over && c.lost && !here {
+            // delivered and gone: its names were dropped, and it takes no other
+            return;
+        }
         let was = c.clone();
         c.hear(&m.released);
         if *c != was {

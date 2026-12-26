@@ -596,6 +596,28 @@ fn a_seat_signs_nothing_before_it_compared() {
     assert_eq!(t.mark_of("a", "c", &id), t.mark_of("c", "c", &id));
 }
 
+/// The list and the mark are two writes. A seat that stopped between them says
+/// what its list names before it compared, and of an end only after that.
+#[test]
+fn a_mark_before_the_comparison_tells_no_end() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let now = t.w.now;
+    let first = said(&b, &id, now, begun(2));
+    t.put("c", vec![first.clone(), said(&b, &id, now + 1, Step::Cancelled)]).expect("kept");
+    assert!(t.vouches("c", "c", &id).is_empty(), "no mark yet");
+    t.crash("c", true);
+    t.up("c");
+    t.live(70);
+    let of = |t: &mut Town| if let BotRecord::Mark(m) = t.mark_of("c", "c", &id) { (m.released, m.closed.is_some()) } else { panic!("a mark") };
+    assert!(!t.open("c").met && t.life("c", &id).expect("here").closed.is_some());
+    assert_eq!(of(&mut t), (vec![name_of(&first)], false));
+    t.up("abc");
+    t.while_away(1_000);
+    assert_eq!(of(&mut t), (vec![name_of(&first)], true));
+}
+
 /// An older copy of the folder has a mark with a higher number, or let the
 /// reply go. The mark the seat signed before comes back: it names nothing else.
 #[test]
@@ -1070,11 +1092,19 @@ fn a_seat_away_does_not_fill_the_lists() {
     b.deliver(&mut t, "b", &id, 2).expect("two are enough");
     t.live(62);
     assert!(t.list("c").has(&id));
+    let own = t.mark_of("b", "c", &id);
     t.w.now += RETENTION;
     t.live(200);
     assert_eq!(t.life("c", &id), None, "deleted");
     assert!(t.list("c").has(&id), "it could still begin");
     assert_eq!(t.list("c").names(&id).count(), 0, "a bare name");
+    // its own word on it, however often it comes, writes nothing
+    t.crash("c", true);
+    t.live(100);
+    let now = t.w.now;
+    assert_eq!(t.w.st("c").with_ext::<Bots, _>(|st, o| st.ext_write(o, now)), Some(true));
+    t.send("b", "c", &[own]);
+    assert!(!t.open("c").shelf.dirty() && t.list("c").names(&id).count() == 0);
     t.w.now = at + 30 * DAY + RETENTION;
     t.live(200);
     for name in ["b", "c"] {
