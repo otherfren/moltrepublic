@@ -7,7 +7,8 @@ use molt_core::consulate::bots::{Closes, Reply as ReplyVote};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
 use molt_core::ext_store::bots::{
-    content_that_counts, customer_root, BotRecord, BotSecret, Hold, ListPart, Note, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
+    content_that_counts, customer_root, majority, BotRecord, BotSecret, Hold, ListPart, Note, ReplyText, HOLD_MAX_SECS,
+    LIST_PART_BYTES,
 };
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
@@ -16,7 +17,7 @@ use serde_json::Value;
 
 use super::{contents, hash_of, Bots};
 use crate::consulate::members::salt;
-use crate::ext_store::NotPut;
+use crate::ext_store::{NotPut, Open};
 use crate::State;
 
 fn refused(r: ConsulateRefusal) -> MoltError {
@@ -38,7 +39,7 @@ fn not_kept(why: NotPut) -> MoltError {
 
 impl State {
     pub(crate) fn desk(&self) -> Result<&molt_storage::SigningKey, MoltError> {
-        if !self.bots_open().is_some_and(|o| o.shelf.meta.synced) {
+        if !self.bots_open().is_some_and(Open::is_current) {
             return Err(refused(ConsulateRefusal::StoreBehind));
         }
         self.identity_sk.as_ref().ok_or_else(|| MoltError::CannotSign("no signing key on this seat".into()))
@@ -115,7 +116,8 @@ impl State {
 
     /// Writes a reply and puts it to the vote. An event with contents that
     /// contradict each other needs the digest of the one that counts. What was
-    /// already sent on one of the events is named by itself.
+    /// already sent on one of the events is named by itself. A majority of the
+    /// seats has to let it go out: each needs its list named in it.
     pub(crate) fn bots_answer(
         &mut self,
         customer: &str,
@@ -139,6 +141,10 @@ impl State {
         }
         let names: Vec<&str> = closes.iter().map(|c| c.event.as_str()).collect();
         let after = self.begun_before(o, &f, customer, &names);
+        let lists = self.bots_lists(o);
+        if lists.len() < majority(f.seats.len()) {
+            return Err(refused(ConsulateRefusal::StoreBehind));
+        }
         let rid = self.republic_id();
         let mut r = ReplyText {
             version: String::new(),
@@ -152,6 +158,7 @@ impl State {
             files: Vec::new(),
             by: self.member(),
             at: f.now,
+            lists,
             sig: String::new(),
         };
         r.version = r.derived_version(&rid);
@@ -218,7 +225,7 @@ impl State {
     /// Closes the open cards on what has its end, and opens them again when
     /// that end was displaced. Whether one changed.
     pub(super) fn settle_bot_cards(&mut self) -> bool {
-        let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return false };
+        let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return false };
         let now = self.presence_now();
         let ended = |id: &str| {
             let id = hash_of(id);

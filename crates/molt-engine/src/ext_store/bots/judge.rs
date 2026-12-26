@@ -12,7 +12,7 @@ use molt_storage::identity_sign;
 
 use super::super::consulate::{CARDLESS_SECS, LATE_SECS};
 use super::ground::Facts;
-use super::{delivery_of, hash_of, intakes, is_off, kind_of, marks, reports, whose, Bots, End, Kind, Life, Proof};
+use super::{delivery_of, drafts, hash_of, intakes, is_off, kind_of, marks, reports, whose, Bots, End, Kind, Life, Proof};
 use crate::ext_store::shelf::{Slot, StoreRecord, Tomb};
 use crate::ext_store::Open;
 use crate::State;
@@ -205,6 +205,8 @@ impl State {
                 let named = self.lists_named().contains(&name);
                 (!named && f.now >= life.since.saturating_add(CARDLESS_SECS), End::List)
             }
+            // as long as the store
+            Kind::Memory => return,
             Kind::Redemption => (f.now >= life.since.saturating_add(REDEMPTION_SECS), End::Redemption),
         };
         let waits = gone && !self.texts_may_go(e);
@@ -285,24 +287,34 @@ impl State {
     /// Signs this seat's mark anew when it says something else than before.
     fn bots_mark(&self, o: &mut Open<Bots>, f: &Facts, id: &Hash) {
         let (Some(e), Some(sk)) = (o.shelf.root(id), self.identity_sk.as_ref()) else { return };
-        if !o.shelf.meta.synced {
-            return;
-        }
         let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
         let old = marks(&recs).find(|m| m.by == f.me);
         let named = old.map(|m| m.released.clone()).unwrap_or_default();
         let held: BTreeSet<String> = reports(&recs).map(report_name).collect();
         let names = o.shelf.meta.choices.as_ref().map(|c| c.list(&hex::encode(id), &held)).unwrap_or_default();
-        // what it said once it said for good
-        let names = if names.len() < named.len() { named.clone() } else { names };
+        if names.len() < named.len() {
+            // what it said it said for good, and it signs for what is here
+            return;
+        }
+        let synced = o.shelf.meta.synced;
+        if !synced && (names.is_empty() || !self.bots_knows_list(o, &recs)) {
+            // an older mark of its own may still come
+            return;
+        }
         let more = names != named;
+        let sure = o.met || drafts(&recs).next().is_none();
+        if !sure && !more {
+            // it would pass by a later one of its own at the others; what its
+            // list names holds whatever they have
+            return;
+        }
         let mut mark = Mark {
             request: hex::encode(id),
             by: f.me.clone(),
             n: old.map_or(0, |m| m.n),
             stored: true,
             ack: false,
-            closed: e.life.closed.filter(|_| e.life.told),
+            closed: e.life.closed.filter(|_| synced && sure && e.life.told),
             released: names,
             sig: old.map(|m| m.sig.clone()).unwrap_or_default(),
         };

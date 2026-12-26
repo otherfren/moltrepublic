@@ -21,7 +21,7 @@ pub(crate) struct Waits {
 impl State {
     /// The longest waiting first.
     pub(crate) fn bots_waiting_for_seats(&self) -> Vec<Waits> {
-        let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return Vec::new() };
+        let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return Vec::new() };
         let f = self.bots_facts(0, Default::default(), self.presence_now());
         let waits = |e: &super::Entry| {
             let (recs, _) = self.bots_fitting(&f, o, e);

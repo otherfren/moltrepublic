@@ -28,6 +28,9 @@ struct Town {
     machine: Machinery,
     /// The seat whose chain the helpers below read.
     lead: usize,
+    /// How many events the seats told each other: a hole in their numbers
+    /// would be waited for.
+    told: u64,
 }
 
 fn val(op: ConsulateOp) -> Value {
@@ -70,10 +73,14 @@ impl Town {
     }
 
     fn cold() -> Self {
+        Self::cold_of(&ABC, 2)
+    }
+
+    fn cold_of(names: &[&str], m: u8) -> Self {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let guard = rt.enter();
-        let mut b = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
-        let signers = &ABC[..2];
+        let mut b = Builder::new_with_features(names, m, &[BLOCK_V2_FEATURE], false);
+        let signers = &names[..m.into()];
         b.commit_org(1, "set_features", CONSULATE_FEATURE, signers);
         b.commit_org(2, "set_features", CONSULATE_BOTS_FEATURE, signers);
         let key = ConsulateKey::draw().expect("random");
@@ -91,11 +98,12 @@ impl Town {
             past: vec![],
         };
         b.commit(applied(4, val(ConsulateOp::BotSet(bot))), signers);
-        let seats = ABC.iter().map(|n| World::seat(&b, n, &ABC)).collect();
+        let seats = names.iter().map(|n| World::seat(&b, n, names)).collect();
         drop(guard);
-        let mut t = Self { w: World { b, seats, key, now: T0, log: Vec::new(), next: 100, _rt: rt }, machine, lead: 0 };
+        let mut t = Self { w: World { b, seats, key, now: T0, log: Vec::new(), next: 100, _rt: rt }, machine, lead: 0, told: 0 };
         for s in &mut t.w.seats {
             s.st.ext_bots.sent = Some(Vec::new());
+            s.st.replica.as_mut().expect("a replica").rule_m = m;
         }
         t.admit(1);
         t
@@ -139,6 +147,7 @@ impl Town {
         for s in self.w.seats.iter_mut().filter(|s| s.up) {
             // the note a deletion waits for
             s.st.check_settle(true);
+            let now = now.saturating_add_signed(s.ahead);
             s.st.ext_tick(now);
             s.st.bots_tick(now);
             s.st.ext_send(now);
@@ -277,6 +286,7 @@ impl Town {
             files: vec![],
             by: by.into(),
             at: self.w.now,
+            lists: self.w.seats.iter().find(|s| s.name == by).and_then(|s| s.st.bots_open().map(|o| s.st.bots_lists(o))).unwrap_or_default(),
             sig: String::new(),
         };
         r.version = r.derived_version(&self.w.rid());

@@ -153,6 +153,24 @@ pub struct ReplyText {
     pub by: MemberId,
     /// Its clock, unix seconds.
     pub at: u64,
+    /// Of each seat the list of choices the writer knew, [`Memory::list`]: a
+    /// seat whose list is another one may have forgotten what it named.
+    pub lists: BTreeMap<MemberId, String>,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// Which list of its choices a seat has now. One is drawn at random with each
+/// new list, so nothing written before can name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Memory {
+    /// The seat.
+    pub by: MemberId,
+    /// 16 random bytes, 32 hex.
+    pub list: String,
+    /// The highest counts; a new list goes above those the seat hears of.
+    pub n: u64,
     /// The seat's signature.
     pub sig: String,
 }
@@ -204,6 +222,8 @@ pub enum BotRecord {
     Mark(Mark),
     /// A piece of a list of customers to take over.
     List(ListPart),
+    /// Which list of its choices a seat has.
+    Memory(Memory),
 }
 
 fn root(tag: &str, fields: &[&str]) -> String {
@@ -234,6 +254,12 @@ pub fn redemption_root(bot: &str, op: &str) -> String {
 #[must_use]
 pub fn list_root(bot: &str, digest: &str) -> String {
     root("molt-ext-customer-list-v1", &[bot, digest])
+}
+
+/// Where it lies which list of choices a seat has.
+#[must_use]
+pub fn memory_root(seat: &str) -> String {
+    root("molt-ext-memory-v1", &[seat])
 }
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -287,6 +313,17 @@ impl ListPart {
             return Err(format!("json: 1 to {LIST_PART_BYTES} bytes"));
         }
         seat_ok("by", &self.by, &self.sig)
+    }
+}
+
+impl Memory {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-seat-memory-v1");
+        put_all(&mut out, &[rid, &self.by, &self.list]);
+        put_u64(&mut out, self.n);
+        out
     }
 }
 
@@ -360,11 +397,15 @@ impl ReplyText {
     /// The version id its fields give.
     #[must_use]
     pub fn derived_version(&self, rid: &str) -> String {
-        let mut out = tagged("molt-ext-reply-v1");
+        let mut out = tagged("molt-ext-reply-v2");
         put_all(&mut out, &[rid, &self.bot, &self.customer]);
         put_u32(&mut out, self.gen);
         put_closes(&mut out, &self.closes);
         put_all(&mut out, &[&self.salt, &content_digest(self.text.as_ref(), None, &self.files)]);
+        // seats go by both: one version, one time, the same lists
+        put_u64(&mut out, self.at);
+        put_u32(&mut out, u32::try_from(self.lists.len()).unwrap_or(u32::MAX));
+        self.lists.iter().for_each(|(seat, list)| put_all(&mut out, &[seat, list]));
         sha256_hex(&out)
     }
 
@@ -437,6 +478,7 @@ impl BotRecord {
             Self::Report(r) => r.said.action.clone(),
             Self::Mark(m) => m.request.clone(),
             Self::List(l) => list_root(&l.bot, &l.digest),
+            Self::Memory(m) => memory_root(&m.by),
         }
     }
 
@@ -485,6 +527,7 @@ impl BotRecord {
                 hex_ok("salt", &r.salt, 64)?;
                 seat_ok("by", &r.by, &r.sig)?;
                 parts_ok(r.text.as_ref(), None, &r.files)?;
+                r.lists.values().try_for_each(|l| hex_ok("lists", l, 32))?;
                 if r.version != r.derived_version(rid) {
                     return Err("version: does not match the content".to_string());
                 }
@@ -496,6 +539,10 @@ impl BotRecord {
             Self::Intake(i) => super::ExtRecord::Intake(i.clone()).check(rid)?,
             Self::Mark(m) => super::ExtRecord::Mark(m.clone()).check(rid)?,
             Self::List(l) => l.check()?,
+            Self::Memory(m) => {
+                hex_ok("list", &m.list, 32)?;
+                seat_ok("by", &m.by, &m.sig)?;
+            }
         }
         if self.to_bytes().len() > RECORD_MAX {
             return Err(format!("record: at most {RECORD_MAX} bytes"));
@@ -525,6 +572,7 @@ impl BotRecord {
             (Self::Report(a), Self::Report(b)) => (a.said.at, &a.pk, &a.sig) < (b.said.at, &b.pk, &b.sig),
             (Self::Mark(a), Self::Mark(b)) => a.beats(b),
             (Self::List(a), Self::List(b)) => a.sig < b.sig,
+            (Self::Memory(a), Self::Memory(b)) => (a.n, &a.list, &a.sig) > (b.n, &b.list, &b.sig),
             _ => false,
         }
     }

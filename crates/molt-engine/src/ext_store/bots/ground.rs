@@ -307,11 +307,6 @@ impl State {
         *f.fire.get_or_init(|| self.fire_height())
     }
 
-    /// The height of the block of `pid`, where the chain still has it.
-    pub(super) fn bots_height(&self, f: &Facts, pid: u64) -> Option<u64> {
-        if let AppliedAt::Held(h) = self.bots_applied(f, pid) { Some(h) } else { None }
-    }
-
     /// Nothing displaces the block of `pid` any more.
     pub(super) fn bots_fixed(&self, f: &Facts, pid: u64) -> bool {
         match self.bots_applied(f, pid) {
@@ -415,7 +410,7 @@ impl State {
             BotRecord::Report(r) => yes(g.hears(r)),
             BotRecord::List(l) if g.has_ended(&l.bot) => Fit::Never("bot ended"),
             BotRecord::List(l) => yes(g.bots.contains_key(&l.bot)),
-            BotRecord::Mark(_) => Fit::Yes,
+            BotRecord::Mark(_) | BotRecord::Memory(_) => Fit::Yes,
         }
     }
 
@@ -433,7 +428,7 @@ impl State {
         (fitting, never)
     }
 
-    pub(super) fn bots_open(&self) -> Option<&Open<Bots>> {
+    pub(in crate::ext_store) fn bots_open(&self) -> Option<&Open<Bots>> {
         Bots::runtime(self).open.as_deref()
     }
 }

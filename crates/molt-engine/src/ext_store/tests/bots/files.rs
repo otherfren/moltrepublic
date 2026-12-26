@@ -290,6 +290,8 @@ fn a_replys_file_goes_out_with_it() {
     t.up("a");
     b.report(t.st("a"), &r.version, begun(2)).expect("begun");
     assert_eq!((refused(&mut t, &sha), goes_on(&mut t)), (409, true));
+    t.up("ab");
     t.change(1, CustomerState::Blocked);
+    t.up("a");
     assert_eq!((refused(&mut t, &sha), goes_on(&mut t)), (409, false));
 }

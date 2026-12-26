@@ -45,7 +45,7 @@ pub(crate) use self::sign::On;
 use self::ground::Facts;
 use super::files::Attached;
 use super::consulate::{intake_cost, mark_cost, preview};
-use super::shelf::{hash_of, json_len, RootEntry, RootLife, Slot, StoreRecord, Tomb, PARTNER};
+use super::shelf::{hash_of, json_len, RootEntry, RootLife, Room, Slot, StoreRecord, Tomb, PARTNER};
 use super::{ExtRuntime, Open, Rules, Verdict};
 use crate::State;
 
@@ -77,6 +77,7 @@ const INTAKE_KIND: u8 = 7;
 const MARK_KIND: u8 = 8;
 const REPORT_KIND: u8 = 9;
 const LIST_KIND: u8 = 10;
+const MEMORY_KIND: u8 = 11;
 
 /// Who pays for what a bridge brings in: no seat has such a name, and the
 /// rule between the seats holds between the bots.
@@ -114,6 +115,7 @@ impl StoreRecord for BotRecord {
             Self::Intake(i) => Slot(INTAKE_KIND, i.via.clone()),
             Self::Mark(m) => Slot(MARK_KIND, m.by.clone()),
             Self::List(l) => Slot(LIST_KIND, format!("{:02} {}", l.part, l.by)),
+            Self::Memory(_) => Slot(MEMORY_KIND, String::new()),
             Self::Report(r) => {
                 let (step, part) = step_of(&r.said.step);
                 Slot(REPORT_KIND, format!("{step} {part:05} {}", report_name(r)))
@@ -147,6 +149,7 @@ impl StoreRecord for BotRecord {
             Self::Intake(i) => Some(&i.via),
             Self::Mark(m) => Some(&m.by),
             Self::List(l) => Some(&l.by),
+            Self::Memory(m) => Some(&m.by),
         }
     }
 
@@ -164,6 +167,11 @@ impl StoreRecord for BotRecord {
             Self::Mark(m) => mark_cost(json_len(&m.by)),
             _ => 0,
         }
+    }
+
+    fn room(&self, _payer: &str) -> Room {
+        // without it no seat could tell what it may name
+        if matches!(self, Self::Memory(_)) { Room::Free } else { Room::All }
     }
 
     fn attached<'a>(&'a self, _group: &'a str) -> Option<Attached<'a>> {
@@ -282,6 +290,7 @@ enum Kind {
     Bot,
     Redemption,
     List,
+    Memory,
 }
 
 /// The records of a root the chain vouches for now.
@@ -295,6 +304,7 @@ fn kind_of(recs: &[&BotRecord]) -> Option<Kind> {
         BotRecord::Secret(_) => Some(Kind::Bot),
         BotRecord::Redemption(_) => Some(Kind::Redemption),
         BotRecord::List(_) => Some(Kind::List),
+        BotRecord::Memory(_) => Some(Kind::Memory),
         BotRecord::Intake(_) | BotRecord::Report(_) | BotRecord::Mark(_) => None,
     })?;
     // nobody vouches for having received it
@@ -416,22 +426,25 @@ impl Rules for Bots {
         (rec.is_a_clients() || matches!(rec, BotRecord::Reply(_))) && o.shelf.root(&StoreRecord::root(rec)).is_none()
     }
 
+    fn begins(st: &State, o: &mut Open<Self>) {
+        st.bots_list_begins(o);
+    }
+
     /// Who came back, or never went, is taken in again.
-    fn swept(st: &State, o: &mut Open<Self>, now: u64) {
-        let is_level = st.ext_is_level(o);
-        let was = std::mem::replace(&mut o.level, is_level);
-        if o.level && !was {
-            o.unsure = o.sync.given_up();
+    fn swept(st: &State, o: &mut Open<Self>, now: u64, all: bool) {
+        let was = o.met;
+        o.met = st.ext_has_met(o);
+        o.level = st.ext_is_level(o);
+        let fetched = o.note_fetching();
+        if o.met && !was || fetched {
             // it may choose now
             o.swept_at = 0;
         }
-        let Open { unsure, sync, .. } = o;
-        unsure.retain(|id| sync.differs(id));
         st.bots_release_beat(o, now);
-        if o.swept_at != now {
+        if !all {
             return;
         }
-        st.bots_choices_beat(o, &st.bots_facts(0, Default::default(), now));
+        st.bots_choices_beat(o, now);
         let group = &st.chain.consulate.group;
         let lists = st.lists_named();
         let back = |t: &Tomb<End>| match t.kind {

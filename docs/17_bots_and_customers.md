@@ -92,6 +92,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 | `event` | machine key | a message or edit; stands where a request stands: lists, votes, pre-check | as a request |
 | `report` | machine key | see Delivery | with the reply, whose period begins at its end |
 | `hold` | member | customer, rev, begin, end, state; "off" is final | as long as that rev |
+| `memory` | member | the id of the list of what this seat named, and a number; highest number wins | as long as the store |
 
 - **Event id** = `SHA-256(tag, bot, context id, gen, provider event id)`, the same at every door and after a change of the
   machine. Telegram: `m:<message id>`, `e:<message id>:<edit date>:<update id>`. **An event says only what the
@@ -297,24 +298,39 @@ one bridge got leave for, the other hears of or gets no leave. The last result, 
 `begun` alone is not enough: a bridge that sent two parts and got only the door to hear of the first would leave a doubt about part 1 where it is
 about part 2, and the operator's word on part 1 would send part 2 twice.
 
-**Records: none new, no signed layout changes.** A seat's `mark` on a reply has a signed list of up to 64 ids, always empty in this book so far.
+**Records: one new (`memory`), and the version id of a reply covers two more fields.** A seat's `mark` on a reply has a signed list of up to 64 ids, always empty in this book so far.
 It now names the reports the seat vouches for: the `begun`, then part by part the results. Seats of a build before this
 ignore the list, and no such build runs bots.
 - For `begun` and for each part's result a seat names **the first it holds, for good**, also when a block goes or another report comes.
 - **A list of its own** (`bots/named.rs`) keeps what this seat named of each reply, apart from the reply's records. It is written in the same write as
   the report that caused a choice, and the marks are made from it alone; a mark leaves once it is on disk. A reply set aside, deleted or brought back changes nothing in it.
 - **A mark names only reports that lie in the store as it is signed.** What the list names and the store lacks stays in the list until it is back. A
-  chosen report makes no way for others, marked or not. No mark says less than the one before.
+  chosen report makes no way for others, marked or not. No mark says less than the one before: a seat that has its own mark back and not the
+  reports it names keeps that mark as it is, and signs the next one once they are here.
 - **A named report that is not here is waited for:** the door counts the names, hands nothing out before the report came, and says `seats`. Only
   one that is here from a machine the chain does not have is a contradiction.
-- **An entry goes** once the reply is gone here, the chain's group has forgotten it, and no block can decide it at that height again: its block is
-  final, or a final block has that height and 400 days, a tombstone's time, went by. A new decision after that has another height, and seats sign none past the reply's `until`.
-  A draft that comes back later is decided by nothing the group knows, so nothing is chosen for it. An entry whose block this seat never saw stays.
-- **A reply decided when the list began** gets an entry that names nothing, for good: a branch that decides it again higher up opens no second choice.
-  One already in the list keeps what it says at whatever height it is decided.
+- **Each list has an id**, 16 random bytes drawn when the list is made: with the store, or after that was lost, damaged or deleted. Each draft carries the
+  ids its writer knew, one per seat of the roster (`lists`), and they go into the version id (`molt-ext-reply-v2`), so the vote fixes them.
+- **Of a reply that is not in its list a seat names something only if the draft carries the id of its present list.** Nobody can write down an id before it
+  is drawn. So such a draft is younger than the list, and the seat forgot nothing of it. No clock and no order of arrival is asked.
+- **A seat tells its id in a record of its own** (`memory`: the seat, the id, a number `n`). The highest `n` counts, of two alike the higher id: that
+  is the same one at every seat. Where an older list of its own wins by that, a seat puts the present one above it with the next number; one that loses is dropped.
+  The record is kept as long as the store. Nobody pays for it, and a full store takes it.
+- **`bots_answer` refuses** (`waiting for the other members' data`) while the writer knows the ids of fewer than a majority: such a reply could never go out.
+- **A draft that names a seat's older list, or none of it,** is not named by that seat. The others can still make a majority; where they
+  cannot, a person ends the reply and it is written anew.
+- **An entry goes** once the reply is gone here and its writing time `at` + 30 days + the retention period have passed. `floor`, one number of the list, rises to
+  that `at`, and nothing written up to it is taken in anew. `at` is part of the version too, so a wrong clock can delay a reply and never opens a second choice.
+  Seats that are away hold nothing up. Of a delivered reply that is gone only the bare entry stays until then.
+- **Before a new choice** the seat compared its store in this run with as many others as the door asks for (`n - m`): its folder may be an older copy, whose
+  list has the same id. It need not have caught up for good (`synced`), which one seat away for good can prevent. Until it has, its marks say nothing of an end.
+- **Before that comparison a seat signs on a reply only what its list already names and its mark does not:** that holds whatever the others have. A mark
+  that says less, or tells an end, would take the place of a later one of its own.
+- **Writing, voting, admitting customers and what the members see as open** need no more than either of the two: caught up once, or compared in this run. An
+  admission needs the comparison in every case. Only the door for a bridge asks for both.
+- **Why a seat names nothing** (`bots_why_here`): `memory_lost` (it may have named something before), `full`.
 - **The list has room** for 3 MB, some thousand replies. When it is full it drops nothing: replies not in it are named by this seat no more (the log says
   `bots_choices=full`), and those in it go on. Its own mark a seat always hears.
-- **A restored republic** has no bots' store, as an export leaves it out: its list begins at the head it catches up to.
 - A seat's newest mark replaces the one before, so a reply keeps one per seat; an older one replaces none, set aside or not.
 - `begun` is the same only with the same machine, parts **and time** (`report_name`). So two copies of one bridge are told apart,
   and one that lost its disk does not take the old `begun` for its own.
@@ -322,15 +338,22 @@ ignore the list, and no such build runs bots.
   `contradicts`; seats that split evenly never agree, and the reply is ended by a report and voted on anew.
 - Where the seats that named another leave no majority, the stop is `contradicts` for a `begun` and `uncertain` for a result: only a reported end
   settles it, and it frees the customer's later replies. So it is where a branch takes the machine away whose word on a part they named.
-- **A seat set back to an older copy** names nothing new before it compared its store in this run, so its own later marks come back first. Nor does it for a
-  reply that was asked for in vain, as long as a peer lists it differently.
-- **A seat that lost its list** names nothing for a reply whose block is not above the head it had when it was level again: it may
-  have named another before. It stores and shows them all the same.
-- **A mark of its own that names what the list does not know** says the seat lost its memory of this reply. It keeps what the mark says and names nothing more of
+- **A seat set back to an older copy** names nothing new before it compared its store in this run. After that it names nothing of a reply that a
+  seat's first listing had in another state, as long as that is still being fetched. Once it was asked for in vain, it goes on; how often that is is the same
+  for the comparison and for this.
+- **A mark of its own that names what the list does not know** says the seat lost its memory of this reply. Each one that arrives is heard, also one with a
+  lower number than the present mark, and one on a reply that is not here. It keeps what the mark says and names nothing more of
   it, neither a beginning nor a result. If a majority needs that seat, the reply waits until a person ends it.
 - **Which block decided a reply** is read from the group and, once 256 newer ones pushed it out there, from the block itself. When a checkpoint took
   that too, every door says `displaced`, also one that saw the decision: a person ends the reply. It is long past its `until` by then.
 - **A seat that deleted a reply without knowing of its beginning** asks for it again while a peer still lists it. Until then it holds nothing up.
+
+**Limits, by design:**
+- **`m` below a majority** (2-of-5): a door asks for `n - m` others before it serves. With three of five seats up each has two, so no door opens although a
+  majority is up. A fourth seat ends that.
+- **A rebuilt seat beside one that is away for good** (2-of-3): it names what is new, so replies go out, but it never catches up. Its own door stays
+  shut (`not_synced`) until the seat that is away comes back.
+- **A bridge at that seat has to be moved to another** (its address in the bridge's configuration): waiting does not open the door.
 
 **Answers of the door.** What is told is stored as before. The answer, and the action itself, name the stop
 `{"why": "seats", "have": 1, "need": 2}` until enough have it; stops that ask for more than patience (`ended`, `displaced`, `generation_over`,
@@ -360,12 +383,13 @@ API-key clients: no change.
 | Old and new bridge at once, at two sides of a split | At most one side has a majority. An even split: none, a person looks |
 | Two running copies of one bridge | Two times, so two `begun`: one gets leave |
 | A bridge restored from an older disk | Before `begun`: another time, not its own, nothing sent |
-| Seat restored without its memory | It names nothing for replies from before |
+| Seat restored without its memory | It names nothing for replies whose writer did not know its new list yet |
 | A branch comes and goes, the reply deleted meanwhile or not | Each seat names what its list says |
 | A seat stops between two writes | The report and the choice are one write; the mark follows from it |
 | **Still twice:** a disk copy taken between `begun` and the attempt runs again after the part left and before its result was told, or two copies begin in the same second | Only a new random id of each start in `begun` would close it: that changes what the bridge signs |
 | **Still twice:** two running copies of a machine that goes on from another's `begun`, as they tell none of their own | One part at most: the seats name one of the two results. A `begun` of its own would need an order between the two in every mark |
-| **Still twice:** a seat names two different ones on purpose, or its folder is copied back by hand (the restore through moltd takes no store with it), while the seats that know better cannot be heard | Two signatures prove the first |
+| **Still twice:** a seat names two different ones on purpose | Two signatures prove it |
+| **Still twice:** a seat's folder is copied back by hand from before it named a report (the restore through moltd takes no store with it), it compares with `n - m` others of which none hands over its later mark, and another report on the same step is there. Seats that have the mark are away then, or were asked for it in vain | The first of its own marks that arrives ends it: from then on it names nothing else of that reply |
 | **Still twice:** a door that lies to its bridge | The bridge does not check the marks itself |
 | **Still twice:** a person reports that a part in doubt did not arrive, and it did | In the new reply the DAO votes |
 | **Still twice:** the messenger took a part, its answer was lost and the program sent it again | The bridge never repeats by itself |

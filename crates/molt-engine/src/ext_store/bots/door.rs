@@ -403,7 +403,7 @@ impl State {
 
     /// The open events by id.
     pub(crate) fn bots_events_open(&self) -> BTreeMap<String, OpenEvent> {
-        let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return BTreeMap::new() };
+        let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return BTreeMap::new() };
         let open = o.shelf.roots().filter(|(_, e)| e.life.counts());
         let event = |e: &super::Entry| {
             let recs: Vec<&BotRecord> = e.records().filter(|h| !h.inert).map(|h| &h.rec).collect();
