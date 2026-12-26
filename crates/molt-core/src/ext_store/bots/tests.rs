@@ -58,12 +58,17 @@ fn hold(from: u64, until: u64, off: bool) -> Hold {
     Hold { customer: CUSTOMER.to_string(), rev: 3, from, until, off, by: "alice".into(), sig: sig() }
 }
 
+fn closes(event: &str) -> Closes {
+    Closes { event: h(event), digest: h("d1") }
+}
+
 fn reply() -> ReplyText {
     let mut r = ReplyText {
         version: String::new(),
         bot: BOT.to_string(),
         customer: CUSTOMER.to_string(),
         gen: 2,
+        closes: vec![closes("e1")],
         epoch: 5,
         salt: h("bb"),
         text: Some(x("one")),
@@ -140,6 +145,8 @@ fn a_seat_signs_every_field() {
     let r = reply();
     let mut want = ls(&["molt-ext-reply-text-v1", RID, &r.version, BOT, CUSTOMER]);
     want.extend(2u32.to_le_bytes());
+    want.extend(1u32.to_le_bytes());
+    want.extend(ls(&[&h("e1"), &h("d1")]));
     want.extend(5u32.to_le_bytes());
     want.extend(ls(&[&h("bb"), "one", ""]));
     want.extend(0u32.to_le_bytes());
@@ -153,6 +160,8 @@ fn an_id_covers_what_it_stands_for() {
     let r = reply();
     let others = [
         ReplyText { gen: 3, ..r.clone() },
+        ReplyText { closes: vec![], ..r.clone() },
+        ReplyText { closes: vec![closes("e2")], ..r.clone() },
         ReplyText { text: Some(x("two")), ..r.clone() },
         ReplyText { salt: h("bc"), ..r.clone() },
         ReplyText { customer: "00000000000000c1".into(), ..r.clone() },
@@ -239,7 +248,29 @@ fn a_delivery_goes_by_its_reports() {
     assert_eq!(state(&[Step::Expired, begun(1), accepted(0, "1")], 1), (S::Done, false));
     assert_eq!(state(&[Step::Cancelled], 1), (S::Cancelled, false));
     assert_eq!(state(&[begun(2), accepted(0, "1"), Step::CustomerLeft], 1), (S::CustomerLeft, false));
-    assert_eq!(state(&[Step::Done], 200), (S::Begun, false), "the rest is on its way");
+    assert_eq!(state(&[Step::Done], 200), (S::Done, false), "the rest is on its way");
+    for (end, is) in [(Step::Done, S::Done), (Step::Cancelled, S::Cancelled), (Step::Expired, S::Cancelled), (Step::CustomerLeft, S::CustomerLeft)] {
+        assert_eq!(state(&[begun(2), accepted(0, "1"), uncertain(1), end], 1), (is, false), "an end over a doubt");
+    }
+}
+
+/// Exactly the declared parts count; the doubt of a part outlives an end.
+#[test]
+fn a_part_nobody_declared_settles_nothing() {
+    use DeliveryState as S;
+    assert_eq!(state(&[begun(2), accepted(0, "1"), accepted(2, "3")], 1), (S::Begun, true));
+    assert_eq!(state(&[begun(1), accepted(0, "1"), uncertain(1)], 1), (S::Done, true));
+    let reports = [begun(2), accepted(0, "1"), uncertain(1), Step::Cancelled].map(|s| report(1, s));
+    let d = delivery(reports.iter());
+    assert!(matches!(d.results[&1], PartResult::Uncertain { .. }) && d.state(9, 1).is_ended());
+}
+
+/// An index holds the beginning of a note alone.
+#[test]
+fn of_two_notes_of_one_second_the_same_wins_everywhere() {
+    let note = |text: &str, s: &str| BotRecord::Note(Note { customer: CUSTOMER.into(), text: x(text), by: "alice".into(), at: 9, sig: h(s) + &h(s) });
+    let (one, two, cut) = (note("nnn one", "aa"), note("nnn two", "bb"), note("nnn…", "aa"));
+    assert!(two.beats(&one) && two.beats(&cut) && !one.beats(&two));
 }
 
 #[test]

@@ -98,6 +98,7 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
         C::AboutUnknown => "Bezug nicht gefunden".into(),
         C::TooManyDrafts => "zu viele offene Entwürfe".into(),
         C::Undelivered => "frühere Antworten nicht zugestellt".into(),
+        C::SentBefore => "nennt frühere Zustellung nicht".into(),
         C::StoreFull => "Speicher voll".into(),
         C::NotWritten => "nicht gespeichert".into(),
         C::Void(v) => match v {

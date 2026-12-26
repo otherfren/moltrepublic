@@ -1109,7 +1109,7 @@ impl State {
             Accepted::Summary { gen, rows, .. } => {
                 let news = o.sync.is_news(from, gen);
                 let (shelf, refused) = (&o.shelf, &o.refused);
-                let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
+                let held: BTreeSet<Hash> = shelf.rows().into_keys().collect();
                 let differs = o.sync.listing(from, (gen, rows), clock, &held, |id| mine::<B>(shelf, refused, id));
                 // an older one took the place of the one compared
                 match differs {
@@ -1133,10 +1133,8 @@ impl State {
                 let mut online: Vec<String> = self.roster().into_iter().filter(|m| self.member_online(m)).collect();
                 online.sort();
                 for id in &w.ids {
-                    if o.shelf.root(id).is_none() {
-                        continue;
-                    }
-                    let lacks: Vec<Hash> = o.held_of(id).filter(|h| !w.held.contains(h)).collect();
+                    let Some(root) = o.shelf.root(id) else { continue };
+                    let lacks: Vec<Hash> = root.listed().map(|h| h.hash).filter(|h| !w.held.contains(h)).collect();
                     o.sync.queue(from, *id, lacks, clock, &self.member(), &online);
                 }
             }

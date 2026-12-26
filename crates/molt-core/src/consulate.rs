@@ -422,6 +422,9 @@ pub enum ConsulateRefusal {
     /// has too many of them.
     #[error("earlier replies not delivered")]
     Undelivered,
+    /// It does not name a delivery that already began for one of its events.
+    #[error("names no earlier delivery")]
+    SentBefore,
     /// The store is full.
     #[error("store full")]
     StoreFull,

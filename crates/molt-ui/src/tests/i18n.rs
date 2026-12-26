@@ -278,6 +278,7 @@ fn consulate_refusals_render_in_german() {
         C::AboutUnknown,
         C::TooManyDrafts,
         C::Undelivered,
+        C::SentBefore,
         C::StoreFull,
         C::NotWritten,
     ];

@@ -1148,7 +1148,7 @@ impl State {
         let (request, key, version) = match consulate::check(payload) {
             Ok(ConsulateOp::Reply(r)) => return self.bots_reply_blocker(&r),
             Ok(ConsulateOp::Discard(d)) if !consulate::bots::bots_of_key(&self.chain.consulate.group, &d.key).is_empty() => {
-                return self.bots_event_blocker(&d.request, None);
+                return self.bots_event_blocker(&d.request, &super::bots::On::Key(&d.key));
             }
             Ok(ConsulateOp::Approach(v)) => (v.request, v.key, Some((Role::Approach, v.version))),
             Ok(ConsulateOp::Answer(v)) => (v.request, v.key, Some((Role::Answer, v.version))),

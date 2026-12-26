@@ -59,7 +59,8 @@ group pick entries by `op` and pass over the new ones. Without the feature no bl
 - **Entries no member signs:** a used or ended invitation stays as `invite_closed`, a part of an open import as `import_part`,
   and its 64 entries become one `customer_set` each. The first two in a block are refused as unknown operations.
 - **Size:** the largest group is about two thirds of what a served cut may carry (`the_largest_group_fits_a_served_cut`); with
-  512 replies it would not have fitted. A cut no seat could serve is neither proposed nor signed.
+  512 replies it would not have fitted. No seat proposes, signs or accepts under the lock a cut that nobody could serve. One it
+  has accepted already, or that the lock forces because others may have chosen it, stays: refusing it would hold the height for good.
 - **An admission** is a `customer_set` naming another invitation than the record before. Later sets carry the
   invitation on, so a used one is known as used for as long as the customer is.
 - **`gen`** rises with each return to `active`. Out of `ended` only an invitation leads back.
@@ -84,7 +85,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 
 | Record | Signed by | Holds | Kept |
 |---|---|---|---|
-| `bot_secret` | member | the context secret | as long as the bot |
+| `bot_secret` | member | the context secret | as long as the bot, then one retention period |
 | `contact` | machine key | customer, context, name, username, reachable yes or no; newest wins | while `active` or `blocked`, then one retention period |
 | `note` | member | description of a customer | with the contact |
 | `redemption` | machine key | operation id, invite, code, context | 30 days |
@@ -109,23 +110,36 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 
 - **A book of its own beside the Consulate's and Diplomacy's**, with its own files, summaries and room. So a bot takes no
   room from the API clients, and no list of requests has to pass over these records. The books take turns frame by frame.
+- **What a seat shows, signs, keeps and drops follows from its records and the chain,** never from the order they came in
+  (`tests/bots/order.rs`: random records, blocks, side branches and restarts, delivered to three seats differently).
+- **What the chain does not vouch for now** (a machine, customer, invitation or `off` of a branch that went) is put aside: unseen,
+  not offered to peers, back with the block, gone after a retention period. What it never will vouch for goes at once.
+- **Of a closing the seat keeps the evidence:** which proposal, and until when its reply may begin. It counts while its block
+  stands or lies below the last cut, also when the chain's group has long dropped the reply.
 - **What a bridge brings in is charged to its bot**, by the rule that holds between seats: none has more than it leaves free.
   Per customer a seat follows a peer up to twice the limit of open events.
 - **Two records more than the table:** `reply`, the text of a reply (its id is the version id), and the `intake` and `mark` a
   request has too. An event needs an intake: `off` goes by its epoch.
 - **An event** closes by a reply, a `discard`, `off`, or the end of its generation. A displaced block opens it again; once the
-  block is final nothing does, as somebody new may later count from generation 1 again. It stays as long as the reply that closed it.
-- **A reply** ends with its delivery: every part accepted or refused, or a reported end, or `until` past with nothing begun. A
-  refusal settles a doubt, `accepted` wins over everything. What was begun before a block or an `off` goes on to its end. A
-  draft without a card goes after a day.
-- **Up to 4 contents** are kept under one event id, and 4 reports that contradict each other on one step.
+  block is final nothing does, as somebody new may later count from generation 1 again. It stays as long as the reply that closed it; if that
+  text never came here, until the reply's `until` and a retention period more. `off` closes it only if every intake is from before.
+- **A reply's text** names the events it answers, so the link to them outlives a displaced block, as long as the record does.
+- **A reply** ends with its delivery: a result for every part declared in `begun`, a reported end, or `until` past with nothing
+  begun. A result for an undeclared part does not count. A refusal settles a doubt, `accepted` wins over everything; an end over
+  a doubtful part ends the delivery, the part still reads uncertain. Once begun, only its end or the end of its bot closes it,
+  even where `begun` is heard after the block or after the reply was deleted. A draft without a card is deleted after a day.
+- **Up to 4 contents** are kept under one event id, and 4 reports that contradict each other on one step: the one the chain names,
+  then the lowest digests.
 - **A contact** from more than a day ahead is refused by every seat, else it would stay for good. The door's 10 minutes are B3.
 - **A note** is one per member, 4 KiB. **A redemption** is kept only if its code is the invitation's.
 - **A context secret** is taken as soon as a card names its commitment, so the members can hold it before they vote.
+  Several may be kept; the one the applied bot names holds. It goes a retention period after the bot, as contacts are checked with it.
 - **A hold** of an older rev goes once the newer record is final. Of two by one member the earlier counts.
 - **A deleted contact** leaves a tombstone, or a peer would bring it back; it is lifted when the customer returns.
-- **Not signed, by the store:** a reply or `discard` on an event that is closed, deleted or not here; a reply whose text is not
-  here; one that would push out a reply before its end, or the 33rd of a customer.
+- **Not signed,** by the store and the chain of now: a reply or `discard` on an event that is closed, deleted, not here or of an
+  earlier generation; a `discard` with a key that does not run the event's bot; a reply whose text is not here or names other
+  events; one that leaves out of `after` an earlier reply to the same event that had begun; one that would push out a reply before
+  its end, or the 33rd of a customer. A reply more than a retention period past its `until` counts as ended there.
 
 ## Admission
 

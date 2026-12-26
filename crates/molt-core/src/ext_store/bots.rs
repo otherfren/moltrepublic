@@ -13,6 +13,7 @@ use super::{
     content_digest, gen_ok, hex_ok, parts_ok, put_all, put_parts, put_u64, seat_ok, sha256_hex, tagged, ExtFile, ExtText,
     Intake, Mark, MemberSecret, RECORD_MAX,
 };
+use crate::consulate::bots::{Closes, CLOSES_MAX};
 use crate::consulate::bridge::{context_commitment, Contact, Event, Redemption, Report, Step};
 use crate::{put_bytes, MemberId};
 
@@ -132,6 +133,9 @@ pub struct ReplyText {
     pub customer: String,
     /// Their generation.
     pub gen: u32,
+    /// The events it closes, as the vote on it names them: the link to them
+    /// lasts as long as this record, whatever becomes of the block.
+    pub closes: Vec<Closes>,
     /// The mode rev it was written under.
     pub epoch: u32,
     /// 32 random bytes, 64 hex.
@@ -275,6 +279,25 @@ pub fn held_until<'a>(holds: impl Iterator<Item = &'a Hold>, rev: u32, now: u64)
     holds.filter(|h| h.stops(rev, now)).map(|h| h.until).max()
 }
 
+fn put_closes(out: &mut Vec<u8>, closes: &[Closes]) {
+    put_u32(out, u32::try_from(closes.len()).unwrap_or(u32::MAX));
+    closes.iter().for_each(|c| put_all(out, &[&c.event, &c.digest]));
+}
+
+fn check_closes(closes: &[Closes]) -> Result<(), String> {
+    if closes.len() > CLOSES_MAX {
+        return Err(format!("closes: at most {CLOSES_MAX}"));
+    }
+    for c in closes {
+        hex_ok("closes", &c.event, 64)?;
+        hex_ok("closes", &c.digest, 64)?;
+    }
+    if closes.iter().map(|c| &c.event).collect::<BTreeSet<_>>().len() != closes.len() {
+        return Err("closes: one twice".to_string());
+    }
+    Ok(())
+}
+
 impl ReplyText {
     /// The version id its fields give.
     #[must_use]
@@ -282,6 +305,7 @@ impl ReplyText {
         let mut out = tagged("molt-ext-reply-v1");
         put_all(&mut out, &[rid, &self.bot, &self.customer]);
         put_u32(&mut out, self.gen);
+        put_closes(&mut out, &self.closes);
         put_all(&mut out, &[&self.salt, &content_digest(self.text.as_ref(), None, &self.files)]);
         sha256_hex(&out)
     }
@@ -292,6 +316,7 @@ impl ReplyText {
         let mut out = tagged("molt-ext-reply-text-v1");
         put_all(&mut out, &[rid, &self.version, &self.bot, &self.customer]);
         put_u32(&mut out, self.gen);
+        put_closes(&mut out, &self.closes);
         put_u32(&mut out, self.epoch);
         put_bytes(&mut out, self.salt.as_bytes());
         put_parts(&mut out, self.text.as_ref(), None, &self.files);
@@ -397,6 +422,7 @@ impl BotRecord {
                 hex_ok("bot", &r.bot, 16)?;
                 hex_ok("customer", &r.customer, 16)?;
                 gen_ok(r.gen)?;
+                check_closes(&r.closes)?;
                 hex_ok("salt", &r.salt, 64)?;
                 seat_ok("by", &r.by, &r.sig)?;
                 parts_ok(r.text.as_ref(), None, &r.files)?;
@@ -426,7 +452,8 @@ impl BotRecord {
                 let rank = |c: &ByMachine<Contact>| (c.said.at_ms, c.said.signed_bytes(""), c.pk.clone(), c.sig.clone());
                 rank(a) > rank(b)
             }
-            (Self::Note(a), Self::Note(b)) => (a.at, &a.text.0, &a.sig) > (b.at, &b.text.0, &b.sig),
+            // not by the text: an index holds a cut one
+            (Self::Note(a), Self::Note(b)) => (a.at, &a.sig) > (b.at, &b.sig),
             (Self::Hold(a), Self::Hold(b)) => a.beats(b),
             (Self::Redemption(a), Self::Redemption(b)) => {
                 (a.said.signed_bytes(""), &a.pk, &a.sig) < (b.said.signed_bytes(""), &b.pk, &b.sig)
@@ -551,6 +578,12 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a Report>) -> Delivery {
         }
     }
     out.contradicted |= out.ended.len() > 1;
+    if let Some(parts) = &out.parts {
+        // a result of a part nobody declared settles nothing
+        let all = out.results.len();
+        out.results.retain(|part, _| usize::try_from(*part).is_ok_and(|p| p < parts.len()));
+        out.contradicted |= out.results.len() != all;
+    }
     out
 }
 
@@ -562,23 +595,28 @@ impl Delivery {
         self.parts.is_some() || !self.results.is_empty() || self.ended.contains(&5)
     }
 
-    /// Where it stands for a reply that may be begun up to `until`.
+    /// Where it stands for a reply that may be begun up to `until`. A reported
+    /// end is one, also over a part in doubt; that part still shows its doubt.
     #[must_use]
     pub fn state(&self, until: u64, now: u64) -> DeliveryState {
-        if self.results.values().any(|r| matches!(r, PartResult::Uncertain { .. })) {
-            return DeliveryState::Uncertain;
-        }
-        if self.parts.as_ref().is_some_and(|p| p.len() <= self.results.len()) {
+        let firm = self.results.values().filter(|r| !matches!(r, PartResult::Uncertain { .. })).count();
+        if self.parts.as_ref().is_some_and(|p| p.len() == firm) {
             return DeliveryState::Done;
         }
         // what the messenger took in part never expired
         let took = self.results.values().any(|r| matches!(r, PartResult::Accepted { .. }));
         let expired = if took { DeliveryState::Cancelled } else { DeliveryState::Expired };
-        let ends = [(8, DeliveryState::CustomerLeft), (6, DeliveryState::Cancelled), (7, expired)];
+        let ends = [
+            (8, DeliveryState::CustomerLeft),
+            (6, DeliveryState::Cancelled),
+            (7, expired),
+            (5, DeliveryState::Done),
+        ];
         if let Some((_, end)) = ends.into_iter().find(|(n, _)| self.ended.contains(n)) {
             return end;
         }
         match self.is_begun() {
+            true if firm < self.results.len() => DeliveryState::Uncertain,
             true => DeliveryState::Begun,
             false if now >= until => DeliveryState::Expired,
             false => DeliveryState::Waiting,

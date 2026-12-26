@@ -44,6 +44,9 @@ const _: () = assert!(ROOTS_MAX < SUMMARY_ROWS_MAX as u64);
 pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     /// What the book looks its records up by.
     type Index: Default;
+    /// An inert record is held for the others too; else a summary leaves it
+    /// out and no peer is sent it.
+    const INERT_LISTED: bool = true;
     /// A root holds these records now; none: it is gone.
     fn index(_: &mut Self::Index, _: &Hash, _: &mut dyn Iterator<Item = &Self>) {}
     /// The canonical bytes and nothing else.
@@ -260,6 +263,14 @@ impl<R, X> RootEntry<R, X> {
         self.slots.values()
     }
 
+    /// Its records as the others are told of them.
+    pub(crate) fn listed(&self) -> impl Iterator<Item = &Held<R>>
+    where
+        R: StoreRecord,
+    {
+        self.slots.values().filter(|h| R::INERT_LISTED || !h.inert)
+    }
+
     /// The record in `slot`.
     pub(crate) fn at(&self, slot: &Slot) -> Option<&Held<R>> {
         self.slots.get(slot)
@@ -270,8 +281,11 @@ impl<R, X> RootEntry<R, X> {
         self.digest
     }
 
-    fn redigest(&mut self) {
-        self.digest = row_digest(&self.slots.values().map(|h| h.hash).collect());
+    fn redigest(&mut self)
+    where
+        R: StoreRecord,
+    {
+        self.digest = row_digest(&self.listed().map(|h| h.hash).collect());
     }
 }
 
@@ -584,7 +598,7 @@ where
 
     /// The rows of a summary.
     pub(crate) fn rows(&self) -> BTreeMap<Hash, RowDigest> {
-        self.roots.iter().map(|(id, r)| (*id, r.digest)).collect()
+        self.roots.iter().filter(|(_, r)| R::INERT_LISTED || r.listed().next().is_some()).map(|(id, r)| (*id, r.digest)).collect()
     }
 
     fn cost(rec: &R, file: Option<u64>) -> Load {
@@ -808,6 +822,9 @@ where
             if now != h.inert {
                 (h.inert, root.saved, self.dirty) = (now, None, true);
             }
+        }
+        if root.saved.is_none() {
+            root.redigest();
         }
     }
 

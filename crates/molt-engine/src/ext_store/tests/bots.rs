@@ -26,6 +26,8 @@ type Machinery = (molt_storage::SigningKey, String);
 struct Town {
     w: World,
     machine: Machinery,
+    /// The seat whose chain the helpers below read.
+    lead: usize,
 }
 
 fn val(op: ConsulateOp) -> Value {
@@ -91,7 +93,7 @@ impl Town {
         b.commit(applied(4, val(ConsulateOp::BotSet(bot))), signers);
         let seats = ABC.iter().map(|n| World::seat(&b, n, &ABC)).collect();
         drop(guard);
-        let mut t = Self { w: World { b, seats, key, now: T0, log: Vec::new(), next: 100, _rt: rt }, machine };
+        let mut t = Self { w: World { b, seats, key, now: T0, log: Vec::new(), next: 100, _rt: rt }, machine, lead: 0 };
         for s in &mut t.w.seats {
             s.st.ext_bots.sent = Some(Vec::new());
         }
@@ -102,7 +104,7 @@ impl Town {
     /// Lets chat `n` in by invitation `n`.
     fn admit(&mut self, n: u8) {
         self.invite(n);
-        let group = &self.w.seats[0].st.chain.consulate.group;
+        let group = &self.w.seats[self.lead].st.chain.consulate.group;
         let c = molt_core::consulate::bots::admission(group, &invite_of(n), &chat(n.into())).expect("the one");
         self.w.commit(val(ConsulateOp::CustomerSet(c)));
     }
@@ -114,7 +116,7 @@ impl Town {
     }
 
     fn set(&self, n: u64) -> CustomerSet {
-        molt_core::consulate::bots::customer_of(&self.w.seats[0].st.chain.consulate.group, &person(n)).expect("a customer").1
+        molt_core::consulate::bots::customer_of(&self.w.seats[self.lead].st.chain.consulate.group, &person(n)).expect("a customer").1
     }
 
     /// The next record of customer `n`.
@@ -126,7 +128,7 @@ impl Town {
     }
 
     fn bot(&self) -> BotSet {
-        molt_core::consulate::bots::bot_of(&self.w.seats[0].st.chain.consulate.group, BOT).expect("a bot")
+        molt_core::consulate::bots::bot_of(&self.w.seats[self.lead].st.chain.consulate.group, BOT).expect("a bot")
     }
 
     fn beat_with(&mut self, mut wire: impl FnMut(&str, &str, &[u8]) -> bool) {
@@ -190,7 +192,17 @@ impl Town {
 
     fn same_rows(&mut self) -> bool {
         let rows: Vec<_> = self.w.seats.iter().filter_map(|s| s.st.ext_bots.open.as_ref()).map(|o| o.shelf.rows()).collect();
-        rows.windows(2).all(|w| w[0] == w[1])
+        rows.windows(2).all(|w| w[0] == w[1]) && self.same_ends()
+    }
+
+    /// Whether every seat makes the same of what it holds.
+    fn same_ends(&mut self) -> bool {
+        let ends = ABC.map(|n| {
+            let roots = self.open(n).shelf.roots().filter(|(_, e)| e.listed().next().is_some());
+            let all: Vec<_> = roots.map(|(id, e)| (*id, e.life.closed.map(|c| c.kind))).collect();
+            (all, self.held(n))
+        });
+        ends[0] == ends[1] && ends[1] == ends[2]
     }
 
     fn put(&mut self, name: &str, records: Vec<BotRecord>) -> Result<(), NotPut> {
@@ -236,7 +248,7 @@ impl Town {
     }
 
     fn intake(&self, id: &str, via: &str) -> BotRecord {
-        let epoch = self.w.seats[0].st.consulate_mode().rev;
+        let epoch = self.w.seats[self.lead].st.consulate_mode().rev;
         let ExtRecord::Intake(i) = self.w.intake(id, via, self.w.now, epoch) else { panic!("an intake") };
         BotRecord::Intake(i)
     }
@@ -256,7 +268,8 @@ impl Town {
             bot: BOT.into(),
             customer: c.customer,
             gen: c.gen,
-            epoch: self.w.seats[0].st.consulate_mode().rev,
+            closes: vec![],
+            epoch: self.w.seats[self.lead].st.consulate_mode().rev,
             salt: "0b".repeat(32),
             text: Some(x(text)),
             files: vec![],
@@ -269,9 +282,22 @@ impl Town {
         r
     }
 
+    /// The same with the events it answers.
+    fn draft_on(&self, by: &str, n: u64, text: &str, events: &[&EventRecord]) -> ReplyText {
+        let mut r = self.draft(by, n, text);
+        r.closes = Self::closes(events);
+        r.version = r.derived_version(&self.w.rid());
+        r.sig = self.w.sign(by, &r.signed_bytes(&self.w.rid()));
+        r
+    }
+
+    fn closes(events: &[&EventRecord]) -> Vec<Closes> {
+        events.iter().map(|e| Closes { event: e.event.said.id(), digest: e.digest.clone() }).collect()
+    }
+
     /// The vote on `draft` as an answer to `events`.
     fn reply(&self, draft: &ReplyText, events: &[&EventRecord], until: u64) -> Reply {
-        let closes = events.iter().map(|e| Closes { event: e.event.said.id(), digest: e.digest.clone() }).collect();
+        let closes = Self::closes(events);
         Reply { customer: draft.customer.clone(), gen: draft.gen, version: draft.version.clone(), closes, until, after: vec![] }
     }
 
@@ -314,6 +340,9 @@ impl Town {
         BotRecord::Redemption(self.by(&self.machine, r))
     }
 }
+
+mod ends;
+mod order;
 
 const NEVER: u64 = T0 + 1_000 * DAY;
 
@@ -481,7 +510,7 @@ fn a_reply_is_kept_from_its_end_and_its_events_beside_it() {
     let mut t = Town::new();
     let e = t.event(1, 1, "one");
     let id = t.take_in("a", &e);
-    let d = t.draft("b", 1, "hello");
+    let d = t.draft_on("b", 1, "hello", &[&e]);
     t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
     t.run(8);
     t.w.commit(val(ConsulateOp::Reply(t.reply(&d, &[&e], NEVER))));
@@ -509,7 +538,7 @@ fn a_reply_is_kept_from_its_end_and_its_events_beside_it() {
     t.skip(200);
     t.run(62);
     assert_eq!(t.tomb("c", &id), Some(End::Event(ClosedKind::Answer)));
-    assert_eq!(t.tomb("c", &d.version), Some(End::Reply(ClosedKind::Sent)));
+    assert_eq!(t.tomb("c", &d.version), Some(End::Reply { kind: ClosedKind::Sent, begun: true }));
 }
 
 /// Nothing begun and its time over: every seat sees it without the bridge. A
@@ -540,7 +569,7 @@ fn a_displaced_reply_keeps_what_was_done() {
     let mut t = Town::new();
     let e = t.event(1, 1, "one");
     let id = t.take_in("a", &e);
-    let d = t.draft("b", 1, "hello");
+    let d = t.draft_on("b", 1, "hello", &[&e]);
     t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
     t.run(8);
     let without = t.w.b.clone();
@@ -596,7 +625,7 @@ fn a_draft_without_a_card_goes() {
     assert_eq!(t.closed("a", &d.version), None);
     t.skip(200);
     t.run(62);
-    assert_eq!(t.closed("a", &d.version), Some(ClosedKind::Dropped));
+    assert_eq!(t.tomb("a", &d.version), Some(End::Reply { kind: ClosedKind::Dropped, begun: false }));
 }
 
 /// A bridge that lost the answer reports again: the first stays, at every
@@ -611,7 +640,8 @@ fn a_repeated_report_changes_nothing() {
     t.run(4);
     t.put("a", vec![r]).expect("kept");
     let again = t.report(&d.version, T0 + 50, begun(1));
-    let _known = t.put("b", vec![again]);
+    assert_eq!(t.put("a", vec![again.clone()]), Err(NotPut::Incomplete), "known, and the first stays");
+    assert_eq!(t.put("b", vec![again]), Ok(()), "the first is still on its way there");
     t.run(8);
     for name in ABC {
         let at: Vec<u64> =
@@ -649,6 +679,9 @@ fn the_newest_contact_stays() {
 fn a_contact_goes_with_its_customer() {
     let mut t = Town::new();
     let c = t.contact(1, T0 * 1_000, "one");
+    assert_eq!(t.put("a", vec![c.clone()]), Err(NotPut::Incomplete), "nobody can tell whose it is");
+    let s = t.secret("a", SECRET);
+    t.put("a", vec![s]).expect("kept");
     let mut n = Note { customer: person(1), text: x("the baker"), by: "b".into(), at: T0, sig: String::new() };
     n.sig = t.w.sign("b", &n.signed_bytes(&t.w.rid()));
     t.put("a", vec![c.clone()]).expect("kept");
@@ -773,6 +806,9 @@ fn a_bots_secret_fits_its_record_and_ends_with_it() {
     assert_eq!(t.records("c", &root).len(), 1, "its end may be displaced");
     t.w.finalize();
     t.run(62);
+    assert_eq!(t.records("c", &root).len(), 1, "as long as the contacts it vouches for");
+    t.skip(RETENTION);
+    t.run(62);
     assert_eq!(t.tomb("c", &root), Some(End::Bot));
 }
 
@@ -798,8 +834,11 @@ fn nothing_is_signed_on_an_event_the_store_knows_as_closed() {
     let mut t = Town::new();
     let (e, other) = (t.event(1, 1, "one"), t.event(1, 2, "two"));
     let (id, open) = (t.take_in("a", &e), t.take_in("a", &other));
-    let (first, second) = (t.draft("b", 1, "one"), t.draft("b", 1, "two"));
-    for d in [&first, &second] {
+    let unseen = t.event(1, 2, "other words");
+    let on = |t: &Town, text: &str, e: &EventRecord| t.draft_on("b", 1, text, &[e]);
+    let (first, blind) = (on(&t, "one", &e), on(&t, "one", &unseen));
+    let (second, third) = (on(&t, "two", &e), on(&t, "two", &other));
+    for d in [&first, &blind, &second, &third] {
         t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
     }
     t.run(8);
@@ -807,15 +846,15 @@ fn nothing_is_signed_on_an_event_the_store_knows_as_closed() {
     let discard = |t: &Town, id: &str| discard(&t.w, id);
     assert_eq!(t.blocker(vote(&t, &first, &e)), None);
     assert_eq!(t.blocker(discard(&t, &id)), None);
-    let unseen = t.event(1, 2, "other words");
-    assert_eq!(t.blocker(vote(&t, &first, &unseen)), Some(Why::ContentAwaited));
+    assert_eq!(t.blocker(vote(&t, &blind, &unseen)), Some(Why::ContentAwaited));
+    assert_eq!(t.blocker(vote(&t, &first, &other)), Some(Why::VersionUnknown), "not what was written for");
     t.w.commit(vote(&t, &first, &e));
     t.run(3);
     // as if 256 newer replies had come
     t.w.st("a").chain.consulate.group.retain(|(_, p)| p["op"] != "reply");
     assert_eq!(t.blocker(vote(&t, &second, &e)), Some(Why::RequestClosed));
     assert_eq!(t.blocker(discard(&t, &id)), Some(Why::RequestClosed));
-    assert_eq!(t.blocker(vote(&t, &second, &other)), None);
+    assert_eq!(t.blocker(vote(&t, &third, &other)), None);
     let nobody = t.event(1, 9, "nine");
     assert_eq!(t.blocker(discard(&t, &nobody.event.said.id())), Some(Why::ContentAwaited));
     assert!(t.life("a", &open).is_some());
@@ -828,7 +867,7 @@ fn a_second_reply_is_not_signed_again() {
     let mut t = Town::new();
     let e = t.event(1, 1, "one");
     t.take_in("a", &e);
-    let drafts = [t.draft("b", 1, "one"), t.draft("b", 1, "two")];
+    let drafts = ["one", "two"].map(|text| t.draft_on("b", 1, text, &[&e]));
     for d in &drafts {
         t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
     }
@@ -867,7 +906,7 @@ fn a_new_reply_waits_for_the_one_it_would_push_out() {
     assert_eq!(t.blocker(vote.clone()), None);
     let fill = |t: &mut Town, count: u64, customer: &str| {
         let more = (0..count).map(|n| {
-            let r = Reply { customer: customer.into(), gen: 1, version: format!("{n:064x}"), closes: vec![], until: 1, after: vec![] };
+            let r = Reply { customer: customer.into(), gen: 1, version: format!("{n:064x}"), closes: vec![], until: NEVER, after: vec![] };
             (1_000 + n, val(ConsulateOp::Reply(r)))
         });
         t.w.st("a").chain.consulate.group.extend(more);
@@ -914,16 +953,28 @@ fn a_machine_says_nothing_of_another_bots_customer() {
     assert_eq!(t.put("a", vec![r]), Err(NotPut::Refused("no reply of this bot")));
 }
 
-/// No bot gets more than it leaves free.
+/// What a bridge brings in is its bot's to pay, whoever's door it came
+/// through, and none gets more than it leaves free.
 #[test]
 fn a_flooding_bot_leaves_room_for_the_members_and_the_others() {
-    let t = Town::new();
+    let mut t = Town::new();
+    let secret = t.secret("a", SECRET);
+    t.put("a", vec![secret]).expect("kept");
+    let loads = |t: &mut Town| [format!("\0{BOT}"), "a".to_string(), "b".to_string()].map(|p| t.open("a").shelf.load_of(&p));
+    let before = loads(&mut t);
+    let e = t.event(1, 1, "one");
+    let id = t.take_in("a", &e);
+    let (c, r) = (t.contact(1, T0 * 1_000, "one"), t.redemption("0c", 1, 1));
+    t.put("a", vec![c, r]).expect("kept");
+    let after = loads(&mut t);
+    assert_eq!(after[0].roots, before[0].roots + 3, "an event, a customer, a redemption");
+    assert_eq!((after[1].roots, after[2].roots), (before[1].roots, before[2].roots));
+    assert!(t.life("a", &id).is_some());
     let mut shelf = Shelf::<BotRecord, Life, End>::new(&t.w.rid());
-    let template = t.event(1, 1, "one");
     let mut fill = |payer: &str| {
         let mut taken = 0_u64;
         loop {
-            let mut e = template.clone();
+            let mut e = e.clone();
             e.event.said.provider_event = format!("m:{payer:?}{taken}");
             if shelf.open_paid(BotRecord::Event(e), payer, payer, 0, false).is_err() {
                 return taken;
@@ -941,7 +992,7 @@ fn a_store_is_read_back_as_it_was() {
     let mut t = Town::new();
     let e = t.event(1, 1, "one");
     let id = t.take_in("a", &e);
-    let d = t.draft("b", 1, "hello");
+    let d = t.draft_on("b", 1, "hello", &[&e]);
     t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
     let s = t.secret("a", SECRET);
     t.put("a", vec![s]).expect("kept");
