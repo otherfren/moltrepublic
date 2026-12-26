@@ -2552,6 +2552,10 @@ lexicon! {
     cs_vault_note: "A vote of its own. Whoever reads it can act as this client.", "Eine eigene Abstimmung. Wer ihn liest, kann als dieser Client auftreten.";
     cs_vault_named: "Name in the Vault", "Name im Vault";
     cs_vault_proposed: "Up for a vote in the Vault", "Im Vault zur Abstimmung";
+    cs_vault_inside: "In the Vault", "Liegt im Vault";
+    cs_vault_failed: "The vote ended without a deposit", "Die Abstimmung endete ohne Ablage";
+    cs_secret_old: "Out of date - the key was renewed or revoked", "Veraltet - der Schlüssel wurde erneuert oder gesperrt";
+    cs_sort: "Sort by", "Sortieren nach";
     cs_no_keys: "No API keys yet", "Noch keine API-Schlüssel";
     cs_revoked_n: "Revoked for good: {}", "Endgültig gesperrt: {}";
     cs_pause: "Propose pause", "Pause vorschlagen";

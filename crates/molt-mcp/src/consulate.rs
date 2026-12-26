@@ -234,7 +234,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_key_reveal",
             command: "consulate_key_reveal",
             scope: Scope::Seat,
-            description: "The new secret of a key this seat proposed, once its vote passed. Shown once and erased here; a lost one is renewed. Hand it to the client, post it nowhere. To keep it in the Vault, where one is on: vault_seal with kind \"key\" and name \"API key <name> · <first 4 of the key id>\"; that is a vote of its own, and whoever reads it can act as this client.",
+            description: "The new secret of a key this seat proposed, once its vote passed. Shown once and erased here; a lost one is renewed. Hand it to the client, post it nowhere. To keep it in the Vault, where one is on: vault_seal with kind \"key\" and name \"API key <name> · <first 12 of the key id>\"; that is a vote of its own, and whoever reads it can act as this client.",
             schema: key_only,
             build: |args| Ok(Command::ConsulateKeyReveal { key: str_arg(args, "key")? }),
         },

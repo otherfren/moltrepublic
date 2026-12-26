@@ -158,6 +158,8 @@ pub(crate) struct Secret {
     pub(crate) label: String,
     pub(crate) secret: molt_core::consulate::KeyText,
     pub(crate) key: String,
+    /// Which of the key's secrets it is.
+    pub(crate) gen: u32,
     pub(crate) vault: ToVault,
 }
 
@@ -167,7 +169,10 @@ pub(crate) enum ToVault {
     #[default]
     No,
     Sending,
-    Proposed,
+    /// The deposit's proposal.
+    Proposed(u64),
+    /// The engine said the key has another secret by now, or none.
+    Outdated,
 }
 
 /// Text from outside, or from another seat, as the window may draw it:

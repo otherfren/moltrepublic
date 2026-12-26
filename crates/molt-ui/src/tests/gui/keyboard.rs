@@ -471,8 +471,11 @@ fn a_press_revokes_only_the_key_that_had_the_focus() {
     c.set_mode(1);
     c.set_keyed(true);
     c.set_keys(keys.clone().into());
+    c.set_key_total(1);
+    c.set_key_open("a".into());
     surface(&ui, "consulate", "keys", vec![]);
     tab_to(&ui, AccessibleRole::Button, "Revoke…");
+    c.set_key_open("b".into());
     keys.set_row_data(0, key("b"));
     press(&ui, Key::Return);
     wait(300);

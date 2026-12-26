@@ -566,7 +566,7 @@ fn scenes() -> Vec<Scene> {
             let drawn = Con { at: None, view: "keys", ..Con::on(f) }.draw(f);
             cpane::with(|st| {
                 let entry = |id: &str, by: &str, open: bool| crate::consulate::keys::Entry {
-                    id: id.into(), name: format!("API key Example shop · {}", &SHOP[..4]), by: by.into(), at: (!open).then_some(T), open, mine: false,
+                    id: id.into(), name: format!("API key Example shop · {}", &SHOP[..12]), kind: "key".into(), by: by.into(), at: (!open).then_some(T), open, mine: false,
                 };
                 st.key_facts.vault_on = true;
                 st.key_facts.entries = vec![entry("s1", "alice", false), entry("s2", "bob", true)];
@@ -582,7 +582,7 @@ fn scenes() -> Vec<Scene> {
                 st.workspace.clone()
             });
             let secret = molt_core::consulate::KeyText("invented-example-key".into());
-            cpane::show_secret(&drawn.0, &workspace, SHOP, Ok(molt_core::Reply::ConsulateKey { key: SHOP.into(), secret }));
+            cpane::show_secret(&drawn.0, &workspace, (SHOP, 1), Ok(molt_core::Reply::ConsulateKey { key: SHOP.into(), secret }));
             settle();
             drawn
         }),

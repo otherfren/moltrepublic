@@ -5,11 +5,11 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use molt_core::consulate::{KeyView, KEYS_MAX};
+use molt_core::consulate::{KeyView, KeysView, KEYS_MAX};
 use molt_core::vault::{VaultDepositState, VaultView, VAULT_NAME_MAX};
 use molt_core::ProposalView;
 
-use super::{fill, key_name, key_short, ConsulateUi};
+use super::{fill, key_name, ConsulateUi, Secret, ToVault};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 
@@ -64,6 +64,7 @@ struct Dates {
 pub(crate) struct Entry {
     pub(crate) id: String,
     pub(crate) name: String,
+    pub(crate) kind: String,
     pub(crate) by: String,
     /// `None`: the vote is open, or the log has no date.
     pub(crate) at: Option<u64>,
@@ -76,7 +77,10 @@ pub(crate) struct Entry {
 pub(crate) struct Facts {
     dates: BTreeMap<(String, u32), (u32, u64)>,
     pub(crate) entries: Vec<Entry>,
+    /// The vault takes deposits.
     pub(crate) vault_on: bool,
+    /// How the decided deposits ended, by proposal: in the vault or not.
+    pub(crate) votes: BTreeMap<u64, bool>,
 }
 
 fn at(p: &ProposalView) -> Option<u64> {
@@ -84,12 +88,12 @@ fn at(p: &ProposalView) -> Option<u64> {
 }
 
 impl Facts {
-    pub(crate) fn of(decided: &[ProposalView], vault: Option<&VaultView>, deposits: &[ProposalView], vault_on: bool) -> Self {
+    pub(crate) fn of(decided: &[ProposalView], vault: Option<&VaultView>, deposits: &[ProposalView], declined: &[ProposalView]) -> Self {
         let text = |p: &ProposalView, f: &str| p.payload.get(f).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
         let number = |p: &ProposalView, f: &str| p.payload.get(f).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok());
         let dates = decided
             .iter()
-            .filter(|p| text(p, "op") == "key_set")
+            .filter(|p| p.void.is_none() && text(p, "op") == "key_set")
             .filter_map(|p| Some(((text(p, "key"), number(p, "rev")?), (number(p, "gen")?, at(p)?))))
             .collect();
         let entries = vault.iter().flat_map(|v| &v.deposits).map(|d| {
@@ -98,13 +102,16 @@ impl Facts {
             Entry {
                 id: d.secret_id.clone(),
                 name: d.name.clone(),
+                kind: d.kind.clone(),
                 by: d.depositor.clone(),
                 at: if open { None } else { applied.filter_map(at).max() },
                 open,
                 mine: d.mine,
             }
         });
-        Facts { dates, entries: entries.collect(), vault_on }
+        let vault_on = vault.is_some_and(|v| v.real && v.base_pending.is_none());
+        let votes = deposits.iter().map(|p| (p.id.0, p.void.is_none())).chain(declined.iter().map(|p| (p.id.0, false)));
+        Facts { dates, entries: entries.collect(), vault_on, votes: votes.collect() }
     }
 
     fn dates(&self, k: &KeyView) -> Dates {
@@ -131,15 +138,24 @@ fn date(at: u64) -> String {
     stamp_label(at).split_whitespace().next().unwrap_or_default().to_string()
 }
 
-fn names(entry: &str, short: &str) -> bool {
-    entry.split(|c: char| !c.is_alphanumeric()).any(|w| w == short)
+/// The kind of an API key's entry.
+pub(crate) const VAULT_KIND: &str = "key";
+
+/// What of the key id an entry's name ends with; the short id on screen is
+/// too short to tell two keys apart.
+fn vault_tag(key: &str) -> &str {
+    key.get(..12).unwrap_or(key)
 }
 
-/// Every vault entry whose name holds the key's short id, newest first. What
-/// lies in it nobody but a reader knows.
+fn belongs(e: &Entry, key: &str) -> bool {
+    e.kind == VAULT_KIND && e.name.ends_with(&format!(" · {}", vault_tag(key)))
+}
+
+/// Every vault entry named after the key, newest first. What lies in it
+/// nobody but a reader knows.
 pub(crate) fn entry_lines(l: &Lexicon, f: &Facts, k: &KeyView) -> Vec<EntryLine> {
     let renewed = f.dates(k).renewed;
-    let mut found: Vec<&Entry> = f.entries.iter().filter(|e| names(&e.name, key_short(&k.key))).collect();
+    let mut found: Vec<&Entry> = f.entries.iter().filter(|e| belongs(e, &k.key)).collect();
     found.sort_by_key(|e| (std::cmp::Reverse(e.open), std::cmp::Reverse(e.at), e.id.clone()));
     found
         .into_iter()
@@ -162,17 +178,35 @@ pub(crate) fn entry_lines(l: &Lexicon, f: &Facts, k: &KeyView) -> Vec<EntryLine>
 /// The name a secret goes into the vault under. This seat's own entry for the
 /// key keeps its name, so that the new secret takes its place.
 fn vault_name(f: &Facts, key: &str, name: &str) -> String {
-    let short = key_short(key);
-    let own = f.entries.iter().filter(|e| e.mine && !e.open && e.name.starts_with("API key ") && e.name.ends_with(&format!("· {short}")));
+    let tag = vault_tag(key);
+    let own = f.entries.iter().filter(|e| e.mine && !e.open && belongs(e, key));
     if let Some(e) = own.max_by_key(|e| e.at) {
         return e.name.clone();
     }
-    let room = VAULT_NAME_MAX - "API key  · ".chars().count() - short.chars().count();
+    let room = VAULT_NAME_MAX - "API key  · ".chars().count() - tag.chars().count();
     let name: String = name.chars().take(room).collect();
     match name.trim() {
-        "" => format!("API key · {short}"),
-        name => format!("API key {name} · {short}"),
+        "" => format!("API key · {tag}"),
+        name => format!("API key {name} · {tag}"),
     }
+}
+
+/// `key` while it still has the secret of generation `gen`.
+pub(crate) fn key_with<'a>(v: &'a KeysView, key: &str, gen: u32) -> Option<&'a KeyView> {
+    v.keys.iter().find(|k| k.key == key && k.gen == gen)
+}
+
+/// `Consulate.secret-put`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WayIn {
+    Free,
+    Sending,
+    Voting,
+    Inside,
+    /// The key has another secret by now, or is revoked.
+    Outdated,
+    /// Its vote ended without a deposit.
+    Declined,
 }
 
 /// One page of the table.
@@ -190,7 +224,7 @@ impl ConsulateUi {
         let want = q.search.trim().to_lowercase();
         let hit = |k: &&KeyView| {
             (q.state == 0 || stand(k, now) as i32 + 1 == q.state)
-                && (want.is_empty() || k.desc.to_lowercase().contains(&want) || k.key.starts_with(&want))
+                && (want.is_empty() || k.desc.to_lowercase().contains(&want) || k.key.contains(&want))
         };
         let mut rows: Vec<(String, &KeyView)> =
             self.keys.iter().flat_map(|v| &v.keys).filter(hit).map(|k| (key_name(k).to_lowercase(), k)).collect();
@@ -228,10 +262,26 @@ impl ConsulateUi {
         self.key_open = key.to_string();
     }
 
-    /// The name `s` goes into the vault under.
-    pub(crate) fn secret_name(&self, s: &super::Secret) -> String {
-        let name = self.keys.iter().flat_map(|v| &v.keys).find(|k| k.key == s.key).map(key_name);
-        vault_name(&self.key_facts, &s.key, &name.unwrap_or_default())
+    /// The way of `s` into the vault, and the name it goes under; `""` while
+    /// it cannot go.
+    pub(crate) fn way_in(&self, s: &Secret) -> (WayIn, String) {
+        let Some(v) = &self.keys else { return (WayIn::Free, String::new()) };
+        let Some(k) = key_with(v, &s.key, s.gen).filter(|_| s.vault != ToVault::Outdated) else {
+            return (WayIn::Outdated, String::new());
+        };
+        if !self.key_facts.vault_on {
+            return (WayIn::Free, String::new());
+        }
+        let way = match s.vault {
+            ToVault::Sending => WayIn::Sending,
+            ToVault::Proposed(id) => match self.key_facts.votes.get(&id) {
+                None => WayIn::Voting,
+                Some(true) => WayIn::Inside,
+                Some(false) => WayIn::Declined,
+            },
+            _ => WayIn::Free,
+        };
+        (way, vault_name(&self.key_facts, &s.key, &key_name(k)))
     }
 
     pub(crate) fn key_changed(&self, k: &KeyView) -> String {
@@ -254,6 +304,7 @@ mod tests {
     use serde_json::json;
 
     const KEY: &str = "ab120000000000000000000000000000";
+    const SHOP: &str = "API key shop · ab1200000000";
     const DAY: u64 = 86_400;
 
     fn card(payload: serde_json::Value, applied_at: u64) -> ProposalView {
@@ -276,16 +327,16 @@ mod tests {
     }
 
     fn deposit(id: &str, by: &str, state: VaultDepositState) -> VaultDepositView {
-        VaultDepositView { secret_id: id.into(), name: "API key shop · ab12".into(), depositor: by.into(), state, mine: by == "alice", ..Default::default() }
+        VaultDepositView { secret_id: id.into(), name: SHOP.into(), kind: "key".into(), depositor: by.into(), state, mine: by == "alice", ..Default::default() }
     }
 
     #[test]
     fn the_cards_date_a_change_and_the_renewal() {
-        let f = Facts::of(&[set(1, 1, 10), set(2, 2, 20), set(3, 2, 30)], None, &[], false);
+        let f = Facts::of(&[set(1, 1, 10), set(2, 2, 20), set(3, 2, 30)], None, &[], &[]);
         assert_eq!(f.dates(&key(3, 2)), Dates { changed: Some(30 * DAY), renewed: Some(20 * DAY) });
         assert_eq!(f.dates(&key(1, 1)).renewed, None);
         // the card that renewed it is no longer held: no date is made up
-        let f = Facts::of(&[set(3, 2, 30)], None, &[], false);
+        let f = Facts::of(&[set(3, 2, 30)], None, &[], &[]);
         assert_eq!(f.dates(&key(3, 2)), Dates { changed: Some(30 * DAY), renewed: None });
         assert_eq!(f.dates(&key(4, 2)).changed, None);
     }
@@ -300,8 +351,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let dep = |by: &str, day: u64| card(json!({"op": "deposit", "depositor": by, "name": "API key shop · ab12"}), day * DAY);
-        let f = Facts::of(&[set(1, 1, 10), set(2, 2, 20)], Some(&view), &[dep("alice", 12), dep("bob", 25)], true);
+        let dep = |by: &str, day: u64| card(json!({"op": "deposit", "depositor": by, "name": SHOP}), day * DAY);
+        let f = Facts::of(&[set(1, 1, 10), set(2, 2, 20)], Some(&view), &[dep("alice", 12), dep("bob", 25)], &[]);
         let lines: Vec<_> = entry_lines(&Lexicon::en(), &f, &key(2, 2)).into_iter().map(|l| (l.text, l.old)).collect();
         assert_eq!(lines, [
             ("Vault entry with this name: by carol, vote open".to_string(), false),
@@ -309,10 +360,63 @@ mod tests {
             (format!("Vault entry with this name: by alice, {} - before the last renewal", date(12 * DAY)), true),
         ]);
         // the renewed secret goes under the name this seat used before
-        assert_eq!(vault_name(&f, KEY, "renamed"), "API key shop · ab12");
-        assert_eq!(vault_name(&Facts::default(), KEY, "renamed"), "API key renamed · ab12");
+        assert_eq!(vault_name(&f, KEY, "renamed"), SHOP);
+        assert_eq!(vault_name(&Facts::default(), KEY, "renamed"), "API key renamed · ab1200000000");
         let long = vault_name(&Facts::default(), KEY, &"x".repeat(500));
         assert_eq!(long.chars().count(), VAULT_NAME_MAX);
-        assert_eq!(vault_name(&Facts::default(), KEY, ""), "API key · ab12");
+        assert_eq!(vault_name(&Facts::default(), KEY, ""), "API key · ab1200000000");
+    }
+
+    fn sealed(name: &str, kind: &str) -> VaultView {
+        let d = VaultDepositView { name: name.into(), kind: kind.into(), ..deposit("s1", "alice", VaultDepositState::Sealed) };
+        VaultView { real: true, deposits: vec![d], ..Default::default() }
+    }
+
+    /// Two keys can share a short id; an entry belongs to the one it names.
+    #[test]
+    fn another_keys_entry_is_not_replaced() {
+        const OTHER: &str = "ab12ffffffffffffffffffffffffffff";
+        let mine = vault_name(&Facts::default(), OTHER, "press");
+        for (view, why) in [(sealed(&mine, "key"), "another key"), (sealed(&vault_name(&Facts::default(), KEY, "old"), "text"), "another kind")] {
+            let f = Facts::of(&[], Some(&view), &[], &[]);
+            assert_eq!(vault_name(&f, KEY, "shop"), vault_name(&Facts::default(), KEY, "shop"), "{why}");
+            assert!(entry_lines(&Lexicon::en(), &f, &key(1, 1)).is_empty(), "{why}");
+        }
+        let f = Facts::of(&[], Some(&sealed(&vault_name(&Facts::default(), KEY, "old"), "key")), &[], &[]);
+        assert_eq!(vault_name(&f, KEY, "shop"), vault_name(&Facts::default(), KEY, "old"));
+    }
+
+    #[test]
+    fn a_void_change_dates_nothing() {
+        let void = |p: ProposalView| ProposalView { void: Some("taken".into()), ..p };
+        let f = Facts::of(&[set(1, 1, 10), set(2, 2, 20), void(set(2, 1, 25))], None, &[], &[]);
+        assert_eq!(f.dates(&key(2, 2)), Dates { changed: Some(20 * DAY), renewed: Some(20 * DAY) });
+    }
+
+    /// Named by the feature list alone, or with its base still on the way:
+    /// the engine takes no deposit.
+    #[test]
+    fn only_a_vault_that_takes_deposits_counts() {
+        let on = |v: VaultView| Facts::of(&[], Some(&v), &[], &[]).vault_on;
+        assert!(on(VaultView { real: true, ..Default::default() }));
+        assert!(!on(VaultView::default()));
+        let pending = Some(molt_core::vault::VaultBaseProgress { have: 1, size: 2 });
+        assert!(!on(VaultView { real: true, base_pending: pending, ..Default::default() }));
+    }
+
+    #[test]
+    fn a_part_of_the_id_finds_a_key() {
+        let mut st = ConsulateUi::default();
+        let k = KeyView { key: "ab12cd34ef560000000000000000beef".into(), ..key(1, 1) };
+        st.keys = Some(KeysView {
+            mode: molt_core::consulate::Mode { rev: 1, value: molt_core::consulate::ModeValue::On, off_rev: 0 },
+            settings: Default::default(),
+            keys: vec![k],
+            revoked: Vec::new(),
+        });
+        for (search, hits) in [("ab12", 1), ("cd34", 1), ("beef", 1), ("77", 0)] {
+            st.key_query.search = search.into();
+            assert_eq!(st.key_page(0).hits, hits, "{search}");
+        }
     }
 }

@@ -1961,7 +1961,7 @@ pub(crate) async fn gather_surfaces(
         decided(Surface::Consulate),
         vault.as_ref(),
         decided(Surface::Vault),
-        org_stats.vault_enable == molt_core::vault::VaultEnable::On,
+        snaps.iter().find(|(s, _)| *s == Surface::Vault).map_or(&[][..], |(_, s)| s.declined.as_slice()),
     );
     let bundle = SurfacesBundle {
         key_facts,

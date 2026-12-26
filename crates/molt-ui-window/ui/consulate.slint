@@ -1361,6 +1361,24 @@ component KeyHeader inherits SortHeader {
     clicked => { Consulate.sort-keys(root.by); }
 }
 
+component KeyState inherits AppDropdown {
+    name: Strings.cs-col-state;
+    model: [Strings.cs-all-states, Strings.cs-key-waits, Strings.cs-key-stopped, Strings.cs-key-overlap, Strings.cs-valid];
+    current-index <=> Consulate.key-state;
+    changed(i) => { Consulate.asked-keys(); }
+}
+
+// The same column again turns the order round, as at the header.
+component KeySort inherits AppDropdown {
+    pure function titled(at: int, label: string) -> string {
+        return Consulate.key-sort-at != at ? label : label + (Consulate.key-descending ? " ▼" : " ▲");
+    }
+    name: Strings.cs-sort;
+    model: [self.titled(0, Strings.cs-col-name), self.titled(1, Strings.cs-col-short), self.titled(2, Strings.cs-col-state), self.titled(3, Strings.cs-col-open), self.titled(4, Strings.cs-col-changed)];
+    current-index <=> Consulate.key-sort-at;
+    changed(i) => { Consulate.sort-keys(Consulate.key-sorts[i]); }
+}
+
 component KeysSwitch inherits HorizontalLayout {
     in property <string> hint;
     alignment: start;
@@ -1453,14 +1471,10 @@ component KeysPane inherits VerticalLayout {
             text <=> Consulate.key-search;
             edited => { Consulate.asked-keys(); }
         }
-        AppDropdown {
-            width: KeyCols.state;
-            height: 38px * Theme.ui-scale;
-            name: Strings.cs-col-state;
-            model: [Strings.cs-all-states, Strings.cs-key-waits, Strings.cs-key-stopped, Strings.cs-key-overlap, Strings.cs-valid];
-            current-index <=> Consulate.key-state;
-            changed(i) => { Consulate.asked-keys(); }
-        }
+        // not every column has a header to sort by here
+        if !root.wide: KeySort { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+        if !root.wide: KeyState { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+        if root.wide: KeyState { width: KeyCols.state; }
         // the filter stands above its column
         if root.wide: Rectangle { width: KeyCols.open + KeyCols.limits + KeyCols.changed + 2 * KeyCols.gap + 16px; }
     }
@@ -1680,9 +1694,9 @@ export component ConsulateDialogs inherits Rectangle {
                 target: Consulate.secret-label;
                 clicked => { root.copy(Consulate.secret); }
             }
-            if Consulate.secret-vault != "" && Consulate.secret-put != 2: AppButton {
+            if Consulate.secret-vault != "" && (Consulate.secret-put <= 1 || Consulate.secret-put == 5): AppButton {
                 label: Strings.cs-vault-put;
-                enabled: Consulate.secret-put == 0;
+                enabled: Consulate.secret-put != 1;
                 target: Consulate.secret-label;
                 clicked => { Consulate.put-secret(); }
             }
@@ -1693,9 +1707,14 @@ export component ConsulateDialogs inherits Rectangle {
         }
         if Consulate.secret-vault != "": VaultNote {
             preferred-width: 0px;
-            text: Consulate.secret-put == 2 ? Strings.cs-vault-proposed : Strings.cs-vault-note;
+            text: Consulate.secret-put == 2 ? Strings.cs-vault-proposed : Consulate.secret-put == 3 ? Strings.cs-vault-inside : Strings.cs-vault-note;
         }
-        if Consulate.secret-replaces && Consulate.secret-put != 2: VaultNote {
+        if Consulate.secret-put >= 4: VaultNote {
+            preferred-width: 0px;
+            color: Theme.warn;
+            text: Consulate.secret-put == 4 ? Strings.cs-secret-old : Strings.cs-vault-failed;
+        }
+        if Consulate.secret-replaces && Consulate.secret-put != 2 && Consulate.secret-put != 3: VaultNote {
             preferred-width: 0px;
             color: Theme.warn;
             text: Strings.vt-replaces + " " + Consulate.secret-vault + ". " + Strings.vt-replaces-tail;

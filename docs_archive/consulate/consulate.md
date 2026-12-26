@@ -224,7 +224,8 @@ The DAO may combine the votes.
   finality reads `open` everywhere. An answer whose text no instance holds any
   more reads as answered and expired after the retention period.
 - The **API keys** view is a table: name, short id, state, open requests,
-  limits, last change. It sorts at the header, searches description and key id,
+  limits, last change. It sorts at the header
+  (in a narrow window also in a list with every column), searches description and key id,
   filters by state above that column and pages by 25, over the keys the engine lists; a key whose
   new secret waits comes first. A click opens a key's details, actions and way
   to its requests. A slim line with the number of keys (32 at most), the DAO's
@@ -234,14 +235,15 @@ The DAO may combine the votes.
 - "Last change" and "last renewal" are read from the decided cards; once those
   are gone there is no date.
 - **Into the Vault**, of one's own accord and per key: beside "Copy" the new
-  secret can be proposed as a Vault deposit "API key <name> · <short id>", kind
-  `key`. That is a vote of its own, and whoever reads it can act as the client.
+  secret can be proposed as a Vault deposit "API key <name> · <first 12
+  characters of the key id>", kind `key`. It goes only while it is the key's
+  current secret; after a vote without a deposit it can be proposed again. That is a vote of its own, and whoever reads it can act as the client.
   The slot is depositor and name, so a renewed secret replaces the old version
   only where the same member deposits it. Over MCP: `consulate_key_reveal`, then
   `vault_seal`.
 - Whether an entry holds the current secret nobody but a reader can know. A
-  key's details therefore list every entry with its short id in the name, with
-  member and date or "vote open", and mark one from before the last renewal.
+  key's details therefore list every entry of kind `key` whose name ends
+  with these 12 characters, with member and date or "vote open", and mark one from before the last renewal.
 
 ### Limits
 

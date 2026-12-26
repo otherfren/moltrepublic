@@ -2675,6 +2675,10 @@ export global Strings {
     in property <string> cs-vault-note;
     in property <string> cs-vault-named;
     in property <string> cs-vault-proposed;
+    in property <string> cs-vault-inside;
+    in property <string> cs-vault-failed;
+    in property <string> cs-secret-old;
+    in property <string> cs-sort;
     in property <string> cs-no-keys;
     in property <string> cs-revoked-n;
     in property <string> cs-pause;
@@ -3488,6 +3492,8 @@ export global Consulate {
     in-out property <string> key-search;
     in-out property <int> key-state; // 0 all · 1 to show · 2 stopping · 3 renewed · 4 valid
     in-out property <string> key-sort: "name";
+    out property <[string]> key-sorts: ["name", "short", "state", "open", "changed"];
+    in-out property <int> key-sort-at; // its place there
     in-out property <bool> key-descending;
     in-out property <int> key-page: 1;
     in-out property <int> key-pages: 1;
@@ -3515,7 +3521,7 @@ export global Consulate {
     in-out property <string> secret-label; // whose it is
     in-out property <string> secret-vault; // its name in the Vault, "" = no Vault
     in-out property <bool> secret-replaces;
-    in-out property <int> secret-put; // 0 no · 1 on its way · 2 proposed
+    in-out property <int> secret-put; // 0 no · 1 on its way · 2 in a vote · 3 inside · 4 outdated · 5 no deposit
 
     callback refresh();
     callback asked(); // the filter, the search or the order changed
