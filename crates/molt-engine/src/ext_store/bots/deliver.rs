@@ -112,6 +112,15 @@ fn senders<'a>(recs: &'a [&'a BotRecord], seats: &BTreeSet<String>, part: u32) -
     }
 }
 
+/// Why the time of a `begun` is none it may have, whatever is stored.
+fn begun_at_odds(f: &Facts, a: &Act, said: &Report) -> Option<BridgeRefusal> {
+    match said.step {
+        Step::Begun { .. } if said.at > f.now.saturating_add(AHEAD_MS / 1_000) => Some(BridgeRefusal::Ahead),
+        Step::Begun { .. } if a.until.is_some_and(|until| said.at >= until) => Some(BridgeRefusal::Stopped { stop: Stop::Ended }),
+        _ => None,
+    }
+}
+
 impl State {
     pub(super) fn act<'a>(&self, o: &'a Open<Bots>, f: &Facts, version: &str) -> Option<Act<'a>> {
         let e = o.shelf.root(&hash_of(version))?;
@@ -367,6 +376,9 @@ impl State {
         let e = o.shelf.root(&hash_of(&m.said.action)).ok_or(BridgeRefusal::NotFound)?;
         // what the chain does not vouch for now settles nothing here
         let recs = self.bots_fitting(&f, o, e).0;
+        if let Some(no) = begun_at_odds(&f, &a, &m.said) {
+            return Err(no);
+        }
         if reports(&recs).any(|r| report_name(r) == said) {
             self.ext_keep_own::<Bots>(Vec::new()).map_err(|e| not_put(&e))?;
             return Ok(ReportResult::Duplicate);
@@ -401,8 +413,6 @@ impl State {
     fn report_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act, said: &Report) -> Option<BridgeRefusal> {
         let before = |part: u32| a.missing().filter(|p| *p < part).map(|part| BridgeRefusal::PartBefore { part });
         match &said.step {
-            Step::Begun { .. } if said.at > f.now.saturating_add(AHEAD_MS / 1_000) => Some(BridgeRefusal::Ahead),
-            Step::Begun { .. } if a.until.is_some_and(|until| said.at >= until) => Some(BridgeRefusal::Stopped { stop: Stop::Ended }),
             // kept beside the first: nothing more is handed out
             Step::Begun { .. } if a.delivery.is_begun() => None,
             Step::Begun { .. } => self.begun_refused(o, f, a).map(|stop| BridgeRefusal::Stopped { stop }),

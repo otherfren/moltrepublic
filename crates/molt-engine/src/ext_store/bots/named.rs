@@ -3,19 +3,24 @@
 //! What this seat named of each reply, for good: the beginning and each
 //! part's result it held first. Its marks are made from this list alone.
 //! It stands apart from the reply's records and goes to the disk with the
-//! report that caused a choice.
+//! report that caused a choice. Each list has an id drawn at random, and a
+//! draft carries those its writer knew: one that carries this list's id was
+//! written after the list began, so nothing named of it was forgotten.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bridge::{Report, Step};
-use molt_core::ext_store::bots::{report_name, BotRecord, ByMachine};
+use molt_core::consulate::door::REPLY_WAIT_MAX;
+use molt_core::ext_store::bots::{memory_root, report_name, step_of, BotRecord, ByMachine, Memory, ReplyText};
+use molt_core::ext_store::ClosedKind;
+use molt_core::wake::WhyHere;
+use molt_core::MemberId;
+use molt_storage::identity_sign;
 use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
 
 use super::ground::Facts;
-use super::{hash_of, marks, reports, Bots};
-use crate::chain::finality::AppliedAt;
-use crate::ext_store::shelf::TOMB_SECS;
+use super::{drafts, hash_of, marks, reports, Bots};
 use crate::ext_store::Open;
 use crate::State;
 
@@ -28,9 +33,12 @@ const SAY_SECS: u64 = 3_600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct Choices {
-    /// The head as the list began: of what was decided up to there this seat
-    /// may have forgotten what it named, wherever a branch moves it later.
-    above: u64,
+    /// Its id, 32 hex, drawn as it was made. Never empty but in a list that
+    /// was not made yet.
+    id: String,
+    /// The latest writing time among the entries that went: a reply up to it
+    /// that is not in the list may have been.
+    floor: u64,
     /// By the reply.
     of: BTreeMap<String, Choice>,
     /// When it last said that it is full.
@@ -40,16 +48,16 @@ pub(crate) struct Choices {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 struct Choice {
-    /// The proposal that decided it, and the height of its block.
-    decided: Option<(u64, u64)>,
+    /// When the reply was written.
+    at: u64,
     begun: Option<String>,
     /// By the part.
     results: BTreeMap<u32, String>,
-    /// This seat may have named what the list does not know: the reply was
-    /// decided before the list began, or a mark says so.
+    /// It names nothing more: a mark says that this seat named what the list
+    /// does not know, or its names were dropped.
     lost: bool,
-    /// Since when neither the store nor the chain's group has the reply.
-    gone: Option<u64>,
+    /// The reply was delivered.
+    over: bool,
 }
 
 impl Choice {
@@ -82,6 +90,15 @@ impl Choice {
             }
         }
     }
+
+    /// Whether it has a name for the place of each of `held`.
+    fn knows_all<'a>(&self, mut held: impl Iterator<Item = &'a ByMachine<Report>>) -> bool {
+        held.all(|r| match step_of(&r.said.step) {
+            (1, _) => self.begun.is_some(),
+            (2 | 3, part) => self.results.contains_key(&part),
+            _ => true,
+        })
+    }
 }
 
 impl Choices {
@@ -93,13 +110,26 @@ impl Choices {
     }
 
     /// Every report chosen of `reply`.
-    pub(super) fn names(&self, reply: &str) -> impl Iterator<Item = &String> {
+    pub(crate) fn names(&self, reply: &str) -> impl Iterator<Item = &String> {
         self.of.get(reply).into_iter().flat_map(|c| c.begun.iter().chain(c.results.values()))
+    }
+
+    /// Whether seat `me` wrote nothing of `draft` into a list it lost.
+    fn is_after(&self, draft: &ReplyText, me: &str) -> bool {
+        !self.id.is_empty() && draft.lists.get(me) == Some(&self.id)
+    }
+
+    /// Why the reply `draft` that is not in the list stays out of it.
+    fn shut(&self, draft: &ReplyText, me: &str) -> Option<WhyHere> {
+        if !self.is_after(draft, me) || draft.at <= self.floor {
+            return Some(WhyHere::MemoryLost);
+        }
+        self.is_full().then_some(WhyHere::Full)
     }
 
     /// What it takes in the index, bytes.
     fn size(&self) -> usize {
-        self.of.values().map(|c| 240 + 72 * (1 + c.results.len())).sum()
+        self.of.values().map(|c| 240 + 72 * (usize::from(c.begun.is_some()) + c.results.len())).sum()
     }
 
     fn is_full(&self) -> bool {
@@ -112,6 +142,16 @@ impl Choices {
     }
 
     #[cfg(test)]
+    pub(crate) fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[cfg(test)]
     pub(crate) fn drop_one(&mut self, reply: &str) {
         self.of.remove(reply).expect("in the list");
     }
@@ -119,7 +159,7 @@ impl Choices {
     #[cfg(test)]
     pub(crate) fn fill(&mut self) {
         for n in 0..=FULL / 240 {
-            self.of.insert(format!("{n:064x}"), Choice::default());
+            self.of.insert(format!("{n:064x}"), Choice { at: u64::MAX, ..Choice::default() });
         }
     }
 }
@@ -128,83 +168,127 @@ impl State {
     /// Brings the list of a reply up to date: by this seat's own mark, then by
     /// the reports it holds.
     pub(super) fn bots_choose(&self, o: &mut Open<Bots>, f: &Facts, id: &Hash) {
-        if o.shelf.meta.choices.is_none() {
-            self.bots_choices_beat(o, f);
-        }
-        let (Some(e), Some(all)) = (o.shelf.root(id), o.shelf.meta.choices.as_ref()) else { return };
-        let name = hex::encode(id);
-        let old = all.of.get(&name);
+        let Some(e) = o.shelf.root(id) else { return };
         let raw: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
-        let said = marks(&raw).find(|m| m.by == f.me).map(|m| m.released.as_slice()).unwrap_or_default();
+        let Some(draft) = drafts(&raw).next() else { return };
+        let name = hex::encode(id);
+        let none = Choices::default();
+        let all = o.shelf.meta.choices.as_ref().unwrap_or(&none);
+        let old = all.of.get(&name);
+        let mut new = old.cloned().unwrap_or(Choice { at: draft.at, ..Choice::default() });
+        new.hear(marks(&raw).find(|m| m.by == f.me).map(|m| m.released.as_slice()).unwrap_or_default());
         let (recs, _) = self.bots_fitting(f, o, e);
-        let decided = self.decided_until(f, &recs, &name, &self.bots_proofs(f, &recs, &name, &e.life)).map(|(pid, _)| pid);
-        let block = decided.and_then(|pid| Some((pid, self.bots_height(f, pid)?)));
-        if old.is_none() && said.is_empty() && (all.is_full() || !o.shelf.meta.synced || block.is_none()) {
-            return;
-        }
-        let forgot = block.is_some_and(|(_, h)| h <= all.above);
-        let mut new = old.cloned().unwrap_or(Choice { lost: forgot, ..Choice::default() });
-        new.hear(said);
-        new.decided = block.or(new.decided);
-        // set back to an older state it hears first what it had named
-        if decided.is_some() && o.shelf.meta.synced && o.level && !new.lost && !o.unsure.contains(id) {
+        let is_decided = || self.decided_until(f, &recs, &name, &self.bots_proofs(f, &recs, &name, &e.life)).is_some();
+        let is_open = old.is_some() || all.shut(draft, &f.me).is_none();
+        if is_open && !new.lost && o.met && !o.is_fetching(id) && is_decided() {
             new.choose(reports(&recs));
         }
-        if old == Some(&new) {
+        new.over = new.begun.is_some() && e.life.closed.is_some_and(|c| c.kind == ClosedKind::Sent);
+        if old == Some(&new) || old.is_none() && new.begun.is_none() && new.results.is_empty() {
             return;
         }
-        if let Some(all) = o.shelf.meta.choices.as_mut() {
-            all.of.insert(name, new);
-        }
+        o.shelf.meta.choices.get_or_insert_with(Choices::default).of.insert(name, new);
         o.shelf.touch();
     }
 
-    /// A new list, as the head was at `above`.
-    fn choices_from(&self, f: &Facts, above: u64) -> Choices {
-        let old = f.g.replies.iter().filter_map(|(name, (pid, _))| {
-            let height = self.bots_height(f, *pid).filter(|h| *h <= above)?;
-            Some((name.clone(), Choice { decided: Some((*pid, height)), lost: true, ..Choice::default() }))
-        });
-        Choices { above, of: old.collect(), said: 0 }
+    /// Why this seat names nothing of reply `version`, where something keeps
+    /// it from that.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn bots_why_here(&self, version: &str) -> Option<WhyHere> {
+        let o = self.bots_open()?;
+        let e = o.shelf.root(&hash_of(version))?;
+        let raw: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
+        let draft = drafts(&raw).next()?;
+        let none = Choices::default();
+        let all = o.shelf.meta.choices.as_ref().unwrap_or(&none);
+        match all.of.get(version) {
+            Some(c) => (c.lost && !c.knows_all(reports(&raw))).then_some(WhyHere::MemoryLost),
+            None => all.shut(draft, &self.member()),
+        }
     }
 
-    /// Begins the list of a new store, and drops what no block can bring back:
-    /// the reply is gone here, the group has forgotten it, and its block is
-    /// final, or the height it had is and a tombstone's time went by.
-    pub(super) fn bots_choices_beat(&self, o: &mut Open<Bots>, f: &Facts) {
-        let mut all = match o.shelf.meta.choices.take() {
-            Some(all) => all,
-            None if o.shelf.meta.synced => {
-                o.shelf.touch();
-                self.choices_from(f, o.shelf.meta.settle_above)
+    /// Whether a reply of `recs` was written after this seat's list began.
+    pub(super) fn bots_knows_list(&self, o: &Open<Bots>, recs: &[&BotRecord]) -> bool {
+        let me = self.member();
+        o.shelf.meta.choices.as_ref().is_some_and(|c| drafts(recs).next().is_some_and(|d| c.is_after(d, &me)))
+    }
+
+    /// The list each seat has now, as far as they are known here.
+    pub(in crate::ext_store) fn bots_lists(&self, o: &Open<Bots>) -> BTreeMap<MemberId, String> {
+        let said = |seat: &String| memory_of(o, seat).map(|m| m.list.clone());
+        let mut all: BTreeMap<_, _> = self.roster().into_iter().filter_map(|m| said(&m).map(|l| (m, l))).collect();
+        if let Some(own) = o.shelf.meta.choices.as_ref().filter(|c| !c.id.is_empty()) {
+            all.insert(self.member(), own.id.clone());
+        }
+        all
+    }
+
+    /// Makes the list of a store that has none, and tells the others its id:
+    /// above any other they may still have of this seat.
+    pub(super) fn bots_list_begins(&self, o: &mut Open<Bots>) {
+        let Some(sk) = self.identity_sk.as_ref() else { return };
+        if o.shelf.meta.choices.as_ref().map_or(true, |c| c.id.is_empty()) {
+            let mut id = [0; 16];
+            if getrandom::getrandom(&mut id).is_err() {
+                return;
             }
-            None => return,
-        };
-        let before = all.of.len();
+            o.shelf.meta.choices.get_or_insert_with(Choices::default).id = hex::encode(id);
+            o.shelf.touch();
+            tracing::info!("bots_choices=begun");
+        }
+        let (me, list) = (self.member(), o.shelf.meta.choices.as_ref().map(|c| c.id.clone()).unwrap_or_default());
+        let said = memory_of(o, &me);
+        if said.is_some_and(|m| m.list == list) {
+            return;
+        }
+        let n = said.map_or(1, |m| m.n.saturating_add(1));
+        let mut m = Memory { by: me, list, n, sig: String::new() };
+        m.sig = identity_sign(sk, &m.signed_bytes(&self.republic_id()));
+        let rec = BotRecord::Memory(m);
+        let hash = o.shelf.name(&rec);
+        match self.bots_place(o, &rec, self.presence_now(), false) {
+            Ok(_) => o.broadcast_mark(hash),
+            Err(why) => tracing::warn!(?why, "bots_memory=refused"),
+        }
+    }
+
+    /// Lets go what can begin no more. Whatever comes back of it later was
+    /// written before the floor.
+    pub(super) fn bots_choices_beat(&self, o: &mut Open<Bots>, now: u64) {
+        let retention = self.consulate_retention(&mut o.shelf);
+        let Some(mut all) = o.shelf.meta.choices.take() else { return };
         let mut changed = false;
-        all.of.retain(|name, c| {
-            let gone = o.shelf.root(&hash_of(name)).is_none() && f.g.decided(name).is_none();
-            let since = gone.then(|| c.gone.unwrap_or(f.now));
-            changed |= since != c.gone;
-            c.gone = since;
-            let Some(since) = since else { return true };
-            let late = f.now >= since.saturating_add(TOMB_SECS);
-            !match c.decided {
-                Some((pid, _)) if self.bots_applied(f, pid) != AppliedAt::Absent => self.bots_fixed(f, pid),
-                Some((_, height)) => late && height <= self.bots_fire(f),
-                // its block may still come
-                None => false,
+        let Choices { floor, of, .. } = &mut all;
+        of.retain(|name, c| {
+            if o.shelf.root(&hash_of(name)).is_some() {
+                return true;
             }
+            if c.over && !c.lost {
+                *c = Choice { at: c.at, lost: true, over: true, ..Choice::default() };
+                changed = true;
+            }
+            let stays = now < c.at.saturating_add(REPLY_WAIT_MAX).saturating_add(retention);
+            if !stays {
+                *floor = (*floor).max(c.at);
+                changed = true;
+            }
+            stays
         });
-        if all.is_full() && f.now >= all.said.saturating_add(SAY_SECS) {
-            all.said = f.now;
+        if all.is_full() && now >= all.said.saturating_add(SAY_SECS) {
+            all.said = now;
             tracing::warn!(replies = all.of.len(), "bots_choices=full");
         }
-        if changed || all.of.len() != before {
+        if changed {
             o.shelf.touch();
         }
         o.shelf.meta.choices = Some(all);
     }
+}
+
+/// What a seat last said of its list.
+fn memory_of<'a>(o: &'a Open<Bots>, seat: &str) -> Option<&'a Memory> {
+    let e = o.shelf.root(&hash_of(&memory_root(seat)))?;
+    e.records().find_map(|h| if let BotRecord::Memory(m) = &h.rec { Some(m) } else { None })
 }
 
 #[cfg(test)]

@@ -137,6 +137,7 @@ impl Town {
         let now = self.w.now;
         let mut out = Vec::new();
         for s in self.w.seats.iter_mut().filter(|s| s.up) {
+            let now = now.saturating_add_signed(s.ahead);
             s.st.ext_tick(now);
             s.st.bots_tick(now);
             s.st.ext_send(now);
@@ -275,6 +276,7 @@ impl Town {
             files: vec![],
             by: by.into(),
             at: self.w.now,
+            lists: self.w.seats.iter().find(|s| s.name == by).and_then(|s| s.st.bots_open().map(|o| s.st.bots_lists(o))).unwrap_or_default(),
             sig: String::new(),
         };
         r.version = r.derived_version(&self.w.rid());

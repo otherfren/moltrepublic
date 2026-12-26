@@ -75,6 +75,7 @@ fn reply() -> ReplyText {
         files: vec![],
         by: "alice".into(),
         at: 9,
+        lists: BTreeMap::from([("alice".into(), "0c".repeat(16)), ("bob".into(), "0d".repeat(16))]),
         sig: sig(),
     };
     r.version = r.derived_version(RID);
@@ -143,6 +144,14 @@ fn a_seat_signs_every_field() {
     assert_eq!(secret.commitment(), Some(context_commitment(&[7; 32])));
 
     let r = reply();
+    let mut want = ls(&["molt-ext-reply-v2", RID, BOT, CUSTOMER]);
+    want.extend(2u32.to_le_bytes());
+    want.extend(1u32.to_le_bytes());
+    want.extend(ls(&[&h("e1"), &h("d1"), &h("bb"), &content_digest(r.text.as_ref(), None, &[])]));
+    want.extend(9u64.to_le_bytes());
+    want.extend(2u32.to_le_bytes());
+    want.extend(ls(&["alice", &"0c".repeat(16), "bob", &"0d".repeat(16)]));
+    assert_eq!(r.version, sha256_hex(&want));
     let mut want = ls(&["molt-ext-reply-text-v1", RID, &r.version, BOT, CUSTOMER]);
     want.extend(2u32.to_le_bytes());
     want.extend(1u32.to_le_bytes());
@@ -153,6 +162,12 @@ fn a_seat_signs_every_field() {
     want.extend(l("alice"));
     want.extend(9u64.to_le_bytes());
     assert_eq!(r.signed_bytes(RID), want);
+
+    let memory = Memory { by: "alice".into(), list: "0c".repeat(16), n: 9, sig: sig() };
+    let mut want = ls(&["molt-ext-seat-memory-v1", RID, "alice", &memory.list]);
+    want.extend(9u64.to_le_bytes());
+    assert_eq!(memory.signed_bytes(RID), want);
+    assert_eq!(memory_root("alice"), sha256_hex(&ls(&["molt-ext-memory-v1", "alice"])));
 
     let mut want = ls(&["molt-ext-customer-list-part-v1", RID, BOT, &h("d1")]);
     want.extend(1u32.to_le_bytes());
@@ -173,6 +188,9 @@ fn an_id_covers_what_it_stands_for() {
         ReplyText { closes: vec![closes("e2")], ..r.clone() },
         ReplyText { text: Some(x("two")), ..r.clone() },
         ReplyText { salt: h("bc"), ..r.clone() },
+        ReplyText { at: 10, ..r.clone() },
+        ReplyText { lists: BTreeMap::new(), ..r.clone() },
+        ReplyText { lists: BTreeMap::from([("alice".into(), "0d".repeat(16)), ("bob".into(), "0d".repeat(16))]), ..r.clone() },
         ReplyText { customer: "00000000000000c1".into(), ..r.clone() },
         ReplyText { bot: "00000000000000b1".into(), ..r.clone() },
     ];
@@ -183,6 +201,28 @@ fn an_id_covers_what_it_stands_for() {
     e.event.said.text = Some(x("two"));
     assert!(BotRecord::Event(e).check(RID).is_err());
     assert!(bot_root(BOT) != customer_root(BOT));
+}
+
+/// Two losses in a row, the first word still under way.
+#[test]
+fn of_two_lists_of_a_seat_the_same_one_counts_everywhere() {
+    let one = |n: u64, list: &str| BotRecord::Memory(Memory { by: "alice".into(), list: list.repeat(16), n, sig: sig() });
+    let (low, high, later) = (one(1, "0c"), one(1, "0d"), one(2, "0a"));
+    assert!(low.check(RID).is_ok() && one(1, "zz").check(RID).is_err());
+    assert_eq!(low.root(), later.root());
+    assert!(high.beats(&low) && !low.beats(&high) && !low.beats(&low));
+    assert!(later.beats(&high) && !high.beats(&later));
+}
+
+/// A large republic's lists take little of a record.
+#[test]
+fn a_reply_has_room_for_every_seats_list() {
+    let lists = (0..255).map(|n| (format!("{n:064}"), format!("{n:032x}"))).collect();
+    let mut r = ReplyText { lists, ..reply() };
+    r.version = r.derived_version(RID);
+    let rec = BotRecord::Reply(r);
+    assert!(rec.check(RID).is_ok());
+    assert!(rec.to_bytes().len() < RECORD_MAX / 8);
 }
 
 #[test]

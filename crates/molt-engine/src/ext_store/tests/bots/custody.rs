@@ -107,7 +107,8 @@ impl Play {
         st.ext_tick(now);
         st.ext_beat::<Bots>(now);
         // no store of a play is set back: there is nothing to compare
-        self.t.open(ABC[i]).level = true;
+        let o = self.t.open(ABC[i]);
+        (o.level, o.met) = (true, true);
     }
 
     fn write(&mut self, i: usize) {

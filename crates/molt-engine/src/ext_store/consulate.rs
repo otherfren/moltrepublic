@@ -429,7 +429,7 @@ impl Rules for Consulate {
         st.ext_place(o, rec, now, local)
     }
 
-    fn swept(st: &State, o: &mut Open, now: u64) {
+    fn swept(st: &State, o: &mut Open, now: u64, _: bool) {
         st.ext_release(o, now);
     }
 

@@ -111,6 +111,8 @@ pub(crate) enum Room {
     Text,
     /// All of the other part.
     Vital,
+    /// None is asked for: a small one, and one per seat.
+    Free,
 }
 
 /// Begins the name of a payer that is a partner; no seat's name has it.
@@ -687,6 +689,9 @@ where
     fn fits(&self, seat: &str, group: &str, add: Load, local: bool, room: Room) -> Result<(), Full> {
         #[cfg(test)]
         if ROOMY.get() {
+            return Ok(());
+        }
+        if room == Room::Free {
             return Ok(());
         }
         if room != Room::All {

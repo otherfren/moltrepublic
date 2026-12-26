@@ -47,6 +47,8 @@ const T0: u64 = 1_800_000_000;
 const RETENTION: u64 = 259_200;
 
 struct Seat {
+    /// So far ahead its clock is, seconds; the running clock is right.
+    ahead: i64,
     name: String,
     st: State,
     _tmp: tempfile::TempDir,
@@ -84,6 +86,15 @@ fn key_set(key: &ConsulateKey) -> Value {
     })
 }
 
+impl Seat {
+    /// What its clock shows at `now`.
+    fn sets_clock(&mut self, now: u64) -> u64 {
+        let shown = now.saturating_add_signed(self.ahead);
+        (self.st.presence.clock_override, self.st.ext.mono) = (Some(shown), (self.ahead != 0).then_some(now));
+        shown
+    }
+}
+
 impl World {
     /// `names` with threshold 2, one API key, everybody up and caught up.
     fn new(names: &[&str]) -> Self {
@@ -111,7 +122,7 @@ impl World {
     fn seat(b: &Builder, name: &str, names: &[&str]) -> Seat {
         let (mut st, tmp, dir) = crate::tests::stored_chain_signer(b, name, names);
         st.ext.sent = Some(Vec::new());
-        Seat { name: name.to_string(), st, _tmp: tmp, dir, up: true }
+        Seat { ahead: 0, name: name.to_string(), st, _tmp: tmp, dir, up: true }
     }
 
     fn at(&self, name: &str) -> usize {
@@ -152,9 +163,9 @@ impl World {
     fn see(&mut self) {
         let up: Vec<String> = self.seats.iter().filter(|s| s.up).map(|s| s.name.clone()).collect();
         for s in self.seats.iter_mut().filter(|s| s.up) {
-            s.st.presence.clock_override = Some(self.now);
+            let now = s.sets_clock(self.now);
             for other in up.iter().filter(|o| **o != s.name) {
-                heard(&mut s.st, other, self.now, self.now);
+                heard(&mut s.st, other, now, now);
             }
         }
     }

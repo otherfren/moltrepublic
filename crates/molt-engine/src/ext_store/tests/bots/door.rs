@@ -14,6 +14,7 @@ use super::bridge::{Bridge, Mood};
 use super::*;
 
 mod leave;
+mod plays;
 
 /// The gate for a block that is not final.
 const GATE: u64 = 660;
@@ -36,9 +37,10 @@ impl Town {
         self.w.next += 1;
         let seq = 100_000 + self.w.next;
         for (n, other) in [("a", "b"), ("b", "a"), ("c", "a")] {
+            let i = self.w.at(n);
+            let now = self.w.seats[i].sets_clock(now);
             let st = self.w.st(n);
             let (h, hash) = st.chain.head.as_ref().map(|h| (h.height, h.hash.clone())).expect("a head");
-            st.presence.clock_override = Some(now);
             st.chain.peer_on_branch.insert(other.into(), (seq, h, hash, now));
         }
     }
@@ -784,9 +786,15 @@ impl Town {
         let bot = self.bot();
         let machine = derive_identity_key(&[2 + u8::try_from(bot.past.len()).expect("few"); 32], "machine");
         let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
+        self.runs(run);
+        Bridge { machine, ..Bridge::of(self) }
+    }
+
+    /// The bot's machine is `run` from now on; it may have been before.
+    fn runs(&mut self, run: Machine) {
+        let bot = self.bot();
         self.w.commit(val(ConsulateOp::BotSet(BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
         self.live(3);
-        Bridge { machine, ..Bridge::of(self) }
     }
 }
 
@@ -881,7 +889,8 @@ fn a_beginning_without_leave_raises_no_doubt() {
     t.up("abc");
     let blocks = t.w.st("b").chain.blocks.clone();
     t.w.st("a").adopt_chain(blocks);
-    t.live(200);
+    // the next lists tell
+    (0..2).for_each(|_| t.gate());
     for name in ABC {
         let v = b_view(&new, &mut t, name, &id);
         assert_eq!((v.stop, v.state, v.contradicted), (None, DeliveryState::Begun, true), "{name}");
@@ -1001,6 +1010,22 @@ fn a_seat_without_its_memory_names_nothing_of_before() {
     assert_eq!(b.report(t.st("a"), &next, begun(1)), Ok(ReportResult::Stored));
     t.live(3);
     assert_eq!(view(&b, &mut t, &next).stop, None);
+}
+
+/// The time of a beginning is looked at each time, also of one that is here.
+#[test]
+fn a_repeated_beginning_has_to_have_a_time_too() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let at = t.w.now + 300;
+    assert_eq!(b.report_of(t.st("a"), &id, at, begun(1)), Ok(ReportResult::Stored));
+    assert_eq!(b.report_of(t.st("a"), &id, at, begun(1)), Ok(ReportResult::Duplicate));
+    let i = t.w.at("a");
+    t.w.seats[i].ahead = -3_600;
+    assert_eq!(b.report_of(t.st("a"), &id, at, begun(1)), Err(molt_core::consulate::door::BridgeRefusal::Ahead));
+    t.w.seats[i].ahead = 0;
+    assert_eq!(b.report_of(t.st("a"), &id, at, begun(1)), Ok(ReportResult::Duplicate));
 }
 
 /// Where the seats left cannot make a majority any more, waiting ends: also

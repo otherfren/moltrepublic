@@ -109,8 +109,10 @@ pub(crate) trait Rules: Sized + 'static {
     fn judge(st: &State, o: &mut Open<Self>, facts: &Self::Facts, id: &Hash);
     /// Judges one record and stores it if it may stay.
     fn place(st: &State, o: &mut Open<Self>, rec: &Self::Rec, now: u64, local: bool) -> Verdict;
-    /// After the roots were judged.
-    fn swept(_: &State, _: &mut Open<Self>, _: u64) {}
+    /// Before the roots are judged.
+    fn begins(_: &State, _: &mut Open<Self>) {}
+    /// After the roots were judged; the flag says whether all were.
+    fn swept(_: &State, _: &mut Open<Self>, _: u64, _: bool) {}
     /// Nothing is asked for while blocks may be missing here.
     fn chain_waits(st: &State, _: &Open<Self>) -> bool {
         st.chain_behind()
@@ -236,8 +238,12 @@ pub(crate) struct Open<B: Rules = Consulate> {
     heard: BTreeSet<String>,
     /// It was compared in this run ([`State::ext_is_level`]).
     pub(crate) level: bool,
-    /// Roots that were asked for in vain as it was, and still differ.
-    pub(crate) unsure: BTreeSet<Hash>,
+    /// The same, whether it ever caught up or not.
+    pub(crate) met: bool,
+    /// The seats whose first listing since a start or an absence was looked
+    /// at, and the roots that differed there and are still on their way.
+    looked: BTreeSet<String>,
+    unsure: BTreeSet<Hash>,
     /// When enough of the others were here last, by the running clock.
     met_at: u64,
     written_at: u64,
@@ -267,6 +273,25 @@ pub(crate) struct Open<B: Rules = Consulate> {
 }
 
 impl<B: Rules> Open<B> {
+    /// Whether a seat's first listing had `id` in another state than here and
+    /// that is still on its way: this store may be an older copy.
+    pub(crate) fn is_fetching(&self, id: &Hash) -> bool {
+        let new = self.sync.listers().any(|m| !self.looked.contains(m) && self.sync.is_fetching(m, id));
+        new || self.unsure.contains(id) && self.sync.listers().any(|m| self.sync.is_fetching(m, id))
+    }
+
+    /// Notes them; `true`: one of before came or was given up.
+    pub(crate) fn note_fetching(&mut self) -> bool {
+        let Self { looked, unsure, sync, .. } = self;
+        for m in sync.listers().filter(|m| !looked.contains(*m)).cloned().collect::<Vec<_>>() {
+            unsure.extend(sync.fetching(&m));
+            looked.insert(m);
+        }
+        let before = unsure.len();
+        unsure.retain(|id| sync.listers().any(|m| sync.is_fetching(m, id)));
+        unsure.len() != before
+    }
+
     fn new(rid: &str, shelf: StoreOf<B>) -> Self {
         Self {
             shelf,
@@ -291,6 +316,8 @@ impl<B: Rules> Open<B> {
             again: AGAIN,
             heard: BTreeSet::new(),
             level: false,
+            met: false,
+            looked: BTreeSet::new(),
             unsure: BTreeSet::new(),
             met_at: 0,
             written_at: 0,
@@ -317,7 +344,7 @@ impl<B: Rules> Open<B> {
     pub(crate) fn forget_heard(&mut self) {
         (self.summary_due, self.again) = (0, AGAIN);
         self.heard.clear();
-        self.level = false;
+        (self.level, self.met) = (false, false);
     }
 
     /// The disk took nothing: no question under way counts, and the one made
@@ -550,9 +577,18 @@ impl State {
         self.ext_compared_with(o, since, self.threshold().min(self.roster().len().saturating_sub(1)))
     }
 
+    /// Whether it was compared so, though it may never have caught up.
+    fn ext_has_met<B: Rules>(&self, o: &Open<B>) -> bool {
+        o.met || self.ext_met_with(o, &BTreeMap::new(), self.ext_level_need()) == Some(true)
+    }
+
     fn ext_compared_with<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>, need: usize) -> Option<bool> {
+        if o.shelf.meta.synced { self.ext_met_with(o, since, need) } else { Some(false) }
+    }
+
+    fn ext_met_with<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>, need: usize) -> Option<bool> {
         let (done, short) = o.sync.compared(o.heard.iter().filter(|m| o.sync.listed_since(m, since)), |id, from| o.full.contains_key(&(*id, from.to_string())));
-        if !o.shelf.meta.synced || o.write_failed || done + short < need {
+        if o.write_failed || done + short < need {
             return Some(false);
         }
         (done >= need).then_some(true)
@@ -658,14 +694,16 @@ impl State {
             if away || st.ext_cut_off(o, clock) {
                 (o.summary_due, o.again) = (clock, AGAIN);
                 o.heard.clear();
-                o.level = false;
+                o.looked.clear();
+                (o.level, o.met) = (false, false);
             }
             o.beat_at = now;
             Self::ext_asked(o, clock);
             st.ext_files_carry(o, clock);
             st.ext_files_beat(o, clock);
-            st.ext_sweep(o, now);
-            B::swept(st, o, now);
+            B::begins(st, o);
+            let all = st.ext_sweep(o, now);
+            B::swept(st, o, now, all);
             // what went took its files along
             st.ext_files_sync(o, clock);
             st.ext_settle(o, clock);
@@ -730,7 +768,8 @@ impl State {
 
     /// Judges the touched requests, and all of them after a new head or a
     /// minute.
-    pub(crate) fn ext_sweep<B: Rules>(&self, o: &mut Open<B>, now: u64) {
+    /// `true`: all.
+    pub(crate) fn ext_sweep<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         let head = self.chain.head.as_ref().map(|h| h.hash.clone());
         let moved = o.head != head;
         if moved {
@@ -739,8 +778,10 @@ impl State {
                 self.ext_take(o, w, now, false);
             }
         }
-        let ids: Vec<Hash> = if moved || now.saturating_sub(o.swept_at) >= SWEEP_SECS {
-            o.swept_at = now;
+        let clock = self.ext_clock();
+        let all = moved || clock.saturating_sub(o.swept_at) >= SWEEP_SECS;
+        let ids: Vec<Hash> = if all {
+            o.swept_at = clock;
             o.shelf.expire_tombs(now);
             o.touched.clear();
             o.shelf.roots().map(|(id, _)| *id).collect()
@@ -748,12 +789,13 @@ impl State {
             std::mem::take(&mut o.touched).into_iter().collect()
         };
         if ids.is_empty() {
-            return;
+            return all;
         }
         let facts = B::facts(self, o, now);
         for id in &ids {
             B::judge(self, o, &facts, id);
         }
+        all
     }
 
     /// Whether the store has caught up: what enough others listed is here.
@@ -766,6 +808,7 @@ impl State {
             return;
         }
         o.shelf.meta.synced = true;
+        o.sync.catching_up = false;
         o.shelf.meta.settle_above = self.chain.head.as_ref().map_or(0, |h| h.height);
         let me = self.member();
         o.shelf.meta.unheard = self.roster().into_iter().filter(|m| B::NOTES_MISSING && *m != me).collect();

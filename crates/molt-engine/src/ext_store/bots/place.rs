@@ -46,6 +46,7 @@ impl State {
             BotRecord::Reply(r) => self.bots_seat_signed(&r.by, &r.signed_bytes(rid), &r.sig),
             BotRecord::Mark(m) => self.bots_seat_signed(&m.by, &m.signed_bytes(rid), &m.sig),
             BotRecord::List(l) => self.bots_seat_signed(&l.by, &l.signed_bytes(rid), &l.sig),
+            BotRecord::Memory(m) => self.bots_seat_signed(&m.by, &m.signed_bytes(rid), &m.sig),
             BotRecord::Contact(c) => machine(c, rid),
             BotRecord::Redemption(r) => machine(r, rid),
             BotRecord::Event(e) => machine(&e.event, rid),
@@ -118,6 +119,7 @@ impl State {
             }
             BotRecord::Reply(r) => self.place_reply(o, &f, r, local),
             BotRecord::List(l) => Self::bots_open_or_add(o, &f, rec, (&l.by, &l.bot, 0), local),
+            BotRecord::Memory(m) => Self::bots_open_or_add(o, &f, rec, (&m.by, "", 0), local),
             BotRecord::Event(_) | BotRecord::Intake(_) | BotRecord::Report(_) | BotRecord::Mark(_) => {
                 let held = o.shelf.root(&id).ok_or(Verdict::Wait)?;
                 let here = |is: &dyn Fn(&BotRecord) -> bool| held.records().any(|h| is(&h.rec));

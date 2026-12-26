@@ -7,7 +7,7 @@ use molt_core::consulate::bots::{Closes, Reply as ReplyVote};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
 use molt_core::ext_store::bots::{
-    content_that_counts, customer_root, BotRecord, BotSecret, Hold, ListPart, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
+    content_that_counts, customer_root, majority, BotRecord, BotSecret, Hold, ListPart, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
 };
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
@@ -90,7 +90,8 @@ impl State {
 
     /// Writes a reply and puts it to the vote. An event with contents that
     /// contradict each other needs the digest of the one that counts. What was
-    /// already sent on one of the events is named by itself.
+    /// already sent on one of the events is named by itself. A majority of the
+    /// seats has to let it go out: each needs its list named in it.
     pub(crate) fn bots_answer(
         &mut self,
         customer: &str,
@@ -114,6 +115,10 @@ impl State {
         }
         let names: Vec<&str> = closes.iter().map(|c| c.event.as_str()).collect();
         let after = self.begun_before(o, &f, customer, &names);
+        let lists = self.bots_lists(o);
+        if lists.len() < majority(f.seats.len()) {
+            return Err(refused(ConsulateRefusal::StoreBehind));
+        }
         let rid = self.republic_id();
         let mut r = ReplyText {
             version: String::new(),
@@ -127,6 +132,7 @@ impl State {
             files: Vec::new(),
             by: self.member(),
             at: f.now,
+            lists,
             sig: String::new(),
         };
         r.version = r.derived_version(&rid);

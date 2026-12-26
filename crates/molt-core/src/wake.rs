@@ -42,6 +42,17 @@ pub enum PartnerNews {
     Ended,
 }
 
+/// Why this very seat names no report of a reply, so that the reply waits for
+/// other seats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhyHere {
+    /// Its list has no room.
+    Full,
+    /// It may have forgotten what it named.
+    MemoryLost,
+}
+
 /// The current name of a `wake_on` reason; a Kanban-era name maps on (D6).
 #[must_use]
 pub fn wake_reason_name(name: &str) -> &str {

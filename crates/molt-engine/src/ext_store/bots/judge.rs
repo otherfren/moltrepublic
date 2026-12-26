@@ -205,6 +205,8 @@ impl State {
                 let named = self.lists_named().contains(&name);
                 (!named && f.now >= life.since.saturating_add(CARDLESS_SECS), End::List)
             }
+            // as long as the store
+            Kind::Memory => return,
             Kind::Redemption => (f.now >= life.since.saturating_add(REDEMPTION_SECS), End::Redemption),
         };
         if gone {
@@ -277,16 +279,20 @@ impl State {
     /// Signs this seat's mark anew when it says something else than before.
     fn bots_mark(&self, o: &mut Open<Bots>, f: &Facts, id: &Hash) {
         let (Some(e), Some(sk)) = (o.shelf.root(id), self.identity_sk.as_ref()) else { return };
-        if !o.shelf.meta.synced {
-            return;
-        }
         let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
         let old = marks(&recs).find(|m| m.by == f.me);
         let named = old.map(|m| m.released.clone()).unwrap_or_default();
         let held: BTreeSet<String> = reports(&recs).map(report_name).collect();
         let names = o.shelf.meta.choices.as_ref().map(|c| c.list(&hex::encode(id), &held)).unwrap_or_default();
-        // what it said once it said for good
-        let names = if names.len() < named.len() { named.clone() } else { names };
+        if names.len() < named.len() {
+            // what it said it said for good, and it signs for what is here
+            return;
+        }
+        let synced = o.shelf.meta.synced;
+        if !synced && (names.is_empty() || !self.bots_knows_list(o, &recs)) {
+            // an older mark of its own may still come
+            return;
+        }
         let more = names != named;
         let mut mark = Mark {
             request: hex::encode(id),
@@ -294,7 +300,7 @@ impl State {
             n: old.map_or(0, |m| m.n),
             stored: true,
             ack: false,
-            closed: e.life.closed.filter(|_| e.life.told),
+            closed: e.life.closed.filter(|_| synced && e.life.told),
             released: names,
             sig: old.map(|m| m.sig.clone()).unwrap_or_default(),
         };
