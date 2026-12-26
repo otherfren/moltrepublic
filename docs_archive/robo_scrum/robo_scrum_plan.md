@@ -5,8 +5,9 @@ Implemented the concept, now the spec,
 `docs_archive/robo_scrum/robo_scrum_concept.md` (cited below as C§n). The
 decisions in §2 were settled with the user on 2026-11-21, D7 to D11 on
 2026-12-05. What stayed open is in `docs/10_known_debt.md` ("Robo-Scrum
-remainder"). Not done from S10: the window module was not re-measured;
-that waits for the next release build.
+remainder"). S10's re-measure of the window module came with v0.1.9
+(figures in `CLAUDE.md`), as did its release note on marks: once every
+seat has announced them, a lost seat is restored only onto v0.1.9 or later.
 
 ## 1. What exists (inventory 2026-11-21)
 

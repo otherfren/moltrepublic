@@ -377,7 +377,7 @@ state; a signature is only its expression at one head+1.
   reported head; a re-delivered older one is history. A divergence that went loud (`chain_heal_stuck` after 900 s)
   reads there too.
 - **A chain frame speaks for its sender only while it is current (v0.1.7,
-  D2 of `docs/00_fallback_fork.md`).** Chain frames: `Committed`,
+  D2 of `docs_archive/chain/fallback_fork_plan.md`).** Chain frames: `Committed`,
   `ChainRequest` except the keepalive, `VoteRefused`, `CheckpointProposed`.
   One is current when no chain frame of the same sender with a higher seq
   is known to exist (`chain_high`, per incarnation: raised when one is

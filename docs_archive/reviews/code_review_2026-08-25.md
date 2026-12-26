@@ -1,8 +1,8 @@
 # Code review 2026-08-25 (security, correctness, style, refactoring)
 
-Status: ARCHIVED 2026-09-06 - what is still open from it is the eleven
+Status: ARCHIVED 2026-09-06 - what is still open from it is the ten
 items `docs/10_known_debt.md` carries (C3, E3, R4, R9, M1, M2, T10,
-S1, F7, P8, P10 - design or product calls and residuals, each with its fix
+S1, P8, P10 - design or product calls and residuals, each with its fix
 direction there); nothing here is open work on its own. Everything
 else landed on master: the CRITICAL/HIGH fixes the same night
 (`2714d814`..`ecf9b640`, follow-ups `5a421487`), the MEDIUM/LOW batches
@@ -602,8 +602,8 @@ Test: `an_overlong_line_pair_renders_whole_instead_of_char_diffed`.
 
 ### F7 [LOW] Accept loop dies on any accept error; unauthenticated connects cost an engine round-trip, uncapped - FIXED
 Accept errors are logged and retried; open connections are capped at 64.
-OPEN: the token is still read per accepted connection (one session read
-before auth).
+The token is no longer read from the engine per connection (`b6319411`,
+v0.2.0).
 
 ### F8 [LOW] Alert WAV in a world-writable temp dir is trusted if it exists - FIXED
 Under `$XDG_RUNTIME_DIR` when present, a random per-process-start tag,

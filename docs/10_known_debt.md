@@ -12,8 +12,10 @@ pieces follow the same pattern and are lost at every clean close: the
 blocks' DISPLAY stamps (`chain.block_ts`, filled from `Committed`
 frames) and this seat's own file-series stamps (`files.series`, from
 `FileServed`), so a later want re-queues a whole series instead of
-re-announcing it. Display and efficiency only. Fix direction: the same
-as the votes - carry them in `EngineStateDump`, additive.
+re-announcing it. No longer display only: `restore_never_finished`
+(`chain/membership.rs`) and the anchor re-push (`chain/sync.rs`) read
+`block_ts` too. Fix direction: the same as the votes - carry them in
+`EngineStateDump`, additive.
 
 ## A relay a member rejoined over cannot be voted out (2026-12-23)
 
@@ -55,9 +57,6 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 - **A recovered seat does not learn the others' marks** until they are
   set again. By design of D1 (marks travel like chat); a re-announce on
   a recovery would close it.
-- **A coordinator refuses to restore a device without the marks
-  capability** once marks are in use. By design; belongs in the release
-  notes.
 - **The desktop notice "Board changed" fires on every board package.**
   Coalesce or narrow to the three voted events.
 - **`read_actions`' board entries (`task`, `wait_due`) have no row in
@@ -67,9 +66,6 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 - **The draft flush on quit and the single render per mirror push have
   no test of their own.**
 - **Vote load is unmeasured**: recurring work costs two votes a round.
-- **Window module not re-measured** after the old board view left and
-  the graph canvas came in; re-date the figure in `CLAUDE.md` at the
-  next release build.
 
 ## Upgrade edges found by the v0.1.9 release review (2026-12-08)
 
@@ -118,7 +114,7 @@ From `docs_archive/robo_scrum/board_graph.md`.
   outputs`.
 - **Release note, backup version skew** (design §6): an older build
   exports without the keys file and refuses to import a blob carrying it.
-  Say so in the first release notes that ship the purse.
+  The purse shipped in v0.0.9 without that line; it still has to be said.
 
 ## A v1 restore consent still counts as a voice (audit 2026-10-10)
 
@@ -179,9 +175,10 @@ measurement; until then `auto`.
 ## The seat token is all-or-nothing (field report v0.0.2, F5)
 
 One write key admits all seat tools, `delete_workspace` and
-`export_workspace` included; the only narrower key is the read-only one.
+`export_workspace` included; the narrower keys are fixed sets (read-only,
+and the checker's two tools).
 A per-token tool allowlist ("may chat and propose, not exfiltrate or
-destroy") is a third scope beside Read and Seat and a design question
+destroy") is a scope of its own beside them and a design question
 against ADR-0007's "one seat, one operator". Not built. The follow-up
 report's `[mcp] allow_seed_reveal` knob is the same question in a smaller
 coat: refusing `reveal_seed` alone is theatre while `export_workspace`
@@ -236,7 +233,6 @@ still OPEN there, by id (each carries its fix direction in the review):
   (chain-backed commits outrank at the tiebreak, design).
 - Transport: T10 residual (test-only cursor API).
 - Storage: S1 residual (`openat2` beneath the workspace).
-- Frontends: F7 residual (token read per accepted connection).
 - MCP privileges (section 9): P8 ritual abandon on context switch
   (product) · P10 send-side rate limits.
 
@@ -246,8 +242,8 @@ still OPEN there, by id (each carries its fix direction in the review):
 generated window: ids, type names, accessible labels and the descendant
 walk all read as empty (measured with a diagnostic test in the normal
 profile, round-3 fix G1), because the compiled flavour emits element
-info only under `SLINT_EMIT_DEBUG_INFO`. So the 73 GUI tests that look
-an element up are `#[cfg(feature = "live-preview")]` and prove the
+info only under `SLINT_EMIT_DEBUG_INFO`. So the GUI tests that look an
+element up (about 300, 2026-12-26) are `#[cfg(feature = "live-preview")]` and prove the
 INTERPRETED window, never the shipped one. Fix direction:
 `slint_build::CompilerConfiguration::with_debug_info(true)` in
 `crates/molt-ui-window/build.rs` for the dev profile only, then drop the
@@ -286,11 +282,10 @@ to 30 s, or up to about 90 s when an empty status went out just before
 ## One member's height claim can freeze every seat's votes (2026-11-30)
 
 Found in the lane H review (v0.1.6). A roster member that claims a
-height nobody holds keeps every other seat "behind" for good:
+height nobody holds keeps every other seat "behind" for good. Closed for
+`Committed` in v0.2.0 (`25d36370`): `receive_block_at` notes a claim only
+from a block this seat holds or one with m valid signatures. Open:
 
-- `receive_block_at` (`chain/sync.rs`) notes `PeerClaim::Holds` for the
-  sender before any check, and a `Holds` claim only rises; one
-  `Committed` frame with height 10^12 sets it.
 - A `ChainRequest` sample above the receiver's head is noted as the
   sender's head (`net/ingest.rs`, the `ChainRequest` arm) with a hash
   nobody can check.
@@ -303,8 +298,7 @@ A `Head` claim from the same member replaces the height, so honest
 software heals it with its next beacon; a hostile member simply sends
 none. Not fixed in lane H: the fix touches the honest "you are behind"
 signal on every path above and needs its own tests (about 150 lines).
-Fix direction: note `Holds` from a `Committed` only once the block's
-signatures verify; a claim above head+1 for which N catch-up rounds
+Fix direction: a claim above head+1 for which N catch-up rounds
 (a constant) delivered no verifiable block counts as unheld for
 `peers_ahead` and `chain_behind`, and is restored the moment a verified
 block above the head arrives from anyone. A seat really behind must
@@ -370,8 +364,3 @@ From `docs_archive/wiki/wiki_search.md`, executed.
   view only: the engine's test model is a `cfg(test)` pin out of reach of
   molt-ui, and no GUI test loads a real model. Fix direction: a
   test-only pin behind a feature molt-ui's tests can enable.
-- The window build's inlining check (`scripts/check-window-inlining.py`)
-  has not run over the new Settings rows; it runs with the next release
-  build.
-- The release notes' line (better word search for everyone, agent tools
-  opt-in, no model included, §6) is for the next release.
