@@ -53,7 +53,7 @@ impl Town {
         id
     }
 
-    fn seen(&mut self, by: Caller) -> CustomerView {
+    pub(super) fn seen(&mut self, by: Caller) -> CustomerView {
         let ask = Command::ConsulateCustomer { customer: person(1) };
         let Ok(Told::ConsulateCustomer(v)) = self.w.st("a").ask(by, ask) else { panic!("a customer") };
         *v

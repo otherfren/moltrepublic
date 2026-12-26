@@ -42,8 +42,12 @@ impl World {
     }
 
     fn save(&mut self, caller: Caller, id: &str, version: Option<&str>, sha256: &str, dest: &std::path::Path) -> Result<Vec<u8>, MoltError> {
+        self.save_of(Book::Consulate, caller, (id, version, sha256), dest)
+    }
+
+    pub(super) fn save_of(&mut self, store: Book, caller: Caller, (id, version, sha256): (&str, Option<&str>, &str), dest: &std::path::Path) -> Result<Vec<u8>, MoltError> {
         let cmd = Command::ExternalFileSave {
-            store: Book::Consulate,
+            store,
             id: id.into(),
             version: version.map(Into::into),
             sha256: sha256.into(),

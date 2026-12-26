@@ -15,13 +15,13 @@ use crate::check::Caller;
 type Got = Result<Told, MoltError>;
 
 impl Town {
-    fn ask(&mut self, name: &str, by: Caller, cmd: Command) -> Got {
+    pub(super) fn ask(&mut self, name: &str, by: Caller, cmd: Command) -> Got {
         self.meet();
         self.w.st(name).ask(by, cmd)
     }
 
     /// Puts it up at a and lets c sign.
-    fn voted(&mut self, cmd: Command) {
+    pub(super) fn voted(&mut self, cmd: Command) {
         let Ok(Told::Proposed { id, .. }) = self.ask("a", Caller::Seat, cmd) else { panic!("a card") };
         self.live(2);
         self.ask("c", Caller::Seat, Command::Approve { proposal: id, note: None }).expect("signs");
@@ -35,7 +35,7 @@ impl Town {
         *v
     }
 
-    fn customer(&mut self, by: Caller, n: u64) -> CustomerView {
+    pub(super) fn customer(&mut self, by: Caller, n: u64) -> CustomerView {
         let ask = Command::ConsulateCustomer { customer: person(n) };
         let Ok(Told::ConsulateCustomer(v)) = self.ask("a", by, ask) else { panic!("a customer") };
         *v
@@ -46,7 +46,7 @@ impl Town {
     }
 }
 
-fn no(got: &Got) -> Why {
+pub(super) fn no(got: &Got) -> Why {
     match got {
         Err(MoltError::Consulate(why)) => why.clone(),
         other => panic!("not refused: {other:?}"),
@@ -189,7 +189,7 @@ fn a_customer_is_answered() {
     assert!(!format!("{v:?}").contains("Ann"), "a log line names nobody");
 
     let closes = vec![Answers { event: one.id(), digest: None }];
-    t.voted(Command::ConsulateReply { customer: person(1), closes, text: "an answer".into(), valid_secs: None });
+    t.voted(Command::ConsulateReply { customer: person(1), closes, text: Some("an answer".into()), files: vec![], valid_secs: None });
     t.voted(Command::ConsulateDiscard { request: two.id() });
     let v = t.customer(Caller::Seat, 1);
     assert_eq!((v.row.open, v.events.iter().any(|e| e.open)), (0, false));
@@ -204,7 +204,7 @@ fn a_customer_is_answered() {
 #[test]
 fn a_reply_waits_no_longer_than_seats_sign() {
     let (mut t, _) = Town::served();
-    let ask = |secs| Command::ConsulateReply { customer: person(1), closes: vec![], text: "x".into(), valid_secs: Some(secs) };
+    let ask = |secs| Command::ConsulateReply { customer: person(1), closes: vec![], text: Some("x".into()), files: vec![], valid_secs: Some(secs) };
     let most = u32::try_from(molt_core::consulate::door::REPLY_WAIT_MAX).expect("fits");
     let before = t.open("a").shelf.roots().count();
     for secs in [0, most + 1, u32::MAX] {
@@ -235,7 +235,7 @@ fn a_seats_key_reads_no_unchecked_text() {
     t.live(2);
     let closes = vec![Answers { event: one.id(), digest: None }];
     for closes in [closes, vec![]] {
-        t.voted(Command::ConsulateReply { customer: person(1), closes, text: "on SENTINEL".into(), valid_secs: None });
+        t.voted(Command::ConsulateReply { customer: person(1), closes, text: Some("on SENTINEL".into()), files: vec![], valid_secs: None });
     }
     t.w.st("a").session.settings.consulate_check = true;
     for by in [Caller::Seat, Caller::Internal] {
@@ -272,7 +272,7 @@ fn a_reply_is_read_once_all_its_customer_wrote_passed() {
     let (mut t, b) = Town::checked();
     let first = t.wrote(&b, 1, "one");
     assert_eq!(t.judge(CheckResult::Ok).len(), 1);
-    t.voted(Command::ConsulateReply { customer: person(1), closes: vec![Answers { event: first, digest: None }], text: "to one".into(), valid_secs: None });
+    t.voted(Command::ConsulateReply { customer: person(1), closes: vec![Answers { event: first, digest: None }], text: Some("to one".into()), files: vec![], valid_secs: None });
     let shown = |t: &mut Town| t.customer(Caller::Seat, 1).replies[0].text.clone();
     assert_eq!(shown(&mut t).as_deref(), Some("to one"));
     t.wrote(&b, 2, "two");

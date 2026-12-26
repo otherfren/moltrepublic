@@ -13,7 +13,10 @@ use crate::consulate::files::{Beside, Slot};
 
 impl Town {
     fn with_files() -> (Self, Bridge, ConsulateKey) {
-        let (mut t, b) = Self::served();
+        Self::filed(Self::served())
+    }
+
+    pub(super) fn filed((mut t, b): (Self, Bridge)) -> (Self, Bridge, ConsulateKey) {
         for n in ABC {
             t.w.declare(n, &[EXT_FILES_CAP]);
         }
@@ -21,7 +24,7 @@ impl Town {
         (t, b, key)
     }
 
-    fn bring(&mut self, key: &ConsulateKey, name: &str, b: &[u8]) -> Result<ExternalAnswer, ExternalError> {
+    pub(super) fn bring(&mut self, key: &ConsulateKey, name: &str, b: &[u8]) -> Result<ExternalAnswer, ExternalError> {
         self.meet();
         self.w.bring_as(key, name, b)
     }
@@ -59,7 +62,7 @@ impl Town {
     }
 
     /// Room for a member's file at every seat.
-    fn staged(&mut self, b: &[u8]) {
+    pub(super) fn staged(&mut self, b: &[u8]) {
         let size = u64::try_from(b.len()).expect("fits");
         for n in ABC {
             let (ticket, blobs) = self.w.st(n).ext_file_begin::<Bots>(BOT, true, size).expect("room");
@@ -71,7 +74,7 @@ impl Town {
     }
 }
 
-fn with(b: &Bridge, m: u32, files: Vec<ExtFile>) -> Event {
+pub(super) fn with(b: &Bridge, m: u32, files: Vec<ExtFile>) -> Event {
     Event { files, ..b.event(1, 1, m, "see") }
 }
 
@@ -95,7 +98,7 @@ fn an_event_needs_its_file_first() {
     assert!(t.whole("a", &e.id()) && !t.whole("b", &e.id()));
     let on = [(e.id(), None)];
     let until = t.w.now + DAY;
-    t.w.st("a").bots_answer(&person(1), &on, "yes", until).expect("put up");
+    t.w.st("a").bots_answer(&person(1), &on, (Some("yes".into()), vec![]), until).expect("put up");
     t.run(5);
     let vote = t.w.st("a").proposals.values().find(|p| p.payload["op"] == "reply").expect("a card").payload.clone();
     assert!(t.w.st("a").ext_sign_blocker(&vote).is_none());
@@ -242,7 +245,7 @@ fn a_refused_reply_leaves_no_draft() {
     let now = t.w.now;
     let gone = person(99);
     for (customer, closes, until) in [(person(1), vec![(e.id(), None)], now + DAY), (person(1), vec![], now), (person(1), vec![], now + 40 * DAY), (gone, vec![], now + DAY)] {
-        assert!(t.w.st("b").bots_answer(&customer, &closes, "yes", until).is_err(), "{until}");
+        assert!(t.w.st("b").bots_answer(&customer, &closes, (Some("yes".into()), vec![]), until).is_err(), "{until}");
         assert_eq!(t.open("b").shelf.roots().count(), before, "{until}");
     }
     t.run(5);

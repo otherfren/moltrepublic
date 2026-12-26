@@ -155,7 +155,7 @@ impl Town {
         self.live(5);
         let events: Vec<(String, Option<String>)> = events.iter().map(|e| ((*e).to_string(), None)).collect();
         let until = self.w.now + 5 * DAY;
-        let put = self.w.st("b").bots_answer(&person(n), &events, text, until).expect("put up");
+        let put = self.w.st("b").bots_answer(&person(n), &events, (Some(text.into()), vec![]), until).expect("put up");
         self.live(5);
         let Told::Proposed { id, .. } = put else { panic!("a card") };
         id.0
@@ -1516,7 +1516,7 @@ fn a_displaced_reply_goes_no_further() {
         assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
         assert_eq!(b.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
         t.live(5);
-        let Ok(Told::Proposed { id: card, .. }) = t.w.st("b").bots_answer(&person(1), &events, "second", until) else { panic!("put up") };
+        let Ok(Told::Proposed { id: card, .. }) = t.w.st("b").bots_answer(&person(1), &events, (Some("second".into()), vec![]), until) else { panic!("put up") };
         t.live(5);
         let payload = t.w.st("b").proposals[&card.0].payload.clone();
         assert_eq!(payload["after"], json!([id]));
@@ -1661,7 +1661,7 @@ fn a_card_waits_for_its_text() {
     t.w.arm("c", &["external"]);
     assert!(t.w.wakes("c").is_empty());
     let until = t.w.now + 5 * DAY;
-    let put = t.w.st("b").bots_answer(&person(1), &[], "hello", until).expect("put up");
+    let put = t.w.st("b").bots_answer(&person(1), &[], (Some("hello".into()), vec![]), until).expect("put up");
     let Told::Proposed { id, .. } = put else { panic!("a card") };
     t.talk();
     let listed = |t: &mut Town| {
@@ -1708,7 +1708,7 @@ fn a_door_that_is_alone_is_silent() {
     let st = t.w.st("a");
     st.chain.peer_on_branch.clear();
     assert_eq!(b.events(st, vec![b.event(1, 1, 1, "x")]), Err(No::NotSynced));
-    let err = st.bots_answer("00000000000000ff", &[], "x", T0 + DAY);
+    let err = st.bots_answer("00000000000000ff", &[], (Some("x".into()), vec![]), T0 + DAY);
     assert!(matches!(err, Err(MoltError::Consulate(_))));
 }
 

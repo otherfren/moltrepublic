@@ -377,8 +377,9 @@ impl State {
             texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id)) && !partners.contains(&hash_of(id))).cloned());
         }
         let mut names = Vec::new();
-        if let Some(held) = self.ext_bots.open.as_ref().map(|o| Self::customers_held(o).texts) {
-            names.extend(kept.customer_texts.keys().filter(|id| !held.contains_key(&hash_of(id))).cloned());
+        if let Some(held) = self.ext_bots.open.as_ref().map(|o| self.customers_held(o).texts) {
+            let files = files(Book::Bots);
+            names.extend(kept.customer_texts.keys().filter(|id| !held.contains_key(&hash_of(id)) && !files.contains(&hash_of(id))).cloned());
         }
         if !(requests.is_empty() && texts.is_empty() && names.is_empty()) {
             self.check.file.edit(|k| {

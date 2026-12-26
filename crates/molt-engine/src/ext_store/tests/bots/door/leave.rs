@@ -689,7 +689,7 @@ fn what_is_asked_for_in_vain_holds_no_name_up() {
     }
     assert!(t.open("c").met && !t.open("c").shelf.meta.synced);
     let until = t.w.now + 5 * DAY;
-    let put = t.w.st("b").bots_answer(&person(1), &[], "hello", until).expect("put up");
+    let put = t.w.st("b").bots_answer(&person(1), &[], (Some("hello".into()), vec![]), until).expect("put up");
     let Told::Proposed { id: card, .. } = put else { panic!("a card") };
     for n in 0..=GATE / 29 + 5 {
         t.w.now += if n < 5 { 0 } else { 28 };
@@ -952,12 +952,12 @@ fn a_reply_needs_the_lists_of_a_majority() {
         assert_eq!(t.lists("a").len(), if name == "b" { 3 } else { 2 });
         t.open("a").shelf.discard(&hash_of(&molt_core::ext_store::bots::memory_root(name)));
     }
-    let no = t.st("a").bots_answer(&person(1), &[], "hello", until).expect_err("too few");
+    let no = t.st("a").bots_answer(&person(1), &[], (Some("hello".into()), vec![]), until).expect_err("too few");
     assert_eq!(no.to_string(), "consulate: waiting for the other members' data");
     t.w.now += 900;
     t.meet();
     t.live(200);
-    assert!(t.st("a").bots_answer(&person(1), &[], "hello", until).is_ok());
+    assert!(t.st("a").bots_answer(&person(1), &[], (Some("hello".into()), vec![]), until).is_ok());
 }
 
 /// One seat is away for good and another loses its store, which never catches
@@ -979,7 +979,7 @@ fn two_seats_are_enough_after_a_loss() {
     for (n, (by, other)) in [("b", "c"), ("c", "b")].into_iter().enumerate() {
         let until = t.w.now + 5 * DAY;
         let events = if n == 0 { vec![(e.event.said.id(), None)] } else { vec![] };
-        let put = t.w.st(by).bots_answer(&person(1), &events, "hello", until).expect("put up");
+        let put = t.w.st(by).bots_answer(&person(1), &events, (Some("hello".into()), vec![]), until).expect("put up");
         let Told::Proposed { id: card, .. } = put else { panic!("a card") };
         t.live(5);
         t.w.st(other).cmd_approve(card, None).expect("signs");
@@ -1106,7 +1106,7 @@ fn a_seat_away_does_not_fill_the_lists() {
     t.up("bc");
     t.lead = 1;
     let until = t.w.now + 5 * DAY;
-    let put = t.w.st("b").bots_answer(&person(1), &[], "hello", until).expect("put up");
+    let put = t.w.st("b").bots_answer(&person(1), &[], (Some("hello".into()), vec![]), until).expect("put up");
     t.live(5);
     let Told::Proposed { id: card, .. } = put else { panic!("a card") };
     t.w.st("c").cmd_approve(card, None).expect("signs");

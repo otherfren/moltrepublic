@@ -372,6 +372,7 @@ mod door;
 mod ends;
 mod examples;
 mod files;
+mod member_files;
 mod order;
 
 /// Later than most tests, and as late as a seat signs.

@@ -10,7 +10,7 @@ use molt_core::ext_store::bots::{
     content_that_counts, customer_root, majority, BotRecord, BotSecret, Hold, ListPart, Note, ReplyText, HOLD_MAX_SECS,
     LIST_PART_BYTES,
 };
-use molt_core::ext_store::{ExtText, MemberSecret};
+use molt_core::ext_store::{ExtFile, ExtText, MemberSecret};
 use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
 use molt_storage::identity_sign;
 use serde_json::Value;
@@ -122,7 +122,7 @@ impl State {
         &mut self,
         customer: &str,
         events: &[(String, Option<String>)],
-        text: &str,
+        (text, files): (Option<String>, Vec<ExtFile>),
         until: u64,
     ) -> Result<Reply, MoltError> {
         self.desk()?;
@@ -154,8 +154,8 @@ impl State {
             closes: closes.clone(),
             epoch: f.g.mode.rev,
             salt: salt()?,
-            text: Some(ExtText(text.to_string())),
-            files: Vec::new(),
+            text: text.map(ExtText),
+            files,
             by: self.member(),
             at: f.now,
             lists,

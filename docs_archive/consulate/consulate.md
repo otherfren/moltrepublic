@@ -637,7 +637,7 @@ clients.
   wake environment variables. The wake instructions say so for both surfaces.
 - Request text grants no rights to act.
 - **Members' files:** `external_file_add` takes one from this node's disk in, for a
-  key or a partner that takes files, and gives what the draft then names in
+  key or a partner that takes files, or a bot's customer, and gives what the draft then names in
   `files`; a draft names only files held here. `external_file_save` writes one to
   the disk, by the path rules of `download_file`; moltd itself never opens it.
 - Voters see the full answer and its files; unopened attachments are flagged.
@@ -759,7 +759,9 @@ and day's count serve all three stores.
   replies to them, their cards and those cards' chats are withheld; on a vote on
   a bot or its invitations any customer of that bot counts. Votes to end
   an invitation or on an import are withheld while the check is on. File
-  names are not judged and stay withheld while it is on. What the
+  names are checked with the text, and each file for itself once its text
+  passed; a rejected one withholds what may quote it, like a text of that
+  customer. A reply's files are the members' own and open with the reply. What the
   messenger said to a refused part is for the window only. An agent is
   woken for a message once it passed. A text leaves the disk only after
   `checks.state` noted that it was here. Texts are checked as soon as the store

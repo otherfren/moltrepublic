@@ -145,7 +145,7 @@ impl State {
         if !self.session.settings.consulate_check {
             return None;
         }
-        if let Some(state) = self.customers_root_check(id) {
+        if let Some(state) = self.customers_root_check(id, quoted) {
             return Some(state);
         }
         let shelf = self.ext.open.as_ref().map(|o| &o.shelf);

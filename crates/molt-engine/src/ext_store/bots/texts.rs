@@ -43,7 +43,7 @@ fn name_of(c: &Contact) -> Option<String> {
 }
 
 /// The text of a record, by its id; `None`: it has none.
-fn text_of(rec: &BotRecord) -> Option<Hash> {
+pub(crate) fn text_of(rec: &BotRecord) -> Option<Hash> {
     match rec {
         BotRecord::Event(e) => {
             let said = &e.event.said;
@@ -120,11 +120,15 @@ impl State {
         out
     }
 
-    /// Every text of a customer that is held.
-    pub(crate) fn customers_held(o: &Open<Bots>) -> HeldTexts {
+    /// Every text of a customer that is held, and every file of theirs the
+    /// checker rejected: what is said may quote either.
+    pub(crate) fn customers_held(&self, o: &Open<Bots>) -> HeldTexts {
         let mut texts: BTreeMap<Hash, Owners> = BTreeMap::new();
-        for (id, of) in o.shelf.roots().flat_map(|(_, e)| texts_under(e)) {
-            texts.entry(id).or_default().extend(of);
+        for (_, e) in o.shelf.roots() {
+            for (id, of) in texts_under(e) {
+                self.refused_files::<Bots>(e).for_each(|(_, f)| texts.entry(f).or_default().extend(of.iter().cloned()));
+                texts.entry(id).or_default().extend(of);
+            }
         }
         HeldTexts { texts, names: Vec::new() }
     }
@@ -144,18 +148,20 @@ impl State {
 
     /// How the texts under root `id` stand, a message or what is known of a
     /// customer: what does not pass goes first. `None`: neither is here.
-    pub(crate) fn customers_root_check(&self, id: &Hash) -> Option<CheckState> {
+    /// `quoted`: with the files the checker rejected.
+    pub(crate) fn customers_root_check(&self, id: &Hash, quoted: bool) -> Option<CheckState> {
         let e = self.bots_open()?.shelf.root(id)?;
         e.records().find(|h| whose(&h.rec).is_some())?;
         let texts = e.records().filter(|h| !h.inert).filter_map(|h| Some((text_of(&h.rec)?, &h.rec)));
         let states = texts.map(|(id, rec)| self.check_state(&(Book::Bots, id), self.customers_text_open(e, rec)));
         // where nobody wrote a word nothing is to be checked
-        Some(states.min_by_key(|s| s.passes()).unwrap_or(CheckState::Ok))
+        let state = states.min_by_key(|s| s.passes()).unwrap_or(CheckState::Ok);
+        Some(if quoted { self.with_refused::<Bots>(state, e) } else { state })
     }
 
     /// [`State::text_may_go`] for all under one root.
     pub(super) fn texts_may_go(&self, e: &Entry) -> bool {
-        texts_under(e).all(|(id, of)| self.text_may_go(&(Book::Bots, id), &of))
+        texts_under(e).all(|(id, of)| self.text_may_go(&(Book::Bots, id), &of) && self.files_may_go::<Bots>(e, &of))
     }
 
     /// The message whose id starts with `half`, and what is held of it.
@@ -188,7 +194,7 @@ impl State {
     pub(crate) fn customers_pass(&self, owner: &str) -> bool {
         let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return false };
         let passes = |id: &Hash| self.check_state(&(Book::Bots, *id), false).passes();
-        Self::customers_held(o).texts.iter().filter(|(_, of)| of.contains(owner)).all(|(id, _)| passes(id))
+        self.customers_held(o).texts.iter().filter(|(_, of)| of.contains(owner)).all(|(id, _)| passes(id))
     }
 
     /// How one content of a message stands, in its row.

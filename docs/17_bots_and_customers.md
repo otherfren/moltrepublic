@@ -1,7 +1,7 @@
 # Bots, customers and delivery: design for releases B and C
 
-**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: B1 to B5 are built but for
-files in a reply, and switched off (`CONSULATE_BOTS_READY`); C1 to C3 are not.** Fills sections 3 and 4
+**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: B1 to B5 are built
+and switched off (`CONSULATE_BOTS_READY`); C1 to C3 are not.** Fills sections 3 and 4
 of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an
@@ -243,8 +243,10 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. The bytes stay where the upload put them: in this book a file's name on disk does not depend on who pays, each machine that names it pays for its own claim, and it goes with the last one. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
 - **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since, why_here?}`. It wakes nobody.
-- **The pre-check** covers customers' messages and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
-- **Open in B5:** files in a reply.
+- **The pre-check** covers customers' messages, files and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
+- **Members' files:** `external_file_add` with store `bots` takes one in for a `customer`, whose bot pays for it, and
+  `consulate_reply` names it in `files`, with or without a text; an action of files alone has `text` null and no `stop`. The parts of `begun` are the text's first, then one per file in the order of `files`, with its `sha256`.
+  What the bridge or the messenger cannot send it reports as `refused` for that part with a reason, then `done`; the members read the reason in `results`. `external_file_save` writes one of a message or a reply to disk (`id`: the event or the reply).
 - **The door answers only** while this seat is up to date and compared its bots' store since it started, was away, or had no fresh head of enough others for 30 s, with as many seats as
   the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
   (`BridgeRefusal`); one event of another bridge or with a wrong field refuses all of the call.
@@ -442,7 +444,7 @@ Names, usernames and edits are outside text: withheld until the check passed.
 | `consulate_note {customer, text}` | at once; empty removes this member's note |
 | `consulate_customer_set {customer, state?, limits?}` | vote: block, back in, end, limits |
 | `consulate_hold {customer, secs}` | at once; 0 ends it |
-| `consulate_reply {customer, closes, text, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft |
+| `consulate_reply {customer, closes, text?, files?, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft |
 | `consulate_discard {request}` | as for a request, with the event's id |
 | `consulate_thread {request}` | the same: the discussion of a message, by the event's id |
 
@@ -494,7 +496,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
 | B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
 | B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
-| B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. Open: files in a reply |
+| B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. files in a reply BUILT 2026-12-26 |
 | C1 | window |
 | C2 | bridge side in moltbridge; migration |
 | C3 | real nodes with a simulated messenger; access review; Codex rounds |

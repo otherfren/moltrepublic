@@ -25,7 +25,6 @@ use crate::diplomacy::Diplomacy;
 use crate::{Envelope, State};
 
 const NO_FILE: &str = "no such file";
-const NO_BOTS: &str = "store: consulate | diplomacy";
 
 fn bad(why: impl Into<String>) -> MoltError {
     MoltError::BadPayload(why.into())
@@ -149,11 +148,11 @@ impl State {
         name: Option<String>,
         mime: Option<String>,
     ) -> Result<Reply, MoltError> {
-        match store {
-            Book::Consulate => self.takes_answers(to)?,
-            Book::Diplomacy => self.takes_message_files(to)?,
-            Book::Bots => return Err(bad(NO_BOTS)),
-        }
+        let to = match store {
+            Book::Consulate => self.takes_answers(to).map(|()| to.to_string())?,
+            Book::Diplomacy => self.takes_message_files(to).map(|()| to.to_string())?,
+            Book::Bots => self.takes_replies(to)?,
+        };
         let path = molt_storage::expand_tilde(&self.host_path(path)?);
         let own = || path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = clean_file_name(&name.unwrap_or_else(own));
@@ -169,7 +168,6 @@ impl State {
             return Err(MoltError::Engine("no reply channel".to_string()));
         };
         let coming = Coming { engine, workspace: self.session.active_workspace.clone(), store };
-        let to = to.to_string();
         tokio::spawn(async move {
             let _ = reply.send(coming.run(to, path, file).await);
         });
@@ -235,7 +233,7 @@ impl State {
                 self.consulate_file(o, id, version, sha256)?
             }
             Book::Diplomacy => self.message_file(id, sha256)?,
-            Book::Bots => return Err(bad(NO_BOTS)),
+            Book::Bots => self.customer_file(id, sha256)?,
         };
         let dest = crate::transfer::DestSpec { explicit: dest, default_dir: self.session.settings.download_dir.clone() };
         let Some(reply) = self.deferred_reply.take() else {

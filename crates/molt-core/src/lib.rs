@@ -6879,7 +6879,7 @@ pub enum Command {
     ExternalFileAdd {
         /// The store of the draft.
         store: ext_store::Book,
-        /// The API key or the partner it goes to.
+        /// The API key, the partner or the customer it goes to.
         to: String,
         /// The file: a bare name in the download directory, or an absolute path.
         path: String,
@@ -6895,7 +6895,7 @@ pub enum Command {
     ExternalFileSave {
         /// The store it sits in.
         store: ext_store::Book,
-        /// The request or message.
+        /// The request, message or reply.
         id: String,
         /// The answer or approach it belongs to; absent = the request's or
         /// message's own.
@@ -7022,8 +7022,12 @@ pub enum Command {
         /// The messages it closes; none is a message of the DAO's own.
         #[serde(default)]
         closes: Vec<consulate::desk::Answers>,
-        /// The text.
-        text: String,
+        /// The text; it may be absent beside files.
+        #[serde(default)]
+        text: Option<String>,
+        /// What [`Command::ExternalFileAdd`] gave.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
         /// How long it may wait to be begun; absent = seven days.
         #[serde(default)]
         valid_secs: Option<u32>,

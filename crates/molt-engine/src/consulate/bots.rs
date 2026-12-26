@@ -9,6 +9,7 @@ use molt_core::consulate::bridge::{code_hash, context_commitment};
 use molt_core::consulate::desk::{Answers, INVITE_DEFAULT_SECS, INVITE_MAX_SECS, REPLY_DEFAULT_SECS};
 use molt_core::consulate::door::REPLY_WAIT_MAX;
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, KeyText, VoidReason};
+use molt_core::ext_store::ExtFile;
 use molt_core::{MoltError, Reply};
 use zeroize::Zeroizing;
 
@@ -161,7 +162,8 @@ impl crate::State {
         &mut self,
         customer: &str,
         closes: &[Answers],
-        text: &str,
+        text: Option<String>,
+        files: Vec<ExtFile>,
         valid_secs: Option<u32>,
     ) -> Result<Reply, MoltError> {
         self.require_bots()?;
@@ -171,6 +173,6 @@ impl crate::State {
         }
         let until = self.presence_now().saturating_add(secs);
         let events: Vec<_> = closes.iter().map(|c| (c.event.clone(), c.digest.clone())).collect();
-        self.bots_answer(customer, &events, text, until)
+        self.bots_answer(customer, &events, (text, files), until)
     }
 }

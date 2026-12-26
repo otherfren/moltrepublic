@@ -44,7 +44,8 @@ pub(super) fn possible(v: &Value) {
     possible_state(v, on_its_way);
     assert_eq!(begun, !v["parts"].is_null(), "{v}");
     assert!(if on_its_way { state != "waiting" } else { state == "waiting" || ENDED.contains(&state) && state != "done" }, "{v}");
-    assert_eq!(v["text"].is_null(), stop.is_some(), "a text exactly while something may go: {v}");
+    let files_alone = v["text"].is_null() && v["files"].as_array().is_some_and(|f| !f.is_empty());
+    assert!(v["text"].is_null() == stop.is_some() || files_alone, "a text exactly while something may go: {v}");
     assert!(stop == Some("ended") || v["until"].is_null() == (stop == Some("displaced")), "{v}");
 
     let parts = v["parts"].as_array().map_or(0, Vec::len);

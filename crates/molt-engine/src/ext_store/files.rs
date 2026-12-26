@@ -15,6 +15,7 @@ use molt_net::file_plane::ext_files_key;
 use molt_storage::ext_blobs::{blob_disk_len, BlobFound, BlobReader, ExtBlobs, Lease, StagedBlob, BLOB_PIECE};
 use tokio::sync::oneshot;
 
+use super::bots::texts::text_of;
 use super::bots::Bots;
 use super::carry::Carry;
 use super::landing::Mail;
@@ -251,6 +252,8 @@ pub(crate) struct Outside {
     /// The check's name for its content.
     pub(crate) id: Hash,
     pub(crate) root: Hash,
+    /// The text it opens after.
+    pub(crate) text: Hash,
     pub(crate) file: ExtFile,
     /// Once it is whole here.
     pub(crate) at: Option<BlobAt>,
@@ -1054,11 +1057,11 @@ impl<B: Rules> Open<B> {
     }
 
     /// The files from outside that records here name, with their roots.
-    fn outside(&self) -> impl Iterator<Item = (Hash, &str, &ExtFile)> {
+    fn outside(&self) -> impl Iterator<Item = (Hash, &B::Rec, &str, &ExtFile)> {
         let entries = self.shelf.with_files().filter_map(|root| Some((root, self.shelf.root(root)?)));
         let records = entries.flat_map(|(root, e)| e.records().map(move |h| (root, e, h)));
-        let theirs = records.filter_map(|(root, e, h)| Some((root, h.rec.attached(&e.group).filter(|a| !a.ours)?)));
-        theirs.flat_map(|(root, a)| a.files.iter().map(move |f| (*root, a.group, f)))
+        let theirs = records.filter_map(|(root, e, h)| Some((root, &h.rec, h.rec.attached(&e.group).filter(|a| !a.ours)?)));
+        theirs.flat_map(|(root, rec, a)| a.files.iter().map(move |f| (*root, rec, a.group, f)))
     }
 }
 
@@ -1121,20 +1124,26 @@ impl State {
 
     /// The files from outside in `book`, by the name the check has for them.
     pub(crate) fn outside_files(&self, book: Book) -> Vec<Outside> {
-        fn of<B: Rules>(o: Option<&Open<B>>) -> Vec<Outside> {
+        fn of<B: Rules>(o: Option<&Open<B>>, text: impl Fn(&B::Rec) -> Option<Hash>) -> Vec<Outside> {
             let Some((o, book)) = o.and_then(|o| Some((o, o.files.as_ref()?))) else { return Vec::new() };
             let at = |group: &str, f: &ExtFile| {
                 let id = FileId::new(group, false, f);
                 let one = book.files.get(&id).filter(|x| x.whole)?;
                 Some(BlobAt::new(&book.blobs, &one.name, &f.sha256, f.size))
             };
-            let file = |(root, group, f): (Hash, &str, &ExtFile)| Outside { id: hash_of(&file_text_id(B::BOOK, &f.sha256)), root, at: at(group, f), file: f.clone() };
+            let file = |(root, rec, group, f): (Hash, &B::Rec, &str, &ExtFile)| Outside {
+                id: hash_of(&file_text_id(B::BOOK, &f.sha256)),
+                root,
+                text: text(rec).unwrap_or(root),
+                at: at(group, f),
+                file: f.clone(),
+            };
             o.outside().map(file).collect()
         }
         match book {
-            Book::Consulate => of(self.ext.open.as_deref()),
-            Book::Diplomacy => of(self.dip.ext.open.as_deref()),
-            Book::Bots => of(self.ext_bots.open.as_deref()),
+            Book::Consulate => of(self.ext.open.as_deref(), |_| None),
+            Book::Diplomacy => of(self.dip.ext.open.as_deref(), |_| None),
+            Book::Bots => of(self.ext_bots.open.as_deref(), text_of),
         }
     }
 

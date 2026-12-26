@@ -22,7 +22,7 @@ use crate::ext_store::bots::texts::is_customer;
 use crate::ext_store::bots::Bots;
 use crate::ext_store::consulate::{request_of, Consulate};
 use crate::ext_store::files::BlobAt;
-use crate::ext_store::shelf::hash_of;
+use crate::ext_store::shelf::{hash_of, RootLife as _};
 use crate::State;
 
 /// A text handed out and not judged by then has failed.
@@ -333,12 +333,13 @@ impl State {
     /// theirs among `texts` passed; each with its root.
     fn open_files(&self, texts: &BTreeMap<TextId, Open>) -> BTreeMap<TextId, (Open, TextId)> {
         let mut out = BTreeMap::new();
-        for store in [Book::Consulate, Book::Diplomacy] {
+        for store in Book::ALL {
             for f in self.outside_files(store) {
-                let (id, root) = ((store, f.id), (store, f.root));
-                let Some((t, at)) = texts.get(&root).zip(f.at).filter(|_| self.judged(&id) || self.is_readable(&id, &f.file)) else { continue };
-                if self.check_state(&root, true).passes() {
-                    out.entry(id).or_insert_with(|| (Open { since: t.since, client: t.client.clone(), seen: t.seen, file: Some(at) }, root));
+                let (id, text) = ((store, f.id), (store, f.text));
+                let Some((t, at)) = texts.get(&text).zip(f.at).filter(|_| self.judged(&id) || self.is_readable(&id, &f.file)) else { continue };
+                if self.check_state(&text, true).passes() {
+                    let file = Open { since: t.since, client: t.client.clone(), seen: t.seen, file: Some(at) };
+                    out.entry(id).or_insert((file, (store, f.root)));
                 }
             }
         }
@@ -758,7 +759,7 @@ impl State {
         match store {
             Book::Consulate => self.ext.open.as_ref().and_then(|o| o.shelf.root(root)).is_some_and(|e| e.life.is_open(self.presence_now())),
             Book::Diplomacy => self.dip_root_open(root),
-            Book::Bots => self.bots_events_open().contains_key(&hex::encode(root)),
+            Book::Bots => self.ext_bots.open.as_ref().and_then(|o| o.shelf.root(root)).is_some_and(|e| e.life.counts()),
         }
     }
 
@@ -833,14 +834,14 @@ impl State {
         let kept = &self.check.file.kept;
         let owed = kept.texts.iter().filter(|(id, t)| t.owed && self.ext_request_open(id)).map(|(id, _)| hash_of(id));
         let mut out: Vec<TextId> = owed.filter(|id| self.check_of(id).map_or(true, CheckState::passes)).map(|id| (Book::Consulate, id)).collect();
-        let files: Vec<(TextId, TextId)> = if kept.texts.iter().chain(&kept.partner_texts).any(|(_, t)| t.owed) {
+        let files: Vec<(TextId, TextId)> = if kept.texts.iter().chain(&kept.partner_texts).chain(&kept.customer_texts).any(|(_, t)| t.owed) {
             let files = self.open_files(&self.open_texts()).into_iter().map(|(id, (_, root))| (id, root));
             let read = |id: &TextId| !self.session.settings.consulate_check || self.check_state(id, true).passes();
             files.filter(|(id, _)| kept.text(id).is_some_and(|t| t.owed) && read(id)).collect()
         } else {
             Vec::new()
         };
-        out.extend(files.iter().map(|(id, _)| *id).filter(|id| id.0 == Book::Consulate));
+        out.extend(files.iter().map(|(id, _)| *id).filter(|id| id.0 != Book::Diplomacy));
         if kept.partner_texts.values().any(|t| t.owed) {
             let (open, waits) = (self.dip_texts(), self.dip_waits_for_agent());
             out.extend(files.iter().filter(|(_, root)| root.0 == Book::Diplomacy && waits(&root.1)).map(|(id, _)| *id));

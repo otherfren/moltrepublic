@@ -135,7 +135,7 @@ impl State {
             Book::Bots => {
                 let Some(o) = self.ext_bots.open.as_ref() else { return its.next().is_some() };
                 let mut held = None;
-                its.any(|id| !held.get_or_insert_with(|| Self::customers_held(o)).texts.contains_key(&id))
+                its.any(|id| !held.get_or_insert_with(|| self.customers_held(o)).texts.contains_key(&id))
             }
             Book::Consulate => its.any(|id| self.ext.open.as_ref().map_or(true, |o| o.shelf.root(&id).is_none())),
             Book::Diplomacy => {
@@ -170,7 +170,7 @@ impl State {
         let found = match book {
             Book::Consulate => self.ext.open.as_ref().map(|o| (self.requests_held(o), self.ext_caught_up().is_some())),
             Book::Diplomacy => self.dip.ext.open.as_ref().map(|o| (self.dip_held(o), o.shelf.meta.synced)),
-            Book::Bots => self.ext_bots.open.as_ref().map(|o| (Self::customers_held(o), o.shelf.meta.synced)),
+            Book::Bots => self.ext_bots.open.as_ref().map(|o| (self.customers_held(o), o.shelf.meta.synced)),
         };
         let Some((found, synced)) = found else { return };
         let kept = &self.check.file.kept;

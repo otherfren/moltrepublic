@@ -12,7 +12,7 @@ use molt_core::ext_store::CONTENT_MAX;
 use molt_core::Command;
 use serde_json::{from_value, json, Value};
 
-use crate::consulate::opt;
+use crate::consulate::{files, opt};
 use crate::{opt_str_arg, str_arg, Scope, ToolDef};
 
 const BOT: &str = "the bot id, 16 hex (consulate_bots)";
@@ -261,15 +261,17 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                             "required": ["event"]
                         }
                     },
-                    "text": { "type": "string", "description": format!("what the customer reads, at most {CONTENT_MAX} bytes") },
+                    "text": { "type": "string", "description": format!("what the customer reads, at most {CONTENT_MAX} bytes; it may be absent beside files") },
+                    "files": files(),
                     "valid_secs": { "type": "integer", "description": format!("how long it may wait to be sent, 1..={REPLY_WAIT_MAX}, default 604800") }
                 },
-                "required": ["customer", "text"]
+                "required": ["customer"]
             }),
             build: |args| Ok(Command::ConsulateReply {
                 customer: str_arg(args, "customer")?,
                 closes: opt::<Vec<Answers>>(args, "closes", from_value)?.unwrap_or_default(),
-                text: str_arg(args, "text")?,
+                text: opt_str_arg(args, "text")?,
+                files: opt(args, "files", from_value)?.unwrap_or_default(),
                 valid_secs: opt(args, "valid_secs", from_value)?,
             }),
         },
@@ -315,6 +317,9 @@ mod tests {
             panic!("built")
         };
         assert_eq!(closes, [Answers { event: "c".into(), digest: None }]);
+        let f = json!({ "name": "n.pdf", "mime": "application/pdf", "size": 5, "sha256": "0a".repeat(32) });
+        let Ok(Command::ConsulateReply { text, files, .. }) = of("consulate_reply", json!({ "customer": "a", "files": [f] })) else { panic!("built") };
+        assert_eq!((text, files.len(), files[0].name.0.as_str()), (None, 1, "n.pdf"));
         assert!(of("consulate_hold", json!({ "customer": "a" })).is_err());
     }
 
@@ -351,7 +356,7 @@ mod tests {
         }
         let log = shown("consulate_bot_edit", json!({ "bot": "n1", "machine": mark }), json!({ "error": format!("not {mark}") }).to_string());
         assert!(!log.contains(mark), "{log}");
-        let log = shown("consulate_reply", json!({ "customer": "c1", "text": mark }), "{}".into());
+        let log = shown("consulate_reply", json!({ "customer": "c1", "text": mark, "files": [{ "name": mark, "mime": "a/b", "size": 1, "sha256": "0a".repeat(32) }] }), "{}".into());
         assert!(log.contains("c1") && !log.contains(mark), "{log}");
         let x = json!({ "untrusted": true, "name": mark, "text": mark });
         let row = json!({ "customer": "c1", "external": x });

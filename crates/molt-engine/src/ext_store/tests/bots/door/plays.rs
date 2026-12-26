@@ -328,7 +328,7 @@ impl Play {
         let mut why = String::new();
         for _ in 0..40 {
             let until = self.t.w.now + 5 * DAY;
-            match self.t.w.st(by).bots_answer(&person(1), &[], "the next", until) {
+            match self.t.w.st(by).bots_answer(&person(1), &[], (Some("the next".into()), vec![]), until) {
                 Ok(Told::Proposed { id, .. }) => {
                     let last = self.t.w.st(by).proposals[&id.0].payload["version"].as_str().expect("a version").to_string();
                     self.live(100);

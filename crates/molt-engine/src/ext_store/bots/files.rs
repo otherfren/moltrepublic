@@ -6,14 +6,17 @@
 
 use std::collections::BTreeSet;
 
-use molt_core::consulate::bots::{self, BotState};
+use molt_core::consulate::bots::{self, BotState, CustomerState};
 use molt_core::consulate::door::{BridgeRefusal, EventResult, Stop};
 use molt_core::consulate::bridge::Event;
+use molt_core::consulate::{ConsulateRefusal, VoidReason};
 use molt_core::ext_store::bots::{BotRecord, ByMachine, EventRecord};
 use molt_core::ext_store::{clean_file_name, ExtFile, ExtText};
+use molt_core::MoltError;
 
 use super::door::{not_put, FULL_SECS};
 use super::{hash_of, Bots, Told};
+use crate::check::verdict::FILE_NOT_PASSED;
 use crate::ext_store::files::{Attached, BlobAt, Seed};
 use crate::ext_store::NotPut;
 use crate::State;
@@ -60,6 +63,41 @@ impl State {
     pub(super) fn bots_take_files_of(&self, group: &str) -> bool {
         let runs = |b: &bots::BotSet| b.bot == group || b.machine.as_ref().is_some_and(|m| m.pk == group || m.key == group);
         bots::bots(&self.chain.consulate.group).iter().any(|b| b.state != BotState::Ended && runs(b))
+    }
+
+    /// The bot that pays for the files of a reply to `customer`, who is to get
+    /// one.
+    pub(crate) fn takes_replies(&self, customer: &str) -> Result<String, MoltError> {
+        let (o, f) = self.bots_desk()?;
+        let refused = |why| MoltError::Consulate(why);
+        if !o.is_current() {
+            return Err(refused(ConsulateRefusal::StoreBehind));
+        }
+        let (_, c) = f.g.customers.get(customer).ok_or(refused(ConsulateRefusal::Void(VoidReason::UnknownCustomer)))?;
+        match c.state {
+            CustomerState::Active => Ok(c.bot.clone()),
+            CustomerState::Blocked => Err(refused(ConsulateRefusal::Void(VoidReason::CustomerBlocked))),
+            CustomerState::Ended => Err(refused(ConsulateRefusal::Void(VoidReason::CustomerEnded))),
+        }
+    }
+
+    /// File `sha256` of the message or reply `id`, if this caller may have it.
+    pub(crate) fn customer_file(&self, id: &str, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
+        let (o, _) = self.bots_desk()?;
+        let root = hash_of(id);
+        let e = o.shelf.root(&root).filter(|_| hex::encode(root) == id);
+        let e = e.ok_or(MoltError::Consulate(ConsulateRefusal::RequestUnknown))?;
+        let names = |rec: &BotRecord| attached(rec).is_some_and(|a| a.files.iter().any(|f| f.sha256 == sha256));
+        let reads = |rec: &BotRecord| match rec {
+            BotRecord::Event(_) => !self.content_checked(e, rec).withheld,
+            BotRecord::Reply(r) => self.reads_reply(&r.customer),
+            _ => false,
+        };
+        let held = || e.records().filter(|h| !h.inert && names(&h.rec));
+        if held().next().is_some() && !held().any(|h| reads(&h.rec)) {
+            return Err(MoltError::Check(FILE_NOT_PASSED));
+        }
+        self.file_of(o, &root, |rec| names(rec) && reads(rec), sha256)
     }
 
     /// `GET /v1/bridge/actions/{id}/files/{sha256}`: while its text is given

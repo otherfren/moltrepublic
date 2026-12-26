@@ -3607,8 +3607,8 @@ impl State {
             Command::ConsulateCustomerSet { customer, state, limits } => self.cmd_consulate_customer_set(&customer, state, limits),
             Command::ConsulateHold { customer, secs } => self.cmd_consulate_hold(&customer, secs),
             Command::ConsulateNote { customer, text } => self.cmd_consulate_note(&customer, &text),
-            Command::ConsulateReply { customer, closes, text, valid_secs } => {
-                self.cmd_consulate_reply(&customer, &closes, &text, valid_secs)
+            Command::ConsulateReply { customer, closes, text, files, valid_secs } => {
+                self.cmd_consulate_reply(&customer, &closes, text, files, valid_secs)
             }
             Command::ConsulateExternal(call) => self.cmd_consulate_external(&call),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
