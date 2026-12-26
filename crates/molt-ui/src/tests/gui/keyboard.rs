@@ -403,6 +403,9 @@ fn navigation_icons() {
         if s == molt_core::Surface::Quests {
             check("board", "BoardRow::br-icon", 3);
         }
+        if s == molt_core::Surface::Consulate {
+            check("pane title", "PaneHeader::ph-icon", 1);
+        }
     }
     check("gear", "ChromeControls::cc-gear-icon", 1);
     // the start screen folds the bar to its rail
@@ -413,6 +416,27 @@ fn navigation_icons() {
     blank.sort();
     blank.dedup();
     assert!(blank.is_empty(), "drawn blank: {blank:?}");
+}
+
+/// A pane title takes its icon from the same images.
+#[test]
+fn every_pane_title_icon_has_its_image() {
+    let icons = include_str!("../../../../molt-ui-window/ui/icons.slint");
+    let mut seen = 0;
+    for pane in [
+        include_str!("../../../../molt-ui-window/ui/surfaces.slint"),
+        include_str!("../../../../molt-ui-window/ui/consulate.slint"),
+        include_str!("../../../../molt-ui-window/ui/diplomacy.slint"),
+    ] {
+        for head in pane.split("PaneHeader {").skip(1) {
+            let glyph = head.split_once("glyph:").and_then(|(_, g)| g.split(';').next()).expect("a pane title has a glyph");
+            for g in glyph.split('"').skip(1).step_by(2).filter(|g| !g.is_ascii()) {
+                assert!(icons.contains(&format!("glyph == \"{g}\"")), "{g} has no image");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
 }
 
 /// No view shows the icon of the surface above it.

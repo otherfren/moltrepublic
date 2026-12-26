@@ -22,6 +22,7 @@
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { EmojiIcon } from "icons.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, GripKeys, KeyInput, Sight } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
@@ -83,14 +84,11 @@ export component PaneHeader inherits VerticalLayout {
             width: 22px;
             height: 24px;
             clip: true;
-            Text {
-                text: root.glyph;
-                font-family: "Twemoji Mozilla";
-                font-size: 16px;
+            ph-icon := EmojiIcon {
+                glyph: root.glyph;
+                size: 16px;
                 width: 100%;
                 height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
             }
         }
         ph-title := Text {
