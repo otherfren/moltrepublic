@@ -355,7 +355,7 @@ async fn a_request_and_a_message_all_the_way() {
     let x = |t: &str| ExtText(t.to_string());
 
     let json = "{ \"n\": 1 }";
-    let ask = ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("a question")), json: Some(x(json)), about: None };
+    let ask = ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("a question")), json: Some(x(json)), about: None, files: Vec::new() };
     let taken = served(a, &key, ask.clone()).await;
     let id = taken["id"].as_str().expect("an id").to_string();
     agree(&NAMES, 1).await;

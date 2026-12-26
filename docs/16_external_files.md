@@ -1,6 +1,6 @@
 # Files in Consulate and Diplomacy, and the DAO logo
 
-**Status: PLAN, 2026-12-25, for v0.2.2. F1 and F2 are built ("As built" at the end); F3 to F6 are not.** Open entries "Files" of
+**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F3 are built ("As built" at the end); F4 to F6 are not.** Open entries "Files" of
 [Consulate](11_consulate_remainder.md) and "Files", "logo" of
 [Diplomacy](12_diplomacy_remainder.md).
 
@@ -25,14 +25,16 @@ external blob server is ruled out as in `file_transfer_nostr.md` §1.
    file is on its disk and matches its hash. "Replicated", the vote on an answer,
    the release and a receipt all need that.
 2. **Gate.** A file is taken in or proposed only while every seat's build declares
-   `molt-ext-files-v1`; the refusal names the seats that lack it. A restore checks it like the
+   `molt-ext-files-v1`; a member's refusal names the seats that lack it, a client only reads `files_unavailable`. A restore checks it like the
    other capabilities. What was taken in before goes on being distributed, voted on and delivered.
 3. **Size.** The limit in force (per API key, per partner) covers text, JSON and files
    together; text and JSON stay within 64 KiB. At most 8 files. Hard maximum 50 MB.
    The Consulate's limit stays 64 KiB until a vote raises it, because the default is part of
    the folded state; the window suggests 5 MB.
 4. **Space.** Each seat keeps at most `external_files_bytes` (default 2 GiB), of it
-   one key or partner at most a quarter. Full means refused at the door and for a partner
+   one key or partner at most a quarter, and what members attach for it as much again.
+   What no record names yet gets a quarter in all, and per key an eighth of its own quarter, but
+   always one file. It goes with its key. Full means refused at the door and for a partner
    not acknowledged; nothing older is evicted.
 5. **At rest** encrypted like the store's records; gone with the record they belong to
    (retention, purge, switch-off). Not in backups: a restored seat fetches them.
@@ -60,16 +62,7 @@ external blob server is ruled out as in `file_transfer_nostr.md` §1.
 
 ## Consulate door
 
-| Call | |
-|---|---|
-| `POST /v1/files` (raw body, `Content-Length` required) | `{"sha256", "size"}`; kept one hour for this key until a request names it |
-| `POST /v1/requests` with `files: [{"name", "mime", "size", "sha256"}]` | an accepted identical request is recognised first, from its stored metadata; only a new one needs its uploads, made at this same door |
-| `GET /v1/answers/{answer_id}/files/{sha256}`, `GET /v1/messages/{id}/files/{sha256}` | the bytes, as attachment; only of the answer or message released now, never of a draft or a displaced one |
-| MCP `file_upload`, `file_download` | base64, at most 1 MiB of file; larger ones over REST |
-
-Body cap: the key's limit, applied after the key check. Streams to disk, hashes on the
-way. Staged bytes count against the space rule and are bound to the key. An
-identical retry uploads nothing twice. Answers without files stay byte-identical.
+Built: [Consulate](../docs_archive/consulate/consulate.md), "MCP and REST" and the client guide.
 
 ## Between DAOs
 
@@ -112,10 +105,12 @@ identical retry uploads nothing twice. Answers without files stay byte-identical
 
 | | | Needs |
 |---|---|---|
-| F3 | Consulate door REST and MCP, client guide | |
 | F4 | mailbox kinds piece, want, abilities, logo; receipts | |
 | F5 | member tools and pre-check of names | S9 |
 | F6 | window: attach, progress, preview, save, logo | F4, F5 |
+
+F6: the published window state (`ui_state_shown`, `engine/check.rs`) must withhold file names from
+agents as it does texts.
 
 Tests first per rule. Hostile cases still open: 8 full files from one partner, a partner on an
 older build, decompression bombs. End to end: two DAOs
@@ -133,7 +128,7 @@ over the test relay, one seat late, one restarted.
 - **On the disk.** Names and lengths are looked at every minute; every file is read whole after a start and then once
   a day, 64 MB at a time. One that is gone, cut short or changed counts as missing and is fetched again; until it was
   read after a start, its length alone vouches for it.
-- **Uploads** wait an hour for their record, four at once per key or partner. A restart drops them. Once an upload is
+- **Uploads** wait an hour for their record, four at once per key or partner and direction, whatever names them. A restart drops them. Once an upload is
   over its writer gets `TimedOut`, and its room is taken until the writer let go.
 - **Between seats** (`engine/ext_store/carry.rs`). The seat that took a record in queues one publish job per
   file, and none for a file another record here already named: who misses it asks. The job outlives a restart and ends
@@ -146,6 +141,9 @@ over the test relay, one seat late, one restarted.
 - **Memory:** a fetch or publish holds one piece and the manifest (32 bytes per piece), whatever the file's size. Hostile
   members add at most 64 manifests (2.8 MB) and 2 MB of pieces per fetch. 50 MB from one seat to another in one
   process: 28 MB more at the peak (2026-12-26).
+- **Door** (`engine/consulate/files.rs`, `mcp/external/files.rs`). `WalletHandle::consulate_call` gives an
+  `Upload` or a `Download` beside the answer, both plain channels of bytes. An upload is bound to the key and
+  to nothing else, so a bridge's events can name it like a request does.
 - **Names** from outside are not in a view while the check is on, except in the window.
 
 For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
@@ -153,15 +151,15 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | Function | For |
 |---|---|
 | `ext_file_begin(group, ours, size)` | room and a ticket; then `ExtBlobs::stage(size)`, `push`, `finish` off the actor |
-| `ext_file_staged(ticket, blob)` | ends the upload; `None` gives the room back |
+| `ext_file_place(ticket, blob)`, `StagedBlob::keep`, `ext_file_kept(ticket)` | ends the upload; `keep` runs off the actor |
+| `ext_file_staged(ticket, blob)` | the three at once; `None` gives the room back |
 | `ext_put(records)` | takes the record; refuses without the ability of every seat or a file it names |
-| `ext_file_read(store, root, record, sha256)` | reads a whole file; who may have it is the caller's to decide |
+| `ext_file_at(store, root, record, sha256)` | a whole file, to open off the actor; who may have it is the caller's to decide |
 | `ext_files_unready()` | the seats that cannot take files |
 | `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
 | `FileBook::wanted()`, `landed(..)`, `ExtBlobs::resume(..)` | pieces that come over the mailbox |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |
 
-- F3 raises the text check in `consulate/client.rs`: it still caps the whole request at 64 KiB.
 - F4 gives `DipRecord::attached` the files of an `Inbound` with its `R` and passes them to
   `whole_bytes` in `dip_admit`. `ext_put` wants the files whole: a message that comes ahead of them needs
   its own way in, and its listening seat must keep the internal fetch off the part it writes to.

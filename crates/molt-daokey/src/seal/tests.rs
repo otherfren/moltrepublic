@@ -363,3 +363,77 @@ fn mail_prints_no_content() {
     let shown = format!("{e:?} {part:?} {whole:?}");
     assert!(!["201", "202", "203"].iter().any(|b| shown.contains(b)), "{shown}");
 }
+
+fn letter() -> Enclosure {
+    let envelope = Envelope { statement: bytes(90), signature: [3; 64], text: b"hello".to_vec(), json: Vec::new(), second: None };
+    Enclosure::Letter { envelope, files: b"[]".to_vec(), key: [9; 32] }
+}
+
+fn enclosures() -> Vec<Enclosure> {
+    let (message, conn) = ([4; 32], [5; 32]);
+    let range = |file, first, end| Range { file, first, end };
+    vec![
+        letter(),
+        Enclosure::Pieces { message, file: 7, sealed: vec![bytes(44_036), bytes(9)] },
+        // as long as a signature: still no envelope
+        Enclosure::Pieces { message, file: 0, sealed: vec![bytes(64)] },
+        Enclosure::Want { message, ranges: vec![range(0, 0, 3), range(1, u32::MAX - 1, u32::MAX)] },
+        Enclosure::Abilities { conn, card: 3, at: 8, names: "a\nb".into() },
+        Enclosure::Abilities { conn, card: 3, at: 9, names: String::new() },
+        Enclosure::Logo(bytes(MAX_LOGO)),
+    ]
+}
+
+#[test]
+fn an_enclosure_comes_back_as_it_was() {
+    for e in enclosures() {
+        let bytes = e.encode().expect("encodes");
+        assert_eq!(Enclosure::decode(&bytes).expect("decodes"), e);
+        assert!(Envelope::decode(&bytes).is_err(), "a build that knows only envelopes drops it: {e:?}");
+        assert!(Enclosure::decode(&bytes[..bytes.len() - 1]).is_err(), "cut: {e:?}");
+        assert!(Enclosure::decode(&[&bytes[..], &[0]].concat()).is_err(), "more: {e:?}");
+    }
+    let plain = Envelope { statement: bytes(90), signature: [3; 64], text: Vec::new(), json: Vec::new(), second: None };
+    assert!(Enclosure::decode(&plain.encode().expect("encodes")).is_err());
+}
+
+#[test]
+fn an_enclosure_keeps_its_bounds() {
+    let message = [4; 32];
+    let range = |first, end| Range { file: 0, first, end };
+    let want = |ranges| Enclosure::Want { message, ranges };
+    let Enclosure::Letter { mut envelope, files, key } = letter() else { panic!("a letter") };
+    envelope.second = Some([1; 64]);
+    for (what, e) in [
+        ("no range", want(Vec::new())),
+        ("an empty range", want(vec![range(3, 3)])),
+        ("a range the other way round", want(vec![range(4, 3)])),
+        ("too many ranges", want(vec![range(0, 1); MAX_RANGES + 1])),
+        ("a logo too long", Enclosure::Logo(bytes(MAX_LOGO + 1))),
+        ("no logo", Enclosure::Logo(Vec::new())),
+        ("too many abilities", Enclosure::Abilities { conn: message, card: 1, at: 1, names: "x".repeat(MAX_ABILITIES + 1) }),
+        ("a second signature", Enclosure::Letter { envelope, files, key }),
+        ("no piece", Enclosure::Pieces { message, file: 0, sealed: vec![] }),
+        ("an empty piece", Enclosure::Pieces { message, file: 0, sealed: vec![vec![]] }),
+        ("too many pieces", Enclosure::Pieces { message, file: 0, sealed: vec![bytes(1); MAX_PIECES + 1] }),
+        ("over an envelope's size", Enclosure::Pieces { message, file: 0, sealed: vec![bytes(MAX_ENVELOPE)] }),
+    ] {
+        assert!(e.encode().is_err(), "{what}");
+    }
+    assert!(want(vec![range(0, 1); MAX_RANGES]).encode().is_ok());
+    // the same bounds for what somebody else made
+    let whole = want(vec![range(0, 1)]).encode().expect("encodes");
+    let mut empty = whole.to_vec();
+    let end = empty.len();
+    empty[end - 4..].copy_from_slice(&0u32.to_le_bytes());
+    assert!(Enclosure::decode(&empty).is_err(), "an empty range");
+}
+
+#[test]
+fn seven_pieces_fill_one_sending() {
+    // 44,000 bytes of a file, its header, nonce and tag
+    let sealed = vec![bytes(44_000 + 128); MAX_PIECES];
+    let e = Enclosure::Pieces { message: [4; 32], file: 0, sealed }.encode().expect("encodes");
+    let events = seal(inbox(1).public(), &TAG, &e, &mut rng(1)).expect("seal");
+    assert_eq!(events.len(), usize::from(MAX_PARTS));
+}

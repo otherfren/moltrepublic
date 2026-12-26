@@ -279,6 +279,7 @@ fn the_preview_shows_only_what_the_client_is_told() {
             answer_id: answer.map(str::to_string),
             text: None,
             json: None,
+            files: Vec::new(),
             replaces: Vec::new(),
             available_until: None,
         })))
@@ -387,6 +388,7 @@ fn every_state_has_its_steps() {
         answer_id: None,
         text: None,
         json: None,
+        files: Vec::new(),
         replaces: Vec::new(),
         available_until: None,
     })));

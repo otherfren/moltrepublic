@@ -10,6 +10,7 @@ use molt_core::{MoltError, Reply, Surface};
 use serde_json::Value;
 
 pub(crate) mod client;
+pub(crate) mod files;
 pub(crate) mod keys;
 pub(crate) mod members;
 pub(crate) mod release;

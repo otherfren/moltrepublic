@@ -22,8 +22,11 @@ fn example(name: &str) -> Value {
 }
 
 impl World {
+    /// The report but for `files`, which two of the shared examples have.
     fn report(&mut self) -> Value {
-        self.call("a", ExternalAsk::Capabilities).expect("a report").body()
+        let mut body = self.call("a", ExternalAsk::Capabilities).expect("a report").body();
+        assert!(body.as_object_mut().expect("an object").remove("files").is_some());
+        body
     }
 
     fn last_run(&mut self) -> Value {
@@ -117,6 +120,21 @@ fn each_state_is_the_example_both_projects_test() {
     w.heads(&ABC);
     let off = w.call("a", ExternalAsk::Capabilities).expect_err("switched off");
     assert_eq!(serde_json::to_value(off).expect("json"), example("switched off by the DAO"));
+}
+
+#[test]
+fn files_read_as_in_the_examples() {
+    use molt_core::ext_store::EXT_FILES_CAP;
+    let mut w = World::serving(&ABC);
+    let told = |w: &mut World| w.call("a", ExternalAsk::Capabilities).expect("a report").body();
+    assert_eq!(told(&mut w), example("files not taken"));
+    for n in ABC {
+        w.declare(n, &[EXT_FILES_CAP]);
+    }
+    w.commit(json!({ "op": "settings", "rev": 1, "retention_secs": RETENTION,
+        "limits": { "open": 50, "bytes": 5_000_000, "per_min": 50, "per_hour": 100, "polls_per_min": 500 } }));
+    w.heads(&ABC);
+    assert_eq!(told(&mut w), example("files taken"));
 }
 
 /// Each part that is missing reads as in the list: not set up.

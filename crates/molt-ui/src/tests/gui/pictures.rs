@@ -311,7 +311,7 @@ fn answer_seen(version: &str) -> ExternalAnswer {
         id: "0".repeat(64), status: ExternalStatus::Answered, intake: None, received_at: None, poll_after_seconds: None, revised: false, expired: false,
     };
     ExternalAnswer::Result(Box::new(RequestResult {
-        status, answer_id: Some(version.to_string()), text: None, json: None, replaces: Vec::new(), available_until: None,
+        status, answer_id: Some(version.to_string()), text: None, json: None, files: Vec::new(), replaces: Vec::new(), available_until: None,
     }))
 }
 

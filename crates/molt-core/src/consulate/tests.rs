@@ -698,6 +698,7 @@ fn client_bodies_are_pinned() {
         answer_id: None,
         text: None,
         json: None,
+        files: Vec::new(),
         replaces: vec![],
         available_until: None,
     };
@@ -707,6 +708,7 @@ fn client_bodies_are_pinned() {
         answer_id: Some("v".to_string()),
         text: Some(crate::ext_store::ExtText("t".to_string())),
         json: Some(JsonPart("{\"n\":18446744073709551615}".to_string())),
+        files: Vec::new(),
         replaces: vec!["w".to_string()],
         available_until: Some(9),
     };
@@ -715,6 +717,11 @@ fn client_bodies_are_pinned() {
         "json": { "n": u64::MAX }, "replaces": ["w"], "available_until": 9,
     });
     assert_eq!(ExternalAnswer::Result(Box::new(answered.clone())).body(), body);
+    // without files not a byte is new
+    let bytes = r#"{"answer_id":"v","available_until":9,"id":"a","intake":"replicated","json":{"n":18446744073709551615},"received_at":7,"replaces":["w"],"status":"answered","text":"t"}"#;
+    assert_eq!(ExternalAnswer::Result(Box::new(answered.clone())).body().to_string(), bytes);
+    let message = ExternalAnswer::Message { id: "a".to_string(), about: None, text: Some(crate::ext_store::ExtText("t".to_string())), json: None, files: Vec::new(), available_until: 9 };
+    assert_eq!(message.body().to_string(), r#"{"available_until":9,"id":"a","text":"t"}"#);
     assert!(!format!("{answered:?}").contains("18446744073709551615"));
     let entry = QueueEntry { kind: QueueKind::Answer, id: "a".to_string(), answer_id: Some("v".to_string()), about: None, available_until: 9 };
     assert_eq!(

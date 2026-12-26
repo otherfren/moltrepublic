@@ -5,6 +5,7 @@
 //! all of its files or counts as not held.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::ext_store::{clean_file_name, files_bytes, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
 use molt_core::MessageId;
@@ -22,9 +23,14 @@ use crate::{Caller, State};
 
 /// How long a file that came in waits for the record that names it.
 pub(crate) const STAGED_SECS: u64 = 3_600;
-/// Of the room one key or partner gets one part in so many.
+/// Of the room one key or partner gets one part in so many, and what members
+/// attach for it as much again.
 const PER_GROUP: u64 = 4;
-/// Files that come in at once, per key or partner.
+/// Files from outside that no record names get one part of the room in so many,
+/// and those of one key or partner one part of its own.
+const UNNAMED: u64 = 4;
+const UNNAMED_PER_GROUP: u64 = 8;
+/// Files that come in at once, per key or partner and direction.
 const UPLOADS_MAX: usize = 4;
 /// The least a file costs: its block on the disk, and its place in memory.
 const COST_MIN: u64 = 4_096;
@@ -165,6 +171,64 @@ struct Upload {
     size: u64,
     until: u64,
     lease: Lease,
+    /// Whose place on the disk it takes now.
+    settles: Option<FileId>,
+    /// Over what files without a record may take: only one that is here
+    /// already passes.
+    provisional: bool,
+}
+
+/// Files that are to go, by name. Another thread removes them, and none that
+/// is wanted again meanwhile.
+#[derive(Clone, Default)]
+pub(super) struct Leaving(Arc<Mutex<BTreeSet<String>>>);
+
+impl Leaving {
+    pub(super) fn names(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn stays(&self, name: &str) {
+        self.names().remove(name);
+    }
+
+    pub(super) fn remove(&self, blobs: &ExtBlobs) {
+        loop {
+            let mut names = self.names();
+            let Some(name) = names.pop_first() else { return };
+            // under the lock: whoever wants the name waits for this one file
+            if let Err(e) = blobs.remove(&name) {
+                // the next look finds it again
+                tracing::warn!(error = %e, "store_file=left");
+            }
+        }
+    }
+}
+
+/// A whole file on the disk; opening it is not the actor's work.
+pub(crate) struct BlobAt {
+    blobs: ExtBlobs,
+    name: String,
+    sha256: String,
+    size: u64,
+}
+
+impl BlobAt {
+    pub(crate) fn new(blobs: &ExtBlobs, name: &str, sha256: &str, size: u64) -> Self {
+        Self { blobs: blobs.clone(), name: name.to_string(), sha256: sha256.to_string(), size }
+    }
+
+    pub(crate) fn open(&self) -> std::io::Result<BlobReader> {
+        self.blobs.read(&self.name, &self.sha256, self.size)
+    }
+}
+
+/// What becomes of a file that came in.
+pub(crate) enum Placed {
+    /// It was here already.
+    Here(FileId),
+    /// Its writer is to keep it under this scope, and say so.
+    At(String),
 }
 
 impl Drop for Upload {
@@ -186,6 +250,7 @@ pub(crate) struct FileBook {
     by_root: BTreeMap<Hash, BTreeSet<Hash>>,
     uploads: BTreeMap<u64, Upload>,
     next: u64,
+    leaving: Leaving,
     /// The disk as last looked at.
     found: Found,
     looked_at: Option<u64>,
@@ -224,6 +289,7 @@ impl FileBook {
             by_root: BTreeMap::new(),
             uploads: BTreeMap::new(),
             next: 0,
+            leaving: Leaving::default(),
             found: BTreeMap::new(),
             looked_at: None,
             looking: None,
@@ -242,14 +308,14 @@ impl FileBook {
         a.ids().all(|id| self.files.get(&id).is_some_and(|f| f.whole))
     }
 
-    /// The bytes that are spoken for: all, and by group.
-    fn taken(&self) -> (u64, BTreeMap<&str, u64>) {
-        let mut by: BTreeMap<&str, u64> = BTreeMap::new();
+    /// The bytes that are spoken for: all, and by direction and group.
+    fn taken(&self) -> (u64, BTreeMap<(bool, &str), u64>) {
+        let mut by: BTreeMap<(bool, &str), u64> = BTreeMap::new();
         for (id, _) in self.files.iter().filter(|(_, f)| self.is_paid(f)) {
-            *by.entry(&id.group).or_default() += id.cost();
+            *by.entry((id.ours, &id.group)).or_default() += id.cost();
         }
         for u in self.uploads.values() {
-            *by.entry(&u.group).or_default() += u.size.max(COST_MIN);
+            *by.entry((u.ours, &u.group)).or_default() += u.size.max(COST_MIN);
         }
         (by.values().sum(), by)
     }
@@ -258,9 +324,24 @@ impl FileBook {
         f.whole || f.staged.is_some() || f.recs.iter().any(|r| self.recs.get(r).is_some_and(|r| r.room))
     }
 
-    fn fits(&self, group: &str, size: u64, room: Room) -> bool {
+    /// Whether there is room for `size` bytes more from outside that no record
+    /// names; one file of a group always is no reason to refuse.
+    fn fits_unnamed(&self, group: &str, size: u64, room: Room) -> bool {
+        let files = self.files.iter().filter(|(id, f)| !id.ours && f.recs.is_empty() && f.staged.is_some());
+        let files = files.map(|(id, _)| (id.group.as_str(), id.cost()));
+        let coming = self.uploads.values().filter(|u| !u.ours && !u.provisional).map(|u| (u.group.as_str(), u.size.max(COST_MIN)));
+        let (mut all, mut own) = (size.max(COST_MIN), 0u64);
+        for (g, n) in files.chain(coming) {
+            all = all.saturating_add(n);
+            own = own.saturating_add(if g == group { n } else { 0 });
+        }
+        let most = room.most / PER_GROUP / UNNAMED_PER_GROUP;
+        all <= room.most / UNNAMED && (own == 0 || own.saturating_add(size.max(COST_MIN)) <= most)
+    }
+
+    fn fits(&self, ours: bool, group: &str, size: u64, room: Room) -> bool {
         let (all, by) = self.taken();
-        let own = by.get(group).copied().unwrap_or_default();
+        let own = by.get(&(ours, group)).copied().unwrap_or_default();
         let size = size.max(COST_MIN);
         room.takes(all.saturating_add(size), own.saturating_add(size))
     }
@@ -268,63 +349,150 @@ impl FileBook {
     /// Room for a file that comes in; a tenth stays free, so that the other
     /// seats have room for what this one takes.
     fn begin(&mut self, group: &str, ours: bool, size: u64, room: Room, now: u64) -> Result<(u64, ExtBlobs), NotPut> {
-        if self.uploads.values().filter(|u| u.group == group).count() >= UPLOADS_MAX {
+        self.end_uploads(now);
+        if self.uploads.values().filter(|u| u.ours == ours && u.group == group).count() >= UPLOADS_MAX {
             return Err(NotPut::Full("uploads"));
         }
-        if !self.fits(group, size, Room { most: room.most - room.most / 10, ..room }) {
+        let provisional = !ours && !self.fits_unnamed(group, size, room);
+        let another = || self.uploads.values().any(|u| u.provisional && u.group == group);
+        if !self.fits(ours, group, size, Room { most: room.most - room.most / 10, ..room }) || (provisional && another()) {
             return Err(NotPut::Full("files"));
         }
         self.next += 1;
         let lease = Lease::default();
         let blobs = self.blobs.leased(&lease);
-        let upload = Upload { group: group.to_string(), ours, size, until: now.saturating_add(STAGED_SECS), lease };
+        let upload = Upload { group: group.to_string(), ours, size, until: now.saturating_add(STAGED_SECS), lease, settles: None, provisional };
         self.uploads.insert(self.next, upload);
         Ok((self.next, blobs))
     }
 
     /// The file of `ticket` is in, or will not come.
-    fn staged(&mut self, ticket: u64, blob: Option<StagedBlob>, now: u64) -> Result<FileId, NotPut> {
-        let Some(up) = self.uploads.get_mut(&ticket).filter(|u| now < u.until) else {
-            return Err(NotPut::Refused("upload over"));
-        };
-        let Some(blob) = blob.filter(|b| b.size <= up.size) else {
-            // its room stays taken until its writer let go
-            up.lease.end();
-            up.until = now;
-            self.end_uploads(now);
+    fn staged(&mut self, ticket: u64, blob: Option<StagedBlob>, room: Room, now: u64) -> Result<FileId, NotPut> {
+        let Some(blob) = blob else {
+            self.give_up(ticket, now)?;
             return Err(NotPut::Refused("no file"));
         };
-        let id = FileId { group: std::mem::take(&mut up.group), ours: up.ours, sha256: blob.sha256.clone(), size: blob.size };
-        self.uploads.remove(&ticket);
-        let until = now.saturating_add(STAGED_SECS);
-        if let Some(f) = self.files.get_mut(&id).filter(|f| f.whole) {
-            if f.recs.is_empty() {
-                (f.staged, f.handed) = (Some(until), false);
-            }
-            return Ok(id);
-        }
-        let name = blob.keep(&FileId::scope(&id.group, id.ours)).map_err(|e| {
+        let scope = match self.place(ticket, &blob, room, now)? {
+            Placed::Here(id) => return Ok(id),
+            Placed::At(scope) => scope,
+        };
+        if let Err(e) = blob.keep(&scope) {
             tracing::warn!(error = %e, "store_file=not_kept");
-            NotPut::Disk
-        })?;
-        let f = self.files.entry(id.clone()).or_insert(One::new(name, false));
-        f.came(now);
-        f.staged = f.recs.is_empty().then_some(until);
+            self.give_up(ticket, now)?;
+            return Err(NotPut::Disk);
+        }
+        self.kept(ticket, now)
+    }
+
+    /// Its room stays taken until its writer let go.
+    fn give_up(&mut self, ticket: u64, now: u64) -> Result<(), NotPut> {
+        self.under_way(ticket, now)?.until = now;
+        self.end_uploads(now);
+        Ok(())
+    }
+
+    fn under_way(&mut self, ticket: u64, now: u64) -> Result<&mut Upload, NotPut> {
+        self.uploads.get_mut(&ticket).filter(|u| now < u.until).ok_or(NotPut::Refused("upload over"))
+    }
+
+    /// Where the file of `ticket` belongs, its bytes being here.
+    fn place(&mut self, ticket: u64, blob: &StagedBlob, room: Room, now: u64) -> Result<Placed, NotPut> {
+        let up = self.under_way(ticket, now)?;
+        if up.settles.is_some() {
+            return Err(NotPut::Refused("upload over"));
+        }
+        if blob.size > up.size {
+            self.give_up(ticket, now)?;
+            return Err(NotPut::Refused("no file"));
+        }
+        let provisional = up.provisional;
+        let id = FileId { group: up.group.clone(), ours: up.ours, sha256: blob.sha256.clone(), size: blob.size };
+        let scope = FileId::scope(&id.group, id.ours);
+        if self.is_here(&id) {
+            self.uploads.remove(&ticket);
+            self.retry = true;
+            self.stage(&id, now);
+            return Ok(Placed::Here(id));
+        }
+        if provisional && !self.fits_unnamed(&id.group, id.size, room) {
+            self.give_up(ticket, now)?;
+            return Err(NotPut::Full("files"));
+        }
+        self.leaving.stays(&id.name(&self.blobs));
+        let up = self.under_way(ticket, now)?;
+        (up.settles, up.provisional) = (Some(id), false);
+        Ok(Placed::At(scope))
+    }
+
+    /// The file of `ticket` is in its place.
+    fn kept(&mut self, ticket: u64, now: u64) -> Result<FileId, NotPut> {
+        let id = self.under_way(ticket, now)?.settles.clone().ok_or(NotPut::Refused("no file"))?;
+        self.uploads.remove(&ticket);
+        self.retry = true;
+        if !self.files.contains_key(&id) {
+            self.files.insert(id.clone(), One::new(id.name(&self.blobs), false));
+        }
+        if let Some(f) = self.files.get_mut(&id) {
+            f.came(now);
+        }
+        self.stage(&id, now);
         Ok(id)
+    }
+
+    fn is_here(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| f.whole)
+    }
+
+    /// It waits for a record of its group, whatever others name it.
+    fn stage(&mut self, id: &FileId, now: u64) {
+        if let Some(f) = self.files.get_mut(id) {
+            f.staged = Some(now.saturating_add(STAGED_SECS));
+            f.handed &= !f.recs.is_empty();
+        }
+    }
+
+    /// Whether an upload takes the place of `id` now.
+    fn settles(&self, id: &FileId) -> bool {
+        self.uploads.values().any(|u| u.settles.as_ref() == Some(id))
+    }
+
+    /// The names of the files that are known here.
+    fn names(&self) -> BTreeSet<String> {
+        let settle = self.uploads.values().filter_map(|u| u.settles.as_ref()).map(|id| id.name(&self.blobs));
+        self.files.values().map(|f| f.name.clone()).chain(settle).collect()
     }
 
     /// Ends the uploads whose time is over; one is counted until its writer
     /// let go.
     fn end_uploads(&mut self, now: u64) {
         let before = self.uploads.len();
+        let mut left = Vec::new();
         self.uploads.retain(|_, u| {
             let over = now >= u.until;
             if over {
                 u.lease.end();
             }
-            !over || u.lease.is_shared()
+            let stays = !over || u.lease.is_shared();
+            if !stays {
+                left.extend(u.settles.take());
+            }
+            stays
         });
         self.retry |= self.uploads.len() != before;
+        left.retain(|id| !self.files.contains_key(id) && !self.settles(id));
+        self.unlink(left.iter().map(|id| id.name(&self.blobs)).collect());
+    }
+
+    fn unlink(&mut self, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        for name in &names {
+            self.found.remove(name);
+        }
+        self.leaving.names().extend(names);
+        let (leaving, blobs) = (self.leaving.clone(), self.blobs.clone());
+        drop(off_actor(move || leaving.remove(&blobs)));
     }
 
     /// Whether the last look found `id` as `name` whole.
@@ -347,6 +515,8 @@ impl FileBook {
             for id in self.recs.remove(rec).into_iter().flat_map(|r| r.files) {
                 if let Some(f) = self.files.get_mut(&id) {
                     f.recs.remove(rec);
+                    // with their records the others let go of it
+                    f.handed &= !f.recs.is_empty();
                 }
             }
             self.retry = true;
@@ -358,12 +528,12 @@ impl FileBook {
             for id in &named.files {
                 if !self.files.contains_key(id) {
                     let name = id.name(&self.blobs);
+                    self.leaving.stays(&name);
                     let whole = self.was_found(&name, id);
                     self.files.insert(id.clone(), One::new(name, whole));
                 }
                 if let Some(f) = self.files.get_mut(id) {
                     f.recs.insert(*rec);
-                    f.staged = None;
                 }
             }
             let from = named.at.unwrap_or(wall).min(wall);
@@ -387,12 +557,12 @@ impl FileBook {
         let mut open: Vec<(u64, Hash)> = self.recs.iter().filter(|(_, r)| !r.room).map(|(h, r)| (r.since, *h)).collect();
         open.sort_unstable();
         let (mut all, by) = self.taken();
-        let mut by: BTreeMap<String, u64> = by.into_iter().map(|(g, n)| (g.to_string(), n)).collect();
+        let mut by: BTreeMap<(bool, String), u64> = by.into_iter().map(|((ours, g), n)| ((ours, g.to_string()), n)).collect();
         for (_, hash) in open {
             let Some(r) = self.recs.get(&hash) else { continue };
             let more = r.files.iter().filter(|id| self.files.get(*id).is_some_and(|f| !self.is_paid(f)));
             let more = more.fold(0u64, |n, id| n.saturating_add(id.cost()));
-            let own = by.entry(r.files.first().map(|id| id.group.clone()).unwrap_or_default()).or_default();
+            let own = by.entry(r.files.first().map(|id| (id.ours, id.group.clone())).unwrap_or_default()).or_default();
             // what is here stays
             if more > 0 && !room.takes(all.saturating_add(more), own.saturating_add(more)) {
                 continue;
@@ -405,20 +575,22 @@ impl FileBook {
         }
     }
 
-    /// Removes what no record names and nobody waits for.
-    fn tidy(&mut self, now: u64) {
-        self.end_uploads(now);
-        let over: Vec<FileId> =
-            self.files.iter().filter(|(_, f)| f.recs.is_empty() && f.staged.map_or(true, |t| now >= t)).map(|(id, _)| id.clone()).collect();
-        for id in over {
-            let Some(f) = self.files.remove(&id) else { continue };
-            self.found.remove(&f.name);
-            self.retry = true;
-            if let Err(e) = self.blobs.remove(&f.name) {
-                // the next look finds it again
-                tracing::warn!(error = %e, "store_file=left");
-            }
+    /// Removes what no record names and nobody waits for; of a group that is not
+    /// `welcome` nothing waits.
+    fn tidy(&mut self, now: u64, welcome: impl Fn(&str) -> bool) {
+        for u in self.uploads.values_mut().filter(|u| !welcome(&u.group)) {
+            u.until = u.until.min(now);
         }
+        self.end_uploads(now);
+        for (_, f) in self.files.iter_mut().filter(|(id, f)| f.staged.is_some_and(|t| now >= t || !welcome(&id.group))) {
+            f.staged = None;
+            self.retry = true;
+        }
+        let over = self.files.iter().filter(|(id, f)| f.recs.is_empty() && f.staged.is_none() && !self.settles(id));
+        let over: Vec<FileId> = over.map(|(id, _)| id.clone()).collect();
+        let over: Vec<String> = over.iter().filter_map(|id| self.files.remove(id)).map(|f| f.name).collect();
+        self.retry |= !over.is_empty();
+        self.unlink(over);
     }
 
     /// Begins to look at the disk.
@@ -536,8 +708,8 @@ impl FileBook {
 
     /// Notes what the last look found and no record names.
     fn find_orphans(&mut self) {
-        let known: BTreeSet<&String> = self.files.values().map(|f| &f.name).collect();
-        self.orphans = self.found.keys().filter(|n| !known.contains(n)).cloned().collect();
+        let known = self.names();
+        self.orphans = self.found.keys().filter(|n| !known.contains(*n)).cloned().collect();
     }
 
     /// Removes some of them.
@@ -546,13 +718,8 @@ impl FileBook {
             return;
         }
         let some = self.orphans.split_off(self.orphans.len().saturating_sub(SWEEP_FILES));
-        let known: BTreeSet<&String> = self.files.values().map(|f| &f.name).collect();
-        for name in some.iter().filter(|n| !known.contains(n)) {
-            match self.blobs.remove(name) {
-                Ok(()) => drop(self.found.remove(name)),
-                Err(e) => tracing::warn!(error = %e, "store_file=left"),
-            }
-        }
+        let known = self.names();
+        self.unlink(some.into_iter().filter(|n| !known.contains(n)).collect());
     }
 
     /// So many pieces of the file `name` are here. The roots it completes when
@@ -635,7 +802,7 @@ impl FileBook {
     #[cfg(test)]
     pub(crate) fn taken_by(&self, group: &str) -> (u64, u64) {
         let (all, by) = self.taken();
-        (all, by.get(group).copied().unwrap_or_default())
+        (all, [true, false].iter().filter_map(|ours| by.get(&(*ours, group))).sum())
     }
 }
 
@@ -711,7 +878,7 @@ impl State {
             let named = named.collect();
             book.note(root, named, clock, wall);
         }
-        book.tidy(clock);
+        book.tidy(clock, |group| B::takes_from(self, group));
         book.make_room(self.files_room(B::BOOK));
         let ended = std::mem::take(&mut book.ended);
         if !ended.is_empty() {
@@ -773,7 +940,6 @@ impl State {
     ///
     /// # Errors
     /// A seat's build cannot take files, or there is no room.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the doors (F3, F5)
     pub(crate) fn ext_file_begin<B: Rules>(&mut self, group: &str, ours: bool, size: u64) -> Result<(u64, ExtBlobs), NotPut> {
         if self.ext_files_unready().is_some() {
             return Err(NotPut::FilesUnready);
@@ -791,32 +957,43 @@ impl State {
     ///
     /// # Errors
     /// The ticket is over, or the disk fails.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the doors (F3, F5)
     pub(crate) fn ext_file_staged<B: Rules>(&mut self, ticket: u64, blob: Option<StagedBlob>) -> Result<FileId, NotPut> {
-        let clock = self.ext_clock();
-        let staged = self.with_ext::<B, _>(|_, o| {
-            let book = o.files.as_mut().ok_or(NotPut::NotOpen)?;
-            book.staged(ticket, blob, clock)
-        });
-        staged.unwrap_or(Err(NotPut::NotOpen))
+        let (clock, room) = (self.ext_clock(), self.files_room(B::BOOK));
+        self.with_files::<B, _>(|book| book.staged(ticket, blob, room, clock))
     }
 
-    /// The bytes of file `sha256` of record `rec` under `root`, once it is whole
-    /// here. Who may have them is the caller's to decide.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the doors (F3, F5)
-    pub(crate) fn ext_file_read<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobReader> {
+    /// The first half of [`Self::ext_file_staged`], for who keeps the file off
+    /// the actor; [`Self::ext_file_kept`] is the other.
+    pub(crate) fn ext_file_place<B: Rules>(&mut self, ticket: u64, blob: &StagedBlob) -> Result<Placed, NotPut> {
+        let (clock, room) = (self.ext_clock(), self.files_room(B::BOOK));
+        self.with_files::<B, _>(|book| book.place(ticket, blob, room, clock))
+    }
+
+    pub(crate) fn ext_file_kept<B: Rules>(&mut self, ticket: u64) -> Result<FileId, NotPut> {
+        let clock = self.ext_clock();
+        self.with_files::<B, _>(|book| book.kept(ticket, clock))
+    }
+
+    fn with_files<B: Rules, T>(&mut self, f: impl FnOnce(&mut FileBook) -> Result<T, NotPut>) -> Result<T, NotPut> {
+        let done = self.with_ext::<B, _>(|_, o| f(o.files.as_mut().ok_or(NotPut::NotOpen)?));
+        done.unwrap_or(Err(NotPut::NotOpen))
+    }
+
+    /// File `sha256` of record `rec` under `root`, once it is whole here. Who
+    /// may have it is the caller's to decide.
+    pub(crate) fn ext_file_at<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobAt> {
         let e = o.shelf.root(root)?;
         let a = e.records().find(|h| h.hash == *rec)?.rec.attached(&e.group)?;
         let (book, f) = (o.files.as_ref()?, a.files.iter().find(|f| f.sha256 == sha256)?);
         let id = FileId::new(a.group, a.ours, f);
         let one = book.files.get(&id).filter(|x| x.whole)?;
-        match book.blobs.read(&one.name, sha256, f.size) {
-            Ok(r) => Some(r),
-            Err(e) => {
-                tracing::warn!(error = %e, "store_file=unreadable");
-                None
-            }
-        }
+        Some(BlobAt::new(&book.blobs, &one.name, sha256, f.size))
+    }
+
+    /// The same, opened at once.
+    #[cfg(test)]
+    pub(crate) fn ext_file_read<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobReader> {
+        self.ext_file_at(o, root, rec, sha256)?.open().ok()
     }
 
     fn ext_files_beat_once<B: Rules>(&self, o: &mut Open<B>, clock: u64) {

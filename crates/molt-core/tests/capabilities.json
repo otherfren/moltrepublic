@@ -56,6 +56,20 @@
       "reads": {"protection": "on", "checker": "working", "consulate": "paused"}
     },
     {
+      "name": "files taken",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": false, "withholding_enforced": true, "last_observed_run": "unknown"}, "bridge_protocols": [], "files": {"accepted": true, "max_bytes": 5000000, "max_files": 8}},
+      "reads": {"protection": "on", "checker": "not_set_up", "consulate": "active"}
+    },
+    {
+      "name": "files not taken",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": false, "withholding_enforced": true, "last_observed_run": "unknown"}, "bridge_protocols": [], "files": {"accepted": false, "max_bytes": 65536, "max_files": 8}},
+      "reads": {"protection": "on", "checker": "not_set_up", "consulate": "active"}
+    },
+    {
       "name": "switched off by the DAO",
       "from_this_version": true,
       "status": 503,
