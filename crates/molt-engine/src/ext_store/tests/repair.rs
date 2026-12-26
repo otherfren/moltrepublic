@@ -179,9 +179,14 @@ fn a_seat_alone_with_an_off_keeps_it_until_the_decision() {
     }
     let id = w.submit("c", "one", "text");
     w.run(5);
+    // e only signs, it hears nothing of c's store.
+    w.up("e", true);
     w.commit(mode(1, "off", 1));
+    w.up("e", false);
     w.run(3);
+    w.up("e", true);
     w.commit(mode(2, "on", 1));
+    w.up("e", false);
     w.run(70);
     let (r, fresh) = (w.request("one", "text"), w.intake(&id, "e", w.now, 2));
     for name in ["a", "b", "d"] {
