@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use molt_core::ext_store::record_hash_bytes;
 use molt_net::ext_frames::{row_digest, Hash, RowDigest, SUMMARY_ROWS_MAX};
-use molt_storage::ext_files::{ExtChange, ExtIndex};
+use molt_storage::ext_files::{ExtChange, ExtIndex, ExtLoaded};
 use molt_storage::StorageError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -254,35 +254,42 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    fn list(&self, later: bool) -> Vec<u8> {
+        let mut out = vec![b'['];
+        for (i, r) in self.roots.iter().filter(|r| r.later == later).enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(&r.json);
+        }
+        out.push(b']');
+        out
+    }
+
+    fn files(&self, later: bool) -> BTreeSet<String> {
+        self.roots.iter().filter(|r| r.later == later).flat_map(|r| &r.files).map(hex::encode).collect()
+    }
+
     /// The change of the files.
     pub(crate) fn build(self) -> ExtChange {
-        let len: usize = self.roots.iter().map(|r| r.json.len() + 1).sum();
         // [`SavedBody`], from parts serialised before
-        let mut body = Vec::with_capacity(len + self.meta.len() + self.tombs.len() + 64);
-        body.extend_from_slice(format!("{{\"v\":{BODY_V},\"meta\":").as_bytes());
+        let mut body = format!("{{\"v\":{BODY_V},\"meta\":").into_bytes();
         body.extend_from_slice(&self.meta);
-        let put = |body: &mut Vec<u8>, later| {
-            body.push(b'[');
-            for (i, r) in self.roots.iter().filter(|r| r.later == later).enumerate() {
-                if i > 0 {
-                    body.push(b',');
-                }
-                body.extend_from_slice(&r.json);
-            }
-            body.push(b']');
-        };
         body.extend_from_slice(b",\"roots\":");
-        put(&mut body, false);
+        body.extend_from_slice(&self.list(false));
         body.extend_from_slice(b",\"tombs\":");
         body.extend_from_slice(&self.tombs);
-        if self.roots.iter().any(|r| r.later) {
-            body.extend_from_slice(b",\"later\":");
-            put(&mut body, true);
-        }
         body.push(b'}');
+        let later = if self.roots.iter().any(|r| r.later) {
+            let body = [format!("{{\"v\":{BODY_V},\"roots\":").as_bytes(), &self.list(true), b"}"].concat();
+            ExtIndex { records: self.files(true), body }
+        } else {
+            ExtIndex::default()
+        };
         ExtChange {
             put: self.put.iter().map(|(h, b)| (hex::encode(h), b.to_vec())).collect(),
-            index: ExtIndex { records: self.roots.iter().flat_map(|r| &r.files).map(hex::encode).collect(), body },
+            index: ExtIndex { records: self.files(false), body },
+            later,
             drop: self.gone.iter().map(hex::encode).collect(),
         }
     }
@@ -403,10 +410,14 @@ struct SavedBody<R, X, K> {
     meta: Meta,
     roots: Vec<SavedRoot<R, X>>,
     tombs: Vec<Tomb<K>>,
-    /// Roots with a record v0.2.1 cannot read; it skips the list and writes
-    /// the index without it.
-    #[serde(default = "Vec::new")]
-    later: Vec<SavedRoot<R, X>>,
+}
+
+/// The roots with a record v0.2.1 cannot read, in an index it does not know.
+#[derive(Serialize, Deserialize)]
+#[serde(bound = "R: Serialize + DeserializeOwned, X: Serialize + DeserializeOwned")]
+struct LaterBody<R, X> {
+    v: u32,
+    roots: Vec<SavedRoot<R, X>>,
 }
 
 const BODY_V: u32 = 1;
@@ -481,45 +492,80 @@ where
         }
     }
 
-    /// The store an index body describes. A root whose file is `missing` is
+    /// The store the indexes describe, no more than what v0.2.1 cannot read when
+    /// the first is not there. A root whose file is `missing` is
     /// left out, and the store counts as not caught up.
     ///
     /// # Errors
     /// Not a body this build wrote.
-    pub(crate) fn load(rid: &str, index: &ExtIndex, missing: &[String]) -> Result<Self, String> {
-        let body: SavedBody<R, X, K> = serde_json::from_slice(&index.body).map_err(|e| e.to_string())?;
-        if body.v != BODY_V {
-            return Err(format!("body version {}", body.v));
-        }
+    pub(crate) fn load(rid: &str, l: &ExtLoaded) -> Result<Self, String> {
         let mut s = Self::new(rid);
-        s.meta = body.meta;
-        s.tombs = body.tombs.into_iter().map(|t| (hash_of(&t.id), t)).collect();
-        for root in body.roots.into_iter().chain(body.later) {
-            let lost = |r: &SavedRecord<R>| r.file.is_some() && (missing.contains(&r.hash) || !index.records.contains(&r.hash));
-            if root.records.iter().any(lost) {
-                tracing::warn!(root = %root.id, "ext_root=lost");
-                s.meta.synced = false;
+        let (mut roots, mut lost_later) = (Vec::new(), l.later_lost);
+        let version = |v: u32| if v == BODY_V { Ok(()) } else { Err(format!("body version {v}")) };
+        for later in &l.later {
+            let body = serde_json::from_slice::<LaterBody<R, X>>(&later.body).map_err(|e| e.to_string());
+            match body.and_then(|b| version(b.v).map(|()| b)) {
+                Ok(body) => roots.extend(body.roots.into_iter().map(|r| (r, later))),
+                // from a build after this one: the rest stays
+                Err(error) => {
+                    tracing::error!(%error, "ext_store=damaged, its later part starts empty");
+                    (lost_later, s.dirty) = (true, true);
+                    s.gone.extend(later.records.iter().map(|h| hash_of(h)));
+                }
+            }
+        }
+        if let Some(index) = &l.index {
+            let body: SavedBody<R, X, K> = serde_json::from_slice(&index.body).map_err(|e| e.to_string())?;
+            version(body.v)?;
+            s.meta = body.meta;
+            s.tombs = body.tombs.into_iter().map(|t| (hash_of(&t.id), t)).collect();
+            roots.extend(body.roots.into_iter().map(|r| (r, index)));
+        }
+        s.meta.synced &= !lost_later;
+        s.dirty |= l.later.len() > 1;
+        for (root, index) in roots {
+            let id = hash_of(&root.id);
+            if s.tombs.contains_key(&id) {
                 s.gone.extend(root.records.iter().filter(|r| r.file.is_some()).map(|r| hash_of(&r.hash)));
                 s.dirty = true;
                 continue;
             }
-            let id = hash_of(&root.id);
-            let base = Load { roots: 1, disk: 0, index: root.reserve };
-            s.pay(&root.owner, &root.group, base);
-            s.roots.insert(id, RootEntry {
-                owner: root.owner,
-                group: root.group,
-                life: root.life,
-                slots: BTreeMap::new(),
-                digest: row_digest(&BTreeSet::new()),
-                base,
-                saved: None,
-            });
+            let lost = |r: &SavedRecord<R>| r.file.is_some() && (l.missing.contains(&r.hash) || !index.records.contains(&r.hash));
+            if root.records.iter().any(lost) {
+                tracing::warn!(root = %root.id, "ext_root=lost");
+                s.meta.synced = false;
+                s.gone.extend(root.records.iter().filter(|r| r.file.is_some()).map(|r| hash_of(&r.hash)).filter(|h| !s.names.contains_key(h)));
+                s.dirty = true;
+                continue;
+            }
+            // v0.2.1 may have begun one anew that lies in the later part
+            s.dirty |= s.roots.contains_key(&id);
+            if !s.roots.contains_key(&id) {
+                let base = Load { roots: 1, disk: 0, index: root.reserve };
+                s.pay(&root.owner, &root.group, base);
+                s.roots.insert(id, RootEntry {
+                    owner: root.owner,
+                    group: root.group,
+                    life: root.life,
+                    slots: BTreeMap::new(),
+                    digest: row_digest(&BTreeSet::new()),
+                    base,
+                    saved: None,
+                });
+            }
             for r in root.records {
+                let held = s.roots.get(&id).and_then(|e| e.slots.get(&r.rec.slot()));
+                if held.is_some_and(|h| !r.rec.beats(&h.rec)) {
+                    if r.file.is_some() && !s.names.contains_key(&hash_of(&r.hash)) {
+                        s.gone.insert(hash_of(&r.hash));
+                    }
+                    continue;
+                }
                 let cost = Self::cost(&r.rec, r.file);
                 s.place(id, Held { hash: hash_of(&r.hash), inert: r.inert, file: r.file.is_some(), rec: r.rec, cost });
             }
         }
+        s.gone.retain(|h| !s.names.contains_key(h));
         s.fresh.clear();
         Ok(s)
     }
@@ -543,7 +589,7 @@ where
         std::mem::take(&mut self.refiled)
     }
 
-    pub(super) fn has_files(&self) -> bool {
+    pub(crate) fn has_files(&self) -> bool {
         !self.filed.is_empty()
     }
 

@@ -52,7 +52,7 @@ fn put(records: &[u8], all: &[u8], body: &[u8]) -> ExtChange {
     ExtChange {
         put: records.iter().map(|n| (h(*n), format!("record {n}").into_bytes())).collect(),
         index: index(all, body),
-        drop: vec![],
+        ..ExtChange::default()
     }
 }
 
@@ -168,21 +168,25 @@ fn a_file_over_its_bound_is_refused_unread() {
 fn nothing_over_a_bound_is_written() {
     let w = make();
     w.ws.apply_ext(B, &put(&[1], &[1], b"old")).expect("apply");
-    let largest = ExtChange { put: vec![(h(2), vec![7; RECORD_MAX])], index: index(&[1, 2], b"two"), drop: vec![] };
+    let largest = ExtChange { put: vec![(h(2), vec![7; RECORD_MAX])], index: index(&[1, 2], b"two"), drop: vec![], ..ExtChange::default() };
     w.ws.apply_ext(B, &largest).expect("the largest record");
     assert_eq!(w.ws.read_ext_record(B, &h(2)).expect("read").map(|b| b.len()), Some(RECORD_MAX));
     let cap = usize::try_from(INDEX_CAP).expect("fits");
     let bad = [
-        ExtChange { put: vec![(h(3), vec![7; RECORD_MAX + 1])], index: index(&[1, 2, 3], b""), drop: vec![] },
-        ExtChange { put: vec![(h(3), vec![7])], index: index(&[1, 2, 3], &vec![0; cap]), drop: vec![] },
-        ExtChange { put: vec![(h(3), vec![7])], index: index(&[1, 2], b""), drop: vec![] },
-        ExtChange { put: vec![], index: index(&[1, 2], b""), drop: vec![h(1)] },
-        ExtChange { put: vec![], index: index(&[2], b""), drop: vec!["../x".to_string()] },
+        ExtChange { put: vec![(h(3), vec![7; RECORD_MAX + 1])], index: index(&[1, 2, 3], b""), drop: vec![], ..ExtChange::default() },
+        ExtChange { put: vec![(h(3), vec![7])], index: index(&[1, 2, 3], &vec![0; cap]), drop: vec![], ..ExtChange::default() },
+        ExtChange { put: vec![(h(3), vec![7])], index: index(&[1, 2], b""), drop: vec![], ..ExtChange::default() },
+        ExtChange { put: vec![], index: index(&[1, 2], b""), drop: vec![h(1)], ..ExtChange::default() },
+        ExtChange { put: vec![], index: index(&[2], b""), drop: vec!["../x".to_string()], ..ExtChange::default() },
         ExtChange {
             put: vec![],
             index: ExtIndex { records: ["x".to_string()].into(), body: vec![] },
-            drop: vec![],
+            ..ExtChange::default()
         },
+        // nor may the other index take what is wrong
+        ExtChange { index: index(&[1, 2], b""), later: ExtIndex { records: ["x".to_string()].into(), body: vec![] }, ..ExtChange::default() },
+        ExtChange { put: vec![(h(3), vec![7])], index: index(&[1, 2], b""), later: index(&[3], &vec![0; cap]), ..ExtChange::default() },
+        ExtChange { index: index(&[1], b""), later: index(&[2], b""), drop: vec![h(2)], ..ExtChange::default() },
     ];
     for c in &bad {
         assert!(w.ws.apply_ext(B, c).is_err());
@@ -196,7 +200,7 @@ fn nothing_over_a_bound_is_written() {
 fn deleting_removes_the_files() {
     let w = make();
     w.ws.apply_ext(B, &put(&[1, 2, 3], &[1, 2, 3], b"")).expect("apply");
-    let c = ExtChange { put: vec![], index: index(&[2], b"tombstone"), drop: vec![h(1), h(3), h(9)] };
+    let c = ExtChange { put: vec![], index: index(&[2], b"tombstone"), drop: vec![h(1), h(3), h(9)], ..ExtChange::default() };
     w.ws.apply_ext(B, &c).expect("delete");
     assert!(!record_path(&w.ws, 1).exists() && !record_path(&w.ws, 3).exists());
     assert_eq!(load(&w.ws), index(&[2], b"tombstone"));
@@ -207,11 +211,11 @@ fn a_crash_between_the_files_leaves_no_orphan_and_a_good_index() {
     let w = make();
     w.ws.apply_ext(B, &put(&[1, 2], &[1, 2], b"one")).expect("apply");
     // adding: the record is there, the index does not list it yet
-    w.ws.put_ext_record(B, &h(3), b"late").expect("record");
+    w.ws.put_ext_record(B, "", &h(3), b"late").expect("record");
     assert_eq!(load(&w.ws), index(&[1, 2], b"one"));
     assert!(!record_path(&w.ws, 3).exists());
     // deleting: the index no longer lists it, the file is still there
-    w.ws.put_ext_index(B, &encode_index(&index(&[2], b"two")).expect("encodes")).expect("index");
+    w.ws.put_ext_index(&index_rel(B, ""), &encode_index(&index(&[2], b"two")).expect("encodes")).expect("index");
     assert!(record_path(&w.ws, 1).exists());
     assert_eq!(load(&w.ws), index(&[2], b"two"));
     assert!(!record_path(&w.ws, 1).exists() && record_path(&w.ws, 2).exists());
@@ -316,4 +320,92 @@ fn a_checks_write_is_refused_only_while_the_old_file_stands() {
     // a damaged index takes the store, not the check's word
     w.ws.reset_ext(B).expect("reset");
     assert!(w.ws.read_ext_checks(B).expect("read").is_some());
+}
+
+/// v0.2.1 lists none of it, removes what it does not list, and leaves it; the
+/// next build finds all of it.
+#[test]
+fn an_older_build_leaves_what_it_cannot_read() {
+    let w = make();
+    let both = ExtChange {
+        put: vec![(h(1), b"one".to_vec()), (h(2), b"two".to_vec())],
+        index: index(&[1], b"old"),
+        later: index(&[2], b"new"),
+        ..ExtChange::default()
+    };
+    w.ws.apply_ext(B, &both).expect("apply");
+    let l = w.ws.load_ext(B).expect("load");
+    assert_eq!((l.index, l.later, l.missing.len()), (Some(index(&[1], b"old")), vec![index(&[2], b"new")], 0));
+    w.ws.__apply_ext_as_v021(B, &index(&[], b"older")).expect("apply");
+    let l = w.ws.load_ext(B).expect("load");
+    assert_eq!((l.index, l.later, l.missing.len()), (Some(index(&[], b"older")), vec![index(&[2], b"new")], 0));
+    assert_eq!(w.ws.read_ext_record(B, &h(1)).expect("read"), None);
+    assert_eq!(w.ws.read_ext_record(B, &h(2)).expect("read").as_deref(), Some(&b"two"[..]));
+    // a damaged one costs nothing else
+    fs::write(path(&w.ws, "later/index.state"), b"torn").expect("tear");
+    let l = w.ws.load_ext(B).expect("load");
+    assert_eq!((l.index, l.later, l.later_lost), (Some(index(&[], b"older")), vec![], true));
+    assert_eq!(w.ws.read_ext_record(B, &h(2)).expect("read"), None);
+    // gone with the last of it, and with a reset
+    w.ws.apply_ext(B, &both).expect("apply");
+    let less = ExtChange { index: index(&[1], b"old"), drop: vec![h(2)], ..ExtChange::default() };
+    w.ws.apply_ext(B, &less).expect("apply");
+    assert!(!path(&w.ws, "later/index.state").exists() && !path(&w.ws, &format!("later/{}.bin", h(2))).exists());
+    w.ws.apply_ext(B, &both).expect("apply");
+    w.ws.reset_ext(B).expect("reset");
+    assert_eq!(w.ws.load_ext(B).expect("load"), ExtLoaded::default());
+    assert!(!path(&w.ws, &format!("later/{}.bin", h(2))).exists());
+}
+
+/// A record goes along when its root changes the part, and a crash at any
+/// moment leaves it in one of them.
+#[test]
+fn a_record_changes_the_part() {
+    let w = make();
+    let (first, later) = (
+        |n: &[u8]| ExtChange { index: index(n, b"i"), ..ExtChange::default() },
+        |n: &[u8], l: &[u8]| ExtChange { index: index(n, b"i"), later: index(l, b"l"), ..ExtChange::default() },
+    );
+    let all = |w: &Ws, what: &str| {
+        let l = w.ws.load_ext(B).expect("load");
+        assert_eq!((l.missing.len(), l.later_lost), (0, false), "{what}");
+        for n in [1, 2] {
+            assert_eq!(w.ws.read_ext_record(B, &h(n)).expect("read"), Some(format!("record {n}").into_bytes()), "{what}");
+        }
+        l
+    };
+    w.ws.apply_ext(B, &put(&[1, 2], &[1, 2], b"i")).expect("apply");
+    for i in 0..4 {
+        let to_later = i % 2 == 0;
+        w.ws.apply_ext(B, &if to_later { later(&[1], &[2]) } else { first(&[1, 2]) }).expect("apply");
+        let l = all(&w, "moved");
+        assert_eq!((l.index, l.later), (Some(index(if to_later { &[1] } else { &[1, 2] }, b"i")), if to_later { vec![index(&[2], b"l")] } else { vec![] }));
+        assert_eq!((record_path(&w.ws, 2).exists(), path(&w.ws, &format!("later/{}.bin", h(2))).exists()), (!to_later, to_later));
+    }
+    // each file of a step is the last one written before a crash
+    let after = |keep: usize, from: &ExtChange, to: &ExtChange| {
+        let w = make();
+        w.ws.apply_ext(B, &put(&[1, 2], &[1, 2], b"i")).expect("apply");
+        w.ws.apply_ext(B, from).expect("apply");
+        let was = w.ws.read_ext_index(&index_rel(B, LATER)).expect("read");
+        drop(w.ws.move_ext_records(B, to, was.as_ref()).expect("moved"));
+        let beside = encode_index(&to.later).expect("encodes");
+        if to.later != ExtIndex::default() {
+            w.ws.put_ext_index(&next_rel(B), &beside).expect("next");
+        }
+        if keep > 0 {
+            w.ws.put_ext_index(&index_rel(B, ""), &encode_index(&to.index).expect("encodes")).expect("first");
+        }
+        let l = all(&w, "crashed");
+        let named: BTreeSet<_> = l.index.iter().chain(&l.later).flat_map(|i| i.records.clone()).collect();
+        assert_eq!(named, [h(1), h(2)].into());
+        w.ws.apply_ext(B, to).expect("apply");
+        let l = all(&w, "again");
+        assert_eq!((l.index, l.later.len()), (Some(to.index.clone()), usize::from(to.later != ExtIndex::default())));
+    };
+    for keep in [0, 1] {
+        after(keep, &first(&[1, 2]), &later(&[1], &[2]));
+        after(keep, &later(&[1], &[2]), &first(&[1, 2]));
+        after(keep, &later(&[1], &[2]), &later(&[2], &[1]));
+    }
 }

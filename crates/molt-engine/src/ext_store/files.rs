@@ -266,7 +266,7 @@ impl FileBook {
     }
 
     /// The bytes that are spoken for: all, and by group.
-    fn taken(&self) -> (u64, BTreeMap<&str, u64>) {
+    pub(crate) fn taken(&self) -> (u64, BTreeMap<&str, u64>) {
         let mut by: BTreeMap<&str, u64> = BTreeMap::new();
         for (id, _) in self.files.iter().filter(|(_, f)| self.is_paid(f)) {
             *by.entry(&id.group).or_default() += id.cost();

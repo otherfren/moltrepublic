@@ -5,7 +5,7 @@
 
 use molt_core::diplomacy::{Said, Statement};
 use molt_core::ext_store::{
-    beside_root, files_digest, sha256_hex, Book, DipRecord, ExtFile, ExtText, Inbound, MemberSecret, PartnerAbilities, PartnerLogo, EXT_FILES_CAP, LOGO_MIME, LOGO_NAME,
+    beside_root, sha256_hex, Book, DipRecord, ExtFile, ExtText, PartnerAbilities, PartnerLogo, EXT_FILES_CAP, LOGO_MIME, LOGO_NAME,
 };
 use molt_storage::identity_sign;
 use serde_json::{json, Value};
@@ -14,7 +14,7 @@ use super::book::{abilities, logo, Diplomacy, ABLE_AHEAD_SECS};
 use super::contact_tests::Dao;
 use super::drive_tests::runtime;
 use super::review_tests::{hand, Ghost};
-use crate::ext_store::shelf::{hash_of, Shelf};
+use crate::ext_store::shelf::hash_of;
 use crate::ext_store::{NotPut, Verdict};
 use crate::State;
 
@@ -64,16 +64,6 @@ fn judge(st: &mut State, rec: &DipRecord) -> Verdict {
     let said = <Diplomacy as crate::ext_store::Rules>::place(st, &mut o, rec, now, false);
     st.dip.ext.open = Some(o);
     said
-}
-
-/// The index as it lies on the disk of seat `i`.
-fn index(a: &Dao, i: usize) -> molt_storage::ext_files::ExtIndex {
-    let active = a.d.seats[i].0.active.as_ref().expect("open");
-    active.handle.load_ext_blocking(Book::Diplomacy).expect("read").index.expect("written")
-}
-
-fn ids(body: &Value, list: &str) -> Vec<String> {
-    body[list].as_array().into_iter().flatten().map(|r| r["id"].as_str().expect("id").to_string()).collect()
 }
 
 #[test]
@@ -145,46 +135,59 @@ fn a_logo_stands_as_long_as_the_newest_card_names_it() {
     assert_eq!(o.shelf.root(&hash_of(&beside_root(&p.peer))).map(|e| e.group.clone()), Some(p.peer.clone()), "it takes the partner's room");
 }
 
-/// v0.2.1 starts an empty store at the first record it cannot read.
+/// v0.2.1 starts an empty store at the first record it cannot read, and removes
+/// every record its index does not name. What it cannot read outlives both.
 #[test]
-fn records_an_older_build_cannot_read_lie_beside_the_others() {
+fn an_older_build_costs_the_store_nothing() {
+    use molt_core::diplomacy::Folder;
+    use molt_core::ext_store::FileState;
     let rt = runtime();
     let _guard = rt.enter();
-    let mut a = Dao::new("Ada");
-    let p = Ghost::new(&mut a, 1, "P");
-    declare(&mut a, true);
-    let now = a.d.now;
-    let able = can(&a, 0, &p, 1, now, &[EXT_FILES_CAP]);
-    a.seat().ext_put::<Diplomacy>(vec![able]).expect("taken");
-    p.mail(a.seat(), &p.message(&"0a".repeat(32), "plain"), Some("plain"));
-    // one with a file, as the listening seat stores it
-    let file = ExtFile { name: ExtText("a.txt".into()), mime: ExtText("text/plain".into()), size: 5, sha256: sha256_hex(b"hello") };
-    let content = molt_core::ext_store::content_digest(Some(&ExtText("see".into())), None, std::slice::from_ref(&file));
-    let conn = molt_core::diplomacy::connection(&p.nonce, &p.ours);
-    let said = Said::Message { id: "0b".repeat(32), reply_to: None, content: files_digest(&content, &[7; 32]) };
-    let s = Statement::new(&p.pk, Some(&p.key), Some(&conn), said).expect("message");
-    let stmt = hex::encode(s.to_bytes());
-    let sig = identity_sign(&p.sk, &s.to_bytes());
-    let mut i = Inbound::bare(stmt, sig);
-    (i.text, i.files, i.key) = (Some(ExtText("see".into())), vec![file], Some(MemberSecret("07".repeat(32))));
-    assert_eq!(judge(a.seat(), &DipRecord::Inbound(i)), Verdict::Wait, "no seat says it arrived");
-    a.pass(60);
+    let (mut a, mut b) = with_files();
+    let all = some_files();
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    lend(&mut b, &all);
+    b.pass(60);
+    let peer = super::message_tests::peer(&mut b);
+    let st = b.seat();
+    let read = |st: &mut State| {
+        let o = st.dip.ext.open.as_ref().expect("open");
+        let room = o.files.as_ref().expect("files").taken().0;
+        let lives: Vec<_> = o.shelf.roots().map(|(id, e)| (*id, serde_json::to_string(&e.life).expect("json"))).collect();
+        (o.shelf.rows(), o.shelf.recount(), room, lives, o.shelf.has_files(), st.dip_takes_files(o, &st.dip_group().contacts[0].1.clone(), st.presence_now()))
+    };
+    let was = read(st);
+    assert!(was.2 > 500_000 && was.5);
 
-    let was = index(&a, 0);
-    let mut body: Value = serde_json::from_slice(&was.body).expect("json");
-    assert_eq!(ids(&body, "later"), [beside_root(&p.peer)]);
-    assert!(!ids(&body, "roots").is_empty() && !ids(&body, "roots").contains(&beside_root(&p.peer)));
-    let rid = a.seat().republic_id();
-    type Store = Shelf<DipRecord, super::book::Life, super::book::End>;
-    let all = Store::load(&rid, &was, &[]).expect("reads");
-    let here = a.seat().dip.ext.open.as_ref().expect("open");
-    assert_eq!((all.rows(), all.recount()), (here.shelf.rows(), here.shelf.recount()), "the same store");
+    let handle = st.active.as_ref().expect("open").handle.clone();
+    let l = handle.load_ext_blocking(Book::Diplomacy).expect("read");
+    let (index, later) = (l.index.expect("written"), l.later[0].clone());
+    let body: Value = serde_json::from_slice(&index.body).expect("json");
+    let names = |b: &Value| b["roots"].as_array().expect("roots").iter().map(|r| r["id"].as_str().expect("id").to_string()).collect::<Vec<_>>();
+    let apart = names(&serde_json::from_slice(&later.body).expect("json"));
+    assert!(apart.len() == 2 && apart.contains(&beside_root(&peer)), "the letter, and what goes beside: {apart:?}");
+    assert!(!names(&body).is_empty() && names(&body).iter().all(|n| !apart.contains(n)));
+    assert_eq!(body.as_object().expect("an object").len(), 4, "nothing v0.2.1 does not know: {:?}", body.as_object().map(|o| o.keys().collect::<Vec<_>>()));
 
-    // back from the older build, whose index has no such list
-    body.as_object_mut().expect("an object").remove("later");
-    let less = molt_storage::ext_files::ExtIndex { body: serde_json::to_vec(&body).expect("json"), ..was };
-    let less = Store::load(&rid, &less, &[]).expect("reads");
-    assert_eq!(less.rows().len() + 1, all.rows().len(), "only that is gone");
+    // it changes something and writes
+    let mut other = body.clone();
+    other["meta"]["gen"] = json!(body["meta"]["gen"].as_u64().expect("a number") + 1_000);
+    // one it began anew from what the others sent
+    let twice: Value = serde_json::from_slice(&later.body).expect("json");
+    let twice = twice["roots"].as_array().expect("roots").iter().find(|r| r["id"] != json!(beside_root(&peer))).expect("the letter").clone();
+    other["roots"].as_array_mut().expect("roots").push(twice);
+    let records = index.records.union(&later.records).cloned().collect();
+    let index = molt_storage::ext_files::ExtIndex { body: serde_json::to_vec(&other).expect("json"), records };
+    st.dip.ext.open = None;
+    handle.__apply_ext_as_v021(Book::Diplomacy, index).expect("written");
+    b.pass(130);
+    let now = read(b.seat());
+    assert_eq!((&now.0, &now.1), (&was.0, &was.1), "every record, once");
+    assert_eq!((now.2, now.3, now.4, now.5), (was.2, was.3, was.4, was.5));
+    let files = super::message_tests::rows_of(&b, 0, Folder::Inbox).remove(0).files;
+    assert!(files.iter().all(|f| f.state == FileState::Here), "{files:?}");
 }
 
 /// A seat that never reads them asks for all a list names.

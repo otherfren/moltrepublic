@@ -120,10 +120,10 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   its hash.
 - **The logo's bytes are a file** of its record and travel like one: in the record 200 KB would not fit. Its keys come from the
   digest of the partner's card, so every seat makes the same.
-- **Going back to v0.2.1.** That build reads the index in one go and starts an empty store at the first record it does
-  not know. Every root that holds one goes into a list of its own in the index, which v0.2.1 skips. It keeps all else and
-  writes the index without the list; the next newer build gets those roots from the other seats. What they left on the
-  disk is swept or found again and never counted twice.
+- **Going back to v0.2.1.** That build reads the index in one go, starts an empty store at the first record it does
+  not know and removes every record its index does not list. Every root that holds one therefore lies in a folder of its own,
+  `<store>/later/`, with an index of its own; that build looks into no folder there. The next newer build joins the two by
+  root and record before it sweeps or counts anything. Seats that stay lose nothing either way.
 - **A seat on v0.2.1 among newer ones** is offered records it cannot read. It must not ask for ever nor hold the others
   up. While a seat does not read them, summaries name such roots for a day after they came, and later once a day, or
   when a seat that reads them catches up.

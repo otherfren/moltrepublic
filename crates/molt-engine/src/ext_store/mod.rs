@@ -554,10 +554,7 @@ impl State {
             active.handle.reset_ext_blocking(B::BOOK).map(|()| StoreOf::<B>::new(&rid))
         };
         let shelf = match active.handle.load_ext_blocking(B::BOOK) {
-            Ok(l) => match l.index {
-                None => Ok(StoreOf::<B>::new(&rid)),
-                Some(index) => StoreOf::<B>::load(&rid, &index, &l.missing).or_else(damaged),
-            },
+            Ok(l) => StoreOf::<B>::load(&rid, &l).or_else(damaged),
             Err(e @ (StorageError::Corrupt(_) | StorageError::Crypto(_) | StorageError::TooLarge { .. })) => damaged(e.to_string()),
             Err(e) => Err(e),
         };
