@@ -46,6 +46,27 @@ fn of_a_later_reply_it_says_nothing() {
     new.deliver(&mut t, "a", &after, 1).expect("sent");
 }
 
+/// It came back with the key it had and left again: the last time counts.
+#[test]
+fn of_a_machine_that_left_twice_the_last_time_counts() {
+    let (mut t, old) = Town::served();
+    let first = t.bot().machine.expect("a machine");
+    t.takes_over();
+    let between = t.decided(1, "hello", &[]);
+    t.runs(first);
+    let its = t.decided(1, "hello", &[]);
+    t.takes_over();
+    let after = t.decided(1, "more", &[]);
+    t.gate();
+    t.w.finalize();
+    t.live(3);
+    for (id, taken) in [(&between, 1), (&its, 1), (&after, 0)] {
+        let r = said(&old, id, t.w.now, begun(1));
+        heard(&mut t, &r);
+        assert_eq!(ABC.map(|name| reports_at(&mut t, name, id)), [taken; 3]);
+    }
+}
+
 /// While the order of the blocks may still change it is kept and counts for
 /// nothing.
 #[test]

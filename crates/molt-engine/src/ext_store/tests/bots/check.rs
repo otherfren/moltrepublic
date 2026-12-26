@@ -234,6 +234,25 @@ fn talk_about_a_message_goes_with_its_text() {
     assert!(open(&mut t, Caller::Seat, &id).is_err() && said.len() == 2);
 }
 
+/// Of two contents under one id one passed: the talk waits for the other.
+#[test]
+fn talk_about_a_message_waits_for_each_content() {
+    for (word, shut) in [(CheckResult::Rejected, true), (CheckResult::Ok, false)] {
+        let (mut t, b) = Town::checked();
+        let id = t.wrote(&b, 1, "hello");
+        t.w.card("a", 900, &discard(&t.w, &id));
+        t.judge(CheckResult::Ok);
+        let Ok(Told::TaskChat { channel }) = t.w.st("a").ask(Caller::Seat, Command::ConsulateThread { request: id.clone() }) else { panic!("a thread") };
+        let talks = [channel.channel, ChannelRef::Patch { id: ProposalId(900) }];
+        let kept = |t: &mut Town| talks.clone().map(|c| t.w.st("a").channel_kept_from_agents(&c));
+        assert_eq!(kept(&mut t), [false; 2]);
+        assert_eq!(t.wrote(&b, 1, MARK), id);
+        assert_eq!(kept(&mut t), [true; 2]);
+        assert_eq!(t.judge(word).len(), 1);
+        assert_eq!(kept(&mut t), [shut; 2], "{word:?}");
+    }
+}
+
 /// While the disk does not say whose a text was, it stays.
 #[test]
 fn a_text_goes_only_once_the_check_noted_it() {
