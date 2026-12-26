@@ -3004,6 +3004,10 @@ pub struct PendingRekeyWelcome {
     /// [`Self::block_v2`]'s sibling: the seats its epoch already re-keyed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekeyed: Vec<(MemberId, String)>,
+    /// The Welcome never left: a lost commit may re-key the same request
+    /// again. Absent = it may have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// One relay's unfinished stored-replay walk: valid only for the same
@@ -4251,7 +4255,8 @@ pub struct DumpedSealedRun {
     pub card: ChainChange,
     /// The sealed block's height.
     pub height: u64,
-    /// The kept request's KeyPackage (hex); empty once re-keyed or withdrawn.
+    /// The kept request's KeyPackage (hex); empty once its Welcome left or
+    /// it was withdrawn.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_package: String,
     /// The run it was sealed or re-keyed for.
@@ -4265,6 +4270,9 @@ pub struct DumpedSealedRun {
     /// The re-key's Welcome, owed again when its run asks again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub welcome: Option<PendingRekeyWelcome>,
+    /// Re-keys of this run a contest rolled back before their Welcome left.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub lost: u32,
 }
 
 /// What one merged re-key changed in a seat's recovery state
@@ -5367,6 +5375,15 @@ pub enum Command {
     /// "3 s" ACK debounce a 33 s latency, losing the race against the
     /// sender's 30 s resend timer (E7 review).
     NetDeliveryTick,
+    /// A re-key's commit is out and its hold is over (engine-internal, from
+    /// the delivery task): `Ack` = its Welcome may leave, an error = never
+    /// from this task. Never an MCP tool.
+    NetWelcomeRelease {
+        /// The restored seat.
+        member: MemberId,
+        /// SHA-256 of the re-key commit the Welcome belongs to.
+        commit: [u8; 32],
+    },
     /// A relay took a re-key Welcome this coordinator owed (engine-internal,
     /// from the delivery task): the durable record ends. Never an MCP tool.
     NetWelcomeDelivered {
@@ -11919,6 +11936,7 @@ mod tests {
                 founded_ts: 1,
                 block_v2: true,
                 rekeyed: Vec::new(),
+                held: false,
             }],
             ..TransportState::default()
         };

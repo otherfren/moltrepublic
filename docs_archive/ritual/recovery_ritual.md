@@ -314,9 +314,38 @@ reachable: the old leaf leaves within seconds of the seal.
   mints no re-key-ahead token, so the seat's next restore is still owed
   its own re-key. (A seat heard since keeps the old rule: its re-key may
   be a later restore's, arriving before its block.)
-- *A re-key that lost a contest (gap 17).* Two coordinators re-keying at
-  one epoch: the digest rule rolls one back, possibly after its device
-  joined, which then sits on a dead epoch. That coordinator logs
+- *The Welcome waits for the contest (gap 17).* Two coordinators may
+  re-key at one epoch; the digest rule rolls one back. So a re-key's
+  Welcome is `held` for 5 s (`WELCOME_HOLD`) behind the publish of its
+  commit, and leaves only on the actor's word (`NetWelcomeRelease`), which
+  first judges every loss merged so far. A loss before that word: no
+  Welcome of it ever leaves, and the kept request re-keys again at the
+  winner's epoch with the same KeyPackage, without a person. The first
+  re-key and three more (counted per run, a restart included), then the
+  report below. Each round has one winner, which is then done, so two
+  coordinators come to an end
+  (`two_coordinators_taking_each_others_epoch_come_to_an_end`).
+  - The Welcome record and the take-over marker are set right after the
+    merge and before the first drain. A loss stays listed in the group
+    state until a drain takes it, and only the actor drains: every loss
+    finds the marker.
+  - `held` is cleared on disk before the Welcome leaves. After a restart a
+    held Welcome waits anew and may still be re-keyed; one no longer held
+    may have left, so its loss is only reported.
+  - An owed Welcome found on disk whose epoch another commit took is
+    dropped like a loss.
+  - A node re-keys no seat while it holds another's Welcome, nor within
+    8 s of another seat's re-key merged there, whoever made it: one
+    contest at a time, and that device joins before the next commit
+    (`a_second_rekey_waits_for_the_first_ones_hold`).
+  - A device that merges another seat's re-key before it caught up its
+    own block keeps that evidence for the other's block above it
+    (`a_rekey_merged_before_the_own_restore_is_caught_up_counts`).
+  - A seat the winner itself re-keyed is not re-keyed again.
+  - The anchor of a seal-first run and the group's rejoin line follow the
+    release. The waiting device shows `approved - waiting for the Welcome`.
+- *A re-key that lost after its Welcome left.* Its device may have
+  joined and then sits on a dead epoch. That coordinator logs
   `rekey=lost member=`, raises `restore-rekey-lost:<seat>`, keeps the
   take-over marker and drops the re-key's Welcome, so it is never owed
   again (a restart included). A device heard at the losing epoch spent
@@ -343,7 +372,8 @@ reachable: the old leaf leaves within seconds of the seal.
   or `link outdated`.
 - *Across a coordinator restart.* The kept request (seat, KeyPackage,
   card, height, run) and the take-over marker (seat, card, height, run,
-  the re-key's epoch and Welcome) ride the engine snapshot, one per
+  the re-key's epoch and Welcome, the KeyPackage while that is held) ride
+  the engine snapshot, one per
   roster seat, the ticket only as its fingerprint. A sealed entry
   re-keys for a block that already sealed and is never proposed again,
   so this does not reopen "the pending recovery is never persisted"

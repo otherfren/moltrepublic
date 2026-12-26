@@ -537,6 +537,18 @@ pub(crate) fn hold_rekey_delivery(to: &str, hold: bool) {
     }
 }
 
+/// How long a re-key's Welcome waits behind its published commit: a
+/// competing commit arriving in that time still finds the device outside.
+pub(crate) const WELCOME_HOLD: Duration = Duration::from_secs(5);
+
+/// The actor's word on a re-key whose hold is over: may its Welcome leave.
+async fn welcome_released(tx: &mpsc::WeakSender<Envelope>, member: &str, commit: [u8; 32]) -> bool {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let Some(tx) = tx.upgrade() else { return false };
+    let ask = Envelope::internal(Command::NetWelcomeRelease { member: member.to_string(), commit }, reply);
+    tx.send(ask).await.is_ok() && matches!(answer.await, Ok(Ok(_)))
+}
+
 #[allow(clippy::too_many_arguments)] // one delivery task's whole context
 pub(crate) fn spawn_rekey_delivery(
     channel: GroupChannel,
@@ -546,6 +558,7 @@ pub(crate) fn spawn_rekey_delivery(
     payload: molt_net::welcome::WelcomePayload,
     member: String,
     card: CardRelays,
+    hold: Duration,
     tx: mpsc::WeakSender<Envelope>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -572,6 +585,11 @@ pub(crate) fn spawn_rekey_delivery(
                 return;
             }
             wait = (wait * 2).min(PUBLISH_RETRY_CAP);
+        }
+        tokio::time::sleep(hold).await;
+        if !welcome_released(&tx, &member, molt_net::commit_digest(&rekey.commit)).await {
+            tracing::info!(%member, "recover_welcome=withheld");
+            return;
         }
         let mut wait = PUBLISH_RETRY_INITIAL;
         let mut attempt = 0u32;
@@ -1352,6 +1370,7 @@ pub(crate) async fn await_admission(
     let mut stage = (molt_net::ritual_net::unix_now(), tokio::time::Instant::now());
     let mut last_note = tokio::time::Instant::now();
     let mut version: Option<String> = None;
+    let mut approved_note = false;
     let mut collect = AnchorCollect::default();
     let mut verified: Option<(Option<molt_core::CheckpointState>, Vec<molt_core::ChainBlock>)> = None;
     let mut want_wait = WANT_INITIAL;
@@ -1391,6 +1410,7 @@ pub(crate) async fn await_admission(
             last_note = now;
             let what = match (&verified, collect.total) {
                 (Some(_), _) => "the Welcome".to_string(),
+                _ if approved_note => "the Welcome".to_string(),
                 (None, 0) => "the coordinator".to_string(),
                 (None, total) => format!("the chain anchor ({}/{total})", collect.got.len()),
             };
@@ -1477,6 +1497,10 @@ pub(crate) async fn await_admission(
                 run.asked.store(true, SeqCst);
                 if sealed {
                     run.readmitted.store(true, SeqCst);
+                    if !approved_note {
+                        approved_note = true;
+                        let _ = note("approved - waiting for the Welcome".to_string()).await;
+                    }
                 }
                 if version.is_none() {
                     let line = if v.is_empty() {
@@ -2989,6 +3013,30 @@ mod admission_tests {
         assert!(matches!(got, Admission::AnchorFirst { .. }));
         assert_eq!(io.reasks, 1, "one repeat brought the anchor");
         assert!(io.wants.is_empty());
+    }
+
+    /// The restore is sealed and its Welcome held: the window says once what
+    /// it waits for, and names it in every later wait line.
+    #[tokio::test(start_paused = true)]
+    async fn an_approved_run_says_it_waits_for_the_welcome() {
+        let (rid, _) = fat_anchor();
+        let (tx, mut rx) = mpsc::channel::<Envelope>(64);
+        let weak = tx.downgrade();
+        let mut io = Fake::new(Vec::new(), None, Duration::MAX);
+        for _ in 0..2 {
+            io.queue.push_back(progress(run_id(), true));
+        }
+        let waited = tokio::time::timeout(Duration::from_secs(45), admit(&mut io, &rid, &weak)).await;
+        assert!(waited.is_err(), "still waiting");
+        let mut notes = Vec::new();
+        while let Ok(env) = rx.try_recv() {
+            if let Command::NetRecoverNote { note, .. } = env.cmd {
+                notes.push(note);
+            }
+        }
+        assert_eq!(notes.iter().filter(|n| *n == "approved - waiting for the Welcome").count(), 1, "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("waiting for the Welcome since")), "{notes:?}");
+        assert!(!notes.iter().any(|n| n.starts_with("waiting for the coordinator")), "{notes:?}");
     }
 
     /// A seal-first coordinator reported the vote, but its Welcome never

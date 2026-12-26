@@ -1935,6 +1935,14 @@ pub(crate) struct RecoveryState {
     pub(crate) relinkable: HashMap<String, chain::Relinkable>,
     /// The last spent marker per seat: its re-key may still lose a contest.
     pub(crate) relink_spent: HashMap<String, chain::Relinkable>,
+    /// The newest re-key merged here and when (memory only).
+    pub(crate) last_rekey: Option<(String, u64)>,
+    /// Per run, its re-keys a contest rolled back before the Welcome left.
+    pub(crate) rekeys_lost: HashMap<String, u32>,
+    /// Test seam: called with this node's own re-key commit at each point
+    /// a foreign commit may merge.
+    #[cfg(test)]
+    pub(crate) rekey_seam: Option<chain::RekeySeam>,
     /// C.2: seats whose sealed re-key waits for a reachable group.
     pub(crate) held_rekeys: std::collections::BTreeSet<String>,
     /// `(attempt, started)` of verified runs, newest last (bounded).
@@ -2694,6 +2702,10 @@ impl State {
                 rekeyed: std::collections::VecDeque::new(),
                 relinkable: HashMap::new(),
                 relink_spent: HashMap::new(),
+                last_rekey: None,
+                rekeys_lost: HashMap::new(),
+                #[cfg(test)]
+                rekey_seam: None,
                 held_rekeys: std::collections::BTreeSet::new(),
                 sealed_reports: HashMap::new(),
                 printed: std::collections::BTreeSet::new(),
@@ -3344,6 +3356,7 @@ impl State {
             }
             Command::NetPresenceTick => self.cmd_net_presence_tick(),
             Command::NetDeliveryTick => self.cmd_net_delivery_tick(),
+            Command::NetWelcomeRelease { member, commit } => self.cmd_net_welcome_release(&member, &commit),
             Command::NetWelcomeDelivered { member, commit } => self.cmd_net_welcome_delivered(&member, &commit),
 
             // session.rs

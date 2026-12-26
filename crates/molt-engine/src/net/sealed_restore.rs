@@ -17,6 +17,11 @@ pub(crate) const RECOVER_RESUMED: &str = "recover-resumed:";
 pub(crate) const RESTORE_SUPERSEDED: &str = "restore-superseded:";
 /// Notice prefix: the seat's re-key lost a contest; its link heals it.
 pub(crate) const RESTORE_REKEY_LOST: &str = "restore-rekey-lost:";
+/// Re-keys of one run after a lost one, before a person is asked.
+const REKEYS_AGAIN: u32 = 3;
+/// How long another seat's re-key settles before the next one: its
+/// Welcome's hold and the way to its device.
+const REKEY_SETTLE_SECS: u64 = crate::nostr_ritual::WELCOME_HOLD.as_secs() + 3;
 /// Least time between two sealed reports to one run.
 const REPORT_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -146,6 +151,10 @@ impl State {
             self.note_rekey_wait(member, "not_level");
             return;
         }
+        if self.holds_other_welcome(member) || self.rekey_settles(member) {
+            self.note_rekey_wait(member, "another_rekey");
+            return;
+        }
         self.recovery.rekey_waits.remove(member);
         let held = self.recovery.held_rekeys.contains(member);
         self.coordinator_rekey(member, height);
@@ -156,6 +165,13 @@ impl State {
             self.snapshot_to_disk();
             self.emit_session(SessionScope::Full);
         }
+    }
+
+    /// Another seat's re-key merged here just now, whoever made it.
+    fn rekey_settles(&self, member: &str) -> bool {
+        let now = self.presence_now();
+        // a clock set back does not wait for its old time
+        self.recovery.last_rekey.as_ref().is_some_and(|(m, at)| m != member && now >= *at && now - at < REKEY_SETTLE_SECS)
     }
 
     /// A held re-key's wait, logged once per change of reason.
@@ -200,8 +216,9 @@ impl State {
         }
     }
 
-    /// The run's re-key ran (Nostr): until its device speaks at the new
-    /// epoch, a newer run on the link takes the restore over.
+    /// The run's re-key merged (Nostr): until its device speaks at the new
+    /// epoch, a newer run on the link takes the restore over; until its
+    /// Welcome left, a loss re-keys the kept request again.
     pub(crate) fn note_relinkable(&mut self, member: &str, p: &PendingRecovery, height: u64) {
         if self.transport_kind != Some(molt_core::TransportKind::Nostr) {
             return;
@@ -218,8 +235,22 @@ impl State {
                 started: p.started,
                 epoch,
                 welcome,
+                key_package: p.key_package.clone(),
             },
         );
+    }
+
+    /// The Welcome of re-key `commit` leaves: its device may use the key
+    /// package from now on, so a loss is no longer healed by itself.
+    pub(crate) fn note_welcome_released(&mut self, member: &str, commit: &[u8; 32]) {
+        let r = &mut self.recovery;
+        for m in [r.relinkable.get_mut(member), r.relink_spent.get_mut(member)].into_iter().flatten() {
+            if let Some(w) = m.welcome.as_mut().filter(|w| molt_net::commit_digest(&w.commit) == *commit) {
+                w.held = false;
+                m.key_package.clear();
+                r.rekeys_lost.remove(&m.attempt);
+            }
+        }
         self.snapshot_to_disk();
     }
 
@@ -231,10 +262,12 @@ impl State {
         }
     }
 
-    /// This node's re-key of a take-over marker lost a contest: its device,
-    /// if it joined, sits on a dead epoch. The Welcome is never owed again;
-    /// the marker stays, so the same link takes the restore over.
-    pub(crate) fn note_lost_rekeys(&mut self, lost: &[[u8; 32]]) {
+    /// This node's re-key of a take-over marker lost a contest. Its Welcome
+    /// never left: the kept request is re-keyed again, [`REKEYS_AGAIN`]
+    /// times at most. Otherwise its device, if it joined, sits on a dead
+    /// epoch: the Welcome is never owed again and the marker stays, so the
+    /// same link takes the restore over.
+    pub(crate) fn note_lost_rekeys(&mut self, lost: &[[u8; 32]], may_rekey: impl Fn(&str) -> bool) {
         let lost_by = |r: &crate::chain::Relinkable| r.welcome.as_ref().is_some_and(|w| lost.contains(&molt_net::commit_digest(&w.commit)));
         let revived: Vec<String> =
             self.recovery.relink_spent.iter().filter(|(_, r)| lost_by(r)).map(|(m, _)| m.clone()).collect();
@@ -244,20 +277,50 @@ impl State {
             }
         }
         let mut stranded = Vec::new();
+        let mut again = Vec::new();
         for (m, r) in &mut self.recovery.relinkable {
             if lost_by(r) {
+                let n = self.recovery.rekeys_lost.get(&r.attempt).copied().unwrap_or(0);
+                if !r.key_package.is_empty() && n < REKEYS_AGAIN && may_rekey(m) && !self.recovery.pending.contains_key(m) {
+                    again.push((m.clone(), n + 1));
+                    continue;
+                }
                 r.welcome = None;
+                r.key_package.clear();
                 // the seat's old leaf is a member again: no frame may spend it
                 r.epoch = None;
+                self.recovery.rekeys_lost.remove(&r.attempt);
                 stranded.push(m.clone());
             }
+        }
+        let changed = !stranded.is_empty() || !again.is_empty();
+        for (member, n) in again {
+            let Some(r) = self.recovery.relinkable.remove(&member) else { continue };
+            tracing::info!(%member, n, "rekey=lost_in_hold");
+            self.recovery.rekeyed.retain(|(m, a, _, _)| *m != member || *a != r.attempt);
+            self.recovery.rekeys_lost.insert(r.attempt, n);
+            self.recovery.printed.insert(member.clone());
+            self.recovery.pending.insert(
+                member,
+                PendingRecovery {
+                    key_package: r.key_package,
+                    reply: String::new(),
+                    card: r.card,
+                    ticket: r.ticket,
+                    sealed: Some(r.height),
+                    held_since: None,
+                    started: r.started,
+                },
+            );
         }
         for member in &stranded {
             tracing::warn!(%member, "rekey=lost");
             self.session.notice = format!("{RESTORE_REKEY_LOST}{member}");
         }
-        if !stranded.is_empty() {
+        if changed {
             self.snapshot_to_disk();
+        }
+        if !stranded.is_empty() {
             self.emit_session(SessionScope::Full);
         }
     }
@@ -307,6 +370,7 @@ impl State {
                 started: p.started,
                 epoch: None,
                 welcome: None,
+                key_package: String::new(),
             },
         );
         tracing::info!(%member, stage = "sealed", "recover_withdrawn");
@@ -482,6 +546,10 @@ impl State {
         self.snapshot_to_disk();
     }
 
+    fn rekeys_lost_by(&self, key_package: &str) -> u32 {
+        self.recovery.rekeys_lost.get(&molt_net::invite::recover_attempt_id(key_package)).copied().unwrap_or(0)
+    }
+
     /// The engine snapshot's sealed restores: one per seat, the kept
     /// request first.
     pub(crate) fn dump_sealed_runs(&self) -> Vec<molt_core::DumpedSealedRun> {
@@ -498,6 +566,7 @@ impl State {
                 started: p.started,
                 epoch: None,
                 welcome: None,
+                lost: self.rekeys_lost_by(&p.key_package),
             });
         }
         for (m, r) in &self.recovery.relinkable {
@@ -509,11 +578,12 @@ impl State {
                 ticket_print: r.ticket.clone(),
                 card: r.card.clone(),
                 height: r.height,
-                key_package: String::new(),
+                key_package: r.key_package.clone(),
                 attempt: r.attempt.clone(),
                 started: r.started,
                 epoch: r.epoch,
                 welcome: r.welcome.clone(),
+                lost: self.recovery.rekeys_lost.get(&r.attempt).copied().unwrap_or(0),
             });
         }
         out.sort_by(|a, b| a.member.cmp(&b.member));
@@ -525,6 +595,11 @@ impl State {
     pub(crate) fn load_sealed_runs(&mut self, runs: &[molt_core::DumpedSealedRun], roster: &[String]) {
         let now = self.presence_now();
         for d in runs.iter().filter(|d| roster.contains(&d.member)) {
+            if d.lost > 0 {
+                self.recovery.rekeys_lost.insert(d.attempt.clone(), d.lost);
+            }
+            // a key package beside a Welcome: that re-key ran if its owed
+            // record is there (`settle_kept_by_owed`), else it runs again
             if d.key_package.is_empty() {
                 self.recovery.relinkable.insert(
                     d.member.clone(),
@@ -536,6 +611,7 @@ impl State {
                         started: d.started,
                         epoch: d.epoch,
                         welcome: d.welcome.clone(),
+                        key_package: String::new(),
                     },
                 );
             } else {
@@ -586,6 +662,9 @@ impl State {
             self.recovery.printed.remove(&member);
             self.recovery.interrupted.remove(&member);
             tracing::info!(%member, "rekey=already_ran");
+            if self.session.notice.strip_prefix(super::recovery::RECOVER_INTERRUPTED) == Some(member.as_str()) {
+                self.session.notice.clear();
+            }
             self.recovery.relinkable.insert(
                 member,
                 Relinkable {
@@ -595,6 +674,7 @@ impl State {
                     attempt: molt_net::invite::recover_attempt_id(&p.key_package),
                     started: p.started,
                     epoch: molt_net::mls::wire_epoch(&w.commit),
+                    key_package: if w.held { p.key_package } else { String::new() },
                     welcome: Some(w),
                 },
             );

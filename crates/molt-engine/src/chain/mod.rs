@@ -87,6 +87,10 @@ mod governance_tests;
 #[cfg(test)]
 pub(crate) mod membership_tests;
 #[cfg(test)]
+mod rekey_contest_tests;
+#[cfg(test)]
+pub(crate) use membership::RekeySeam;
+#[cfg(test)]
 mod restore_override_tests;
 #[cfg(test)]
 mod refused_restore_tests;

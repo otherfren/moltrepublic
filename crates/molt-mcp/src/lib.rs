@@ -3897,7 +3897,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 117] = [
+        const INTERNAL: [&str; 118] = [
             // a member's file is on the disk
             "net_external_file",
             // the check's own file reached the disk
@@ -3924,6 +3924,7 @@ pub(crate) mod tests {
             "net_presence_tick",
             "net_delivery_tick",
             "net_welcome_delivered",
+            "net_welcome_release",
             "net_list_backups_result",
             "backup_tick",
             "net_backup_done",

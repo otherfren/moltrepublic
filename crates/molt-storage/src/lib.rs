@@ -7149,6 +7149,7 @@ mod tests {
             founded_ts: 0,
             block_v2: false,
             rekeyed: Vec::new(),
+            held: false,
         };
         let mut env = founded(9);
         env.seq = 2;

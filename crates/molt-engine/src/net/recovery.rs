@@ -1005,12 +1005,17 @@ impl State {
     /// `anchor`: the block's own (a re-base applies its whole suffix first).
     pub(crate) fn note_restored_block(&mut self, member: &str, anchor: Option<String>) {
         if member == self.member() {
-            self.recovery.unfinished.clear();
-            self.recovery.rekey_ahead.clear();
-            self.recovery.rekey_ahead_for.clear();
-            self.recovery.rekey_provisional.clear();
-            self.recovery.owed.clear();
-            self.recovery.merge_steps.clear();
+            // gap 17: a re-key merged since this device joined may belong to
+            // a block above this one; never to one it already has below
+            let below = self.restored_below(member, anchor.as_deref().unwrap_or_default());
+            let r = &mut self.recovery;
+            r.unfinished.clear();
+            r.rekey_ahead.retain(|m| !below.contains(m));
+            r.rekey_ahead_for.retain(|(m, _), _| !below.contains(m));
+            r.rekey_provisional.clear();
+            r.owed.clear();
+            let ahead: Vec<String> = r.rekey_ahead.iter().chain(r.rekey_ahead_for.keys().map(|(m, _)| m)).cloned().collect();
+            r.merge_steps.retain(|m, _| ahead.contains(m));
             return;
         }
         self.recovery.rekey_provisional.remove(member);
@@ -1055,6 +1060,27 @@ impl State {
                 owed.count += 1;
             }
         }
+    }
+
+    /// The seats restored below `member`'s restore to `anchor`, or folded
+    /// into the checkpoint (without that block here: every restored one).
+    fn restored_below(&self, member: &str, anchor: &str) -> std::collections::BTreeSet<String> {
+        let restored = |b: &molt_core::ChainBlock| match &b.change {
+            molt_core::ChainChange::Membership { op: molt_core::MembershipOp::Restored, member, nostr_pk, .. } => {
+                Some((member.clone(), nostr_pk.clone().unwrap_or_default()))
+            }
+            _ => None,
+        };
+        let own = self.chain.blocks.iter().find(|b| restored(b).is_some_and(|(m, a)| m == member && a == anchor)).map(|b| b.height);
+        let mut out: std::collections::BTreeSet<String> = self
+            .chain
+            .blocks
+            .iter()
+            .filter(|b| own.map_or(true, |h| b.height < h))
+            .filter_map(|b| restored(b).map(|(m, _)| m))
+            .collect();
+        out.extend(self.chain.checkpoint_blob.iter().flat_map(|b| b.anchors.iter().map(|(m, _)| m.clone())));
+        out
     }
 
     /// A flag with nothing owed on record (a store from before C.10): one
