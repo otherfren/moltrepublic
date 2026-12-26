@@ -312,6 +312,10 @@ fn a_missing_file_leaves_the_talk_on_a_picture_open() {
     let (mut t, b, key) = Town::filed(Town::checked());
     let f = ExtFile { mime: x("image/png"), ..file("n.png", b"a picture") };
     let id = t.sends(&b, &key, 1, &f, b"a picture");
+    t.w.st("a").check_settle(true);
+    t.w.st("a").note_held(Book::Bots);
+    let name = molt_core::check::file_text_id(Book::Bots, &f.sha256);
+    assert!(!t.w.st("a").check.file.kept.customer_texts.contains_key(&name), "only what a member sends on is noted");
     note_lost(&mut t);
     assert!(!t.w.st("a").quotes_passed(&id), "its text waits");
     t.judge_one(CheckResult::Ok);

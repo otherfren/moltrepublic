@@ -4,6 +4,7 @@
 
 use molt_core::consulate::client::{ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError};
 use molt_core::consulate::door::{BridgeAsk, BridgeTold, BRIDGE_PROTOCOL, CHECKS_PER_MIN};
+use molt_core::ext_store::bots::DeliveryState;
 use molt_core::Reply as Told;
 
 use super::*;
@@ -89,4 +90,56 @@ fn a_bridges_budgets_are_apart() {
         assert_eq!(told(&mut t, &key, BridgeAsk::Action { id: "ab".repeat(32) }).expect("counted apart").0, 404);
     }
     assert!(limited(told(&mut t, &key, BridgeAsk::Action { id: "ab".repeat(32) })));
+}
+
+/// The members renew the key between two parts of a reply: the same machine
+/// goes on with the new secret where it stood. The old one ends at once, or
+/// with its overlap.
+#[test]
+fn a_renewed_key_goes_on_with_what_was_begun() {
+    for overlap in [0, 86_400] {
+        let (mut t, b, old) = Town::filed(Town::served());
+        let rt = t.w._rt.handle().clone();
+        let _on = rt.enter();
+        let data = b"a file".to_vec();
+        t.bring(&old, "a", &data).expect("brought");
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        let at = t.w.now;
+        let report = |t: &mut Town, key: &ConsulateKey, step: Step| {
+            let said = b.sign(Report { bot: BOT.into(), action: id.clone(), at, step });
+            told(t, key, BridgeAsk::Report(Box::new(said)))
+        };
+        let stored = |stop: Value| Ok((200, serde_json::json!({ "result": "stored", "stop": stop })));
+        assert_eq!(report(&mut t, &old, begun(2)).map(|r| r.0), Ok(200));
+        t.live(3);
+        assert_eq!(report(&mut t, &old, accepted(0)).map(|r| r.0), Ok(200));
+        t.live(3);
+
+        let new = ConsulateKey::draw_for(old.id()).expect("random");
+        let mut set = key_set(&new);
+        (set["rev"], set["gen"], set["past"], set["overlap_secs"]) = (2.into(), 2.into(), serde_json::json!([old.pk()]), overlap.into());
+        t.w.commit(set);
+        t.w.finalize();
+        t.live(3);
+        let ended = told(&mut t, &old, BridgeAsk::Bots).map_err(|e| e.code);
+        assert_eq!(ended.map(|r| r.0), if overlap == 0 { Err(Code::InvalidKey) } else { Ok(200) });
+        let (_, bots) = told(&mut t, &new, BridgeAsk::Bots).expect("no vote on the bot");
+        assert_eq!((&bots["bots"][0]["bot"], &bots["bots"][0]["pk"]), (&BOT.into(), &b.machine.1.clone().into()));
+
+        let (_, v) = told(&mut t, &new, BridgeAsk::Action { id: id.clone() }).expect("the reply");
+        assert_eq!((&v["next"], &v["stop"], &v["contradicted"]), (&1.into(), &Value::Null, &false.into()), "{v}");
+        let again = report(&mut t, &new, accepted(0)).expect("told again");
+        assert_eq!(again.1["result"], "duplicate");
+        assert_eq!(report(&mut t, &new, accepted(1)), stored(serde_json::json!({ "why": "ended" })));
+        t.live(3);
+        for name in ABC {
+            let v = b.action(t.st(name), &id).expect("an action");
+            assert_eq!((v.state, v.contradicted), (DeliveryState::Done, false), "{name}");
+        }
+
+        let event = b.sign(super::files::with(&b, 1, vec![super::super::files::file("n.txt", &data)]));
+        let (_, taken) = told(&mut t, &new, BridgeAsk::Events { events: vec![event] }).expect("an answer");
+        assert_eq!(taken["results"][0]["result"], "stored", "what the old secret brought");
+    }
 }
