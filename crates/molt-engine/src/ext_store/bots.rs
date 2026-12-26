@@ -34,6 +34,8 @@ use molt_core::ext_store::{sha256_hex, Book, Closed, ClosedKind, Intake, Mark};
 use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+pub(in crate::ext_store) use self::deliver::seats_stop;
 pub(crate) use self::desk::events_of;
 pub(crate) use self::door::{Door, OpenEvent};
 pub(crate) use self::ground::Ground;

@@ -3,8 +3,10 @@
 use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported, InviteEnd};
 use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, ReportTold, Stop};
 use molt_core::consulate::export::{Export, Exported, FORMAT};
-use molt_core::ext_store::bots::{DeliveryState, PartResult, LIST_PART_BYTES};
+use molt_core::ext_store::bots::{report_name, DeliveryState, PartResult, LIST_PART_BYTES};
 use molt_core::{MoltError, Reply as Told, SupersededKind};
+
+use crate::ext_store::bots::{delivery_of, seats_stop};
 
 use super::bridge::{Bridge, Mood};
 use super::*;
@@ -845,6 +847,33 @@ fn a_lost_door_doubles_no_part() {
     }
 }
 
+/// The earlier machine's beginning turns up after the new one's got leave: it
+/// sent nothing on it, so nothing is in doubt.
+#[test]
+fn a_beginning_without_leave_raises_no_doubt() {
+    let (mut t, old) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.up("a");
+    assert_eq!(old.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+    t.up("bc");
+    let mut new = t.takes_over(&old);
+    let at = t.w.now;
+    assert_eq!(new.report_of(t.st("b"), &id, at, begun(2)), Ok(ReportResult::Stored));
+    new.own.insert(id.clone(), at);
+    t.live(3);
+    t.up("abc");
+    let blocks = t.w.st("b").chain.blocks.clone();
+    t.w.st("a").adopt_chain(blocks);
+    t.live(200);
+    for name in ABC {
+        let v = b_view(&new, &mut t, name, &id);
+        assert_eq!((v.stop, v.state, v.contradicted), (None, DeliveryState::Begun, true), "{name}");
+    }
+    new.deliver(&mut t, "c", &id, 2).expect("all of it");
+    assert_eq!(new.sent, [(id.clone(), 0), (id, 1)]);
+}
+
 fn b_view(b: &Bridge, t: &mut Town, name: &str, id: &str) -> ActionView {
     b.action(t.st(name), id).expect("an action")
 }
@@ -956,6 +985,74 @@ fn a_seat_without_its_memory_names_nothing_of_before() {
     assert_eq!(b.report(t.st("a"), &next, begun(1)), Ok(ReportResult::Stored));
     t.live(3);
     assert_eq!(view(&b, &mut t, &next).stop, None);
+}
+
+/// Where the seats left cannot make a majority any more, waiting ends: also
+/// at a door that has their marks and not the reports these name.
+#[test]
+fn seats_that_can_never_agree_are_no_wait() {
+    let (_, b) = Town::served();
+    let report = |step| BotRecord::Report(b.sign(Report { bot: BOT.into(), action: "ac".repeat(32), at: T0, step }));
+    let name = |r: &BotRecord| if let BotRecord::Report(r) = r { report_name(r) } else { panic!("a report") };
+    let mark = |by: &str, released: &[&str]| {
+        let released = released.iter().map(ToString::to_string).collect();
+        BotRecord::Mark(Mark { request: "ac".repeat(32), by: by.into(), n: 1, stored: true, ack: false, closed: None, released, sig: String::new() })
+    };
+    let (first, result) = (report(begun(2)), report(accepted(0)));
+    let (one, sent) = (name(&first), name(&result));
+    let stop = |reports: &[&BotRecord], marks: &[BotRecord], n: usize| {
+        let recs: Vec<&BotRecord> = reports.iter().copied().chain(marks).collect();
+        let seats = ABC[..n].iter().map(ToString::to_string).collect();
+        seats_stop(&recs, &seats, &delivery_of(&recs, &seats))
+    };
+    let split = [mark("a", &[&one]), mark("b", &["another"])];
+    assert_eq!(stop(&[&first], &split, 3), Some(Stop::Seats { have: 1, need: 2 }), "the third may");
+    assert_eq!(stop(&[&first], &split, 2), Some(Stop::Contradicts));
+    let split = [mark("a", &[&one, &sent]), mark("b", &[&one, "another"])];
+    assert_eq!(stop(&[&first, &result], &split, 3), Some(Stop::Seats { have: 1, need: 2 }));
+    assert_eq!(stop(&[&first, &result], &split, 2), Some(Stop::Uncertain));
+}
+
+/// A seat set back to an older copy of its store named a beginning that copy
+/// does not know: it names no other before it heard its own mark again.
+#[test]
+fn a_seat_set_back_hears_first_what_it_named() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let now = t.w.now;
+    let dir = t.w.seats.iter().find(|s| s.name == "c").expect("a seat").dir.join(Book::Bots.as_str());
+    let copy = tempfile::tempdir().expect("a place");
+    let st = t.w.st("c");
+    assert_eq!(st.with_ext::<Bots, _>(|st, o| st.ext_write(o, now)), Some(true));
+    copy_all(&dir, copy.path());
+    assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+    t.live(3);
+    let named = t.vouches("a", "c", &id);
+    assert_eq!(named.len(), 1);
+
+    t.up("c");
+    t.w.st("c").ext_bots.open = None;
+    std::fs::remove_dir_all(&dir).expect("gone");
+    copy_all(copy.path(), &dir);
+    t.live(1);
+    assert!(t.vouches("c", "c", &id).is_empty(), "the old copy");
+    let r = BotRecord::Report(b.sign(Report { bot: BOT.into(), action: id.clone(), at: now - 50, step: begun(1) }));
+    t.send("b", "c", &[r]);
+    t.live(70);
+    assert!(t.vouches("c", "c", &id).is_empty());
+    t.up("abc");
+    t.live(200);
+    assert_eq!(t.vouches("c", "c", &id), named);
+}
+
+fn copy_all(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("a place");
+    for e in std::fs::read_dir(from).expect("a folder") {
+        let e = e.expect("an entry");
+        let to = to.join(e.file_name());
+        if e.path().is_dir() { copy_all(&e.path(), &to) } else { std::fs::copy(e.path(), to).map(|_| ()).expect("copied") }
+    }
 }
 
 /// The seats name two beginnings and never agree: nothing goes out until the

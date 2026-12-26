@@ -62,7 +62,7 @@ fn missing_of(d: &Delivery) -> Option<u32> {
 
 /// Why the next part waits: too few seats name what comes before it, the
 /// beginning or the result of the part before.
-fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery) -> Option<Stop> {
+pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery) -> Option<Stop> {
     d.begun.as_ref()?;
     let next = missing_of(d).or_else(|| u32::try_from(d.parts.as_ref()?.len()).ok())?;
     let need = majority(seats.len());
