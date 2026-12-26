@@ -313,8 +313,9 @@ ignore the list, and no such build runs bots.
   ids its writer knew, one per seat of the roster (`lists`), and they go into the version id (`molt-ext-reply-v2`), so the vote fixes them.
 - **Of a reply that is not in its list a seat names something only if the draft carries the id of its present list.** Nobody can write down an id before it
   is drawn. So such a draft is younger than the list, and the seat forgot nothing of it. No clock and no order of arrival is asked.
-- **A seat tells its id in a record of its own** (`memory`: the seat, the id, a number `n`). The highest `n` counts, of two alike the higher id. A seat that
-  finds an older list of its own there puts the present one above it, so a late word does not last. The record is kept as long as the store and pays for no room.
+- **A seat tells its id in a record of its own** (`memory`: the seat, the id, a number `n`). The highest `n` counts, of two alike the higher id: that
+  is the same one at every seat. Where an older list of its own wins by that, a seat puts the present one above it with the next number; one that loses is dropped.
+  The record is kept as long as the store. Nobody pays for it, and a full store takes it.
 - **`bots_answer` refuses** (`waiting for the other members' data`) while the writer knows the ids of fewer than a majority: such a reply could never go out.
 - **A draft that names a seat's older list, or none of it,** is not named by that seat. The others can still make a majority; where they
   cannot, a person ends the reply and it is written anew.
@@ -323,6 +324,10 @@ ignore the list, and no such build runs bots.
   Seats that are away hold nothing up. Of a delivered reply that is gone only the bare entry stays until then.
 - **Before a new choice** the seat compared its store in this run with as many others as the door asks for (`n - m`): its folder may be an older copy, whose
   list has the same id. It need not have caught up for good (`synced`), which one seat away for good can prevent. Until it has, its marks say nothing of an end.
+- **Before that comparison a seat signs on a reply only what its list already names and its mark does not:** that holds whatever the others have. A mark
+  that says less, or tells an end, would take the place of a later one of its own.
+- **Writing, voting, admitting customers and what the members see as open** need no more than either of the two: caught up once, or compared in this run. An
+  admission needs the comparison in every case. Only the door for a bridge asks for both.
 - **Why a seat names nothing** (`bots_why_here`): `memory_lost` (it may have named something before), `full`.
 - **The list has room** for 3 MB, some thousand replies. When it is full it drops nothing: replies not in it are named by this seat no more (the log says
   `bots_choices=full`), and those in it go on. Its own mark a seat always hears.
@@ -334,8 +339,10 @@ ignore the list, and no such build runs bots.
 - Where the seats that named another leave no majority, the stop is `contradicts` for a `begun` and `uncertain` for a result: only a reported end
   settles it, and it frees the customer's later replies. So it is where a branch takes the machine away whose word on a part they named.
 - **A seat set back to an older copy** names nothing new before it compared its store in this run. After that it names nothing of a reply that a
-  seat's first listing had in another state, as long as that is still being fetched. Once it was asked for in vain, it goes on.
-- **A mark of its own that names what the list does not know** says the seat lost its memory of this reply. It keeps what the mark says and names nothing more of
+  seat's first listing had in another state, as long as that is still being fetched. Once it was asked for in vain, it goes on; how often that is is the same
+  for the comparison and for this.
+- **A mark of its own that names what the list does not know** says the seat lost its memory of this reply. Each one that arrives is heard, also one with a
+  lower number than the present mark, and one on a reply that is not here. It keeps what the mark says and names nothing more of
   it, neither a beginning nor a result. If a majority needs that seat, the reply waits until a person ends it.
 - **Which block decided a reply** is read from the group and, once 256 newer ones pushed it out there, from the block itself. When a checkpoint took
   that too, every door says `displaced`, also one that saw the decision: a person ends the reply. It is long past its `until` by then.
@@ -381,7 +388,8 @@ API-key clients: no change.
 | A seat stops between two writes | The report and the choice are one write; the mark follows from it |
 | **Still twice:** a disk copy taken between `begun` and the attempt runs again after the part left and before its result was told, or two copies begin in the same second | Only a new random id of each start in `begun` would close it: that changes what the bridge signs |
 | **Still twice:** two running copies of a machine that goes on from another's `begun`, as they tell none of their own | One part at most: the seats name one of the two results. A `begun` of its own would need an order between the two in every mark |
-| **Still twice:** a seat names two different ones on purpose, or its folder is copied back by hand (the restore through moltd takes no store with it), while the seats that know better cannot be heard or do not hand it over | Two signatures prove the first |
+| **Still twice:** a seat names two different ones on purpose | Two signatures prove it |
+| **Still twice:** a seat's folder is copied back by hand from before it named a report (the restore through moltd takes no store with it), it compares with `n - m` others of which none hands over its later mark, and another report on the same step is there. Seats that have the mark are away then, or were asked for it in vain | The first of its own marks that arrives ends it: from then on it names nothing else of that reply |
 | **Still twice:** a door that lies to its bridge | The bridge does not check the marks itself |
 | **Still twice:** a person reports that a part in doubt did not arrive, and it did | In the new reply the DAO votes |
 | **Still twice:** the messenger took a part, its answer was lost and the program sent it again | The bridge never repeats by itself |

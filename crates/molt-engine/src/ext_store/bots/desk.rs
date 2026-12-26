@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::{contents, hash_of, Bots};
 use crate::consulate::members::salt;
-use crate::ext_store::NotPut;
+use crate::ext_store::{NotPut, Open};
 use crate::State;
 
 fn refused(r: ConsulateRefusal) -> MoltError {
@@ -38,7 +38,7 @@ fn not_kept(why: NotPut) -> MoltError {
 
 impl State {
     pub(crate) fn desk(&self) -> Result<&molt_storage::SigningKey, MoltError> {
-        if !self.bots_open().is_some_and(|o| o.shelf.meta.synced) {
+        if !self.bots_open().is_some_and(Open::is_current) {
             return Err(refused(ConsulateRefusal::StoreBehind));
         }
         self.identity_sk.as_ref().ok_or_else(|| MoltError::CannotSign("no signing key on this seat".into()))
@@ -199,7 +199,7 @@ impl State {
     /// Closes the open cards on what has its end, and opens them again when
     /// that end was displaced. Whether one changed.
     pub(super) fn settle_bot_cards(&mut self) -> bool {
-        let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return false };
+        let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return false };
         let now = self.presence_now();
         let ended = |id: &str| {
             let id = hash_of(id);

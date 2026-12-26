@@ -40,9 +40,9 @@ struct Play {
     dice: Dice,
     runners: Vec<Runner>,
     sent: BTreeMap<(String, u32), usize>,
-    /// Which machine had leave for a part, and under which beginning, whether
-    /// it made use of it or not.
-    leave: BTreeMap<(String, u32), (String, String, u64)>,
+    /// Which machine had leave for a part, and after which reports of the seats'
+    /// choice, whether it made use of it or not.
+    leave: BTreeMap<(String, u32), (String, Vec<String>)>,
     /// Seat a is gone.
     gone: bool,
     /// The seats that hear only every third frame.
@@ -169,6 +169,16 @@ impl Play {
         self.runners.iter().position(|r| r.bridge.machine.1 == pk).expect("one of them")
     }
 
+    /// The beginning and the result before `part`, as most seats name them.
+    fn before(&mut self, name: &str, id: &str, part: u32) -> Vec<String> {
+        let marks: Vec<Vec<String>> = ABC.into_iter().map(|by| self.t.vouches(name, by, id)).collect();
+        let most = |place: usize| {
+            let named: Vec<&String> = marks.iter().filter_map(|m| m.get(place)).collect();
+            named.iter().find(|x| named.iter().filter(|y| y == x).count() >= 2).map(|x| (*x).clone())
+        };
+        [0, usize::try_from(part).expect("few")].into_iter().map(|place| most(place).expect("no leave without it")).collect()
+    }
+
     /// The present machine looks at the door of `name` and does what the
     /// contract says; `Some`: a part went twice.
     fn act(&mut self, name: &str, id: &str) -> Option<String> {
@@ -176,8 +186,8 @@ impl Play {
         let v = self.runners[n].bridge.action(self.t.st(name), id).ok()?;
         let now = self.t.w.now;
         let pk = self.runners[n].bridge.machine.1.clone();
-        if let ActionView { stop: None, next: Some(part), begun: Some(by), .. } = &v {
-            let is = (pk, by.machine.clone(), by.at);
+        if let ActionView { stop: None, next: Some(part), begun: Some(_), .. } = &v {
+            let is = (pk, self.before(name, id, *part));
             let was = self.leave.entry((id.to_string(), *part)).or_insert_with(|| is.clone());
             if *was != is {
                 return Some(format!("leave for part {part} to {was:?} and at {name} to {is:?}"));
@@ -295,10 +305,11 @@ impl Play {
                 continue;
             }
             // a person looks, and ends it for a reason a door gives
-            let forgot = up.iter().any(|name| self.t.st(name).bots_why_here(id) == Some(WhyHere::MemoryLost));
+            let able = up.iter().filter(|name| self.t.st(name).bots_why_here(id) != Some(WhyHere::MemoryLost)).count();
+            let forgot = able < 2;
             let reason = views.iter().any(|v| matches!(v.stop, Some(Stop::Contradicts | Stop::Uncertain)));
             if !forgot && !reason {
-                return Some(format!("no end and no reason: {:?}", views.iter().map(|v| (v.stop, v.next)).collect::<Vec<_>>()));
+                return Some(format!("no end and no reason, {able} able: {:?}", views.iter().map(|v| (v.stop, v.next)).collect::<Vec<_>>()));
             }
             for name in &up {
                 drop(self.runners[n].bridge.report(self.t.st(name), id, Step::Cancelled));
@@ -308,16 +319,34 @@ impl Play {
         Some("no end".to_string())
     }
 
-    fn next(&mut self) -> String {
+    /// One seat that is up writes the customer's next reply, another votes.
+    fn next(&mut self) -> Result<String, String> {
         self.live(100);
-        let d = self.t.draft("b", 1, "the next");
-        let op = self.t.reply(&d, &[], self.t.w.now + 5 * DAY);
-        let last = d.version.clone();
-        let rec = [BotRecord::Reply(d)];
-        [("c", "a"), ("a", "b"), ("b", "c")].into_iter().for_each(|(from, to)| self.t.send(from, to, &rec));
-        self.t.w.commit(val(ConsulateOp::Reply(op)));
-        self.t.gate();
-        last
+        let up = self.up();
+        let by = self.dice.below(up.len());
+        let (by, other) = (up[by], up[(by + 1) % up.len()]);
+        let mut why = String::new();
+        for _ in 0..40 {
+            let until = self.t.w.now + 5 * DAY;
+            match self.t.w.st(by).bots_answer(&person(1), &[], "the next", until) {
+                Ok(Told::Proposed { id, .. }) => {
+                    let last = self.t.w.st(by).proposals[&id.0].payload["version"].as_str().expect("a version").to_string();
+                    self.live(100);
+                    self.t.w.st(other).cmd_approve(id, None).map_err(|e| format!("{other} does not sign: {e}"))?;
+                    self.live(5);
+                    let is_on = |t: &mut Town| molt_core::consulate::bots::replies(&t.w.st(by).chain.consulate.group).iter().any(|r| r.1.version == last);
+                    if !is_on(&mut self.t) {
+                        return Err(format!("no block at {by}"));
+                    }
+                    self.t.gate();
+                    return Ok(last);
+                }
+                Ok(told) => panic!("{told:?}"),
+                Err(e) => why = e.to_string(),
+            }
+            self.live(30);
+        }
+        Err(format!("{by} cannot write: {why}"))
     }
 }
 
@@ -349,7 +378,10 @@ fn plays(fault: Fault) {
             if let Some(why) = p.ends(&id) {
                 return Some(why);
             }
-            let next = p.next();
+            let next = match p.next() {
+                Ok(next) => next,
+                Err(why) => return Some(why),
+            };
             if let Some(why) = p.ends(&next) {
                 return Some(format!("the next one: {why}"));
             }

@@ -81,9 +81,9 @@ impl State {
     /// and a discard.
     pub(crate) fn bots_op_blocker(&self, payload: &Value) -> Option<ConsulateRefusal> {
         let f = self.bots_facts(0, Default::default(), self.presence_now());
-        let store = || self.bots_open().filter(|o| o.shelf.meta.synced).ok_or(ConsulateRefusal::StoreBehind);
+        let store = || self.bots_open().filter(|o| o.is_current()).ok_or(ConsulateRefusal::StoreBehind);
         if let Some(c) = admission_of(&f, payload) {
-            let o = match store().and_then(|o| o.level.then_some(o).ok_or(ConsulateRefusal::StoreBehind)) {
+            let o = match store().and_then(|o| o.met.then_some(o).ok_or(ConsulateRefusal::StoreBehind)) {
                 Ok(o) => o,
                 Err(why) => return Some(why),
             };
@@ -250,7 +250,7 @@ impl State {
             return;
         }
         let mut due: Vec<(Hash, u64, CustomerSet, bool)> = Vec::new();
-        if let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced && o.level) {
+        if let Some(o) = self.bots_open().filter(|o| o.met) {
             let f = self.bots_facts(0, Default::default(), now);
             if !f.g.invites.values().any(|i| matches!(i.fate, Fate::Open(_))) {
                 return;

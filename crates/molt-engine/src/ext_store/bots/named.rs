@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::consulate::bridge::{Report, Step};
 use molt_core::consulate::door::REPLY_WAIT_MAX;
 use molt_core::ext_store::bots::{memory_root, report_name, step_of, BotRecord, ByMachine, Memory, ReplyText};
-use molt_core::ext_store::ClosedKind;
+use molt_core::ext_store::{ClosedKind, Mark};
 use molt_core::wake::WhyHere;
 use molt_core::MemberId;
 use molt_storage::identity_sign;
@@ -191,6 +191,24 @@ impl State {
         o.shelf.touch();
     }
 
+    /// A mark this seat signed once says what it named, also where a later one
+    /// or none has its place.
+    pub(super) fn bots_heard(&self, o: &mut Open<Bots>, m: &Mark, now: u64) {
+        if m.by != self.member() || m.released.is_empty() {
+            return;
+        }
+        let id = hash_of(&m.request);
+        let written = |h: &BotRecord| if let BotRecord::Reply(r) = h { Some(r.at) } else { None };
+        let at = o.shelf.root(&id).and_then(|e| e.records().find_map(|h| written(&h.rec))).unwrap_or(now);
+        let all = o.shelf.meta.choices.get_or_insert_with(Choices::default);
+        let c = all.of.entry(hex::encode(id)).or_insert(Choice { at, ..Choice::default() });
+        let was = c.clone();
+        c.hear(&m.released);
+        if *c != was {
+            o.shelf.touch();
+        }
+    }
+
     /// Why this seat names nothing of reply `version`, where something keeps
     /// it from that.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -263,7 +281,7 @@ impl State {
             if o.shelf.root(&hash_of(name)).is_some() {
                 return true;
             }
-            if c.over && !c.lost {
+            if c.over && c.begun.is_some() {
                 *c = Choice { at: c.at, lost: true, over: true, ..Choice::default() };
                 changed = true;
             }

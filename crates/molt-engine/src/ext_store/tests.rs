@@ -49,6 +49,8 @@ const RETENTION: u64 = 259_200;
 struct Seat {
     /// So far ahead its clock is, seconds; the running clock is right.
     ahead: i64,
+    /// It was set: the running clock is the world's from then on.
+    was_set: bool,
     name: String,
     st: State,
     _tmp: tempfile::TempDir,
@@ -90,7 +92,11 @@ impl Seat {
     /// What its clock shows at `now`.
     fn sets_clock(&mut self, now: u64) -> u64 {
         let shown = now.saturating_add_signed(self.ahead);
-        (self.st.presence.clock_override, self.st.ext.mono) = (Some(shown), (self.ahead != 0).then_some(now));
+        self.st.presence.clock_override = Some(shown);
+        self.was_set |= self.ahead != 0;
+        if self.was_set {
+            self.st.ext.mono = Some(now);
+        }
         shown
     }
 }
@@ -122,7 +128,7 @@ impl World {
     fn seat(b: &Builder, name: &str, names: &[&str]) -> Seat {
         let (mut st, tmp, dir) = crate::tests::stored_chain_signer(b, name, names);
         st.ext.sent = Some(Vec::new());
-        Seat { ahead: 0, name: name.to_string(), st, _tmp: tmp, dir, up: true }
+        Seat { ahead: 0, was_set: false, name: name.to_string(), st, _tmp: tmp, dir, up: true }
     }
 
     fn at(&self, name: &str) -> usize {
@@ -298,11 +304,14 @@ impl World {
         }
     }
 
-    /// A block every seat that is up appends.
+    /// A block every seat that is up appends, signed by as many of them as it
+    /// takes.
     fn commit(&mut self, payload: Value) -> u64 {
         self.next += 1;
-        let names: Vec<String> = self.seats.iter().map(|s| s.name.clone()).collect();
-        let signers: Vec<&str> = names.iter().take(2).map(String::as_str).collect();
+        let m = self.seats[0].st.threshold();
+        let names: Vec<String> = self.seats.iter().filter(|s| s.up).map(|s| s.name.clone()).collect();
+        assert!(names.len() >= m, "no block without its signers");
+        let signers: Vec<&str> = names.iter().take(m).map(String::as_str).collect();
         let block = self.b.commit(applied(self.next, payload), &signers);
         for s in self.seats.iter_mut().filter(|s| s.up) {
             s.st.receive_block(block.clone());

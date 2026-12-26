@@ -71,6 +71,9 @@ impl State {
         let id = StoreRecord::root(rec);
         rec.check(&self.republic_id()).map_err(|_| Verdict::No("shape"))?;
         self.bots_signed(rec)?;
+        if let BotRecord::Mark(m) = rec {
+            self.bots_heard(o, m, now);
+        }
         let f = self.bots_facts(0, Default::default(), now);
         if o.shelf.tomb(&id).is_some() && !self.bots_revives(o, &f, rec, &id) {
             return Err(Verdict::Never("deleted"));

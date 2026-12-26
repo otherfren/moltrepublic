@@ -354,13 +354,17 @@ impl Sync {
         self.peers.values().filter(|p| p.diff.values().all(|row| row.vain || row.late || row.mine == Mine::Gone)).count()
     }
 
+    /// Whether it was asked for in vain as often as it is.
+    fn given_up(&self, row: &Row) -> bool {
+        row.spent || self.catching_up && row.vain
+    }
+
     /// Of `heard`: how many listed nothing that may still come, and how many
     /// more only what there is no room for.
     pub(crate) fn compared<'a>(&self, heard: impl Iterator<Item = &'a String>, full: impl Fn(&Hash, &str) -> bool) -> (usize, usize) {
         let (mut done, mut short) = (0, 0);
         for (from, p) in heard.filter_map(|m| Some((m, self.peers.get(m)?))) {
-            let given_up = |r: &Row| r.spent || self.catching_up && r.vain;
-            let mut open = p.diff.iter().filter(|(_, r)| !given_up(r) && r.mine != Mine::Gone).peekable();
+            let mut open = p.diff.iter().filter(|(_, r)| !self.given_up(r) && r.mine != Mine::Gone).peekable();
             if open.peek().is_none() {
                 done += 1;
             } else if open.all(|(id, r)| r.short || full(id, from)) {
@@ -378,12 +382,12 @@ impl Sync {
     /// The roots `from` has in another state that are still asked for.
     pub(crate) fn fetching(&self, from: &str) -> impl Iterator<Item = Hash> + '_ {
         let rows = self.peers.get(from).into_iter().flat_map(|p| &p.diff);
-        rows.filter(|(_, r)| !r.spent && r.mine != Mine::Gone).map(|(id, _)| *id)
+        rows.filter(|(_, r)| !self.given_up(r) && r.mine != Mine::Gone).map(|(id, _)| *id)
     }
 
     /// Whether `id` is one of them.
     pub(crate) fn is_fetching(&self, from: &str, id: &Hash) -> bool {
-        self.peers.get(from).and_then(|p| p.diff.get(id)).is_some_and(|r| !r.spent && r.mine != Mine::Gone)
+        self.peers.get(from).and_then(|p| p.diff.get(id)).is_some_and(|r| !self.given_up(r) && r.mine != Mine::Gone)
     }
 
     /// The roots `from` listed that are not here; `None`: it listed nothing

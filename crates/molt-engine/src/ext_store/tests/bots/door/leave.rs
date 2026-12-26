@@ -10,6 +10,7 @@ use molt_net::ext_frames::ExtFrame;
 
 use super::*;
 use crate::ext_store::bots::Choices;
+use crate::ext_store::shelf::Tomb;
 
 impl Town {
     fn on(&mut self, name: &str, blocks: &[ChainBlock]) {
@@ -573,6 +574,137 @@ fn one_seat_that_knows_no_more_proves_nothing() {
     assert_eq!(t.vouches("b", "b", &id), named);
 }
 
+/// Until it compared in this run a seat signs nothing about a reply: a mark
+/// that says less would pass by the one the others have.
+#[test]
+fn a_seat_signs_nothing_before_it_compared() {
+    let (mut t, _) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.crash("c", true);
+    t.up("c");
+    t.live(1);
+    let was = t.mark_of("c", "c", &id);
+    let i = t.w.at("c");
+    for ahead in [6 * 86_400, 0] {
+        t.w.seats[i].ahead = ahead;
+        t.live(70);
+        assert_eq!(t.mark_of("c", "c", &id), was, "{ahead}");
+    }
+    t.up("abc");
+    t.while_away(1_000);
+    assert_eq!(t.mark_of("a", "c", &id), t.mark_of("c", "c", &id));
+}
+
+/// An older copy of the folder has a mark with a higher number, or let the
+/// reply go. The mark the seat signed before comes back: it names nothing else.
+#[test]
+fn an_own_mark_counts_whatever_its_number() {
+    for deleted in [false, true] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        let now = t.w.now;
+        let dir = t.w.seats[2].dir.join(Book::Bots.as_str());
+        let copy = tempfile::tempdir().expect("a place");
+        t.crash("c", true);
+        copy_all(&dir, copy.path());
+        t.up("ac");
+        t.live(100);
+        assert_eq!(b.report_of(t.st("a"), &id, now, begun(2)), Ok(ReportResult::Stored));
+        t.live(3);
+        let (own, draft, named) = (t.mark_of("a", "c", &id), t.draft_of("a", &id), t.vouches("a", "c", &id));
+        assert_eq!(named.len(), 1);
+        t.crash("c", true);
+        std::fs::remove_dir_all(&dir).expect("gone");
+        copy_all(copy.path(), &dir);
+        t.up("c");
+        t.live(1);
+        let other = said(&b, &id, now - 50, begun(1));
+        if deleted {
+            let end = End::Reply { kind: ClosedKind::Dropped, begun: false };
+            let tomb = Tomb { id: id.clone(), owner: "b".into(), group: person(1), retry: String::new(), kind: end, closed_at: now, deleted_at: now };
+            t.open("c").shelf.bury(&hash_of(&id), tomb);
+            t.send("a", "c", &[own]);
+            t.send("b", "c", &[other.clone(), draft]);
+        } else {
+            let BotRecord::Mark(mut empty) = own.clone() else { panic!("a mark") };
+            (empty.n, empty.released) = (9, vec![]);
+            empty.sig = t.w.sign("c", &empty.signed_bytes(&t.w.rid()));
+            t.open("c").shelf.put(BotRecord::Mark(empty), false).expect("room");
+            t.send("a", "c", &[own]);
+        }
+        t.send("b", "c", std::slice::from_ref(&other));
+        t.send("c", "b", std::slice::from_ref(&other));
+        t.up("bc");
+        t.while_away(1_000);
+        assert!(t.open("c").met && t.records("c", &id).contains(&other), "deleted: {deleted}");
+        assert_eq!(t.vouches("b", "b", &id), [name_of(&other)]);
+        assert!(t.vouches("c", "c", &id).is_empty(), "deleted: {deleted}");
+        t.up("abc");
+        t.while_away(5_000);
+        for name in ABC {
+            assert_eq!(t.vouches(name, "c", &id), named, "{name}, deleted: {deleted}");
+        }
+    }
+}
+
+/// Four of five: one seat listed an earlier state of a reply and went for good,
+/// another was never heard. The rebuilt store asks in vain, never catches up,
+/// and names all the same.
+#[test]
+fn what_is_asked_for_in_vain_holds_no_name_up() {
+    let (mut t, mut b) = Town::served_by(&["a", "b", "c", "d", "e"], 4);
+    t.lead = 1;
+    let is_record = |f: &[u8]| matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Part(_)));
+    let st = t.w.st("c");
+    st.ext_bots.open = None;
+    st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
+    let unheard = |from: &str, to: &str| to != "c" || !["a", "e"].contains(&from);
+    for _ in 0..200 {
+        t.beat_with(|from, to, _| unheard(from, to));
+        t.talk();
+    }
+    assert!(t.open("c").met && !t.open("c").shelf.meta.synced);
+    let until = t.w.now + 5 * DAY;
+    let put = t.w.st("b").bots_answer(&person(1), &[], "hello", until).expect("put up");
+    let Told::Proposed { id: card, .. } = put else { panic!("a card") };
+    for n in 0..=GATE / 29 + 5 {
+        t.w.now += if n < 5 { 0 } else { 28 };
+        t.beat_with(|from, to, f| unheard(from, to) && (to != "c" || !is_record(f)));
+        t.talk();
+        if n == 4 {
+            for name in ["a", "d", "e"] {
+                t.w.st(name).cmd_approve(card, None).expect("signs");
+            }
+            t.talk();
+        }
+    }
+    let id = molt_core::consulate::bots::replies(&t.w.st("c").chain.consulate.group).pop().expect("a reply").1.version;
+    t.up("abcd");
+    let at = t.w.now;
+    assert_eq!(b.report_of(t.st("b"), &id, at, begun(2)), Ok(ReportResult::Stored));
+    b.own.insert(id.clone(), at);
+    // a lists what it had before that
+    for n in 0.. {
+        assert!(n < 100, "a lists it");
+        t.w.now += 28;
+        t.beat_with(|_, to, f| to != "a" && (to != "c" || !is_record(f)));
+        t.talk();
+        if t.open("c").sync.lists(&hash_of(&id)) && t.open("c").sync.is_fetching("a", &hash_of(&id)) {
+            break;
+        }
+    }
+    let here: Vec<BotRecord> = t.records("c", &id);
+    assert!(t.open("c").sync.is_fetching("a", &hash_of(&id)) && here.is_empty(), "{here:?}");
+    t.up("bcd");
+    t.while_away(5_000);
+    assert!(t.open("c").met && !t.open("c").shelf.meta.synced);
+    assert_eq!(t.vouches("c", "c", &id).len(), 1);
+    b.deliver(&mut t, "b", &id, 2).expect("three are enough");
+    assert_eq!(b.sent.len(), 2);
+}
+
 /// A seat that has more than an older copy is asked in vain and goes for good.
 /// What nobody named yet the two others name.
 #[test]
@@ -682,6 +814,63 @@ fn the_present_list_comes_out_above_the_old_ones() {
     assert!(t.lists("a").len() == 3);
 }
 
+/// Two losses in a row, the second with nobody up, and the words of both lists
+/// come back late: one list counts everywhere, and its number rests.
+#[test]
+fn after_two_losses_one_list_counts() {
+    let (mut t, _) = Town::served();
+    let root = molt_core::ext_store::bots::memory_root("c");
+    let first = t.records("a", &root);
+    t.forgets("c");
+    let second = t.records("a", &root);
+    assert!(first.len() == 1 && second.len() == 1 && first != second);
+    t.up("c");
+    let st = t.w.st("c");
+    st.ext_bots.open = None;
+    st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
+    t.live(5);
+    t.up("abc");
+    for late in [&first, &second, &first] {
+        [("c", "a"), ("c", "b"), ("a", "c")].into_iter().for_each(|(from, to)| t.send(from, to, late));
+        t.while_away(1_000);
+    }
+    let is = t.records("c", &root);
+    assert!(is != first && is != second && t.lists("c")["c"] == t.list("c").id());
+    t.while_away(2_000);
+    for name in ABC {
+        assert_eq!(t.records(name, &root), is, "{name}");
+    }
+}
+
+/// Which list a seat has costs nobody: not as it comes, nor as another takes
+/// its place, nor after a start.
+#[test]
+fn what_a_seat_says_of_its_list_is_free() {
+    let (mut t, _) = Town::served();
+    let root = molt_core::ext_store::bots::memory_root("c");
+    let is = t.records("a", &root);
+    let load = |t: &mut Town| {
+        let s = &t.open("a").shelf;
+        assert_eq!(s.meters(), s.recount());
+        (s.total(), ABC.map(|n| s.load_of(n)))
+    };
+    let before = load(&mut t);
+    t.open("a").shelf.discard(&hash_of(&root));
+    assert_eq!(load(&mut t), before, "without it");
+    t.send("c", "a", &is);
+    assert_eq!(load(&mut t), before, "with it");
+    let BotRecord::Memory(mut next) = is[0].clone() else { panic!("a list") };
+    next.n += 1;
+    next.sig = t.w.sign("c", &next.signed_bytes(&t.w.rid()));
+    t.send("c", "a", &[BotRecord::Memory(next.clone())]);
+    assert_eq!(t.records("a", &root), [BotRecord::Memory(next.clone())]);
+    assert_eq!(load(&mut t), before, "another");
+    t.crash("a", true);
+    t.live(1);
+    assert_eq!(t.records("a", &root), [BotRecord::Memory(next)]);
+    assert_eq!(load(&mut t), before, "after a start");
+}
+
 /// Which list a seat has finds a place in a full store.
 #[test]
 fn a_full_store_still_hears_of_a_list() {
@@ -724,7 +913,7 @@ fn a_reply_needs_the_lists_of_a_majority() {
 }
 
 /// One seat is away for good and another loses its store, which never catches
-/// up then: what is written after that goes out all the same.
+/// up then. The two write, vote, let a customer in and deliver all the same.
 #[test]
 fn two_seats_are_enough_after_a_loss() {
     let (mut t, mut b) = Town::served();
@@ -734,21 +923,34 @@ fn two_seats_are_enough_after_a_loss() {
     st.ext_bots.open = None;
     st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
     t.live(200);
-    let until = t.w.now + 5 * DAY;
-    let put = t.w.st("b").bots_answer(&person(1), &[], "hello", until).expect("put up");
-    let Told::Proposed { .. } = put else { panic!("a card") };
-    t.live(5);
-    // the rebuilt seat signs nothing yet
-    let d = t.w.st("b").proposals.values().find(|p| p.payload["op"] == "reply").expect("the card").payload.clone();
-    let id = d["version"].as_str().expect("a version").to_string();
-    t.w.commit(d);
-    t.gate();
     assert!(!t.open("c").shelf.meta.synced && t.open("c").met);
-    assert_eq!(b_view(&b, &mut t, "b", &id).stop, None);
-    b.deliver(&mut t, "b", &id, 2).expect("delivered");
-    assert_eq!(b.sent.len(), 2);
-    let BotRecord::Mark(mark) = t.mark_of("b", "c", &id) else { panic!("a mark") };
-    assert_eq!(mark.closed, None, "it cannot tell that yet");
+    let e = t.event(1, 7, "a question");
+    t.take_in("b", &e);
+    t.live(3);
+    assert_eq!(t.w.st("c").bots_events_open().len(), 1, "it knows what waits");
+    for (n, (by, other)) in [("b", "c"), ("c", "b")].into_iter().enumerate() {
+        let until = t.w.now + 5 * DAY;
+        let events = if n == 0 { vec![(e.event.said.id(), None)] } else { vec![] };
+        let put = t.w.st(by).bots_answer(&person(1), &events, "hello", until).expect("put up");
+        let Told::Proposed { id: card, .. } = put else { panic!("a card") };
+        t.live(5);
+        t.w.st(other).cmd_approve(card, None).expect("signs");
+        t.live(5);
+        let id = molt_core::consulate::bots::replies(&t.w.st("b").chain.consulate.group).pop().expect("a reply").1.version;
+        t.gate();
+        assert_eq!(b_view(&b, &mut t, "b", &id).stop, None, "by {by}");
+        b.deliver(&mut t, "b", &id, 2).expect("delivered");
+        t.live(3);
+        assert_eq!(b.sent.len(), 2 * (n + 1));
+        assert!(b_view(&b, &mut t, "b", &id).state.is_ended());
+        let BotRecord::Mark(mark) = t.mark_of("b", "c", &id) else { panic!("a mark") };
+        assert_eq!((mark.released.len(), mark.closed), (3, None), "of an end it cannot tell yet");
+    }
+    let until = t.w.now + 5 * DAY;
+    t.invite_by(2, until, false);
+    b.redeem(t.st("b"), Bridge::redemption("aa", 2, 2, 2)).expect("it asks");
+    t.live(200);
+    assert!(molt_core::consulate::bots::customer_of(&t.w.st("b").chain.consulate.group, &person(2)).is_some());
 }
 
 /// The same seat compares before it names: its folder may be an older copy.
@@ -786,7 +988,7 @@ fn a_mark_is_not_signed_anew_without_its_reports() {
     st.ext_bots.open = None;
     st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
     t.live(1);
-    t.open("c").shelf.meta.synced = true;
+    (t.open("c").shelf.meta.synced, t.open("c").met) = (true, true);
     let secret = t.secret("c", SECRET);
     t.put("c", vec![secret]).expect("kept");
     t.send("a", "c", &[draft, own.clone()]);
@@ -841,8 +1043,10 @@ fn an_entry_that_went_too_early_opens_no_second_choice() {
     t.up("bc");
     let other = said(&b, &id, now - 50, begun(1));
     t.send("b", "c", &[draft, other.clone()]);
-    t.send("c", "b", &[other]);
+    t.send("c", "b", std::slice::from_ref(&other));
     t.live(200);
+    assert!(t.open("c").met && t.records("c", &id).contains(&other));
+    assert_eq!(t.vouches("b", "b", &id), [name_of(&other)]);
     assert!(t.vouches("c", "c", &id).is_empty());
 }
 

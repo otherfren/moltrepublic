@@ -22,7 +22,12 @@ const GATE: u64 = 660;
 impl Town {
     /// A town whose bridge may call: the secret is in the store.
     pub(super) fn served() -> (Self, Bridge) {
-        let mut t = Self::new();
+        Self::served_by(&ABC, 2)
+    }
+
+    fn served_by(names: &[&str], m: u8) -> (Self, Bridge) {
+        let mut t = Self::cold_of(names, m);
+        t.run(5);
         let s = t.secret("a", SECRET);
         t.put("a", vec![s]).expect("kept");
         t.w.finalize();
@@ -36,10 +41,10 @@ impl Town {
         let now = self.w.now;
         self.w.next += 1;
         let seq = 100_000 + self.w.next;
-        for (n, other) in [("a", "b"), ("b", "a"), ("c", "a")] {
-            let i = self.w.at(n);
-            let now = self.w.seats[i].sets_clock(now);
-            let st = self.w.st(n);
+        for s in &mut self.w.seats {
+            let other = if s.name == "a" { "b" } else { "a" };
+            let now = s.sets_clock(now);
+            let st = &mut s.st;
             let (h, hash) = st.chain.head.as_ref().map(|h| (h.height, h.hash.clone())).expect("a head");
             st.chain.peer_on_branch.insert(other.into(), (seq, h, hash, now));
         }
@@ -60,8 +65,8 @@ impl Town {
             }
             for (from, e) in out {
                 // the heads the seats tell each other have numbers of their own
-                self.w.next += 1;
-                let seq = 1_000 + self.w.next;
+                self.told += 1;
+                let seq = 1_000 + self.told;
                 for s in self.w.seats.iter_mut().filter(|s| s.up && s.name != from) {
                     let e = molt_core::EventEnvelope { prev_seq: 0, seq, ..e.clone() };
                     s.st.cmd_net_delivered(from.clone(), e, None).expect("acks");

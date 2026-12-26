@@ -106,7 +106,11 @@ impl Play {
         let st = &mut self.t.w.seats[i].st;
         st.ext_tick(now);
         st.ext_beat::<Bots>(now);
-        // no store of a play is set back: there is nothing to compare
+        // no store of a play is set back: there is nothing to compare, and the
+        // next beat looks at everything
+        let o = self.t.open(ABC[i]);
+        (o.level, o.met, o.swept_at) = (true, true, 0);
+        self.t.w.seats[i].st.ext_beat::<Bots>(now);
         let o = self.t.open(ABC[i]);
         (o.level, o.met) = (true, true);
     }

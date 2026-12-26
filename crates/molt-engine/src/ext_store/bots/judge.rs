@@ -12,7 +12,7 @@ use molt_storage::identity_sign;
 
 use super::super::consulate::{CARDLESS_SECS, LATE_SECS};
 use super::ground::Facts;
-use super::{delivery_of, hash_of, intakes, is_off, kind_of, marks, reports, whose, Bots, End, Kind, Life, Proof};
+use super::{delivery_of, drafts, hash_of, intakes, is_off, kind_of, marks, reports, whose, Bots, End, Kind, Life, Proof};
 use crate::ext_store::shelf::{Slot, StoreRecord, Tomb};
 use crate::ext_store::Open;
 use crate::State;
@@ -294,13 +294,19 @@ impl State {
             return;
         }
         let more = names != named;
+        let sure = o.met || drafts(&recs).next().is_none();
+        if !sure && !more {
+            // it would pass by a later one of its own at the others; what its
+            // list names holds whatever they have
+            return;
+        }
         let mut mark = Mark {
             request: hex::encode(id),
             by: f.me.clone(),
             n: old.map_or(0, |m| m.n),
             stored: true,
             ack: false,
-            closed: e.life.closed.filter(|_| synced && e.life.told),
+            closed: e.life.closed.filter(|_| synced && sure && e.life.told),
             released: names,
             sig: old.map(|m| m.sig.clone()).unwrap_or_default(),
         };

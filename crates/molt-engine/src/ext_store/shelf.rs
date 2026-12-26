@@ -111,7 +111,7 @@ pub(crate) enum Room {
     Text,
     /// All of the other part.
     Vital,
-    /// None is asked for: a small one, and one per seat.
+    /// None is asked for, and nobody pays: a small one, and one per seat.
     Free,
 }
 
@@ -161,6 +161,11 @@ fn under<'a, V>(map: &'a BTreeMap<Hash, V>, half: &[u8; 16]) -> Option<(&'a Hash
 
 pub(crate) fn len64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Whether nobody pays for `rec`, nor for the root it is alone in.
+fn is_free<R: StoreRecord>(rec: &R) -> bool {
+    rec.room("") == Room::Free
 }
 
 pub(crate) fn json_len<T: Serialize>(v: &T) -> u64 {
@@ -486,7 +491,7 @@ where
                 continue;
             }
             let id = hash_of(&root.id);
-            let base = Load { roots: 1, disk: 0, index: root.reserve };
+            let base = if root.records.iter().any(|r| is_free(&r.rec)) { Load::default() } else { Load { roots: 1, disk: 0, index: root.reserve } };
             s.pay(&root.owner, &root.group, base);
             s.roots.insert(id, RootEntry {
                 owner: root.owner,
@@ -639,6 +644,9 @@ where
     }
 
     fn cost(rec: &R, file: Option<u64>) -> Load {
+        if is_free(rec) {
+            return Load::default();
+        }
         let index = json_len(rec) + ENTRY_COST + rec.beside();
         let index = if file.is_none() { index.saturating_sub(rec.prepaid()) } else { index + FILE_COST };
         Load { roots: 0, disk: file.unwrap_or(0), index }
@@ -801,7 +809,7 @@ where
     pub(crate) fn open_paid(&mut self, rec: R, owner: &str, group: &str, small: u64, local: bool) -> Result<Hash, Full> {
         let id = rec.root();
         let own = ROOT_COST + json_len(&owner) + json_len(&group) + X::LONGEST;
-        let base = Load { roots: 1, disk: 0, index: own + small };
+        let base = if is_free(&rec) { Load::default() } else { Load { roots: 1, disk: 0, index: own + small } };
         self.fits(owner, group, base.plus(Self::cost_of(&rec)), local, rec.room(owner))?;
         self.pay(owner, group, base);
         self.roots.insert(id, RootEntry {

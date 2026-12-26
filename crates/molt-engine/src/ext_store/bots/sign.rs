@@ -22,8 +22,8 @@ pub(crate) enum On<'a> {
 }
 
 impl State {
-    fn bots_synced(&self) -> Result<(&Open<Bots>, Facts), ConsulateRefusal> {
-        let o = self.bots_open().filter(|o| o.shelf.meta.synced).ok_or(ConsulateRefusal::StoreBehind)?;
+    fn bots_current(&self) -> Result<(&Open<Bots>, Facts), ConsulateRefusal> {
+        let o = self.bots_open().filter(|o| o.is_current()).ok_or(ConsulateRefusal::StoreBehind)?;
         let new = u64::from(consulate::settings_of(&self.chain.consulate.group).retention_secs);
         let retention = o.shelf.meta.retention.map_or(new, |r| new.max(r.into()));
         Ok((o, self.bots_facts(retention, Default::default(), self.presence_now())))
@@ -32,7 +32,7 @@ impl State {
     /// Why this seat signs nothing now that ends event `event`. What the store
     /// holds as closed, or not at all, stays closed.
     pub(crate) fn bots_event_blocker(&self, event: &str, on: &On) -> Option<ConsulateRefusal> {
-        match self.bots_synced() {
+        match self.bots_current() {
             Ok((o, f)) => self.event_blocker(o, &f, event, on),
             Err(why) => Some(why),
         }
@@ -67,7 +67,7 @@ impl State {
 
     /// The same of a reply.
     pub(crate) fn bots_reply_blocker(&self, r: &Reply) -> Option<ConsulateRefusal> {
-        let (o, f) = match self.bots_synced() {
+        let (o, f) = match self.bots_current() {
             Ok(found) => found,
             Err(why) => return Some(why),
         };

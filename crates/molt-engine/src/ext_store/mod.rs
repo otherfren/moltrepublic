@@ -280,6 +280,12 @@ impl<B: Rules> Open<B> {
         new || self.unsure.contains(id) && self.sync.listers().any(|m| self.sync.is_fetching(m, id))
     }
 
+    /// Whether the members may go by it: it caught up once, or was compared in
+    /// this run, which one seat away for good cannot prevent.
+    pub(crate) fn is_current(&self) -> bool {
+        self.shelf.meta.synced || self.met
+    }
+
     /// Notes them; `true`: one of before came or was given up.
     pub(crate) fn note_fetching(&mut self) -> bool {
         let Self { looked, unsure, sync, .. } = self;
@@ -1272,7 +1278,7 @@ impl State {
             Verdict::Took => {
                 o.sync.took(self.ext_clock());
                 o.changed = true;
-                if news && o.shelf.meta.synced {
+                if news && o.is_current() {
                     o.news.insert(w.root);
                 }
                 if opens {
