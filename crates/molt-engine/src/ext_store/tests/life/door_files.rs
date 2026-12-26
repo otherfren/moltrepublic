@@ -2,7 +2,7 @@
 
 //! Files at the client's door.
 
-use molt_core::ext_store::{message_id, ExtFile, EXT_FILES_CAP, FILES_MAX};
+use molt_core::ext_store::{message_id, ExtFile, FileState, EXT_FILES_CAP, FILES_MAX};
 use molt_storage::ext_blobs::BlobWriter;
 
 use super::super::files::{bytes, file};
@@ -373,20 +373,44 @@ fn what_no_request_names_has_little_room() {
     let key = w.own_key();
     w.bring("a", &bytes(200_000, 1)).expect("the first");
     let code_of = |r: Result<Coming, ExternalError>| r.err().map(|e| e.code);
-    assert_eq!(code_of(w.begin(&key, "a", 1)), Some(Code::NoRoom), "over the key's eighth");
+    assert_eq!(w.bring("a", &bytes(1, 9)).expect_err("over the key's eighth").code, Code::NoRoom);
     w.request_call("a", ask_with("one", None, vec![file("x", &bytes(200_000, 1))]));
     w.run(1);
     w.bring("a", &bytes(60_000, 2)).expect("the first is named");
     w.bring("a", &bytes(40_000, 3)).expect("an eighth");
+    assert_eq!(w.bring("a", &bytes(1, 9)).expect_err("a new one").code, Code::NoRoom);
+    w.bring("a", &bytes(40_000, 3)).expect("one that is here");
+    // which one it is shows at its end, so only one of them at a time
+    let one = w.begin(&key, "a", 60_000).expect("it may be here");
     assert_eq!(code_of(w.begin(&key, "a", 1)), Some(Code::NoRoom));
+    w.end(&key, "a", one, &bytes(60_000, 2)).expect("it is");
     let mut coming = Vec::new();
     for n in 0..7 {
         let other = w.foreign();
         coming.push(w.begin(&other, "a", 100_000).unwrap_or_else(|e| panic!("{n}: {e:?}")));
     }
     let last = w.foreign();
-    assert_eq!(code_of(w.begin(&last, "a", 1)), Some(Code::NoRoom), "over the quarter of all");
+    assert_eq!(w.bring_as(&last, "a", &bytes(1, 9)).expect_err("over the quarter of all").code, Code::NoRoom);
     w.upload("a", true, &bytes(300_000, 4)).expect("members are not in it");
+}
+
+/// The end of an upload gives room back; who waits for it gets it then.
+#[test]
+fn room_an_upload_gives_back_is_used() {
+    let mut w = World::at_the_door(300_000);
+    w.st("a").session.settings.external_files_bytes = 400_000;
+    let (key, b, more) = (w.own_key(), bytes(40_000, 1), bytes(30_000, 2));
+    w.bring("a", &b).expect("taken");
+    w.request_call("a", ask_with("one", None, vec![file("x", &b)]));
+    w.run(3);
+    let again = w.begin(&key, "a", 40_000).expect("room");
+    let late = w.submit_files("b", "two", &[("y", &more)]);
+    w.run(4);
+    let state = |w: &mut World| w.views("a", &late)[0].state;
+    assert_eq!(state(&mut w), FileState::NoRoom);
+    w.end(&key, "a", again, &b).expect("here already");
+    w.run(2);
+    assert_eq!(state(&mut w), FileState::UnderWay);
 }
 
 /// With its key goes what a client left here unnamed.

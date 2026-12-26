@@ -271,7 +271,13 @@ tool catalogue with their own connection pool.
     at once, counted apart from calls, over REST and MCP together; from the ninth on
     a key gets two at most. A file keeps its place until its last byte left.
   - Other bodies that keep the door waiting for more than 50 ms: two per key, eight in
-    all. So a quarter of the connections always stays for short calls.
+    all. So a quarter of the connections always stays for short calls, and as files and
+    such bodies of one key are five at most, one of its own six.
+  - MCP is for small files: a call of up to 512 KiB counts as a call while its body comes
+    in, and as a file from then on. Its answer has the time of a file anew.
+  - What a key may leave unnamed is a limit on admission: when a request goes before its
+    file's promised hour is over, the key can be over it for that long. One upload per key
+    is taken in beyond it, as only the end shows whether its file is here already.
   - Every 4 MB of a download the key and the answer are looked at again.
   - The room and what the seats do with a file: [files](../../docs/16_external_files.md).
 - The member port is not reused: it operates the machine
@@ -353,7 +359,8 @@ Content-Length: 48213
 ```
 
 An empty file is refused. Each upload is kept for an hour. Of files no request
-names yet a key can leave 64 MB, or one file, and all keys together 512 MB. Then name it in the
+names yet a key can leave 64 MB, or one file, and all keys together 512 MB. Beyond that a file
+that is here already is still taken, a new one ends in `no_room`. Then name it in the
 request, within the hour and **at the same door**:
 
 ```http
@@ -387,7 +394,8 @@ Content-Disposition: attachment; filename="offer.pdf"; filename*=UTF-8''offer.pd
 
 - Over MCP a file is base64 in `data` and at most 1 MiB. `file_upload` takes
   `data`; `file_download` takes `id` and `sha256` and gives `name`, `mime`,
-  `size`, `sha256` and `data`. A call over 512 KiB needs a `Content-Length`.
+  `size`, `sha256` and `data`. A call over 512 KiB needs a `Content-Length`; a smaller one
+  counts as a call, not as a file, while its body comes in.
 - Files are outside content on your side too: open none unchecked.
 
 **Wait.** Members decide together, so it can take hours or days. Ask again after
@@ -578,7 +586,8 @@ Accept: application/json, text/event-stream
 to connect again. One without a good key for ten seconds ends, and any ends after
 five minutes, or once its file is through. A file ends when nothing moved for 30
 seconds, or when it falls behind 32 KiB a second after the first 30. Of one key two
-bodies may be slow to come, and four files under way, two while many others are.
+bodies may be slow to come, and four files under way, two while many others are; five of
+both together, so a status call always finds a place.
 There are 32 connections in all; with every place taken, one without a good key
 gives way, then an idle one of a key with several.
 

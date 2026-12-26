@@ -67,6 +67,12 @@ impl Pace {
         Self { since: now, last: now, moved: 0, body: times.body, slowest: times.slowest.max(1) }
     }
 
+    /// The same time anew.
+    fn again(&mut self) {
+        let now = Instant::now();
+        (self.since, self.last, self.moved) = (now, now, 0);
+    }
+
     pub(super) fn moved(&mut self, bytes: usize) {
         self.moved = self.moved.saturating_add(len64(bytes));
         self.last = Instant::now();
@@ -81,7 +87,7 @@ impl Pace {
 /// A file on its way.
 struct Load {
     pace: Pace,
-    /// What an answer after the file gets beside.
+    /// What the call beside the file gets until it has its answer.
     spare: Duration,
     /// Its body is done; the socket may still hold its end.
     over: bool,
@@ -227,9 +233,15 @@ impl Conn {
         let keep = self.with(|e| {
             let (asked, strange) = (e.phase == Phase::Asked, !e.good && all.strange(e));
             e.phase = if strange { Phase::Idle } else { Phase::Answered };
+            // its call is over: the answer has the time of a file, no more
+            if let Some(l) = e.carries.as_mut().filter(|l| l.over) {
+                l.pace.again();
+                l.spare = Duration::ZERO;
+            }
             !(asked && strange)
         });
         self.0.moved.notify_one();
+        self.0.carried.notify_one();
         keep.unwrap_or(false)
     }
 

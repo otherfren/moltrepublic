@@ -52,6 +52,9 @@ const MCP_BODY_MAX: usize = BODY_MAX + tools::FILE_MAX.div_ceil(3) * 4;
 /// quarter of the connections to calls that come whole.
 const SLOW_BODIES: usize = 8;
 const SLOW_BODIES_PER_KEY: usize = 2;
+/// Files and slow bodies of a key together: one of its connections stays for a
+/// short call.
+const LONG_PER_KEY: usize = conns::CONNECTIONS_PER_KEY - 1;
 /// A header value longer than this holds no key.
 const KEY_MAX: usize = 256;
 
@@ -257,6 +260,7 @@ impl Acceptor {
             ask,
             calls: Arc::default(),
             files: Arc::default(),
+            long: Arc::default(),
             slow: Arc::default(),
             throttle: Arc::new(LogThrottle::default()),
             times,
@@ -296,6 +300,8 @@ struct Calls(Mutex<HashMap<String, usize>>);
 struct Slot {
     calls: Arc<Calls>,
     key: String,
+    /// Its place among [`LONG_PER_KEY`].
+    _long: Option<Box<Slot>>,
 }
 
 impl Calls {
@@ -308,7 +314,7 @@ impl Calls {
             return None;
         }
         *all.entry(key.to_string()).or_default() += 1;
-        Some(Slot { calls: self.clone(), key: key.to_string() })
+        Some(Slot { calls: self.clone(), key: key.to_string(), _long: None })
     }
 }
 
@@ -346,6 +352,7 @@ struct Face {
     files: Arc<Calls>,
     /// See [`SLOW_BODIES`].
     slow: Arc<Calls>,
+    long: Arc<Calls>,
     throttle: Arc<LogThrottle>,
     times: Times,
 }
@@ -478,7 +485,14 @@ impl Face {
 
     fn file_slot(&self, key: &str) -> Result<Slot, ExternalError> {
         let each = |taken| if taken >= files::FILES_MANY { files::FILES_THEN } else { files::FILES_PER_KEY };
-        self.files.take(key, each, files::FILES_AT_ONCE).ok_or(Code::Busy.into())
+        self.long_slot(&self.files, key, each, files::FILES_AT_ONCE)
+    }
+
+    fn long_slot(&self, of: &Arc<Calls>, key: &str, each: impl Fn(usize) -> usize, most: usize) -> Result<Slot, ExternalError> {
+        let long = self.long.take(key, |_| LONG_PER_KEY, usize::MAX).ok_or(Code::Busy)?;
+        let mut slot = of.take(key, each, most).ok_or(Code::Busy)?;
+        slot._long = Some(Box::new(long));
+        Ok(slot)
     }
 
     fn route(&self, head: &Parts) -> Result<Route, Miss> {
@@ -512,7 +526,7 @@ impl Face {
         let all = match tokio::time::timeout(self.times.quiet, all.as_mut()).await {
             Ok(all) => all,
             Err(_) => {
-                let _slot = self.slow.take(id, |_| SLOW_BODIES_PER_KEY, SLOW_BODIES).ok_or(Code::Busy)?;
+                let _slot = self.long_slot(&self.slow, id, |_| SLOW_BODIES_PER_KEY, SLOW_BODIES)?;
                 all.await
             }
         };

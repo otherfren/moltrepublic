@@ -722,6 +722,9 @@ impl State {
     }
 
     fn not_stored(why: &NotPut) -> ExternalError {
+        if matches!(why, NotPut::Full("files")) {
+            return Code::NoRoom.into();
+        }
         tracing::warn!(reason = ?why, "consulate_file=not_stored");
         Code::Busy.into()
     }

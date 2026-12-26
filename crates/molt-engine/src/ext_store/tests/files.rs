@@ -104,7 +104,7 @@ impl World {
         self.mark(name, id, by).map(|m| m.stored)
     }
 
-    fn views(&mut self, name: &str, id: &str) -> Vec<FileView> {
+    pub(super) fn views(&mut self, name: &str, id: &str) -> Vec<FileView> {
         match self.st(name).handle(Command::ConsulateRead { id: id.to_string() }).expect("read") {
             Reply::ConsulateItem(v) => v.row.external.expect("a request").files,
             other => panic!("{other:?}"),
@@ -571,4 +571,19 @@ fn a_file_that_comes_in_during_a_look_stays() {
     w.run(4);
     assert_eq!(w.stored("a", &id, "b"), Some(true));
     assert_eq!(w.files("b").wanted().len(), 0);
+}
+
+/// Files go off the actor: one that is accepted under the same name before its
+/// turn stays.
+#[test]
+fn a_file_wanted_again_is_not_removed() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    w.submit_files("a", "one", &[("x", b"x"), ("y", b"y")]);
+    let blobs = w.files("a").blobs.clone();
+    let names: Vec<String> = blobs.list().expect("list").into_keys().collect();
+    let leaving = crate::ext_store::files::Leaving::default();
+    leaving.names().extend(names.clone());
+    leaving.stays(&names[1]);
+    leaving.remove(&blobs);
+    assert_eq!(blobs.list().expect("list").into_keys().collect::<Vec<_>>(), names[1..]);
 }

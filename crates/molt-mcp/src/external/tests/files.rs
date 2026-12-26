@@ -448,7 +448,7 @@ async fn there_is_always_a_place_for_a_short_call() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
-    for key in 8..28 {
+    for key in 0..28 {
         let all = tokio::time::timeout(Duration::from_secs(3), raw(at, queue_of(key).as_bytes(), false)).await.expect("in time");
         assert_eq!(got(&all).status, 200, "{key}");
     }
@@ -548,4 +548,30 @@ async fn a_file_keeps_its_place_until_it_is_out() {
     c.overdue().await;
     c.flushed();
     assert!(!c.carries() && files.take("k", |_| 1, 1).is_some());
+}
+
+/// The answer after a file has the time of one, whatever its call was given.
+#[tokio::test]
+async fn an_answer_that_stands_still_ends() {
+    let conns = Conns::new(Duration::from_secs(10), Duration::from_millis(50));
+    let files: Arc<Calls> = Arc::default();
+    let mut held = None;
+    conns.open(|c| {
+        held = Some(c);
+        tokio::spawn(async {}).abort_handle()
+    });
+    let c = held.expect("a connection");
+    c.asked();
+    assert!(c.good("k"));
+    let pace = super::conns::Pace::new(&Times { body: Duration::from_millis(200), ..QUICK });
+    let on = c.carry(pace, Duration::from_secs(60), files.take("k", |_| 1, 1).expect("a place"));
+    let watch = tokio::spawn({
+        let c = c.clone();
+        async move { c.overdue().await }
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!watch.is_finished(), "its call has longer");
+    drop(on);
+    c.answered();
+    tokio::time::timeout(Duration::from_secs(2), watch).await.expect("in time").expect("over");
 }

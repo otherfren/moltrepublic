@@ -7,7 +7,7 @@
 mod common;
 
 use common::{approve, consulate, door, eventually, http, size_limit, upload};
-use molt_core::ext_store::Role;
+use molt_core::ext_store::{FileState, Role};
 use molt_core::{Command, Reply};
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};
@@ -96,27 +96,23 @@ async fn a_request_takes_its_file_along() {
         { "name": "a.bin", "mime": "application/pdf", "size": 100_000, "sha256": brought["sha256"] }] })
     .to_string();
     assert_eq!(http(at_b, &key, "POST", "/v1/requests", &body).await.1["error"], "file_missing", "it is at the other door");
+    // b has no room for the file yet
+    let room = |bytes: u64| Command::PatchSettings { patch: json!({ "external_files_bytes": bytes }) };
+    b.execute(room(1)).await.expect("no room");
     let (status, taken) = http(at_a, &key, "POST", "/v1/requests", &body).await;
     assert_eq!(status, 201, "{taken}");
     assert_eq!(taken["intake"], "stored");
     let id = taken["id"].as_str().expect("an id").to_string();
-    let here = || async {
-        let Ok(Reply::ConsulateItem(v)) = b.execute(Command::ConsulateRead { id: id.clone() }).await else { return false };
-        v.row.external.is_some_and(|e| e.files.first().is_some_and(|f| f.state == molt_core::ext_store::FileState::Here))
+    let state = || async {
+        let Ok(Reply::ConsulateItem(v)) = b.execute(Command::ConsulateRead { id: id.clone() }).await else { return None };
+        v.row.external.and_then(|e| e.files.first().map(|f| f.state))
     };
-    eventually("the file at b", || async {
-        // the request comes first: without its file b does not count
-        let (status, again) = http(at_b, &key, "POST", "/v1/requests", &body).await;
-        let here = here().await;
-        if status == 200 {
-            assert_eq!(again["id"].as_str(), Some(id.as_str()));
-            assert!(here || again["intake"] == "stored", "{again}");
-        } else {
-            assert_eq!(again["error"], "file_missing");
-        }
-        here
-    })
-    .await;
+    // the request comes first: b takes it again, and counts itself once it has the file
+    eventually("the request at b", || async { state().await == Some(FileState::NoRoom) }).await;
+    let (status, again) = http(at_b, &key, "POST", "/v1/requests", &body).await;
+    assert_eq!((status, again["id"].as_str(), &again["intake"]), (200, Some(id.as_str()), &json!("stored")));
+    b.execute(room(2_000_000_000)).await.expect("room");
+    eventually("the file at b", || async { state().await == Some(FileState::Here) }).await;
     for at in [at_a, at_b] {
         eventually("two hold it", || async { http(at, &key, "POST", "/v1/requests", &body).await.1["intake"] == "replicated" }).await;
     }

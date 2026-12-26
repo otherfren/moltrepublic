@@ -5,6 +5,7 @@
 //! all of its files or counts as not held.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::ext_store::{clean_file_name, files_bytes, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
 use molt_core::MessageId;
@@ -171,6 +172,36 @@ struct Upload {
     lease: Lease,
     /// Whose place on the disk it takes now.
     settles: Option<FileId>,
+    /// Over what files without a record may take: only one that is here
+    /// already passes.
+    provisional: bool,
+}
+
+/// Files that are to go, by name. Another thread removes them, and none that
+/// is wanted again meanwhile.
+#[derive(Clone, Default)]
+pub(super) struct Leaving(Arc<Mutex<BTreeSet<String>>>);
+
+impl Leaving {
+    pub(super) fn names(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn stays(&self, name: &str) {
+        self.names().remove(name);
+    }
+
+    pub(super) fn remove(&self, blobs: &ExtBlobs) {
+        loop {
+            let mut names = self.names();
+            let Some(name) = names.pop_first() else { return };
+            // under the lock: whoever wants the name waits for this one file
+            if let Err(e) = blobs.remove(&name) {
+                // the next look finds it again
+                tracing::warn!(error = %e, "store_file=left");
+            }
+        }
+    }
 }
 
 /// A whole file on the disk; opening it is not the actor's work.
@@ -218,6 +249,7 @@ pub(crate) struct FileBook {
     by_root: BTreeMap<Hash, BTreeSet<Hash>>,
     uploads: BTreeMap<u64, Upload>,
     next: u64,
+    leaving: Leaving,
     /// The disk as last looked at.
     found: Found,
     looked_at: Option<u64>,
@@ -256,6 +288,7 @@ impl FileBook {
             by_root: BTreeMap::new(),
             uploads: BTreeMap::new(),
             next: 0,
+            leaving: Leaving::default(),
             found: BTreeMap::new(),
             looked_at: None,
             looking: None,
@@ -295,7 +328,7 @@ impl FileBook {
     fn fits_unnamed(&self, group: &str, size: u64, room: Room) -> bool {
         let files = self.files.iter().filter(|(id, f)| !id.ours && f.recs.is_empty() && f.staged.is_some());
         let files = files.map(|(id, _)| (id.group.as_str(), id.cost()));
-        let coming = self.uploads.values().filter(|u| !u.ours).map(|u| (u.group.as_str(), u.size.max(COST_MIN)));
+        let coming = self.uploads.values().filter(|u| !u.ours && !u.provisional).map(|u| (u.group.as_str(), u.size.max(COST_MIN)));
         let (mut all, mut own) = (size.max(COST_MIN), 0u64);
         for (g, n) in files.chain(coming) {
             all = all.saturating_add(n);
@@ -315,27 +348,30 @@ impl FileBook {
     /// Room for a file that comes in; a tenth stays free, so that the other
     /// seats have room for what this one takes.
     fn begin(&mut self, group: &str, ours: bool, size: u64, room: Room, now: u64) -> Result<(u64, ExtBlobs), NotPut> {
+        self.end_uploads(now);
         if self.uploads.values().filter(|u| u.ours == ours && u.group == group).count() >= UPLOADS_MAX {
             return Err(NotPut::Full("uploads"));
         }
-        if !self.fits(ours, group, size, Room { most: room.most - room.most / 10, ..room }) || !(ours || self.fits_unnamed(group, size, room)) {
+        let provisional = !ours && !self.fits_unnamed(group, size, room);
+        let another = || self.uploads.values().any(|u| u.provisional && u.group == group);
+        if !self.fits(ours, group, size, Room { most: room.most - room.most / 10, ..room }) || (provisional && another()) {
             return Err(NotPut::Full("files"));
         }
         self.next += 1;
         let lease = Lease::default();
         let blobs = self.blobs.leased(&lease);
-        let upload = Upload { group: group.to_string(), ours, size, until: now.saturating_add(STAGED_SECS), lease, settles: None };
+        let upload = Upload { group: group.to_string(), ours, size, until: now.saturating_add(STAGED_SECS), lease, settles: None, provisional };
         self.uploads.insert(self.next, upload);
         Ok((self.next, blobs))
     }
 
     /// The file of `ticket` is in, or will not come.
-    fn staged(&mut self, ticket: u64, blob: Option<StagedBlob>, now: u64) -> Result<FileId, NotPut> {
+    fn staged(&mut self, ticket: u64, blob: Option<StagedBlob>, room: Room, now: u64) -> Result<FileId, NotPut> {
         let Some(blob) = blob else {
             self.give_up(ticket, now)?;
             return Err(NotPut::Refused("no file"));
         };
-        let scope = match self.place(ticket, &blob, now)? {
+        let scope = match self.place(ticket, &blob, room, now)? {
             Placed::Here(id) => return Ok(id),
             Placed::At(scope) => scope,
         };
@@ -359,7 +395,7 @@ impl FileBook {
     }
 
     /// Where the file of `ticket` belongs, its bytes being here.
-    fn place(&mut self, ticket: u64, blob: &StagedBlob, now: u64) -> Result<Placed, NotPut> {
+    fn place(&mut self, ticket: u64, blob: &StagedBlob, room: Room, now: u64) -> Result<Placed, NotPut> {
         let up = self.under_way(ticket, now)?;
         if up.settles.is_some() {
             return Err(NotPut::Refused("upload over"));
@@ -368,14 +404,22 @@ impl FileBook {
             self.give_up(ticket, now)?;
             return Err(NotPut::Refused("no file"));
         }
+        let provisional = up.provisional;
         let id = FileId { group: up.group.clone(), ours: up.ours, sha256: blob.sha256.clone(), size: blob.size };
         let scope = FileId::scope(&id.group, id.ours);
         if self.is_here(&id) {
             self.uploads.remove(&ticket);
+            self.retry = true;
             self.stage(&id, now);
             return Ok(Placed::Here(id));
         }
-        self.under_way(ticket, now)?.settles = Some(id);
+        if provisional && !self.fits_unnamed(&id.group, id.size, room) {
+            self.give_up(ticket, now)?;
+            return Err(NotPut::Full("files"));
+        }
+        self.leaving.stays(&id.name(&self.blobs));
+        let up = self.under_way(ticket, now)?;
+        (up.settles, up.provisional) = (Some(id), false);
         Ok(Placed::At(scope))
     }
 
@@ -383,6 +427,7 @@ impl FileBook {
     fn kept(&mut self, ticket: u64, now: u64) -> Result<FileId, NotPut> {
         let id = self.under_way(ticket, now)?.settles.clone().ok_or(NotPut::Refused("no file"))?;
         self.uploads.remove(&ticket);
+        self.retry = true;
         if !self.files.contains_key(&id) {
             self.files.insert(id.clone(), One::new(id.name(&self.blobs), false));
         }
@@ -433,19 +478,20 @@ impl FileBook {
             stays
         });
         self.retry |= self.uploads.len() != before;
-        for id in left {
-            if !self.files.contains_key(&id) && !self.settles(&id) {
-                self.unlink(&id.name(&self.blobs));
-            }
-        }
+        left.retain(|id| !self.files.contains_key(id) && !self.settles(id));
+        self.unlink(left.iter().map(|id| id.name(&self.blobs)).collect());
     }
 
-    fn unlink(&mut self, name: &str) {
-        match self.blobs.remove(name) {
-            Ok(()) => drop(self.found.remove(name)),
-            // the next look finds it again
-            Err(e) => tracing::warn!(error = %e, "store_file=left"),
+    fn unlink(&mut self, names: Vec<String>) {
+        if names.is_empty() {
+            return;
         }
+        for name in &names {
+            self.found.remove(name);
+        }
+        self.leaving.names().extend(names);
+        let (leaving, blobs) = (self.leaving.clone(), self.blobs.clone());
+        drop(off_actor(move || leaving.remove(&blobs)));
     }
 
     /// Whether the last look found `id` as `name` whole.
@@ -481,6 +527,7 @@ impl FileBook {
             for id in &named.files {
                 if !self.files.contains_key(id) {
                     let name = id.name(&self.blobs);
+                    self.leaving.stays(&name);
                     let whole = self.was_found(&name, id);
                     self.files.insert(id.clone(), One::new(name, whole));
                 }
@@ -540,11 +587,9 @@ impl FileBook {
         }
         let over = self.files.iter().filter(|(id, f)| f.recs.is_empty() && f.staged.is_none() && !self.settles(id));
         let over: Vec<FileId> = over.map(|(id, _)| id.clone()).collect();
-        for id in over {
-            let Some(f) = self.files.remove(&id) else { continue };
-            self.retry = true;
-            self.unlink(&f.name);
-        }
+        let over: Vec<String> = over.iter().filter_map(|id| self.files.remove(id)).map(|f| f.name).collect();
+        self.retry |= !over.is_empty();
+        self.unlink(over);
     }
 
     /// Begins to look at the disk.
@@ -673,9 +718,7 @@ impl FileBook {
         }
         let some = self.orphans.split_off(self.orphans.len().saturating_sub(SWEEP_FILES));
         let known = self.names();
-        for name in some.iter().filter(|n| !known.contains(*n)) {
-            self.unlink(name);
-        }
+        self.unlink(some.into_iter().filter(|n| !known.contains(n)).collect());
     }
 
     /// So many pieces of the file `name` are here. The roots it completes when
@@ -908,15 +951,15 @@ impl State {
     /// # Errors
     /// The ticket is over, or the disk fails.
     pub(crate) fn ext_file_staged<B: Rules>(&mut self, ticket: u64, blob: Option<StagedBlob>) -> Result<FileId, NotPut> {
-        let clock = self.ext_clock();
-        self.with_files::<B, _>(|book| book.staged(ticket, blob, clock))
+        let (clock, room) = (self.ext_clock(), self.files_room(B::BOOK));
+        self.with_files::<B, _>(|book| book.staged(ticket, blob, room, clock))
     }
 
     /// The first half of [`Self::ext_file_staged`], for who keeps the file off
     /// the actor; [`Self::ext_file_kept`] is the other.
     pub(crate) fn ext_file_place<B: Rules>(&mut self, ticket: u64, blob: &StagedBlob) -> Result<Placed, NotPut> {
-        let clock = self.ext_clock();
-        self.with_files::<B, _>(|book| book.place(ticket, blob, clock))
+        let (clock, room) = (self.ext_clock(), self.files_room(B::BOOK));
+        self.with_files::<B, _>(|book| book.place(ticket, blob, room, clock))
     }
 
     pub(crate) fn ext_file_kept<B: Rules>(&mut self, ticket: u64) -> Result<FileId, NotPut> {
