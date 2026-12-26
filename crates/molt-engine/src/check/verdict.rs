@@ -78,6 +78,8 @@ pub(crate) struct Checks {
     pub(super) held_votes: BTreeSet<u64>,
     /// When the shares' origins were last noted.
     pub(crate) shares_at: u64,
+    /// When the votes that may quote a gone text were last looked through.
+    pub(crate) quoting_at: u64,
     /// Nothing is kept of a text that is gone.
     pub(crate) pruned: bool,
     /// The workspace is closing: nobody is woken.
@@ -95,6 +97,7 @@ impl Checks {
         self.held_votes.clear();
         self.file = Keeper::default();
         self.shares_at = 0;
+        self.quoting_at = 0;
         self.pruned = false;
         self.runner.reset_workspace();
     }
@@ -226,7 +229,7 @@ impl State {
     }
 
     /// Every store the republic has is there and holds what the others do.
-    fn stores_settled(&self) -> bool {
+    pub(super) fn stores_settled(&self) -> bool {
         let (consulate, diplomacy) = (self.consulate_enabled(), self.diplomacy_enabled());
         let dip = || self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced);
         (consulate || diplomacy) && (!consulate || self.ext_caught_up().is_some()) && (!diplomacy || dip())

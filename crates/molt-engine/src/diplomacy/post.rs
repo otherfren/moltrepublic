@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use molt_core::diplomacy::{DiplomacyRefusal, ModeValue, Said, Statement, RELAYS_MAX};
-use molt_core::ext_store::{DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side};
+use molt_core::ext_store::{Book, DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side};
 use molt_core::vault::SecretBytes;
 use molt_core::{put_bytes, Command, MoltError, Reply};
 use molt_daokey::rand_core::SeedableRng;
@@ -415,6 +415,7 @@ impl State {
             };
             return;
         }
+        self.note_held(Book::Diplomacy);
         self.dip_draw(now);
         self.dip_count();
         self.dip_stop(now);

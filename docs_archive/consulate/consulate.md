@@ -617,10 +617,24 @@ and day's count serve both stores.
   It is about clients' texts alone: it says nothing of partners, and no word on
   a partner's text changes it.
 - **Votes on a client.** What is said of a vote to set or revoke an API key is
-  read once every request held of that client passed. When a text goes without
-  having passed, the votes there were then on its client or partner stay
-  withheld; later ones do not. Votes on the switch, the settings, our own key
-  and our own card carry nobody's text.
+  read once every request held of that client passed. Votes on the switch, the
+  settings, our own key and our own card carry nobody's text.
+- **What went without having passed** (`engine/check/held.rs`): a request, a
+  message, a card with or without a successor, a name voted down or replaced. The
+  votes there were then on its client or partner stay withheld (`quoting`); later
+  ones do not.
+  - The checks file lists each held text that has not passed, and whose it is. No
+    record is deleted before that is on the disk: if it cannot be written, the
+    deletion waits. A listed text that is missing withholds at once, so a stop in
+    between opens nothing.
+  - Nothing is concluded while a store catches up.
+  - A noted vote is let go of when it is decided, no message of its discussion is
+    held and no file shared there, and it was noted longer ago than chat is kept
+    on the disk. So there are never more than votes this seat knows of.
+  - A file too large for its 8 MiB keeps every verdict: first the places of
+    shared files are left out (such a file is withheld), then the list (nothing
+    is deleted meanwhile). After an unreadable file every vote on a client or
+    partner there was stays withheld.
 - **Partners** (`engine/diplomacy/check.rs`). Their texts are each message, and
   the name, description and relays of each card (id `molt-check-partner-words-v1`
   over key, name, description and relays). The name we voted on for a partner counts as such a
@@ -638,13 +652,12 @@ and day's count serve both stores.
     separation, deletion) is read once every text held of it passed, its cards
     under older and newer keys too;
   - `external` wakes for a message, a new partner's request or a vote on either
-    only once the text passed. A message a member opened before that counts as
-    news for the agent until an agent reads it.
+    only once the text passed. A message a member opened counts as
+    news for the agent until an agent reads it, whichever came first.
   A message is checked while its partner is a contact and Diplomacy is not off.
   An open vote on a partner's name carries that name's own state and `check_id`,
   on the card in the window and over MCP.
-  If a card changed before its old words passed, the discussion of that partner's
-  votes stays withheld, also under a new key of it: it may quote them. A DAO
+  The checker gets the cards under older and newer keys too, for the same client. A DAO
   that ever had a DAO key treats unknown cards and files of unknown origin as
   one that ever had an API key does.
 - **Test:** `test_check` runs a command once with an invented sample, after the

@@ -44,6 +44,10 @@ impl Origin {
         Self { channel, passed, partners: true }
     }
 
+    pub(super) fn channel(&self) -> Option<&ChannelRef> {
+        self.channel.as_ref()
+    }
+
     fn free() -> Self {
         Self::new(None, false)
     }
