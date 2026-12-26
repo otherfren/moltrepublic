@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Model, ModelRc};
 use crate::app::Ctx;
 use crate::consulate::compare::Compared;
 use crate::consulate::versions::Comparison;
-use crate::consulate::keys::{entry_lines, vault_name, KeyQuery, KEY_PAGE};
+use crate::consulate::keys::{entry_lines, KeyQuery, KEY_PAGE};
 use crate::consulate::{
     pick_of, Empty, Place, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
     ConsulateUi, Failed, Secret, ToVault, Views,
@@ -144,7 +144,7 @@ fn render_dialogs(g: &Consulate<'_>) {
         g.set_secret_label(s.map(|s| s.label.as_str()).unwrap_or_default().into());
         g.set_secret(s.map(|s| s.secret.0.as_str()).unwrap_or_default().into());
         let to = s.filter(|_| st.key_facts.vault_on);
-        let name = to.map(|s| vault_name(&st.key_facts, &s.key, &s.name)).unwrap_or_default();
+        let name = to.map(|s| st.secret_name(s)).unwrap_or_default();
         g.set_secret_replaces(st.key_facts.entries.iter().any(|e| e.mine && !e.open && e.name == name));
         g.set_secret_vault(name.into());
         g.set_secret_put(to.map_or(0, |s| s.vault as i32));
@@ -582,7 +582,7 @@ fn leave_key_page(ui: &AppWindow) {
 pub(crate) fn secret_deposit(st: &ConsulateUi) -> Option<(String, Command)> {
     let s = st.secret().filter(|s| s.vault == ToVault::No && st.key_facts.vault_on)?;
     let deposit = Command::VaultSeal {
-        name: vault_name(&st.key_facts, &s.key, &s.name),
+        name: st.secret_name(s),
         kind: "key".to_string(),
         text: molt_core::vault::SecretText(s.secret.0.clone()),
     };
@@ -936,9 +936,7 @@ pub(crate) fn show_secret(ui: &AppWindow, workspace: &str, asked: &str, res: Res
         Ok(Reply::ConsulateKey { key, secret }) => {
             with(|st| {
                 let label = if here { st.key_label(&key) } else { key.get(..4).unwrap_or(&key).to_string() };
-                let name = st.keys.iter().filter(|_| here).flat_map(|k| &k.keys).find(|k| k.key == key).map(key_name);
-                let name = name.unwrap_or_default();
-                st.secrets.push(Secret { workspace: workspace.to_string(), label, secret, key, name, vault: ToVault::No });
+                st.secrets.push(Secret { workspace: workspace.to_string(), label, secret, key, vault: ToVault::No });
             });
             render_dialogs(&ui.global::<Consulate>());
             if !here {
@@ -1250,7 +1248,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else { return };
                 secret_put(&ui, &workspace, &key, if res.is_ok() { ToVault::Proposed } else { ToVault::No });
-                if let Err(e) = res {
+                if let Some(e) = res.err().filter(|_| with(|st| st.workspace == workspace)) {
                     ui.invoke_show_toast_error(error_toast(&ui, &e));
                 }
             });

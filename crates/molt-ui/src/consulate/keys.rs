@@ -161,7 +161,7 @@ pub(crate) fn entry_lines(l: &Lexicon, f: &Facts, k: &KeyView) -> Vec<EntryLine>
 
 /// The name a secret goes into the vault under. This seat's own entry for the
 /// key keeps its name, so that the new secret takes its place.
-pub(crate) fn vault_name(f: &Facts, key: &str, name: &str) -> String {
+fn vault_name(f: &Facts, key: &str, name: &str) -> String {
     let short = key_short(key);
     let own = f.entries.iter().filter(|e| e.mine && !e.open && e.name.starts_with("API key ") && e.name.ends_with(&format!("· {short}")));
     if let Some(e) = own.max_by_key(|e| e.at) {
@@ -226,6 +226,12 @@ impl ConsulateUi {
         });
         self.key_query.page = at.unwrap_or(0) / KEY_PAGE;
         self.key_open = key.to_string();
+    }
+
+    /// The name `s` goes into the vault under.
+    pub(crate) fn secret_name(&self, s: &super::Secret) -> String {
+        let name = self.keys.iter().flat_map(|v| &v.keys).find(|k| k.key == s.key).map(key_name);
+        vault_name(&self.key_facts, &s.key, &name.unwrap_or_default())
     }
 
     pub(crate) fn key_changed(&self, k: &KeyView) -> String {

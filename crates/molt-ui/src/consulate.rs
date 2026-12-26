@@ -158,8 +158,6 @@ pub(crate) struct Secret {
     pub(crate) label: String,
     pub(crate) secret: molt_core::consulate::KeyText,
     pub(crate) key: String,
-    /// The key's name alone.
-    pub(crate) name: String,
     pub(crate) vault: ToVault,
 }
 

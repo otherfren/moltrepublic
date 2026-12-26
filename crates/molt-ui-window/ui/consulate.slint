@@ -1237,7 +1237,7 @@ component KeyDetails inherits VerticalLayout {
     padding-top: 4px;
     spacing: 6px;
     if root.k.desc != "": VaultNote { text: root.k.desc; preferred-width: 0px; }
-    if root.k.note != "": VaultNote {
+    if root.k.note != Strings.cs-valid: VaultNote {
         text: root.k.note;
         color: root.k.stopped ? Theme.warn : Theme.dim;
         preferred-width: 0px;
@@ -1400,7 +1400,9 @@ component KeysFoot inherits Rectangle {
                     text: Consulate.key-room + (Consulate.revoked == "" ? "" : " · " + Consulate.revoked);
                     preferred-width: 0px;
                 }
-                if Consulate.keyed: VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; preferred-width: 0px; }
+                if Consulate.keyed && root.wide: VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; preferred-width: 0px; }
+                // the rows need the height; the limits' dialog has them all
+                if Consulate.keyed && !root.wide: KeyCell { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; min-width: 0px; preferred-width: 0px; }
             }
             if root.wide: VerticalLayout { alignment: center; KeysSwitch { } }
         }
@@ -1452,7 +1454,7 @@ component KeysPane inherits VerticalLayout {
         }
         AppDropdown {
             width: 230px * Theme.ui-scale;
-            height: 34px * Theme.ui-scale;
+            height: 38px * Theme.ui-scale;
             name: Strings.cs-col-state;
             model: [Strings.cs-all-states, Strings.cs-key-waits, Strings.cs-key-stopped, Strings.cs-key-overlap, Strings.cs-valid];
             current-index <=> Consulate.key-state;
