@@ -176,12 +176,12 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 
 | Call | |
 |---|---|
-| `GET /v1/bridge/bots` | the republic id, as everything the machine key signs contains it; its bots: state, limits, poll budget, context secret, hashes of open invitations |
+| `GET /v1/bridge/bots` | the republic id, as everything the machine key signs contains it; the call budgets; its bots: state, account, machine key, context secret, hashes of open invitations |
 | `GET /v1/bridge/customers?bot=&after=` | `{"customers", "next"}`: released customers: id, context id, the chat id from the stored contact or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
 | `POST /v1/bridge/contacts` | names, "left the bot", the bot's own username for invitation links |
 | `POST /v1/bridge/redemptions` | see Admission |
 | `POST /v1/bridge/events` | `{"events"}`, up to 32; `{"results"}`, one each in their order: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
-| `GET /v1/bridge/actions?bot=&after=` | `{"actions", "next"}`: released replies before their end, by customer and sequence, without texts, at most 100 a page |
+| `GET /v1/bridge/actions?bot=&after=` | `{"actions", "next"}`: released replies before their end, by customer and sequence, each with its `stop` and, in `answers`, the messenger's ids of the messages it closes, without texts, at most 100 a page |
 | `GET /v1/bridge/actions/{id}` | one with text, every report, and state, generation, hold and `until` of now; the call before each part, on a poll budget of its own |
 | `GET /v1/bridge/actions/{id}/files/{sha256}` | a file of a released reply; uploads for events by `POST /v1/files`. Each file is a part in `begun` |
 | `POST /v1/bridge/receipts` | the reports; a repeat is accepted, a contradiction kept and shown |
@@ -269,6 +269,63 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **A new machine key** is not signed for a bot while a client works with it.
 - **The list for the members** (`read_actions`) has each customer's events in the messenger's order and the customers by turns.
 - **Cards** on a reply, an event or an admission close with what they are about, and open again when that end was displaced.
+
+### A part leaves only what a majority knows (decided 2026-12-26, not built)
+
+**The hole.** Today `begun` counts once the door's own seat has it. If bridge and door are lost together right then, a newly named machine finds
+nothing begun and sends the same part again.
+
+**Rule.** Before a part leaves, more than half of the seats, `floor(n/2) + 1` with the door, hold on disk what comes before it:
+`begun` before the first part, the result of the part before (`accepted` or `refused`) before each further one. Two majorities share a seat, so what
+one bridge got leave for, the other hears of or gets no leave. The last result, `done` and an end need no majority: nothing leaves after them.
+`begun` alone is not enough: a bridge that sent two parts and got only the door to hear of the first would leave a doubt about part 1 where it is
+about part 2, and the operator's word on part 1 would send part 2 twice.
+
+**Records: none new, no signed layout changes.** A seat's `mark` on a reply has a signed list of up to 64 ids, always empty in this book so far.
+It now names the reports the seat vouches for: the `begun`, and the latest 63 results. Seats of a build before this ignore the list, and no such
+build runs bots.
+- For `begun` and for each part's result a seat names **the first it holds, for good**, also when a block goes or another report comes. It writes the
+  mark to disk, then sends it. Its newest mark replaces the one before, so a reply keeps one per seat.
+- `begun` is the same only with the same machine, parts **and time**; until now the time did not count. So two copies of one bridge are told apart,
+  and one that lost its disk does not take the old `begun` for its own.
+- The `begun` a majority names is the one. Another beside it is kept, shown, and changes nothing. While none has a majority, two of them read
+  `contradicts`; seats that split evenly never agree, and the reply is ended by a report and voted on anew.
+- **A seat that lost its memory** names nothing for a reply whose block is not above the head it had when it was level again (`settle_above`): it may
+  have named another before. It stores and shows them all the same.
+
+**Answers of the door.** What is told is stored as before. The answer, and the action itself, name the stop
+`{"why": "seats", "have": 1, "need": 2}` until enough have it; stops that ask for more than patience (`ended`, `displaced`, `generation_over`,
+`contradicts`, `uncertain`) come first, `paused` and `held` after it. The bridge asks for the action again, every 2 s at first, and sends nothing.
+The action also names the `begun` that counts, `begun: {"machine", "at"}`. A bridge sends only if that is its own by its own disk,
+or if it is the named machine and goes on from another's with no part in doubt.
+
+**What the bridge does.**
+- It writes down `begun` with its time before it tells it, and each attempt before the first byte. After a restart it repeats the same `begun`; a part
+  with an attempt and no result is `uncertain`, one without an attempt may go once the door has no stop.
+- **A late majority:** if the first part has no leave by `until`, the bridge does not begin and reports `cancelled`. Only it knows that nothing left.
+  Results count whenever they come.
+
+**For members and the operator** a begun reply without its majority reads `waiting for seats, 1 of 2`, in the window and in `read_actions`.
+API-key clients: no change.
+
+| Sequence | Result |
+|---|---|
+| Bridge and door lost right after `begun` was stored there | No majority, so nothing left. The new machine begins |
+| ... after the majority, before or after the first part | A seat the new door hears has the `begun`: the part is in doubt, not sent |
+| The new door has not heard of it yet | The new `begun` gets no majority: a shared seat named the first |
+| Lost after part 1 of 3 was accepted, only the door knows | Part 2 never got leave. Part 1 is in doubt, the operator settles it, part 2 goes once |
+| Old and new bridge at once, at two sides of a split | At most one side has a majority. An even split: none, a person looks |
+| Two running copies of one bridge | Two times, so two `begun`: one gets leave |
+| A bridge restored from an older disk | Before `begun`: another time, not its own, nothing sent |
+| Seat restored without its memory | It names nothing for replies from before |
+| **Still twice:** a disk copy taken between `begun` and the attempt runs again after the part left and before its result was told, or two copies begin in the same second | Only a new random id of each start in `begun` would close it: that changes what the bridge signs |
+| **Still twice:** a seat names two different ones on purpose, or its folder is set back by hand, while the seats that know better cannot be heard | Two signatures prove the first |
+| **Still twice:** a door that lies to its bridge | The bridge does not check the marks itself |
+| **Still twice:** a person reports that a part in doubt did not arrive, and it did | In the new reply the DAO votes |
+| **Still twice:** the messenger took a part, its answer was lost and the program sent it again | The bridge never repeats by itself |
+
+**Price.** A bot sends only while more than half of the seats are up: in 2-of-2 both, in 4-of-5 three. Each part waits for one round between the
+seats, seconds over relays (not measured). Per step one mark of about 0.5 to 4 KB from each seat, the last one kept.
 
 ## Members: window and MCP
 

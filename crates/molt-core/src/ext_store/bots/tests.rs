@@ -284,12 +284,15 @@ fn of_two_notes_of_one_second_the_same_wins_everywhere() {
 
 #[test]
 fn a_contradiction_is_shown_and_undoes_no_yes() {
-    for steps in [
-        vec![begun(1), accepted(0, "1"), refused(0)],
-        vec![begun(1), accepted(0, "1"), accepted(0, "2")],
-        vec![begun(1), begun(2), accepted(0, "1"), accepted(1, "2")],
+    use DeliveryState as S;
+    for (steps, is) in [
+        (vec![begun(1), accepted(0, "1"), refused(0)], S::Done),
+        (vec![begun(1), accepted(0, "1"), accepted(0, "2")], S::Done),
+        // which parts there are nobody can tell
+        (vec![begun(1), begun(2), accepted(0, "1"), accepted(1, "2")], S::Uncertain),
+        (vec![begun(1), begun(2), accepted(0, "1"), Step::Cancelled], S::Cancelled),
     ] {
-        assert_eq!(state(&steps, 1), (DeliveryState::Done, true));
+        assert_eq!(state(&steps, 1), (is, true));
         let reports: Vec<Report> = steps.iter().map(|s| report(1, s.clone())).collect();
         assert!(matches!(&delivery(reports.iter()).results[&0], PartResult::Accepted { reference } if reference == "1"));
     }

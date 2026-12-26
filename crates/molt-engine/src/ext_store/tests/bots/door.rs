@@ -727,9 +727,8 @@ fn reports_come_in_their_order() {
 fn a_result_holds_whenever_it_comes() {
     let refused = || Step::Refused { part: 0, reason: x("no") };
     let unsure = || Step::Uncertain { part: 0, reason: x("") };
-    let took = |r: &PartResult| matches!(r, PartResult::Accepted { .. });
-    let no = |r: &PartResult| matches!(r, PartResult::Refused { .. });
-    for (one, two, holds) in [(accepted(0), refused(), &took as &dyn Fn(&PartResult) -> bool), (accepted(0), unsure(), &took), (refused(), unsure(), &no)] {
+    // the first of each pair holds
+    for (one, two, is_yes) in [(accepted(0), refused(), true), (accepted(0), unsure(), true), (refused(), unsure(), false)] {
         for steps in [[one.clone(), two.clone()], [two.clone(), one.clone()]] {
             let (mut t, b) = Town::served();
             let id = t.decided(1, "hello", &[]);
@@ -741,7 +740,8 @@ fn a_result_holds_whenever_it_comes() {
             }
             for name in ABC {
                 let v = b.action(t.st(name), &id).expect("an action");
-                assert!(holds(&v.results[&0]), "{name}: {:?}", v.results);
+                let holds = if is_yes { matches!(v.results[&0], PartResult::Accepted { .. }) } else { matches!(v.results[&0], PartResult::Refused { .. }) };
+                assert!(holds, "{name}: {:?}", v.results);
                 assert_eq!(v.next, Some(1), "{name}");
             }
         }
@@ -903,8 +903,61 @@ fn what_was_begun_counts_whatever_stops_it_now() {
         assert_eq!(b.report_told(t.st("b"), &id, began, accepted(0)), stored(stop), "{case}");
         let v = b.action(t.st("b"), &id).expect("an action");
         assert_eq!((v.next, v.stop, v.text), (Some(1), stop, None), "{case}");
+        assert_eq!(b.actions(t.st("b"))[0].stop, stop, "{case}");
         assert_eq!(b.report_told(t.st("b"), &id, began, accepted(1)), stored(Some(Stop::Ended)), "{case}");
         assert_eq!(b.action(t.st("b"), &id).map(|v| v.state), Ok(DeliveryState::Done), "{case}");
+    }
+}
+
+/// A stop that never goes away leaves the bridge a way to end what it began.
+#[test]
+fn a_begun_reply_is_ended_under_a_lasting_stop() {
+    for (blocked, end, is) in [
+        (true, Step::Cancelled, DeliveryState::Cancelled),
+        (true, Step::CustomerLeft, DeliveryState::CustomerLeft),
+        (false, Step::Cancelled, DeliveryState::Cancelled),
+        (false, Step::CustomerLeft, DeliveryState::CustomerLeft),
+    ] {
+        let (mut t, b) = Town::served();
+        let without = t.w.st("a").chain.blocks.clone();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        b.report(t.st("a"), &id, begun(2)).expect("begun");
+        t.live(3);
+        let stop = if blocked { Stop::GenerationOver } else { Stop::Displaced };
+        if blocked {
+            t.change(1, CustomerState::Blocked);
+            t.live(3);
+        } else {
+            t.displace(&without);
+        }
+        assert_eq!(b.actions(t.st("a"))[0].stop, Some(stop));
+        let now = t.w.now;
+        let told = |stop| Ok(ReportTold { result: ReportResult::Stored, stop: Some(stop) });
+        assert_eq!(b.report_told(t.st("a"), &id, now, accepted(0)), told(stop));
+        assert_eq!(b.report_told(t.st("a"), &id, now, end), told(Stop::Ended));
+        assert_eq!(view(&b, &mut t, &id).state, is);
+        assert!(b.actions(t.st("a")).is_empty());
+    }
+}
+
+/// The messenger links an answer to what it answers.
+#[test]
+fn a_reply_names_the_messages_it_answers() {
+    let (mut t, b) = Town::served();
+    let said = [b.event(1, 1, 1, "one"), b.event(1, 1, 2, "two")];
+    b.events(t.st("a"), said.to_vec()).expect("told");
+    t.live(5);
+    let ids: Vec<String> = said.iter().map(|e| e.id()).collect();
+    let id = t.decided(1, "hello", &[&ids[0], &ids[1]]);
+    let more = t.decided(1, "more", &[]);
+    t.gate();
+    let names: Vec<String> = said.iter().map(|e| e.provider_event.clone()).collect();
+    for name in ABC {
+        let rows = b.actions(t.st(name));
+        let row = |id: &str| rows.iter().find(|r| r.action == id).map(|r| r.answers.clone());
+        assert_eq!((row(&id), row(&more)), (Some(names.clone()), Some(vec![])), "{name}");
+        assert_eq!(b.action(t.st(name), &id).map(|v| v.answers), Ok(names.clone()), "{name}");
     }
 }
 
@@ -1048,6 +1101,10 @@ fn a_displaced_reply_goes_no_further() {
         let (events, until) = ([(e.id(), None)], t.w.now + DAY);
         if !begins {
             assert_eq!(b.action(t.st("a"), &id), Err(No::NotFound));
+            // whatever the time it names
+            for at in [t.w.now - 60, t.w.now] {
+                assert_eq!(b.report_of(t.st("a"), &id, at, begun(2)), Err(No::NotFound));
+            }
             assert_eq!(t.closed("a", &e.id()), None);
             continue;
         }

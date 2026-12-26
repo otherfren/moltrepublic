@@ -76,6 +76,7 @@ fn view() -> ActionView {
         bot: BOT.into(),
         customer: message().customer,
         gen: 1,
+        answers: vec![message().provider_event],
         state: DeliveryState::Waiting,
         until: Some(1_798_300_000),
         stop: None,
@@ -121,7 +122,7 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
 fn calls() -> Vec<Value> {
     use AdmissionState as A;
     use EventResult as E;
-    let row = |state| ActionRow { action: "55".repeat(32), customer: message().customer, state };
+    let row = |state, stop| ActionRow { action: "55".repeat(32), customer: message().customer, answers: vec![message().provider_event], state, stop };
     let events = [
         E::Stored,
         E::Duplicate,
@@ -190,7 +191,12 @@ fn calls() -> Vec<Value> {
             &format!("bot={BOT}&after={}", "54".repeat(32)),
             json!([]),
             vec![
-                ("the last page", BridgeAnswer::Actions(vec![row(DeliveryState::Begun), row(DeliveryState::Waiting), row(DeliveryState::Uncertain)])),
+                ("the last page", BridgeAnswer::Actions(vec![
+                    row(DeliveryState::Begun, None),
+                    ActionRow { answers: Vec::new(), ..row(DeliveryState::Waiting, Some(Stop::Earlier)) },
+                    row(DeliveryState::Uncertain, Some(Stop::Uncertain)),
+                    row(DeliveryState::Begun, Some(Stop::Held { until: 1_798_250_000 })),
+                ])),
                 ("nothing to do", BridgeAnswer::Actions(vec![])),
             ],
             &["not_your_bot", "malformed"],

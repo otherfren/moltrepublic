@@ -636,6 +636,14 @@ impl Play {
                 }
             }
         }
+        for name in ABC {
+            for row in b.actions(self.t.w.st(name)) {
+                let look = b.action(self.t.w.st(name), &row.action).map(|v| (v.state, v.stop));
+                if look != Ok((row.state, row.stop)) {
+                    return Some(format!("{name} lists {row:?}, and shows {look:?}"));
+                }
+            }
+        }
         let lists = ABC.map(|n| b.customers(self.t.w.st(n)));
         (lists[0] != lists[1] || lists[1] != lists[2]).then(|| format!("customers {lists:?}"))
     }
@@ -650,7 +658,7 @@ impl Play {
             let held: Vec<ByMachine<Redemption>> =
                 self.t.records("a", root).into_iter().filter_map(|h| if let BotRecord::Redemption(h) = h { Some(h) } else { None }).collect();
             let asks = |h: &ByMachine<Redemption>| (&h.said.invite, &h.said.context, h.said.gen) == (&r.invite, &r.context, r.gen);
-            held.iter().any(|h| h.pk == pk && asks(h)) && held.iter().all(|h| asks(h))
+            held.iter().any(|h| h.pk == pk && asks(h)) && held.iter().all(asks)
         })
     }
 

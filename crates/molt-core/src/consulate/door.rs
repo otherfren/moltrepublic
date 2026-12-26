@@ -381,6 +381,10 @@ pub struct ActionRow {
     pub customer: String,
     /// Where it stands.
     pub state: DeliveryState,
+    /// The same as [`ActionView::answers`].
+    pub answers: Vec<String>,
+    /// The same as [`ActionView::stop`].
+    pub stop: Option<Stop>,
 }
 
 /// One reply, as it stands now. The bridge asks before each part.
@@ -394,6 +398,9 @@ pub struct ActionView {
     pub customer: String,
     /// The generation it is for.
     pub gen: u32,
+    /// The messenger's ids of the messages it answers, as far as they are
+    /// still here.
+    pub answers: Vec<String>,
     /// Where it stands.
     pub state: DeliveryState,
     /// Until when it may be begun; `None`: displaced.

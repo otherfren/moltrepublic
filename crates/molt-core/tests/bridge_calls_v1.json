@@ -416,17 +416,33 @@
               {
                 "action": "5555555555555555555555555555555555555555555555555555555555555555",
                 "customer": "cc21c8124e299356",
-                "state": "begun"
+                "state": "begun",
+                "stop": null
               },
               {
                 "action": "5555555555555555555555555555555555555555555555555555555555555555",
                 "customer": "cc21c8124e299356",
-                "state": "waiting"
+                "state": "waiting",
+                "stop": {
+                  "why": "earlier"
+                }
               },
               {
                 "action": "5555555555555555555555555555555555555555555555555555555555555555",
                 "customer": "cc21c8124e299356",
-                "state": "uncertain"
+                "state": "uncertain",
+                "stop": {
+                  "why": "uncertain"
+                }
+              },
+              {
+                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "customer": "cc21c8124e299356",
+                "state": "begun",
+                "stop": {
+                  "until": 1798250000,
+                  "why": "held"
+                }
               }
             ],
             "next": null

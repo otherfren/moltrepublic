@@ -3,7 +3,7 @@
 //! The way of a decided reply to the customer, as the DAO sees it: what the
 //! bridge may send now, and what it reports.
 
-use molt_core::consulate::bots::BotState;
+use molt_core::consulate::bots::{BotState, Closes};
 use molt_core::consulate::bridge::{Report, Step};
 use molt_core::consulate::door::{ActionRow, ActionView, BridgeRefusal, ReportResult, ReportTold, Stop, AHEAD_MS, PAGE_MAX};
 use molt_core::consulate::ModeValue;
@@ -154,6 +154,17 @@ impl State {
         (next_out(self.turns(o, f, &d.customer)).as_ref() != Some(&d.version)).then_some(Stop::Earlier)
     }
 
+    /// What the messenger calls the messages it closes.
+    fn answered(&self, o: &Open<Bots>, r: &ReplyText) -> Vec<String> {
+        let name = |c: &Closes| {
+            o.shelf.root(&hash_of(&c.event))?.records().find_map(|h| match &h.rec {
+                BotRecord::Event(e) if e.digest == c.digest => Some(e.event.said.provider_event.clone()),
+                _ => None,
+            })
+        };
+        r.closes.iter().filter_map(name).collect()
+    }
+
     /// `GET /v1/bridge/actions?bot=&after=`: what is not at its end, by
     /// customer and turn. `after` is the last id of the page before; one that
     /// is gone starts anew.
@@ -162,18 +173,19 @@ impl State {
             return Err(BridgeRefusal::NotYourBot);
         }
         let (o, f) = self.bridge_facts()?;
-        let mut all: Vec<ActionRow> = Vec::new();
+        let mut all: Vec<(ActionRow, Act)> = Vec::new();
         for customer in f.g.customers.iter().filter(|(_, (_, c))| c.bot == bot).map(|(id, _)| id) {
             for version in self.replies_to(o, &f, customer) {
                 let Some(a) = self.act(o, &f, &version) else { continue };
                 if a.delivery.is_begun() || a.out {
                     let state = if a.is_ended() { DeliveryState::Done } else { a.state };
-                    all.push(ActionRow { action: version, customer: customer.clone(), state });
+                    all.push((ActionRow { action: version, customer: customer.clone(), answers: self.answered(o, a.draft), state, stop: None }, a));
                 }
             }
         }
-        let from = after.and_then(|v| all.iter().position(|a| a.action == v)).map_or(0, |at| at + 1);
-        Ok(all.into_iter().skip(from).filter(|a| !a.state.is_ended()).take(PAGE_MAX).collect())
+        let from = after.and_then(|v| all.iter().position(|(row, _)| row.action == v)).map_or(0, |at| at + 1);
+        let page = all.into_iter().skip(from).filter(|(row, _)| !row.state.is_ended()).take(PAGE_MAX);
+        Ok(page.map(|(row, a)| ActionRow { stop: self.act_stops(o, &f, &a), ..row }).collect())
     }
 
     /// `GET /v1/bridge/actions/{id}`.
@@ -185,7 +197,7 @@ impl State {
         if !bots.iter().any(|b| b.bot == a.draft.bot) {
             return Err(BridgeRefusal::NotFound);
         }
-        let mut stop = self.act_stops(o, &f, &a);
+        let stop = self.act_stops(o, &f, &a);
         let text = if stop.is_none() { self.bots_full(o, &a.hash) } else { None };
         let text = if let Some(BotRecord::Reply(r)) = text { r.text } else { None };
         if stop.is_none() && text.is_none() && a.draft.text.is_some() {
@@ -197,14 +209,12 @@ impl State {
         if let Some(part) = a.doubt {
             results.insert(part, PartResult::Uncertain { reason: ExtText(String::new()) });
         }
-        if stop.is_none() && a.began.first().is_some() && next.is_none() {
-            stop = Some(Stop::Uncertain);
-        }
         Ok(ActionView {
             action: id.to_string(),
             bot: a.draft.bot.clone(),
             customer: a.draft.customer.clone(),
             gen: a.draft.gen,
+            answers: self.answered(o, a.draft),
             state: a.state,
             until: a.until,
             stop,
