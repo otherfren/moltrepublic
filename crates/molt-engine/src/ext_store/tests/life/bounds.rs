@@ -305,9 +305,9 @@ fn no_text_shows_in_debug() {
     let ask = ExternalAsk::Submit { idempotency_key: x("SENTINEL"), text: Some(x("SENTINEL")), json: Some(x(&json)), about: None, files: Vec::new() };
     let id = w.request_call("a", ask).0.id;
     let key = w.key.id().to_string();
-    let note = w.st("a").cmd_consulate_send(key, None, Some("SENTINEL".into()), None);
+    let note = w.st("a").cmd_consulate_send(key, None, Some("SENTINEL".into()), None, vec![]);
     note.expect("put up");
-    w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, Some("SENTINEL".into()), Some(json)).expect("put up");
+    w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, Some("SENTINEL".into()), Some(json), vec![]).expect("put up");
     let list = w.list("a", &ListQuery::default());
     assert_eq!(list.rows.len(), 2);
     let mut shown = format!("{list:?}");

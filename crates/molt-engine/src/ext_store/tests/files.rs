@@ -67,7 +67,7 @@ impl World {
         r
     }
 
-    fn put_in(&mut self, via: &str, r: Request) -> Result<String, Why> {
+    pub(super) fn put_in(&mut self, via: &str, r: Request) -> Result<String, Why> {
         let rt = self._rt.handle().clone();
         let _guard = rt.enter();
         let (id, epoch) = (r.id.clone(), self.st(via).consulate_mode().rev);

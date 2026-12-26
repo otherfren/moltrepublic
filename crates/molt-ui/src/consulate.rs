@@ -322,7 +322,7 @@ fn check_word(l: &Lexicon, check: Option<CheckState>, stopped: bool) -> &'static
         Some(CheckState::Rejected) => l.cs_ck_rejected,
         Some(CheckState::Failed) if stopped => l.cs_ck_stopped,
         Some(CheckState::Failed) => l.cs_ck_failed,
-        Some(CheckState::NotChecked) => l.cs_ck_unchecked,
+        Some(CheckState::NotChecked | CheckState::NotCheckable) => l.cs_ck_unchecked,
         Some(CheckState::NotSetUp) => l.cs_ck_not_set_up,
         Some(CheckState::Released) => l.cs_ck_released,
     }

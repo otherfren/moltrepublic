@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{hex_ok, ExtFile, ExtText};
+use crate::check::CheckState;
 
 /// Files per record.
 pub const FILES_MAX: usize = 8;
@@ -115,6 +116,13 @@ pub struct FileView {
     pub state: FileState,
     /// Bytes of it that are here.
     pub held: u64,
+    /// How its content stands with the check; absent with the check off, and
+    /// for a member's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckState>,
+    /// Names it to [`crate::Command::CheckRelease`]; there with `check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
 }
 
 impl std::fmt::Debug for FileView {

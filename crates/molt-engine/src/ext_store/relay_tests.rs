@@ -364,7 +364,7 @@ async fn a_request_and_a_message_all_the_way() {
     let away = common::read_session(c).await.active_workspace.clone();
     c.execute(Command::CloseWorkspace).await.expect("close");
 
-    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None };
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None, files: vec![] };
     a.execute(answer).await.expect("put up");
     agree(&NAMES[..2], 1).await;
     common::approve_op(b, "answer").await;
@@ -377,7 +377,7 @@ async fn a_request_and_a_message_all_the_way() {
     let at_b = served(b, &key, result()).await;
     assert_eq!(at_b["text"], "yes");
 
-    let send = Command::ConsulateSend { key: key.id().to_string(), about: Some(id.clone()), text: Some("news".into()), json: None };
+    let send = Command::ConsulateSend { key: key.id().to_string(), about: Some(id.clone()), text: Some("news".into()), json: None, files: vec![] };
     a.execute(send).await.expect("put up");
     agree(&NAMES[..2], 2).await;
     common::approve_op(b, "message").await;

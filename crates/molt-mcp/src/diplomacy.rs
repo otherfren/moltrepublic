@@ -401,7 +401,7 @@ mod tests {
         let message = || MessageView {
             id: t(), peer: t(), state: MessageState::Received, at: 1, by: Some(t()), reply_to: Some(t()), answered: true, other_reply: true,
             unconfirmed_since: Some(1), waits: vec![wait()], text: Some(ExtText(t())), json: Some(ExtText(t())),
-            files: vec![FileView { name: Some(ExtText(t())), mime: Some(ExtText(t())), size: 1, sha256: t(), state: FileState::Here, held: 1 }],
+            files: vec![FileView { name: Some(ExtText(t())), mime: Some(ExtText(t())), size: 1, sha256: t(), state: FileState::Here, held: 1, check: None, check_id: None }],
             external: Some(OutsideText { untrusted: true, text: Some(ExtText(t())), json: Some(ExtText(t())) }), precheck: checked(),
         };
         let others = || OtherRelays { count: 1, urls: vec![t()], untrusted: true };

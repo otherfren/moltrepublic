@@ -60,6 +60,9 @@ pub(crate) struct Text {
     /// A member opened it and no agent has read it: it is news to them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unseen: bool,
+    /// A file that said it was text and is not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) no_text: bool,
 }
 
 /// The file.
@@ -325,11 +328,16 @@ impl State {
             return;
         }
         let kept = &self.check.file.kept;
-        let gone = |id: &&String| self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&hash_of(id)).is_none());
+        let files = |book| self.outside_files(book).into_iter().map(|f| f.id).collect::<BTreeSet<_>>();
+        let (theirs, partners) = (files(Book::Consulate), files(Book::Diplomacy));
+        let gone = |id: &&String| {
+            let id = hash_of(id);
+            !theirs.contains(&id) && self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&id).is_none())
+        };
         let requests: Vec<String> = kept.texts.keys().filter(gone).cloned().collect();
         let mut texts = Vec::new();
         if let Some(held) = self.dip_texts_held() {
-            texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id))).cloned());
+            texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id)) && !partners.contains(&hash_of(id))).cloned());
         }
         if !(requests.is_empty() && texts.is_empty()) {
             self.check.file.edit(|k| {

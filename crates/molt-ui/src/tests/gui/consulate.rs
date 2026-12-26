@@ -209,7 +209,7 @@ fn a_follow_up_is_bound_to_the_requests_key() {
     g.invoke_follow_up();
     g.set_compose_text("more".into());
     match pane::compose_command(&g) {
-        Some(molt_core::Command::ConsulateSend { key, about, text, json: None }) => {
+        Some(molt_core::Command::ConsulateSend { key, about, text, json: None, .. }) => {
             assert_eq!((key.as_str(), about, text.as_deref()), (KEY, Some(id(1)), Some("more")));
         }
         other => panic!("{other:?}"),

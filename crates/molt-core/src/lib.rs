@@ -6813,6 +6813,9 @@ pub enum Command {
         /// The JSON part, as text.
         #[serde(default)]
         json: Option<String>,
+        /// What [`Command::ExternalFileAdd`] gave.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
     },
     /// Propose that a request gets no answer.
     ConsulateDiscard {
@@ -6832,6 +6835,51 @@ pub enum Command {
         /// The JSON part, as text.
         #[serde(default)]
         json: Option<String>,
+        /// What [`Command::ExternalFileAdd`] gave.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
+    },
+    /// Take a file of this node's disk in for an answer or a message
+    /// (`Reply::ExternalFile`); it waits an hour for the draft that names it.
+    ExternalFileAdd {
+        /// The store of the draft.
+        store: ext_store::Book,
+        /// The API key or the partner it goes to.
+        to: String,
+        /// The file: a bare name in the download directory, or an absolute path.
+        path: String,
+        /// What the other side calls it; absent = its own name.
+        #[serde(default)]
+        name: Option<String>,
+        /// Its media type; absent = by the name's ending.
+        #[serde(default)]
+        mime: Option<String>,
+    },
+    /// Write a file of a request, an answer or a message to this node's disk
+    /// (`Reply::ExternalFileSaved`).
+    ExternalFileSave {
+        /// The store it sits in.
+        store: ext_store::Book,
+        /// The request or message.
+        id: String,
+        /// The answer or approach it belongs to; absent = the request's or
+        /// message's own.
+        #[serde(default)]
+        version: Option<String>,
+        /// Which of its files.
+        sha256: String,
+        /// Where to, as in [`Command::DownloadFile`].
+        #[serde(default)]
+        dest: Option<String>,
+    },
+    /// The bytes of [`Command::ExternalFileAdd`] are written.
+    NetExternalFile {
+        /// The store it was taken in for.
+        store: ext_store::Book,
+        /// Its room.
+        ticket: u64,
+        /// It is in its place.
+        kept: bool,
     },
     /// A client's call. The external listener's only door, and never a
     /// member tool: a member could act as a client.
@@ -9004,6 +9052,18 @@ pub enum Reply {
         path: String,
         /// The entries.
         lines: Vec<LogEntry>,
+    },
+    /// A file taken in ([`Command::ExternalFileAdd`]), as a draft names it.
+    ExternalFile {
+        /// The file.
+        file: ext_store::ExtFile,
+    },
+    /// A file was written ([`Command::ExternalFileSave`]).
+    ExternalFileSaved {
+        /// Where, absolute.
+        path: String,
+        /// Its size.
+        bytes: u64,
     },
     /// The archive a [`Command::SupportDump`] wrote.
     SupportDump {

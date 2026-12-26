@@ -218,6 +218,28 @@ fn finish_landing(landing: &Landing) -> Result<PathBuf, String> {
     })
 }
 
+/// Has `write` fill a new file for `dest`; it is there whole or not at all.
+/// Blocking - call it off the runtime.
+pub(crate) fn land(
+    dest: &DestSpec,
+    name: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<u64>,
+) -> Result<(PathBuf, u64), String> {
+    let id = crate::chat::mint_message_id().map_err(|e| e.to_string())?;
+    let landing = prepare_landing(dest, name, &id.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&landing.part)
+        .map_err(|e| format!("creating: {e}"))?;
+    let wrote = write(&mut file).and_then(|n| file.sync_all().map(|()| n));
+    let bytes = wrote.map_err(|e| {
+        let _ = std::fs::remove_file(&landing.part);
+        format!("writing: {e}")
+    })?;
+    Ok((finish_landing(&landing)?, bytes))
+}
+
 /// Move `part` to the first free collision variant of `dir/name`. The
 /// name is claimed atomically (a hard link, else an exclusive create the
 /// rename then replaces), so two landings never pick the same free name.

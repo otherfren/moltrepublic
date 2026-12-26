@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::ext_store::{clean_file_name, files_bytes, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
+use molt_core::check::file_text_id;
 use molt_core::MessageId;
 use molt_net::ext_frames::Hash;
 use molt_net::file_plane::ext_files_key;
@@ -18,7 +19,7 @@ use super::carry::Carry;
 use super::shelf::{hash_of, len64, RootEntry, StoreRecord};
 use super::{Consulate, NotPut, Open, Rules};
 use crate::diplomacy::Diplomacy;
-use crate::{Caller, State};
+use crate::State;
 
 /// How long a file that came in waits for the record that names it.
 pub(crate) const STAGED_SECS: u64 = 3_600;
@@ -42,7 +43,7 @@ const CHECK_BYTES: u64 = 64 << 20;
 const SWEEP_FILES: usize = 64;
 
 /// Runs `f` off the actor; tests see its result at once.
-fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+pub(super) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (say, hear) = oneshot::channel();
     let run = move || drop(say.send(f()));
     if cfg!(test) {
@@ -220,6 +221,16 @@ impl BlobAt {
     pub(crate) fn open(&self) -> std::io::Result<BlobReader> {
         self.blobs.read(&self.name, &self.sha256, self.size)
     }
+}
+
+/// A file from outside that a record here names.
+pub(crate) struct Outside {
+    /// The check's name for its content.
+    pub(crate) id: Hash,
+    pub(crate) root: Hash,
+    pub(crate) file: ExtFile,
+    /// Once it is whole here.
+    pub(crate) at: Option<BlobAt>,
 }
 
 /// What becomes of a file that came in.
@@ -792,6 +803,8 @@ impl FileBook {
                 sha256: f.sha256.clone(),
                 state,
                 held,
+                check: None,
+                check_id: None,
             }
         };
         a.files.iter().map(view).collect()
@@ -811,10 +824,12 @@ impl<B: Rules> Open<B> {
         rec.attached(&e.group).map_or(true, |a| self.files.as_ref().is_some_and(|f| f.holds(&a)))
     }
 
-    /// The files of `rec` for the views; `named`: with their names.
-    pub(crate) fn file_views(&self, e: &RootEntry<B::Rec, B::Life>, rec: &B::Rec, named: impl Fn(bool) -> bool) -> Vec<FileView> {
-        let Some(a) = rec.attached(&e.group) else { return Vec::new() };
-        self.files.as_ref().map(|f| f.views(&a, named(a.ours))).unwrap_or_default()
+    /// The files from outside that records here name, with their roots.
+    fn outside(&self) -> impl Iterator<Item = (Hash, &ExtFile)> {
+        let entries = self.shelf.with_files().filter_map(|root| Some((root, self.shelf.root(root)?)));
+        let records = entries.flat_map(|(root, e)| e.records().map(move |h| (root, e, h)));
+        let theirs = records.filter_map(|(root, e, h)| Some((root, h.rec.attached(&e.group).filter(|a| !a.ours)?)));
+        theirs.flat_map(|(root, a)| a.files.iter().map(move |f| (*root, f)))
     }
 }
 
@@ -848,10 +863,43 @@ impl State {
         Room { most: self.session.settings.external_files_bytes, beside: other.map_or(0, |f| f.taken().0) }
     }
 
-    /// Whether this caller reads the names of files from outside: they are
-    /// text the check has not seen.
-    pub(crate) fn reads_file_names(&self) -> bool {
-        self.caller == Caller::Window || !self.session.settings.consulate_check
+    /// The files of `rec`, a record of `e`, as this caller may see them;
+    /// `open`: they are still checked.
+    pub(crate) fn files_shown<B: Rules>(
+        &self,
+        o: &Open<B>,
+        e: &RootEntry<B::Rec, B::Life>,
+        rec: &B::Rec,
+        withheld: bool,
+        open: bool,
+    ) -> Vec<FileView> {
+        let Some((a, book)) = rec.attached(&e.group).zip(o.files.as_ref()) else { return Vec::new() };
+        let mut views = book.views(&a, !withheld);
+        if !a.ours && self.session.settings.consulate_check {
+            for (v, f) in views.iter_mut().zip(a.files) {
+                v.check = Some(self.file_state(B::BOOK, f, open));
+                v.check_id = Some(file_text_id(B::BOOK, &f.sha256));
+            }
+        }
+        views
+    }
+
+    /// The files from outside in `book`, by the name the check has for them.
+    pub(crate) fn outside_files(&self, book: Book) -> Vec<Outside> {
+        fn of<B: Rules>(o: Option<&Open<B>>) -> Vec<Outside> {
+            let Some((o, book)) = o.and_then(|o| Some((o, o.files.as_ref()?))) else { return Vec::new() };
+            let at = |root: &Hash, f: &ExtFile| {
+                let id = FileId::new(&o.shelf.root(root)?.group, false, f);
+                let one = book.files.get(&id).filter(|x| x.whole)?;
+                Some(BlobAt::new(&book.blobs, &one.name, &f.sha256, f.size))
+            };
+            let file = |(root, f): (Hash, &ExtFile)| Outside { id: hash_of(&file_text_id(B::BOOK, &f.sha256)), root, at: at(&root, f), file: f.clone() };
+            o.outside().map(file).collect()
+        }
+        match book {
+            Book::Consulate => of(self.ext.open.as_deref()),
+            Book::Diplomacy => of(self.dip.ext.open.as_deref()),
+        }
     }
 
     /// Brings the files in line with the records.

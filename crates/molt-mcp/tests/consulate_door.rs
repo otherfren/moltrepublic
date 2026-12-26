@@ -6,8 +6,8 @@
 
 mod common;
 
-use common::{approve, consulate, door, eventually, http, size_limit, upload};
-use molt_core::ext_store::{FileState, Role};
+use common::{approve, consulate, door, download, eventually, http, size_limit, upload};
+use molt_core::ext_store::{Book, Role};
 use molt_core::{Command, Reply};
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};
@@ -27,7 +27,7 @@ async fn submit_at_a_read_at_b_and_confirm() {
     let id = taken["id"].as_str().expect("an id").to_string();
     let path = format!("/v1/requests/{id}/result");
     eventually("the request at b", || async { http(at_b, &key, "GET", &path, "").await.0 == 200 }).await;
-    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None };
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None, files: vec![] };
     b.execute(answer).await.expect("put up");
     approve(&a, "answer").await;
     eventually("the answer at b", || async { http(at_b, &key, "GET", &path, "").await.1["status"] == "answered" }).await;
@@ -49,7 +49,7 @@ async fn submit_at_a_read_at_b_and_confirm() {
     eventually("the queue at b", || async { http(at_b, &key, "GET", "/v1/queue", "").await.1["entries"] == json!([]) }).await;
 
     // a message without a request before it
-    let send = Command::ConsulateSend { key: key_id, about: None, text: Some("a note".into()), json: None };
+    let send = Command::ConsulateSend { key: key_id, about: None, text: Some("a note".into()), json: None, files: vec![] };
     b.execute(send).await.expect("send");
     approve(&a, "message").await;
     for at in [at_a, at_b] {
@@ -79,7 +79,7 @@ fn bytes(n: usize) -> Vec<u8> {
 async fn a_request_takes_its_file_along() {
     let relay = MockRelay::run().await.expect("relay");
     let tmp = tempfile::tempdir().expect("tmp");
-    let (a, b, key, _) = consulate(tmp.path(), &relay.url().await.to_string()).await;
+    let (a, b, key, key_id) = consulate(tmp.path(), &relay.url().await.to_string()).await;
     let (at_a, at_b) = (door(&a).await, door(&b).await);
     size_limit(&a, &b, 200_000).await;
     for at in [at_a, at_b] {
@@ -116,6 +116,36 @@ async fn a_request_takes_its_file_along() {
     for at in [at_a, at_b] {
         eventually("two hold it", || async { http(at, &key, "POST", "/v1/requests", &body).await.1["intake"] == "replicated" }).await;
     }
+
+    // the answer's file: from a's disk, by a's vote and b's, to both doors
+    let seat = a.for_caller(molt_engine::Caller::Seat);
+    let (from, reply) = (tmp.path().join("reply.pdf"), bytes(120_000));
+    std::fs::write(&from, &reply).expect("write");
+    let add = Command::ExternalFileAdd { store: Book::Consulate, to: key_id, path: from.to_string_lossy().into_owned(), name: None, mime: None };
+    let Reply::ExternalFile { file } = seat.execute(add).await.expect("taken in") else { panic!("no file") };
+    assert_eq!((file.name.0.as_str(), file.mime.0.as_str(), file.size), ("reply.pdf", "application/pdf", 120_000));
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: None, json: None, files: vec![file.clone()] };
+    seat.execute(answer).await.expect("put up");
+    // refused until b holds it
+    approve(&b, "answer").await;
+    let path = format!("/v1/requests/{id}/result");
+    for at in [at_a, at_b] {
+        eventually("the answer", || async { http(at, &key, "GET", &path, "").await.1["status"] == "answered" }).await;
+        let told = http(at, &key, "GET", &path, "").await.1;
+        let answer_id = told["answer_id"].as_str().expect("an id");
+        assert_eq!(told["files"][0]["sha256"], file.sha256);
+        assert_eq!(download(at, &key, answer_id, &file.sha256).await, reply);
+    }
+    // the client's own file, to a folder at b
+    let out = tmp.path().join("out");
+    std::fs::create_dir(&out).expect("a folder");
+    let save = Command::ExternalFileSave { store: Book::Consulate, id, version: None, sha256: brought["sha256"].as_str().expect("a hash").into(), dest: Some(out.to_string_lossy().into_owned()) };
+    let agent = b.for_caller(molt_engine::Caller::Seat);
+    let refused = agent.execute(save.clone()).await.expect_err("unchecked").to_string();
+    assert!(refused.contains("check_release"), "{refused}");
+    let window = b.for_caller(molt_engine::Caller::Window);
+    let Reply::ExternalFileSaved { path, .. } = window.execute(save).await.expect("saved") else { panic!("not saved") };
+    assert_eq!(std::fs::read(path).expect("written"), bytes(100_000));
 }
 
 /// Of this process, client included, KiB.

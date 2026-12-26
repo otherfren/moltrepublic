@@ -36,6 +36,7 @@ mod check_files;
 mod check_life;
 mod check_turns;
 mod files;
+mod member_files;
 mod life;
 mod messages;
 mod outbox;

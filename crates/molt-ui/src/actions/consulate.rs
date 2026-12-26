@@ -680,11 +680,11 @@ pub(crate) fn compose_command(g: &Consulate<'_>) -> Option<Command> {
         match g.get_compose() {
             1 | 2 if written && !request.is_empty() => {
                 let role = if g.get_compose() == 1 { Role::Answer } else { Role::Approach };
-                Some(Command::ConsulateAnswer { request, role, text, json })
+                Some(Command::ConsulateAnswer { request, role, text, json, files: Vec::new() })
             }
             3 if written => {
                 let key = st.send_ids.get(usize::try_from(g.get_compose_key()).ok()?)?.clone();
-                Some(Command::ConsulateSend { key, about: (!request.is_empty()).then_some(request), text, json })
+                Some(Command::ConsulateSend { key, about: (!request.is_empty()).then_some(request), text, json, files: Vec::new() })
             }
             4 if !request.is_empty() => Some(Command::ConsulateDiscard { request }),
             _ => None,

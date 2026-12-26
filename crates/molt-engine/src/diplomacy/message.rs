@@ -245,8 +245,7 @@ impl State {
     }
 
     fn dip_files(&self, o: &Open<Diplomacy>, e: &Entry, withheld: bool) -> Vec<FileView> {
-        let named = |ours| !withheld && (ours || self.reads_file_names());
-        e.records().flat_map(|h| o.file_views(e, &h.rec, named)).collect()
+        e.records().flat_map(|h| self.files_shown(o, e, &h.rec, withheld, true)).collect()
     }
 
     /// The text of `root` is the one voted on, and no other vote names it.

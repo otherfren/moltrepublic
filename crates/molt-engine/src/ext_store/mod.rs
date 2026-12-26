@@ -10,6 +10,7 @@
 pub(crate) mod consulate;
 mod carry;
 pub(crate) mod files;
+pub(crate) mod member_files;
 pub(crate) mod outbox;
 pub(crate) mod shelf;
 pub(crate) mod sync;
@@ -1234,7 +1235,12 @@ impl State {
 
     /// [`Self::ext_put`] for the Consulate.
     pub(crate) fn ext_put_local(&mut self, records: Vec<ExtRecord>) -> Result<(), ConsulateRefusal> {
-        self.ext_put::<Consulate>(records).map_err(|e| match e {
+        self.ext_put::<Consulate>(records).map_err(|e| self.consulate_not_put(e))
+    }
+
+    /// The Consulate's word for it.
+    pub(crate) fn consulate_not_put(&self, why: NotPut) -> ConsulateRefusal {
+        match why {
             NotPut::Refused(why) => refusal(why, false),
             NotPut::Full(why) => refusal(why, true),
             NotPut::Incomplete => ConsulateRefusal::Malformed("incomplete".to_string()),
@@ -1242,7 +1248,7 @@ impl State {
             NotPut::NotOpen => ConsulateRefusal::StoreBehind,
             NotPut::FilesUnready => ConsulateRefusal::FilesUnready(self.ext_files_unready().unwrap_or_default()),
             NotPut::FileMissing => ConsulateRefusal::FileMissing,
-        })
+        }
     }
 }
 

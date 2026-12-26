@@ -3560,9 +3560,12 @@ impl State {
             Command::CheckAgain { store, id, beside } => self.cmd_check_again(store, &id, beside.as_deref()),
             Command::TestCheck { command } => self.cmd_test_check(command),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
-            Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
+            Command::ConsulateAnswer { request, role, text, json, files } => self.cmd_consulate_answer(request, role, text, json, files),
             Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),
-            Command::ConsulateSend { key, about, text, json } => self.cmd_consulate_send(key, about, text, json),
+            Command::ConsulateSend { key, about, text, json, files } => self.cmd_consulate_send(key, about, text, json, files),
+            Command::ExternalFileAdd { store, to, path, name, mime } => self.cmd_external_file_add(store, &to, &path, name, mime),
+            Command::ExternalFileSave { store, id, version, sha256, dest } => self.cmd_external_file_save(store, &id, version.as_deref(), &sha256, dest),
+            Command::NetExternalFile { store, ticket, kept } => self.cmd_net_external_file(store, ticket, kept),
             Command::ConsulateExternal(call) => self.cmd_consulate_external(&call),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
@@ -3906,6 +3909,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateAnswer { .. }
                 | Command::ConsulateDiscard { .. }
                 | Command::ConsulateSend { .. }
+                | Command::ExternalFileAdd { .. }
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry
