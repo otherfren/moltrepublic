@@ -1308,7 +1308,7 @@ async fn a_member_adds_a_file_and_the_partner_saves_it() {
         let mut last = "no message".to_string();
         let (window, agent) = (w.for_caller(crate::Caller::Window), w.for_caller(crate::Caller::Seat));
         loop {
-            let Reply::DiplomacyList(v) = w.execute(list()).await.expect("a list") else { panic!("no list") };
+            let Reply::DiplomacyList(v) = window.execute(list()).await.expect("a list") else { panic!("no list") };
             if let Some(row) = v.rows.first() {
                 assert_eq!(row.files.iter().map(|f| f.sha256.as_str()).collect::<Vec<_>>(), [file.sha256.as_str()]);
                 let dest = Some(to.to_string_lossy().into_owned());
