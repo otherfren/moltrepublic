@@ -365,10 +365,10 @@ mod tests {
     }
 
     /// Fields that hold no text a partner wrote, or that may quote it.
-    const PLAIN: [&str; 28] = [
+    const PLAIN: [&str; 29] = [
         "sha256",
         "check", "check_id", "check_beside",
-        "mode", "key", "own_fingerprint", "old_fingerprint", "key_trouble", "why", "seats", "joined", "attested", "draft", "fingerprint",
+        "mode", "key", "own_fingerprint", "old_fingerprint", "key_trouble", "why", "seats", "logo_waits", "joined", "attested", "draft", "fingerprint",
         "our_fingerprint", "new_fingerprints", "common", "peer", "state", "checked", "relays", "id", "by", "reply_to", "reply", "folder", "around",
     ];
 
