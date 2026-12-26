@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(all, said, "each has its reply here");
 
         let full = json!({
-            "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "relays": ["a"], "rev": 1, "desc": "a", "value": "off", "reason": "first", "confirm": true,
+            "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "relays": ["a"], "rev": 1, "desc": "a", "logo": true, "value": "off", "reason": "first", "confirm": true,
             "peer": "a", "text": "a", "json": "a", "reply_to": "a", "bytes": 5_000, "id": "a", "history": "keep", "folder": "inbox", "search": "a",
             "oldest_first": true, "around": "a", "page": 0,
         });
