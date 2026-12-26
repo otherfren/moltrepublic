@@ -379,3 +379,11 @@ From `docs_archive/wiki/wiki_search.md`, executed.
   view only: the engine's test model is a `cfg(test)` pin out of reach of
   molt-ui, and no GUI test loads a real model. Fix direction: a
   test-only pin behind a feature molt-ui's tests can enable.
+
+## Settings at a large font (2026-12-26)
+
+Seen in the pictures `settings-files-room-*`.
+- The box "Check of texts from outside" is as high as if its long texts took
+  one line each: "Test check" ends below it, and at 990x600 with the 21 px
+  font the check command and that button cannot be scrolled to.
+- There the tab "Workspace chain history" ends right of the window.
