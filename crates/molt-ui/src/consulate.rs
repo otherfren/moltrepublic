@@ -1047,6 +1047,11 @@ pub(crate) fn op_title(lang: i32, v: &Value) -> Option<String> {
     })
 }
 
+/// What the seats sign without their members: only the no is a member's.
+pub(crate) fn by_seats(v: &Value) -> bool {
+    matches!(check(v), Ok(ConsulateOp::ImportAdmit(_)))
+}
+
 /// What a Consulate card changes, beyond its title, and whether it warns.
 pub(crate) fn op_notes(lang: i32, v: &Value, applied: &[Value]) -> (String, bool) {
     let l = Lexicon::of(lang);

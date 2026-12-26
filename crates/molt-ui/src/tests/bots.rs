@@ -2,7 +2,7 @@
 //! The bots' rows, without a window.
 
 use molt_core::consulate::bots::{BotState, CustomerLimits, Machine};
-use molt_core::consulate::desk::InviteView;
+use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView, InviteView};
 use molt_core::consulate::KeysView;
 
 use super::customers::{bots, BOT};
@@ -59,6 +59,33 @@ fn a_bot_says_what_it_can_take() {
     assert_eq!((ended.phase, ended.files.as_str(), ended.lacks.as_str()), (2, "", ""));
     st.land(2, Views::default());
     assert!(st.failed && st.rows().len() == 2, "what was read stays");
+}
+
+pub(super) fn list(step: ImportStep, held: bool, of: &[(&str, bool)]) -> ImportView {
+    let addresses = of.iter().filter(|_| held).map(|(a, known)| ImportAddress { address: (*a).into(), known: *known }).collect();
+    ImportView { import: "0e".repeat(8), bot: BOT.into(), count: 2, step, card: (step == ImportStep::Voting).then_some(7), held, addresses }
+}
+
+/// Members vote on every address, so none is left out.
+#[test]
+fn a_list_shows_every_address() {
+    let mut v = views();
+    let b = v.bots.as_mut().expect("bots");
+    b.bots[0].provider = "email".into();
+    let two = [("ann@example.org", false), ("bea@example.org", true)];
+    b.imports = vec![list(ImportStep::Voting, true, &two), list(ImportStep::Voting, false, &two), list(ImportStep::Open, true, &two), list(ImportStep::Stuck, true, &two)];
+    let mut st = BotsUi { asked: 1, ..BotsUi::default() };
+    st.land(1, v);
+    let row = st.rows().remove(0);
+    let all = "ann@example.org\nbea@example.org (known already)";
+    let got: Vec<_> = row.imports.iter().map(|i| (i.line.as_str(), i.addresses.as_str(), i.warns)).collect();
+    assert!(row.mail && !st.rows()[1].mail);
+    assert_eq!(got[..3], [
+        ("customers: 2 · vote open", all, true),
+        ("customers: 2 · vote open", "The list is not on this seat yet", true),
+        ("customers: 2 · being let in", all, false),
+    ]);
+    assert!(got[3].0.contains("without the known ones") && got[3].2, "{got:?}");
 }
 
 /// Whatever an agent can do with bots and customers the window can, and it

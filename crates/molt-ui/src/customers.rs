@@ -12,9 +12,10 @@ use molt_core::consulate::bridge::DELETED;
 use molt_core::consulate::desk::{Answers, BotsView, CustomerItem, CustomerView, EventContent, EventView, ReplyView};
 use molt_core::consulate::door::Stop;
 use molt_core::ext_store::bots::{DeliveryState, PartResult};
-use molt_core::consulate::{ConsulateRefusal, VoidReason};
+use molt_core::consulate::{ConsulateOp, ConsulateRefusal, VoidReason};
 use molt_core::ext_store::Book;
-use molt_core::MoltError;
+use molt_core::{Command, MoltError, ProposalView, Reply};
+use molt_engine::WalletHandle;
 
 use crate::consulate::{check_text, hides, one_line, plain, short};
 use crate::dialog::Dialogs;
@@ -108,8 +109,10 @@ pub(crate) enum Empty {
 pub(crate) struct Row {
     pub(crate) id: String,
     pub(crate) name: String,
-    /// The username and the bot.
+    /// The username or address, and the bot.
     pub(crate) under: String,
+    /// Both are from outside.
+    pub(crate) outside: bool,
     /// Blocked, held, left; empty for one who is served.
     pub(crate) state: String,
     pub(crate) tone: i32,
@@ -180,12 +183,14 @@ fn handle(name: &str) -> String {
     if name.contains('@') { name.to_string() } else { format!("@{name}") }
 }
 
-/// What a customer is called: their name, their username, or their id.
+/// What a customer is called: their name, their username, the address the
+/// members gave, or their id.
 pub(crate) fn name_of(c: &CustomerItem) -> String {
     let said = c.external.as_ref();
     let one = |t: Option<&String>| t.map(|t| one_line(t)).filter(|t| !t.is_empty());
     one(said.and_then(|e| e.name.as_ref()))
         .or_else(|| one(said.and_then(|e| e.username.as_ref())).map(|u| handle(&u)))
+        .or_else(|| one(c.address.as_ref()))
         .unwrap_or_else(|| short(&c.customer))
 }
 
@@ -369,6 +374,20 @@ fn reply(l: &Lexicon, r: &ReplyView, mail: bool) -> Entry {
     }
 }
 
+/// What else goes to `v` beside reply `but`; empty: nothing. A seat may have
+/// voted the same in other words already.
+pub(crate) fn others(l: &Lexicon, v: &CustomerView, but: &str) -> String {
+    let rest = || v.replies.iter().filter(|r| r.reply != but);
+    let is_sent = |r: &&ReplyView| r.decided && r.state == DeliveryState::Done;
+    let open = rest().filter(|r| !r.decided && r.card.is_some()).count();
+    let way = rest().filter(|r| r.decided && matches!(r.state, DeliveryState::Waiting | DeliveryState::Begun | DeliveryState::Uncertain)).count();
+    let mut parts: Vec<String> = [(l.bc_ot_open, open), (l.bc_ot_way, way)].into_iter().filter(|p| p.1 > 0).map(|(t, n)| count(t, n)).collect();
+    if let Some(last) = rest().filter(is_sent).map(|r| r.at).max() {
+        parts.push(l.bc_ot_sent.replacen("{a}", &rest().filter(is_sent).count().to_string(), 1).replacen("{b}", &stamp_label(last), 1));
+    }
+    if parts.is_empty() { String::new() } else { fill(l.bc_others, &parts.join(", ")) }
+}
+
 /// The messages in the messenger's order, each reply after what was there
 /// when it was written. `mail`: a mail server took it, and nobody hears more.
 pub(crate) fn conversation(l: &Lexicon, v: &CustomerView, mail: bool) -> Vec<Entry> {
@@ -383,6 +402,34 @@ pub(crate) fn conversation(l: &Lexicon, v: &CustomerView, mail: bool) -> Vec<Ent
     }
     out.extend(replies.map(|r| reply(l, r, mail)));
     out
+}
+
+/// Writes onto the open cards what their bytes do not say: the addresses of a
+/// list, and what else goes to a reply's customer.
+pub(crate) async fn dress(w: &WalletHandle, l: &Lexicon, cards: &mut [ProposalRowData], open: &[ProposalView]) {
+    let mut lists = None;
+    for p in open {
+        let Some(card) = cards.iter_mut().find(|c| u64::try_from(c.id) == Ok(p.id.0)) else { continue };
+        let more = match molt_core::consulate::check(&p.payload) {
+            Ok(ConsulateOp::ImportSet(i)) => {
+                if lists.is_none() {
+                    lists = match w.execute(Command::ConsulateBots).await {
+                        Ok(Reply::ConsulateBots(v)) => Some(v.imports),
+                        _ => None,
+                    };
+                }
+                let list = lists.iter().flatten().find(|v| v.import == i.import);
+                list.map_or_else(|| (l.bo_im_away.to_string(), true), |v| crate::bots::addresses(l, v))
+            }
+            Ok(ConsulateOp::Reply(r)) if r.closes.is_empty() => match w.execute(Command::ConsulateCustomer { customer: r.customer }).await {
+                Ok(Reply::ConsulateCustomer(v)) => (others(l, &v, &r.version), false),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        card.notes = [std::mem::take(&mut card.notes), more.0].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("\n");
+        card.notes_bad |= more.1;
+    }
 }
 
 impl CustomersUi {
@@ -492,7 +539,7 @@ impl CustomersUi {
 
     /// The conversation with `v`.
     pub(crate) fn talk(&self, l: &Lexicon, v: &CustomerView) -> Vec<Entry> {
-        let mail = self.bots.iter().flat_map(|b| &b.bots).any(|b| b.bot == v.row.bot && b.provider == "email");
+        let mail = self.bots.iter().flat_map(|b| &b.bots).any(|b| b.bot == v.row.bot && b.provider == crate::bots::MAIL);
         conversation(l, v, mail)
     }
 
@@ -559,13 +606,14 @@ impl CustomersUi {
 
     pub(crate) fn row(&self, l: &Lexicon, c: &CustomerItem, now: u64) -> Row {
         let name = name_of(c);
-        let user = c.external.as_ref().and_then(|e| e.username.as_ref()).map(|u| handle(&one_line(u)));
+        let user = c.external.as_ref().and_then(|e| e.username.as_ref()).map(|u| handle(&one_line(u))).or_else(|| c.address.as_deref().map(one_line));
         let under = [user.filter(|u| *u != name), Some(self.bot_name(&c.bot))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let (state, tone) = state_word(l, c, now);
         Row {
             id: c.customer.clone(),
             name,
             under,
+            outside: c.external.is_some(),
             state,
             tone,
             open: if c.open == 0 { String::new() } else { count(l.bc_open_n, usize::try_from(c.open).unwrap_or(usize::MAX)) },

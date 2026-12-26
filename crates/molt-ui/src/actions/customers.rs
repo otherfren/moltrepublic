@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 
 use molt_core::consulate::bots::{CustomerLimits, CustomerState};
+use molt_core::consulate::desk::CustomerView;
 use molt_core::ext_store::{Book, ExtFile};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
@@ -14,9 +15,9 @@ use super::ext_files::{self, Draft, Target};
 use super::consulate::{go_chat, now, put_cards, rest_votes};
 use crate::app::Ctx;
 use crate::consulate::{number, thread_key};
-use crate::customers::{is_gone, name_of, Body, CustomersUi, Entry, Question, Row, Subject, Views, Word};
+use crate::customers::{is_gone, name_of, others, Body, CustomersUi, Entry, Question, Row, Subject, Views, Word};
 use crate::dialog::Sent;
-use crate::i18n::error_toast;
+use crate::i18n::{error_toast, Lexicon};
 use crate::models::{models_eq, patch_nested, sync_rows, sync_strings};
 use crate::surfaces::SurfacesBundle;
 use crate::{AppWindow, CustomerBody, CustomerEntry, CustomerNote, CustomerRow, CustomerWord, Customers, Strings};
@@ -79,6 +80,7 @@ fn to_row(r: Row) -> CustomerRow {
         id: r.id.into(),
         name: r.name.into(),
         under: r.under.into(),
+        outside: r.outside,
         state: r.state.into(),
         tone: r.tone,
         open: r.open.into(),
@@ -236,6 +238,11 @@ fn close_form(ui: &AppWindow) {
     ext_files::refresh(ui);
 }
 
+fn with_others(l: &Lexicon, v: Option<&CustomerView>) -> String {
+    let more = v.map(|v| others(l, v, "")).filter(|o| !o.is_empty());
+    std::iter::once(l.bc_reply_none.to_string()).chain(more).collect::<Vec<_>>().join("\n")
+}
+
 /// Open dialog `form` on the chosen customer; `id`: the message or the text.
 pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
     let g = ui.global::<Customers>();
@@ -248,7 +255,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
         let Some(row) = st.one.as_ref().map(|v| v.row.clone()) else { return false };
         let l = st.lex();
         let (title, body) = match form {
-            REPLY => (l.bc_reply, if about.answers.is_empty() { l.bc_reply_none.to_string() } else { l.bc_closes.replacen("{}", &about.answers.len().to_string(), 1) }),
+            REPLY => (l.bc_reply, if about.answers.is_empty() { with_others(&l, st.one.as_ref()) } else { l.bc_closes.replacen("{}", &about.answers.len().to_string(), 1) }),
             2 => (l.bc_note, l.bc_note_hint.into()),
             3 => (l.bc_hold, l.bc_hold_body.into()),
             4 => (l.bc_block, l.bc_block_body.into()),

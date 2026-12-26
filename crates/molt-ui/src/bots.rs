@@ -4,7 +4,7 @@
 //! `actions/bots.rs`.
 
 use molt_core::consulate::bots::BotState;
-use molt_core::consulate::desk::{BotView, BotsView, InviteView};
+use molt_core::consulate::desk::{BotView, BotsView, ImportStep, ImportView, InviteView};
 use molt_core::consulate::{KeyText, KeyView, KeysView};
 
 use crate::consulate::{key_label_of, one_line, short};
@@ -16,6 +16,8 @@ use crate::labels::stamp_label;
 
 /// The messengers by their words and their names.
 pub(crate) const PROVIDERS: [(&str, &str); 3] = [("telegram", "Telegram"), ("email", "E-Mail"), ("teams", "Microsoft Teams")];
+
+pub(crate) const MAIL: &str = "email";
 
 /// How many of them a released bridge runs: the dialog offers these.
 pub(crate) const OFFERED: usize = 1;
@@ -68,6 +70,15 @@ pub(crate) struct Invite {
     pub(crate) to_reveal: bool,
 }
 
+/// Mail contacts put to the vote or being let in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Import {
+    pub(crate) id: String,
+    pub(crate) line: String,
+    pub(crate) addresses: String,
+    pub(crate) warns: bool,
+}
+
 /// A bot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -87,6 +98,9 @@ pub(crate) struct Row {
     /// What this seat lacks.
     pub(crate) lacks: String,
     pub(crate) invites: Vec<Invite>,
+    pub(crate) imports: Vec<Import>,
+    /// Customers come by their address.
+    pub(crate) mail: bool,
 }
 
 /// A messenger's name, or its word.
@@ -110,6 +124,30 @@ fn invite(l: &Lexicon, i: &InviteView) -> Invite {
         line.push(l.bo_second_short.into());
     }
     Invite { id: i.invite.clone(), line: line.join(" · "), to_reveal: i.to_reveal }
+}
+
+/// Every address of a list, one per line, and whether one needs a look.
+pub(crate) fn addresses(l: &Lexicon, i: &ImportView) -> (String, bool) {
+    if !i.held {
+        return (l.bo_im_away.into(), true);
+    }
+    let line = |a: &molt_core::consulate::desk::ImportAddress| {
+        let address = one_line(&a.address);
+        if a.known { fill(l.bo_im_known, &address) } else { address }
+    };
+    (i.addresses.iter().map(line).collect::<Vec<_>>().join("\n"), i.addresses.iter().any(|a| a.known))
+}
+
+fn import(l: &Lexicon, i: &ImportView) -> Import {
+    let step = match i.step {
+        ImportStep::Voting => l.bo_im_voting,
+        ImportStep::Open => l.bo_im_open,
+        ImportStep::Stuck => l.bo_im_stuck,
+    };
+    let (addresses, warns) = addresses(l, i);
+    // one being let in names those who are in already
+    let warns = warns && !(i.held && i.step == ImportStep::Open);
+    Import { id: i.import.clone(), line: format!("{} · {step}", fill(l.bo_customers, &i.count.to_string())), addresses, warns }
 }
 
 impl BotsUi {
@@ -184,6 +222,8 @@ impl BotsUi {
                 files: key.map(|k| fill(files, &size(k.effective.bytes.into()))).unwrap_or_default(),
                 raise: small.map(|k| k.key.clone()).unwrap_or_default(),
                 lacks: if b.has_secret || ended { String::new() } else { l.bo_no_secret.into() },
+                imports: v.imports.iter().filter(|i| i.bot == b.bot).map(|i| import(&l, i)).collect(),
+                mail: b.provider == MAIL,
                 invites: v.invites.iter().filter(|i| i.bot == b.bot).map(|i| invite(&l, i)).collect(),
             }
         };

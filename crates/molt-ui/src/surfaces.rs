@@ -1963,6 +1963,11 @@ pub(crate) async fn gather_surfaces(
             }
         }
     }
+    if bots {
+        for (tab, (_, snap)) in surfaces.iter_mut().zip(&snaps).filter(|(_, (sf, _))| *sf == Surface::Consulate) {
+            crate::customers::dress(wallet, &Lexicon::of(lang), &mut tab.pending, &snap.pending).await;
+        }
+    }
     let selected_undiscussed = surfaces
         .iter()
         .find(|s| s.key == "chat")
@@ -2583,7 +2588,11 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         withdrawn: p.withdrawn,
         unread: 0, // filled by the caller where the unread map is at hand
         talk: Vec::new(),
-        blocked: if p.moot.is_some() { lex.pc_moot.to_string() } else { String::new() },
+        blocked: match p.moot {
+            Some(_) => lex.pc_moot.to_string(),
+            None if p.surface == Surface::Consulate && crate::consulate::by_seats(&p.payload) => lex.bo_by_seats.to_string(),
+            None => String::new(),
+        },
         blocked_tip: match p.moot.as_deref() {
             Some("gone") => lex.pc_moot_gone,
             Some("expired") => lex.pc_moot_expired,

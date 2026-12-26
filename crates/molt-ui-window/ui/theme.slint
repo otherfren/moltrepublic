@@ -2840,6 +2840,10 @@ export global Strings {
     in property <string> bc-quotes;
     in property <string> bc-reply;
     in property <string> bc-reply-n;
+    in property <string> bc-others;
+    in property <string> bc-ot-open;
+    in property <string> bc-ot-way;
+    in property <string> bc-ot-sent;
     in property <string> bc-reply-none;
     in property <string> bc-days;
     in property <string> bc-tick;
@@ -2908,6 +2912,16 @@ export global Strings {
     in property <string> bo-invite;
     in property <string> bo-invite-body;
     in property <string> bo-invite-end;
+    in property <string> bo-add;
+    in property <string> bo-add-body;
+    in property <string> bo-addresses;
+    in property <string> bo-lists;
+    in property <string> bo-im-voting;
+    in property <string> bo-im-open;
+    in property <string> bo-im-stuck;
+    in property <string> bo-im-away;
+    in property <string> bo-im-known;
+    in property <string> bo-by-seats;
     in property <string> bo-second;
     in property <string> bo-second-short;
     in property <string> bo-reveal;
@@ -3468,8 +3482,9 @@ export global Purse {
 // A customer of a bot in the list.
 export struct CustomerRow {
     id: string,
-    name: string, // from outside, like `under`
+    name: string,
     under: string,
+    outside: bool, // both are from outside
     state: string, // "" = served as usual
     tone: int, // as ConsulateRow's
     open: string, // messages without an end, "" = none
@@ -3585,6 +3600,14 @@ export struct BotInvite {
     to-reveal: bool, // this seat can show its code, once
 }
 
+// Mail contacts put to the vote or being let in.
+export struct BotImport {
+    id: string,
+    line: string,
+    addresses: string,
+    warns: bool,
+}
+
 export struct BotRow {
     id: string,
     name: string,
@@ -3597,6 +3620,8 @@ export struct BotRow {
     raise: string, // the key whose limit leaves files no room
     lacks: string,
     invites: [BotInvite],
+    imports: [BotImport],
+    mail: bool, // customers come by their address
 }
 
 export global Bots {
@@ -3609,7 +3634,7 @@ export global Bots {
     in-out property <length> list-y;
     // ---- the open dialog ----
     // 0 none · 1 new · 2 rename · 3 bridge · 4 pause · 5 resume · 6 end
-    // 7 invite · 8 end an invitation
+    // 7 invite · 8 end an invitation · 9 add by address
     in-out property <int> form;
     in-out property <string> form-title;
     in-out property <string> form-about;
@@ -3620,6 +3645,7 @@ export global Bots {
     in-out property <[string]> form-keys;
     in-out property <int> form-key;
     in-out property <string> form-pk;
+    in-out property <string> form-addresses;
     in-out property <string> form-days;
     in-out property <bool> form-second;
     in-out property <string> form-open;

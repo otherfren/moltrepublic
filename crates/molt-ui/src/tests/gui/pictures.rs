@@ -384,6 +384,21 @@ fn bots_with(f: Frame, bytes: u32) -> Drawn {
     (ui, shown)
 }
 
+/// The first bot sends mail, and two lists are on their way.
+fn mail_contacts() {
+    use molt_core::consulate::desk::ImportStep;
+    crate::actions::bots::with(|st| {
+        let b = st.bots.as_mut().expect("bots");
+        (b.bots[0].provider, b.bots[0].account) = ("email".into(), "desk@example.org".into());
+        b.invites.clear();
+        let list = super::super::bots::list;
+        b.imports = vec![
+            list(ImportStep::Voting, true, &[("ann@example.org", false), ("bea@example.org", true)]),
+            list(ImportStep::Open, true, &[("cleo@example.org", true), ("dan@example.org", false)]),
+        ];
+    });
+}
+
 fn bots_dialog(f: Frame, form: i32) -> Drawn {
     let drawn = bots_view(f);
     drawn.0.global::<crate::Bots>().invoke_open_form(form, if form == 1 { "" } else { cu::BOT }.into());
@@ -787,6 +802,22 @@ fn scenes() -> Vec<Scene> {
             drawn
         }),
         ("bots-list", bots_view),
+        ("bots-mail", |f| {
+            let drawn = bots_view(f);
+            mail_contacts();
+            crate::actions::bots::render(&drawn.0);
+            settle();
+            drawn
+        }),
+        ("bots-dialog-addresses", |f| {
+            let drawn = bots_view(f);
+            mail_contacts();
+            let g = drawn.0.global::<crate::Bots>();
+            g.invoke_open_form(9, cu::BOT.into());
+            g.set_form_addresses("ann@example.org\nbea@example.org".into());
+            settle();
+            drawn
+        }),
         ("bots-files-small", |f| bots_with(f, 65_536)),
         ("bots-dialog-new", |f| bots_dialog(f, 1)),
         ("bots-dialog-invite", |f| bots_dialog(f, 7)),

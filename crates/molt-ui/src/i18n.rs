@@ -2630,6 +2630,10 @@ lexicon! {
     bc_quotes: "It may quote a text that did not pass the check", "Kann einen Text zitieren, der nicht durch die Prüfung kam";
     bc_reply: "Reply", "Antworten";
     bc_reply_n: "Reply to {}", "{} beantworten";
+    bc_others: "Other messages to this customer: {}", "Andere Nachrichten an diesen Kunden: {}";
+    bc_ot_open: "{} open", "{} offen";
+    bc_ot_way: "{} under way", "{} unterwegs";
+    bc_ot_sent: "{a} sent, the last one written {b}", "{a} gesendet, die letzte geschrieben {b}";
     bc_reply_none: "Answers no message", "Beantwortet keine Nachricht";
     bc_days: "Valid for how many days", "Wie viele Tage gültig";
     bc_tick: "Answer this", "Beantworten";
@@ -2698,6 +2702,16 @@ lexicon! {
     bo_invite: "Invite", "Einladen";
     bo_invite_body: "For one customer. After the vote you can show the code once.", "Für einen Kunden. Nach der Abstimmung kannst du den Code einmal anzeigen.";
     bo_invite_end: "End invitation", "Einladung beenden";
+    bo_add: "Add by address", "Per Adresse hinzufügen";
+    bo_add_body: "Only people who asked for mail. A typing mistake goes to a stranger.", "Nur wer Mails haben will. Ein Tippfehler geht an Fremde.";
+    bo_addresses: "Addresses, one per line, at most 64", "Adressen, eine je Zeile, höchstens 64";
+    bo_lists: "Lists of addresses", "Adresslisten";
+    bo_im_voting: "vote open", "Abstimmung offen";
+    bo_im_open: "being let in", "werden aufgenommen";
+    bo_im_stuck: "nobody more can come in, propose a new list without the known ones", "niemand kommt mehr hinzu, neue Liste ohne die bekannten vorschlagen";
+    bo_im_away: "The list is not on this seat yet", "Die Liste ist noch nicht bei diesem Sitz";
+    bo_im_known: "{} (known already)", "{} (schon bekannt)";
+    bo_by_seats: "The seats sign by themselves", "Die Sitze signieren von selbst";
     bo_second: "Vote on letting them in too", "Auch über die Aufnahme abstimmen";
     bo_second_short: "second vote", "zweite Abstimmung";
     bo_reveal: "Show code", "Code anzeigen";

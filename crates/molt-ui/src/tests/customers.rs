@@ -309,3 +309,51 @@ fn a_mail_is_only_handed_over() {
     }
     assert_eq!(said(&st), "Handed to the mail server");
 }
+
+/// The address the members gave is who a mail contact is, until the bridge
+/// tells more.
+#[test]
+fn a_mail_contact_goes_by_the_address() {
+    let st = CustomersUi { bots: Some(bots(&["Desk"])), ..CustomersUi::default() };
+    let mut c = CustomerItem { external: None, address: Some("ann@example.org".into()), ..customer(1, "") };
+    let row = st.row(&st.lex(), &c, 0);
+    assert_eq!((row.name.as_str(), row.under.as_str(), row.outside), ("ann@example.org", "Desk", false));
+    c.external = Some(Outside { name: Some("Ann".into()), ..outside(None) });
+    let row = st.row(&st.lex(), &c, 0);
+    assert_eq!((row.name.as_str(), row.under.as_str(), row.outside), ("Ann", "ann@example.org · Desk", true));
+}
+
+/// The same may go out twice in other words: a voter is told of the others.
+#[test]
+fn a_reply_names_what_else_goes_to_its_customer() {
+    use crate::customers::others;
+    let l = Lexicon::en();
+    let mut rs = vec![reply(1, 10, "a"), reply(2, 20, "b"), reply(3, 30, "c"), reply(4, 40, "d"), reply(5, 50, "e")];
+    (rs[0].decided, rs[0].card) = (false, Some(7));
+    rs[1].state = DeliveryState::Done;
+    rs[2].state = DeliveryState::Done;
+    rs[3].state = DeliveryState::Cancelled;
+    rs[4].decided = false;
+    let v = view(Vec::new(), rs);
+    let last = crate::labels::stamp_label(30);
+    assert_eq!(others(&l, &v, ""), format!("Other messages to this customer: 1 open, 2 sent, the last one written {last}"));
+    assert_eq!(others(&l, &v, "r1"), format!("Other messages to this customer: 2 sent, the last one written {last}"));
+    assert_eq!(others(&l, &view(Vec::new(), vec![reply(6, 1, "f")]), ""), "Other messages to this customer: 1 under way");
+    assert_eq!(others(&l, &view(Vec::new(), vec![reply(6, 1, "f")]), "r6"), "");
+}
+
+/// Members decide on the list; its parts the seats sign alone, and a no still
+/// ends one.
+#[test]
+fn a_part_of_a_list_asks_nobody_for_a_yes() {
+    use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported};
+    use molt_core::consulate::ConsulateOp as Op;
+    let who = customer(1, "").customer;
+    let of = |op: Op| {
+        let mut p = super::channels::view_of(1, "x", molt_core::ProposalState::Proposed);
+        (p.surface, p.payload) = (molt_core::Surface::Consulate, serde_json::to_value(op).expect("json"));
+        crate::surfaces::proposal_row(0, &p).blocked == "The seats sign by themselves"
+    };
+    assert!(of(Op::ImportAdmit(ImportAdmit { import: "0e".repeat(8), bot: BOT.into(), part: 0, customers: vec![Imported { customer: who, state: ImportState::Active }] })));
+    assert!(!of(Op::ImportSet(ImportSet { import: "0e".repeat(8), bot: BOT.into(), digest: "0f".repeat(32), count: 3 })));
+}

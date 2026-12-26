@@ -50,6 +50,7 @@ fn a_dialog_is_the_command() {
         (6, edit(None, Some(BotState::Ended), None)),
         (7, C::ConsulateInviteCreate { bot: BOT.into(), valid_secs: Some(604_800), second_vote: true, limits }),
         (8, C::ConsulateInviteEnd { invite: INVITE.into() }),
+        (9, C::ConsulateCustomersAdd { bot: BOT.into(), addresses: vec!["ann@example.org".into(), "bea@example.org".into(), "cleo@example.org".into()] }),
     ];
     for (form, cmd) in want {
         g.invoke_open_form(form, match form { 1 => "", 8 => INVITE, _ => BOT }.into());
@@ -65,13 +66,16 @@ fn a_dialog_is_the_command() {
         if matches!(form, 1 | 3) {
             g.set_form_pk(pk.as_str().into());
         }
+        if form == 9 {
+            g.set_form_addresses(" ann@example.org\r\nbea@example.org; cleo@example.org,\n".into());
+        }
         if form == 7 {
             g.set_form_second(true);
             g.set_form_bytes("5000000".into());
         }
         assert_eq!(format!("{:?}", pane::form_command(&g)), format!("{:?}", Ok::<_, ()>(cmd)));
         g.invoke_close_form();
-        assert_eq!((g.get_form(), g.get_form_name().as_str()), (0, ""));
+        assert_eq!((g.get_form(), g.get_form_name().as_str(), g.get_form_addresses().as_str()), (0, "", ""));
     }
     g.invoke_open_form(1, "".into());
     (g.set_form_name("Post".into()), g.set_form_account("1".into()));

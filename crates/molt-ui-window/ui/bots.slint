@@ -3,8 +3,8 @@
 // The DAO's bots at the messengers (docs/17_bots_and_customers.md): what runs
 // each, and who is invited.
 
-import { Theme, Strings, Bots, BotRow, BotInvite } from "theme.slint";
-import { AppButton, AppField, AppCheck, AppDropdown, ConfirmModal } from "components.slint";
+import { Theme, Strings, Bots, BotRow, BotInvite, BotImport } from "theme.slint";
+import { AppButton, AppField, AppArea, AppCheck, AppDropdown, ConfirmModal } from "components.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
 import { Tone, Kept, EmptyView, Labeled } from "communication.slint";
 
@@ -43,6 +43,13 @@ component InviteLine inherits VerticalLayout {
         }
         Act { form: 8; name: Strings.bo-invite-end; of: root.i.id; }
     }
+}
+
+component ImportLine inherits VerticalLayout {
+    in property <BotImport> i;
+    spacing: 4px;
+    Line { text: root.i.line; color: Theme.text; }
+    if root.i.addresses != "": Line { text: root.i.addresses; color: root.i.warns ? Theme.warn : Theme.dim; }
 }
 
 component BotCard inherits Rectangle {
@@ -92,10 +99,16 @@ component BotCard inherits Rectangle {
             label: Strings.bo-invites;
             for i in root.b.invites: InviteLine { i: i; }
         }
+        if root.b.imports.length > 0: Labeled {
+            label: Strings.bo-lists;
+            for i in root.b.imports: ImportLine { i: i; }
+        }
         if root.b.phase != 2: HorizontalLayout {
             alignment: start;
             spacing: 8px;
-            Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
+            if root.b.mail: Act { form: 9; name: Strings.bo-add; of: root.b.id; }
+            // the bridge takes no mail in yet: nobody could send the code
+            if !root.b.mail: Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
             Act { form: 3; name: Strings.bo-bridge; of: root.b.id; }
             AppButton {
                 label: Strings.cs-more + (Bots.more == root.b.id ? " ▾" : " ▸");
@@ -180,7 +193,7 @@ export component BotDialogs inherits Rectangle {
     callback copy(string);
     if Bots.form != 0: form := ConfirmModal {
         dialog-width: 520px;
-        child-focus: Bots.form == 1 || Bots.form == 2;
+        child-focus: Bots.form == 1 || Bots.form == 2 || Bots.form == 9;
         title: Bots.form-title;
         body: Bots.form-about;
         confirm-label: Strings.cm-propose;
@@ -188,6 +201,7 @@ export component BotDialogs inherits Rectangle {
         confirm-enabled: !Bots.busy && !Bots.form-bad
             && (Bots.form > 2 || Bots.form-name != "")
             && (Bots.form != 1 || Bots.form-account != "")
+            && (Bots.form != 9 || Bots.form-addresses != "")
             && (!self.bridged || (Bots.form-pk != "" && Bots.form-keys.length > 0));
         dismissed => { Bots.close-form(); }
         confirmed => { Bots.confirm-form(); }
@@ -222,6 +236,17 @@ export component BotDialogs inherits Rectangle {
             if Bots.form-keys.length == 0: VaultNote { text: Strings.bo-no-key; preferred-width: 0px; }
         }
         if form.bridged: Field { label: Strings.bo-pk; hint: "molt-bridge identity"; value <=> Bots.form-pk; }
+        if Bots.form == 9: Labeled {
+            label: Strings.bo-addresses;
+            AppArea {
+                height: 160px;
+                preferred-width: 0px;
+                text <=> Bots.form-addresses;
+                draft: Bots.form;
+                init => { self.focus-input(); }
+                ctrl-accepted => { form.confirm-from-field(); }
+            }
+        }
         if Bots.form == 7: Field { label: Strings.bc-days; numeric: true; value <=> Bots.form-days; }
         if Bots.form == 7: AppCheck { label: Strings.bo-second; checked <=> Bots.form-second; }
         if Bots.form == 7: Field { label: Strings.cs-l-open; numeric: true; hint: Strings.cs-dao-default; value <=> Bots.form-open; }

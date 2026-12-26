@@ -82,7 +82,7 @@ component Row inherits Rectangle {
         spacing: 3px;
         HorizontalLayout {
             spacing: 6px;
-            Globe { }
+            if root.c.outside: Globe { }
             Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -264,7 +264,7 @@ component Talk inherits VerticalLayout {
             }
             if Customers.present: HorizontalLayout {
                 spacing: 6px;
-                Globe { }
+                if Customers.item.outside: Globe { }
                 Cell {
                     horizontal-stretch: 1;
                     min-width: 0px;

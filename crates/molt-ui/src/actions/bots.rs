@@ -15,7 +15,7 @@ use crate::dialog::Sent;
 use crate::i18n::error_toast;
 use crate::models::{patch_nested, sync_rows, sync_strings};
 use crate::surfaces::SurfacesBundle;
-use crate::{AppWindow, BotInvite, BotRow, Bots, Consulate, Strings};
+use crate::{AppWindow, BotImport, BotInvite, BotRow, Bots, Consulate, Strings};
 
 const CREATE: i32 = 1;
 const RENAME: i32 = 2;
@@ -25,6 +25,7 @@ const RESUME: i32 = 5;
 const END: i32 = 6;
 const INVITE: i32 = 7;
 const INVITE_END: i32 = 8;
+const ADD: i32 = 9;
 /// How long an invitation lets somebody in, if nobody says.
 const DAYS: &str = "7";
 /// Suggested for a bridge's key: a message with its files.
@@ -64,6 +65,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
 
 fn to_row(old: Option<&BotRow>, r: Row) -> BotRow {
     let invites = r.invites.into_iter().map(|i| BotInvite { id: i.id.into(), line: i.line.into(), to_reveal: i.to_reveal }).collect();
+    let imports = r.imports.into_iter().map(|i| BotImport { id: i.id.into(), line: i.line.into(), addresses: i.addresses.into(), warns: i.warns }).collect();
     BotRow {
         id: r.id.into(),
         name: r.name.into(),
@@ -76,6 +78,8 @@ fn to_row(old: Option<&BotRow>, r: Row) -> BotRow {
         raise: r.raise.into(),
         lacks: r.lacks.into(),
         invites: patch_nested(old.map(|o| &o.invites), invites, PartialEq::eq),
+        imports: patch_nested(old.map(|o| &o.imports), imports, PartialEq::eq),
+        mail: r.mail,
     }
 }
 
@@ -124,7 +128,7 @@ fn draft(g: &Bots<'_>) -> Vec<String> {
     let mut out = vec![g.get_form().to_string(), g.get_form_provider().to_string(), g.get_form_key().to_string(), g.get_form_second().to_string()];
     let fields = [
         g.get_form_name(), g.get_form_account(), g.get_form_pk(), g.get_form_days(), g.get_form_open(), g.get_form_bytes(), g.get_form_min(),
-        g.get_form_hour(),
+        g.get_form_hour(), g.get_form_addresses(),
     ];
     out.extend(fields.iter().map(ToString::to_string));
     out
@@ -137,7 +141,7 @@ fn close_form(ui: &AppWindow) {
     });
     let g = ui.global::<Bots>();
     g.set_form(0);
-    for clear in [Bots::set_form_name, Bots::set_form_account, Bots::set_form_pk] {
+    for clear in [Bots::set_form_name, Bots::set_form_account, Bots::set_form_pk, Bots::set_form_addresses] {
         clear(&g, "".into());
     }
     render(ui);
@@ -162,6 +166,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
             END => (l.bo_end, l.bo_end_body.into()),
             INVITE => (l.bo_invite, l.bo_invite_body.into()),
             INVITE_END => (l.bo_invite_end, String::new()),
+            ADD => (l.bo_add, l.bo_add_body.into()),
             _ => return false,
         };
         if bot.is_none() && !matches!(form, CREATE | INVITE_END) {
@@ -231,6 +236,11 @@ pub(crate) fn form_command(g: &Bots<'_>) -> Result<Command, ()> {
             Command::ConsulateInviteCreate { bot, valid_secs: Some(days), second_vote: g.get_form_second(), limits }
         }
         INVITE_END => Command::ConsulateInviteEnd { invite: bot },
+        ADD => {
+            let text = g.get_form_addresses();
+            let addresses = text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')).filter(|a| !a.is_empty());
+            Command::ConsulateCustomersAdd { bot, addresses: addresses.map(Into::into).collect() }
+        }
         _ => return Err(()),
     })
 }

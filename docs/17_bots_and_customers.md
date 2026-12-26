@@ -1,7 +1,7 @@
 # Bots, customers and delivery: design for releases B and C
 
 **Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: B1 to B5 are built
-and switched off (`CONSULATE_BOTS_READY`); C1 to C3 are not.** Fills sections 3 and 4
+and switched off (`CONSULATE_BOTS_READY`); C1 is built but for one line, C2 and C3 are not.** Fills sections 3 and 4
 of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an
@@ -449,7 +449,8 @@ the co-equality test.
 | | |
 |---|---|
 | Bots | machine, state, how large a message with files may be now; propose bot, machine, name, pause, end; the invitation code shown once |
-| Customers | search, open messages, last message; notes, hold, block, end, back in, limits; the conversation. One reply closes the messages ticked, later arrivals never. Files go with a reply, and each is looked at, saved or released on its own |
+| Mail contacts | at an email bot "Add by address" in place of an invitation, as its bridge takes no mail in yet; the bot and the vote's card show every address of a list, the known ones marked. The seats sign its parts: such a card offers members only the no |
+| Customers | search, open messages, last message; notes, hold, block, end, back in, limits; the conversation. One reply closes the messages ticked, later arrivals never. Files go with a reply, and each is looked at, saved or released on its own. The dialog and the card of a reply that answers no message say what else goes to this customer |
 | Requests | as today. A customer's message is no row there; "For me" leads to the customers with open messages |
 | Delivery | decided, released, begun, accepted per part, uncertain, with reason. By email "handed to the mail server", never "delivered" |
 
@@ -542,7 +543,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
 | B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
 | B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. files in a reply BUILT 2026-12-26 |
-| C1 | window |
+| C1 | window: BUILT 2026-12-26, but for a bot's last contact |
 | C2 | bridge side in moltbridge; migration |
 | C3 | real nodes with a simulated messenger; access review; Codex rounds |
 
