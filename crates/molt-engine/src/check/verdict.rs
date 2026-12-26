@@ -404,7 +404,7 @@ impl State {
         match book {
             Book::Consulate => self.ext_ready::<Consulate>(now) && self.ext_caught_up().is_some(),
             Book::Diplomacy => self.ext_ready::<Diplomacy>(now) && self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced),
-            Book::Bots => self.ext_ready::<Bots>(now) && self.bots_current(),
+            Book::Bots => self.ext_ready::<Bots>(now) && self.bots_texts_current(),
         }
     }
 
@@ -453,7 +453,7 @@ impl State {
         if !self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced) {
             stuck.push(Book::Diplomacy);
         }
-        if !self.bots_current() {
+        if !self.bots_texts_current() {
             stuck.push(Book::Bots);
         }
         // no word can be taken: the time begins anew afterwards
