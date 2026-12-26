@@ -118,7 +118,7 @@ fn memory(line: &str) -> u64 {
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "a measurement, in release"]
+#[ignore = "a measurement"]
 async fn what_a_large_upload_costs() {
     let relay = MockRelay::run().await.expect("relay");
     let tmp = tempfile::tempdir().expect("tmp");

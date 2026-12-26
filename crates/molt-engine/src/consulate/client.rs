@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Weak};
 
 use molt_core::consulate::client::{
-    Capabilities, ExternalAnswer, FilesTaken, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, IntakeState,
+    Capabilities, ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, FilesTaken, IntakeState,
     JsonPart, QueueEntry, QueueKind, ReportScope, RequestResult, RequestStatus, Serving, CAPABILITIES_SCHEMA,
     POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
 };
