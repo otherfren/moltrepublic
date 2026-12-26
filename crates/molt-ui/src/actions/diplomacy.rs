@@ -409,6 +409,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_profile_logo(st.shows_logo());
         g.set_profile_logo_note(st.logo_note().into());
     });
+    ext_files::refresh(ui);
 }
 
 /// The next refresh's question.
@@ -787,8 +788,9 @@ pub(crate) fn file_target(ui: &AppWindow) -> Option<Target> {
     let beside = [g.get_form_text(), g.get_form_json()].iter().map(|t| t.len() as u64).sum();
     with(|st| {
         let (peer, about) = st.draft_of.clone().filter(|(peer, _)| !peer.is_empty())?;
-        let c = st.facts.book.iter().flat_map(|b| &b.contacts).find(|c| c.peer == peer)?;
-        let (limit, takes) = (c.limit.map(u64::from), c.takes_files);
+        // unread, the book says nothing against them; the engine does
+        let c = st.facts.book.iter().flat_map(|b| &b.contacts).find(|c| c.peer == peer);
+        let (limit, takes) = c.map_or((None, true), |c| (c.limit.map(u64::from), c.takes_files));
         Some(Target { draft: file_draft(&st.workspace, (peer, about)), limit, takes, beside })
     })
 }

@@ -143,6 +143,9 @@ pub(crate) struct ConsulateUi {
     pub(crate) places: BTreeMap<String, Place>,
     /// What the open dialog writes about, and its key choice.
     pub(crate) about: String,
+    /// The key of the request answered: the entry may leave the screen before
+    /// the dialog does.
+    pub(crate) about_key: String,
     pub(crate) send_ids: Vec<String>,
     pub(crate) dialogs: Dialogs,
     /// Keys whose secret was asked for.
@@ -906,9 +909,14 @@ impl ConsulateUi {
     }
 
     /// Whom the open dialog's files go to: the key, and what it takes.
-    pub(crate) fn file_key(&self, kind: i32, at: i32) -> Option<(String, Option<u64>)> {
+    pub(crate) fn file_key(&mut self, kind: i32, at: i32) -> Option<(String, Option<u64>)> {
         let key = match kind {
-            1 | 2 => self.item.as_ref().filter(|i| i.row.id == self.about)?.row.key.clone(),
+            1 | 2 => {
+                if self.about_key.is_empty() {
+                    self.about_key.clone_from(&self.item.as_ref().filter(|i| i.row.id == self.about)?.row.key);
+                }
+                self.about_key.clone()
+            }
             3 => self.send_ids.get(usize::try_from(at).ok()?)?.clone(),
             _ => return None,
         };

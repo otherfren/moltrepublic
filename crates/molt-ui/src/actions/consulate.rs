@@ -289,6 +289,7 @@ pub(crate) fn render(ui: &AppWindow) {
     }
     render_dialogs(&g);
     recheck_release(ui);
+    ext_files::refresh(ui);
 }
 
 /// The question whether to release a text closes once there is nothing to
@@ -762,6 +763,7 @@ pub(crate) fn write(ui: &AppWindow, kind: i32) {
     }
     let id = with(|st| {
         st.about = if kind == 3 { String::new() } else { st.selected.clone() };
+        st.about_key.clear();
         st.about.clone()
     });
     if kind != 3 && id.is_empty() {

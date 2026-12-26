@@ -165,6 +165,44 @@ fn an_expired_upload_is_attached_again_and_the_text_stays() {
     assert!(x.get_ready(), "the same one again");
 }
 
+/// What is on screen behind the dialog may leave; its files may not.
+#[test]
+fn an_answers_files_outlast_the_entry_on_screen() {
+    let (ui, _shown) = request(vec![]);
+    cpane::write(&ui, 1);
+    ui.global::<Consulate>().set_compose_text("see the file".into());
+    attach(&ui, &file(1, "a.png", 10));
+    cs::land(&ui, Views { list: Some(super::super::consulate::list(vec![], 0, 1)), item: Some(Err(())), ..Views::default() });
+    match cpane::compose_command(&ui) {
+        Some(Command::ConsulateAnswer { files, .. }) => assert_eq!(files.len(), 1),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(attached(&ui), ["a.png"]);
+}
+
+#[test]
+fn files_for_a_partner_outlast_an_unread_book() {
+    let mut there = dp::contact(dp::PEER, "Harbour", ContactState::Active);
+    there.takes_files = true;
+    let (ui, _shown) = dips::screen_with("inbox", 0, dp::facts(vec![there], vec![], vec![dp::contact_op(dp::PEER, 1, 2, "Harbour")]));
+    xf::wire_local(&ui);
+    xf::enter_workspace(&ui, "w");
+    dpane::open_form(&ui, 13, dp::PEER);
+    attach(&ui, &file(1, "a.png", 10));
+    let takes = |yes| {
+        dpane::with(|st| st.facts.book.as_mut().expect("a book").contacts[0].takes_files = yes);
+        dpane::render(&ui);
+        ui.global::<ExtFiles>().get_ready()
+    };
+    assert_eq!((takes(false), takes(true)), (false, true), "as the partner says now");
+    dpane::with(|st| st.facts.book = None);
+    dpane::render(&ui);
+    match dpane::form_command(&ui) {
+        Ok(Command::DiplomacyMessage { files, .. }) => assert_eq!(files.len(), 1),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_partners_files_stay_with_that_partner() {
     let mut there = dp::contact(dp::PEER, "Harbour", ContactState::Active);
