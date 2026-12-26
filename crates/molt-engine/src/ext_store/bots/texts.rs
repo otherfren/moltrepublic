@@ -80,6 +80,12 @@ impl State {
         }
     }
 
+    /// Whether the texts here may be judged and read.
+    pub(crate) fn bots_current(&self) -> bool {
+        self.bots_open().is_some_and(Open::is_current)
+    }
+
+    /// Whether what is not here may be taken for gone.
     pub(crate) fn bots_caught_up(&self) -> bool {
         self.bots_open().is_some_and(|o| o.shelf.meta.synced)
     }
@@ -91,9 +97,9 @@ impl State {
     }
 
     /// The customers' texts that count for something now; none until the store
-    /// has caught up.
+    /// is current.
     pub(crate) fn customers_texts(&self) -> BTreeMap<Hash, OpenText> {
-        let Some(o) = self.bots_open().filter(|_| self.customers_check_on() && self.bots_caught_up()) else { return BTreeMap::new() };
+        let Some(o) = self.bots_open().filter(|_| self.customers_check_on() && self.bots_current()) else { return BTreeMap::new() };
         let mut out = BTreeMap::new();
         for (_, e) in o.shelf.roots() {
             for h in e.records().filter(|h| !h.inert && self.customers_text_open(e, &h.rec)) {
@@ -152,7 +158,7 @@ impl State {
     /// Whether every text held of `owner`, a customer or all of a bot's,
     /// passed.
     pub(crate) fn customers_pass(&self, owner: &str) -> bool {
-        let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return false };
+        let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return false };
         let passes = |id: &Hash| self.check_state(&(Book::Bots, *id), false).passes();
         Self::customers_held(o).texts.iter().filter(|(_, of)| of.contains(owner)).all(|(id, _)| passes(id))
     }

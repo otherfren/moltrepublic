@@ -212,6 +212,19 @@ fn a_text_goes_only_once_the_check_noted_it() {
     assert!(t.life("a", &id).is_none());
 }
 
+/// A store that was compared in this run is enough: one seat away for good
+/// keeps no message from the agent.
+#[test]
+fn a_store_that_never_caught_up_is_checked_too() {
+    let (mut t, b) = Town::checked();
+    t.wrote(&b, 1, MARK);
+    let o = t.open("a");
+    (o.shelf.meta.synced, o.met) = (false, true);
+    let one = t.w.next("a").expect("it goes out");
+    t.w.submit_word("a", &one, CheckResult::Ok).expect("taken");
+    assert!(!t.open("a").shelf.meta.synced && t.read().contains(MARK));
+}
+
 /// The day's texts are shared: beside the API keys all customers together get
 /// their part and no more.
 #[test]

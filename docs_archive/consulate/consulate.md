@@ -717,7 +717,9 @@ and day's count serve all three stores.
   names are not judged and stay withheld while it is on. What the
   messenger said to a refused part is for the window only. An agent is
   woken for a message once it passed. A text leaves the disk only after
-  `checks.state` noted that it was here.
+  `checks.state` noted that it was here. Texts are checked as soon as the store
+  was compared in this run, for with a seat away for good it may never catch up;
+  what is not here is taken for gone only once it did.
 - **Votes on a client.** What is said of a vote to set or revoke an API key is
   read once every request held of that client passed. Votes on the switch, the
   settings, our own key and our own card carry nobody's text.
