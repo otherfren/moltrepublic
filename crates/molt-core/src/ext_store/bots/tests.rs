@@ -237,9 +237,9 @@ fn refused(part: u32) -> Step {
 
 /// Where the steps lead, in whatever order they come.
 fn state(steps: &[Step], now: u64) -> (DeliveryState, bool) {
-    let reports: Vec<Report> = steps.iter().enumerate().map(|(i, s)| report(10 + u64::try_from(i).expect("few"), s.clone())).collect();
-    let one = delivery(reports.iter());
-    assert_eq!(one, delivery(reports.iter().rev()));
+    let reports: Vec<_> = steps.iter().enumerate().map(|(i, s)| by_machine(report(10 + u64::try_from(i).expect("few"), s.clone()))).collect();
+    let one = delivery(reports.iter(), None);
+    assert_eq!(one, delivery(reports.iter().rev(), None));
     (one.state(100, now), one.contradicted)
 }
 
@@ -269,8 +269,8 @@ fn a_part_nobody_declared_settles_nothing() {
     use DeliveryState as S;
     assert_eq!(state(&[begun(2), accepted(0, "1"), accepted(2, "3")], 1), (S::Begun, true));
     assert_eq!(state(&[begun(1), accepted(0, "1"), uncertain(1)], 1), (S::Done, true));
-    let reports = [begun(2), accepted(0, "1"), uncertain(1), Step::Cancelled].map(|s| report(1, s));
-    let d = delivery(reports.iter());
+    let reports = [begun(2), accepted(0, "1"), uncertain(1), Step::Cancelled].map(|s| by_machine(report(1, s)));
+    let d = delivery(reports.iter(), None);
     assert!(matches!(d.results[&1], PartResult::Uncertain { .. }) && d.state(9, 1).is_ended());
 }
 
@@ -293,9 +293,60 @@ fn a_contradiction_is_shown_and_undoes_no_yes() {
         (vec![begun(1), begun(2), accepted(0, "1"), Step::Cancelled], S::Cancelled),
     ] {
         assert_eq!(state(&steps, 1), (is, true));
-        let reports: Vec<Report> = steps.iter().map(|s| report(1, s.clone())).collect();
-        assert!(matches!(&delivery(reports.iter()).results[&0], PartResult::Accepted { reference } if reference == "1"));
+        let reports: Vec<_> = steps.iter().map(|s| by_machine(report(1, s.clone()))).collect();
+        assert!(matches!(&delivery(reports.iter(), None).results[&0], PartResult::Accepted { reference } if reference == "1"));
     }
+}
+
+/// Of two beginnings the one a majority names is the one.
+#[test]
+fn a_beginning_counts_once_a_majority_names_it() {
+    let (one, two) = (by_machine(report(1, begun(2))), by_machine(report(2, begun(2))));
+    let all = [&one, &two];
+    let d = delivery(all.into_iter(), None);
+    assert!(d.begun_twice && d.contradicted && d.state(9, 1) == DeliveryState::Uncertain);
+    for r in all {
+        let d = delivery(all.into_iter(), Some(&report_name(r)));
+        assert_eq!((d.begun.clone(), d.begun_twice, d.contradicted), (Some((r.pk.clone(), r.said.at)), false, true));
+        assert_eq!(d.state(9, 1), DeliveryState::Begun);
+    }
+    assert_eq!([2, 3, 4, 5, 15].map(majority), [2, 2, 3, 3, 8]);
+}
+
+/// What a mark names stays named, whatever else comes and whatever goes.
+#[test]
+fn a_seat_names_the_first_it_holds_for_good() {
+    let r = |at, step| by_machine(report(at, step));
+    let (first, other) = (r(5, begun(3)), r(1, begun(3)));
+    let (took, no) = (r(6, accepted(0, "1")), r(2, refused(0)));
+    assert!(vouched(&[], &[&took], true).is_empty(), "nothing before the beginning");
+    assert!(vouched(&[], &[&first], false).is_empty());
+    let one = vouched(&[], &[&first], true);
+    assert_eq!(one, [report_name(&first)]);
+    assert_eq!(vouched(&one, &[&other, &first], false), one);
+    let two = vouched(&one, &[&other, &took], true);
+    assert_eq!(two, [report_name(&first), report_name(&took)]);
+    assert_eq!(vouched(&two, &[&no, &took], true), two);
+    assert_eq!(vouched(&two, &[&no], true), two, "its report went");
+    // no part is named before the ones before it
+    let third = r(9, accepted(2, "3"));
+    assert_eq!(vouched(&two, &[&took, &third], true), two);
+}
+
+#[test]
+fn a_long_reply_is_named_by_its_latest_parts() {
+    let mut reports = vec![by_machine(report(1, begun(200)))];
+    let mut list = Vec::new();
+    for part in 0..200 {
+        reports.push(by_machine(report(2, accepted(part, &part.to_string()))));
+        let held: Vec<_> = reports.iter().collect();
+        list = vouched(&list, &held, true);
+        assert_eq!(list[place_of(part)], report_name(reports.last().expect("one")), "{part}");
+        assert_eq!(vouched(&list, &held, true), list);
+    }
+    assert_eq!((list.len(), &list[0]), (RELEASED_MAX, &report_name(&reports[0])));
+    let held: Vec<_> = reports.iter().collect();
+    assert_eq!(vouched(&[], &held, true), list, "all at once");
 }
 
 #[test]
@@ -303,6 +354,9 @@ fn a_repeated_report_is_the_first() {
     let of = |at, step| BotRecord::Report(by_machine(report(at, step)));
     assert_eq!(report_content(&report(1, begun(2))), report_content(&report(9, begun(2))));
     assert!(report_content(&report(1, begun(2))) != report_content(&report(1, begun(3))));
+    let name = |at, step| report_name(&by_machine(report(at, step)));
+    assert_eq!(name(1, Step::Done), name(9, Step::Done));
+    assert!(name(1, begun(2)) != name(9, begun(2)), "another run of the bridge");
     assert!(of(1, Step::Done).beats(&of(9, Step::Done)) && !of(9, Step::Done).beats(&of(1, Step::Done)));
 }
 

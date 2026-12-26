@@ -91,7 +91,7 @@ impl Town {
     }
 
     /// Seconds in which the seats do everything they do by themselves.
-    fn live(&mut self, secs: u64) {
+    pub(super) fn live(&mut self, secs: u64) {
         for _ in 0..secs {
             self.run(1);
             self.talk();
@@ -107,7 +107,7 @@ impl Town {
         }
     }
 
-    fn st(&mut self, name: &str) -> &mut State {
+    pub(super) fn st(&mut self, name: &str) -> &mut State {
         self.meet();
         self.w.st(name)
     }
@@ -672,7 +672,7 @@ fn a_reply_goes_out_once_its_block_counts() {
     assert_eq!(b.actions(t.st("a")).len(), 1);
     let v = view(&b, &mut t, &id);
     assert_eq!((v.stop, v.text, v.state), (None, Some(x("hello")), DeliveryState::Waiting));
-    b.deliver(t.st("a"), &id, 2).expect("delivered");
+    b.deliver(&mut t, "a", &id, 2).expect("delivered");
     assert_eq!(b.sent, [(id.clone(), 0), (id.clone(), 1)]);
     let v = view(&b, &mut t, &id);
     assert_eq!((v.stop, v.text, v.state), (Some(Stop::Ended), None, DeliveryState::Done));
@@ -748,12 +748,224 @@ fn a_result_holds_whenever_it_comes() {
     }
 }
 
-/// One machine is one writer. Said twice, nothing more is handed out.
+/// One of three seats has it.
+const ONE: Option<Stop> = Some(Stop::Seats { have: 1, need: 2 });
+
+impl Town {
+    fn up(&mut self, names: &str) {
+        for s in &mut self.w.seats {
+            s.up = names.contains(&s.name);
+        }
+    }
+
+    /// Seat `name` loses its store and is level again.
+    fn forgets(&mut self, name: &str) {
+        let st = self.w.st(name);
+        st.ext_bots.open = None;
+        st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
+        self.live(200);
+        assert!(self.open(name).level && self.open(name).shelf.meta.synced);
+    }
+
+    /// What seat `name` vouches for, as `at` has it.
+    fn vouches(&mut self, at: &str, name: &str, id: &str) -> Vec<String> {
+        let mark = |r: BotRecord| if let BotRecord::Mark(m) = r { (m.by == name).then_some(m.released) } else { None };
+        self.records(at, id).into_iter().find_map(mark).unwrap_or_default()
+    }
+
+    /// The bridge's machine is another from now on.
+    fn takes_over(&mut self, old: &Bridge) -> Bridge {
+        let machine = derive_identity_key(&[2; 32], "machine");
+        let bot = self.bot();
+        let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
+        self.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
+        self.live(3);
+        Bridge { machine, ..Bridge::of(self) }
+    }
+}
+
+/// No part leaves before more than half of the seats have what comes before
+/// it: the beginning, then each result.
 #[test]
-fn a_reply_begun_twice_stops() {
+fn a_part_waits_for_more_than_half_of_the_seats() {
     let (mut t, b) = Town::served();
     let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let at = t.w.now;
+    for (step, next) in [(begun(3), 0), (accepted(0), 1), (Step::Refused { part: 1, reason: x("no") }, 2)] {
+        t.up("a");
+        assert_eq!(b.report_told(t.st("a"), &id, at, step.clone()), Ok(ReportTold { result: ReportResult::Stored, stop: ONE }));
+        t.live(5);
+        let v = view(&b, &mut t, &id);
+        assert_eq!((v.stop, v.next, v.text), (ONE, Some(next), None));
+        assert_eq!(b.actions(t.st("a"))[0].stop, ONE);
+        assert_eq!(b.report_told(t.st("a"), &id, at, step), Ok(ReportTold { result: ReportResult::Duplicate, stop: ONE }));
+        t.up("ab");
+        t.live(70);
+        let v = view(&b, &mut t, &id);
+        assert_eq!((v.stop, v.next, v.text), (None, Some(next), Some(x("hello"))));
+        assert_eq!(v.begun.map(|b| b.at), Some(at));
+    }
+    t.up("a");
+    assert_eq!(b.report_told(t.st("a"), &id, at, accepted(2)), Ok(ReportTold { result: ReportResult::Stored, stop: Some(Stop::Ended) }));
+}
+
+/// Bridge and door are lost right after the beginning. Without a majority
+/// nothing had left, and a new machine sends all of it; with one, the part
+/// is in doubt.
+#[test]
+fn a_lost_door_doubles_no_part() {
+    for known in [false, true] {
+        let (mut t, mut old) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        t.up(if known { "ab" } else { "a" });
+        old.mood = Mood::Silent;
+        let went = old.deliver(&mut t, "a", &id, 2);
+        assert_eq!((went.is_ok(), old.sent.len()), (known, usize::from(known)));
+        t.up("bc");
+        let mut new = t.takes_over(&old);
+        let went = new.deliver(&mut t, "b", &id, 2);
+        if known {
+            assert_eq!(went, Err(No::Stopped { stop: Stop::Uncertain }));
+            assert!(new.sent.is_empty());
+            continue;
+        }
+        went.expect("nothing had left");
+        // what the lost door had stored changes nothing any more
+        t.up("abc");
+        let blocks = t.w.st("b").chain.blocks.clone();
+        t.w.st("a").adopt_chain(blocks);
+        t.live(200);
+        for name in ABC {
+            let v = b_view(&new, &mut t, name, &id);
+            assert_eq!((v.state, v.begun.map(|b| b.machine)), (DeliveryState::Done, Some(new.machine.1.clone())), "{name}");
+        }
+        assert_eq!(new.sent, [(id.clone(), 0), (id, 1)]);
+    }
+}
+
+fn b_view(b: &Bridge, t: &mut Town, name: &str, id: &str) -> ActionView {
+    b.action(t.st(name), id).expect("an action")
+}
+
+/// The word on a part is known to the lost door alone: the next part had no
+/// leave, and goes once after the operator's word.
+#[test]
+fn a_result_only_the_door_knew_doubles_no_part() {
+    let (mut t, old) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    assert_eq!(old.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+    t.live(3);
+    t.up("a");
+    assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    assert_eq!(view(&old, &mut t, &id).stop, ONE);
+    t.up("bc");
+    let mut new = t.takes_over(&old);
+    assert_eq!(new.deliver(&mut t, "b", &id, 2), Err(No::Stopped { stop: Stop::Uncertain }));
+    assert_eq!(new.report(t.st("b"), &id, accepted(0)), Ok(ReportResult::Stored));
+    new.deliver(&mut t, "b", &id, 2).expect("the rest");
+    assert_eq!(new.sent, [(id, 1)]);
+}
+
+/// Two copies of one bridge: the seats name one beginning, and the other copy
+/// hears that it is not its own.
+#[test]
+fn of_two_copies_of_a_bridge_one_sends() {
+    let (mut t, mut one) = Town::served();
+    let mut two = Bridge::of(&t);
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    one.mood = Mood::Silent;
+    one.deliver(&mut t, "a", &id, 2).expect("the first part");
+    t.live(1);
+    let at = t.w.now;
+    let told = Ok(ReportTold { result: ReportResult::Contradicts, stop: Some(Stop::Contradicts) });
+    assert_eq!(two.report_told(t.st("b"), &id, at, begun(2)), told);
+    two.own.insert(id.clone(), at);
+    t.live(3);
+    assert_eq!(two.deliver(&mut t, "b", &id, 2), Err(No::Stopped { stop: Stop::Contradicts }));
+    one.report(t.st("a"), &id, accepted(0)).expect("told");
+    one.mood = Mood::Takes;
+    one.deliver(&mut t, "a", &id, 2).expect("the rest");
+    assert_eq!((one.sent.len(), two.sent.len()), (2, 0));
+}
+
+/// The first beginning a seat holds stays the one it names: past a restart
+/// before or after its mark went out, and when the mark is made anew.
+#[test]
+fn a_seat_names_one_beginning_for_good() {
+    for early in [true, false] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        t.up("a");
+        let now = t.w.now;
+        assert_eq!(b.report_of(t.st("a"), &id, now, begun(2)), Ok(ReportResult::Stored));
+        let first = t.vouches("a", "a", &id);
+        assert_eq!(first.len(), 1, "with the answer");
+        if !early {
+            t.up("ab");
+            t.live(3);
+            assert_eq!(t.vouches("b", "a", &id), first);
+            t.up("a");
+        }
+        // as a crash leaves it: nothing more is written
+        t.w.st("a").ext_bots.open = None;
+        t.live(1);
+        // one of before, and by another machine: it would win any comparison
+        let r = BotRecord::Report(b.sign(Report { bot: BOT.into(), action: id.clone(), at: now - 50, step: begun(1) }));
+        t.send("b", "a", &[r]);
+        t.live(70);
+        assert_eq!(t.vouches("a", "a", &id), first);
+        t.up("ac");
+        t.live(200);
+        assert_eq!(t.vouches("c", "a", &id), first);
+        b.report(t.st("a"), &id, Step::Cancelled).expect("ended");
+        t.live(5);
+        let mark = t.records("c", &id).into_iter().find_map(|r| if let BotRecord::Mark(m) = r { (m.by == "a").then_some(m) } else { None });
+        assert!(mark.is_some_and(|m| m.closed.is_some() && m.released == first), "a new mark");
+    }
+}
+
+/// A seat that lost its memory may have named another beginning: it names
+/// none for what was decided before, and serves for what comes after.
+#[test]
+fn a_seat_without_its_memory_names_nothing_of_before() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.forgets("c");
+    t.gate();
     let next = t.decided(1, "more", &[]);
+    t.gate();
+    t.up("ac");
+    assert_eq!(b.report(t.st("a"), &id, begun(1)), Ok(ReportResult::Stored));
+    t.live(70);
+    assert!(t.vouches("a", "c", &id).is_empty());
+    assert_eq!(view(&b, &mut t, &id).stop, ONE);
+    // and one it did name comes back to it
+    t.up("abc");
+    t.live(70);
+    let named = t.vouches("a", "b", &id);
+    assert_eq!(named.len(), 1);
+    t.forgets("b");
+    assert_eq!(t.vouches("b", "b", &id), named);
+    assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    t.up("ac");
+    assert_eq!(b.report(t.st("a"), &next, begun(1)), Ok(ReportResult::Stored));
+    t.live(3);
+    assert_eq!(view(&b, &mut t, &next).stop, None);
+}
+
+/// The seats name two beginnings and never agree: nothing goes out until the
+/// bridge reports an end, which frees the customer's later replies.
+#[test]
+fn a_reply_begun_twice_stops() {
+    let (mut t, mut b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    let next = t.decided(1, "more", &[]);
+    t.forgets("c");
     t.gate();
     // neither door knows of the other
     assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
@@ -769,7 +981,8 @@ fn a_reply_begun_twice_stops() {
     assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
     assert_eq!(view(&b, &mut t, &id).state, DeliveryState::Uncertain, "one of one or of two");
     assert_eq!(b.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
-    assert_eq!(b.report(t.st("a"), &next, begun(1)), Ok(ReportResult::Stored));
+    t.live(3);
+    b.deliver(&mut t, "a", &next, 1).expect("the later one is free");
 }
 
 /// What a machine of a branch that went said settles nothing: the present
@@ -822,7 +1035,7 @@ fn a_reply_that_was_overtaken_stays_expired() {
     t.live(62);
     assert_eq!(view(&b, &mut t, &first).state, DeliveryState::Expired);
     b.mood = Mood::Silent;
-    b.deliver(t.st("a"), &second, 2).expect("at its turn");
+    b.deliver(&mut t, "a", &second, 2).expect("at its turn");
     t.live(3);
     // the clocks are set right
     t.w.now = real;
@@ -835,7 +1048,7 @@ fn a_reply_that_was_overtaken_stays_expired() {
         assert_eq!(t.closed(name, &first), Some(ClosedKind::Sent), "{name}");
     }
     b.mood = Mood::Takes;
-    b.deliver(t.st("a"), &second, 2).expect("goes on");
+    b.deliver(&mut t, "a", &second, 2).expect("goes on");
 }
 
 /// A door that missed the beginning takes it by its own time, however late it
@@ -880,7 +1093,7 @@ fn what_was_begun_counts_whatever_stops_it_now() {
         t.gate();
         (t.w.seats[1].up, t.w.seats[2].up) = (false, false);
         let began = t.w.now;
-        assert_eq!(b.report_told(t.st("a"), &id, began, begun(2)), Ok(ReportTold { result: ReportResult::Stored, stop: None }));
+        assert_eq!(b.report_told(t.st("a"), &id, began, begun(2)), Ok(ReportTold { result: ReportResult::Stored, stop: ONE }));
         t.live(1);
         (t.w.seats[0].up, t.w.seats[1].up, t.w.seats[2].up) = (false, true, true);
         match case {
@@ -899,8 +1112,12 @@ fn what_was_begun_counts_whatever_stops_it_now() {
         // the block ended what this door knew as not begun
         let stop = if case == "block" { Some(Stop::GenerationOver) } else { stop };
         let stored = |stop| Ok(ReportTold { result: ReportResult::Stored, stop });
-        assert_eq!(b.report_told(t.st("b"), &id, began, begun(2)), stored(stop), "{case}");
-        assert_eq!(b.report_told(t.st("b"), &id, began, accepted(0)), stored(stop), "{case}");
+        // a stop that never goes away comes before the seats
+        let first = if case == "block" { stop } else { ONE };
+        assert_eq!(b.report_told(t.st("b"), &id, began, begun(2)), stored(first), "{case}");
+        t.live(3);
+        assert_eq!(b.report_told(t.st("b"), &id, began, accepted(0)), stored(first), "{case}");
+        t.live(3);
         let v = b.action(t.st("b"), &id).expect("an action");
         assert_eq!((v.next, v.stop, v.text), (Some(1), stop, None), "{case}");
         assert_eq!(b.actions(t.st("b"))[0].stop, stop, "{case}");
@@ -969,14 +1186,14 @@ fn a_customers_replies_keep_their_order() {
     let second = t.decided(1, "second", &[]);
     t.gate();
     assert_eq!(b.actions(t.st("a")).iter().map(|a| a.action.clone()).collect::<Vec<_>>(), [first.clone(), second.clone()]);
-    assert_eq!(b.deliver(t.st("a"), &second, 1), Err(No::Stopped { stop: Stop::Earlier }));
+    assert_eq!(b.deliver(&mut t, "a", &second, 1), Err(No::Stopped { stop: Stop::Earlier }));
     b.mood = Mood::Silent;
-    b.deliver(t.st("a"), &first, 1).expect("sent");
+    b.deliver(&mut t, "a", &first, 1).expect("sent");
     b.report(t.st("a"), &first, Step::Uncertain { part: 0, reason: x("") }).expect("told");
     assert_eq!(b.report(t.st("a"), &second, begun(1)), Err(No::Stopped { stop: Stop::Earlier }));
     b.report(t.st("a"), &first, accepted(0)).expect("told");
     b.mood = Mood::Refuses;
-    b.deliver(t.st("a"), &second, 1).expect("refused, and at its end");
+    b.deliver(&mut t, "a", &second, 1).expect("refused, and at its end");
     assert_eq!(b.sent, [(first, 0), (second, 0)]);
 }
 
@@ -987,12 +1204,12 @@ fn a_block_stops_between_two_parts() {
     let id = t.decided(1, "hello", &[]);
     t.gate();
     b.mood = Mood::Silent;
-    b.deliver(t.st("a"), &id, 2).expect("the first is on its way");
+    b.deliver(&mut t, "a", &id, 2).expect("the first is on its way");
     t.change(1, CustomerState::Blocked);
     t.live(3);
     assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
     b.mood = Mood::Takes;
-    assert_eq!(b.deliver(t.st("a"), &id, 2), Err(No::Stopped { stop: Stop::GenerationOver }));
+    assert_eq!(b.deliver(&mut t, "a", &id, 2), Err(No::Stopped { stop: Stop::GenerationOver }));
     assert_eq!(b.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
     assert_eq!(b.sent.len(), 1);
     t.live(5);
@@ -1006,9 +1223,9 @@ fn a_hold_stops_a_reply_and_lets_it_go() {
     t.gate();
     t.w.st("b").bots_hold(&person(1), Some(1_000)).expect("held");
     t.live(5);
-    assert!(matches!(b.deliver(t.st("a"), &id, 1), Err(No::Stopped { stop: Stop::Held { .. } })));
+    assert!(matches!(b.deliver(&mut t, "a", &id, 1), Err(No::Stopped { stop: Stop::Held { .. } })));
     t.skip(1_000);
-    b.deliver(t.st("a"), &id, 1).expect("over");
+    b.deliver(&mut t, "a", &id, 1).expect("over");
 }
 
 /// The machine changed between `begun` and `accepted`: the old one tells what
@@ -1023,7 +1240,7 @@ fn taken_over(by_the_operator: bool) {
     let (id, next) = (t.decided(1, "hello", &[]), t.decided(1, "more", &[]));
     t.gate();
     old.mood = Mood::Silent;
-    old.deliver(t.st("a"), &id, 2).expect("one part out");
+    old.deliver(&mut t, "a", &id, 2).expect("one part out");
     let machine = derive_identity_key(&[2; 32], "machine");
     let bot = t.bot();
     let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
@@ -1034,7 +1251,7 @@ fn taken_over(by_the_operator: bool) {
     let v = view(&new, &mut t, &id);
     assert_eq!((v.stop, v.next, v.text, v.state), (Some(Stop::Uncertain), None, None, DeliveryState::Uncertain), "it may be out");
     assert!(matches!(v.results.get(&0), Some(PartResult::Uncertain { .. })));
-    assert_eq!(new.deliver(t.st("a"), &id, 2), Err(No::Stopped { stop: Stop::Uncertain }));
+    assert_eq!(new.deliver(&mut t, "a", &id, 2), Err(No::Stopped { stop: Stop::Uncertain }));
     assert!(new.sent.is_empty());
     if by_the_operator {
         assert_eq!(new.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
@@ -1046,12 +1263,12 @@ fn taken_over(by_the_operator: bool) {
     }
     assert_eq!(old.report(t.st("a"), &next, begun(1)), Err(No::Machine));
     assert_eq!(old.events(t.st("a"), vec![old.event(1, 1, 1, "x")]), Err(No::Machine));
-    new.deliver(t.st("a"), &id, 2).expect("the rest");
-    new.deliver(t.st("a"), &next, 1).expect("the next");
+    new.deliver(&mut t, "a", &id, 2).expect("the rest");
+    new.deliver(&mut t, "a", &next, 1).expect("the next");
     let sent = if by_the_operator { vec![(id.clone(), 1), (next, 0)] } else { vec![(next, 0)] };
     assert_eq!(new.sent, sent);
     // a late word of the old one is still heard
-    let late = if by_the_operator { ReportResult::Duplicate } else { ReportResult::Contradicts };
+    let late = if by_the_operator { ReportResult::Stored } else { ReportResult::Contradicts };
     let step = if by_the_operator { accepted(0) } else { accepted(1) };
     assert_eq!(old.report(t.st("a"), &id, step), Ok(late));
 }
@@ -1094,7 +1311,7 @@ fn a_displaced_reply_goes_no_further() {
         t.gate();
         if begins {
             b.mood = Mood::Silent;
-            b.deliver(t.st("a"), &id, 2).expect("one part out");
+            b.deliver(&mut t, "a", &id, 2).expect("one part out");
             t.live(5);
         }
         t.displace(&without);

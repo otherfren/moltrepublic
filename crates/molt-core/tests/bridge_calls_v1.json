@@ -486,6 +486,7 @@
             "answers": [
               "m:17"
             ],
+            "begun": null,
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -515,6 +516,50 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": 0,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {},
+            "state": "begun",
+            "stop": {
+              "have": 1,
+              "need": 2,
+              "why": "seats"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "begun, and one of two seats has it: ask again, send nothing",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "answers": [
+              "m:17"
+            ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -538,7 +583,7 @@
             "text": "Hello",
             "until": 1798300000
           },
-          "name": "begun",
+          "name": "begun, and more than half of the seats have it",
           "status": 200
         },
         {
@@ -547,6 +592,55 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": 1,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {
+              "0": {
+                "reference": "4711",
+                "result": "accepted"
+              }
+            },
+            "state": "begun",
+            "stop": {
+              "have": 1,
+              "need": 2,
+              "why": "seats"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "one part has its result, and one of two seats knows",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "answers": [
+              "m:17"
+            ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -584,6 +678,10 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -624,6 +722,10 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -667,6 +769,10 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": true,
             "customer": "cc21c8124e299356",
@@ -692,7 +798,7 @@
             "text": null,
             "until": 1798300000
           },
-          "name": "two different `begun`",
+          "name": "two different `begun`, and the seats name neither",
           "status": 200
         },
         {
@@ -701,6 +807,10 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -740,6 +850,10 @@
             "answers": [
               "m:17"
             ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -783,6 +897,7 @@
             "answers": [
               "m:17"
             ],
+            "begun": null,
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -814,6 +929,7 @@
             "answers": [
               "m:17"
             ],
+            "begun": null,
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -845,6 +961,7 @@
             "answers": [
               "m:17"
             ],
+            "begun": null,
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -876,6 +993,7 @@
             "answers": [
               "m:17"
             ],
+            "begun": null,
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -907,6 +1025,7 @@
             "answers": [
               "m:17"
             ],
+            "begun": null,
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -965,6 +1084,40 @@
           "body": {
             "result": "stored",
             "stop": {
+              "have": 1,
+              "need": 2,
+              "why": "seats"
+            }
+          },
+          "name": "a `begun` or a result kept, and not enough seats have it yet",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "duplicate",
+            "stop": {
+              "have": 1,
+              "need": 2,
+              "why": "seats"
+            }
+          },
+          "name": "told again meanwhile",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "contradicts",
+            "stop": {
+              "why": "contradicts"
+            }
+          },
+          "name": "a second `begun`: the seats name another",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "stored",
+            "stop": {
               "until": 1798250000,
               "why": "held"
             }
@@ -993,9 +1146,7 @@
         {
           "body": {
             "result": "contradicts",
-            "stop": {
-              "why": "contradicts"
-            }
+            "stop": null
           },
           "name": "kept beside another it contradicts",
           "status": 200

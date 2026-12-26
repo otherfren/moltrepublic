@@ -9,7 +9,10 @@ use molt_core::consulate::bots::{closed_event, customer_of};
 use molt_core::consulate::bridge as bridge_said;
 use molt_core::consulate::decision_of;
 use molt_core::consulate::door::{ActionView, BridgeRefusal, Stop};
-use molt_core::ext_store::bots::{delivery, DeliveryState};
+use molt_core::ext_store::bots::{place_of, report_name, DeliveryState};
+use molt_core::ext_store::Mark;
+
+use crate::ext_store::bots::delivery_of;
 
 use super::bridge::Bridge;
 use super::*;
@@ -105,7 +108,14 @@ struct Play {
     /// Open invitations and their codes.
     invites: Vec<(String, [u8; 32])>,
     redeemed: Vec<Redemption>,
+    /// Which beginning of a reply, and which word on the part before, a door
+    /// once let go on.
+    leaves: BTreeMap<(String, u32), Leave>,
 }
+
+/// Who sends, the machine and time of the beginning, and the report on the
+/// part before.
+type Leave = (String, (String, u64), Option<String>);
 
 impl Play {
     fn new(seed: u64, moves: &'static [Move]) -> Self {
@@ -117,7 +127,7 @@ impl Play {
         let dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut p = Self {
             t, dice, moves, due: vec![Vec::new(); 3], at, round: 0, said: 0, events: vec![], replies: vec![], told: vec![], wins: 0,
-            votes: vec![], invites: vec![], redeemed: vec![],
+            votes: vec![], invites: vec![], redeemed: vec![], leaves: BTreeMap::new(),
         };
         if moves.contains(&Redeem) {
             let s = p.t.secret("a", SECRET);
@@ -199,7 +209,9 @@ impl Play {
                     _ => vec![begun(2), accepted(0), accepted(2)],
                 };
                 for (i, step) in (1..).zip(steps) {
-                    let r = self.t.report(&d.version, T0 + i, step);
+                    // now and then another copy of the bridge, or the other machine
+                    let at = T0 + i + if self.dice.one_in(4) { 7 } else { 0 };
+                    let r = self.t.report(&d.version, at, step);
                     self.tell(&r);
                 }
             }
@@ -475,6 +487,47 @@ impl Play {
         self.sweep(i);
     }
 
+    /// Seat `i` hears of the marks another one holds.
+    fn marks_to(&mut self, i: usize) {
+        let from = ABC[(i + 1 + self.dice.below(2)) % 3];
+        for d in self.replies.clone().iter().rev().take(3) {
+            let marks: Vec<BotRecord> = self.t.records(from, &d.version).into_iter().filter(|r| matches!(r, BotRecord::Mark(_))).collect();
+            self.t.send(from, ABC[i], &marks);
+        }
+    }
+
+    /// The first part two doors let go after different things: two bridges
+    /// would both send it.
+    fn leaves(&mut self) -> Option<String> {
+        self.t.meet();
+        let b = Bridge::of(&self.t);
+        let seats: BTreeSet<String> = ABC.map(String::from).into();
+        for (name, d) in ABC.iter().flat_map(|n| self.replies.clone().into_iter().map(move |d| (n, d))) {
+            let Ok(ActionView { stop: None, next: Some(next), begun: Some(by), .. }) = b.action(self.t.w.st(name), &d.version) else { continue };
+            let recs = self.t.records(name, &d.version);
+            let recs: Vec<&BotRecord> = recs.iter().collect();
+            let names = |place: usize| -> Vec<String> {
+                let of = |m: &Mark| seats.contains(&m.by).then(|| m.released.get(place).cloned()).flatten();
+                recs.iter().filter_map(|r| if let BotRecord::Mark(m) = r { of(m) } else { None }).collect()
+            };
+            let most = |place: usize| {
+                let all = names(place);
+                all.iter().find(|n| all.iter().filter(|x| x == n).count() >= 2).cloned()
+            };
+            if most(0).is_none() || (next > 0 && most(place_of(next - 1)).is_none()) {
+                return Some(format!("{name} lets part {next} of {} go, known to one seat", &d.version[..8]));
+            }
+            let group = &self.t.w.st(name).chain.consulate.group;
+            let sender = molt_core::consulate::bots::bot_of(group, BOT).and_then(|b| b.machine).expect("one").pk;
+            let leave = (sender, (by.machine, by.at), next.checked_sub(1).and_then(|p| most(place_of(p))));
+            let first = self.leaves.entry((d.version.clone(), next)).or_insert_with(|| leave.clone());
+            if *first != leave {
+                return Some(format!("part {next} of {} may go after {first:?} and after {leave:?}", &d.version[..8]));
+            }
+        }
+        None
+    }
+
     /// Gives one seat one record that is due.
     fn deliver(&mut self, i: usize) {
         let due: Vec<usize> = self.due[i].iter().enumerate().filter(|(_, (r, _))| *r <= self.round).map(|(n, _)| n).collect();
@@ -514,6 +567,7 @@ impl Play {
                     self.at[i] += 1;
                 }
                 8 => self.restart(i),
+                10 => self.marks_to(i),
                 9 => {
                     if let Some(side) = side.clone().filter(|s| i != 2 && self.at[i] < s.len()) {
                         self.t.w.seats[i].st.adopt_chain(side);
@@ -533,7 +587,7 @@ impl Play {
         }
     }
 
-    fn rounds(&mut self, n: usize) {
+    fn rounds(&mut self, n: usize) -> Option<String> {
         for _ in 0..n {
             let side = if self.dice.one_in(2) { Some(self.side_branch()) } else { None };
             for _ in 0..=self.dice.below(4) {
@@ -541,6 +595,11 @@ impl Play {
                 self.step(m);
             }
             self.deal_with(side);
+            (0..3).for_each(|i| self.marks_to(i));
+            (0..3).for_each(|i| self.sweep(i));
+            if let Some(why) = self.leaves() {
+                return Some(why);
+            }
             if self.dice.one_in(2) {
                 self.t.w.finalize();
                 self.t.w.now += 61;
@@ -561,6 +620,7 @@ impl Play {
             self.deal();
         }
         self.t.w.finalize();
+        self.leaves()
     }
 
     /// The seats compare what they hold until nobody lacks anything.
@@ -623,7 +683,8 @@ impl Play {
                 Ok(v) => format!("{:?}", (v.state, v.stop.as_ref(), v.next, &v.parts, &v.results, v.contradicted)),
                 Err(e) => format!("{e:?}"),
             };
-            let twice = views.iter().flatten().any(|v| v.contradicted && v.state == DeliveryState::Uncertain);
+            // two beginnings never end it where both came in time
+            let twice = views.iter().flatten().any(|v| v.contradicted && !v.state.is_ended());
             let all = [short(&views[0]), short(&views[1]), short(&views[2])];
             if !twice && (all[0] != all[1] || all[1] != all[2]) {
                 return Some(format!("action {} {all:?}", &d.version[..8]));
@@ -668,8 +729,13 @@ impl Play {
             p.t.records(name, v).into_iter().filter_map(|r| if let BotRecord::Report(r) = r { Some(r) } else { None }).collect()
         };
         let mine = reports(self, &d.version);
-        let begins = |r: &&ByMachine<bridge_said::Report>| matches!(r.said.step, Step::Begun { .. });
-        let plans: BTreeSet<String> = mine.iter().filter(begins).map(|r| format!("{:?}", r.said.step)).collect();
+        let named: Vec<String> =
+            self.t.records(name, &d.version).into_iter().filter_map(|r| if let BotRecord::Mark(m) = r { m.released.first().cloned() } else { None }).collect();
+        let counts = named.iter().find(|n| named.iter().filter(|x| x == n).count() >= 2);
+        let begins = |r: &&ByMachine<bridge_said::Report>| {
+            matches!(r.said.step, Step::Begun { .. }) && counts.map_or(true, |n| *n == report_name(r))
+        };
+        let plans: BTreeSet<String> = mine.iter().filter(begins).map(|r| format!("{} {:?}", r.pk, r.said)).collect();
         if plans.len() > 1 {
             return Some("two beginnings");
         }
@@ -700,9 +766,13 @@ impl Play {
         let rank = |r: &BotRecord| match r {
             BotRecord::Secret(_) => 0,
             BotRecord::Contact(_) | BotRecord::Event(_) | BotRecord::Reply(_) => 1,
+            BotRecord::Mark(_) => 3,
             _ => 2,
         };
         let mut all = self.told.clone();
+        for d in self.replies.clone() {
+            all.extend(self.t.records("a", &d.version).into_iter().filter(|r| matches!(r, BotRecord::Mark(_))));
+        }
         all.extend(self.votes.iter().map(|(d, _)| BotRecord::Reply(d.clone())));
         all.sort_by_key(rank);
         for r in all {
@@ -725,10 +795,11 @@ impl Play {
     /// What of a delivery is told: the parts and the end, by reply.
     fn delivered(&mut self, name: &str) -> BTreeMap<String, (DeliveryState, Option<ClosedKind>)> {
         let now = self.t.w.now;
+        let seats: BTreeSet<String> = ABC.map(String::from).into();
         self.replies.clone().into_iter().filter_map(|d| {
             let e = self.t.open(name).shelf.root(&hash_of(&d.version)).filter(|e| e.life.aside.is_none())?;
-            let reports = e.records().filter_map(|h| if let BotRecord::Report(r) = &h.rec { Some(&r.said) } else { None });
-            let state = delivery(reports).state(u64::MAX, now);
+            let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
+            let state = delivery_of(&recs, &seats).state(u64::MAX, now);
             // one nobody began is judged by when it came
             (state != DeliveryState::Waiting).then(|| (d.version, (state, e.life.closed.map(|c| c.kind))))
         }).collect()
@@ -738,10 +809,10 @@ impl Play {
     fn view(&mut self, name: &str) -> BTreeMap<Hash, Shown> {
         let rid = self.t.w.rid();
         let now = self.t.w.now;
+        let seats: BTreeSet<String> = ABC.map(String::from).into();
         self.t.open(name).shelf.roots().filter_map(|(id, e)| {
             let records: Vec<&BotRecord> = e.records().filter(|h| !h.inert).map(|h| &h.rec).collect();
-            let reports = records.iter().filter_map(|r| if let BotRecord::Report(r) = r { Some(&r.said) } else { None });
-            let told = delivery(reports);
+            let told = delivery_of(&records, &seats);
             let shown = Shown {
                 twice: told.begun_twice,
                 delivery: told.state(u64::MAX, now),
@@ -818,9 +889,9 @@ struct Shown {
 
 fn play(seed: u64, moves: &'static [Move]) -> Option<String> {
     let mut p = Play::new(seed, moves);
-    p.rounds(6);
+    let twice = p.rounds(6);
     p.exchange();
-    let mut wrong = p.differs();
+    let mut wrong = twice.or_else(|| p.differs());
     if wrong.is_none() && moves.contains(&Redeem) {
         wrong = p.doors();
     }

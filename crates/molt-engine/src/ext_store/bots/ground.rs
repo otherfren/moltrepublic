@@ -134,7 +134,7 @@ pub(crate) struct Facts {
     pub(super) g: Arc<Ground>,
     pub(super) now: u64,
     pub(super) me: String,
-    seats: BTreeSet<String>,
+    pub(super) seats: BTreeSet<String>,
     m: usize,
     /// Replies with a card here; true while one may still pass.
     pub(super) cards: BTreeMap<String, bool>,
@@ -286,6 +286,11 @@ impl State {
     /// The highest block nothing displaces.
     pub(super) fn bots_fire(&self, f: &Facts) -> u64 {
         *f.fire.get_or_init(|| self.fire_height())
+    }
+
+    /// The height of the block of `pid`, where the chain still has it.
+    pub(super) fn bots_height(&self, f: &Facts, pid: u64) -> Option<u64> {
+        if let AppliedAt::Held(h) = self.bots_applied(f, pid) { Some(h) } else { None }
     }
 
     /// Nothing displaces the block of `pid` any more.

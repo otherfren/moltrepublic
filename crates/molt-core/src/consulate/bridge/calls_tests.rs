@@ -81,6 +81,7 @@ fn view() -> ActionView {
         until: Some(1_798_300_000),
         stop: None,
         next: None,
+        begun: None,
         parts: None,
         results: BTreeMap::new(),
         contradicted: false,
@@ -92,7 +93,8 @@ fn view() -> ActionView {
 fn views() -> Vec<(&'static str, BridgeAnswer)> {
     use DeliveryState as D;
     let parts = Some(vec!["77".repeat(32), "88".repeat(32)]);
-    let begun = ActionView { state: D::Begun, parts, next: Some(0), ..view() };
+    let by = Some(Begun { machine: signed(message()).pk, at: 1_798_200_000 });
+    let begun = ActionView { state: D::Begun, begun: by, parts, next: Some(0), ..view() };
     let took = (0, PartResult::Accepted { reference: "4711".into() });
     let doubt = (1, PartResult::Uncertain { reason: t("") });
     let refused = (1, PartResult::Refused { reason: t("too long") });
@@ -103,11 +105,13 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
     let twice = ActionView { state: D::Uncertain, next: None, contradicted: true, ..begun.clone() };
     let all = vec![
         ("not begun", view()),
-        ("begun", begun),
+        ("begun, and one of two seats has it: ask again, send nothing", stopped(begun.clone(), Stop::Seats { have: 1, need: 2 })),
+        ("begun, and more than half of the seats have it", begun),
+        ("one part has its result, and one of two seats knows", stopped(one.clone(), Stop::Seats { have: 1, need: 2 })),
         ("one part has its result", one.clone()),
         ("held between two parts", stopped(one.clone(), Stop::Held { until: 1_798_250_000 })),
         ("a part in doubt, also one an earlier machine may have sent", stopped(unsure, Stop::Uncertain)),
-        ("two different `begun`", stopped(twice, Stop::Contradicts)),
+        ("two different `begun`, and the seats name neither", stopped(twice, Stop::Contradicts)),
         ("displaced after it began", ActionView { until: None, ..stopped(one, Stop::Displaced) }),
         ("done", stopped(done, Stop::Ended)),
         ("an earlier reply first", stopped(view(), Stop::Earlier)),
@@ -210,10 +214,13 @@ fn calls() -> Vec<Value> {
             vec![
                 ("kept", told(ReportResult::Stored, None)),
                 ("kept, and nothing more may be sent: a `begun` in time by its own clock too", told(ReportResult::Stored, Some(Stop::GenerationOver))),
+                ("a `begun` or a result kept, and not enough seats have it yet", told(ReportResult::Stored, Some(Stop::Seats { have: 1, need: 2 }))),
+                ("told again meanwhile", told(ReportResult::Duplicate, Some(Stop::Seats { have: 1, need: 2 }))),
+                ("a second `begun`: the seats name another", told(ReportResult::Contradicts, Some(Stop::Contradicts))),
                 ("kept, and held", told(ReportResult::Stored, Some(Stop::Held { until: 1_798_250_000 }))),
                 ("kept, and it was the last one", told(ReportResult::Stored, Some(Stop::Ended))),
                 ("the same is here, whatever its time", told(ReportResult::Duplicate, None)),
-                ("kept beside another it contradicts", told(ReportResult::Contradicts, Some(Stop::Contradicts))),
+                ("kept beside another it contradicts", told(ReportResult::Contradicts, None)),
             ],
             &["not_your_bot", "machine", "malformed", "not_found", "not_begun", "part_before", "stopped", "conflict", "ahead"],
         ),

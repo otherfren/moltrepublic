@@ -638,12 +638,12 @@ fn a_draft_without_a_card_goes() {
 fn a_repeated_report_changes_nothing() {
     let mut t = Town::new();
     let d = t.draft("b", 1, "hello");
-    let r = t.report(&d.version, T0 + 5, begun(1));
+    let r = t.report(&d.version, T0 + 5, accepted(0));
     assert_eq!(t.put("a", vec![r.clone()]), Err(NotPut::Incomplete), "no such reply");
     t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
     t.run(4);
     t.put("a", vec![r]).expect("kept");
-    let again = t.report(&d.version, T0 + 50, begun(1));
+    let again = t.report(&d.version, T0 + 50, accepted(0));
     assert_eq!(t.put("a", vec![again.clone()]), Err(NotPut::Incomplete), "known, and the first stays");
     assert_eq!(t.put("b", vec![again]), Ok(()), "the first is still on its way there");
     t.run(8);

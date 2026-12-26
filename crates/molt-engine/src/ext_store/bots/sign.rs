@@ -107,7 +107,7 @@ impl State {
     pub(super) fn begun_before(&self, o: &Open<Bots>, f: &Facts, customer: &str, events: &[&str]) -> Vec<String> {
         let on = |recs: &[&BotRecord]| {
             let d = drafts(recs).next().filter(|d| d.closes.iter().any(|c| events.contains(&c.event.as_str())))?;
-            delivery_of(recs).is_begun().then(|| d.version.clone())
+            delivery_of(recs, &f.seats).is_begun().then(|| d.version.clone())
         };
         let theirs = o.shelf.roots().filter(|(_, e)| e.group == customer);
         theirs.filter_map(|(_, e)| on(&self.bots_fitting(f, o, e).0)).collect()

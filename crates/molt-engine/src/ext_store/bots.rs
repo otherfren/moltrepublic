@@ -24,9 +24,12 @@ mod place;
 mod release;
 mod sign;
 
+use std::collections::BTreeSet;
+
 use molt_core::consulate::bots::{self, BotState, CustomerState};
+use molt_core::consulate::bridge::{Report, Step};
 use molt_core::consulate::Mode;
-use molt_core::ext_store::bots::{delivery, report_content, step_of, BotRecord, Delivery, EventRecord, ReplyText};
+use molt_core::ext_store::bots::{delivery, majority, report_name, step_of, BotRecord, ByMachine, Delivery, EventRecord, ReplyText};
 use molt_core::ext_store::{sha256_hex, Book, Closed, ClosedKind, Intake, Mark};
 use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
@@ -108,7 +111,7 @@ impl StoreRecord for BotRecord {
             Self::List(l) => Slot(LIST_KIND, format!("{:02} {}", l.part, l.by)),
             Self::Report(r) => {
                 let (step, part) = step_of(&r.said.step);
-                Slot(REPORT_KIND, format!("{step} {part:05} {}", report_content(&r.said)))
+                Slot(REPORT_KIND, format!("{step} {part:05} {}", report_name(r)))
             }
         }
     }
@@ -202,6 +205,10 @@ pub(crate) struct Life {
     proofs: Vec<Proof>,
     /// Since when the chain vouches for nothing in it.
     pub(crate) aside: Option<u64>,
+    /// This seat has known a reply since it was decided, and has forgotten
+    /// nothing of it.
+    #[serde(default)]
+    knew: bool,
 }
 
 #[cfg(test)]
@@ -216,6 +223,7 @@ impl Life {
             decided: Some(u64::MAX),
             proofs: vec![proof(true), proof(false)],
             aside: Some(9_999_999_999),
+            knew: false,
         }
     }
 
@@ -225,7 +233,7 @@ impl Life {
 }
 
 impl RootLife for Life {
-    const LONGEST: u64 = 560;
+    const LONGEST: u64 = 573;
 
     /// An event or a draft that waits for the members.
     fn counts(&self) -> bool {
@@ -298,8 +306,19 @@ fn marks<'a>(recs: &'a [&'a BotRecord]) -> impl Iterator<Item = &'a Mark> {
     recs.iter().filter_map(|r| if let BotRecord::Mark(m) = r { Some(m) } else { None })
 }
 
-fn delivery_of(recs: &[&BotRecord]) -> Delivery {
-    delivery(recs.iter().filter_map(|r| if let BotRecord::Report(r) = r { Some(&r.said) } else { None }))
+fn reports<'a>(recs: &'a [&'a BotRecord]) -> impl Iterator<Item = &'a ByMachine<Report>> + Clone {
+    recs.iter().filter_map(|r| if let BotRecord::Report(r) = r { Some(r) } else { None })
+}
+
+/// What the marks of `seats` name at `place` of their lists, one each.
+fn named<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, place: usize) -> impl Iterator<Item = &'a String> {
+    marks(recs).filter(|m| seats.contains(&m.by)).filter_map(move |m| m.released.get(place))
+}
+
+pub(in crate::ext_store) fn delivery_of(recs: &[&BotRecord], seats: &BTreeSet<String>) -> Delivery {
+    let begins = reports(recs).filter(|r| matches!(r.said.step, Step::Begun { .. })).map(report_name);
+    let counts = begins.into_iter().find(|n| named(recs, seats, 0).filter(|x| *x == n).count() >= majority(seats.len()));
+    delivery(reports(recs), counts.as_deref())
 }
 
 /// The bot, the customer and the generation of an event or a reply.

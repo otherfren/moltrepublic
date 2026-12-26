@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     content_digest, gen_ok, hex_ok, parts_ok, put_all, put_parts, put_u64, seat_ok, sha256_hex, tagged, ExtFile, ExtText,
-    Intake, Mark, MemberSecret, RECORD_MAX,
+    Intake, Mark, MemberSecret, RECORD_MAX, RELEASED_MAX,
 };
 use crate::consulate::bots::{Closes, CLOSES_MAX};
 use crate::consulate::bridge::{context_commitment, Contact, Event, Redemption, Report, Step};
@@ -536,6 +536,71 @@ pub fn report_content(r: &Report) -> String {
     sha256_hex(&Report { at: 0, ..r.clone() }.signed_bytes(""))
 }
 
+/// What a mark names a report by. Of a beginning the time counts too: two
+/// copies of one bridge begin at two.
+#[must_use]
+pub fn report_name(r: &ByMachine<Report>) -> String {
+    let at = if matches!(r.said.step, Step::Begun { .. }) { r.said.at } else { 0 };
+    let mut out = tagged("molt-ext-report-v1");
+    put_all(&mut out, &[&r.pk]);
+    put_bytes(&mut out, &Report { at, ..r.said.clone() }.signed_bytes(""));
+    sha256_hex(&out)
+}
+
+/// More than half of `seats`.
+#[must_use]
+pub fn majority(seats: usize) -> usize {
+    seats / 2 + 1
+}
+
+/// Where in its list a mark names the result of `part`; the beginning is at 0.
+#[must_use]
+pub fn place_of(part: u32) -> usize {
+    1 + usize::try_from(part).unwrap_or(usize::MAX) % (RELEASED_MAX - 1)
+}
+
+/// The list of a seat's mark on a reply: the beginning and, part by part, the
+/// result it held first, each for good. The latest parts of a long reply
+/// stand in the places of its first. `begins`: it may name a beginning.
+#[must_use]
+pub fn vouched(old: &[String], reports: &[&ByMachine<Report>], begins: bool) -> Vec<String> {
+    let mut all: Vec<(u32, u64, String)> = Vec::new();
+    let mut first: Option<(u64, String)> = None;
+    for r in reports {
+        match r.said.step {
+            Step::Begun { .. } => {
+                let one = (r.said.at, report_name(r));
+                first = Some(first.map_or(one.clone(), |f| f.min(one)));
+            }
+            Step::Accepted { part, .. } | Step::Refused { part, .. } => all.push((part, r.said.at, report_name(r))),
+            _ => {}
+        }
+    }
+    all.sort_unstable();
+    let mut out = old.to_vec();
+    if out.is_empty() {
+        let Some((_, name)) = first.filter(|_| begins) else { return out };
+        out.push(name);
+    }
+    for part in 0..u32::MAX {
+        let place = place_of(part);
+        let known = out.get(place).map(|n| all.iter().find(|(_, _, name)| name == n).map(|(p, ..)| *p));
+        let is_named = match known {
+            None => false,
+            Some(Some(p)) => p >= part,
+            // its report went: in the first round it can only be this part's
+            Some(None) if place - 1 == usize::try_from(part).unwrap_or(usize::MAX) => true,
+            Some(None) => break,
+        };
+        if is_named {
+            continue;
+        }
+        let Some((_, _, name)) = all.iter().find(|(p, ..)| *p == part) else { break };
+        if place == out.len() { out.push(name.clone()) } else { out[place] = name.clone() }
+    }
+    out
+}
+
 /// The step's number, as a report has it, and the part it names.
 #[must_use]
 pub fn step_of(step: &Step) -> (u8, u32) {
@@ -609,31 +674,40 @@ pub struct Delivery {
     pub results: BTreeMap<u32, PartResult>,
     /// Two reports contradict each other: shown, and settled as here.
     pub contradicted: bool,
-    /// Two of them declare different parts.
+    /// The machine that began it, and when.
+    pub begun: Option<(String, u64)>,
+    /// Two began it, and no majority of the seats names one of them.
     pub begun_twice: bool,
     ended: BTreeSet<u8>,
 }
 
 /// Puts the reports on one reply together. `accepted` wins over whatever else
-/// is said of a part, and a refusal over a doubt.
+/// is said of a part, and a refusal over a doubt. `counts`: the beginning a
+/// majority of the seats names.
 #[must_use]
-pub fn delivery<'a>(reports: impl Iterator<Item = &'a Report>) -> Delivery {
-    let mut all: Vec<&Report> = reports.collect();
-    all.sort_by_cached_key(|r| (step_of(&r.step), r.at, report_content(r)));
+pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts: Option<&str>) -> Delivery {
+    let mut all: Vec<&ByMachine<Report>> = reports.collect();
+    all.sort_by_cached_key(|r| (step_of(&r.said.step), r.said.at, report_content(&r.said), report_name(r)));
+    let mut said: BTreeSet<String> = BTreeSet::new();
     let mut out = Delivery::default();
     let mut firm: BTreeSet<u32> = BTreeSet::new();
-    for r in all {
+    let mut begun = false;
+    for whole in all {
+        let ByMachine { said: r, pk, .. } = whole;
         let mut say = |part: u32, result: PartResult, is_firm: bool| {
             // the best comes first; a doubt was settled, two results contradict
             let is_new = if is_firm { firm.insert(part) } else { true };
-            out.contradicted |= !is_new;
+            // two machines may say the same
+            out.contradicted |= said.insert(report_content(r)) && !is_new;
             out.results.entry(part).or_insert(result);
         };
         match &r.step {
             Step::Begun { parts } => {
-                out.begun_twice |= out.parts.as_ref().is_some_and(|p| p != parts);
-                out.contradicted |= out.begun_twice;
-                out.parts.get_or_insert_with(|| parts.clone());
+                out.contradicted |= std::mem::replace(&mut begun, true);
+                if counts.map_or(out.begun.is_none(), |n| n == report_name(whole)) {
+                    (out.begun, out.parts) = (Some((pk.clone(), r.at)), Some(parts.clone()));
+                }
+                out.begun_twice = counts.is_none() && out.contradicted;
             }
             Step::Accepted { part, reference } => say(*part, PartResult::Accepted { reference: reference.clone() }, true),
             Step::Refused { part, reason } => say(*part, PartResult::Refused { reason: reason.clone() }, true),

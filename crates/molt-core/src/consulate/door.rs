@@ -366,7 +366,16 @@ pub enum Stop {
     /// A part waits for the operator; so does the first one without a result
     /// where another machine began.
     Uncertain,
-    /// Two different `begun` are stored: only a reported end settles it.
+    /// Not enough seats have stored what comes before the next part: ask
+    /// again.
+    Seats {
+        /// The seats that have.
+        have: usize,
+        /// More than half of them.
+        need: usize,
+    },
+    /// Two `begun` are stored and the seats name neither, or they name
+    /// another than the one just told.
     Contradicts,
     /// It is at its end.
     Ended,
@@ -385,6 +394,15 @@ pub struct ActionRow {
     pub answers: Vec<String>,
     /// The same as [`ActionView::stop`].
     pub stop: Option<Stop>,
+}
+
+/// The beginning of a delivery that counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Begun {
+    /// The machine that told it.
+    pub machine: String,
+    /// The time it named: a bridge sends only after its own.
+    pub at: u64,
 }
 
 /// One reply, as it stands now. The bridge asks before each part.
@@ -410,6 +428,8 @@ pub struct ActionView {
     /// The first part without a result, of one begun; `None` where that part
     /// is in doubt.
     pub next: Option<u32>,
+    /// The `begun` that counts.
+    pub begun: Option<Begun>,
     /// The digests of its parts, once begun.
     pub parts: Option<Vec<String>>,
     /// What came of each part.

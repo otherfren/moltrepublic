@@ -253,8 +253,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **A delivery another machine began:** the first part without a result reads `uncertain`, `next` is empty and no text is handed out, until the
   present machine reports what its operator found or the earlier one's report comes. It is in doubt only if the earlier one's word on
   every part before is here, as it went on only then.
-- **One machine is one writer,** and fixes the parts on its disk before `begun`. Two different `begun` for one reply are a fault: both stay, the
-  action reads `contradicts`, nothing more is handed out, and only a reported end settles it. The doors do not coordinate.
+- **One machine is one writer,** and fixes the parts on its disk before `begun`. Of two `begun` for one reply the one a majority names counts, see below.
 - **`until` limits the beginning alone, by the time in the report.** A `begun` from before `until` of a released reply is stored however late a
   door hears of it, also after a block, hold or pause; one from after it, or once a later reply has begun, reads `stopped: ended`, one more than 10 minutes ahead `ahead`. Results
   after a stored `begun` count whatever their time.
@@ -270,10 +269,10 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **The list for the members** (`read_actions`) has each customer's events in the messenger's order and the customers by turns.
 - **Cards** on a reply, an event or an admission close with what they are about, and open again when that end was displaced.
 
-### A part leaves only what a majority knows (decided 2026-12-26, not built)
+### A part leaves only after what a majority knows (engine built; the window comes with B5)
 
-**The hole.** Today `begun` counts once the door's own seat has it. If bridge and door are lost together right then, a newly named machine finds
-nothing begun and sends the same part again.
+**Why.** If `begun` counted once the door's own seat has it and bridge and door were lost together right then, a newly named machine would find
+nothing begun and send the same part again.
 
 **Rule.** Before a part leaves, more than half of the seats, `floor(n/2) + 1` with the door, hold on disk what comes before it:
 `begun` before the first part, the result of the part before (`accepted` or `refused`) before each further one. Two majorities share a seat, so what
@@ -282,22 +281,27 @@ one bridge got leave for, the other hears of or gets no leave. The last result, 
 about part 2, and the operator's word on part 1 would send part 2 twice.
 
 **Records: none new, no signed layout changes.** A seat's `mark` on a reply has a signed list of up to 64 ids, always empty in this book so far.
-It now names the reports the seat vouches for: the `begun`, and the latest 63 results. Seats of a build before this ignore the list, and no such
-build runs bots.
+It now names the reports the seat vouches for: the `begun`, then part by part the results, the latest 63 (`vouched`). Seats of a build before this
+ignore the list, and no such build runs bots.
 - For `begun` and for each part's result a seat names **the first it holds, for good**, also when a block goes or another report comes. It writes the
   mark to disk, then sends it. Its newest mark replaces the one before, so a reply keeps one per seat.
-- `begun` is the same only with the same machine, parts **and time**; until now the time did not count. So two copies of one bridge are told apart,
+- `begun` is the same only with the same machine, parts **and time** (`report_name`). So two copies of one bridge are told apart,
   and one that lost its disk does not take the old `begun` for its own.
 - The `begun` a majority names is the one. Another beside it is kept, shown, and changes nothing. While none has a majority, two of them read
   `contradicts`; seats that split evenly never agree, and the reply is ended by a report and voted on anew.
+- Where the seats that named another leave no majority, the stop is `contradicts` for a `begun` and `uncertain` for a result: only a reported end
+  settles it, and it frees the customer's later replies.
+- **A seat set back to an older copy** names nothing new before it compared its store in this run, so its own later marks come back first.
 - **A seat that lost its memory** names nothing for a reply whose block is not above the head it had when it was level again (`settle_above`): it may
   have named another before. It stores and shows them all the same.
 
 **Answers of the door.** What is told is stored as before. The answer, and the action itself, name the stop
 `{"why": "seats", "have": 1, "need": 2}` until enough have it; stops that ask for more than patience (`ended`, `displaced`, `generation_over`,
-`contradicts`, `uncertain`) come first, `paused` and `held` after it. The bridge asks for the action again, every 2 s at first, and sends nothing.
+`contradicts`, `uncertain`) come first, `paused` and `held` after it. The bridge asks for the action again, every 2 s at first, and sends nothing;
+while it asks, the door's seat compares with the others every minute, as a frame may have been lost.
 The action also names the `begun` that counts, `begun: {"machine", "at"}`. A bridge sends only if that is its own by its own disk,
-or if it is the named machine and goes on from another's with no part in doubt.
+or if it is the named machine and goes on from another's with no part in doubt. A `begun` that is not the one that counts is answered
+`contradicts` with the stop `contradicts`.
 
 **What the bridge does.**
 - It writes down `begun` with its time before it tells it, and each attempt before the first byte. After a restart it repeats the same `begun`; a part
@@ -319,6 +323,7 @@ API-key clients: no change.
 | A bridge restored from an older disk | Before `begun`: another time, not its own, nothing sent |
 | Seat restored without its memory | It names nothing for replies from before |
 | **Still twice:** a disk copy taken between `begun` and the attempt runs again after the part left and before its result was told, or two copies begin in the same second | Only a new random id of each start in `begun` would close it: that changes what the bridge signs |
+| **Still twice:** two running copies of a machine that goes on from another's `begun`, as they tell none of their own | One part at most: the seats name one of the two results. A `begun` of its own would need an order between the two in every mark |
 | **Still twice:** a seat names two different ones on purpose, or its folder is set back by hand, while the seats that know better cannot be heard | Two signatures prove the first |
 | **Still twice:** a door that lies to its bridge | The bridge does not check the marks itself |
 | **Still twice:** a person reports that a part in doubt did not arrive, and it did | In the new reply the DAO votes |

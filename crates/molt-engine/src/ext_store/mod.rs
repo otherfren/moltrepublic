@@ -679,7 +679,7 @@ impl State {
 
     /// Judges the touched requests, and all of them after a new head or a
     /// minute.
-    fn ext_sweep<B: Rules>(&self, o: &mut Open<B>, now: u64) {
+    pub(crate) fn ext_sweep<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         let head = self.chain.head.as_ref().map(|h| h.hash.clone());
         let moved = o.head != head;
         if moved {
@@ -824,6 +824,11 @@ impl State {
         }
     }
 
+    /// Something waits for the others: they compare within a minute.
+    pub(crate) fn ext_summary_soon<B: Rules>(o: &mut Open<B>) {
+        o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS));
+    }
+
     fn ext_plan_summary<B: Rules>(&self, o: &mut Open<B>, clock: u64) {
         let me = self.member();
         let online: BTreeSet<String> = self.roster().into_iter().filter(|m| *m != me && self.member_online(m)).collect();
@@ -836,7 +841,7 @@ impl State {
         let level = || self.ext_compared_with(o, &BTreeMap::new(), self.ext_level_need()) != Some(false);
         let shut = B::COMPARES_FIRST && !o.level && !level();
         if !o.shelf.meta.synced || shut || (o.again > 0 && o.heard.len() < need) {
-            o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS));
+            Self::ext_summary_soon(o);
         }
     }
 

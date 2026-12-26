@@ -2,6 +2,8 @@
 //! talks to a seat through the few functions at the end: another way in only
 //! has to replace those.
 
+use std::collections::BTreeMap;
+
 use molt_core::consulate::bots::CustomerState as Is;
 use molt_core::consulate::door::{ActionRow, ActionView, AdmissionState, BridgeRefusal, ContactResult, EventResult, ReportResult, ReportTold, Stop};
 
@@ -25,11 +27,13 @@ pub(super) struct Bridge {
     /// What reached whom: the reply and the part.
     pub(super) sent: Vec<(String, u32)>,
     pub(super) mood: Mood,
+    /// When it began each reply, as its disk has it.
+    pub(super) own: BTreeMap<String, u64>,
 }
 
 impl Bridge {
     pub(super) fn of(t: &Town) -> Self {
-        Self { key: t.w.key.id().to_string(), machine: t.machine.clone(), rid: t.w.rid(), sent: Vec::new(), mood: Mood::Takes }
+        Self { key: t.w.key.id().to_string(), machine: t.machine.clone(), rid: t.w.rid(), sent: Vec::new(), mood: Mood::Takes, own: BTreeMap::new() }
     }
 
     pub(super) fn sign<T: Said>(&self, said: T) -> ByMachine<T> {
@@ -60,24 +64,36 @@ impl Bridge {
 
     /// Sends reply `id` in `parts` parts as far as the DAO lets it: `begun`
     /// first, a look before each part, a report after it.
-    pub(super) fn deliver(&mut self, st: &mut State, id: &str, parts: usize) -> Told<()> {
-        let mut view = self.action(st, id)?;
+    /// It asks again for a while where too few seats know.
+    pub(super) fn deliver(&mut self, t: &mut Town, seat: &str, id: &str, parts: usize) -> Told<()> {
+        let mut view = self.action(t.st(seat), id)?;
+        let mut asked = 0;
         if view.parts.is_none() {
             if let Some(stop) = view.stop {
                 return Err(BridgeRefusal::Stopped { stop });
             }
-            self.report(st, id, begun(parts))?;
+            let at = t.w.now;
+            self.report_of(t.st(seat), id, at, begun(parts))?;
+            self.own.insert(id.to_string(), at);
         }
         loop {
-            view = self.action(st, id)?;
+            view = self.action(t.st(seat), id)?;
+            let by = view.begun.as_ref().expect("begun");
+            if by.machine == self.machine.1 && self.own.get(id) != Some(&by.at) {
+                return Err(BridgeRefusal::Stopped { stop: Stop::Contradicts });
+            }
             match (view.stop, view.next) {
                 (None, Some(part)) => {
                     self.sent.push((id.to_string(), part));
                     match self.mood {
-                        Mood::Takes => self.report(st, id, accepted(part))?,
+                        Mood::Takes => self.report(t.st(seat), id, accepted(part))?,
                         Mood::Silent => return Ok(()),
-                        Mood::Refuses => self.report(st, id, Step::Refused { part, reason: x("no") })?,
+                        Mood::Refuses => self.report(t.st(seat), id, Step::Refused { part, reason: x("no") })?,
                     };
+                }
+                (Some(Stop::Seats { .. }), _) if asked < 6 => {
+                    asked += 1;
+                    t.live(1);
                 }
                 (Some(Stop::Ended), _) => return Ok(()),
                 (Some(stop), _) => return Err(BridgeRefusal::Stopped { stop }),
