@@ -1347,7 +1347,7 @@ fn a_card_shows_the_logo_once_every_seat_can() {
     update(&mut a, &[3]);
     assert_eq!(cards_of(&mut a, 3), []);
     update(&mut a, &[]);
-    assert_eq!(cards_of(&mut a, 6), [sha.clone()]);
+    assert_eq!(cards_of(&mut a, 6), std::slice::from_ref(&sha));
     assert_eq!(on_card(&a), vec![sha.clone(); 4]);
     assert_eq!(a.view().logo_waits, None);
     // two go back: those that stay sign no other card for the logo's sake
