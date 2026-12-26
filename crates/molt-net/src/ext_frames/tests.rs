@@ -289,7 +289,10 @@ fn a_bad_frame_is_refused() {
     for (i, f) in bad.iter().enumerate() {
         assert_eq!(ExtFrame::from_frame(f), Err(ExtFrameError::Malformed), "{i}");
     }
-    let foreign = set(&want, EXT_WANT_TAG.len(), 3);
+    for (code, book) in [(1, Book::Consulate), (2, Book::Diplomacy), (3, Book::Bots)] {
+        assert_eq!(ExtFrame::book_of(&set(&want, EXT_WANT_TAG.len(), code)), Some(book));
+    }
+    let foreign = set(&want, EXT_WANT_TAG.len(), 4);
     assert_eq!(ExtFrame::from_frame(&foreign), Err(ExtFrameError::UnknownBook));
     assert_eq!(ExtFrame::from_frame(b"\x00molt-x"), Err(ExtFrameError::NotThisFrame));
 }
