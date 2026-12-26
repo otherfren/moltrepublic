@@ -142,6 +142,7 @@ fn reads(of: &Of) -> Vec<(&'static str, Value, Rows)> {
 /// Every other tool, and why it shows no client's text.
 const OTHERS: &[(&str, &[&str])] = &[
     ("the checker's own", &["check_next", "check_submit"]),
+    ("a member's own file, or one that passed", &["external_file_add", "external_file_save"]),
     ("answers with an acknowledgement alone", &["check_again", "check_release"]),
     ("answers with ids or an acknowledgement", &[
         "approve", "approve_branch", "backup_fetch", "backup_now", "board_mark", "board_task_chat", "cancel_download", "chat_send", "choose_branch",

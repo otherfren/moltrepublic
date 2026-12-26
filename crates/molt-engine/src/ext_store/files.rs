@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::ext_store::{clean_file_name, files_bytes, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
+use molt_core::check::file_text_id;
 use molt_core::MessageId;
 use molt_net::ext_frames::Hash;
 use molt_net::file_plane::ext_files_key;
@@ -16,10 +17,11 @@ use tokio::sync::oneshot;
 
 use super::bots::Bots;
 use super::carry::Carry;
-use super::shelf::{hash_of, len64, RootEntry, StoreRecord};
+use super::landing::Mail;
+use super::shelf::{hash_of, len64, RootEntry, StoreRecord, RootLife as _};
 use super::{Consulate, NotPut, Open, Rules};
 use crate::diplomacy::Diplomacy;
-use crate::{Caller, State};
+use crate::State;
 
 /// How long a file that came in waits for the record that names it.
 pub(crate) const STAGED_SECS: u64 = 3_600;
@@ -43,7 +45,7 @@ const CHECK_BYTES: u64 = 64 << 20;
 const SWEEP_FILES: usize = 64;
 
 /// Runs `f` off the actor; tests see its result at once.
-fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+pub(crate) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (say, hear) = oneshot::channel();
     let run = move || drop(say.send(f()));
     if cfg!(test) {
@@ -54,6 +56,15 @@ fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> onesh
     hear
 }
 
+/// Where the keys of a record's files come from.
+#[derive(Clone, Copy)]
+pub(crate) enum Seed<'a> {
+    /// The record's salt.
+    Salt(&'a str),
+    /// The key itself: a partner gives no salt away.
+    Key(&'a str),
+}
+
 /// What a record brings along beside its text.
 pub(crate) struct Attached<'a> {
     /// The key or the partner it counts against.
@@ -61,15 +72,18 @@ pub(crate) struct Attached<'a> {
     /// A member wrote it: its names are no outside text, and nobody outside
     /// learns that such a file is here.
     pub(crate) ours: bool,
-    /// The record's salt, 64 hex.
-    pub(crate) salt: &'a str,
+    /// What the files' keys come from, 64 hex.
+    pub(crate) seed: Seed<'a>,
     pub(crate) files: &'a [ExtFile],
 }
 
 impl Attached<'_> {
     /// What opens its files.
     pub(crate) fn key(&self) -> [u8; 32] {
-        ext_files_key(&hash_of(self.salt))
+        match self.seed {
+            Seed::Salt(salt) => ext_files_key(&hash_of(salt)),
+            Seed::Key(key) => hash_of(key),
+        }
     }
 
     fn ids(&self) -> impl Iterator<Item = FileId> + '_ {
@@ -80,18 +94,18 @@ impl Attached<'_> {
 /// One file as a group pays for it, however many records name it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FileId {
-    group: String,
-    ours: bool,
+    pub(super) group: String,
+    pub(super) ours: bool,
     pub(crate) sha256: String,
     pub(crate) size: u64,
 }
 
 impl FileId {
-    pub(super) fn new(group: &str, ours: bool, f: &ExtFile) -> Self {
+    pub(crate) fn new(group: &str, ours: bool, f: &ExtFile) -> Self {
         Self { group: group.to_string(), ours, sha256: f.sha256.clone(), size: f.size }
     }
 
-    fn scope(group: &str, ours: bool) -> String {
+    pub(super) fn scope(group: &str, ours: bool) -> String {
         format!("{}{group}", if ours { "ours " } else { "theirs " })
     }
 
@@ -137,6 +151,10 @@ impl One {
 pub(super) struct Named {
     key: [u8; 32],
     files: BTreeSet<FileId>,
+    /// In the record's order.
+    order: Vec<FileId>,
+    ahead: bool,
+    over: bool,
     /// Its seat's clock when it was taken in.
     at: Option<u64>,
 }
@@ -148,6 +166,11 @@ struct Rec {
     from: u64,
     key: [u8; 32],
     files: BTreeSet<FileId>,
+    order: Vec<FileId>,
+    /// It came before its files.
+    ahead: bool,
+    /// Its client took the request back: only who asks gets its files.
+    over: bool,
     /// There is room for all of them.
     room: bool,
 }
@@ -223,6 +246,22 @@ impl BlobAt {
     }
 }
 
+/// A file from outside that a record here names.
+pub(crate) struct Outside {
+    /// The check's name for its content.
+    pub(crate) id: Hash,
+    pub(crate) root: Hash,
+    pub(crate) file: ExtFile,
+    /// Once it is whole here.
+    pub(crate) at: Option<BlobAt>,
+}
+
+/// The names the check has for the files from outside that `e` brought.
+pub(crate) fn outside_ids<B: Rules>(e: &RootEntry<B::Rec, B::Life>) -> impl Iterator<Item = (Book, Hash)> + '_ {
+    let theirs = e.records().filter_map(|h| h.rec.attached(&e.group).filter(|a| !a.ours));
+    theirs.flat_map(|a| a.files).map(|f| (B::BOOK, hash_of(&file_text_id(B::BOOK, &f.sha256))))
+}
+
 /// What becomes of a file that came in.
 pub(crate) enum Placed {
     /// It was here already.
@@ -273,6 +312,7 @@ pub(crate) struct FileBook {
     /// The files by the series they travel as.
     series: BTreeMap<MessageId, (Hash, FileId)>,
     pub(super) carry: Carry,
+    pub(super) mail: Mail,
 }
 
 /// A file of a record, to fetch or to hand on.
@@ -309,6 +349,7 @@ impl FileBook {
             room: Room::default(),
             series: BTreeMap::new(),
             carry: Carry::default(),
+            mail: Mail::default(),
         }
     }
 
@@ -369,7 +410,7 @@ impl FileBook {
     }
 
     /// The bytes that are spoken for: all, and by direction and group.
-    fn taken(&self) -> (u64, BTreeMap<(bool, &str), u64>) {
+    pub(crate) fn taken(&self) -> (u64, BTreeMap<(bool, &str), u64>) {
         let mut by: BTreeMap<(bool, &str), u64> = BTreeMap::new();
         for (id, _) in self.files.iter().filter(|(_, f)| self.is_paid(f)) {
             *by.entry((id.ours, &id.group)).or_default() += id.cost();
@@ -608,6 +649,7 @@ impl FileBook {
     /// the seats tell it.
     fn note(&mut self, root: Hash, now: BTreeMap<Hash, Named>, since: u64, wall: u64) {
         let before = self.by_root.remove(&root).unwrap_or_default();
+        let stay: BTreeSet<&FileId> = now.values().flat_map(|n| &n.files).collect();
         for rec in before.iter().filter(|r| !now.contains_key(*r)) {
             let ended = &mut self.ended;
             self.series.retain(|series, (r, _)| {
@@ -620,13 +662,17 @@ impl FileBook {
                 if let Some(f) = self.files.get_mut(&id) {
                     f.recs.remove(rec);
                     // with their records the others let go of it
-                    f.handed &= !f.recs.is_empty();
+                    f.handed &= !f.recs.is_empty() || stay.contains(&id);
                 }
             }
             self.retry = true;
         }
         for (rec, named) in &now {
-            if self.recs.contains_key(rec) {
+            if let Some(r) = self.recs.get_mut(rec) {
+                if named.over && !std::mem::replace(&mut r.over, named.over) {
+                    self.ended.extend(self.series.iter().filter(|(_, (r, _))| r == rec).map(|(s, _)| *s));
+                }
+                r.over = named.over;
                 continue;
             }
             for id in &named.files {
@@ -636,7 +682,7 @@ impl FileBook {
                 }
             }
             let from = named.at.unwrap_or(wall).min(wall);
-            self.recs.insert(*rec, Rec { root, since, from, key: named.key, files: named.files.clone(), room: false });
+            self.recs.insert(*rec, Rec { root, since, from, key: named.key, files: named.files.clone(), order: named.order.clone(), ahead: named.ahead, over: named.over, room: false });
             let travels = self.of_record(rec).into_iter().map(|w| (w.series(), (*rec, w.id)));
             self.series.extend(travels);
             self.retry = true;
@@ -751,6 +797,15 @@ impl FileBook {
         self.retry = true;
     }
 
+    pub(super) fn root_of(&self, rec: &Hash) -> Option<Hash> {
+        self.recs.get(rec).map(|r| r.root)
+    }
+
+    /// The records that name `id`.
+    pub(super) fn records_of(&self, id: &FileId) -> Vec<Hash> {
+        self.files.get(id).into_iter().flat_map(|f| f.recs.iter().copied()).collect()
+    }
+
     fn roots_of(&self, id: &FileId) -> BTreeSet<Hash> {
         let recs = self.files.get(id).into_iter().flat_map(|f| &f.recs);
         recs.filter_map(|r| self.recs.get(r)).map(|r| r.root).collect()
@@ -836,6 +891,9 @@ impl FileBook {
     /// The files of `rec` that are to go out from here: each once, whatever
     /// records name it. Who misses one asks.
     pub(super) fn hand_out(&mut self, rec: &Hash) -> Vec<Wanted> {
+        if self.recs.get(rec).is_some_and(|r| r.over) {
+            return Vec::new();
+        }
         let files = self.of_record(rec);
         let mut first = |w: &Wanted| {
             let new = self.files.get(&w.id).is_some_and(|f| f.whole && !f.handed);
@@ -845,6 +903,12 @@ impl FileBook {
             new
         };
         files.into_iter().filter(|w| first(w)).collect()
+    }
+
+    /// The series that may still go out unasked.
+    fn on_their_way(&self) -> Vec<MessageId> {
+        let goes = |rec: &Hash| self.recs.get(rec).is_some_and(|r| !r.over);
+        self.series.iter().filter(|(_, (rec, _))| goes(rec)).map(|(s, _)| *s).collect()
     }
 
     /// The other seats have `id` themselves.
@@ -859,7 +923,7 @@ impl FileBook {
     /// The files to fetch, those of the oldest record first.
     pub(crate) fn wanted(&self) -> Vec<Wanted> {
         let missing: BTreeSet<&Hash> = self.files.values().filter(|f| !f.whole).flat_map(|f| &f.recs).collect();
-        let mut recs: Vec<(&Hash, &Rec)> = missing.into_iter().filter_map(|h| Some((h, self.recs.get(h).filter(|r| r.room)?))).collect();
+        let mut recs: Vec<(&Hash, &Rec)> = missing.into_iter().filter_map(|h| Some((h, self.recs.get(h).filter(|r| r.room && !r.over)?))).collect();
         recs.sort_by_key(|(h, r)| (r.since, **h));
         let mut seen = BTreeSet::new();
         let files = recs.into_iter().flat_map(|(h, _)| self.of_record(h));
@@ -877,6 +941,52 @@ impl FileBook {
         let (rec, id) = self.series.get(&series)?;
         let (r, f) = (self.recs.get(rec)?, self.files.get(id)?);
         Some((Wanted { id: id.clone(), key: r.key, name: f.name.clone(), from: r.from }, f.whole))
+    }
+
+    /// File number `place` of the record under `root` that came before its
+    /// files.
+    pub(super) fn placed(&self, root: &Hash, place: u8) -> Option<Wanted> {
+        let recs = self.by_root.get(root)?;
+        let (_, r) = recs.iter().filter_map(|h| self.recs.get_key_value(h)).find(|(_, r)| r.ahead)?;
+        let id = r.order.get(usize::from(place))?;
+        Some(Wanted { id: id.clone(), key: r.key, name: self.files.get(id)?.name.clone(), from: r.from })
+    }
+
+    pub(super) fn is_whole(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| f.whole)
+    }
+
+    pub(super) fn has_room(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| self.is_paid(f))
+    }
+
+    /// The files that are not whole here.
+    pub(super) fn missing(&self) -> Vec<FileId> {
+        self.files.iter().filter(|(_, f)| !f.whole && !f.recs.is_empty()).map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(super) fn missing_of(&self, root: &Hash) -> Vec<Wanted> {
+        (0u8..=u8::MAX).map_while(|n| self.placed(root, n)).filter(|w| !self.is_whole(&w.id)).collect()
+    }
+
+    /// The roots with a record that came before its files, some still missing.
+    pub(crate) fn awaited(&self) -> BTreeSet<Hash> {
+        self.by_root.keys().filter(|root| !self.missing_of(root).is_empty()).copied().collect()
+    }
+
+    /// The pieces of an unfinished file, if this seat knows them.
+    pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
+        let known = self.mail.here(id).or_else(|| self.carry.here(id));
+        // one restarted has them on the disk, and has not looked yet
+        known.or_else(|| {
+            let f = self.files.get(id)?;
+            (f.held == 0 && !self.found.contains_key(&f.name)).then(BTreeSet::new)
+        })
+    }
+
+    /// Whether a record that came before its files names it.
+    pub(super) fn is_mailed(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| f.recs.iter().any(|r| self.recs.get(r).is_some_and(|r| r.ahead)))
     }
 
     /// How `a`'s files stand here; `named`: with their names and types.
@@ -900,9 +1010,33 @@ impl FileBook {
                 sha256: f.sha256.clone(),
                 state,
                 held,
+                check: None,
+                check_id: None,
             }
         };
         a.files.iter().map(view).collect()
+    }
+
+    /// The record under `root` came before its one file `w`.
+    #[cfg(test)]
+    pub(super) fn __ahead(&mut self, root: Hash, w: &Wanted) {
+        let rec = Rec { root, since: 0, from: 0, key: w.key, files: [w.id.clone()].into(), order: vec![w.id.clone()], ahead: true, over: false, room: true };
+        self.recs.insert(root, rec);
+        self.by_root.insert(root, [root].into());
+        self.enter(&w.id);
+        if let Some(f) = self.files.get_mut(&w.id) {
+            f.recs.insert(root);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn __went(&self) -> &[u64] {
+        &self.carry.went
+    }
+
+    #[cfg(test)]
+    pub(super) fn __held(&self, id: &FileId) -> Option<u32> {
+        self.files.get(id).map(|f| f.held)
     }
 
     /// Spoken for: all bytes and those of `group`.
@@ -919,10 +1053,12 @@ impl<B: Rules> Open<B> {
         rec.attached(&e.group).map_or(true, |a| self.files.as_ref().is_some_and(|f| f.holds(&a)))
     }
 
-    /// The files of `rec` for the views; `named`: with their names.
-    pub(crate) fn file_views(&self, e: &RootEntry<B::Rec, B::Life>, rec: &B::Rec, named: impl Fn(bool) -> bool) -> Vec<FileView> {
-        let Some(a) = rec.attached(&e.group) else { return Vec::new() };
-        self.files.as_ref().map(|f| f.views(&a, named(a.ours))).unwrap_or_default()
+    /// The files from outside that records here name, with their roots.
+    fn outside(&self) -> impl Iterator<Item = (Hash, &str, &ExtFile)> {
+        let entries = self.shelf.with_files().filter_map(|root| Some((root, self.shelf.root(root)?)));
+        let records = entries.flat_map(|(root, e)| e.records().map(move |h| (root, e, h)));
+        let theirs = records.filter_map(|(root, e, h)| Some((root, h.rec.attached(&e.group).filter(|a| !a.ours)?)));
+        theirs.flat_map(|(root, a)| a.files.iter().map(move |f| (*root, a.group, f)))
     }
 }
 
@@ -962,10 +1098,44 @@ impl State {
         B::runtime(self).open.as_ref().and_then(|o| o.files.as_ref()).map_or(0, |f| f.taken().0)
     }
 
-    /// Whether this caller reads the names of files from outside: they are
-    /// text the check has not seen.
-    pub(crate) fn reads_file_names(&self) -> bool {
-        self.caller == Caller::Window || !self.session.settings.consulate_check
+    /// The files of `rec`, a record of `e`, as this caller may see them;
+    /// `open`: they are still checked.
+    pub(crate) fn files_shown<B: Rules>(
+        &self,
+        o: &Open<B>,
+        e: &RootEntry<B::Rec, B::Life>,
+        rec: &B::Rec,
+        withheld: bool,
+        open: bool,
+    ) -> Vec<FileView> {
+        let Some((a, book)) = rec.attached(&e.group).zip(o.files.as_ref()) else { return Vec::new() };
+        let mut views = book.views(&a, !withheld);
+        if !a.ours && self.session.settings.consulate_check {
+            for (v, f) in views.iter_mut().zip(a.files) {
+                v.check = Some(self.file_state(B::BOOK, f, open));
+                v.check_id = Some(file_text_id(B::BOOK, &f.sha256));
+            }
+        }
+        views
+    }
+
+    /// The files from outside in `book`, by the name the check has for them.
+    pub(crate) fn outside_files(&self, book: Book) -> Vec<Outside> {
+        fn of<B: Rules>(o: Option<&Open<B>>) -> Vec<Outside> {
+            let Some((o, book)) = o.and_then(|o| Some((o, o.files.as_ref()?))) else { return Vec::new() };
+            let at = |group: &str, f: &ExtFile| {
+                let id = FileId::new(group, false, f);
+                let one = book.files.get(&id).filter(|x| x.whole)?;
+                Some(BlobAt::new(&book.blobs, &one.name, &f.sha256, f.size))
+            };
+            let file = |(root, group, f): (Hash, &str, &ExtFile)| Outside { id: hash_of(&file_text_id(B::BOOK, &f.sha256)), root, at: at(group, f), file: f.clone() };
+            o.outside().map(file).collect()
+        }
+        match book {
+            Book::Consulate => of(self.ext.open.as_deref()),
+            Book::Diplomacy => of(self.dip.ext.open.as_deref()),
+            Book::Bots => of(self.ext_bots.open.as_deref()),
+        }
     }
 
     /// Brings the files in line with the records.
@@ -974,12 +1144,13 @@ impl State {
         let wall = self.presence_now();
         for root in o.shelf.take_filed() {
             let e = o.shelf.root(&root);
+            let over = e.is_some_and(|e| e.life.is_taken_back());
             let named = e.into_iter().flat_map(|e| {
                 let live = e.records().filter(|h| !h.inert);
                 let taken = e.records().filter_map(|h| h.rec.made_at()).min();
                 live.filter_map(move |h| {
                     let a = h.rec.attached(&e.group)?;
-                    Some((h.hash, Named { key: a.key(), files: a.ids().collect(), at: h.rec.made_at().or(taken) }))
+                    Some((h.hash, Named { key: a.key(), files: a.ids().collect(), order: a.ids().collect(), ahead: h.rec.comes_ahead(), over, at: h.rec.made_at().or(taken) }))
                 })
             });
             let named = named.collect();
@@ -1021,7 +1192,7 @@ impl State {
         book.check(clock);
         o.touched.extend(book.checked(clock));
         if first {
-            self.spawn_keep_publish(B::BOOK, book.series.keys().copied().collect());
+            self.spawn_keep_publish(B::BOOK, book.on_their_way());
         }
     }
 
@@ -1029,8 +1200,11 @@ impl State {
     pub(super) fn ext_files_came<B: Rules>(&self, o: &Open<B>, recs: &[B::Rec]) -> Result<(), NotPut> {
         let group = |r: &B::Rec| o.shelf.root(&r.root()).map(|e| e.group.clone());
         for r in recs {
+            if r.is_later() && self.ext_files_unready().is_some() {
+                return Err(NotPut::FilesUnready);
+            }
             let group = group(r).unwrap_or_default();
-            let Some(a) = r.attached(&group) else { continue };
+            let Some(a) = r.attached(&group).filter(|_| !r.comes_ahead()) else { continue };
             if self.ext_files_unready().is_some() {
                 return Err(NotPut::FilesUnready);
             }
@@ -1108,12 +1282,6 @@ impl State {
         Some(BlobAt::new(&book.blobs, &one.name, sha256, f.size))
     }
 
-    /// The same, opened at once.
-    #[cfg(test)]
-    pub(crate) fn ext_file_read<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobReader> {
-        self.ext_file_at(o, root, rec, sha256)?.open().ok()
-    }
-
     fn ext_files_beat_once<B: Rules>(&self, o: &mut Open<B>, clock: u64) {
         if o.files.as_ref().is_some_and(|b| b.looked_at.is_none()) {
             self.ext_files_beat(o, clock);
@@ -1129,6 +1297,6 @@ pub(crate) fn whole_bytes(text: Option<&ExtText>, json: Option<&ExtText>, files:
 
 /// Files that are whole here.
 #[cfg(test)]
-pub(super) fn whole_files<B: Rules>(o: &Open<B>) -> usize {
+pub(crate) fn whole_files<B: Rules>(o: &Open<B>) -> usize {
     o.files.as_ref().map_or(0, |b| b.files.values().filter(|f| f.whole).count())
 }

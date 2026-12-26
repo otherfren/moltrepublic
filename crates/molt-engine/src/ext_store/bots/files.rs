@@ -14,7 +14,7 @@ use molt_core::ext_store::{clean_file_name, ExtFile, ExtText};
 
 use super::door::{not_put, FULL_SECS};
 use super::{hash_of, Bots, Told};
-use crate::ext_store::files::{Attached, BlobAt};
+use crate::ext_store::files::{Attached, BlobAt, Seed};
 use crate::ext_store::NotPut;
 use crate::State;
 
@@ -22,7 +22,7 @@ pub(super) fn event_files(e: &EventRecord) -> Option<Attached<'_>> {
     let m = &e.event;
     // the first half of a signature: the same at every door, and nobody
     // outside can work it out
-    let a = Attached { group: &m.pk, ours: false, salt: m.sig.get(..64)?, files: &m.said.files };
+    let a = Attached { group: &m.pk, ours: false, seed: Seed::Salt(m.sig.get(..64)?), files: &m.said.files };
     (!a.files.is_empty()).then_some(a)
 }
 
@@ -30,7 +30,7 @@ pub(super) fn event_files(e: &EventRecord) -> Option<Attached<'_>> {
 pub(super) fn attached(rec: &BotRecord) -> Option<Attached<'_>> {
     let a = match rec {
         BotRecord::Event(e) => return event_files(e),
-        BotRecord::Reply(r) => Attached { group: &r.bot, ours: true, salt: &r.salt, files: &r.files },
+        BotRecord::Reply(r) => Attached { group: &r.bot, ours: true, seed: Seed::Salt(&r.salt), files: &r.files },
         _ => return None,
     };
     (!a.files.is_empty()).then_some(a)

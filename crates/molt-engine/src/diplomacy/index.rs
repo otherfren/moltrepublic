@@ -109,6 +109,7 @@ fn read(old: Option<&Row>, records: &mut dyn Iterator<Item = &DipRecord>) -> Opt
             DipRecord::Inbound(i) => told = Some((false, &i.stmt)),
             DipRecord::Receipt(r) => receipted |= r.side == Side::Ours,
             DipRecord::Mark(m) => answered |= m.sent.is_some(),
+            DipRecord::Abilities(_) | DipRecord::Logo(_) => return None,
             DipRecord::Arrival(a) => at = Some(at.map_or(a.at, |t| t.min(a.at))),
         }
     }
@@ -353,6 +354,11 @@ impl Index {
     /// Our message as signed.
     pub(super) fn own_message(&self, id: &str) -> Option<&Hash> {
         self.own_messages.get(id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn own_messages(&self) -> usize {
+        self.own_messages.len()
     }
 
     /// Our limits on this connection, as signed.

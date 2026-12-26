@@ -336,6 +336,7 @@ fn diplomacy_refusals_render_in_german() {
         D::FilesUnready("carol".into()),
         D::FilesAwaited,
         D::FileMissing,
+        D::PartnerTakesNoFiles,
         D::NotWritten,
         D::Full,
         D::BadLink,

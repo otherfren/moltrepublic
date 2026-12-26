@@ -1282,19 +1282,22 @@ mod tests {
         let hash = "ab".repeat(32);
         let change = ExtChange {
             put: vec![(hash.clone(), b"one".to_vec())],
-            index: ExtIndex { records: [hash.clone()].into(), body: Vec::new() },
-            drop: Vec::new(),
+            later: ExtIndex { records: [hash.clone()].into(), body: Vec::new() },
+            ..ExtChange::default()
         };
-        ws.apply_ext(Book::Consulate, &change).expect("apply");
-        ws.write_ext_keys(Book::Consulate, b"k").expect("keys");
-        std::fs::create_dir_all(dir.join("consulate/files")).expect("dir");
-        std::fs::write(dir.join("consulate/files").join(format!("{hash}.whole")), b"one").expect("file");
+        for book in Book::ALL {
+            ws.apply_ext(book, &change).expect("apply");
+            ws.write_ext_keys(book, b"k").expect("keys");
+            let files = dir.join(book.as_str()).join("files");
+            std::fs::create_dir_all(&files).expect("dir");
+            std::fs::write(files.join(format!("{hash}.whole")), b"one").expect("file");
+        }
         drop(ws);
         let mut blob = Vec::new();
         let outcome = export_dir(&root, &dir, &ExportKey::passphrase(PASS), &mut blob).expect("export");
         assert_eq!(outcome.skipped, vec!["notes.txt".to_string()], "and no surprise");
         let a = read_export(&mut blob.as_slice(), &ExportSecret::passphrase(PASS)).expect("decrypt");
-        assert!(a.entries.iter().all(|e| !e.path.contains("consulate")));
+        assert!(a.entries.iter().all(|e| Book::ALL.iter().all(|b| !e.path.contains(b.as_str()))));
     }
 
     /// A backup export of `dir` skipping when its content matches `unless`;

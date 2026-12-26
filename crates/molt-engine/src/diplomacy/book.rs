@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use molt_core::diplomacy::{connection, key_of, Contact, History, Said, Statement};
 use molt_core::ext_store::{
-    content_digest, inbox_root, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, Inbound, Invite, Receipt, Sent, Side,
+    beside_root, content_digest, inbox_root, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, Inbound, Invite, PartnerAbilities, PartnerLogo, Receipt, Sent, Side,
 };
 use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
@@ -18,9 +18,9 @@ use super::contact::{self, INVITE_SECS};
 use super::group::{Group, Party};
 use super::inbox_key;
 use super::index::{Index, Told};
-use super::message::Votes;
+use super::message::{signed_content, Votes};
 use crate::ext_store::consulate::preview;
-use crate::ext_store::files::{whole_bytes, Attached};
+use crate::ext_store::files::{whole_bytes, Attached, Seed};
 use crate::ext_store::shelf::{hash_of, json_len, len64, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST, MARK_COST, PARTNER, TEXTS};
 use crate::ext_store::{ExtRuntime, Open, Rules, Verdict};
 use crate::State;
@@ -37,6 +37,9 @@ const UNDECIDED_SECS: u64 = 86_400;
 const DAY_MESSAGES: usize = 60;
 /// A clock this much ahead is taken.
 pub(super) const SKEW_SECS: u64 = 3_600;
+/// The same for what a partner's builds can take: one that is far ahead would
+/// hold off all it says later.
+pub(super) const ABLE_AHEAD_SECS: u64 = 600;
 /// How long a partner's other text under an id is held: until every seat had
 /// the chance to see both.
 const RIVAL_SECS: u64 = 3_600;
@@ -46,6 +49,8 @@ const INBOUND: Slot = Slot(2, String::new());
 const ARRIVAL: u8 = 3;
 const MARK: u8 = 7;
 const INVITE: Slot = Slot(6, String::new());
+const ABILITIES: Slot = Slot(8, String::new());
+const LOGO: Slot = Slot(9, String::new());
 
 fn receipt_slot(side: Side) -> Slot {
     Slot(4, if side == Side::Ours { "ours" } else { "theirs" }.to_string())
@@ -83,6 +88,10 @@ impl RootLife for Life {
 
     fn counts(&self) -> bool {
         false
+    }
+
+    fn since(&self) -> u64 {
+        self.since
     }
 }
 
@@ -155,6 +164,8 @@ impl StoreRecord for DipRecord {
             Self::InboxKey(k) => Slot(5, k.by.clone()),
             Self::Invite(_) => INVITE,
             Self::Mark(m) => Slot(MARK, m.by.clone()),
+            Self::Abilities(_) => ABILITIES,
+            Self::Logo(_) => LOGO,
         }
     }
 
@@ -168,6 +179,8 @@ impl StoreRecord for DipRecord {
             (Self::InboxKey(a), Self::InboxKey(b)) => a.beats(b),
             (Self::Invite(a), Self::Invite(b)) => (a.at, &a.by, &a.sig) < (b.at, &b.by, &b.sig),
             (Self::Mark(a), Self::Mark(b)) => a.beats(b),
+            (Self::Abilities(a), Self::Abilities(b)) => a.beats(b),
+            (Self::Logo(a), Self::Logo(b)) => a.beats(b),
             _ => false,
         }
     }
@@ -184,7 +197,7 @@ impl StoreRecord for DipRecord {
 
     fn payer(&self) -> Option<&str> {
         match self {
-            Self::Statement(_) | Self::Inbound(_) | Self::Receipt(_) => None,
+            Self::Statement(_) | Self::Inbound(_) | Self::Receipt(_) | Self::Abilities(_) | Self::Logo(_) => None,
             Self::Content(c) => Some(&c.by),
             Self::Arrival(a) => Some(&a.via),
             Self::InboxKey(k) => Some(&k.by),
@@ -193,9 +206,31 @@ impl StoreRecord for DipRecord {
         }
     }
 
-    fn attached<'a>(&'a self, _group: &'a str) -> Option<Attached<'a>> {
-        let Self::Content(c) = self else { return None };
-        (!c.files.is_empty()).then_some(Attached { group: &c.peer, ours: true, salt: &c.salt, files: &c.files })
+    fn attached<'a>(&'a self, group: &'a str) -> Option<Attached<'a>> {
+        let (group, ours, seed, files) = match self {
+            Self::Content(c) => (c.peer.as_str(), true, Seed::Salt(&c.salt), c.files.as_slice()),
+            Self::Inbound(i) => (group, false, Seed::Key(&i.key.as_ref()?.0), i.files.as_slice()),
+            Self::Logo(l) => (l.peer.as_str(), false, Seed::Salt(&l.card), std::slice::from_ref(&l.file)),
+            _ => return None,
+        };
+        (!files.is_empty()).then_some(Attached { group, ours, seed, files })
+    }
+
+    fn comes_ahead(&self) -> bool {
+        matches!(self, Self::Inbound(_))
+    }
+
+    fn is_later(&self) -> bool {
+        match self {
+            // that build knows the field, and would sign it without the files' key
+            Self::Content(c) => !c.files.is_empty(),
+            _ => matches!(self, Self::Inbound(Inbound { key: Some(_), .. }) | Self::Abilities(_) | Self::Logo(_)),
+        }
+    }
+
+    fn rests_on(index: &Index, root: &Hash) -> Option<Hash> {
+        let acknowledged = || index.own(index.own_said(&hex::encode(root))?);
+        if let Said::Message { id, .. } = index.own(root).or_else(acknowledged)?.said.said() { Some(hash_of(id)) } else { None }
     }
 
     fn made_at(&self) -> Option<u64> {
@@ -329,6 +364,23 @@ pub(super) fn receipt(e: &Entry, side: Side) -> Option<&Receipt> {
     }
 }
 
+/// The partner a record beside its statements is about.
+fn beside(rec: &DipRecord) -> Option<&str> {
+    match rec {
+        DipRecord::Abilities(a) => Some(&a.peer),
+        DipRecord::Logo(l) => Some(&l.peer),
+        _ => None,
+    }
+}
+
+pub(super) fn abilities(e: &Entry) -> Option<&PartnerAbilities> {
+    if let DipRecord::Abilities(a) = &e.at(&ABILITIES)?.rec { Some(a) } else { None }
+}
+
+pub(super) fn logo(e: &Entry) -> Option<&PartnerLogo> {
+    if let DipRecord::Logo(l) = &e.at(&LOGO)?.rec { Some(l) } else { None }
+}
+
 pub(super) fn arrivals(e: &Entry) -> impl Iterator<Item = &Arrival> {
     e.records().filter_map(|h| if let DipRecord::Arrival(a) = &h.rec { Some(a) } else { None })
 }
@@ -407,6 +459,17 @@ impl Rules for Diplomacy {
         st.dip_judge(o, facts, id);
     }
 
+    fn hands_on(st: &State, o: &Open<Self>, root: &Hash) -> Option<u64> {
+        st.dip_hands_on(o, root)
+    }
+
+    fn dropped_without(st: &State, o: &Open<Self>, later: &BTreeSet<Hash>) -> Vec<Hash> {
+        let (g, ix) = (st.dip_group(), o.shelf.index());
+        let forgotten = later.iter().filter_map(|id| content(o.shelf.root(id)?)).filter(|c| g.message(&c.id).is_none());
+        let said = forgotten.filter_map(|c| ix.own_message(&c.id));
+        said.flat_map(|id| [Some(*id), ix.own(id).map(|t| hash_of(&t.digest))]).flatten().collect()
+    }
+
     fn place(st: &State, o: &mut Open<Self>, rec: &DipRecord, now: u64, local: bool) -> Verdict {
         st.dip_place(o, rec, now, local).unwrap_or_else(|v| v)
     }
@@ -425,7 +488,7 @@ impl Rules for Diplomacy {
 
 impl Diplomacy {
     fn is_message(rec: &DipRecord) -> bool {
-        matches!(rec, DipRecord::Inbound(i) if i.text.is_some() || i.json.is_some())
+        matches!(rec, DipRecord::Inbound(i) if i.text.is_some() || i.json.is_some() || !i.files.is_empty())
     }
 }
 
@@ -581,7 +644,42 @@ impl State {
                 }
                 self.dip_add_few(o, rec, now, local)
             }
+            DipRecord::Abilities(a) => {
+                self.dip_seat_signed(&a.via, &a.signed_bytes(&rid), &a.sig)?;
+                if u64::from(a.at) > now.saturating_add(ABLE_AHEAD_SECS) {
+                    tracing::info!(peer = %a.peer, ahead = u64::from(a.at) - now, "diplomacy_abilities=refused");
+                    return Err(Verdict::No("time"));
+                }
+                let (c, card) = self.dip_beside(o, &a.peer)?;
+                // no seat makes a number up to stay ahead of the partner
+                if a.card > card.card.rev {
+                    return Err(Verdict::Wait);
+                }
+                self.dip_add(o, rec, &partner(&c), now, local)
+            }
+            DipRecord::Logo(l) => {
+                self.dip_seat_signed(&l.via, &l.signed_bytes(&rid), &l.sig)?;
+                let (c, card) = self.dip_beside(o, &l.peer)?;
+                if card.digest != l.card || card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
+                    return Err(Verdict::Wait);
+                }
+                // one of a card before goes, whoever took it in
+                let old = o.shelf.root(&id).and_then(logo).is_some_and(|x| x.card != l.card);
+                if old {
+                    o.shelf.take_out(&id, &LOGO);
+                }
+                self.dip_add(o, rec, &partner(&c), now, local)
+            }
         }
+    }
+
+    /// The live contact and its newest card: what is known beside its
+    /// statements hangs on both.
+    pub(super) fn dip_beside(&self, o: &Open<Diplomacy>, peer: &str) -> Result<(Contact, contact::Signed), Verdict> {
+        let g = self.dip_group();
+        let c = g.peer(peer).filter(|p| p.is_live()).ok_or(Verdict::Wait)?.contact().clone();
+        let card = contact::card_of(o, &c.pk).ok_or(Verdict::Wait)?;
+        Ok((c, card))
     }
 
     fn dip_place_own(&self, o: &mut Open<Diplomacy>, rec: &DipRecord, s: &DipStatement, now: u64, local: bool) -> Result<Verdict, Verdict> {
@@ -617,7 +715,7 @@ impl State {
                 if o.shelf.tomb(&root).is_some() {
                     return Err(Verdict::Never("deleted"));
                 }
-                let held = o.shelf.root(&root).and_then(|e| e.life.cd.clone());
+                let held = o.shelf.root(&root).and_then(|e| Some(signed_content(self::content(e)?, e.life.cd.as_deref()?)));
                 if held.is_some_and(|cd| cd != *content) {
                     return Err(Verdict::No("another text"));
                 }
@@ -648,7 +746,7 @@ impl State {
         if let Some(fits) = self.dip_content_fits(o, &f.open, c, cd) {
             return if fits { Ok(()) } else { Err(Verdict::No("another text")) };
         }
-        let signed = |s: &Statement| matches!(s.said(), Said::Message { id, content, .. } if *id == c.id && content == cd);
+        let signed = |s: &Statement| matches!(s.said(), Said::Message { id, content, .. } if *id == c.id && *content == signed_content(c, cd));
         let waits = o.waiting.all().filter_map(|w| if let DipRecord::Statement(s) = w { s.statement().ok() } else { None });
         if now < c.at.saturating_add(UNDECIDED_SECS) || waits.into_iter().any(|s| signed(&s)) {
             return Ok(());
@@ -747,6 +845,8 @@ impl State {
                 if c.inbox_not_after <= now {
                     return Err(Verdict::Never("card over"));
                 }
+                // it may name another logo
+                o.touched.extend(contact.map(|c| hash_of(&beside_root(&c.peer))));
                 let ix = o.shelf.index();
                 let open_link = |a: &&Arrival| a.invite.as_ref().is_some_and(|r| {
                     let r = hash_of(r);
@@ -820,7 +920,7 @@ impl State {
                 if !receipted && !found.iter().any(|a| now < a.at.saturating_add(term)) {
                     return Err(Verdict::Wait);
                 }
-                if local && whole_bytes(i.text.as_ref(), i.json.as_ref(), &[]) > u64::from(self.dip_takes(o, c, now)) {
+                if local && whole_bytes(i.text.as_ref(), i.json.as_ref(), &i.files) > u64::from(self.dip_takes(o, c, now)) {
                     return Err(Verdict::Never("over the limit"));
                 }
                 if local && self.dip_day_full(o, conn, now) {
@@ -936,7 +1036,14 @@ impl State {
             o.shelf.put(rec.clone(), local).map_err(Verdict::Full)?;
         } else {
             let small = reserve(rec, self.roster().len(), self.threshold(), self.longest_name());
-            o.shelf.open_paid(rec.clone(), owner, "", small, local).map_err(Verdict::Full)?;
+            // files count against the partner that sent them
+            let group = match rec {
+                DipRecord::Inbound(i) if i.key.is_some() => owner.strip_prefix(PARTNER).unwrap_or_default(),
+                DipRecord::Abilities(a) => &a.peer,
+                DipRecord::Logo(l) => &l.peer,
+                _ => "",
+            };
+            o.shelf.open_paid(rec.clone(), owner, group, small, local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
             let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });
@@ -1005,6 +1112,9 @@ impl State {
             let used = f.used.contains(&hex::encode(id));
             let over = f.now >= i.at.saturating_add(INVITE_SECS) || self.dip_link_dead(o, i);
             return if used { Fate::Ends(End::Used, String::new()) } else { goes(over) };
+        }
+        if let Some(peer) = e.records().find_map(|h| beside(&h.rec)) {
+            return goes(!f.group.peer(peer).is_some_and(|p| p.is_live()));
         }
         if let Some(t) = ix.own(id) {
             return goes(self.dip_own_over(o, f, &t.said, false));
@@ -1129,6 +1239,10 @@ impl State {
                 o.gone = true;
                 return o.shelf.bury(id, tomb);
             }
+        }
+        let logo = o.shelf.root(id).and_then(logo).cloned();
+        if logo.is_some_and(|l| self.dip_beside(o, &l.peer).is_ok_and(|(_, c)| c.card.logo.as_deref() != Some(l.file.sha256.as_str()))) {
+            o.shelf.take_out(id, &LOGO);
         }
         // who holds a share is said beside the inbox secret in use
         if f.epoch.is_some_and(|epoch| hash_of(&inbox_root(epoch)) == *id) {

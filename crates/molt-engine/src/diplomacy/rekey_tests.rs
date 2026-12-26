@@ -155,7 +155,7 @@ fn hand_on(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>) {
     let now = d.d.now;
     let st = &d.d.seats[1].0;
     let (by, arrival) = (st.member(), st.dip_arrival(s.digest(), None, now).expect("a seat"));
-    let i = Inbound { stmt: hex::encode(s.to_bytes()), sig: hex::encode(sig), new_sig: second, text: None, json: None };
+    let i = Inbound { stmt: hex::encode(s.to_bytes()), sig: hex::encode(sig), new_sig: second, text: None, json: None, files: Vec::new(), key: None };
     for seat in [0, 2] {
         for rec in [DipRecord::Inbound(i.clone()), DipRecord::Arrival(arrival.clone())] {
             hand(&mut d.d.seats[seat].0, &by, &rec);
@@ -306,7 +306,7 @@ fn both_can_renew_at_once() {
     let late = Statement::new(&old[1], Some(&old[0]), conn.as_deref(), said).expect("a confirm");
     let st = a.seat();
     st.with_ext::<super::Diplomacy, _>(|st, o| {
-        let rec = Inbound { stmt: hex::encode(late.to_bytes()), sig: "0".repeat(128), new_sig: None, text: None, json: None };
+        let rec = Inbound { stmt: hex::encode(late.to_bytes()), sig: "0".repeat(128), new_sig: None, text: None, json: None, files: Vec::new(), key: None };
         o.shelf.open_root(DipRecord::Inbound(rec), "a", "", 3, true).expect("room");
         assert_eq!(st.dip_key_for(o, &c).map(|(_, k)| k).as_ref(), Some(&keys[0]));
     });

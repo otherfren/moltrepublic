@@ -2952,6 +2952,7 @@ fn a_restore_does_not_welcome_a_device_behind_the_chain() {
             founded_ts: 0,
             block_v2: true,
             rekeyed: Vec::new(),
+            held: false,
         });
         let height = b.blocks.last().map_or(0, |x| x.height) + 1;
         coord.receive_block(b.seal(height, change, &["petra", "walter"]));
@@ -3431,6 +3432,7 @@ fn rekeying_coordinator_in(
     let mut coord = genesis_seat("petra", b, b.blocks.clone());
     let (mut stored, tmp, dir) = crate::tests::support::stored_chain_signer(b, "petra", roster);
     coord.active = stored.active.take();
+    coord.next_seq = stored.next_seq;
     on_nostr(&mut coord, 10_000);
     coord.transport_kind = Some(molt_core::TransportKind::Nostr);
     coord.session.settings.relays =
@@ -3654,6 +3656,13 @@ fn a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf() {
     }
 }
 
+/// The hold of dora's re-key is over and her Welcome left; its commit.
+fn welcome_left(coord: &mut crate::State) -> Vec<u8> {
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    coord.cmd_net_welcome_release("dora", &molt_net::commit_digest(&commit)).expect("the commit stands");
+    commit
+}
+
 /// **Gap 17, a lost re-key:** the re-key lost the digest race after its
 /// Welcome went out. The coordinator says so, never owes that Welcome
 /// again, and the same link still takes the restore over.
@@ -3664,11 +3673,11 @@ fn a_lost_rekey_is_reported_and_its_welcome_is_never_owed_again() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
     let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
-    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    let commit = welcome_left(&mut coord);
     let attempt = coord.recovery.relinkable.get("dora").expect("the take-over marker").attempt.clone();
     // delivered, then the commit lost
     coord.recovery.rekey_welcomes.clear();
-    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)], |_| true);
     assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
     assert!(coord.answer_sealed_run("dora", &attempt, anchor), "the dead run is still answered");
     assert!(coord.recovery.rekey_welcomes.is_empty(), "the lost Welcome is not owed again");
@@ -3686,10 +3695,10 @@ fn a_lost_rekey_reopens_a_link_its_device_spent() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
     let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
-    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    let commit = welcome_left(&mut coord);
     coord.note_relinkable_spoke("dora");
     assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_none(), "spent");
-    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)], |_| true);
     assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
     assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the same link takes over");
     assert!(coord.recovery.rekey_welcomes.is_empty(), "the lost Welcome is not owed");
@@ -3704,8 +3713,8 @@ fn a_lost_rekeys_marker_is_not_spent_by_the_old_leaf() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
     let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
-    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
-    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    let commit = welcome_left(&mut coord);
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)], |_| true);
     coord.note_relinkable_spoke("dora");
     assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the old leaf spent it");
     let runs = coord.dump().sealed_runs;
@@ -3726,10 +3735,10 @@ fn a_won_rekey_or_another_seats_loss_reopens_no_link() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
     let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
-    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    let commit = welcome_left(&mut coord);
     coord.note_relinkable_spoke("dora");
     let notice = coord.session.notice.clone();
-    coord.drop_lost_welcomes(&[[7u8; 32]]);
+    coord.drop_lost_welcomes(&[[7u8; 32]], |_| true);
     assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_none(), "the won re-key's link stays spent");
     assert_eq!(coord.session.notice, notice, "no notice for a won re-key");
     // another seat's spent marker, its re-key not the one that lost
@@ -3738,7 +3747,7 @@ fn a_won_rekey_or_another_seats_loss_reopens_no_link() {
         w.commit = b"another commit".to_vec();
     }
     coord.recovery.relink_spent.insert("walter".to_string(), other);
-    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)], |_| true);
     assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the lost one reopens");
     assert!(!coord.recovery.relinkable.contains_key("walter"), "an unrelated seat stays spent");
 }
@@ -3750,8 +3759,8 @@ fn a_lost_rekeys_notice_ends_with_a_new_restore_of_the_seat() {
     let _guard = rt.enter();
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut coord, _walter, _mls, _tmp, _dir, _) = sealed_coordinator(&mut b, true);
-    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
-    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    let commit = welcome_left(&mut coord);
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)], |_| true);
     assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
     coord.note_restored_block("walter", Some("ee".repeat(32)));
     assert_eq!(coord.session.notice, "restore-rekey-lost:dora", "another seat's restore keeps it");
@@ -3815,6 +3824,7 @@ fn a_kept_request_survives_a_restart_and_resumes_once_level() {
     walter_reports(&mut coord, 0);
     coord.resume_sealed_restores();
     assert_eq!(mls.lock().expect("mls").epoch(), 2, "resumed");
+    welcome_left(&mut coord);
     let runs = coord.dump().sealed_runs;
     assert!(runs.len() == 1 && runs[0].key_package.is_empty() && runs[0].epoch == Some(1), "now open to a newer run: {runs:?}");
     // the same link's newer run still matches after the restart

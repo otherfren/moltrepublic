@@ -251,6 +251,19 @@ impl ExtBlobs {
     /// # Errors
     /// It is still there.
     pub fn remove(&self, name: &str) -> io::Result<()> {
+        self.remove_at(name, &[self.part(name), self.whole(name)])
+    }
+
+    /// The same for what is not whole: a whole one of that name may have come
+    /// another way.
+    ///
+    /// # Errors
+    /// It is still there.
+    fn remove_part(&self, name: &str) -> io::Result<()> {
+        self.remove_at(name, &[self.part(name)])
+    }
+
+    fn remove_at(&self, name: &str, paths: &[PathBuf]) -> io::Result<()> {
         if !is_secret_id(name) {
             return Err(bad("name"));
         }
@@ -258,8 +271,8 @@ impl ExtBlobs {
         if let Some(gone) = busy.get_mut(&self.part(name)) {
             *gone = Busy::Gone;
         }
-        for path in [self.part(name), self.whole(name)] {
-            match fs::remove_file(&path) {
+        for path in paths {
+            match fs::remove_file(path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                 _ => {}
             }
@@ -392,6 +405,23 @@ impl ExtBlobs {
         Ok(BlobReader { blobs: self.clone(), name: name.to_string(), file, head, next: 0, plain: Vec::new(), at: 0 })
     }
 
+    /// Piece `index` of the file `name`, whole or not.
+    ///
+    /// # Errors
+    /// `NotFound`, `InvalidData`: that piece is not here.
+    pub fn read_some(&self, name: &str, sha256: &str, size: u64, index: u32) -> io::Result<Vec<u8>> {
+        match self.read(name, sha256, size) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            whole => return whole?.piece(index),
+        }
+        let mut file = File::open(self.part(name))?;
+        let head = self.read_head(&mut file)?;
+        if head.sha != sha_of(sha256)? || head.size != size {
+            return Err(bad("another file"));
+        }
+        self.read_slot(&mut file, &head, index)
+    }
+
     /// Whether the whole file `name` still is what its hash says; one that is
     /// not is removed.
     ///
@@ -505,13 +535,21 @@ impl BlobPart {
         Ok(hash.finalize().into())
     }
 
+    /// Removes it. Nobody can begin it anew before it is gone.
+    ///
+    /// # Errors
+    /// It is still there.
+    pub fn discard(self) -> io::Result<()> {
+        self.blobs.remove_part(&self.name)
+    }
+
     /// Makes it whole and durable; what does not match its hash is removed.
     ///
     /// # Errors
     /// `InvalidData`: another content; or the disk fails, or it was removed.
     pub fn finish(mut self) -> io::Result<()> {
         if self.digest()? != self.head.sha {
-            self.blobs.remove(&self.name)?;
+            self.blobs.remove_part(&self.name)?;
             return Err(bad("another content"));
         }
         self.file.sync_all()?;

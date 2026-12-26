@@ -297,6 +297,11 @@ pub struct ContactsView {
     pub synced: bool,
     /// The DAO's card is signed: links can be made.
     pub card: bool,
+    /// The seats whose build is too old for the logo the profile shows, as
+    /// [`super::DiplomacyRefusal::FilesUnready`] names them: the card has none
+    /// yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_waits: Option<String>,
     /// Links of ours still open.
     pub links: usize,
     /// Partners to decide on.
@@ -564,7 +569,7 @@ mod tests {
         let s = Statement::new(&pk, None, None, Said::Card(card)).expect("a card");
         let stmt = hex::encode(s.to_bytes());
         let hidden = stmt.clone();
-        let inbound = crate::ext_store::Inbound { stmt, sig: "00".repeat(64), new_sig: None, text: None, json: None };
+        let inbound = crate::ext_store::Inbound { stmt, sig: "00".repeat(64), new_sig: None, text: None, json: None, files: Vec::new(), key: None };
         let external = Outside { untrusted: true, name: t.clone(), desc: t.clone() };
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {

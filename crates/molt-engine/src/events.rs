@@ -1301,6 +1301,8 @@ impl State {
         self.recovery.swept.clear();
         self.recovery.relinkable.clear();
         self.recovery.relink_spent.clear();
+        self.recovery.last_rekey = None;
+        self.recovery.rekeys_lost.clear();
         self.recovery.held_rekeys.clear();
         self.recovery.sealed_reports.clear();
         self.recovery.printed.clear();

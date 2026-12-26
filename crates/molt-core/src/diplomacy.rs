@@ -531,6 +531,9 @@ pub enum DiplomacyRefusal {
     /// Not all of its files are here yet.
     #[error("files still on their way")]
     FilesAwaited,
+    /// The partner did not say that its build takes files.
+    #[error("partner cannot take files yet")]
+    PartnerTakesNoFiles,
     /// It names a file that did not come in here.
     #[error("file not uploaded")]
     FileMissing,

@@ -270,7 +270,7 @@ WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close threa
              wallet_init wallet_consent wallet_retry wallet_acknowledge_loss
              consulate_key_create consulate_key_edit consulate_key_renew consulate_key_revoke
              consulate_key_reveal consulate_settings consulate_mode
-             consulate_answer consulate_discard consulate_send check_release check_again
+             consulate_answer consulate_discard consulate_send external_file_add external_file_save check_release check_again
              consulate_bot_create consulate_bot_edit consulate_invite_create consulate_invite_reveal
              consulate_invite_end consulate_customer_set consulate_hold consulate_note consulate_reply
              diplomacy_key_init diplomacy_profile diplomacy_mode diplomacy_link_create

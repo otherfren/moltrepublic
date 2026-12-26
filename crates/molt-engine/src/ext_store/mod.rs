@@ -11,6 +11,8 @@ pub(crate) mod bots;
 pub(crate) mod consulate;
 mod carry;
 pub(crate) mod files;
+mod landing;
+pub(crate) mod member_files;
 pub(crate) mod outbox;
 pub(crate) mod shelf;
 pub(crate) mod sync;
@@ -20,7 +22,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use molt_core::consulate::ConsulateRefusal;
-use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
+use molt_core::ext_store::{Book, ClosedKind, ExtRecord, EXT_FILES_CAP};
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::{
     record_frames, summary_frames, want_frame, Accepted, Assembler, ExtFrame, Hash, SUMMARY_ROWS_MAX, WANT_HELD_MAX,
@@ -72,6 +74,8 @@ const REFUSED_MAX: usize = 4_096;
 const GIVEN_UP_MAX: usize = 1_024;
 /// This seat was away when a beat is this late.
 const AWAY_SECS: u64 = 30;
+/// How long summaries name a new root v0.2.1 cannot read, and how often then.
+const LATER_SECS: u64 = 86_400;
 /// Its first summaries follow each other soon: one may get lost.
 const AGAIN: u8 = 3;
 
@@ -120,6 +124,16 @@ pub(crate) trait Rules: Sized + 'static {
     /// Whether what `group` brought may wait for its record.
     fn takes_from(_: &State, _group: &str) -> bool {
         true
+    }
+    /// This seat's place among those that may hand on the files of `root` that
+    /// came another way than from the group. `None`: others have them already.
+    fn hands_on(_: &State, _: &Open<Self>, _root: &Hash) -> Option<u64> {
+        Some(0)
+    }
+    /// The roots a seat on v0.2.1 drops as long as it lacks these, which it
+    /// cannot read.
+    fn dropped_without(_: &State, _: &Open<Self>, _later: &BTreeSet<Hash>) -> Vec<Hash> {
+        Vec::new()
     }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
@@ -258,6 +272,9 @@ pub(crate) struct Open<B: Rules = Consulate> {
     sent_at: u64,
     pub(crate) summary_due: u64,
     summary_sent: u64,
+    /// When a summary last named every root, and whether the next one has to.
+    listed_all: Option<u64>,
+    list_all: bool,
     online: BTreeSet<String>,
     noted_at: u64,
     /// The decisions waiting to leave.
@@ -335,6 +352,8 @@ impl<B: Rules> Open<B> {
             sent_at: 0,
             summary_due: 0,
             summary_sent: 0,
+            listed_all: None,
+            list_all: false,
             online: BTreeSet::new(),
             noted_at: 0,
             release: Release::default(),
@@ -627,10 +646,7 @@ impl State {
             active.handle.reset_ext_blocking(B::BOOK).map(|()| StoreOf::<B>::new(&rid))
         };
         let shelf = match active.handle.load_ext_blocking(B::BOOK) {
-            Ok(l) => match l.index {
-                None => Ok(StoreOf::<B>::new(&rid)),
-                Some(index) => StoreOf::<B>::load(&rid, &index, &l.missing).or_else(damaged),
-            },
+            Ok(l) => StoreOf::<B>::load(&rid, &l).or_else(damaged),
             Err(e @ (StorageError::Corrupt(_) | StorageError::Crypto(_) | StorageError::TooLarge { .. })) => damaged(e.to_string()),
             Err(e) => Err(e),
         };
@@ -638,6 +654,7 @@ impl State {
             Ok(shelf) => {
                 let blobs = active.handle.ext_blobs(B::BOOK);
                 let files = if B::BOOK == Book::Bots { FileBook::sharing(blobs) } else { FileBook::new(blobs) };
+                tracing::info!(book = ?B::BOOK, roots = shelf.roots().count(), later = shelf.later_before(u64::MAX).len(), "ext_store=opened");
                 let open = Open { files: Some(files), ..Open::new(&rid, shelf) };
                 B::runtime_mut(self).open = Some(Box::new(open));
             }
@@ -1152,13 +1169,36 @@ impl State {
             return false;
         }
         o.summary_step = None;
+        let clock = self.ext_clock();
         let mut rows = o.shelf.rows();
+        if o.list_all || o.listed_all.map_or(true, |at| clock.saturating_sub(at) >= LATER_SECS) {
+            (o.list_all, o.listed_all) = (false, Some(clock));
+        } else {
+            let left = self.ext_left_out(o);
+            rows.retain(|id, _| !left.contains(id));
+        }
         if rows.len() > SUMMARY_ROWS_MAX {
             tracing::error!(rows = rows.len(), "ext_summary=truncated");
             rows = rows.into_iter().take(SUMMARY_ROWS_MAX).collect();
         }
         o.tx.extend(summary_frames(B::BOOK, o.shelf.meta.gen, &rows).into_iter().flatten());
         !o.tx.is_empty()
+    }
+
+    /// Whether `seat` said that it reads the records v0.2.1 cannot.
+    fn ext_reads_later(&self, seat: &str) -> bool {
+        self.seat_announced(seat, EXT_FILES_CAP) == Some(true)
+    }
+
+    /// The roots summaries leave out while a seat cannot read them, or it asks
+    /// for them for ever: those the others had a day to hear of.
+    fn ext_left_out<B: Rules>(&self, o: &Open<B>) -> BTreeSet<Hash> {
+        let mut old = o.shelf.later_before(self.presence_now().saturating_sub(LATER_SECS));
+        if old.is_empty() || self.ext_files_unready().is_none() {
+            return BTreeSet::new();
+        }
+        old.extend(B::dropped_without(self, o, &old));
+        old
     }
 
     fn ext_next_serve<B: Rules>(&self, o: &mut Open<B>) -> bool {
@@ -1232,7 +1272,10 @@ impl State {
             Accepted::Summary { gen, rows, .. } => {
                 let news = o.sync.is_news(from, gen);
                 let (shelf, refused) = (&o.shelf, &o.refused);
-                let held: BTreeSet<Hash> = shelf.rows().into_keys().collect();
+                let left = self.ext_left_out(o);
+                let held: BTreeSet<Hash> = shelf.rows().into_keys().filter(|id| !left.contains(id)).collect();
+                // one that catches up hears of all it can read
+                o.list_all |= asks(gen) && !left.is_empty() && self.ext_reads_later(from);
                 let differs = o.sync.listing(from, (gen, rows), clock, &held, |id| mine::<B>(shelf, refused, id));
                 // an older one took the place of the one compared
                 match differs {
@@ -1255,9 +1298,13 @@ impl State {
             Accepted::Want(w) => {
                 let mut online: Vec<String> = self.roster().into_iter().filter(|m| self.member_online(m)).collect();
                 online.sort();
+                let reads = self.ext_reads_later(from);
                 for id in &w.ids {
-                    let Some(root) = o.shelf.root(id) else { continue };
-                    let lacks: Vec<Hash> = root.listed().map(|h| h.hash).filter(|h| !w.held.contains(h)).collect();
+                    if !o.shelf.root(id).is_some_and(|e| reads || !e.is_later()) {
+                        tracing::debug!(%from, "ext_want=not_served");
+                        continue;
+                    }
+                    let lacks: Vec<Hash> = o.shelf.root(id).into_iter().flat_map(|e| e.listed()).map(|h| h.hash).filter(|h| !w.held.contains(h)).collect();
                     o.sync.queue(from, *id, lacks, clock, &self.member(), &online);
                 }
             }
@@ -1365,7 +1412,12 @@ impl State {
 
     /// [`Self::ext_put`] for the Consulate.
     pub(crate) fn ext_put_local(&mut self, records: Vec<ExtRecord>) -> Result<(), ConsulateRefusal> {
-        self.ext_put::<Consulate>(records).map_err(|e| match e {
+        self.ext_put::<Consulate>(records).map_err(|e| self.consulate_not_put(e))
+    }
+
+    /// The Consulate's word for it.
+    pub(crate) fn consulate_not_put(&self, why: NotPut) -> ConsulateRefusal {
+        match why {
             NotPut::Refused(why) => refusal(why, false),
             NotPut::Full(why) => refusal(why, true),
             NotPut::Incomplete => ConsulateRefusal::Malformed("incomplete".to_string()),
@@ -1373,7 +1425,7 @@ impl State {
             NotPut::NotOpen => ConsulateRefusal::StoreBehind,
             NotPut::FilesUnready => ConsulateRefusal::FilesUnready(self.ext_files_unready().unwrap_or_default()),
             NotPut::FileMissing => ConsulateRefusal::FileMissing,
-        })
+        }
     }
 }
 

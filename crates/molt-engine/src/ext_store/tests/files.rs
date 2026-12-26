@@ -67,7 +67,7 @@ impl World {
         r
     }
 
-    fn put_in(&mut self, via: &str, r: Request) -> Result<String, Why> {
+    pub(super) fn put_in(&mut self, via: &str, r: Request) -> Result<String, Why> {
         let rt = self._rt.handle().clone();
         let _guard = rt.enter();
         let (id, epoch) = (r.id.clone(), self.st(via).consulate_mode().rev);
@@ -146,7 +146,7 @@ fn a_request_is_replicated_once_its_files_are() {
     let (st, sha) = (&w.seats[1].st, file("", &x).sha256);
     let o = st.ext.open.as_ref().expect("open");
     let mut back = Vec::new();
-    st.ext_file_read(o, &root, &rec, &sha).expect("whole").read_to_end(&mut back).expect("read");
+    st.ext_file_at(o, &root, &rec, &sha).and_then(|f| f.open().ok()).expect("whole").read_to_end(&mut back).expect("read");
     assert_eq!(back, x);
 }
 
@@ -507,6 +507,25 @@ fn a_file_is_published_once() {
         }
         assert_eq!(w.jobs("a"), [], "its series is nobody's now");
     }
+}
+
+/// The files of a request its client took back go to nobody any more, unless
+/// somebody asks; nobody fetches them.
+#[test]
+fn a_withdrawn_request_ends_its_way_to_the_others() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    let x = bytes(100_000, 1);
+    let id = w.submit_files("a", "one", &[("x", &x)]);
+    w.run(4);
+    assert_eq!((w.jobs("a").len(), w.files("b").wanted().len()), (1, 1));
+    let rt = w._rt.handle().clone();
+    let _guard = rt.enter();
+    let cancel = w.cancel(&id, "a");
+    w.st("a").ext_put_local(vec![cancel]).expect("kept");
+    w.run(6);
+    assert!(w.life("a", &id).expect("held").closed.is_some());
+    assert_eq!(w.jobs("a"), []);
+    assert_eq!(w.files("b").wanted().len(), 0);
 }
 
 /// An upload that is over takes no more bytes, and its room is taken until its

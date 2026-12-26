@@ -364,7 +364,7 @@ async fn a_request_and_a_message_all_the_way() {
     let away = common::read_session(c).await.active_workspace.clone();
     c.execute(Command::CloseWorkspace).await.expect("close");
 
-    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None };
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None, files: vec![] };
     a.execute(answer).await.expect("put up");
     agree(&NAMES[..2], 1).await;
     common::approve_op(b, "answer").await;
@@ -377,7 +377,7 @@ async fn a_request_and_a_message_all_the_way() {
     let at_b = served(b, &key, result()).await;
     assert_eq!(at_b["text"], "yes");
 
-    let send = Command::ConsulateSend { key: key.id().to_string(), about: Some(id.clone()), text: Some("news".into()), json: None };
+    let send = Command::ConsulateSend { key: key.id().to_string(), about: Some(id.clone()), text: Some("news".into()), json: None, files: vec![] };
     a.execute(send).await.expect("put up");
     agree(&NAMES[..2], 2).await;
     common::approve_op(b, "message").await;
@@ -420,6 +420,13 @@ async fn files_reach_every_seat() {
     let (seats, key) = consulate(tmp.path(), &url, &NAMES).await;
     let (a, c) = (&seats[0], &seats[2]);
     let id = common::read_session(c).await.active_workspace.clone();
+    // a piece a second: nobody has to ask for one that is on its way
+    let pace = json!({ "mirror_publish_interval_secs": 1 });
+    a.execute(Command::PatchSettings { patch: pace }).await.expect("the pace");
+    let home = common::read_session(a).await.active_workspace.clone();
+    a.execute(Command::CloseWorkspace).await.expect("close");
+    a.execute(Command::OpenWorkspace { id: home }).await.expect("open");
+    on(NAMES[0], |st| st.chain.consulate_ready_override = Some(true)).await;
     c.execute(Command::CloseWorkspace).await.expect("close");
     trust(NAMES[0], molt_core::ext_store::EXT_FILES_CAP).await;
     let files: [Vec<u8>; 2] = [vec![1; 50_000], vec![2; 10]];
@@ -428,6 +435,8 @@ async fn files_reach_every_seat() {
     let whole = |seat: &'static str| async move { on(seat, |st| st.ext.open.as_ref().map_or(0, |o| whole_files(o))).await };
     assert_eq!(whole(NAMES[0]).await, 2);
     common::eventually("both files at b", 600, || async { whole(NAMES[1]).await == 2 }).await;
+    let asked = on(NAMES[0], |st| st.ext.open.as_ref().and_then(|o| o.files.as_ref()).map(|f| f.carry.asked_by(NAMES[1]))).await;
+    assert!(asked.is_some_and(|n| n < 2), "one came unasked: {asked:?}");
     a.execute(Command::CloseWorkspace).await.expect("close");
     let pieces = Filter::new().kind(nostr_relay_builder::prelude::Kind::Custom(molt_net::kinds::KIND_FILE_CHUNK));
     db.delete(pieces).await.expect("the relay forgets");

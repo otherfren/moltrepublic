@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::check::{check_digest, customer_name_id, CheckItem, CheckState, Checked};
+use molt_core::check::{check_digest, customer_name_id, text_with_files, CheckItem, CheckState, Checked};
 use molt_core::consulate::bots::CustomerState;
 use molt_core::consulate::bridge::Contact;
 use molt_core::consulate::ModeValue;
@@ -45,7 +45,10 @@ fn name_of(c: &Contact) -> Option<String> {
 /// The text of a record, by its id; `None`: it has none.
 fn text_of(rec: &BotRecord) -> Option<Hash> {
     match rec {
-        BotRecord::Event(e) => e.event.said.text.as_ref().map(|_| hash_of(&e.digest)),
+        BotRecord::Event(e) => {
+            let said = &e.event.said;
+            (said.text.is_some() || !said.files.is_empty()).then(|| hash_of(&e.digest))
+        }
         BotRecord::Contact(c) => name_of(&c.said).map(|id| hash_of(&id)),
         _ => None,
     }
@@ -69,6 +72,11 @@ pub(crate) fn texts_under(e: &Entry) -> impl Iterator<Item = (Hash, Owners)> + '
 }
 
 impl State {
+    /// Whether the running command's caller reads what nothing checked.
+    pub(super) fn reads_unchecked(&self) -> bool {
+        self.caller == crate::Caller::Window || !self.session.settings.consulate_check
+    }
+
     /// Whether the text of `rec` still counts for something.
     fn customers_text_open(&self, e: &Entry, rec: &BotRecord) -> bool {
         match rec {
@@ -105,7 +113,7 @@ impl State {
         for (_, e) in o.shelf.roots() {
             for h in e.records().filter(|h| !h.inert && self.customers_text_open(e, &h.rec)) {
                 if let (Some(id), Some((customer, _))) = (text_of(&h.rec), whose(&h.rec)) {
-                    out.insert(id, OpenText { since: e.life.since, client: client(customer), seen: false });
+                    out.insert(id, OpenText { since: e.life.since, client: client(customer), seen: false, file: None });
                 }
             }
         }
@@ -203,7 +211,7 @@ impl State {
         let held = all.find(|h| !h.inert && text_of(&h.rec) == Some(*id))?;
         let (text, json) = match &held.rec {
             BotRecord::Event(_) => match self.bots_full(o, &held.hash)? {
-                BotRecord::Event(full) => (full.event.said.text, None),
+                BotRecord::Event(full) => (text_with_files(full.event.said.text, &full.event.said.files), None),
                 _ => return None,
             },
             BotRecord::Contact(c) => {

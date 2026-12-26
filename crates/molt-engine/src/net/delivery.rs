@@ -543,10 +543,13 @@ impl State {
     /// source, so a lost `NetPeerRekeyed` loses nothing: every beat, every
     /// ratchet persist and every runtime rebuild drains it.
     pub(crate) fn drain_rekeys(&mut self, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) {
-        let (taken, lost, rewound) =
-            mls.lock().map(|mut m| (m.take_rekeyed(), m.take_lost_own(), m.take_rewound())).unwrap_or_default();
-        // before any persist of the rewound state: its Welcome must not outlive it
-        self.drop_lost_welcomes(&lost);
+        let (taken, lost, rewound, evicted) = mls
+            .lock()
+            .map(|mut m| (m.take_rekeyed(), m.take_lost_own(), m.take_rewound(), m.is_evicted()))
+            .unwrap_or_default();
+        // before any persist of the rewound state: its Welcome must not outlive
+        // it. A seat the winner re-keyed itself is not taken from its device
+        self.drop_lost_welcomes(&lost, |seat| !evicted && !taken.iter().any(|t| t == seat));
         let me = self.member();
         // the rewind came before the winner's merge listed in `taken`
         for member in rewound.into_iter().filter(|m| *m != me) {
@@ -558,6 +561,7 @@ impl State {
     }
 
     pub(crate) fn rekey_reset(&mut self, member: &str) {
+        self.recovery.last_rekey = Some((member.to_string(), self.presence_now()));
         self.note_rekey_merged(member);
         if self.drop_seam.keeps_window_on_rekey() {
             // the seam: the window an older build kept after losing the reset
@@ -617,18 +621,34 @@ impl State {
         env: EventEnvelope,
         mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
     ) -> bool {
-        self.record_own_rekey(env, mls, None)
+        let snap = self.ratchet_snapshot(mls);
+        self.record_with_ratchet(env, snap, None)
     }
 
-    /// Log an own commit with the ratchet that merged it; `welcomes` (an
-    /// own re-key's owed Welcomes) ride the same writer step.
+    /// Log an own re-key's commit with the ratchet that merged it and the
+    /// owed Welcomes, in one writer step. `None` = commit `digest` lost its
+    /// epoch by the state to be written: nothing is logged.
     pub(crate) fn record_own_rekey(
         &mut self,
         env: EventEnvelope,
         mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
+        digest: &[u8; 32],
+    ) -> Option<bool> {
+        // a merge between its drain and its lock refuses the first one
+        let snap = self.ratchet_snapshot(mls).or_else(|| self.ratchet_snapshot(mls));
+        if !self.recovery.rekey_welcomes.iter().any(|w| molt_net::commit_digest(&w.commit) == *digest) {
+            return None;
+        }
+        let owed = self.recovery.rekey_welcomes.clone();
+        Some(self.record_with_ratchet(env, snap, Some(owed)))
+    }
+
+    fn record_with_ratchet(
+        &mut self,
+        env: EventEnvelope,
+        snap: Option<Vec<u8>>,
         welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
     ) -> bool {
-        let snap = self.ratchet_snapshot(mls);
         let durable = self.record_with_welcomes(env, snap, welcomes);
         if durable {
             self.delivery.mls_persisted_at = self.presence_now();

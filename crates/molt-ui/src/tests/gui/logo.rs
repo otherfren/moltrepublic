@@ -151,15 +151,15 @@ fn the_sidebar_shows_a_square_logo_and_the_generic_icon_otherwise() {
     let (ui, _shown) = status_window("Chess Club", Some((200, 200)));
     let logo = by_id(&ui, "SurfaceRow::sr-logo").expect("a square logo is the sidebar icon");
     assert!((logo.2 - logo.3).abs() < 1.0, "undistorted: {logo:?}");
-    assert!(by_id(&ui, "SurfaceRow::sr-icon").is_none(), "the logo replaces the generic icon");
+    assert!(by_id(&ui, "SurfaceRow::sr-emoji").is_none(), "the logo replaces the generic icon");
 
     ui.set_org_img(picture(900, 150));
     assert!(by_id(&ui, "SurfaceRow::sr-logo").is_none(), "a banner is no sidebar icon");
-    assert!(by_id(&ui, "SurfaceRow::sr-icon").is_some());
+    assert!(by_id(&ui, "SurfaceRow::sr-emoji").is_some());
 
     ui.set_org_img_set(false);
     assert!(by_id(&ui, "SurfaceRow::sr-logo").is_none());
-    assert!(by_id(&ui, "SurfaceRow::sr-icon").is_some());
+    assert!(by_id(&ui, "SurfaceRow::sr-emoji").is_some());
 }
 
 #[test]
@@ -251,6 +251,7 @@ fn the_card_previews_the_proposed_picture_in_its_shape() {
 fn the_status_lists_every_seat_with_its_chain_height() {
     i_slint_backend_testing::init_no_event_loop();
     let (ui, _shown) = status_window("Republic", None);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 1400));
     let row = |member: &str, height: &str| SeatRow {
         member: member.into(),
         seen: "just now".into(),

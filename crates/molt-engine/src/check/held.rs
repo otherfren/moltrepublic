@@ -18,7 +18,8 @@ use super::{talks_of_card, About, TextId};
 use crate::diplomacy::check::{client, Talk};
 use crate::diplomacy::Diplomacy;
 use crate::ext_store::consulate::{request_of, Consulate};
-use crate::ext_store::Open;
+use crate::ext_store::shelf::RootEntry;
+use crate::ext_store::{Open, Rules};
 use crate::State;
 
 /// Whose a text is, or whom a vote is about: an API key, or a partner by its
@@ -72,6 +73,11 @@ impl State {
     /// that it was here.
     pub(crate) fn text_may_go(&self, id: &TextId, of: &Owners) -> bool {
         self.active.is_none() || self.text_passed(id) || self.check.file.is_noted(id, of)
+    }
+
+    /// The same for the rejected files of `e`, which go with it.
+    pub(crate) fn files_may_go<B: Rules>(&self, e: &RootEntry<B::Rec, B::Life>, of: &Owners) -> bool {
+        self.refused_files::<B>(e).all(|id| self.text_may_go(&id, of))
     }
 
     /// Whom a vote on a client or partner as such is about.
@@ -137,8 +143,15 @@ impl State {
         !self.check.file.kept.names_gone.contains(&hex::encode(id)) && !self.text_passed(&(Book::Diplomacy, *id))
     }
 
-    fn requests_held(o: &Open<Consulate>) -> HeldTexts {
-        let texts = o.shelf.roots().filter_map(|(id, e)| Some((*id, Owners::from([request_of(e)?.key.clone()])))).collect();
+    /// A rejected file counts beside its text: what is said may quote either.
+    fn requests_held(&self, o: &Open<Consulate>) -> HeldTexts {
+        let mut texts: BTreeMap<Hash, Owners> = BTreeMap::new();
+        for (id, e) in o.shelf.roots() {
+            let Some(r) = request_of(e) else { continue };
+            for id in self.refused_files::<Consulate>(e).map(|f| f.1).chain([*id]) {
+                texts.entry(id).or_default().insert(r.key.clone());
+            }
+        }
         HeldTexts { texts, names: Vec::new() }
     }
 
@@ -146,7 +159,7 @@ impl State {
     /// the votes that may quote one it held before.
     pub(crate) fn note_held(&mut self, book: Book) {
         let found = match book {
-            Book::Consulate => self.ext.open.as_ref().map(|o| (Self::requests_held(o), self.ext_caught_up().is_some())),
+            Book::Consulate => self.ext.open.as_ref().map(|o| (self.requests_held(o), self.ext_caught_up().is_some())),
             Book::Diplomacy => self.dip.ext.open.as_ref().map(|o| (self.dip_held(o), o.shelf.meta.synced)),
             Book::Bots => self.ext_bots.open.as_ref().map(|o| (Self::customers_held(o), o.shelf.meta.synced)),
         };
@@ -221,6 +234,7 @@ impl State {
 
     /// [`State::text_may_go`] for a text of a partner's record `id`.
     pub(crate) fn dip_may_go(&self, o: &Open<Diplomacy>, id: &Hash) -> bool {
-        self.dip_text_of(o, id).map_or(true, |(text, of)| self.text_may_go(&(Book::Diplomacy, text), &of))
+        let files = |of: &Owners| o.shelf.root(id).map_or(true, |e| self.files_may_go::<Diplomacy>(e, of));
+        self.dip_text_of(o, id).map_or(true, |(text, of)| self.text_may_go(&(Book::Diplomacy, text), &of) && files(&of))
     }
 }

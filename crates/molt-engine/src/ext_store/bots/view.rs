@@ -13,7 +13,7 @@ use molt_core::consulate::desk::{
 };
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, VoidReason};
 use molt_core::ext_store::bots::{customer_root, event_order, BotRecord, DeliveryState, Note, PartResult};
-use molt_core::ext_store::{ExtText, FileView};
+use molt_core::ext_store::ExtText;
 use molt_core::{MoltError, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
 
@@ -151,7 +151,7 @@ impl State {
 
     /// A note may quote the customer.
     fn notes_withheld(&self, customer: &str) -> bool {
-        !self.reads_file_names() && !self.customers_pass(&client(customer))
+        !self.reads_unchecked() && !self.customers_pass(&client(customer))
     }
 
     fn notes_view(&self, o: &Open<Bots>, customer: &str) -> Vec<NoteView> {
@@ -192,11 +192,6 @@ impl State {
         Ok(Reply::ConsulateCustomer(Box::new(CustomerView { row, notes: self.notes_view(o, customer), events, replies })))
     }
 
-    /// The files of a record; a withheld one's stay unnamed.
-    fn bots_files(&self, o: &Open<Bots>, e: &Entry, rec: &BotRecord) -> Vec<FileView> {
-        o.file_views(e, rec, |ours| ours || self.reads_file_names())
-    }
-
     fn event_view(&self, o: &Open<Bots>, id: &str, e: &Entry) -> Option<EventView> {
         let mut out: Option<EventView> = None;
         for h in e.records().filter(|h| !h.inert) {
@@ -205,7 +200,7 @@ impl State {
             let checked = self.content_checked(e, &h.rec);
             let full = if checked.withheld { None } else { self.bots_full(o, &h.hash) };
             let external = if let Some(BotRecord::Event(full)) = full {
-                let files = self.bots_files(o, e, &h.rec);
+                let files = self.files_shown(o, e, &h.rec, false, e.life.counts());
                 Some(Outside { untrusted: true, text: raw(full.event.said.text), files, ..Outside::default() })
             } else {
                 None
@@ -231,16 +226,16 @@ impl State {
         let a = self.act(o, f, id)?;
         let r = a.draft;
         // it may quote anything of theirs, like the talk on its card
-        let withheld = !self.reads_file_names() && !self.customers_pass(&client(&r.customer));
+        let withheld = !self.reads_unchecked() && !self.customers_pass(&client(&r.customer));
         let card = self.proposals.iter().filter(|(_, p)| p.surface == Surface::Consulate && p.state == ProposalState::Proposed);
         let mut card = card.filter(|(_, p)| matches!(molt_core::consulate::check(&p.payload), Ok(ConsulateOp::Reply(x)) if x.version == id));
         let full = if withheld { None } else { self.bots_full(o, &a.hash) };
         let text = if let Some(BotRecord::Reply(r)) = full { raw(r.text) } else { None };
-        let files = if withheld { Vec::new() } else { self.bots_files(o, e, &BotRecord::Reply(r.clone())) };
+        let files = if withheld { Vec::new() } else { self.files_shown(o, e, &BotRecord::Reply(r.clone()), false, false) };
         let (decided, begun) = (a.until.is_some(), a.delivery.is_begun());
         let mut results = a.delivery.results.clone();
         // nothing checks the messenger's words
-        for x in results.values_mut().filter(|_| !self.reads_file_names()) {
+        for x in results.values_mut().filter(|_| !self.reads_unchecked()) {
             if let PartResult::Refused { reason } | PartResult::Uncertain { reason } = x {
                 reason.0.clear();
             }

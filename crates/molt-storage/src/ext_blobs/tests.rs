@@ -102,6 +102,9 @@ fn an_unfinished_file_goes_on_after_a_restart() {
     let blobs = s.ext_blobs(B);
     assert!(!blobs.list().expect("list")[&name].whole);
     assert!(is(&blobs.read(&name, &sha(&b), size(&b)).err().expect("not whole"), ErrorKind::NotFound));
+    let some = |i| blobs.read_some(&name, &sha(&b), size(&b), i);
+    assert_eq!(some(4).expect("here"), b[4 * BLOB_PIECE..5 * BLOB_PIECE]);
+    assert!(some(1).is_err() && some(2).is_err() && some(6).is_err() && blobs.read_some(&name, &sha(b"x"), size(&b), 4).is_err());
     let mut part = blobs.resume(&name, &sha(&b), size(&b)).expect("resume");
     assert_eq!(part.held().expect("held"), [0, 4]);
     assert!(part.digest().is_err());
@@ -122,6 +125,22 @@ fn another_content_is_not_kept() {
     fill(&mut part, &b, &[0]);
     assert!(is(&part.finish().expect_err("wrong hash"), ErrorKind::InvalidData));
     assert!(blobs.list().expect("list").is_empty());
+}
+
+/// The right file came another way while pieces of a wrong one were gathered.
+#[test]
+fn a_wrong_file_does_not_take_the_whole_one_along() {
+    let s = start_writer(make().ws);
+    let blobs = s.ext_blobs(B);
+    let b = bytes(100);
+    let name = blobs.name("g", &sha(&b), 100);
+    let mut part = blobs.resume(&name, &sha(&b), 100).expect("begin");
+    fill(&mut part, &[7; 100], &[0]);
+    let mut up = blobs.stage(100).expect("stage");
+    up.push(&b).expect("push");
+    up.finish().expect("finish").keep("g").expect("keep");
+    assert!(is(&part.finish().expect_err("wrong hash"), ErrorKind::InvalidData));
+    assert_eq!(all(&mut blobs.read(&name, &sha(&b), 100).expect("still here")), b);
 }
 
 /// What was removed while it was written does not come back, and does not take

@@ -52,6 +52,12 @@ own. Messages between DAOs are
 - **Own surface** for queue, discussions and votes.
 - **Optional charter feature**, enabled by charter consensus. Each instance then
   decides locally which external interfaces it opens.
+- **On top of the Vault.** Where a Vault is possible (`status.vault_enable` =
+  `offer`) a new `set_features` with `consulate` is refused with "needs the
+  Vault", unless `vault` is on or in the same vote. Where none is possible the
+  Consulate goes without. The rule holds on proposing, in the window and over
+  MCP; the chain takes either, and a Consulate enabled without the Vault stays.
+  *(decided 2026-12-26)*
 - **Pause and switch off.** A vote can pause the surface or switch it off again.
   This departs from the enable-only rule in
   [charter features](../ritual/charter_features.md), for the
@@ -157,7 +163,7 @@ Requests therefore need a third class of state, shared with Diplomacy.
 | Key records, limits, retention period, pause | block |
 | Answer or discard decision | block: request id, salted content hash |
 | Request, answer content, withdrawal | consulate store (deletable, own catch-up) |
-| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members cannot yet ([plan](../../docs/16_external_files.md)) |
+| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members over MCP; the window cannot yet ([plan](../../docs/16_external_files.md)) |
 | Discussion | chat, expiry tied to the request |
 | Usage counters | local |
 
@@ -219,9 +225,27 @@ The DAO may combine the votes.
   when enough others released it a minute ago. A decision that still waits for
   finality reads `open` everywhere. An answer whose text no instance holds any
   more reads as answered and expired after the retention period.
-- The **API keys** view lists short id, status, description and load ("3 of 5
-  open"), linking to the key's open requests. The secret never appears in queue
-  or vote history.
+- The **API keys** view is a table: name, short id, state, open requests,
+  limits, last change. It sorts at the header
+  (in a narrow window also in a list with every column), searches description and key id,
+  filters by state above that column and pages by 25, over the keys the engine lists; a key whose
+  new secret waits comes first. A click opens a key's details, actions and way
+  to its requests. A slim line with the number of keys (32 at most), the DAO's
+  limits, pause and off stays put; in a narrow window the count stands beside
+  the title and the defaults behind "Limits". The secret never appears in queue or vote
+  history.
+- "Last change" and "last renewal" are read from the decided cards; once those
+  are gone there is no date.
+- **Into the Vault**, of one's own accord and per key: beside "Copy" the new
+  secret can be proposed as a Vault deposit "API key <name> · <first 12
+  characters of the key id>", kind `key`. It goes only while it is the key's
+  current secret; after a vote without a deposit it can be proposed again. That is a vote of its own, and whoever reads it can act as the client.
+  The slot is depositor and name, so a renewed secret replaces the old version
+  only where the same member deposits it. Over MCP: `consulate_key_reveal`, then
+  `vault_seal`.
+- Whether an entry holds the current secret nobody but a reader can know. A
+  key's details therefore list every entry of kind `key` whose name ends
+  with these 12 characters, with member and date or "vote open", and mark one from before the last renewal.
 
 ### Limits
 
@@ -612,6 +636,10 @@ clients.
 - Request content reaches agents marked as untrusted external data, never in
   wake environment variables. The wake instructions say so for both surfaces.
 - Request text grants no rights to act.
+- **Members' files:** `external_file_add` takes one from this node's disk in, for a
+  key or a partner that takes files, and gives what the draft then names in
+  `files`; a draft names only files held here. `external_file_save` writes one to
+  the disk, by the path rules of `download_file`; moltd itself never opens it.
 - Voters see the full answer and its files; unopened attachments are flagged.
 - Files: SVG is never decoded, images are bounded, other types show name, size
   and hash. No automatic fetching or opening.
@@ -652,6 +680,23 @@ and day's count serve all three stores.
   notes both for good: neither a cut nor a later key makes such a file early. The fork is on the
   disk before a cut drops the choice; where it cannot be written, the chain stays
   uncut.
+- **Files of a client or partner** (`engine/ext_store/member_files.rs`). Their names and
+  types stand at the end of the text the checker gets and pass with it. The
+  content is judged after that, as a text of its own of the same client: plain,
+  Markdown, CSV, JSON and HTML files of up to 256 KiB. Anything else, and what
+  turns out not to be UTF-8, reads `not_checkable`. A verdict or release holds
+  for these bytes in this store, whoever sends them. `check` and `check_id` stand
+  at each file; `external_file_save` hands a file to an agent once its text and
+  the file itself passed or were released, to the window always. A file that
+  passes or is released wakes the agent again, and makes a partner's message it
+  has read news once more. A file whose request or contact ended before it was
+  checked reads `not_checked` and can be released. Our own files need no check.
+- **A rejected file** closes to agents what members wrote about its request or
+  message, like a rejected text: the discussion, the votes' notes, drafts,
+  replies and follow-ups, and what is said of its client or partner as such. The
+  request's own text stays readable. It opens with a release or an OK after
+  `check_again`, not by asking for one. A file that waits, failed or cannot be
+  checked closes nothing.
 - **Notice and toast:** where the Consulate ever was an MCP client gets
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.
@@ -840,8 +885,8 @@ Sample data:
   three columns, else the details lie below the list. Selection, version, draft
   and scroll position survive the change. A message the DAO sent has no answer
   column. `Consulate.three-columns` in `theme.slint` turns it off.
-- **Keys and requests.** A key's card leads to its requests, by the whole key
-  id; a request leads to its key's card. "Previous view" restores filters,
+- **Keys and requests.** A key's details lead to its requests, by the whole key
+  id; a request opens its key in the table, on the page it stands on. "Previous view" restores filters,
   order, page, selection and scroll. Each republic comes back as it was left,
   until the program ends.
 - **Live updates** keep the selection by request id and move neither focus nor

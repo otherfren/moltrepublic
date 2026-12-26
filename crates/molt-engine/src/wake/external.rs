@@ -87,7 +87,7 @@ impl State {
             is_external_vote(p.surface, &p.payload)
                 && self.waits_on(id, p, &self.member())
                 && (p.surface == Surface::Diplomacy && self.diplomacy_moot(&p.payload).is_none() && self.partner_vote_passed(&p.payload)
-                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r) && self.check_passed(r))
+                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r) && self.quotes_passed(r))
                     || self.bots_vote_waits(p.surface, &p.payload))
         })
     }

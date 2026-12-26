@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::files::Attached;
+use super::files::{Attached, Seed};
 use super::shelf::{hash_of, json_len, len64, Held, RootEntry, RootLife, Shelf, Slot, StoreRecord, Tomb, ENTRY_COST};
 use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
@@ -135,7 +135,7 @@ impl StoreRecord for ExtRecord {
             Self::Content(c) => (group, true, &c.salt, &c.files),
             _ => return None,
         };
-        (!files.is_empty()).then_some(Attached { group, ours, salt, files })
+        (!files.is_empty()).then_some(Attached { group, ours, seed: Seed::Salt(salt), files })
     }
 
     fn made_at(&self) -> Option<u64> {
@@ -285,6 +285,10 @@ impl RootLife for Life {
     /// marks.
     fn counts(&self) -> bool {
         self.closed.is_none() && self.decided.is_none() && self.late != Some(true)
+    }
+
+    fn is_taken_back(&self) -> bool {
+        self.closed.as_ref().is_some_and(|c| c.kind == ClosedKind::Withdrawn)
     }
 }
 
@@ -990,7 +994,10 @@ impl State {
                 && !f.revoked.contains(&e.group);
             over(c) && !held_back
         });
-        let may_go = || request_of(e).map_or(true, |r| self.text_may_go(&(Book::Consulate, *id), &crate::check::held::Owners::from([r.key.clone()])));
+        let may_go = || {
+            let of = request_of(e).map(|r| crate::check::held::Owners::from([r.key.clone()]));
+            of.map_or(true, |of| self.text_may_go(&(Book::Consulate, *id), &of) && self.files_may_go::<Consulate>(e, &of))
+        };
         let gone = gone.filter(|_| {
             let goes = may_go();
             if !goes {

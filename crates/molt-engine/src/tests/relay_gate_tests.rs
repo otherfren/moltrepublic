@@ -189,11 +189,18 @@ async fn a_rekey_welcome_reaches_a_relay_only_the_restore_card_names() {
         task: None,
     };
     let _task = st.rekey_delivery_task(&delivery).expect("a dialable relay");
-    let env = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
-        .await
-        .expect("a delivery report in time")
-        .expect("channel open");
-    match env.cmd {
+    let mut next = async || {
+        tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+            .await
+            .expect("a delivery report in time")
+            .expect("channel open")
+    };
+    let ask = next().await;
+    assert!(matches!(ask.cmd, molt_core::Command::NetWelcomeRelease { .. }), "the Welcome left unasked");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(link.accepts(), 0, "the Welcome left before the answer");
+    let _ = ask.reply.send(Ok(molt_core::Reply::Ack));
+    match next().await.cmd {
         molt_core::Command::NetWelcomeDelivered { member, commit: digest } => {
             assert_eq!((member.as_str(), digest), ("dora", molt_net::commit_digest(&commit)));
         }
@@ -265,6 +272,7 @@ async fn a_welcome_only_a_group_relay_took_is_sent_again_to_the_card_relay() {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
     while let Ok(Some(env)) = tokio::time::timeout_at(deadline, rx.recv()).await {
         assert!(!matches!(env.cmd, molt_core::Command::NetWelcomeDelivered { .. }), "ended on a group relay's OK");
+        let _ = env.reply.send(Ok(molt_core::Reply::Ack));
     }
     let hits = card_hits.load(std::sync::atomic::Ordering::SeqCst);
     assert!(hits >= 3, "the Welcome was not re-sent to the card relay: {hits}");

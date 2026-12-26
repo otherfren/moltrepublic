@@ -21,8 +21,8 @@ use crate::i18n::{
 use crate::images::{image_from_bytes, logo_needs_reload, AVATARS, LOGO_KEY};
 use crate::labels::{
     backup_state_label, backup_when_label, charter_columns, file_size_label, chain_diverged_copy, genesis_undelivered_copy, vote_refused_copy, from_screen,
-    never_seen_label, orphan_remote_label, seat_state_label, seen_label, short_hex_id, size_label,
-    strings_founder, sync_status_label, theme_index, unix_now, view_icon, view_label,
+    nav_icon, never_seen_label, orphan_remote_label, seat_state_label, seen_label, short_hex_id, size_label,
+    strings_founder, sync_status_label, theme_index, unix_now, view_label,
 };
 use crate::models::{
     log_line_eq, patch_nested, proposal_row_eq, sync_model, sync_rows, sync_strings,
@@ -1585,14 +1585,14 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
                         .map(|(key, label)| ViewItem {
                             key: (*key).into(),
                             name: view_label(b.lang, key, label).into(),
-                            icon: view_icon(key).into(),
+                            icon: nav_icon(sf, key).into(),
                         })
                         .collect();
                     if sf == Surface::Consulate {
                         let l = crate::i18n::Lexicon::of(b.lang);
                         for row in &mut views {
                             match row.key.as_str() {
-                                "requests" => (row.name, row.icon) = (l.cs_title_requests.into(), "📨".into()),
+                                "requests" => row.name = l.cs_title_requests.into(),
                                 "keys" => row.name = l.cs_title_keys.into(),
                                 _ => {}
                             }
@@ -1853,8 +1853,25 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
         molt_engine::VAULT_ROTATION_READY
             && !rotation_on
             && feat_on(molt_core::chain::BLOCK_V2_FEATURE)
-            && b.org_stats.vault_enable == molt_core::vault::VaultEnable::On,
+            && b.org_stats.vault_enable == molt_core::vault::VaultEnable::On
+            && b.org_stats.rotation_wait.is_empty(),
     );
+    let wait = b.org_stats.rotation_wait.as_str();
+    ui.set_org_rotation_wait(match (wait, b.lang) {
+        ("", _) => "".into(),
+        (why, 1) => format!("wartet: {}", crate::i18n::refusal_de(why)).into(),
+        (why, _) => format!("waits: {why}").into(),
+    });
+    ui.set_org_feat_block_v2(feat_on(molt_core::chain::BLOCK_V2_FEATURE));
+    let voted = |key: &str| b.org_stats.feature_votes.iter().any(|f| f == key);
+    ui.set_org_feat_votes(crate::FeatureVotes {
+        memory: voted("memory"),
+        quests: voted("quests"),
+        vault: voted("vault"),
+        rotation: voted(molt_core::chain::VAULT_ROTATION_FEATURE),
+        consulate: voted(molt_core::chain::CONSULATE_FEATURE),
+        diplomacy: voted(molt_core::diplomacy::DIPLOMACY_FEATURE),
+    });
     ui.set_org_vault_enable(match b.org_stats.vault_enable {
         molt_core::vault::VaultEnable::On => 0,
         molt_core::vault::VaultEnable::Offer => 1,

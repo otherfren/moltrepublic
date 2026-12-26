@@ -1055,7 +1055,7 @@ fn retention_drops_the_content_and_keeps_the_end() {
 fn the_dao_sends_without_a_request() {
     let mut w = World::serving(&ABC);
     let key = w.key.id().to_string();
-    let send_it = w.st("a").cmd_consulate_send(key.clone(), None, Some("news".into()), Some("{ \"n\": 1 }".into()));
+    let send_it = w.st("a").cmd_consulate_send(key.clone(), None, Some("news".into()), Some("{ \"n\": 1 }".into()), vec![]);
     assert!(matches!(send_it, Ok(Reply::Proposed { .. })), "{send_it:?}");
     let row = w.list("a", &ListQuery { direction: Some(Direction::Out), ..ListQuery::default() }).rows.remove(0);
     assert_eq!((row.state, row.tile, row.by.as_deref()), (ItemState::Vote, Tile::Discussion, Some("a")));
@@ -1089,7 +1089,7 @@ fn the_dao_sends_without_a_request() {
 fn a_message_that_loses_its_vote_makes_room() {
     let mut w = World::serving(&ABC);
     let key = w.key.id().to_string();
-    let send_one = |w: &mut World| w.st("a").cmd_consulate_send(key.clone(), None, Some("news".into()), None);
+    let send_one = |w: &mut World| w.st("a").cmd_consulate_send(key.clone(), None, Some("news".into()), None, vec![]);
     let mut first = 0;
     for n in 0..super::super::consulate::MESSAGES_PER_SEAT {
         let Ok(Reply::Proposed { id, .. }) = send_one(&mut w) else { panic!("message {n}") };
@@ -1151,10 +1151,10 @@ fn a_member_answers_and_discards() {
     let id = w.take_in("a", "one");
     w.run(6);
     assert_eq!(w.state("a", &id), ItemState::Waiting);
-    let none = w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, None, None);
+    let none = w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, None, None, vec![]);
     assert!(matches!(none, Err(molt_core::MoltError::Consulate(Why::Malformed(_)))));
     for role in [Role::Approach, Role::Answer] {
-        let done = w.st("a").cmd_consulate_answer(id.clone(), role, Some("yes".into()), None);
+        let done = w.st("a").cmd_consulate_answer(id.clone(), role, Some("yes".into()), None, vec![]);
         assert!(matches!(done, Ok(Reply::Proposed { .. })), "{done:?}");
     }
     assert!(w.st("a").cmd_consulate_discard(id.clone()).is_ok());
@@ -1216,17 +1216,17 @@ fn a_member_command_needs_the_consulate_on() {
     let mut w = World::serving(&ABC);
     let id = w.take_in("a", "one");
     let key = w.key.id().to_string();
-    assert!(w.st("a").cmd_consulate_send("00000000000000ab".into(), None, Some("t".into()), None).is_err());
+    assert!(w.st("a").cmd_consulate_send("00000000000000ab".into(), None, Some("t".into()), None, vec![]).is_err());
     let gone = Some("77".repeat(32));
-    let about = w.st("a").cmd_consulate_send(key.clone(), gone, Some("t".into()), None);
+    let about = w.st("a").cmd_consulate_send(key.clone(), gone, Some("t".into()), None, vec![]);
     assert_eq!(refusal(about), "consulate: about: not found");
     w.commit(mode(1, "off", 1));
     w.run(1);
     let st = w.st("a");
     let off = molt_core::MoltError::FeatureDisabled("consulate").to_string();
-    assert_eq!(refusal(st.cmd_consulate_answer(id.clone(), Role::Answer, Some("t".into()), None)), off);
+    assert_eq!(refusal(st.cmd_consulate_answer(id.clone(), Role::Answer, Some("t".into()), None, vec![])), off);
     assert_eq!(refusal(st.cmd_consulate_discard(id.clone())), off);
-    assert_eq!(refusal(st.cmd_consulate_send(key, None, Some("t".into()), None)), off);
+    assert_eq!(refusal(st.cmd_consulate_send(key, None, Some("t".into()), None, vec![])), off);
     assert_eq!(w.state("a", &id), ItemState::Discarded, "reading goes on");
 }
 
@@ -1417,9 +1417,9 @@ fn a_json_null_is_nothing_sent() {
     let null = || Some("null".to_string());
     let nothing = "consulate: text or json is required";
     let key = w.key.id().to_string();
-    assert_eq!(refusal(w.st("a").cmd_consulate_answer(s.id.clone(), Role::Answer, None, null())), nothing);
-    assert_eq!(refusal(w.st("a").cmd_consulate_send(key, None, None, null())), nothing);
-    let put = w.st("a").cmd_consulate_answer(s.id.clone(), Role::Answer, Some("yes".into()), null());
+    assert_eq!(refusal(w.st("a").cmd_consulate_answer(s.id.clone(), Role::Answer, None, null(), vec![])), nothing);
+    assert_eq!(refusal(w.st("a").cmd_consulate_send(key, None, None, null(), vec![])), nothing);
+    let put = w.st("a").cmd_consulate_answer(s.id.clone(), Role::Answer, Some("yes".into()), null(), vec![]);
     assert!(matches!(put, Ok(Reply::Proposed { .. })), "{put:?}");
     let version = w.read("a", &s.id).versions[0].clone();
     assert_eq!((version.text.as_deref(), version.json), (Some("yes"), None));
@@ -1570,7 +1570,7 @@ fn a_late_answer_leaves_no_content() {
     let key = w.key.id().to_string();
     w.commit(json!({ "op": "discard", "request": id, "key": key }));
     let had = w.open("a").shelf.root(&hash_of(&id)).expect("held").records().count();
-    let late = w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, Some("yes".into()), None);
+    let late = w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, Some("yes".into()), None, vec![]);
     assert!(late.is_err());
     assert_eq!(w.open("a").shelf.root(&hash_of(&id)).expect("held").records().count(), had);
 }

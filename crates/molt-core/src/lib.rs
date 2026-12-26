@@ -2854,6 +2854,13 @@ pub struct ExtSource {
     pub file: String,
     /// SHA-256 of its bytes, 64 hex.
     pub sha256: String,
+    /// The key or partner it belongs to: files go out in turn by these.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    /// It is not whole here: pieces go out as they are, without the list of
+    /// their hashes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub part: bool,
 }
 
 /// Whether bit `index` of a little-endian bitmap is set.
@@ -3007,6 +3014,10 @@ pub struct PendingRekeyWelcome {
     /// [`Self::block_v2`]'s sibling: the seats its epoch already re-keyed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekeyed: Vec<(MemberId, String)>,
+    /// The Welcome never left: a lost commit may re-key the same request
+    /// again. Absent = it may have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// One relay's unfinished stored-replay walk: valid only for the same
@@ -4254,7 +4265,8 @@ pub struct DumpedSealedRun {
     pub card: ChainChange,
     /// The sealed block's height.
     pub height: u64,
-    /// The kept request's KeyPackage (hex); empty once re-keyed or withdrawn.
+    /// The kept request's KeyPackage (hex); empty once its Welcome left or
+    /// it was withdrawn.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_package: String,
     /// The run it was sealed or re-keyed for.
@@ -4268,6 +4280,9 @@ pub struct DumpedSealedRun {
     /// The re-key's Welcome, owed again when its run asks again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub welcome: Option<PendingRekeyWelcome>,
+    /// Re-keys of this run a contest rolled back before their Welcome left.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub lost: u32,
 }
 
 /// What one merged re-key changed in a seat's recovery state
@@ -5370,6 +5385,15 @@ pub enum Command {
     /// "3 s" ACK debounce a 33 s latency, losing the race against the
     /// sender's 30 s resend timer (E7 review).
     NetDeliveryTick,
+    /// A re-key's commit is out and its hold is over (engine-internal, from
+    /// the delivery task): `Ack` = its Welcome may leave, an error = never
+    /// from this task. Never an MCP tool.
+    NetWelcomeRelease {
+        /// The restored seat.
+        member: MemberId,
+        /// SHA-256 of the re-key commit the Welcome belongs to.
+        commit: [u8; 32],
+    },
     /// A relay took a re-key Welcome this coordinator owed (engine-internal,
     /// from the delivery task): the durable record ends. Never an MCP tool.
     NetWelcomeDelivered {
@@ -6824,6 +6848,9 @@ pub enum Command {
         /// The JSON part, as text.
         #[serde(default)]
         json: Option<String>,
+        /// What [`Command::ExternalFileAdd`] gave.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
     },
     /// Propose that a request gets no answer.
     ConsulateDiscard {
@@ -6843,6 +6870,51 @@ pub enum Command {
         /// The JSON part, as text.
         #[serde(default)]
         json: Option<String>,
+        /// What [`Command::ExternalFileAdd`] gave.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
+    },
+    /// Take a file of this node's disk in for an answer or a message
+    /// (`Reply::ExternalFile`); it waits an hour for the draft that names it.
+    ExternalFileAdd {
+        /// The store of the draft.
+        store: ext_store::Book,
+        /// The API key or the partner it goes to.
+        to: String,
+        /// The file: a bare name in the download directory, or an absolute path.
+        path: String,
+        /// What the other side calls it; absent = its own name.
+        #[serde(default)]
+        name: Option<String>,
+        /// Its media type; absent = by the name's ending.
+        #[serde(default)]
+        mime: Option<String>,
+    },
+    /// Write a file of a request, an answer or a message to this node's disk
+    /// (`Reply::ExternalFileSaved`).
+    ExternalFileSave {
+        /// The store it sits in.
+        store: ext_store::Book,
+        /// The request or message.
+        id: String,
+        /// The answer or approach it belongs to; absent = the request's or
+        /// message's own.
+        #[serde(default)]
+        version: Option<String>,
+        /// Which of its files.
+        sha256: String,
+        /// Where to, as in [`Command::DownloadFile`].
+        #[serde(default)]
+        dest: Option<String>,
+    },
+    /// The bytes of [`Command::ExternalFileAdd`] are written.
+    NetExternalFile {
+        /// The store it was taken in for.
+        store: ext_store::Book,
+        /// Its room.
+        ticket: u64,
+        /// It is in its place.
+        kept: bool,
     },
     /// The bots and the open invitations (`docs/17_bots_and_customers.md`).
     ConsulateBots,
@@ -6995,6 +7067,9 @@ pub enum Command {
         /// The description.
         #[serde(default)]
         desc: String,
+        /// Whether partners see the DAO's logo; absent: as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        logo: Option<bool>,
     },
     /// Propose switching Diplomacy on, to paused, or off.
     DiplomacyMode {
@@ -7022,6 +7097,9 @@ pub enum Command {
         /// The JSON part, as text.
         #[serde(default)]
         json: Option<ext_store::ExtText>,
+        /// Files taken in with `ExternalFileAdd`.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
         /// The message it answers, as the lists name it.
         #[serde(default)]
         reply_to: Option<String>,
@@ -9141,6 +9219,18 @@ pub enum Reply {
         /// The entries.
         lines: Vec<LogEntry>,
     },
+    /// A file taken in ([`Command::ExternalFileAdd`]), as a draft names it.
+    ExternalFile {
+        /// The file.
+        file: ext_store::ExtFile,
+    },
+    /// A file was written ([`Command::ExternalFileSave`]).
+    ExternalFileSaved {
+        /// Where, absolute.
+        path: String,
+        /// Its size.
+        bytes: u64,
+    },
     /// The archive a [`Command::SupportDump`] wrote.
     SupportDump {
         /// The archive, absolute.
@@ -10717,6 +10807,11 @@ pub struct StatusView {
     /// (vault spec §3).
     #[serde(default)]
     pub vault_enable: crate::vault::VaultEnable,
+    /// Why the vote for `vault-rotation` cannot be put up yet; empty where it
+    /// can, is on, or the vault is off. For the window: over MCP the refusal
+    /// of the proposal says it.
+    #[serde(skip)]
+    pub vault_rotation_wait: String,
     /// The Consulate's switch; absent while the charter has not enabled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consulate_mode: Option<consulate::ModeValue>,
@@ -11982,6 +12077,7 @@ mod tests {
                 founded_ts: 1,
                 block_v2: true,
                 rekeyed: Vec::new(),
+                held: false,
             }],
             ..TransportState::default()
         };

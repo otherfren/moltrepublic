@@ -65,10 +65,68 @@ impl State {
 
     /// Remember an owed Welcome in memory; a newer re-key of the seat
     /// replaces its older record. The caller persists the list.
-    pub(crate) fn owe_welcome(&mut self, owed: PendingRekeyWelcome) -> Vec<PendingRekeyWelcome> {
+    pub(crate) fn owe_welcome(&mut self, owed: PendingRekeyWelcome) {
         self.recovery.rekey_welcomes.retain(|w| w.member != owed.member);
         self.recovery.rekey_welcomes.push(owed);
-        self.recovery.rekey_welcomes.clone()
+    }
+
+    /// Another seat's re-key is in its hold here: the next one waits, or a
+    /// competitor of the first commit could no longer win at this node.
+    pub(crate) fn holds_other_welcome(&self, member: &str) -> bool {
+        self.recovery.rekey_welcomes.iter().any(|w| w.held && w.member != member && self.owed_verdict(w) == Owed::Send)
+    }
+
+    /// The hold of re-key `commit` is over. Its Welcome may leave when the
+    /// commit still stands: every loss merged so far is judged first, and
+    /// from here on one is said instead of healed (gap 17).
+    pub(crate) fn cmd_net_welcome_release(&mut self, member: &str, commit: &[u8; 32]) -> Result<Reply, MoltError> {
+        if let Some(mls) = self.group_mls() {
+            self.drain_rekeys(&mls);
+        }
+        self.drop_dead_welcomes();
+        let ours = |w: &PendingRekeyWelcome| w.member == member && molt_net::commit_digest(&w.commit) == *commit;
+        let owed = self.recovery.rekey_welcomes.iter().find(|w| ours(w) && self.owed_verdict(w) == Owed::Send).cloned();
+        let blocked = self.recovery.owed_wait_since.is_some() || self.delivery.evicted || self.seat_restored_elsewhere();
+        // a record still owed goes out again on the beat
+        let forget_task = |st: &mut State| {
+            st.recovery.rekey_deliveries.retain(|d| d.member != member || molt_net::commit_digest(&d.rekey.commit) != *commit);
+        };
+        let Some(owed) = owed.filter(|_| !blocked) else {
+            forget_task(self);
+            return Err(MoltError::Recover("welcome not owed".to_string()));
+        };
+        if owed.held {
+            let r = &self.recovery;
+            let before = (r.rekey_welcomes.clone(), r.relinkable.clone(), r.relink_spent.clone(), r.rekeys_lost.clone());
+            for w in self.recovery.rekey_welcomes.iter_mut().filter(|w| ours(w)) {
+                w.held = false;
+            }
+            self.note_welcome_released(member, commit);
+            let marked = self.active.as_ref().is_some_and(|a| a.handle.snapshot_blocking(self.snapshot_now()));
+            if !marked || !self.persist_owed_welcomes() {
+                let r = &mut self.recovery;
+                (r.rekey_welcomes, r.relinkable, r.relink_spent, r.rekeys_lost) = before;
+                forget_task(self);
+                tracing::warn!(%member, marked, "welcome_release=unconfirmed");
+                return Err(MoltError::Recover("welcome release not on disk".to_string()));
+            }
+            self.announce_rejoin(member, &owed.to);
+        }
+        Ok(Reply::Ack)
+    }
+
+    /// Owed Welcomes whose commit is not in this node's group (a stop before
+    /// the loss was written, an older build's record) end like a loss.
+    fn drop_dead_welcomes(&mut self) {
+        if self.recovery.rekey_welcomes.is_empty() {
+            return;
+        }
+        let Some(mls) = self.group_mls() else { return };
+        let dead: Vec<[u8; 32]> = mls
+            .lock()
+            .map(|m| self.recovery.rekey_welcomes.iter().filter(|w| !m.commit_stands(&w.commit)).map(|w| molt_net::commit_digest(&w.commit)).collect())
+            .unwrap_or_default();
+        self.drop_lost_welcomes(&dead, |seat| mls.lock().is_ok_and(|m| !m.is_evicted() && !m.newest_rekeyed(seat)));
     }
 
     /// A relay took a Welcome this node owed: its record ends.
@@ -218,12 +276,13 @@ impl State {
     }
 
     /// Guard (ii): this node's own re-key lost a contest; its Welcome would
-    /// put the device on a branch nobody is on.
-    pub(crate) fn drop_lost_welcomes(&mut self, lost: &[[u8; 32]]) {
+    /// put the device on a branch nobody is on. `may_rekey`: whether this
+    /// node may re-key the seat again.
+    pub(crate) fn drop_lost_welcomes(&mut self, lost: &[[u8; 32]], may_rekey: impl Fn(&str) -> bool) {
         if lost.is_empty() {
             return;
         }
-        self.note_lost_rekeys(lost);
+        self.note_lost_rekeys(lost, may_rekey);
         self.drop_owed_welcomes(|w| lost.contains(&molt_net::commit_digest(&w.commit)), "own_commit_lost");
     }
 
@@ -260,13 +319,14 @@ impl State {
         self.active.as_ref().is_some_and(|a| a.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()))
     }
 
-    /// Write the owed-Welcome list through the writer, synced.
-    pub(crate) fn persist_owed_welcomes(&self) {
-        if let Some(active) = self.active.as_ref() {
-            if !active.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()) {
-                tracing::warn!(owed = self.recovery.rekey_welcomes.len(), "rekey_welcome_persist=unconfirmed");
-            }
+    /// Write the owed-Welcome list through the writer, synced; whether it is
+    /// on disk.
+    pub(crate) fn persist_owed_welcomes(&self) -> bool {
+        let ok = self.active.as_ref().is_some_and(|a| a.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()));
+        if !ok {
+            tracing::warn!(owed = self.recovery.rekey_welcomes.len(), "rekey_welcome_persist=unconfirmed");
         }
+        ok
     }
 
     /// The reopen: the owed list from disk. Nothing goes out before the
@@ -306,6 +366,7 @@ impl State {
             self.drop_all_owed_welcomes("evicted");
             return;
         }
+        self.drop_dead_welcomes();
         self.drop_superseded_welcomes();
         // N3: held, not dropped - a displaced restore sends them again
         if self.recovery.owed_wait_since.is_some() || self.seat_restored_elsewhere() {
@@ -380,6 +441,8 @@ impl State {
         if group_relays.is_empty() || self.seat_restored_elsewhere() {
             return None;
         }
+        let held = self.recovery.rekey_welcomes.iter().any(|w| w.held && w.commit == d.rekey.commit);
+        let hold = if held { crate::nostr_ritual::WELCOME_HOLD } else { std::time::Duration::ZERO };
         let dialer = self.dialer_for().ok()?;
         let nostr = self.nostr.as_ref()?;
         let net = molt_net::ritual_net::RitualNet::new(dialer.clone(), welcome_relays, &nostr.sk).ok()?;
@@ -393,6 +456,7 @@ impl State {
             d.payload.clone(),
             d.member.clone(),
             self.card_relays(&d.link_relays),
+            hold,
             self.cmd_tx.clone(),
         ))
     }

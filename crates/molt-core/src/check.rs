@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ext_store::{put_all, sha256_hex, tagged, Book, ExtText};
+use crate::ext_store::{clean_file_name, put_all, sha256_hex, tagged, Book, ExtFile, ExtText};
 
 /// What a checker says of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,8 @@ pub enum CheckState {
     Ok,
     /// A member of this seat let it through.
     Released,
+    /// A file the checker cannot read: only a member lets it through.
+    NotCheckable,
 }
 
 impl CheckState {
@@ -93,6 +95,42 @@ pub fn check_digest_bytes(store: Book, id: &str, text: Option<&ExtText>, json: O
 #[must_use]
 pub fn check_digest(store: Book, id: &str, text: Option<&ExtText>, json: Option<&ExtText>, idem: Option<&ExtText>) -> String {
     sha256_hex(&check_digest_bytes(store, id, text, json, idem))
+}
+
+/// The largest file the checker gets, bytes.
+pub const CHECKED_FILE_MAX: u64 = 256 * 1_024;
+
+/// What the checker gets as the text of a record with `files`: their names and
+/// types are text from outside too. Without files it is `text`.
+#[must_use]
+pub fn text_with_files(text: Option<ExtText>, files: &[ExtFile]) -> Option<ExtText> {
+    if files.is_empty() {
+        return text;
+    }
+    let mut all = text.map_or(String::new(), |t| t.0 + "\n\n");
+    all.push_str("files:");
+    for f in files {
+        all.push_str(&format!("\n{} ({})", clean_file_name(&f.name.0), f.mime.0));
+    }
+    Some(ExtText(all))
+}
+
+/// Whether the checker can read a file of this kind. That it is text shows
+/// only when it is read.
+#[must_use]
+pub fn is_checkable(f: &ExtFile) -> bool {
+    let mime = f.mime.0.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let text = matches!(mime.as_str(), "text/plain" | "text/markdown" | "text/csv" | "application/json" | "text/html");
+    text && f.size <= CHECKED_FILE_MAX
+}
+
+/// Names the content of a file from outside to the check: a verdict on it is
+/// one on these bytes, whoever sends them.
+#[must_use]
+pub fn file_text_id(store: Book, sha256: &str) -> String {
+    let mut out = tagged("molt-check-file-v1");
+    put_all(&mut out, &[store.as_str(), sha256]);
+    sha256_hex(&out)
 }
 
 /// Names what a partner DAO writes on its card, or what we call it: the same
@@ -218,6 +256,36 @@ mod tests {
         assert_ne!(partner_words_id("ab", "nd", "", &[]), partner_words_id("ab", "n", "d", &[]));
         let of = |r: &[&str]| partner_words_id("ab", "n", "d", &r.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert!(of(&[]) != of(&["a"]) && of(&["a", "b"]) != of(&["ab"]));
+    }
+
+    #[test]
+    fn a_name_is_part_of_the_text() {
+        let f = |name: &str| ExtFile { name: x(name), mime: x("text/plain"), size: 1, sha256: "a".repeat(64) };
+        assert_eq!(text_with_files(Some(x("t")), &[]), Some(x("t")));
+        assert_eq!(text_with_files(None, &[]), None);
+        assert_eq!(text_with_files(None, &[f("a.txt")]), Some(x("files:\na.txt (text/plain)")));
+        assert_eq!(text_with_files(Some(x("t")), &[f("../b\n\u{202e}.txt"), f("c")]), Some(x("t\n\nfiles:\nb.txt (text/plain)\nc (text/plain)")));
+    }
+
+    #[test]
+    fn only_a_small_text_file_is_checkable() {
+        let f = |mime: &str, size| is_checkable(&ExtFile { name: x("a"), mime: x(mime), size, sha256: "a".repeat(64) });
+        for mime in ["text/plain", "Text/Markdown; charset=utf-8", "text/csv", "application/json", "text/html"] {
+            assert!(f(mime, CHECKED_FILE_MAX) && !f(mime, CHECKED_FILE_MAX + 1), "{mime}");
+        }
+        for mime in ["application/pdf", "image/svg+xml", "text/javascript", "text/plainer", ""] {
+            assert!(!f(mime, 1), "{mime}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_files_text_is_pinned() {
+        let mut want = Vec::new();
+        for f in ["molt-check-file-v1", "diplomacy", "ab"] {
+            want.extend_from_slice(&u32::try_from(f.len()).expect("short").to_le_bytes());
+            want.extend_from_slice(f.as_bytes());
+        }
+        assert_eq!(file_text_id(Book::Diplomacy, "ab"), sha256_hex(&want));
     }
 
     #[test]

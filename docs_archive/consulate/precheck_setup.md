@@ -131,7 +131,7 @@ For a local model:
 | `workspace` | `claude` only: workspace id, for a key of the whole organization |
 | `allow_remote` | `openai` only: `true` allows another host, https only. The text then leaves the machine |
 | `model_seconds` | how long one answer may take: 5 to 80, default 45 |
-| `max_chars` | longest text that is judged, default 20000; longer ones are rejected |
+| `max_chars` | longest text that is judged, default 20000, at most 262144; longer ones are rejected. Text files of up to 256 KiB come as texts too: to have them judged raise it as far as the model's context allows, the others a member releases |
 
 At the provider, make a key for this purpose only. For a program that runs
 unattended Anthropic advises a service account key, scoped to one workspace.
@@ -196,7 +196,7 @@ What the window says when no text is checked:
 
 A rejected or failed text shows "Release" and, while the request is open, "Check
 again". To do without the check, switch it off: agents then read what strangers
-write.
+write and get their files, rejected ones too.
 
 ## 6. Look at every node that reads
 

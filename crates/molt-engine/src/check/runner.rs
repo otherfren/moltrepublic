@@ -49,6 +49,8 @@ struct Run {
     asked: bool,
     /// It said a word on one.
     judged: bool,
+    /// It got nothing, but the next may at once.
+    put_off: bool,
     /// A member tries the command: it gets a text of our own.
     test: Option<Sample>,
 }
@@ -193,6 +195,12 @@ impl Runner {
         }
     }
 
+    pub(super) fn note_put_off(&mut self) {
+        if let Some(r) = self.run.as_mut() {
+            r.put_off = true;
+        }
+    }
+
     pub(super) fn note_judged(&mut self) {
         self.retry_now();
         if let Some(r) = self.run.as_mut() {
@@ -331,7 +339,7 @@ impl State {
         // what it was given is out until its own time is over
         let mute = !run.asked;
         let failed = if mute { self.check_mute() } else { 0 };
-        if !run.judged {
+        if !run.judged && !run.put_off {
             let r = &mut self.check.runner;
             r.mute = if mute { r.mute.saturating_add(1) } else { 0 };
             r.not_before = now.saturating_add(pause(r.mute));
@@ -374,7 +382,7 @@ impl State {
         {
             r.runs += 1;
         }
-        r.run = Some(Run { own, seq: r.seq, given: false, spoke: false, asked: false, judged: false, test: testing.then(Sample::new) });
+        r.run = Some(Run { own, seq: r.seq, given: false, spoke: false, asked: false, judged: false, put_off: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());

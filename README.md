@@ -140,5 +140,6 @@ GPL-3.0-or-later. See `COPYING`.
 
 Bundled fonts: DejaVu Sans Mono (Bitstream Vera licence) and Twemoji Mozilla
 (emoji art CC BY 4.0 by Twitter, Inc and contributors; Apache-2.0 code). The
-licence texts sit beside them in `crates/molt-ui-window/ui/assets/fonts/` and
-ship in the release tarball.
+navigation icons are SVG files of Twemoji v14.0.2 (`ui/assets/twemoji/`), the
+same art and licence. The licence texts sit in
+`crates/molt-ui-window/ui/assets/fonts/` and ship in the release tarball.

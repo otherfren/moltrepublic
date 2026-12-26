@@ -317,12 +317,139 @@ fn the_close_button_holds_its_label_at_every_font() {
     }
 }
 
+/// The pixels of each element `id`, as the software renderer draws them.
+fn painted(ui: &AppWindow, id: &str) -> Vec<Vec<[u8; 3]>> {
+    let shot = ui.window().take_snapshot().expect("snapshot");
+    let (wide, high) = (shot.width() as usize, shot.height() as usize);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = |v: f32| v.max(0.0) as usize;
+    Handle::find_by_element_id(ui, id)
+        .map(|e| {
+            let (at, size) = (e.absolute_position(), e.size());
+            // inside the box's border and round corners
+            let (dx, dy) = (size.width / 7.0, size.height / 7.0);
+            let (x, y) = (px(at.x + dx)..px(at.x + size.width - dx).min(wide), px(at.y + dy)..px(at.y + size.height - dy).min(high));
+            y.flat_map(|y| x.clone().map(move |x| y * wide + x)).map(|i| shot.as_slice()[i]).map(|p| [p.r, p.g, p.b]).collect()
+        })
+        .collect()
+}
+
+/// An empty box is one flat colour; some icons are a quiet grey-blue.
+fn coloured(icon: &[[u8; 3]]) -> bool {
+    let hue = |p: &[u8; 3]| p.iter().max().zip(p.iter().min()).is_some_and(|(a, b)| a - b >= 12);
+    icon.iter().any(hue) && icon.iter().collect::<std::collections::BTreeSet<_>>().len() >= 5
+}
+
+/// Slint's software renderer draws no colour font, so an icon that stands
+/// for its row is an image: both renderers show it.
 #[test]
-fn consulate_and_diplomacy_have_their_own_icons() {
-    let (ui, _shown) = nav_at(14.0, (1440, 900), "inbox");
-    let icons: Vec<_> = Handle::find_by_element_id(&ui, "SurfaceRow::sr-emoji").filter_map(|e| e.accessible_label()).collect();
-    assert_eq!(icons, ["🏛", "🤝"]);
-    assert_eq!(Handle::find_by_element_id(&ui, "SurfaceRow::sr-icon").count(), 4);
+fn the_software_renderer_draws_every_navigation_icon() {
+    // the platform belongs to the thread
+    std::thread::spawn(navigation_icons).join().expect("every icon is drawn");
+}
+
+fn navigation_icons() {
+    slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("software".into()), ..Default::default() },
+    )))
+    .expect("platform");
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    ui.window().set_size(slint::PhysicalSize::new(1440, 1200));
+    ui.set_screen(AppScreen::Main);
+    let _shown = show_headless(&ui);
+    let mut blank = Vec::new();
+    let mut check = |what: &str, id: &str, n: usize| {
+        let icons = painted(&ui, id);
+        assert_eq!(icons.len(), n, "{what}: {id}");
+        blank.extend(icons.iter().enumerate().filter(|(_, i)| !coloured(i)).map(|(i, _)| format!("{what} {i}")));
+        icons
+    };
+    let all = molt_core::Surface::ALL;
+    ui.set_surfaces(ModelRc::new(VecModel::from(
+        all.iter()
+            .map(|s| SurfaceTab {
+                key: s.as_str().into(),
+                name: s.as_str().into(),
+                applied_count: 1,
+                pending_count: 1,
+                declined_count: 1,
+                views: ModelRc::new(VecModel::from(
+                    s.views().iter().map(|(k, _)| ViewItem { key: (*k).into(), name: (*k).into(), icon: crate::labels::nav_icon(*s, k).into() }).collect::<Vec<_>>(),
+                )),
+                ..SurfaceTab::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.global::<crate::Board>().set_nav(ModelRc::new(VecModel::from(
+        (0..3).map(|group| crate::BoardNavRow { group, id: format!("b{group}").into(), label: "board".into(), ..Default::default() }).collect::<Vec<_>>(),
+    )));
+    ui.set_mcp_on(true);
+    let channels = ["🏷️", "📋", "🔒", "🗳️", "🗳"];
+    ui.set_chat_channels(ModelRc::new(VecModel::from(
+        channels.map(|icon| crate::ChannelItem { key: icon.into(), label: "topic".into(), icon: icon.into(), ..Default::default() }).to_vec(),
+    )));
+    for s in all {
+        ui.set_selected_surface(s.as_str().into());
+        ui.set_selected_view(s.views()[0].0.into());
+        wait(400);
+        let shown = check("surface", "SurfaceRow::sr-emoji", all.len());
+        let pairs = (0..shown.len()).flat_map(|a| (0..a).map(move |b| (a, b)));
+        for (a, b) in pairs {
+            assert!(shown[a] != shown[b] || !coloured(&shown[a]), "{} looks like {}", all[a].as_str(), all[b].as_str());
+        }
+        let views = s.views().iter().filter(|(k, _)| *k != "board").count();
+        check(s.as_str(), "ViewRow::vr-icon", views + if s == molt_core::Surface::Chat { channels.len() } else { 0 });
+        if s == molt_core::Surface::Quests {
+            check("board", "BoardRow::br-icon", 3);
+        }
+        if s == molt_core::Surface::Consulate {
+            check("pane title", "PaneHeader::ph-icon", 1);
+        }
+    }
+    check("gear", "ChromeControls::cc-gear-icon", 1);
+    // the start screen folds the bar to its rail
+    ui.set_screen(AppScreen::Choice);
+    wait(400);
+    check("rail gear", "AppWindow::rail-gear", 1);
+    check("way in", "ChoiceCard::cc-icon", 4);
+    blank.sort();
+    blank.dedup();
+    assert!(blank.is_empty(), "drawn blank: {blank:?}");
+}
+
+/// A pane title takes its icon from the same images.
+#[test]
+fn every_pane_title_icon_has_its_image() {
+    let icons = include_str!("../../../../molt-ui-window/ui/icons.slint");
+    let mut seen = 0;
+    for pane in [
+        include_str!("../../../../molt-ui-window/ui/surfaces.slint"),
+        include_str!("../../../../molt-ui-window/ui/consulate.slint"),
+        include_str!("../../../../molt-ui-window/ui/diplomacy.slint"),
+    ] {
+        for head in pane.split("PaneHeader {").skip(1) {
+            let glyph = head.split_once("glyph:").and_then(|(_, g)| g.split(';').next()).expect("a pane title has a glyph");
+            for g in glyph.split('"').skip(1).step_by(2).filter(|g| !g.is_ascii()) {
+                assert!(icons.contains(&format!("glyph == \"{g}\"")), "{g} has no image");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+/// No view shows the icon of the surface above it.
+#[test]
+fn a_view_never_shows_its_surfaces_icon() {
+    let parts = include_str!("../../../../molt-ui-window/ui/parts.slint");
+    for s in molt_core::Surface::ALL {
+        let (_, rest) = parts.split_once(&format!("key == \"{}\" ? \"", s.as_str())).expect("the surface has an icon");
+        let icon = rest.split('"').next().expect("glyph");
+        for (v, _) in s.views().iter().filter(|(key, _)| *key != "board") {
+            assert_ne!(crate::labels::nav_icon(s, v), icon, "{v} below {}", s.as_str());
+        }
+    }
 }
 
 /// The Consulate's title beside its filter check and button.
@@ -436,8 +563,11 @@ fn a_press_revokes_only_the_key_that_had_the_focus() {
     c.set_mode(1);
     c.set_keyed(true);
     c.set_keys(keys.clone().into());
+    c.set_key_total(1);
+    c.set_key_open("a".into());
     surface(&ui, "consulate", "keys", vec![]);
     tab_to(&ui, AccessibleRole::Button, "Revoke…");
+    c.set_key_open("b".into());
     keys.set_row_data(0, key("b"));
     press(&ui, Key::Return);
     wait(300);

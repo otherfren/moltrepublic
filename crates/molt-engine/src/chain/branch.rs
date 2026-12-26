@@ -68,6 +68,7 @@ pub(crate) fn stopped_when_abandoned(cmd: &molt_core::Command) -> bool {
             | Command::ConsulateHold { .. }
             | Command::ConsulateNote { .. }
             | Command::ConsulateReply { .. }
+            | Command::ExternalFileAdd { .. }
             | Command::DiplomacyLinkCreate
             | Command::DiplomacyLinkImport { .. }
             | Command::DiplomacyContactPropose { .. }
