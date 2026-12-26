@@ -207,6 +207,29 @@ fn a_customer_is_answered() {
     assert_eq!(t.customer(Caller::Seat, 1).replies[0].state, DeliveryState::Done);
 }
 
+/// The list says how many messages wait at all, whatever page or search was
+/// asked for, and a customer is found by one of their messages.
+#[test]
+fn a_message_leads_to_its_customer() {
+    let (mut t, b) = Town::served();
+    t.admit(2);
+    t.live(2);
+    let (one, two) = (b.event(1, 1, 1, "a question"), b.event(1, 1, 2, "another"));
+    assert_eq!(b.events(t.st("a"), vec![one.clone(), two]), Ok(vec![E::Stored, E::Stored]));
+    t.live(3);
+    for (search, rows) in [("", 2), (&person(2), 1)] {
+        let ask = Command::ConsulateCustomers { bot: None, after: None, search: search.into() };
+        let Ok(Told::ConsulateCustomers(v)) = t.ask("a", Caller::Seat, ask) else { panic!("rows") };
+        assert_eq!((v.rows.len(), v.open), (rows, 2));
+    }
+    let ask = Command::ConsulateCustomer { customer: one.id() };
+    assert!(matches!(t.ask("a", Caller::Seat, ask), Ok(Told::ConsulateCustomer(v)) if v.row.customer == person(1)));
+    for no_such in ["0".repeat(64), one.id()[..63].to_string()] {
+        let why = no(&t.ask("a", Caller::Seat, Command::ConsulateCustomer { customer: no_such }));
+        assert!(matches!(why, Why::Void(_)), "{why:?}");
+    }
+}
+
 /// How long a reply may wait is asked before anything is written.
 #[test]
 fn a_reply_waits_no_longer_than_seats_sign() {

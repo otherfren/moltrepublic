@@ -10,8 +10,12 @@ use molt_core::consulate::door::Stop;
 use molt_core::ext_store::bots::{DeliveryState, PartResult};
 use molt_core::ext_store::ExtText;
 
-use crate::customers::{conversation, CustomersUi, Empty, Question, Views};
+use crate::customers::{CustomersUi, Empty, Entry, Question, Views};
 use crate::i18n::Lexicon;
+
+fn conversation(l: &Lexicon, v: &CustomerView) -> Vec<Entry> {
+    crate::customers::conversation(l, v, false)
+}
 
 pub(super) const BOT: &str = "00000000000000b1";
 
@@ -154,7 +158,7 @@ fn a_reply_says_what_holds_it_up() {
     let mut r = reply(1, 10, "x");
     (r.state, r.parts, r.closes) = (DeliveryState::Done, Some(2), vec![Closes { event: "e1".into(), digest: "d1".into() }]);
     r.results = BTreeMap::from([(0, PartResult::Accepted { reference: "7".into() }), (1, refused)]);
-    assert_eq!(of(r.clone()), ("1 of 2 parts sent".into(), vec!["Answers 1".to_string(), "Part 2 refused: too big for it".into()]));
+    assert_eq!(of(r.clone()), ("1 of 2 parts sent".into(), vec!["Messages answered: 1".to_string(), "Part 2 refused: too big for it".into()]));
     (r.state, r.stop, r.seats, r.closes) = (DeliveryState::Begun, Some(Stop::Contradicts), Some(SeatsHave { have: 1, need: 2 }), Vec::new());
     r.results.clear();
     assert_eq!(of(r.clone()).1, [l.bc_stop_contradicts, "Known to 1 of 2 members needed"]);
@@ -215,4 +219,92 @@ fn a_withheld_note_says_so() {
     let texts: Vec<&str> = about.notes.iter().map(|n| n.1.as_str()).collect();
     assert_eq!((about.home.as_str(), texts), ("firm-7", vec!["pays late", l.cs_unseen]));
     assert!(about.check.contains(l.cs_unseen_note));
+}
+
+/// A member's word goes to the text that did not pass, and to nothing else.
+#[test]
+fn only_what_did_not_pass_asks_a_member() {
+    let mut e = event(1, 10, Some("one"));
+    let c = &mut e.contents[0];
+    c.checked = Checked { check: Some(CheckState::Rejected), check_again: true, ..Checked::default() };
+    let mut r = reply(1, 20, "on it");
+    r.check_id = Some("q1".into());
+    let mut st = CustomersUi { one: Some(view(vec![e, event(2, 30, Some("two"))], vec![r])), ..CustomersUi::default() };
+    let words = |st: &CustomersUi| conversation(&st.lex(), st.one.as_ref().expect("one")).into_iter().map(|e| (e.bodies[0].word.id.clone(), e.bodies[0].word.again)).collect::<Vec<_>>();
+    assert_eq!(words(&st), [("d1".to_string(), true), ("q1".into(), false), (String::new(), false)]);
+    assert!(st.asks("d1") && st.asks("q1") && !st.asks("d2") && !st.asks(""));
+    if let Some(v) = st.one.as_mut() {
+        v.events[0].contents[0].checked.check = Some(CheckState::Released);
+    }
+    assert!(!st.asks("d1"));
+}
+
+/// A reply answers the content that was ticked, and nothing that is closed by
+/// now or came anew under the id.
+#[test]
+fn a_tick_holds_what_was_shown() {
+    let mut two = event(2, 20, Some("two"));
+    two.contents.push(event(9, 20, Some("other")).contents.remove(0));
+    let id = customer(1, "").customer;
+    let mut st = CustomersUi { selected: id.clone(), ..CustomersUi::default() };
+    let q = Question::default();
+    st.land(1, &q, &id, landed(Vec::new(), Some(view(vec![event(1, 10, Some("one")), two.clone()], Vec::new()))));
+    for (event, digest) in [("e1", "d1"), ("e2", "d2"), ("e2", "d9"), ("e7", "d7")] {
+        st.tick(event, digest);
+    }
+    let answers = |st: &CustomersUi| st.subject("").expect("one").answers.into_iter().map(|a| (a.event, a.digest.expect("named"))).collect::<Vec<_>>();
+    assert_eq!(answers(&st), [("e1".to_string(), "d1".to_string()), ("e2".into(), "d9".into())]);
+    let mut one = event(1, 10, Some("one"));
+    one.open = false;
+    st.land(2, &q, &id, landed(Vec::new(), Some(view(vec![one, two], Vec::new()))));
+    assert_eq!(answers(&st), [("e2".to_string(), "d9".to_string())]);
+    st.tick("e2", "d9");
+    assert!(answers(&st).is_empty());
+}
+
+/// Every vote on a bot has words of its own, in both languages.
+#[test]
+fn every_vote_on_a_bot_has_a_title() {
+    use molt_core::consulate::bots::{BotSet, CustomerSet, ImportAdmit, ImportSet, ImportState, Imported, InviteEnd, InviteSet, Reply};
+    use molt_core::consulate::ConsulateOp as Op;
+    let who = customer(1, "").customer;
+    let bot = |state| Op::BotSet(BotSet { bot: BOT.into(), rev: 2, provider: "telegram".into(), account: "1001".into(), context: "0a".repeat(32), name: "Desk".into(), state, machine: None, past: vec![] });
+    let set = |rev, state| Op::CustomerSet(CustomerSet { customer: who.clone(), bot: BOT.into(), rev, gen: 1, state, limits: CustomerLimits::default(), invite: Some("0c".repeat(8)) });
+    let ops = [
+        bot(BotState::On),
+        bot(BotState::Paused),
+        bot(BotState::Ended),
+        Op::InviteSet(InviteSet { invite: "0c".repeat(8), bot: BOT.into(), code: "0d".repeat(32), until: 5, second_vote: true, limits: CustomerLimits::default() }),
+        Op::InviteEnd(InviteEnd { invite: "0c".repeat(8) }),
+        set(1, CustomerState::Active),
+        set(2, CustomerState::Blocked),
+        set(2, CustomerState::Ended),
+        Op::ImportSet(ImportSet { import: "0e".repeat(8), bot: BOT.into(), digest: "0f".repeat(32), count: 3 }),
+        Op::ImportAdmit(ImportAdmit { import: "0e".repeat(8), bot: BOT.into(), part: 0, customers: vec![Imported { customer: who.clone(), state: ImportState::Active }] }),
+        Op::Reply(Reply { customer: who.clone(), gen: 1, version: "0a".repeat(32), closes: vec![], until: 5, after: vec![] }),
+    ];
+    for op in &ops {
+        let v = serde_json::to_value(op).expect("json");
+        for lang in [0, 1] {
+            let title = crate::consulate::op_title(lang, &v).unwrap_or_else(|| panic!("{op:?}"));
+            assert!(!title.contains("{}") && !title.contains('_'), "{title}");
+        }
+        let root = crate::consulate::root_of(&v);
+        assert_eq!(root.is_some(), matches!(op, Op::CustomerSet(_) | Op::Reply(_)), "{op:?}");
+    }
+}
+
+/// Nobody hears whether a mail arrived.
+#[test]
+fn a_mail_is_only_handed_over() {
+    let mut r = reply(1, 10, "x");
+    r.state = DeliveryState::Done;
+    let v = view(Vec::new(), vec![r]);
+    let mut st = CustomersUi { bots: Some(bots(&["Desk"])), ..CustomersUi::default() };
+    let said = |st: &CustomersUi| st.talk(&st.lex(), &v).remove(0).state;
+    assert_eq!(said(&st), "Sent");
+    if let Some(b) = st.bots.as_mut() {
+        b.bots[0].provider = "email".into();
+    }
+    assert_eq!(said(&st), "Handed to the mail server");
 }

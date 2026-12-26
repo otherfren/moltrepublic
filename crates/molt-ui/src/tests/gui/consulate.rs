@@ -20,7 +20,7 @@ fn settle() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
 }
 
-fn bundle(lang: i32, workspace: &str) -> SurfacesBundle {
+pub(super) fn bundle(lang: i32, workspace: &str) -> SurfacesBundle {
     let mut b = SurfacesBundle { lang, workspace: workspace.to_string(), member: "alice".to_string(), ..Default::default() };
     b.org_stats.consulate_mode = Some(ModeValue::On);
     b.org_stats.threshold = 2;

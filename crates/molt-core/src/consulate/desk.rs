@@ -143,6 +143,9 @@ pub struct CustomerItem {
 pub struct CustomersView {
     /// This seat holds what the others hold.
     pub synced: bool,
+    /// Messages without an end, of all customers.
+    #[serde(default)]
+    pub open: u32,
     /// By their ids.
     pub rows: Vec<CustomerItem>,
     /// The `after` of the next page.

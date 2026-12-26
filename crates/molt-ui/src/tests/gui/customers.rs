@@ -77,6 +77,89 @@ fn one_bot_needs_no_filter() {
     assert_eq!((g.get_bot_index(), g.get_empty()), (2, 1), "it is read anew");
 }
 
+/// One customer with a question that waits, chosen.
+fn chosen(ui: &AppWindow) -> String {
+    let id = customer(1, "").customer;
+    let list = || vec![customer(1, "Ann")];
+    pane::land(ui, &pane::ask(), landed(list(), None));
+    ui.global::<Customers>().invoke_select(id.as_str().into());
+    pane::land(ui, &pane::ask(), landed(list(), Some(view(vec![event(1, 10, Some("a question"))], Vec::new()))));
+    settle();
+    id
+}
+
+/// Each dialog becomes the command an agent would send.
+#[test]
+fn a_dialog_is_the_command() {
+    use molt_core::consulate::bots::{CustomerLimits, CustomerState};
+    use molt_core::consulate::desk::Answers;
+    use molt_core::Command as C;
+    let (ui, _shown) = screen();
+    let g = ui.global::<Customers>();
+    let customer = chosen(&ui);
+    g.invoke_tick("e1".into(), "d1".into());
+    assert_eq!(g.get_ticked(), 1);
+    let set = |state| C::ConsulateCustomerSet { customer: customer.clone(), state: Some(state), limits: None };
+    let limits = CustomerLimits { bytes: Some(2_000), ..CustomerLimits::default() };
+    let closes = vec![Answers { event: "e1".into(), digest: Some("d1".into()) }];
+    let want = [
+        (1, C::ConsulateReply { customer: customer.clone(), closes, text: Some("said".into()), files: vec![], valid_secs: Some(604_800) }),
+        (2, C::ConsulateNote { customer: customer.clone(), text: "said".into() }),
+        (3, C::ConsulateHold { customer: customer.clone(), secs: 86_400 }),
+        (4, set(CustomerState::Blocked)),
+        (5, set(CustomerState::Active)),
+        (6, set(CustomerState::Ended)),
+        (7, C::ConsulateCustomerSet { customer: customer.clone(), state: None, limits: Some(limits) }),
+        (8, C::ConsulateDiscard { request: "e1".into() }),
+        (10, C::ConsulateHold { customer: customer.clone(), secs: 0 }),
+    ];
+    for (form, cmd) in want {
+        g.invoke_open_form(form, "e1".into());
+        assert_eq!(g.get_form(), form);
+        if form <= 2 {
+            g.set_form_text("said".into());
+        } else if form == 7 {
+            g.set_form_bytes("2000".into());
+        }
+        assert_eq!(format!("{:?}", pane::form_command(&g)), format!("{:?}", Ok::<_, ()>(cmd)));
+        g.invoke_close_form();
+        assert_eq!((g.get_form(), g.get_form_text().as_str()), (0, ""));
+    }
+    for (form, number) in [(1, "0"), (3, ""), (3, "x")] {
+        g.invoke_open_form(form, "".into());
+        g.set_form_text("said".into());
+        g.set_form_number(number.into());
+        assert!(pane::form_command(&g).is_err(), "{form} {number}");
+        g.invoke_close_form();
+    }
+}
+
+/// A refusal keeps what was typed, a success closes and forgets the ticks, and
+/// another republic closes all of it.
+#[test]
+fn an_answer_closes_only_what_asked() {
+    let (ui, _shown) = screen();
+    let g = ui.global::<Customers>();
+    chosen(&ui);
+    g.invoke_tick("e1".into(), "d1".into());
+    g.invoke_open_form(1, "".into());
+    g.set_form_text("said".into());
+    let cmd = pane::form_command(&g).expect("a command");
+    let out = pane::sending(&ui).expect("out");
+    assert!(g.get_busy() && pane::sending(&ui).is_none(), "one at a time");
+    pane::settled(&ui, &out, &cmd, Err(molt_core::MoltError::BadPayload("no".into())));
+    assert_eq!((g.get_form(), g.get_form_text().as_str(), g.get_busy(), g.get_ticked()), (1, "said", false, 1));
+    let out = pane::sending(&ui).expect("out");
+    pane::settled(&ui, &out, &cmd, Ok(molt_core::Reply::Ack));
+    assert_eq!((g.get_form(), g.get_ticked()), (0, 0));
+    g.invoke_open_form(2, "".into());
+    let out = pane::sending(&ui).expect("out");
+    pane::enter_workspace(&ui, "next");
+    assert_eq!((g.get_form(), g.get_busy()), (0, false));
+    pane::settled(&ui, &out, &cmd, Ok(molt_core::Reply::Ack));
+    assert_eq!(g.get_form(), 0);
+}
+
 /// What a customer wrote is marked as from outside; what a member wrote is not.
 #[cfg(feature = "live-preview")]
 #[test]

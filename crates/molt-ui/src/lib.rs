@@ -61,6 +61,7 @@ mod actions;
 mod alerts;
 mod app;
 mod board;
+mod bots;
 mod branches;
 mod channels;
 mod chat_log;

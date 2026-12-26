@@ -283,7 +283,7 @@ impl Surface {
                 ("accepted", "Accepted"),
                 ("declined", "Declined"),
             ],
-            Surface::Consulate => &[("requests", "Requests"), ("keys", "Keys"), ("proposals", "Proposals")],
+            Surface::Consulate => &[("requests", "Requests"), ("customers", "Customers"), ("bots", "Bots"), ("keys", "Keys"), ("proposals", "Proposals")],
             Surface::Diplomacy => {
                 &[("inbox", "Inbox"), ("outbox", "Outbox"), ("talks", "Conversations"), ("proposals", "Proposals"), ("contacts", "Contacts")]
             }
@@ -6985,7 +6985,7 @@ pub enum Command {
     },
     /// One customer with their messages and the replies.
     ConsulateCustomer {
-        /// The customer.
+        /// The customer, or the id of one of their messages.
         customer: String,
     },
     /// Propose another state or other limits for a customer; absent =
@@ -12662,7 +12662,7 @@ mod tests {
         assert_eq!(crate::chain::CONSULATE_FEATURE, c.as_str());
         assert!(c.is_gated() && c.is_charter_feature() && !c.is_founding_feature());
         assert_eq!(c.is_implemented(), crate::chain::CONSULATE_READY);
-        assert_eq!(c.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["requests", "keys", "proposals"]);
+        assert_eq!(c.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["requests", "customers", "bots", "keys", "proposals"]);
         assert!(!Surface::CHECKPOINT_V7_SURFACES.contains(&c) && !Surface::LEGACY_FEATURES.contains(&c.as_str()));
         let keys = ["consulate".to_string()];
         let refused = Err("consulate: enable it by a later vote".to_string());

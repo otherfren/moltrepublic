@@ -2787,6 +2787,83 @@ export global Strings {
     in property <string> bc-closes;
     in property <string> bc-part-refused;
     in property <string> bc-part-doubt;
+    in property <string> bc-open-line;
+    in property <string> bc-quotes;
+    in property <string> bc-reply;
+    in property <string> bc-reply-n;
+    in property <string> bc-reply-none;
+    in property <string> bc-days;
+    in property <string> bc-tick;
+    in property <string> bc-note;
+    in property <string> bc-note-hint;
+    in property <string> bc-save;
+    in property <string> bc-saved;
+    in property <string> bc-hold;
+    in property <string> bc-hold-body;
+    in property <string> bc-hold-hours;
+    in property <string> bc-hold-off;
+    in property <string> bc-held;
+    in property <string> bc-hold-over;
+    in property <string> bc-block;
+    in property <string> bc-block-body;
+    in property <string> bc-back;
+    in property <string> bc-end;
+    in property <string> bc-end-body;
+    in property <string> bc-limits;
+    in property <string> bo-t-new;
+    in property <string> bo-t-change;
+    in property <string> bo-t-pause;
+    in property <string> bo-t-end;
+    in property <string> bo-t-invite;
+    in property <string> bo-t-invite-end;
+    in property <string> bo-t-admit;
+    in property <string> bo-t-customer;
+    in property <string> bo-t-block;
+    in property <string> bo-t-leave;
+    in property <string> bo-t-import;
+    in property <string> bo-t-reply;
+    in property <string> bo-n-machine;
+    in property <string> bo-n-until;
+    in property <string> bo-n-second;
+    in property <string> bc-rp-mailed;
+    in property <string> bo-title;
+    in property <string> bo-none;
+    in property <string> bo-on;
+    in property <string> bo-paused;
+    in property <string> bo-rests;
+    in property <string> bo-no-bridge;
+    in property <string> bo-no-secret;
+    in property <string> bo-customers;
+    in property <string> bo-files;
+    in property <string> bo-new;
+    in property <string> bo-new-key;
+    in property <string> bo-key-desc;
+    in property <string> bo-name;
+    in property <string> bo-messenger;
+    in property <string> bo-account;
+    in property <string> bo-account-teams;
+    in property <string> bo-key;
+    in property <string> bo-later;
+    in property <string> bo-no-key;
+    in property <string> bo-pk;
+    in property <string> bo-bridge;
+    in property <string> bo-bridge-body;
+    in property <string> bo-rename;
+    in property <string> bo-pause;
+    in property <string> bo-pause-body;
+    in property <string> bo-resume;
+    in property <string> bo-end;
+    in property <string> bo-end-body;
+    in property <string> bo-invites;
+    in property <string> bo-invite;
+    in property <string> bo-invite-body;
+    in property <string> bo-invite-end;
+    in property <string> bo-second;
+    in property <string> bo-second-short;
+    in property <string> bo-reveal;
+    in property <string> bo-code;
+    in property <string> bo-code-link;
+    in property <string> bo-code-note;
     in property <string> cm-loading;
     in property <string> cm-failed;
     in property <string> cm-stale;
@@ -3350,21 +3427,36 @@ export struct CustomerRow {
     unseen: bool, // agents do not see the names
 }
 
+// What a member may say about a text that did not pass; "" = nothing.
+export struct CustomerWord {
+    id: string,
+    again: bool, // it can be checked again
+}
+
+export struct CustomerFile {
+    line: string,
+    word: CustomerWord,
+}
+
 // One content of a message or a reply.
 export struct CustomerBody {
     head: string, // which of two, "" = the only one
     text: string,
     omitted: string,
-    files: [string],
+    files: [CustomerFile],
     hidden: bool, // it holds characters not shown
     check: string,
     unseen: bool,
+    word: CustomerWord,
+    digest: string,
+    ticked: bool, // the next reply answers it
 }
 
 // A message, an edit or a reply.
 export struct CustomerEntry {
     id: string,
     ours: bool, // else it is from outside
+    open: bool, // it waits for a reply or a discard
     head: string,
     state: string,
     tone: int,
@@ -3375,6 +3467,7 @@ export struct CustomerEntry {
 export struct CustomerNote {
     head: string,
     text: string,
+    word: CustomerWord,
 }
 
 export global Customers {
@@ -3396,15 +3489,111 @@ export global Customers {
     in-out property <CustomerRow> item;
     in-out property <string> home; // the organisation, from outside
     in-out property <string> check; // of the names
+    in-out property <CustomerWord> word;
     in-out property <[CustomerNote]> notes;
     in-out property <[CustomerEntry]> entries;
     in-out property <length> talk-y;
+    in-out property <[ProposalRow]> cards; // the open votes on them
+    in-out property <int> phase; // 0 served · 1 blocked · 2 ended
+    in-out property <bool> held;
+    in-out property <int> ticked; // messages the next reply answers
+    in-out property <bool> more; // the rarer buttons are out
+    // ---- of all of them ----
+    in-out property <int> open; // messages that wait
+    in-out property <string> open-line;
+    in-out property <bool> synced;
+    // ---- the open dialog ----
+    // 0 none · 1 reply · 2 note · 3 hold · 4 block · 5 back in · 6 end
+    // 7 limits · 8 discard · 9 release · 10 end the hold
+    in-out property <int> form;
+    in-out property <string> form-title;
+    in-out property <string> form-about;
+    in-out property <string> form-text;
+    in-out property <string> form-number; // days or hours
+    in-out property <string> form-open;
+    in-out property <string> form-bytes;
+    in-out property <string> form-min;
+    in-out property <string> form-hour;
+    in-out property <bool> form-bad;
+    in-out property <bool> busy;
 
     callback refresh();
     callback asked();
     callback reset();
     callback select(string);
     callback turn(int);
+    callback tick(string, string); // the message and the content
+    callback open-form(int, string); // which, and the message or text
+    callback close-form();
+    callback confirm-form();
+    callback check-again(string);
+    callback discuss(string);
+    callback discuss-card(int);
+    callback find(string); // the customer of a message
+    callback go(); // the pane itself
+}
+
+// An open invitation to a bot.
+export struct BotInvite {
+    id: string,
+    line: string,
+    to-reveal: bool, // this seat can show its code, once
+}
+
+export struct BotRow {
+    id: string,
+    name: string,
+    under: string,
+    state: string,
+    tone: int, // as ConsulateRow's
+    phase: int, // 0 on · 1 paused · 2 ended
+    bridge: string,
+    files: string,
+    lacks: string,
+    invites: [BotInvite],
+}
+
+export global Bots {
+    // 0 has rows · 1 loading · 2 failed · 3 behind · 5 none yet
+    in-out property <int> empty: 1;
+    in-out property <bool> stale;
+    in-out property <bool> synced;
+    in-out property <[BotRow]> rows;
+    in-out property <string> more; // the bot whose rarer buttons are out
+    in-out property <length> list-y;
+    // ---- the open dialog ----
+    // 0 none · 1 new · 2 rename · 3 bridge · 4 pause · 5 resume · 6 end
+    // 7 invite · 8 end an invitation
+    in-out property <int> form;
+    in-out property <string> form-title;
+    in-out property <string> form-about;
+    in-out property <string> form-name;
+    in-out property <string> form-account;
+    in-out property <int> form-provider;
+    in-out property <[string]> form-keys;
+    in-out property <int> form-key;
+    in-out property <string> form-pk;
+    in-out property <string> form-days;
+    in-out property <bool> form-second;
+    in-out property <string> form-open;
+    in-out property <string> form-bytes;
+    in-out property <string> form-min;
+    in-out property <string> form-hour;
+    in-out property <bool> form-bad;
+    in-out property <bool> busy;
+    // ---- a code shown once ----
+    in-out property <string> code;
+    in-out property <string> code-bot;
+    in-out property <bool> code-link; // the messenger opens a link with it
+    in-out property <bool> revealing;
+
+    callback refresh();
+    callback open-form(int, string); // which, and the bot or invitation
+    callback close-form();
+    callback confirm-form();
+    callback reveal(string);
+    callback close-code();
+    callback new-key();
 }
 
 export struct ConsulateRow {

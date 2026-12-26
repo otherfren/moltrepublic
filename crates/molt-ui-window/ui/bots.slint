@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The DAO's bots at the messengers (docs/17_bots_and_customers.md): what runs
+// each, and who is invited.
+
+import { Theme, Strings, Bots, BotRow, BotInvite } from "theme.slint";
+import { AppButton, AppField, AppCheck, AppDropdown, ConfirmModal } from "components.slint";
+import { PaneHeader, VaultNote } from "surfaces.slint";
+import { Tone, Kept, EmptyView, Labeled } from "communication.slint";
+
+component Line inherits Text {
+    color: Theme.dim;
+    font-size: Theme.fs-cap;
+    wrap: word-wrap;
+    preferred-width: 0px;
+}
+
+component Act inherits HorizontalLayout {
+    in property <int> form;
+    in property <string> name;
+    in property <string> of;
+    AppButton {
+        label: root.name + "…";
+        target: root.of;
+        enabled: Bots.synced;
+        clicked => { Bots.open-form(root.form, root.of); }
+    }
+}
+
+component InviteLine inherits VerticalLayout {
+    in property <BotInvite> i;
+    spacing: 4px;
+    Line { text: root.i.line; color: Theme.text; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if root.i.to-reveal: AppButton {
+            label: Strings.bo-reveal;
+            primary: true;
+            target: root.i.id;
+            enabled: !Bots.revealing;
+            clicked => { Bots.reveal(root.i.id); }
+        }
+        Act { form: 8; name: Strings.bo-invite-end; of: root.i.id; }
+    }
+}
+
+component BotCard inherits Rectangle {
+    in property <BotRow> b;
+    accessible-role: list-item;
+    accessible-label: root.b.name + ", " + root.b.state;
+    background: Theme.panel;
+    border-radius: Theme.win95 ? 0px : 8px;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: root.b.name;
+                color: Theme.text;
+                font-size: Theme.fs-h2;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: "● " + root.b.state;
+                color: Tone.of(root.b.tone);
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+            }
+        }
+        Line { text: root.b.under; }
+        if root.b.bridge != "": Line { text: Strings.bo-bridge + ": " + root.b.bridge; }
+        if root.b.files != "": Line { text: root.b.files; }
+        if root.b.lacks != "": Line { text: root.b.lacks; color: Theme.warn; }
+        if root.b.invites.length > 0: Labeled {
+            label: Strings.bo-invites;
+            for i in root.b.invites: InviteLine { i: i; }
+        }
+        if root.b.phase != 2: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
+            Act { form: 3; name: Strings.bo-bridge; of: root.b.id; }
+            AppButton {
+                label: Strings.cs-more;
+                primary: Bots.more == root.b.id;
+                target: root.b.id;
+                clicked => { Bots.more = Bots.more == root.b.id ? "" : root.b.id; }
+            }
+        }
+        if root.b.phase != 2 && Bots.more == root.b.id: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Act { form: 2; name: Strings.bo-rename; of: root.b.id; }
+            if root.b.phase == 0: Act { form: 4; name: Strings.bo-pause; of: root.b.id; }
+            if root.b.phase == 1: Act { form: 5; name: Strings.bo-resume; of: root.b.id; }
+            Act { form: 6; name: Strings.bo-end; of: root.b.id; }
+        }
+    }
+}
+
+export component BotsPane inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            PaneHeader { glyph: "📡"; title: Strings.bo-title; mock: false; }
+        }
+        VerticalLayout {
+            alignment: center;
+            AppButton {
+                label: Strings.bo-new-key + "…";
+                enabled: Bots.synced;
+                clicked => { Bots.new-key(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            AppButton {
+                label: Strings.bo-new + "…";
+                primary: true;
+                enabled: Bots.synced;
+                clicked => { Bots.open-form(1, ""); }
+            }
+        }
+    }
+    Kept {
+        vertical-stretch: 1;
+        at <=> Bots.list-y;
+        gap: 10px;
+        if Bots.stale: EmptyView {
+            text: Strings.cm-stale;
+            action: Strings.cm-retry;
+            acted => { Bots.refresh(); }
+        }
+        if Bots.empty != 0: EmptyView {
+            text: Bots.empty == 1 ? Strings.cm-loading
+                : Bots.empty == 2 ? Strings.cm-failed
+                : Bots.empty == 3 ? Strings.cm-behind : Strings.bo-none;
+            action: Bots.empty == 2 ? Strings.cm-retry : "";
+            acted => { Bots.refresh(); }
+        }
+        for b in Bots.rows: BotCard { b: b; }
+    }
+}
+
+component Field inherits Labeled {
+    in-out property <string> value;
+    in property <string> hint;
+    in property <bool> numeric;
+    in property <bool> first;
+    AppField {
+        numeric: root.numeric;
+        placeholder: root.hint;
+        text <=> root.value;
+        edited => { Bots.form-bad = false; }
+        init => { if (root.first) { self.focus-input(); } }
+    }
+}
+
+// Every dialog of the pane, over the whole window.
+export component BotDialogs inherits Rectangle {
+    callback copy(string);
+    if Bots.form != 0: form := ConfirmModal {
+        dialog-width: 520px;
+        child-focus: Bots.form == 1 || Bots.form == 2;
+        title: Bots.form-title;
+        body: Bots.form-about;
+        confirm-label: Strings.cm-propose;
+        property <bool> bridged: Bots.form == 3 || (Bots.form == 1 && Bots.form-key > 0);
+        confirm-enabled: !Bots.busy && !Bots.form-bad
+            && (Bots.form > 2 || Bots.form-name != "")
+            && (Bots.form != 1 || Bots.form-account != "")
+            && (!self.bridged || (Bots.form-pk != "" && Bots.form-keys.length > 0));
+        dismissed => { Bots.close-form(); }
+        confirmed => { Bots.confirm-form(); }
+        if Bots.form == 1 || Bots.form == 2: Field { label: Strings.bo-name; first: true; value <=> Bots.form-name; }
+        if Bots.form == 1: Labeled {
+            label: Strings.bo-messenger;
+            AppDropdown {
+                height: 34px * Theme.ui-scale;
+                name: Strings.bo-messenger;
+                model: ["Telegram", "Microsoft Teams", "E-Mail"];
+                current-index <=> Bots.form-provider;
+            }
+        }
+        if Bots.form == 1: Field {
+            label: Strings.bo-account;
+            hint: Bots.form-provider == 0 ? "1234567890"
+                : Bots.form-provider == 1 ? Strings.bo-account-teams : "desk@example.org";
+            value <=> Bots.form-account;
+        }
+        if Bots.form == 1 || Bots.form == 3: Labeled {
+            label: Strings.bo-key;
+            if Bots.form-keys.length > 0: AppDropdown {
+                height: 34px * Theme.ui-scale;
+                name: Strings.bo-key;
+                model: Bots.form-keys;
+                current-index <=> Bots.form-key;
+            }
+            if Bots.form-keys.length == 0: VaultNote { text: Strings.bo-no-key; preferred-width: 0px; }
+        }
+        if form.bridged: Field { label: Strings.bo-pk; hint: "molt-bridge identity"; value <=> Bots.form-pk; }
+        if Bots.form == 7: Field { label: Strings.bc-days; numeric: true; value <=> Bots.form-days; }
+        if Bots.form == 7: AppCheck { label: Strings.bo-second; checked <=> Bots.form-second; }
+        if Bots.form == 7: Field { label: Strings.cs-l-open; numeric: true; hint: Strings.cs-dao-default; value <=> Bots.form-open; }
+        if Bots.form == 7: Field { label: Strings.cs-l-bytes; numeric: true; hint: Strings.cs-dao-default; value <=> Bots.form-bytes; }
+        if Bots.form == 7: Field { label: Strings.cs-l-min; numeric: true; hint: Strings.cs-dao-default; value <=> Bots.form-min; }
+        if Bots.form == 7: Field { label: Strings.cs-l-hour; numeric: true; hint: Strings.cs-dao-default; value <=> Bots.form-hour; }
+        if Bots.form-bad: Text {
+            text: Strings.cs-bad-number;
+            color: Theme.bad;
+            font-size: Theme.fs-cap;
+        }
+    }
+    // only its button closes it: a click beside it would lose the code
+    if Bots.code != "": ConfirmModal {
+        dialog-width: 560px;
+        fixed-warning: Strings.cs-once;
+        title: Strings.bo-code + ": " + Bots.code-bot;
+        cancel-label: "";
+        confirm-label: Strings.cs-close;
+        confirmed => { Bots.close-code(); }
+        AppField {
+            read-only: true;
+            text: Bots.code;
+        }
+        HorizontalLayout {
+            alignment: start;
+            AppButton {
+                label: Strings.vt-copy;
+                target: Bots.code-bot;
+                clicked => { root.copy(Bots.code); }
+            }
+        }
+        VaultNote {
+            preferred-width: 0px;
+            text: Bots.code-link ? Strings.bo-code-link : Strings.bo-code-note;
+        }
+    }
+}

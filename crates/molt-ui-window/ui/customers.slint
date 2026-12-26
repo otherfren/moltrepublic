@@ -4,9 +4,9 @@
 // conversation with each. Names, texts and files of a customer are from
 // outside: plain text, marked as such, never markup or a link.
 
-import { Theme, Strings, Customers, CustomerRow, CustomerEntry, CustomerBody } from "theme.slint";
-import { AppButton, AppField, AppDropdown, KeyStop, Press } from "components.slint";
-import { PagerRow, HiddenNote } from "parts.slint";
+import { Theme, Strings, Customers, CustomerRow, CustomerEntry, CustomerBody, CustomerWord, Consulate } from "theme.slint";
+import { AppButton, AppField, AppArea, AppCheck, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
+import { PagerRow, HiddenNote, ProposalCard } from "parts.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
 import { Tone, Kept, EmptyView, Labeled } from "communication.slint";
 
@@ -129,8 +129,28 @@ component ListState inherits VerticalLayout {
     }
 }
 
+// This seat's word on a text that did not pass: for its agent alone.
+component Asks inherits HorizontalLayout {
+    in property <CustomerWord> word;
+    alignment: start;
+    spacing: 8px;
+    AppButton {
+        label: Strings.cs-release-btn + "…";
+        target: root.word.id;
+        enabled: !Customers.busy;
+        clicked => { Customers.open-form(9, root.word.id); }
+    }
+    if root.word.again: AppButton {
+        label: Strings.cs-check-again;
+        target: root.word.id;
+        enabled: !Customers.busy;
+        clicked => { Customers.check-again(root.word.id); }
+    }
+}
+
 component BodyView inherits VerticalLayout {
     in property <CustomerBody> b;
+    in property <string> of; // the open message it is of, "" = none
     spacing: 4px;
     alignment: start;
     if root.b.head != "": Cell { text: root.b.head; font-weight: 700; }
@@ -139,13 +159,28 @@ component BodyView inherits VerticalLayout {
     for f in root.b.files: HorizontalLayout {
         spacing: 6px;
         Text { text: "📎"; font-family: "Twemoji Mozilla"; font-size: Theme.fs-cap; }
-        Said { horizontal-stretch: 1; min-width: 0px; text: f; font-size: Theme.fs-cap; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Said { text: f.line; font-size: Theme.fs-cap; }
+            if f.word.id != "": Asks { word: f.word; }
+        }
     }
     if root.b.hidden: HiddenNote { }
     if root.b.check != "": Said {
         text: root.b.check;
         color: root.b.unseen ? Theme.warn : Theme.dim;
         font-size: Theme.fs-cap;
+    }
+    if root.b.word.id != "": Asks { word: root.b.word; }
+    if root.of != "" && Customers.phase == 0: HorizontalLayout {
+        alignment: start;
+        AppCheck {
+            label: Strings.bc-tick;
+            controlled: true;
+            checked: root.b.ticked;
+            toggled => { Customers.tick(root.of, root.b.digest); }
+        }
     }
 }
 
@@ -176,14 +211,45 @@ component Entry inherits HorizontalLayout {
                 }
                 Cell { text: "● " + root.e.state; color: Tone.of(root.e.tone); }
             }
-            for b in root.e.bodies: BodyView { b: b; }
+            for b in root.e.bodies: BodyView { b: b; of: root.e.open ? root.e.id : ""; }
             for n in root.e.notes: Said { text: n; color: Theme.dim; font-size: Theme.fs-cap; }
+            if root.e.open: HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                AppButton {
+                    label: Strings.cs-st-discussion;
+                    target: root.e.id;
+                    clicked => { Customers.discuss(root.e.id); }
+                }
+                AppButton {
+                    label: Strings.cs-discard + "…";
+                    target: root.e.id;
+                    enabled: Customers.synced;
+                    clicked => { Customers.open-form(8, root.e.id); }
+                }
+            }
         }
+    }
+}
+
+component Act inherits HorizontalLayout {
+    in property <int> form;
+    in property <string> name;
+    in property <bool> primary;
+    AppButton {
+        label: root.name + "…";
+        primary: root.primary;
+        target: Customers.item.id;
+        enabled: Customers.synced;
+        clicked => { Customers.open-form(root.form, ""); }
     }
 }
 
 component Talk inherits VerticalLayout {
     in property <bool> narrow;
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
     spacing: 8px;
     HorizontalLayout {
         spacing: 8px;
@@ -225,6 +291,7 @@ component Talk inherits VerticalLayout {
         color: Customers.item.unseen ? Theme.warn : Theme.dim;
         font-size: Theme.fs-cap;
     }
+    if Customers.word.id != "": Asks { word: Customers.word; }
     Card {
         vertical-stretch: 1;
         Kept {
@@ -248,15 +315,102 @@ component Talk inherits VerticalLayout {
                 for n in Customers.notes: VerticalLayout {
                     Cell { text: n.head; }
                     Said { text: n.text; }
+                    if n.word.id != "": Asks { word: n.word; }
                 }
             }
             if Customers.present && Customers.entries.length == 0: VaultNote { text: Strings.bc-no-talk; }
             for e in Customers.entries: Entry { e: e; room: root.width; }
+            for p in Customers.cards: ProposalCard {
+                p: p;
+                approve => { if (!Consulate.votes-rest) { root.approve(p.id); } }
+                decline => { if (!Consulate.votes-rest) { root.decline(p.id); } }
+                withdraw => { if (!Consulate.votes-rest) { root.withdraw(p.id); } }
+                discuss => { Customers.discuss-card(p.id); }
+                request-shown: true;
+            }
+        }
+    }
+    if Customers.present: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if Customers.phase == 0: Act {
+            form: 1;
+            primary: true;
+            name: Customers.ticked == 0 ? Strings.bc-reply : Strings.bc-reply + " (" + Customers.ticked + ")";
+        }
+        Act { form: 2; name: Strings.bc-note; }
+        if Customers.phase != 2: AppButton {
+            label: Strings.cs-more;
+            primary: Customers.more;
+            target: Customers.item.id;
+            clicked => { Customers.more = !Customers.more; }
+        }
+    }
+    if Customers.present && Customers.more && Customers.phase != 2: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if Customers.phase == 0 && !Customers.held: Act { form: 3; name: Strings.bc-hold; }
+        if Customers.held: Act { form: 10; name: Strings.bc-hold-off; }
+        if Customers.phase == 0: Act { form: 4; name: Strings.bc-block; }
+        if Customers.phase == 1: Act { form: 5; name: Strings.bc-back; }
+        Act { form: 7; name: Strings.bc-limits; }
+        Act { form: 6; name: Strings.bc-end; }
+    }
+}
+
+component NumberField inherits Labeled {
+    in-out property <string> value;
+    in property <string> fallback;
+    AppField {
+        numeric: true;
+        placeholder: root.fallback;
+        text <=> root.value;
+        edited => { Customers.form-bad = false; }
+    }
+}
+
+// Every dialog of the pane, over the whole window.
+export component CustomerDialogs inherits Rectangle {
+    if Customers.form != 0: modal := ConfirmModal {
+        dialog-width: Customers.form <= 2 ? 620px : 440px;
+        child-focus: Customers.form <= 2;
+        title: Customers.form-title;
+        body: Customers.form-about;
+        confirm-label: Customers.form == 2 ? Strings.bc-save
+            : Customers.form == 3 ? Strings.bc-hold
+            : Customers.form == 9 ? Strings.cs-release-btn
+            : Customers.form == 10 ? Strings.bc-hold-off : Strings.cm-propose;
+        confirm-enabled: !Customers.busy && !Customers.form-bad && (Customers.form != 1 || Customers.form-text != "");
+        dismissed => { Customers.close-form(); }
+        confirmed => { Customers.confirm-form(); }
+        if Customers.form <= 2: AppArea {
+            height: Customers.form == 1 ? 180px : 100px;
+            preferred-width: 0px;
+            text <=> Customers.form-text;
+            draft: Customers.form;
+            init => { self.focus-input(); }
+            ctrl-accepted => { modal.confirm-from-field(); }
+        }
+        if Customers.form == 1 || Customers.form == 3: NumberField {
+            label: Customers.form == 1 ? Strings.bc-days : Strings.bc-hold-hours;
+            value <=> Customers.form-number;
+        }
+        if Customers.form == 7: NumberField { label: Strings.cs-l-open; fallback: Strings.cs-dao-default; value <=> Customers.form-open; }
+        if Customers.form == 7: NumberField { label: Strings.cs-l-bytes; fallback: Strings.cs-dao-default; value <=> Customers.form-bytes; }
+        if Customers.form == 7: NumberField { label: Strings.cs-l-min; fallback: Strings.cs-dao-default; value <=> Customers.form-min; }
+        if Customers.form == 7: NumberField { label: Strings.cs-l-hour; fallback: Strings.cs-dao-default; value <=> Customers.form-hour; }
+        if Customers.form-bad: Text {
+            text: Strings.cs-bad-number;
+            color: Theme.bad;
+            font-size: Theme.fs-cap;
         }
     }
 }
 
 export component CustomersPane inherits VerticalLayout {
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
     spacing: 8px;
     HorizontalLayout {
         spacing: 8px;
@@ -329,6 +483,9 @@ export component CustomersPane inherits VerticalLayout {
             width: body.width - body.from;
             height: body.height;
             narrow: body.narrow;
+            approve(id) => { root.approve(id); }
+            decline(id) => { root.decline(id); }
+            withdraw(id) => { root.withdraw(id); }
         }
     }
 }

@@ -4,18 +4,23 @@
 //! `actions/customers.rs`.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
-use molt_core::check::Checked;
+use molt_core::check::{CheckState, Checked};
 use molt_core::consulate::bots::CustomerState;
 use molt_core::consulate::bridge::DELETED;
-use molt_core::consulate::desk::{BotsView, CustomerItem, CustomerView, EventContent, EventView, ReplyView};
+use molt_core::consulate::desk::{Answers, BotsView, CustomerItem, CustomerView, EventContent, EventView, ReplyView};
 use molt_core::consulate::door::Stop;
 use molt_core::ext_store::bots::{DeliveryState, PartResult};
+use molt_core::consulate::{ConsulateRefusal, VoidReason};
 use molt_core::ext_store::{FileState, FileView};
+use molt_core::MoltError;
 
 use crate::consulate::{check_text, hides, one_line, plain, short};
+use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
+use crate::surfaces::ProposalRowData;
 
 /// Rows of one page of the list.
 pub(crate) const ROWS: usize = 50;
@@ -55,6 +60,34 @@ pub(crate) struct CustomersUi {
     pub(crate) gone: bool,
     pub(crate) asked: u64,
     pub(crate) landed: u64,
+    /// The messages the next reply answers, and the content each showed.
+    pub(crate) ticked: BTreeMap<String, String>,
+    pub(crate) dialogs: Dialogs,
+    /// What the open dialog is about, as it was when it opened.
+    pub(crate) about: Subject,
+    /// The chat was opened from here: its way back leads here.
+    pub(crate) talking: bool,
+    /// This seat's member.
+    pub(crate) me: String,
+    /// The Consulate's open votes.
+    pub(crate) pending: Vec<ProposalRowData>,
+}
+
+/// What a dialog acts on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Subject {
+    pub(crate) customer: String,
+    pub(crate) answers: Vec<Answers>,
+    /// A message to discard, or what a member's word is about.
+    pub(crate) id: String,
+}
+
+/// What a member may say about a text that did not pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Word {
+    /// The id, and the one beside it; empty: nothing is asked.
+    pub(crate) id: String,
+    pub(crate) again: bool,
 }
 
 /// What stands where the list has no rows, in the window's numbers.
@@ -89,8 +122,9 @@ pub(crate) struct About {
     /// Their organisation.
     pub(crate) home: String,
     pub(crate) check: String,
-    /// Who and when, and the text.
-    pub(crate) notes: Vec<(String, String)>,
+    pub(crate) word: Word,
+    /// Who and when, the text, and what may be said about it.
+    pub(crate) notes: Vec<(String, String, Word)>,
 }
 
 /// One content: of a message, or of a reply.
@@ -101,10 +135,13 @@ pub(crate) struct Body {
     pub(crate) omitted: String,
     /// Which of two contents under one id.
     pub(crate) head: String,
-    pub(crate) files: Vec<String>,
+    pub(crate) files: Vec<(String, Word)>,
     pub(crate) hidden: bool,
     pub(crate) check: String,
     pub(crate) unseen: bool,
+    pub(crate) word: Word,
+    /// Names it where a reply answers it.
+    pub(crate) digest: String,
 }
 
 /// A message, an edit or a reply in the conversation.
@@ -112,6 +149,8 @@ pub(crate) struct Body {
 pub(crate) struct Entry {
     pub(crate) id: String,
     pub(crate) ours: bool,
+    /// It waits for a reply or a discard.
+    pub(crate) open: bool,
     /// Who wrote it and when.
     pub(crate) head: String,
     pub(crate) state: String,
@@ -121,12 +160,17 @@ pub(crate) struct Entry {
     pub(crate) bodies: Vec<Body>,
 }
 
-fn fill(template: &str, value: &str) -> String {
+pub(crate) fn fill(template: &str, value: &str) -> String {
     template.replacen("{}", value, 1)
 }
 
 fn count(template: &str, n: usize) -> String {
     fill(template, &n.to_string())
+}
+
+/// Whether the read says there is no such customer here.
+pub(crate) fn is_gone(e: &MoltError) -> bool {
+    matches!(e, MoltError::Consulate(ConsulateRefusal::Void(VoidReason::UnknownCustomer)))
 }
 
 /// A username as it is written: a mail address has its own `@`.
@@ -162,12 +206,30 @@ fn checked(l: &Lexicon, c: &Checked) -> (String, bool) {
     (check_text(l, c.check, c.check_stopped, true), c.check.is_some_and(|c| !c.passes()))
 }
 
-fn size(n: u64) -> String {
+fn word(c: &Checked, id: &str) -> Word {
+    if !matches!(c.check, Some(CheckState::Rejected | CheckState::Failed)) {
+        return Word::default();
+    }
+    let ids = [c.check_id.as_deref().unwrap_or(id)].into_iter().chain(c.check_beside.as_deref());
+    Word { id: ids.collect::<Vec<_>>().join(" "), again: c.check_again }
+}
+
+/// A note or a reply may quote what went: only a release opens it.
+fn quoting(check_id: Option<&String>) -> Word {
+    Word { id: check_id.cloned().unwrap_or_default(), again: false }
+}
+
+pub(crate) fn size(n: u64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1} MB", n as f64 / 1e6),
         n if n >= 1_000 => format!("{:.1} kB", n as f64 / 1e3),
         n => format!("{n} B"),
     }
+}
+
+fn file_word(f: &FileView) -> Word {
+    let c = Checked { check: f.check, check_id: f.check_id.clone(), ..Checked::default() };
+    word(&c, "")
 }
 
 fn file_line(l: &Lexicon, f: &FileView) -> String {
@@ -183,7 +245,7 @@ fn file_line(l: &Lexicon, f: &FileView) -> String {
 
 fn body(l: &Lexicon, text: Option<&String>, files: &[FileView]) -> Body {
     let text = text.map(String::as_str).unwrap_or_default();
-    Body { text: plain(text), hidden: hides(text), files: files.iter().map(|f| file_line(l, f)).collect(), ..Body::default() }
+    Body { text: plain(text), hidden: hides(text), files: files.iter().map(|f| (file_line(l, f), file_word(f))).collect(), ..Body::default() }
 }
 
 fn omitted(l: &Lexicon, c: &EventContent) -> String {
@@ -230,7 +292,8 @@ fn event(l: &Lexicon, v: &CustomerView, e: &EventView, answered: bool) -> Entry 
         let said = c.external.as_ref();
         let (check, unseen) = checked(l, &c.checked);
         let head = if e.contents.len() > 1 { count(l.bc_version_n, n + 1) } else { String::new() };
-        Body { head, omitted: omitted(l, c), check, unseen, ..body(l, said.and_then(|x| x.text.as_ref()), said.map_or(&[], |x| &x.files)) }
+        let word = word(&c.checked, &c.digest);
+        Body { head, omitted: omitted(l, c), check, unseen, word, digest: c.digest.clone(), ..body(l, said.and_then(|x| x.text.as_ref()), said.map_or(&[], |x| &x.files)) }
     });
     let (state, tone) = if e.open {
         (l.bc_ev_open, 1)
@@ -242,6 +305,7 @@ fn event(l: &Lexicon, v: &CustomerView, e: &EventView, answered: bool) -> Entry 
     Entry {
         id: e.event.clone(),
         ours: false,
+        open: e.open,
         head: format!("{who} · {}", stamp_label(e.at)),
         state: state.into(),
         tone,
@@ -251,7 +315,7 @@ fn event(l: &Lexicon, v: &CustomerView, e: &EventView, answered: bool) -> Entry 
 }
 
 /// How far a reply is, and its tone.
-fn reply_word(l: &Lexicon, r: &ReplyView) -> (String, i32) {
+fn reply_word(l: &Lexicon, r: &ReplyView, mail: bool) -> (String, i32) {
     let there = r.results.values().filter(|p| matches!(p, PartResult::Accepted { .. })).count();
     let of = |n: usize| l.bc_rp_parts.replacen("{a}", &n.to_string(), 1).replacen("{b}", &r.parts.unwrap_or_default().to_string(), 1);
     let refused = r.results.values().any(|p| matches!(p, PartResult::Refused { .. }));
@@ -262,6 +326,7 @@ fn reply_word(l: &Lexicon, r: &ReplyView) -> (String, i32) {
         DeliveryState::Begun => (of(there), 2),
         DeliveryState::Uncertain => (l.bc_rp_doubt.into(), 4),
         DeliveryState::Done if refused => (of(there), 4),
+        DeliveryState::Done if mail => (l.bc_rp_mailed.into(), 3),
         DeliveryState::Done => (l.bc_rp_done.into(), 3),
         DeliveryState::Cancelled => (l.bc_rp_cancelled.into(), 0),
         DeliveryState::Expired => (l.bc_rp_expired.into(), 4),
@@ -288,7 +353,7 @@ fn stop_word(l: &Lexicon, s: &Stop) -> Option<String> {
     })
 }
 
-fn reply(l: &Lexicon, r: &ReplyView) -> Entry {
+fn reply(l: &Lexicon, r: &ReplyView, mail: bool) -> Entry {
     let mut notes = Vec::new();
     if !r.closes.is_empty() {
         notes.push(count(l.bc_closes, r.closes.len()));
@@ -307,31 +372,35 @@ fn reply(l: &Lexicon, r: &ReplyView) -> Entry {
         let why = one_line(&reason.0);
         notes.push(if why.is_empty() { line } else { format!("{line}: {why}") });
     }
-    let (state, tone) = reply_word(l, r);
+    let (state, tone) = reply_word(l, r, mail);
+    let text = body(l, r.text.as_ref(), &r.files);
+    let quoted = r.check_id.is_some();
+    let check = if quoted { l.bc_quotes.to_string() } else { String::new() };
     Entry {
         id: r.reply.clone(),
         ours: true,
+        open: false,
         head: format!("{} · {}", r.by, stamp_label(r.at)),
         state,
         tone,
         notes,
-        bodies: vec![body(l, r.text.as_ref(), &r.files)],
+        bodies: vec![Body { word: quoting(r.check_id.as_ref()), check, unseen: quoted, ..text }],
     }
 }
 
 /// The messages in the messenger's order, each reply after what was there
-/// when it was written.
-pub(crate) fn conversation(l: &Lexicon, v: &CustomerView) -> Vec<Entry> {
+/// when it was written. `mail`: a mail server took it, and nobody hears more.
+pub(crate) fn conversation(l: &Lexicon, v: &CustomerView, mail: bool) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut replies = v.replies.iter().peekable();
     let answered = |id: &str| v.replies.iter().any(|r| r.decided && r.closes.iter().any(|c| c.event == id));
     for e in &v.events {
         while let Some(r) = replies.next_if(|r| r.at < e.at) {
-            out.push(reply(l, r));
+            out.push(reply(l, r, mail));
         }
         out.push(event(l, v, e, answered(&e.event)));
     }
-    out.extend(replies.map(|r| reply(l, r)));
+    out.extend(replies.map(|r| reply(l, r, mail)));
     out
 }
 
@@ -345,7 +414,7 @@ impl CustomersUi {
         if self.workspace == workspace {
             return false;
         }
-        *self = Self { workspace: workspace.to_string(), lang: self.lang, asked: self.asked, landed: self.asked, ..Self::default() };
+        *self = Self { workspace: workspace.to_string(), lang: self.lang, asked: self.asked, landed: self.asked, me: self.me.clone(), ..Self::default() };
         true
     }
 
@@ -367,10 +436,15 @@ impl CustomersUi {
         if selected == self.selected && !selected.is_empty() {
             self.one_failed = v.one.is_none();
             match v.one {
-                Some(Ok(one)) => (self.one, self.gone) = (Some(one), false),
+                // asked for by the id of a message
+                Some(Ok(one)) => {
+                    self.selected = one.row.customer.clone();
+                    (self.one, self.gone) = (Some(one), false);
+                }
                 Some(Err(())) => (self.one, self.gone) = (None, true),
                 None => {}
             }
+            self.keep_ticks();
         }
         true
     }
@@ -390,7 +464,61 @@ impl CustomersUi {
         }
         self.selected = id.to_string();
         (self.one, self.one_failed, self.gone) = (None, false, false);
+        self.ticked.clear();
         true
+    }
+
+    /// Only what is open and still has that content can be answered.
+    fn keep_ticks(&mut self) {
+        let events: Vec<&EventView> = self.one.iter().flat_map(|v| &v.events).filter(|e| e.open).collect();
+        self.ticked.retain(|id, digest| events.iter().any(|e| e.event == *id && e.contents.iter().any(|c| c.digest == *digest)));
+    }
+
+    /// Of two contents under one id a reply answers one.
+    pub(crate) fn tick(&mut self, event: &str, digest: &str) {
+        if self.ticked.get(event).is_some_and(|d| d == digest) {
+            self.ticked.remove(event);
+        } else {
+            self.ticked.insert(event.to_string(), digest.to_string());
+        }
+        self.keep_ticks();
+    }
+
+    /// What a dialog opened now is about.
+    pub(crate) fn subject(&self, id: &str) -> Option<Subject> {
+        let customer = self.one.as_ref()?.row.customer.clone();
+        let answers = self.ticked.iter().map(|(event, digest)| Answers { event: event.clone(), digest: Some(digest.clone()) }).collect();
+        Some(Subject { customer, answers, id: id.to_string() })
+    }
+
+    /// The open votes on this customer, their messages and the replies.
+    pub(crate) fn cards(&self) -> Vec<ProposalRowData> {
+        let Some(v) = &self.one else { return Vec::new() };
+        let theirs = |id: &str| id == v.row.customer || v.events.iter().any(|e| e.event == id);
+        let cards = self.pending.iter().filter(|p| theirs(&p.request)).cloned();
+        let blocked = if self.synced { "" } else { self.lex().cs_not_synced };
+        cards.map(|p| if blocked.is_empty() { p } else { ProposalRowData { blocked: blocked.into(), ..p } }).collect()
+    }
+
+    /// Whether a member's word on `id` is still asked for.
+    pub(crate) fn asks(&self, id: &str) -> bool {
+        let Some(v) = &self.one else { return false };
+        let l = self.lex();
+        let about = self.about(&l, v);
+        let of = |b: &Body| b.word.id == id || b.files.iter().any(|f| f.1.id == id);
+        !id.is_empty() && (about.word.id == id || about.notes.iter().any(|n| n.2.id == id) || self.talk(&l, v).iter().any(|e| e.bodies.iter().any(of)))
+    }
+
+    /// The conversation with `v`.
+    pub(crate) fn talk(&self, l: &Lexicon, v: &CustomerView) -> Vec<Entry> {
+        let mail = self.bots.iter().flat_map(|b| &b.bots).any(|b| b.bot == v.row.bot && b.provider == "email");
+        conversation(l, v, mail)
+    }
+
+    /// This member's own note.
+    pub(crate) fn own_note(&self) -> String {
+        let notes = self.one.iter().flat_map(|v| &v.notes);
+        notes.filter(|n| n.by == self.me).find_map(|n| n.text.clone()).unwrap_or_default()
     }
 
     pub(crate) fn empty(&self) -> Empty {
@@ -438,7 +566,8 @@ impl CustomersUi {
         About {
             home: v.row.external.as_ref().and_then(|e| e.home.as_ref()).map(|h| one_line(h)).unwrap_or_default(),
             check: v.row.external.as_ref().map(|_| checked(l, &v.row.checked).0).unwrap_or_default(),
-            notes: v.notes.iter().map(|n| (format!("{} · {}", n.by, stamp_label(n.at)), withheld(&n.text))).collect(),
+            word: v.row.external.as_ref().map(|_| word(&v.row.checked, "")).unwrap_or_default(),
+            notes: v.notes.iter().map(|n| (format!("{} · {}", n.by, stamp_label(n.at)), withheld(&n.text), quoting(n.check_id.as_ref()))).collect(),
         }
     }
 

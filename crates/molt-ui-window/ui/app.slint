@@ -21,7 +21,7 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Customers, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Customers, Bots, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
 import { EmojiIcon } from "icons.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
@@ -34,10 +34,11 @@ import {
 import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, WalletDetails, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
 import { GraphDrag } from "graph.slint";
 import { ConsulatePane, ConsulateDialogs } from "consulate.slint";
-import { CustomersPane } from "customers.slint";
+import { CustomersPane, CustomerDialogs } from "customers.slint";
+import { BotsPane, BotDialogs } from "bots.slint";
 import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Diplomacy, Purse, GraphDrag }
+export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Bots, Diplomacy, Purse, GraphDrag }
 
 // What a lost seat costs the DAO key.
 component KeyLoss inherits Text {
@@ -2053,6 +2054,9 @@ export component AppWindow inherits Window {
         || Consulate.form != 0
         || Consulate.secret != ""
         || Consulate.release-ask != ""
+        || Customers.form != 0
+        || Bots.form != 0
+        || Bots.code != ""
         || Diplomacy.form != 0
         || Diplomacy.link != ""
         || root.vt-grant-open
@@ -2087,6 +2091,8 @@ export component AppWindow inherits Window {
             || (root.nt-open && root.nt-draft != "")
             || (root.vt-seal-open && root.vt-seal-text != "")
             || (Board.ed-kind != "" && !Board.ed-readonly && (Board.ed-title != "" || Board.ed-a != ""))
+            || (Customers.form == 1 && Customers.form-text != "")
+            || (Bots.form == 1 && Bots.form-name != "")
             || (Consulate.compose != 0 && (Consulate.compose-text != "" || Consulate.compose-json != ""));
         root.mv-draft = "";
         if (root.recover-link-open) {
@@ -2163,7 +2169,7 @@ export component AppWindow inherits Window {
     // every other thing the targets hang on
     property <string> aims: WikiState.shown-ws + "|" + root.selected-channel + (root.selected-thread-closed ? "+" : "")
         + "|" + root.selected-decision.id + "|" + Board.selected + "|" + Board.viewing + "|" + Purse.workspace
-        + "|" + Consulate.item.id + "|" + Consulate.mode + "|" + Consulate.cmp-one.id + "|" + Consulate.cmp-two.id + "|" + Consulate.secret-label
+        + "|" + Customers.item.id + "|" + Bots.code-bot + "|" + Consulate.item.id + "|" + Consulate.mode + "|" + Consulate.cmp-one.id + "|" + Consulate.cmp-two.id + "|" + Consulate.secret-label
         + "|" + Diplomacy.item.id + "|" + Diplomacy.answers + "|" + Diplomacy.dead-end + "|" + Diplomacy.empty-label + "|" + Diplomacy.talk
         + "|" + (Diplomacy.history ? "+" : "") + Diplomacy.history-peer + "|" + (Diplomacy.key-running ? "+" : "") + "|" + Diplomacy.mode
         + "|" + Diplomacy.partner.id + (Diplomacy.partner.draft ? "+" : "") + "|" + Diplomacy.own-print + "|" + Diplomacy.old-print
@@ -3380,6 +3386,12 @@ export component AppWindow inherits Window {
             Consulate.close-compose();
         } else if (Consulate.form != 0) {
             Consulate.close-form();
+        } else if (Customers.form != 0) {
+            Customers.close-form();
+        } else if (Bots.code != "") {
+            // only its button closes it: it cannot be shown again
+        } else if (Bots.form != 0) {
+            Bots.close-form();
         } else if (Diplomacy.link != "") {
             // the same
         } else if (Diplomacy.form != 0) {
@@ -3826,7 +3838,7 @@ export component AppWindow inherits Window {
                                                     && (s.key != "chat" || v.key != "today"
                                                         || root.selected-channel == "group"
                                                         || !root.selected-channel-listed);
-                                                pending: v.key == "proposals" || v.key == "pending"
+                                                pending: v.key == "customers" ? Customers.open : v.key == "proposals" || v.key == "pending"
                                                     || (s.key == "wallet" && v.key == "status") ? s.pending-count
                                                     : (s.key == "chat" && v.key == "today" ? root.group-unread : 0);
                                                 alert: v.key == "pending" || (s.key == "wallet" && v.key == "status") ? s.pending-my-vote-count : 0;
@@ -9131,8 +9143,14 @@ export component AppWindow inherits Window {
                             navigate(key) => { root.wallet-view(key); }
                         }
 
-                        if s.key == "consulate" && root.selected-view == "customers": CustomersPane { vertical-stretch: 1; }
-                        if s.key == "consulate" && root.selected-view != "proposals" && root.selected-view != "customers": ConsulatePane {
+                        if s.key == "consulate" && root.selected-view == "bots": BotsPane { vertical-stretch: 1; }
+                        if s.key == "consulate" && root.selected-view == "customers": CustomersPane {
+                            vertical-stretch: 1;
+                            approve(id) => { root.approve(id); }
+                            decline(id) => { root.decline(id); }
+                            withdraw(id) => { root.withdraw(id); }
+                        }
+                        if s.key == "consulate" && root.selected-view != "proposals" && root.selected-view != "customers" && root.selected-view != "bots": ConsulatePane {
                             vertical-stretch: 1;
                             view: root.selected-view;
                             approve(id) => { root.approve(id); }
@@ -12102,6 +12120,18 @@ export component AppWindow inherits Window {
     // =================================================================
     // The Consulate's dialogs (consulate.slint).
     // =================================================================
+    if Bots.form != 0 || Bots.code != "": BotDialogs {
+        width: 100%;
+        height: 100%;
+        copy(text) => {
+            root.copy-text(text);
+            root.show-toast(Strings.toast-copied);
+        }
+    }
+    if Customers.form != 0: CustomerDialogs {
+        width: 100%;
+        height: 100%;
+    }
     if Consulate.compose != 0 || Consulate.form != 0 || Consulate.secret != "" || Consulate.release-ask != "": ConsulateDialogs {
         width: 100%;
         height: 100%;

@@ -137,6 +137,8 @@ pub(crate) struct SurfacesBundle {
     pub(crate) member: String,
     pub(crate) threshold_badge: String,
     pub(crate) surfaces: Vec<SurfaceData>,
+    /// Messages of the bots' customers that wait.
+    pub(crate) customers_open: u32,
     /// The chat sidebar's channel rows (chat bus).
     pub(crate) channels: Vec<ChannelRowData>,
     /// Canonical key of the selected channel (echoed into the UI so the
@@ -1637,6 +1639,14 @@ pub(crate) async fn gather_surfaces(
         Some(snap) if org_stats.diplomacy_mode.is_some() => crate::diplomacy::gather(wallet, lang, &org_stats, snap).await,
         _ => crate::diplomacy::Facts::default(),
     };
+    let bots = org_stats.features.iter().any(|f| f == molt_core::chain::CONSULATE_BOTS_FEATURE);
+    let mut customers_open = 0;
+    if bots {
+        let ask = Command::ConsulateCustomers { bot: None, after: None, search: String::new() };
+        if let Ok(Reply::ConsulateCustomers(v)) = wallet.execute(ask).await {
+            customers_open = v.open;
+        }
+    }
     let key_loss = diplomacy.loss(lang, (org_stats.threshold, org_stats.seats_n));
     // D2 read-receipts trigger: while the chat surface is the one on screen,
     // confirm the loaded messages of the selected channel as read — every
@@ -1971,6 +1981,7 @@ pub(crate) async fn gather_surfaces(
         member,
         threshold_badge,
         surfaces,
+        customers_open,
         channels,
         selected_key,
         selected_label,
