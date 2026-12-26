@@ -79,11 +79,20 @@ group pick entries by `op` and pass over the new ones. Without the feature no bl
   requests, the replies that have not reached their end (`next_pushed_out` names the one at risk).
 - **A build before this one** cannot open the folder of a DAO with the feature (storage version 11).
 
-`omitted` is one of the 24 words of `OMITTED`: the kinds the Telegram parser knows, and `other`. It may stand beside a text: a caption
+`omitted` is one of the 26 words of `OMITTED`: the kinds the messengers' parsers know, `deleted`, and `other`. It may stand beside a text: a caption
 whose file could not be brought. `omitted_why` (`too_large`, `gone`, `refused`) says why, only beside `omitted`; it is the bridge's word, signed and in the
-digest only where it stands, so an event without it keeps its bytes. Members and agents see both also while the text is withheld. A chat id of Telegram is a plain
-decimal; another spelling would be another context. For Telegram the shape check also holds `edits` against the provider
-event id.
+digest only where it stands, so an event without it keeps its bytes. Members and agents see both also while the text is withheld. `deleted` is an edit
+without content: the customer deleted the message. What they wrote before stays with the DAO, and what was withheld of it stays withheld.
+
+Accounts, chat ids and event ids have one spelling, as another would be another context, and the shape check holds `edits` against the provider event id:
+
+| Provider | Account | Chat id | Event id |
+|---|---|---|---|
+| `telegram` | numeric bot id | plain decimal | `m:<message>`, `e:<message>:<date>:<update>`, 32 bits each |
+| `teams` | `<tenant id>/<app id>`, lowercase GUIDs | `<tenant id>/<user object id>` | `m:<message>`, `e:<message>:<time in ms>`, 64 bits each |
+| `email` | one mail address: printable ASCII, lowercase, one `@`, at most 254 bytes | the same | `m:<64 hex>`, a hash of the mail; no edits |
+
+Of any other provider they are printable ASCII of at most 256 bytes.
 
 What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors in
 `crates/molt-core/tests/bridge_vectors_v1.json`; the export's digest: `consulate/export.rs`.
@@ -93,7 +102,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 | Record | Signed by | Holds | Kept |
 |---|---|---|---|
 | `bot_secret` | member | the context secret | as long as the bot, then one retention period |
-| `contact` | machine key | customer, context, name, username, reachable yes or no; newest wins | while `active` or `blocked`, then one retention period |
+| `contact` | machine key | customer, context, name, username, `home` (the organisation, only where the messenger proves it), reachable yes or no; newest wins | while `active` or `blocked`, then one retention period |
 | `note` | member | description of a customer | with the contact |
 | `redemption` | machine key | operation id, invite, code, context, the generation it asks for | 30 days |
 | `event` | machine key | a message or edit; stands where a request stands: lists, votes, pre-check | as a request |
@@ -248,6 +257,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **The pre-check** covers customers' messages, files and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
 - **Members' files:** `external_file_add` with store `bots` takes one in for a `customer`, whose bot pays for it, and
   `consulate_reply` names it in `files`, with or without a text; an action of files alone has `text` null and no `stop`. The parts of `begun` are the text's first, then one per file in the order of `files`, with its `sha256`.
+  A messenger that sends a reply as one message names one part for all of it, files included, with the digest `whole_part` of the shared vectors.
   What the bridge or the messenger cannot send it reports as `refused` for that part with a reason, then `done`; the members read the reason in `results`. `external_file_save` writes one of a message or a reply to disk (`id`: the event or the reply).
 - **The door answers only** while this seat is up to date and compared its bots' store since it started, was away, or had no fresh head of enough others for 30 s, with as many seats as
   the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
@@ -439,6 +449,9 @@ the co-equality test.
 
 Names, usernames and edits are outside text: withheld until the check passed.
 
+A mail to a bot proves nobody. Never act on it alone: ask first by a voted reply, whose answer comes from the real address. In the first version
+email bots do not verify senders: every such text begins with the bridge's fixed line `Sender: not verified`.
+
 ### As built (`engine/consulate/bots.rs`, `engine/ext_store/bots/{desk,view}.rs`, tools in `molt-mcp/src/bots.rs`)
 
 | Command | |
@@ -461,7 +474,8 @@ Names, usernames and edits are outside text: withheld until the check passed.
   card cannot pass any more. 64 hex digits, what a `t.me` link can carry; the member puts in the bot's username.
 - **A bot's secret** is written right after its card opened, as the store takes it only then. If that fails the card is withdrawn.
   `has_secret` in `consulate_bots` shows a seat that has none.
-- **The chat id is shown to no member:** the views name customers by their id, name and username.
+- **The chat id is shown to no member:** the views name customers by their id, name, username and organisation. By email the bridge tells the address as
+  the username, so there members see it.
 - **While the check is on** a seat's key reads a name or message once it passed, a reply once all held of its customer did, and never the
   messenger's reason; the window reads all of it.
 - **A customer's text that went without having passed** (a rejected name replaced, a rejected message at the end of its retention) keeps the notes and

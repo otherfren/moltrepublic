@@ -93,6 +93,7 @@ fn all() -> Vec<BotRecord> {
         reachable: true,
         name: x("one"),
         username: None,
+        home: None,
     };
     let redemption =
         Redemption { bot: BOT.into(), op: h("0f"), invite: "00000000000000d0".into(), code: crate::consulate::KeyText(h("cc")), context: x("42"), gen: 1 };
@@ -467,6 +468,23 @@ fn events_stand_in_the_messengers_order() {
     list.sort_by(|a, b| event_order(a).cmp(&event_order(b)));
     let ids: Vec<&str> = list.iter().map(|e| e.provider_event.as_str()).collect();
     assert_eq!(ids, ["m:11", "m:9", "e:9:100:3", "m:10"]);
+}
+
+/// Numbers over 32 bits sort by their value, ids without a number by
+/// themselves: every seat has the same order.
+#[test]
+fn every_messengers_events_have_one_order() {
+    let sorted = |ids: &[&str]| {
+        let mut list: Vec<Event> = ids.iter().map(|p| event(p, "one").event.said).collect();
+        list.sort_by(|a, b| event_order(a).cmp(&event_order(b)));
+        list.into_iter().map(|e| e.provider_event).collect::<Vec<_>>()
+    };
+    let teams = ["m:999999999999", "e:999999999999:1798200060456", "m:1798200000123", "m:18446744073709551615"];
+    let mails = [format!("m:{}", "0a".repeat(32)), format!("m:{}", "11".repeat(32)), format!("m:{}", "ab".repeat(32))];
+    for want in [teams.to_vec(), mails.iter().map(String::as_str).collect()] {
+        let back: Vec<&str> = want.iter().rev().copied().collect();
+        assert_eq!((sorted(&want), sorted(&back)), (want.iter().map(ToString::to_string).collect(), want.iter().map(ToString::to_string).collect()));
+    }
 }
 
 #[test]

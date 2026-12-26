@@ -40,7 +40,7 @@ impl Town {
 
     pub(super) fn calls_itself(&mut self, b: &Bridge, name: &str) {
         let (at_ms, customer) = (self.w.now * 1_000, person(1));
-        let c = Contact { bot: BOT.into(), customer, context: x("1"), at_ms, reachable: true, name: x(name), username: Some(x("handle")) };
+        let c = Contact { bot: BOT.into(), customer, context: x("1"), at_ms, reachable: true, name: x(name), username: Some(x("handle")), home: None };
         b.contact(self.st("a"), c).expect("kept");
         self.live(1);
     }
@@ -140,6 +140,46 @@ fn a_new_name_is_checked_again() {
     assert!(!t.read().contains("another"));
     assert_eq!(t.judge(CheckResult::Ok).len(), 1);
     assert!(t.read().contains("another"));
+}
+
+/// The organisation goes to the checker with the names, and another one takes
+/// a word of its own.
+#[test]
+fn a_new_home_is_checked_again() {
+    let (mut t, b) = Town::checked();
+    let tell = |t: &mut Town, home: Option<&str>| {
+        let (at_ms, customer) = (t.w.now * 1_000, person(1));
+        let c = Contact { bot: BOT.into(), customer, context: x("1"), at_ms, reachable: true, name: x(""), username: None, home: home.map(x) };
+        b.contact(t.st("a"), c).expect("kept");
+        t.live(1);
+    };
+    tell(&mut t, None);
+    assert!(t.judge(CheckResult::Ok).is_empty(), "nothing is said");
+    tell(&mut t, Some(MARK));
+    assert!(t.seen(Caller::Seat).row.checked.withheld && !t.read().contains(MARK));
+    let item = t.judge(CheckResult::Ok).remove(0);
+    assert!(item.json.is_some_and(|j| j.0.contains(MARK)));
+    assert!(t.read().contains(MARK));
+    tell(&mut t, Some("another"));
+    assert!(!t.read().contains("another"));
+}
+
+/// A message the customer deleted stays with what was said of it: a rejected
+/// one is not opened by that.
+#[test]
+fn a_deleted_message_stays_shut() {
+    let (mut t, b) = Town::checked();
+    let id = t.wrote(&b, 1, MARK);
+    t.judge(CheckResult::Rejected);
+    let gone = Event { provider_event: "e:1:100:2".into(), edits: Some(id.clone()), text: None, omitted: Some("deleted".into()), ..b.event(1, 1, 1, "x") };
+    b.events(t.st("a"), vec![gone]).expect("told");
+    t.live(2);
+    assert!(t.judge(CheckResult::Ok).is_empty() && !t.read().contains(MARK));
+    let v = t.seen(Caller::Seat);
+    let edit = v.events.iter().find(|e| e.edits.is_some()).expect("the edit");
+    assert_eq!(edit.contents[0].omitted.as_deref(), Some("deleted"));
+    let first = &t.seen(Caller::Window).events[0];
+    assert_eq!((&first.event, first.contents[0].external.as_ref().and_then(|x| x.text.as_deref())), (&id, Some(MARK)));
 }
 
 /// The talk about a customer waits for all that customer wrote; the talk about

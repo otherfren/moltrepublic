@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 
-use super::tests::{caption, contact, edit, message, redemption, reports, t, BOT, MACHINE, RID, SECRET};
+use super::tests::{caption, contact, edit, email_contact, email_event, teams_contact, teams_event, message, redemption, reports, t, BOT, EMAIL_BOT, MACHINE, RID, SECRET, TEAMS_BOT};
 use super::*;
 use crate::consulate::bots::{BotState, CustomerState};
 use crate::consulate::client::{ExternalCode, ExternalError};
@@ -176,7 +176,7 @@ fn calls() -> Vec<Value> {
             "POST",
             "/v1/bridge/contacts",
             "",
-            json!([signed(contact(Some("zoe_example"), true)), signed(contact(None, false))]),
+            json!([signed(contact(Some("zoe_example"), true)), signed(contact(None, false)), signed(teams_contact()), signed(email_contact())]),
             vec![
                 ("the newest", BridgeAnswer::Contact(ContactResult::Stored)),
                 ("one as new or newer is here", BridgeAnswer::Contact(ContactResult::Outdated { at_ms: 1_798_200_000_123 })),
@@ -195,7 +195,7 @@ fn calls() -> Vec<Value> {
             "POST",
             "/v1/bridge/events",
             "",
-            json!([{ "events": [signed(message())] }, { "events": [signed(message()), signed(edit())] }, { "events": [signed(caption())] }]),
+            json!([{ "events": [signed(message())] }, { "events": [signed(message()), signed(edit())] }, { "events": [signed(caption())] }, { "events": [signed(teams_event()), signed(email_event())] }]),
             vec![("every result there is, one for each event in its order", BridgeAnswer::Events(events.to_vec()))],
             &["not_your_bot", "machine", "malformed"],
         ),
@@ -296,6 +296,8 @@ fn made() -> Value {
             "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
             "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
             "A caption whose file could not be brought goes with its text, `omitted` (the kind left out) and `omitted_why`. The why stands only beside `omitted`, and enters the signed bytes and the digest only where it stands.",
+            "The examples of teams (bot ..b2) and email (bot ..b3) are for the bots of those messengers. `home` stands in a contact only where the messenger proves it, and enters the signed bytes only there. `deleted` in `omitted` is an edit without content.",
+            "A messenger that sends a reply as one message names one part in `begun` for all of it: `whole_part` of the vectors.",
             "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
             "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
             "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing.",
@@ -349,13 +351,19 @@ fn the_requests_read_and_fit() {
         assert_eq!(signed::<T>(serde_json::from_value(v["said"].clone()).expect("reads")).sig, m.sig);
         m.said
     }
+    let provider = |bot: &str| match bot {
+        TEAMS_BOT => "teams",
+        EMAIL_BOT => "email",
+        _ => "telegram",
+    };
     let all = made();
     let of = |path: &str| {
         let calls = all["calls"].as_array().expect("calls");
         calls.iter().find(|c| c["path"] == path).expect("the call")["requests"].as_array().expect("a list").clone()
     };
     for v in of("/v1/bridge/contacts") {
-        reads::<Contact>(&v).check("telegram").expect("fits");
+        let c = reads::<Contact>(&v);
+        c.check(provider(&c.bot)).expect("fits");
     }
     for v in of("/v1/bridge/redemptions") {
         reads::<Redemption>(&v).check("telegram").expect("fits");
@@ -365,7 +373,8 @@ fn the_requests_read_and_fit() {
     }
     for v in of("/v1/bridge/events") {
         for e in v["events"].as_array().expect("events") {
-            reads::<Event>(e).check("telegram").expect("fits");
+            let e = reads::<Event>(e);
+            e.check(provider(&e.bot)).expect("fits");
         }
     }
 }

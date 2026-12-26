@@ -172,6 +172,7 @@ fn a_customer_is_answered() {
         reachable: true,
         name: x("Ann Example"),
         username: Some(x("ann_example")),
+        home: Some(x("firm-7")),
     };
     b.contact(t.st("a"), c).expect("kept");
     let (one, two) = (b.event(1, 1, 1, "a question"), b.event(1, 1, 2, "never mind"));
@@ -181,6 +182,12 @@ fn a_customer_is_answered() {
     let v = t.customer(Caller::Seat, 1);
     let names = v.row.external.as_ref().expect("read");
     assert_eq!((names.name.as_deref(), names.username.as_deref(), names.untrusted), (Some("Ann Example"), Some("ann_example"), true));
+    assert_eq!(names.home.as_deref(), Some("firm-7"));
+    let found = |t: &mut Town, what: &str| {
+        let ask = Command::ConsulateCustomers { bot: None, after: None, search: what.into() };
+        matches!(t.ask("a", Caller::Seat, ask), Ok(Told::ConsulateCustomers(v)) if v.rows.len() == 1)
+    };
+    assert!(found(&mut t, "FIRM-7") && !found(&mut t, "firm-8"));
     assert_eq!((v.row.open, v.row.reachable, v.row.checked.withheld), (2, Some(true), false));
     let texts: Vec<_> = v.events.iter().map(|e| e.contents[0].external.as_ref().and_then(|x| x.text.clone())).collect();
     assert_eq!(texts, [Some("a question".to_string()), Some("never mind".to_string())]);
@@ -228,6 +235,7 @@ fn a_seats_key_reads_no_unchecked_text() {
         reachable: true,
         name: x("SENTINEL"),
         username: None,
+        home: Some(x("SENTINEL")),
     };
     b.contact(t.st("a"), c).expect("kept");
     let one = b.event(1, 1, 1, "SENTINEL");
@@ -247,7 +255,7 @@ fn a_seats_key_reads_no_unchecked_text() {
         assert!(!json.contains("SENTINEL"), "{json}");
     }
     let json = serde_json::to_string(&t.customer(Caller::Window, 1)).expect("json");
-    assert_eq!(json.matches("SENTINEL").count(), 4, "{json}");
+    assert_eq!(json.matches("SENTINEL").count(), 5, "{json}");
 }
 
 /// Nothing checks what the messenger says to a part: the window alone reads it.

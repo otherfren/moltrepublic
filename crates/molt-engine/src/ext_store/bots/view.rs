@@ -129,6 +129,7 @@ impl State {
                 untrusted: true,
                 name: Some(c.name.0.clone()),
                 username: raw(c.username.clone()),
+                home: raw(c.home.clone()),
                 ..Outside::default()
             }),
             checked,
@@ -151,7 +152,7 @@ impl State {
 
     /// What this caller is not shown is not searched either.
     fn customer_found(&self, o: &Open<Bots>, r: &CustomerItem, needle: &str) -> bool {
-        let names = r.external.iter().flat_map(|x| [x.name.as_deref(), x.username.as_deref()]).flatten();
+        let names = r.external.iter().flat_map(|x| [x.name.as_deref(), x.username.as_deref(), x.home.as_deref()]).flatten();
         let mut it = names.chain([r.customer.as_str()]);
         let has = |t: &str| t.to_lowercase().contains(needle);
         // the index holds the beginning of a long one

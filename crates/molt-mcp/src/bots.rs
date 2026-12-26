@@ -74,8 +74,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "provider": { "type": "string", "description": "the messenger, default telegram" },
-                    "account": { "type": "string", "description": "its account there; telegram: the numeric bot id - never the bot token" },
+                    "provider": { "type": "string", "description": "the messenger: telegram (default), teams, email, or the word its bridge gives" },
+                    "account": { "type": "string", "description": "its account there, never a password or token. telegram: the numeric bot id; teams: <tenant id>/<app id>, lowercase; email: the mail address, lowercase" },
                     "name": { "type": "string", "description": "what the members call it, at most 64 bytes; stays in the chain" },
                     "machine": machine("the bridge that runs it")
                 },
@@ -136,7 +136,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_invite_reveal",
             command: "consulate_invite_reveal",
             scope: Scope::Seat,
-            description: "The code of an invitation this seat proposed, once its vote passed. Shown once and erased here. For telegram the link is https://t.me/<the bot's username>?start=<code>. Hand it to the one customer, post it nowhere.",
+            description: "The code of an invitation this seat proposed, once its vote passed. Shown once and erased here. For telegram the link is https://t.me/<the bot's username>?start=<code>; for any other messenger the customer sends the code to the account. Hand it to the one customer, post it nowhere.",
             schema: || json!({
                 "type": "object",
                 "properties": { "invitation": { "type": "string", "description": "the invitation id, 16 hex (consulate_bots)" } },

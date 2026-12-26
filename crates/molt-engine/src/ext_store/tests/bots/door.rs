@@ -616,7 +616,7 @@ fn a_bridge_gets_only_its_own_bots() {
 #[test]
 fn a_contact_is_the_newest() {
     let (mut t, b) = Town::served();
-    let c = |at_ms, name: &str| Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms, reachable: true, name: x(name), username: None };
+    let c = |at_ms, name: &str| Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms, reachable: true, name: x(name), username: None, home: None };
     let now = t.w.now * 1_000;
     assert_eq!(b.contact(t.st("a"), c(now, "one")), Ok(ContactResult::Stored));
     assert_eq!(b.contact(t.st("a"), c(now, "one")), Ok(ContactResult::Stored), "a repeat");
@@ -681,7 +681,7 @@ fn a_bridge_without_its_store_finds_its_customers() {
     assert_eq!(t.st("a").bridge_bots(&b.key).expect("told").republic, t.w.rid());
     let row = |t: &mut Town, name: &str| t.st(name).bridge_customers(&b.key, BOT, "").expect("told").remove(0);
     assert_eq!(row(&mut t, "a").context, None, "no contact yet");
-    let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
+    let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None, home: None };
     b.contact(t.st("a"), c).expect("kept");
     t.live(5);
     for name in ABC {
@@ -1210,7 +1210,7 @@ fn a_displaced_machines_word_is_no_duplicate() {
         t.live(3);
         let other = Bridge { machine, ..Bridge::of(&t) };
         let e = b.event(1, 1, 1, "one");
-        let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
+        let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None, home: None };
         assert_eq!(other.report(t.st("a"), &id, if same { accepted(0) } else { Step::Refused { part: 0, reason: x("no") } }), Ok(ReportResult::Stored));
         assert_eq!(other.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
         assert_eq!(other.contact(t.st("a"), c.clone()), Ok(ContactResult::Stored));

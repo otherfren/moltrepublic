@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::bridge::{customer_id, provider_id};
+use super::bridge::{customer_id, is_address, is_guid_pair, provider_id};
 use super::{
     decision_of, follows, hex_field, is_revoked, keep_newest, key_active, key_of, range, text, ConsulateOp, VoidReason,
     BYTES, OPEN, SUBMITS,
@@ -421,11 +421,13 @@ pub fn is_bot_op(payload: &Value) -> bool {
 
 pub(super) fn check_account(provider: &str, account: &str) -> Result<(), String> {
     provider_id("account", account)?;
-    // another spelling of the number would be another context
-    if provider == "telegram" && !account.parse::<u64>().is_ok_and(|n| n != 0 && n.to_string() == account) {
-        return Err("account: the numeric bot id".to_string());
+    // another spelling would be another context
+    match provider {
+        "telegram" if !account.parse::<u64>().is_ok_and(|n| n != 0 && n.to_string() == account) => Err("account: the numeric bot id".to_string()),
+        "teams" if !is_guid_pair(account) => Err("account: <tenant id>/<app id>, lowercase".to_string()),
+        "email" if !is_address(account) => Err("account: one mail address, lowercase".to_string()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn distinct<'a>(name: &str, mut all: impl Iterator<Item = &'a String>) -> Result<(), String> {

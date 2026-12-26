@@ -11,6 +11,8 @@
     "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
     "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
     "A caption whose file could not be brought goes with its text, `omitted` (the kind left out) and `omitted_why`. The why stands only beside `omitted`, and enters the signed bytes and the digest only where it stands.",
+    "The examples of teams (bot ..b2) and email (bot ..b3) are for the bots of those messengers. `home` stands in a contact only where the messenger proves it, and enters the signed bytes only there. `deleted` in `omitted` is an edit without content.",
+    "A messenger that sends a reply as one message names one part in `begun` for all of it: `whole_part` of the vectors.",
     "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
     "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
     "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing.",
@@ -187,6 +189,33 @@
             "username": null
           },
           "sig": "d0b221e8353570cc2c0f40445a00eb9b813b567e1f90e8d6a8803255f6f4198dc7fad774630921c7226bc25abedd09b7508ba29e5233e38305c392f333efff0f"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "at_ms": 1798200000123,
+            "bot": "00000000000000b2",
+            "context": "0a1b2c3d-0000-4000-8000-000000000001/0a1b2c3d-0000-4000-8000-0000000000bb",
+            "customer": "3702d92061076110",
+            "home": "0a1b2c3d-0000-4000-8000-000000000001",
+            "name": "Zoë Beispiel",
+            "reachable": true,
+            "username": "zoe@firm.example"
+          },
+          "sig": "2fbbce047da0ad8c97ea1d3b3dd79322f8f72e3745d71a8bfc1c731a773fe102609623a8d16dc8d8460a1bb22586d53f021c7f6791c71091cbc6be225f5ad307"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "at_ms": 1798200000123,
+            "bot": "00000000000000b3",
+            "context": "zoe@firm.example",
+            "customer": "8b8a67e1fdb492d1",
+            "name": "Zoë Beispiel",
+            "reachable": true,
+            "username": "zoe@firm.example"
+          },
+          "sig": "01e8c51a9ca1d0090d5ce7b296a972cdc4acbe506ddf17b611e96b5efa76ab21f8672a883cd37b1c1d3325c5fb6f4f9da42c4e6b094d33a28f542366d99c9001"
         }
       ]
     },
@@ -430,6 +459,44 @@
                 "text": "Grüße"
               },
               "sig": "63e6858da7434daa17e4d86ffb5e8d8a514061908011eae6110c073a30e7c290f6e3c178a752110f180d43f228748a7b87d98ce73e3a7dc423ab4a9779758c06"
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+              "said": {
+                "at": 1798200000,
+                "bot": "00000000000000b2",
+                "context_id": "219c226896051b2ca1b19d5978e5c606a3269107d22da57f90f6731b611598a7",
+                "customer": "3702d92061076110",
+                "edits": "02243fee88d09e5cf1bc9ed501f2ead971882a60036dcd8c6ff86f64363d0d5a",
+                "files": [],
+                "gen": 1,
+                "omitted": "deleted",
+                "provider_event": "e:1798200000123:1798200060456",
+                "reply_to": null,
+                "text": null
+              },
+              "sig": "5f4699a5c976e75f3986be65692e837af82accf7afc901125ff90e43b156fbc5fd25afacb9492c45392770488037f1d5e876360f6782264e26925c535b570a06"
+            },
+            {
+              "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+              "said": {
+                "at": 1798200000,
+                "bot": "00000000000000b3",
+                "context_id": "73b1a68dacc99361e4c69a9b10359cc51d3a8e022276a99ce7158ba4644403f9",
+                "customer": "8b8a67e1fdb492d1",
+                "edits": null,
+                "files": [],
+                "gen": 1,
+                "omitted": null,
+                "provider_event": "m:abababababababababababababababababababababababababababababababab",
+                "reply_to": null,
+                "text": "Subject: hello\n\nGrüße"
+              },
+              "sig": "6d89201d44679f675feea8a1b91bf112cc3b2f3f8782ff9ef967134e9eba590a38bcb57d62c1c3cacb6d4e24baf920861c8dbbc3246172d42abfba6b840db10b"
             }
           ]
         }

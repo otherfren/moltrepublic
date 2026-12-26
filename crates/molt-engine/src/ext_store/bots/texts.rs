@@ -38,8 +38,8 @@ pub(crate) fn of_bot(bot: &str) -> String {
 }
 
 fn name_of(c: &Contact) -> Option<String> {
-    let nothing = c.name.0.is_empty() && c.username.is_none();
-    (!nothing).then(|| customer_name_id(&c.customer, &c.name, c.username.as_ref()))
+    let nothing = c.name.0.is_empty() && c.username.is_none() && c.home.is_none();
+    (!nothing).then(|| customer_name_id(&c.customer, &c.name, c.username.as_ref(), c.home.as_ref()))
 }
 
 /// The text of a record, by its id; `None`: it has none.
@@ -246,8 +246,11 @@ impl State {
                 _ => return None,
             },
             BotRecord::Contact(c) => {
-                let username = c.said.username.as_ref().map(|u| &u.0);
-                (None, Some(ExtText(serde_json::json!({ "name": c.said.name.0, "username": username }).to_string())))
+                let mut json = serde_json::json!({ "name": c.said.name.0, "username": c.said.username.as_ref().map(|u| &u.0) });
+                if let Some(home) = &c.said.home {
+                    json["home"] = home.0.clone().into();
+                }
+                (None, Some(ExtText(json.to_string())))
             }
             _ => return None,
         };

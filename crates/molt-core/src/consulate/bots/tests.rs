@@ -173,6 +173,23 @@ fn samples() -> Vec<Value> {
 }
 
 /// The payloads members sign, as text.
+/// The account of Teams or email has one spelling; of others any id goes.
+#[test]
+fn an_account_has_one_spelling() {
+    let id = "0a1b2c3d-0000-4000-8000-000000000001";
+    for (provider, account, ok) in [
+        ("teams", format!("{id}/{id}"), true),
+        ("teams", format!("{id}/{}", id.to_uppercase()), false),
+        ("teams", id.to_string(), false),
+        ("email", "help@dao.example".to_string(), true),
+        ("email", "Help@dao.example".to_string(), false),
+        ("email", "help".to_string(), false),
+        ("other", "Help".to_string(), true),
+    ] {
+        assert_eq!(check_account(provider, &account).is_ok(), ok, "{provider} {account}");
+    }
+}
+
 #[test]
 fn payload_bytes_are_pinned() {
     let z = |n: usize| "0".repeat(n);

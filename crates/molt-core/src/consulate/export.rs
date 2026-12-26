@@ -13,10 +13,13 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::bots::{check_account, ImportState, CUSTOMERS_MAX};
-use super::bridge::{check_context, put_len, put_u64, NAME_MAX, USERNAME_MAX};
+use super::bridge::{check_context, put_len, put_u64, NAME_MAX};
 use super::hex_field;
 use crate::ext_store::{put_all, sha256_hex, tagged, ExtText};
 use crate::put_bytes;
+
+/// The longest username in the file, bytes; it comes from Telegram.
+const USERNAME_MAX: usize = 64;
 
 /// The format's name and the digest's tag.
 pub const FORMAT: &str = "molt-customer-export-v1";

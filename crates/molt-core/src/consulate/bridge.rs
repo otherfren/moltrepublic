@@ -15,6 +15,7 @@
 //! redemption = L("molt-bridge-redemption-v1") L(rid) L(bot) L(op) L(invite) L(code) L(context) L(le32 gen)
 //! contact    = L("molt-bridge-contact-v1") L(rid) L(bot) L(customer) L(context) L(le64 at_ms) L(reachable)
 //!              L(name) L(username or "")
+//!              and only where the messenger says one: L("home") L(home)
 //! event      = L("molt-bridge-event-v1") L(rid) L(bot) L(customer) L(context id) L(le32 gen) L(provider event)
 //!              L(le64 at) L(edits or "") L(target) L(names or "") L(text or "") L(omitted or "")
 //!              L(le32 files) files * (L(name) L(mime) L(le64 size) L(sha256))
@@ -25,6 +26,7 @@
 //!     body of 3 refused    = L(le32 part) L(reason)
 //!     body of 4 uncertain  = L(le32 part) L(reason)
 //!     5 done, 6 cancelled, 7 expired, 8 customer_left: no body
+//! whole part = SHA-256(L("molt-bridge-whole-part-v1") L(text or "") L(le32 files) files * L(sha256))
 //! ```
 //!
 //! `L(x)` is `le32(len) ‖ x`, numbers included. Ids, hashes, keys and the
@@ -47,22 +49,30 @@ use crate::ext_store::{put_all, sha256_hex, tagged, ExtFile, ExtText};
 use crate::put_bytes;
 
 /// The longest context, provider event id and provider reference, bytes.
-pub const PROVIDER_ID_MAX: usize = 128;
+pub const PROVIDER_ID_MAX: usize = 256;
 /// The longest name of a customer, bytes.
 pub const NAME_MAX: usize = 1_024;
-/// The longest username, bytes.
-pub const USERNAME_MAX: usize = 64;
+/// The longest username, bytes: a mail address fits.
+pub const USERNAME_MAX: usize = 320;
+/// The longest [`Contact::home`], bytes.
+pub const HOME_MAX: usize = 128;
+/// The longest mail address, bytes.
+const ADDRESS_MAX: usize = 254;
 /// The longest text of an event, bytes.
 pub const TEXT_MAX: usize = 65_536;
 /// The longest reason why a part failed, and the longest name and type of a
 /// file, bytes.
 pub const REASON_MAX: usize = 256;
 /// What an event can say of a content it leaves out; `other` for the rest.
-pub const OMITTED: [&str; 24] = [
-    "animation", "audio", "checklist", "contact", "dice", "document", "game", "giveaway", "giveaway_winners", "invoice",
+/// [`DELETED`] stands alone.
+pub const OMITTED: [&str; 26] = [
+    "animation", "audio", "card", "checklist", "contact", "deleted", "dice", "document", "game", "giveaway", "giveaway_winners", "invoice",
     "live_photo", "location", "other", "paid_media", "photo", "poll", "rich_message", "sticker", "story", "venue", "video",
     "video_note", "voice", "widget",
 ];
+/// An edit that says the customer deleted the message; what they wrote before
+/// stays.
+pub const DELETED: &str = "deleted";
 /// Why the bridge left it out: over a limit, not at the messenger any more,
 /// not taken by the messenger or the DAO.
 pub const OMITTED_WHY: [&str; 3] = ["too_large", "gone", "refused"];
@@ -128,6 +138,17 @@ pub fn code_hash(code: &[u8; 32]) -> String {
     hex::encode(Sha256::digest(code))
 }
 
+/// The digest of a part that is a whole reply, for a messenger that sends text
+/// and files as one message.
+#[must_use]
+pub fn whole_part(text: Option<&str>, files: &[&str]) -> String {
+    let mut out = tagged("molt-bridge-whole-part-v1");
+    put_bytes(&mut out, text.unwrap_or("").as_bytes());
+    put_len(&mut out, files.len());
+    put_all(&mut out, files);
+    sha256_hex(&out)
+}
+
 /// A code somebody sent to the bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,8 +184,12 @@ pub struct Contact {
     pub reachable: bool,
     /// First and last name; may be empty.
     pub name: ExtText,
-    /// Without `@`.
+    /// Without `@` in front; a mail address or a sign-in name too.
     pub username: Option<ExtText>,
+    /// The organisation they belong to, as the messenger proves it. Teams: the
+    /// tenant id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<ExtText>,
 }
 
 /// What a customer answered to, as the messenger says.
@@ -196,7 +221,9 @@ pub struct Event {
     /// The customer's generation.
     pub gen: u32,
     /// The messenger's id of it. Telegram: `m:<message id>`,
-    /// `e:<message id>:<edit date>:<update id>`.
+    /// `e:<message id>:<edit date>:<update id>`. Teams: `m:<message id>`,
+    /// `e:<message id>:<time of the edit, ms>`. Email: `m:<64 hex>`, a hash of
+    /// the mail.
     pub provider_event: String,
     /// The messenger's time of it, unix seconds; never the bridge's own.
     pub at: u64,
@@ -221,7 +248,9 @@ pub struct Event {
 pub enum Step {
     /// The parts are cut; fixed for good.
     Begun {
-        /// SHA-256 of each part: of the text's UTF-8 bytes, or of the file's.
+        /// SHA-256 of each part: of the text's UTF-8 bytes, or of the file's. A
+        /// messenger that sends a reply as one message names one part for all
+        /// of it, files included: [`whole_part`].
         parts: Vec<String>,
     },
     /// The messenger took a part.
@@ -285,14 +314,28 @@ pub(super) fn provider_id(name: &str, v: &str) -> Result<(), String> {
     Err(format!("{name}: printable ASCII only"))
 }
 
-/// A chat id: of Telegram the one spelling of the number, as another would
-/// be another context.
+/// `<GUID>/<GUID>`, lowercase.
+pub(super) fn is_guid_pair(v: &str) -> bool {
+    let hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let guid = |v: &str| v.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && v.split('-').all(hex);
+    v.split_once('/').is_some_and(|(a, b)| guid(a) && guid(b))
+}
+
+/// A mail address in its one spelling.
+pub(super) fn is_address(v: &str) -> bool {
+    let plain = v.len() <= ADDRESS_MAX && v.bytes().all(|b| b.is_ascii_graphic() && !b.is_ascii_uppercase());
+    plain && v.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
+}
+
+/// A chat id in its one spelling, as another would be another context.
 pub(super) fn check_context(provider: &str, v: &str) -> Result<(), String> {
     provider_id("context", v)?;
-    if provider == "telegram" && !v.parse::<i64>().is_ok_and(|n| n != 0 && n.to_string() == v) {
-        return Err("context: a plain decimal".to_string());
+    match provider {
+        "telegram" if !v.parse::<i64>().is_ok_and(|n| n != 0 && n.to_string() == v) => Err("context: a plain decimal".to_string()),
+        "teams" if !is_guid_pair(v) => Err("context: <tenant id>/<user object id>, lowercase".to_string()),
+        "email" if !is_address(v) => Err("context: one mail address, lowercase".to_string()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 impl Redemption {
@@ -339,7 +382,13 @@ impl Contact {
         hex_field("customer", &self.customer, 16)?;
         check_context(provider, &self.context.0)?;
         long("name", &self.name.0, 0, NAME_MAX)?;
-        self.username.as_ref().map_or(Ok(()), |u| long("username", &u.0, 1, USERNAME_MAX))
+        self.username.as_ref().map_or(Ok(()), |u| long("username", &u.0, 1, USERNAME_MAX))?;
+        let Some(home) = &self.home else { return Ok(()) };
+        long("home", &home.0, 1, HOME_MAX)?;
+        if home.0.bytes().all(|b| b == b' ' || b.is_ascii_graphic()) {
+            return Ok(());
+        }
+        Err("home: printable ASCII only".to_string())
     }
 
     /// What the machine key signs.
@@ -350,19 +399,31 @@ impl Contact {
         put_u64(&mut out, self.at_ms);
         put_bytes(&mut out, &[u8::from(self.reachable)]);
         put_all(&mut out, &[&self.name.0, self.username.as_ref().map_or("", |u| &u.0)]);
+        if let Some(home) = &self.home {
+            put_all(&mut out, &["home", &home.0]);
+        }
         out
     }
 }
 
-/// What an edit's `edits` names: Telegram's `e:<message id>:...` edits
-/// `m:<message id>`. `Err`: no event id of Telegram's.
-fn telegram_edits(provider_event: &str) -> Result<Option<String>, String> {
-    let number = |v: &str| v.parse::<u32>().is_ok_and(|n| n != 0 && n.to_string() == v);
+/// The message `provider_event` edits, `None` where it is one itself or the
+/// messenger has no rule here. `Err`: no event id of this messenger's.
+fn first_version(provider: &str, provider_event: &str) -> Result<Option<Option<String>>, String> {
+    let small = |v: &str| v.parse::<u32>().is_ok_and(|n| n != 0 && n.to_string() == v);
+    let number = |v: &str| v.parse::<u64>().is_ok_and(|n| n != 0 && n.to_string() == v);
     let parts: Vec<&str> = provider_event.split(':').collect();
-    match parts.as_slice() {
-        ["m", id] if number(id) => Ok(None),
-        ["e", id, date, update] if number(id) && number(date) && number(update) => Ok(Some(format!("m:{id}"))),
-        _ => Err("provider_event: m:<message> or e:<message>:<date>:<update>".to_string()),
+    let edit = |id: &str| Ok(Some(Some(format!("m:{id}"))));
+    let wrong = |form: &str| Err(format!("provider_event: {form}"));
+    match (provider, parts.as_slice()) {
+        ("telegram", ["m", id]) if small(id) => Ok(Some(None)),
+        ("telegram", ["e", id, date, update]) if small(id) && small(date) && small(update) => edit(id),
+        ("telegram", _) => wrong("m:<message> or e:<message>:<date>:<update>"),
+        ("teams", ["m", id]) if number(id) => Ok(Some(None)),
+        ("teams", ["e", id, time]) if number(id) && number(time) => edit(id),
+        ("teams", _) => wrong("m:<message> or e:<message>:<time>"),
+        ("email", ["m", hash]) if hex_field("", hash, 64).is_ok() => Ok(Some(None)),
+        ("email", _) => wrong("m:<64 hex>"),
+        _ => Ok(None),
     }
 }
 
@@ -383,8 +444,7 @@ impl Event {
         }
         provider_id("provider_event", &self.provider_event)?;
         self.edits.as_ref().map_or(Ok(()), |e| hex_field("edits", e, 64))?;
-        if provider == "telegram" {
-            let first = telegram_edits(&self.provider_event)?;
+        if let Some(first) = first_version(provider, &self.provider_event)? {
             if self.edits != first.map(|m| event_id(&self.bot, &self.context_id, self.gen, &m)) {
                 return Err("edits: the first version of the message".to_string());
             }
@@ -397,6 +457,9 @@ impl Event {
         self.text.as_ref().map_or(Ok(()), |t| long("text", &t.0, 1, TEXT_MAX))?;
         if self.omitted.as_ref().is_some_and(|o| !OMITTED.contains(&o.as_str())) {
             return Err("omitted: unknown word".to_string());
+        }
+        if self.omitted.as_deref() == Some(DELETED) && (self.edits.is_none() || self.text.is_some() || !self.files.is_empty() || self.omitted_why.is_some()) {
+            return Err("omitted: deleted is an edit without content".to_string());
         }
         if self.omitted_why.as_ref().is_some_and(|w| self.omitted.is_none() || !OMITTED_WHY.contains(&w.as_str())) {
             return Err("omitted_why: unknown word, or nothing omitted".to_string());

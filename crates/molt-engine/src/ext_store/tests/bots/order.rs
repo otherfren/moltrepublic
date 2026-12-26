@@ -285,7 +285,7 @@ impl Play {
                     let at_ms = self.t.w.now * 1_000 + i;
                     let customer = customer_id(SECOND, &second_chat(i));
                     let c = molt_core::consulate::bridge::Contact {
-                        bot: SECOND.into(), customer, context: x("1"), at_ms, reachable: true, name: x("one"), username: None,
+                        bot: SECOND.into(), customer, context: x("1"), at_ms, reachable: true, name: x("one"), username: None, home: None,
                     };
                     let c = BotRecord::Contact(self.t.by(&self.t.machine, c));
                     self.tell(&c);

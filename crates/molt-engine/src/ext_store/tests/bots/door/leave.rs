@@ -398,7 +398,7 @@ fn what_the_chain_does_not_have_is_not_told() {
     let two = t.takes_over();
     let e = two.event(1, 1, 1, "one");
     two.events(t.st("a"), vec![e.clone()]).expect("told");
-    let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
+    let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None, home: None };
     two.contact(t.st("a"), c).expect("told");
     t.live(5);
     let id = t.decided(1, "hello", &[&e.id()]);

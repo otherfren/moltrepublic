@@ -328,7 +328,7 @@ impl Town {
     }
 
     fn contact(&self, n: u64, at_ms: u64, name: &str) -> BotRecord {
-        let c = Contact { bot: BOT.into(), customer: person(n), context: x(&n.to_string()), at_ms, reachable: true, name: x(name), username: None };
+        let c = Contact { bot: BOT.into(), customer: person(n), context: x(&n.to_string()), at_ms, reachable: true, name: x(name), username: None, home: None };
         BotRecord::Contact(self.by(&self.machine, c))
     }
 

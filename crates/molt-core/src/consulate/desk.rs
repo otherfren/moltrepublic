@@ -85,6 +85,9 @@ pub struct Outside {
     /// Their name there, without `@`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// The organisation they belong to, as the messenger proves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     /// What they wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

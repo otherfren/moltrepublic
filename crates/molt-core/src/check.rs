@@ -158,10 +158,11 @@ pub fn partner_words_id(pk: &str, name: &str, desc: &str, relays: &[String]) -> 
 /// Names what a customer of a bot calls itself: the same names keep their
 /// verdict when the bridge reports them again.
 #[must_use]
-pub fn customer_name_id(customer: &str, name: &ExtText, username: Option<&ExtText>) -> String {
+pub fn customer_name_id(customer: &str, name: &ExtText, username: Option<&ExtText>, home: Option<&ExtText>) -> String {
     let mut out = tagged("molt-check-customer-name-v1");
     put_all(&mut out, &[customer, &name.0]);
     username.iter().for_each(|u| put_all(&mut out, &[&u.0]));
+    home.iter().for_each(|h| put_all(&mut out, &["home", &h.0]));
     sha256_hex(&out)
 }
 
@@ -253,8 +254,14 @@ mod tests {
             want.extend_from_slice(&u32::try_from(f.len()).expect("short").to_le_bytes());
             want.extend_from_slice(f.as_bytes());
         }
-        assert_eq!(customer_name_id("ab", &x("n"), Some(&x("u"))), sha256_hex(&want));
-        assert_ne!(customer_name_id("ab", &x("nu"), None), customer_name_id("ab", &x("n"), Some(&x("u"))));
+        assert_eq!(customer_name_id("ab", &x("n"), Some(&x("u")), None), sha256_hex(&want));
+        assert_ne!(customer_name_id("ab", &x("nu"), None, None), customer_name_id("ab", &x("n"), Some(&x("u")), None));
+        for f in ["home", "h"] {
+            want.extend_from_slice(&u32::try_from(f.len()).expect("short").to_le_bytes());
+            want.extend_from_slice(f.as_bytes());
+        }
+        assert_eq!(customer_name_id("ab", &x("n"), Some(&x("u")), Some(&x("h"))), sha256_hex(&want));
+        assert_ne!(customer_name_id("ab", &x("n"), Some(&x("h")), None), customer_name_id("ab", &x("n"), None, Some(&x("h"))));
     }
 
     #[test]
