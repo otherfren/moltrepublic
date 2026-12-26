@@ -222,6 +222,9 @@ impl Envelope {
     }
 }
 
+mod enclosure;
+pub use enclosure::{Enclosure, Range, MAX_ABILITIES, MAX_LOGO, MAX_PIECES, MAX_RANGES};
+
 /// A partner's inbox key of one epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxPublic {
