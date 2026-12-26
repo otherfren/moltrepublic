@@ -506,6 +506,8 @@ fn main() -> anyhow::Result<()> {
     }
     // Flush any pending (debounced) config write and release the config lock.
     rt.block_on(config_store.shutdown());
+    // a plain drop waits for the read on stdin, which may never end
+    rt.shutdown_timeout(std::time::Duration::from_secs(5));
     result
 }
 

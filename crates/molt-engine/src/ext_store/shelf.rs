@@ -599,6 +599,11 @@ where
         std::mem::take(&mut self.refiled)
     }
 
+    /// The roots with files.
+    pub(super) fn with_files(&self) -> impl Iterator<Item = &Hash> {
+        self.filed.iter()
+    }
+
     pub(crate) fn has_files(&self) -> bool {
         !self.filed.is_empty()
     }

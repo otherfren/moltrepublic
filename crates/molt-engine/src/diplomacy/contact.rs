@@ -195,7 +195,7 @@ pub(super) fn refused(r: DiplomacyRefusal) -> MoltError {
 }
 
 impl State {
-    pub(super) fn not_put(&self, e: NotPut, refusal: DiplomacyRefusal) -> MoltError {
+    pub(crate) fn not_put(&self, e: NotPut, refusal: DiplomacyRefusal) -> MoltError {
         refused(match e {
             NotPut::Refused(_) => refusal,
             NotPut::Full(_) => DiplomacyRefusal::Full,

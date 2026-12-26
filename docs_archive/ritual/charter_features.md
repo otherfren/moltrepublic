@@ -215,6 +215,21 @@ surface lands (the established stepwise-UI modus; never fake, always badged).
   an agenda); once every seat joined, the charter step shows them
   read-only with one Propose & Seal. The UI term is now "social
   contract" / "Gesellschaftsvertrag"; wire and API names keep `charter`.*
+  *Amended 2026-12-26 (user decision): one table for the founding, the
+  signed charter, Organization and the dialog behind its pencil
+  (`FeatureTable`, `parts.slint`): name, status (`active`, `off`, `in a
+  vote`, `not possible`, `update available`, `paused`, `needs the Vault`),
+  purpose with the reason, action. "Work in progress" stands in the status,
+  not in the name. The Vault has ONE row: on without `vault-rotation` it
+  reads `update available` and offers that vote, or says what it waits for.
+  The two keys cannot share a vote, the fold wants the Vault on before.*
+  *Amended 2026-12-26 (user decision): the Consulate stands indented under
+  the Vault. While `status.vault_enable` is `offer`, `cmd_propose` refuses a
+  new `consulate` without `vault` on or in the same vote ("needs the
+  Vault"); ticking it ticks the Vault, unticking the Vault takes it back.
+  Where no Vault is possible it goes without and its row says why. A rule on
+  proposing only: `fold_one` and `verify_chain` take either, and a Consulate
+  enabled without the Vault stays. Diplomacy stands alone.*
 - **Ratification card:** between agenda and the confirm/decline buttons, the
   five rows with their on/off state — the member sees the whole selection it
   signs, not only the enabled part. Read-only.

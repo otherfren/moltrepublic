@@ -1334,10 +1334,23 @@ impl MlsMember {
         }
     }
 
-    /// Whether a merged re-key waits to be taken.
+    /// Whether the newest commit merged here re-keyed `seat`.
+    #[must_use]
+    pub fn newest_rekeyed(&self, seat: &str) -> bool {
+        self.prior.as_ref().is_some_and(|slot| slot.3.iter().any(|s| s == seat))
+    }
+
+    /// Whether a merged re-key, or an own one's loss, waits to be taken.
     #[must_use]
     pub fn rekeys_pending(&self) -> bool {
-        !self.rekeyed.is_empty() || !self.rewound.is_empty()
+        !self.rekeyed.is_empty() || !self.rewound.is_empty() || !self.lost_own.is_empty()
+    }
+
+    /// `false`: another commit took the epoch `commit` was made at. Only the
+    /// newest contest is known; anything older reads as standing.
+    #[must_use]
+    pub fn commit_stands(&self, commit: &[u8]) -> bool {
+        self.prior.as_ref().map_or(true, |slot| Some(slot.0) != wire_epoch(commit) || slot.2.digest == commit_digest(commit))
     }
 
     /// Grows with every call that may move the ratchet: a persist is owed

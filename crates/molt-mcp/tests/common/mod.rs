@@ -180,3 +180,15 @@ pub async fn size_limit(a: &WalletHandle, b: &WalletHandle, bytes: u32) {
     .await;
     approve(b, "settings").await;
 }
+
+/// File `sha256` of the released answer `id`.
+pub async fn download(port: u16, key: &str, id: &str, sha256: &str) -> Vec<u8> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
+    let head = format!("GET /v1/answers/{id}/files/{sha256} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\n\r\n");
+    s.write_all(head.as_bytes()).await.expect("write");
+    let mut all = Vec::new();
+    s.read_to_end(&mut all).await.expect("read");
+    assert!(all.starts_with(b"HTTP/1.1 200"), "{:?}", String::from_utf8_lossy(&all[..all.len().min(300)]));
+    let at = all.windows(4).position(|w| w == b"\r\n\r\n").expect("a head");
+    all.split_off(at + 4)
+}

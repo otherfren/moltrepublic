@@ -33,7 +33,7 @@ fn limits(what: &str, required: bool) -> Value {
 }
 
 /// An optional typed argument; a malformed one is refused at the call.
-fn opt<T>(args: &Value, name: &str, read: fn(Value) -> serde_json::Result<T>) -> Result<Option<T>, String> {
+pub(crate) fn opt<T>(args: &Value, name: &str, read: fn(Value) -> serde_json::Result<T>) -> Result<Option<T>, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         // serde's text can quote the value
@@ -46,8 +46,20 @@ fn key_only() -> Value {
 }
 
 const REQUEST: &str = "the request id, 64 hex (consulate_list)";
-const TEXT: &str = "the text part; text and json together at most 65536 bytes, one of them is required";
+const TEXT: &str = "the text part; text and json together at most 65536 bytes; one of text, json and files is required";
 const JSON: &str = "the JSON part, as a string holding JSON";
+
+pub(crate) fn files() -> Value {
+    json!({
+        "type": "array", "maxItems": 8,
+        "description": "what external_file_add gave as `file`, unchanged, within the hour. The vote counts only on seats that hold them",
+        "items": {
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "mime": { "type": "string" }, "size": { "type": "integer" }, "sha256": { "type": "string" } },
+            "required": ["name", "mime", "size", "sha256"]
+        }
+    })
+}
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
@@ -113,7 +125,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                     "request": { "type": "string", "description": REQUEST },
                     "role": { "type": "string", "enum": ["answer", "approach"], "description": "default answer; an approach stays inside the DAO" },
                     "text": { "type": "string", "description": TEXT },
-                    "json": { "type": "string", "description": JSON }
+                    "json": { "type": "string", "description": JSON },
+                    "files": files()
                 },
                 "required": ["request"]
             }),
@@ -122,6 +135,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 role: opt::<Role>(args, "role", from_value)?.unwrap_or(Role::Answer),
                 text: opt_str_arg(args, "text")?,
                 json: opt_str_arg(args, "json")?,
+                files: opt(args, "files", from_value)?.unwrap_or_default(),
             }),
         },
         ToolDef {
@@ -147,7 +161,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                     "key": { "type": "string", "description": KEY },
                     "about": { "type": "string", "description": "the request of this key it follows up" },
                     "text": { "type": "string", "description": TEXT },
-                    "json": { "type": "string", "description": JSON }
+                    "json": { "type": "string", "description": JSON },
+                    "files": files()
                 },
                 "required": ["key"]
             }),
@@ -156,6 +171,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 about: opt_str_arg(args, "about")?,
                 text: opt_str_arg(args, "text")?,
                 json: opt_str_arg(args, "json")?,
+                files: opt(args, "files", from_value)?.unwrap_or_default(),
             }),
         },
         ToolDef {
@@ -234,7 +250,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_key_reveal",
             command: "consulate_key_reveal",
             scope: Scope::Seat,
-            description: "The new secret of a key this seat proposed, once its vote passed. Shown once and erased here; a lost one is renewed. Hand it to the client, post it nowhere.",
+            description: "The new secret of a key this seat proposed, once its vote passed. Shown once and erased here; a lost one is renewed. Hand it to the client, post it nowhere. To keep it in the Vault, where one is on: vault_seal with kind \"key\" and name \"API key <name> · <first 12 of the key id>\"; that is a vote of its own, and whoever reads it can act as this client.",
             schema: key_only,
             build: |args| Ok(Command::ConsulateKeyReveal { key: str_arg(args, "key")? }),
         },
@@ -342,6 +358,8 @@ mod tests {
             state: molt_core::ext_store::FileState::Here,
             held: 1,
             secs_left: None,
+            check: None,
+            check_id: None,
         };
         let row = ItemRow {
             id: "a".into(),
@@ -409,6 +427,7 @@ mod tests {
             ("consulate_list", json!({ "search": mark })),
             ("consulate_answer", json!({ "request": "a", "text": mark, "json": mark })),
             ("consulate_send", json!({ "key": "a", "text": mark, "json": mark })),
+            ("external_file_add", json!({ "store": "consulate", "to": "a", "path": format!("/tmp/{mark}.pdf"), "name": mark })),
             ("chat_send", json!({ "body": mark, "channel": thread })),
             ("chat_send", json!({ "body": mark, "channel": { "kind": "patch", "id": 1 } })),
             ("share_file", json!({ "path": format!("/tmp/{mark}.pdf"), "channel": thread })),
@@ -420,6 +439,31 @@ mod tests {
             let l = line(tool, args.clone(), ack.clone());
             assert!(!l.contains("zebra") && l.contains(crate::call_log::REDACTED), "{tool} {l}");
         }
+        // what does not build loses every value: these do
+        let (id, sha) = ("a".repeat(64), "b".repeat(64));
+        let files = json!([{ "name": mark, "mime": "text/plain", "size": 1, "sha256": sha }]);
+        for (tool, args, field) in [
+            ("consulate_send", json!({ "key": "0123456789abcdef", "text": "a word", "files": files }), "files"),
+            ("consulate_answer", json!({ "request": id, "role": "answer", "text": "a word", "files": files }), "files"),
+            ("diplomacy_message", json!({ "peer": "a", "text": "a word", "files": files }), "files"),
+            ("external_file_add", json!({ "store": "consulate", "to": "0123456789abcdef", "path": format!("/tmp/{mark}.pdf"), "name": mark, "mime": mark }), "path"),
+            ("external_file_save", json!({ "store": "consulate", "id": id, "sha256": sha, "dest": format!("/tmp/{mark}.pdf") }), "dest"),
+        ] {
+            let def = crate::tools().into_iter().find(|t| t.name == tool).expect("a tool");
+            assert!((def.build)(&args).is_ok(), "{tool}: {:?}", (def.build)(&args).err());
+            let l = line(tool, args, ack.clone());
+            let e: Value = serde_json::from_str(&l).expect("json");
+            let kept: Value = serde_json::from_str(e["args"].as_str().expect("args")).expect("json");
+            assert_eq!(kept[field], crate::call_log::REDACTED, "{tool} {l}");
+            assert!(!l.contains("zebra"), "{tool} {l}");
+        }
+        for (tool, args) in [
+            ("consulate_send", json!({ "key": "a", "files": [{ "name": mark }] })),
+            ("external_file_save", json!({ "store": "consulate", "id": "a", "sha256": "b", "dest": format!("/tmp/{mark}.pdf") })),
+        ] {
+            let l = line(tool, args, ack.clone());
+            assert!(!l.contains("zebra") && l.contains("[omitted]"), "malformed: {tool} {l}");
+        }
         let group = line("chat_send", json!({ "body": "a word to all" }), ack);
         assert!(group.contains("a word to all"), "{group}");
         for (tool, reply) in [
@@ -430,6 +474,8 @@ mod tests {
             ("read_uploads", json!({ "reply": "uploads", "uploads": [{ "id": "x", "name": mark, "checksum": "a", "download": { "path": format!("/tmp/{mark}") } }] })),
             ("resolve_upload", json!({ "reply": "upload_resolved", "upload": { "name": mark, "checksum": "a" }, "local": { "kind": "own" } })),
             ("list_proposals", json!({ "reply": "proposals", "proposals": [{ "id": 1, "payload": { "op": "persist", "name": mark, "checksum": "a" } }] })),
+            ("external_file_add", json!({ "reply": "external_file", "file": { "name": mark, "size": 1 } })),
+            ("external_file_save", json!({ "reply": "external_file_saved", "path": format!("/tmp/{mark}"), "bytes": 1 })),
             ("wiki_get", json!({ "reply": "wiki_page", "files": [{ "hex": "a", "name": mark, "state": "remote" }] })),
         ] {
             let l = line(tool, json!({}), reply);
@@ -465,6 +511,8 @@ mod tests {
             ("consulate_list", json!({ "pge": 1 })),
             ("consulate_answer", json!({ "request": "a", "role": "both" })),
             ("consulate_answer", json!({ "request": "a", "json": { "a": 1 } })),
+            ("consulate_answer", json!({ "request": "a", "files": ["a.pdf"] })),
+            ("consulate_send", json!({ "key": "a", "files": [{ "name": "a" }] })),
         ] {
             assert!(build(name, args.clone()).is_err(), "{name} {args}");
         }

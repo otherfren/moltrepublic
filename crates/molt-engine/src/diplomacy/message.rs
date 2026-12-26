@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::check::CheckState;
 use molt_core::diplomacy::{
-    CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
+    CancelMessage, Contact, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
     OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
 };
 use molt_core::ext_store::{files_digest, files_ok, DipContent, DipRecord, ExtFile, ExtText, FileView, CONTENT_MAX};
@@ -25,7 +25,8 @@ use super::group::{Decided, Party};
 use super::waits::wait;
 use crate::consulate::client::{parts, Parts};
 use crate::ext_store::consulate::preview;
-use crate::ext_store::files::whole_bytes;
+use crate::check::verdict::FILE_NOT_PASSED;
+use crate::ext_store::files::{whole_bytes, BlobAt};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -87,30 +88,12 @@ impl State {
         (!here).then_some(DiplomacyRefusal::FilesAwaited)
     }
 
-    /// [`molt_core::Command::DiplomacyMessage`].
-    pub(crate) fn cmd_diplomacy_message(
-        &mut self,
-        peer: String,
-        text: Option<ExtText>,
-        json: Option<ExtText>,
-        reply_to: Option<&str>,
-    ) -> Result<Reply, MoltError> {
-        self.dip_message_with(peer, text, json, Vec::new(), reply_to)
-    }
-
-    /// The same with files that came in by `ext_file_begin(peer, true, ..)`.
-    pub(crate) fn dip_message_with(
-        &mut self,
-        peer: String,
-        text: Option<ExtText>,
-        json: Option<ExtText>,
-        files: Vec<ExtFile>,
-        reply_to: Option<&str>,
-    ) -> Result<Reply, MoltError> {
+    /// The partner `peer`, if a message can go to it now.
+    fn dip_addressee(&self, peer: &str) -> Result<(&Open<Diplomacy>, Contact), MoltError> {
         self.dip_ready_key()?;
         let o = self.dip_store()?;
         let g = self.dip_group();
-        let c = match g.peer(&peer) {
+        let c = match g.peer(peer) {
             Some(Party::Live(_, c)) => c,
             Some(Party::Ended(_)) => return Err(void(VoidReason::Separated)),
             None => return Err(void(VoidReason::UnknownContact)),
@@ -124,6 +107,54 @@ impl State {
         if !self.dip_link(o, c).active {
             return Err(refused(DiplomacyRefusal::NotActive));
         }
+        Ok((o, c.clone()))
+    }
+
+    /// Whether files can go to `peer`.
+    pub(crate) fn takes_message_files(&self, peer: &str) -> Result<(), MoltError> {
+        let (o, c) = self.dip_addressee(peer)?;
+        if self.dip_takes_files(o, &c, self.presence_now()) { Ok(()) } else { Err(refused(DiplomacyRefusal::PartnerTakesNoFiles)) }
+    }
+
+    /// File `sha256` of message `id`, if this caller may have it.
+    pub(crate) fn message_file(&self, id: &str, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
+        self.dip_require()?;
+        let o = self.dip.ext.open.as_ref().ok_or(refused(DiplomacyRefusal::StoreBehind))?;
+        let (root, open) = (hash_of(id), self.dip_open_votes());
+        let row = || self.dip_inbox_row(o, &root).or_else(|| self.dip_outbox_row(o, &root, &open));
+        let row = Some(hex::encode(root)).filter(|h| h == id).and_then(|_| row()).ok_or_else(|| void(VoidReason::UnknownMessage))?;
+        if row.precheck.withheld {
+            return Err(MoltError::Check(FILE_NOT_PASSED));
+        }
+        if !self.dip_shows(o, &root, &open) {
+            return Err(refused(DiplomacyRefusal::NoContent));
+        }
+        self.file_of(o, &root, |r| matches!(r, DipRecord::Content(_) | DipRecord::Inbound(_)), sha256)
+    }
+
+    /// [`molt_core::Command::DiplomacyMessage`] without files.
+    #[cfg(test)]
+    pub(crate) fn cmd_diplomacy_message(
+        &mut self,
+        peer: String,
+        text: Option<ExtText>,
+        json: Option<ExtText>,
+        reply_to: Option<&str>,
+    ) -> Result<Reply, MoltError> {
+        self.dip_message_with(peer, text, json, Vec::new(), reply_to)
+    }
+
+    /// [`molt_core::Command::DiplomacyMessage`].
+    pub(crate) fn dip_message_with(
+        &mut self,
+        peer: String,
+        text: Option<ExtText>,
+        json: Option<ExtText>,
+        files: Vec<ExtFile>,
+        reply_to: Option<&str>,
+    ) -> Result<Reply, MoltError> {
+        let (o, c) = self.dip_addressee(&peer)?;
+        let g = self.dip_group();
         let open = g.messages.iter().filter(|d| d.message.peer == peer && !d.cancelled && !is_delivered(o, &d.message.id));
         if open.count() >= UNDELIVERED_MAX {
             return Err(refused(DiplomacyRefusal::Undelivered));
@@ -141,10 +172,10 @@ impl State {
             })?
         };
         files_ok(&files, [&text, &json].into_iter().flatten().map(|t| t.0.len()).sum()).map_err(malformed)?;
-        if !files.is_empty() && !self.dip_takes_files(o, c, self.presence_now()) {
+        if !files.is_empty() && !self.dip_takes_files(o, &c, self.presence_now()) {
             return Err(refused(DiplomacyRefusal::PartnerTakesNoFiles));
         }
-        let limit = self.dip_agreed(o, c);
+        let limit = self.dip_agreed(o, &c);
         if whole_bytes(text.as_ref(), json.as_ref(), &files) > u64::from(limit) {
             return Err(refused(DiplomacyRefusal::OverLimit(limit)));
         }
@@ -257,7 +288,7 @@ impl State {
         if precheck.withheld {
             blank(&mut external);
         }
-        let files = self.dip_files(o, e, precheck.withheld);
+        let files = self.dip_files(o, e, precheck.withheld, self.dip_is_checked(party));
         Some(MessageView {
             id: hex::encode(root),
             peer: party.contact().peer.clone(),
@@ -277,9 +308,8 @@ impl State {
         })
     }
 
-    fn dip_files(&self, o: &Open<Diplomacy>, e: &Entry, withheld: bool) -> Vec<FileView> {
-        let named = |ours| !withheld && (ours || self.reads_file_names());
-        e.records().flat_map(|h| o.file_views(e, &h.rec, named)).collect()
+    fn dip_files(&self, o: &Open<Diplomacy>, e: &Entry, withheld: bool, open: bool) -> Vec<FileView> {
+        e.records().flat_map(|h| self.files_shown(o, e, &h.rec, withheld, open)).collect()
     }
 
     /// The text of `root` is the one voted on, and no other vote names it.
@@ -333,7 +363,7 @@ impl State {
             waits,
             text,
             json,
-            files: self.dip_files(o, o.shelf.root(root)?, precheck.withheld || !self.dip_shows(o, root, open)),
+            files: self.dip_files(o, o.shelf.root(root)?, precheck.withheld || !self.dip_shows(o, root, open), true),
             external: None,
             precheck,
         })

@@ -1246,3 +1246,70 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     on(BEN[i], |st| st.chain.diplomacy_ready_override = Some(true)).await;
     common::eventually("all of it after a restart", 60, || on(BEN[i], move |st| whole(st) > sent && logo_here(st))).await;
 }
+
+/// A member's file, from the disk of one DAO to the disk of the other, with
+/// the commands alone; the logo beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_adds_a_file_and_the_partner_saves_it() {
+    use base64::Engine as _;
+    use molt_core::diplomacy::Folder;
+    use molt_core::ext_store::{sha256_hex, Book, ExtText};
+    const ADA: [&str; 3] = ["fadd-ada", "fadd-ann", "fadd-ali"];
+    const BEN: [&str; 3] = ["fadd-ben", "fadd-bea", "fadd-bob"];
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_daos(tmp.path(), &ADA, &BEN).await;
+    for s in ADA.iter().chain(&BEN) {
+        on(s, |st| {
+            st.chain.diplomacy_ready_override = Some(true);
+            st.dao.ahead = 400;
+        })
+        .await;
+    }
+    let image = crate::image_fit::tests::noisy(64, 64, image::ImageFormat::Png);
+    let image = json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(&image) });
+    a[0].execute(Command::Propose { surface: molt_core::Surface::Organization, payload: image }).await.expect("put up");
+    common::approve_op(&a[1], "set_image").await;
+    a[0].execute(Command::DiplomacyProfile { name: "Ada".into(), desc: String::new(), logo: Some(true) }).await.expect("put up");
+    common::approve_op(&a[1], "profile").await;
+
+    let bytes: Vec<u8> = (0..60_000u32).map(|i| i.to_le_bytes()[usize::from(i % 3 == 0)]).collect();
+    let (from, to) = (tmp.path().join("plan.txt"), tmp.path().join("saved.txt"));
+    std::fs::write(&from, &bytes).expect("written");
+    let peer = contacts(&a[0]).await.contacts[0].peer.clone();
+    // refused until the partner said that it takes files
+    let start = tokio::time::Instant::now();
+    let file = loop {
+        let add = Command::ExternalFileAdd { store: Book::Diplomacy, to: peer.clone(), path: from.to_string_lossy().into_owned(), name: None, mime: None };
+        match a[0].execute(add).await {
+            Ok(Reply::ExternalFile { file }) => break file,
+            other => assert!(start.elapsed().as_secs() < 300, "{other:?}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    };
+    assert_eq!((file.name.0.as_str(), file.size, &file.sha256), ("plan.txt", 60_000, &sha256_hex(&bytes)));
+    let message = Command::DiplomacyMessage { peer, text: Some(ExtText("see".into())), json: None, files: vec![file.clone()], reply_to: None };
+    a[0].execute(message).await.expect("put up");
+    common::eventually("the file at the second voice", 180, || async { on(ADA[1], whole).await >= 1 }).await;
+    common::approve_op(&a[1], "message").await;
+
+    let list = || Command::DiplomacyList { folder: Folder::Inbox, peer: None, search: String::new(), oldest_first: false, around: None, page: 0 };
+    for (w, name) in b.iter().zip(&BEN) {
+        let start = tokio::time::Instant::now();
+        loop {
+            let Reply::DiplomacyList(v) = w.execute(list()).await.expect("a list") else { panic!("no list") };
+            if let Some(row) = v.rows.first() {
+                assert_eq!(row.files.iter().map(|f| f.sha256.as_str()).collect::<Vec<_>>(), [file.sha256.as_str()]);
+                let dest = Some(to.to_string_lossy().into_owned());
+                let save = Command::ExternalFileSave { store: Book::Diplomacy, id: row.id.clone(), version: None, sha256: file.sha256.clone(), dest };
+                if let Ok(Reply::ExternalFileSaved { path, bytes: n }) = w.execute(save).await {
+                    assert_eq!((std::fs::read(&path).expect("saved") == bytes, n), (true, 60_000), "{name}");
+                    std::fs::remove_file(path).expect("removed");
+                    break;
+                }
+            }
+            assert!(start.elapsed().as_secs() < 420, "nothing to save at {name}");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        common::eventually("the logo", 420, || on(name, logo_here)).await;
+    }
+}

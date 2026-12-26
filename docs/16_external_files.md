@@ -1,6 +1,6 @@
 # Files in Consulate and Diplomacy, and the DAO logo
 
-**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F4 are built ("As built" at the end); F5 and F6 are not.** Open entries "Files" of
+**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F5 are built ("As built" at the end); F6 is not.** Open entries "Files" of
 [Consulate](11_consulate_remainder.md) and "Files", "logo" of
 [Diplomacy](12_diplomacy_remainder.md).
 
@@ -50,6 +50,9 @@ external blob server is ruled out as in `file_transfer_nostr.md` §1.
      rights. It holds for this seat, this file, and is logged with who did it. The read-only and the checker
      key cannot release.
    The refusal names both ways. The verdict is bound to the file's hash.
+   A member who switches the check off opens files like texts, rejected ones too.
+   While a file is rejected, agents do not get what members wrote about its request or message either, until
+   it is released or passes a new check.
 
 ## Between the seats (one DAO)
 
@@ -142,8 +145,7 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
 
 | | | Needs |
 |---|---|---|
-| F5 | member tools and pre-check of names | S9 |
-| F6 | window: attach, progress, preview, save, logo | F4, F5 |
+| F6 | window: attach, progress, preview, save, release of a file, logo | |
 
 F6: the published window state (`ui_state_shown`, `engine/check.rs`) must withhold file names from
 agents as it does texts.
@@ -181,7 +183,7 @@ over the test relay, one seat late, one restarted.
 - **Door** (`engine/consulate/files.rs`, `mcp/external/files.rs`). `WalletHandle::consulate_call` gives an
   `Upload` or a `Download` beside the answer, both plain channels of bytes. An upload is bound to the key and
   to nothing else, so a bridge's events can name it like a request does.
-- **Names** from outside are not in a view while the check is on, except in the window.
+- **Names** and contents before the check: [pre-check](../docs_archive/consulate/consulate.md#pre-check).
 
 ## As built (F4)
 
@@ -213,6 +215,14 @@ over the test relay, one seat late, one restarted.
   records, or two texts would be signed in turn. One that is out stays while the profile shows it. `logo_waits` in
   `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files (F6).
 
+## As built (F5)
+
+- `external_file_add`, `external_file_save` and `files` in `consulate_answer`, `consulate_send` and `diplomacy_message`,
+  one pair for both stores (`engine/ext_store/member_files.rs`). Copies run off the actor and end like a client's upload.
+- A text file for the checker (256 KiB at most) is read on the actor when it is handed out, one a turn.
+- A member's file is opened off the actor and copied from what was opened.
+- Saving deletes nothing in the member's folder.
+
 For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 
 | Function | For |
@@ -224,8 +234,8 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | `ext_file_at(store, root, record, sha256)` | a whole file, to open off the actor; who may have it is the caller's to decide |
 | `ext_files_unready()` | the seats that cannot take files |
 | `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
-| `dip_message_with(peer, text, json, files, reply_to)` | a message with files, staged under the partner with `ours`; F5 |
-| `dip_takes_files(store, contact, now)` | whether that partner's builds take files; F5 |
+| `dip_message_with(peer, text, json, files, reply_to)` | a message with files, staged under the partner with `ours` |
+| `dip_takes_files(store, contact, now)` | whether that partner's builds take files |
 | `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor; F6 |
 | `dip_logo_unfit()` | our image fits no card; F6 |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |

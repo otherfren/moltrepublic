@@ -509,6 +509,58 @@ fn owed(root: &std::path::Path, ws: &str) -> Vec<molt_core::PendingRekeyWelcome>
     molt_storage::peek_transport_state(&dir).map(|t| t.rekey_welcomes).unwrap_or_default()
 }
 
+/// One restore whose re-key is made and held on its coordinator.
+struct Held<'a> {
+    by: &'a WalletHandle,
+    /// The coordinator's name.
+    name: String,
+    seat: &'static str,
+    phrase: String,
+    link: String,
+    /// The new device's anchor.
+    to: String,
+    dev: WalletHandle,
+    commit: Vec<u8>,
+}
+
+/// One restore after the other, each re-key held on its coordinator: both
+/// commit at one epoch. The one whose digest loses comes first.
+async fn crossed<'a>(r: &'a Republic, root: &std::path::Path, url: &str) -> [Held<'a>; 2] {
+    let first = &r.s[0];
+    let lead = status(first).await.member;
+    for w in r.survivors() {
+        w.__hold_restore_seals(true);
+    }
+    let mut runs = Vec::new();
+    for (i, by) in [&r.s[1], &r.s[2]].into_iter().enumerate() {
+        let (seat, phrase) = (r.lost[i], r.phrases[i].clone());
+        let name = status(by).await.member;
+        let ws = common::read_session(by).await.workspaces[0].id.clone();
+        first.__hold_restore_seals(true);
+        let link = mint(by, seat).await;
+        let to = run_anchor(&link, &phrase);
+        let dev = new_device(root, seat, url).await;
+        dev.execute(Command::RecoverStart { link: link.clone(), phrase: phrase.clone(), relays: Vec::new() })
+            .await
+            .expect("recover start");
+        common::eventually("the card signed at the first seat", STEP_SECS, || async {
+            card_signed(first, seat, &[&name, &lead]).await
+        })
+        .await;
+        WalletHandle::__hold_rekey_delivery(&to, true);
+        molt_net::group_runtime::__hold_outbox(&name, true);
+        first.__hold_restore_seals(false);
+        let root = root.join(&name);
+        common::eventually("the re-key made", STEP_SECS, || async { owed(&root, &ws).len() == 1 }).await;
+        let commit = owed(&root, &ws)[0].commit.clone();
+        runs.push(Held { by, name, seat, phrase, link, to, dev, commit });
+    }
+    let epoch = molt_net::mls::wire_epoch(&runs[0].commit);
+    assert_eq!(epoch, molt_net::mls::wire_epoch(&runs[1].commit), "both re-keys at one epoch");
+    runs.sort_by_key(|run| std::cmp::Reverse(molt_net::commit_digest(&run.commit)));
+    runs.try_into().unwrap_or_else(|_| panic!("two runs"))
+}
+
 /// Case 5: two coordinators re-key at one epoch; the digest rule rolls one
 /// back after its device joined, which strands that device on a dead
 /// epoch. Its coordinator says so; a new run on the same link takes the
@@ -520,55 +572,26 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
     let tmp = tempfile::tempdir().expect("tmp");
     let r = found(tmp.path(), &url, OWN, Gate::Seam).await;
     let (ace, fay, gus) = (&r.s[0], &r.s[1], &r.s[2]);
-    for w in [ace, fay, gus] {
-        w.__hold_restore_seals(true);
-    }
-    // one restore after the other, each re-key held on its coordinator:
-    // both commit at one epoch
-    let mut runs = Vec::new();
-    for (by, phrase) in [(fay, &r.phrases[0]), (gus, &r.phrases[1])] {
-        let m = if std::ptr::eq(by, fay) { "hal" } else { "ivy" };
-        let name = status(by).await.member;
-        let ws = common::read_session(by).await.workspaces[0].id.clone();
-        ace.__hold_restore_seals(true);
-        let link = mint(by, m).await;
-        let to = run_anchor(&link, phrase);
-        let dev = new_device(tmp.path(), m, &url).await;
-        dev.execute(Command::RecoverStart { link: link.clone(), phrase: phrase.clone(), relays: Vec::new() })
-            .await
-            .expect("recover start");
-        common::eventually("the card signed at ace", STEP_SECS, || async { card_signed(ace, m, &[&name, "ace"]).await }).await;
-        WalletHandle::__hold_rekey_delivery(&to, true);
-        molt_net::group_runtime::__hold_outbox(&name, true);
-        ace.__hold_restore_seals(false);
-        let root = tmp.path().join(&name);
-        common::eventually("the re-key made", STEP_SECS, || async { owed(&root, &ws).len() == 1 }).await;
-        let commit = owed(&root, &ws)[0].commit.clone();
-        runs.push((by, m, name, link, to, dev, commit));
-    }
-    let epoch = molt_net::mls::wire_epoch(&runs[0].6);
-    assert_eq!(epoch, molt_net::mls::wire_epoch(&runs[1].6), "both re-keys at one epoch");
-    // the higher digest loses: its device joins first, then the winner lands
-    runs.sort_by_key(|run| std::cmp::Reverse(molt_net::commit_digest(&run.6)));
-    let [lost, won]: [_; 2] = runs.try_into().unwrap_or_else(|_| panic!("two runs"));
-    let (coord, m, phrase) = (lost.0, lost.1, if lost.1 == "hal" { r.phrases[0].clone() } else { r.phrases[1].clone() });
+    let [lost, won] = crossed(&r, tmp.path(), &url).await;
+    // the loser's device joins first, then the winner lands
+    let (coord, m, phrase) = (lost.by, lost.seat, lost.phrase.clone());
     // the winner hears nothing (its contest would echo its commit)
-    let (loser, winner) = (lost.0, won.0);
+    let (loser, winner) = (lost.by, won.by);
     winner.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
-    WalletHandle::__hold_rekey_delivery(&lost.4, false);
-    opened(&lost.5, "the losing re-key's device").await;
+    WalletHandle::__hold_rekey_delivery(&lost.to, false);
+    opened(&lost.dev, "the losing re-key's device").await;
     // its coordinator hears it at the new epoch, which spends the link
-    lost.5
+    lost.dev
         .execute(Command::Chat { body: "here".to_string(), quote: None, channel: molt_core::ChannelRef::default() })
         .await
         .expect("chat");
     common::eventually("the device heard", STEP_SECS, || async { chat_bodies(coord).await.iter().any(|b| b == "here") }).await;
-    for name in [&lost.2, &won.2] {
+    for name in [&lost.name, &won.name] {
         molt_net::group_runtime::__hold_outbox(name, false);
     }
-    WalletHandle::__hold_rekey_delivery(&won.4, false);
+    WalletHandle::__hold_rekey_delivery(&won.to, false);
     winner.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
-    opened(&won.5, "the winning re-key's device").await;
+    opened(&won.dev, "the winning re-key's device").await;
     // the held outbox ends with its runtime; a new one reads the hold anew
     loser.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
     loser.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
@@ -588,25 +611,25 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
     }
     // the stranded device says so itself: its frames go unacked while the
     // group's stay unreadable
-    for w in [&lost.5, ace] {
+    for w in [&lost.dev, ace] {
         w.execute(Command::Chat { body: "anyone".to_string(), quote: None, channel: molt_core::ChannelRef::default() })
             .await
             .expect("chat");
     }
-    common::eventually("the stranded device reports it", STEP_SECS, || async { status(&lost.5).await.mls_behind }).await;
+    common::eventually("the stranded device reports it", STEP_SECS, || async { status(&lost.dev).await.mls_behind }).await;
     let lost_at = restored_at(ace, m).await;
 
     // the operator restarts the restore on the device, same link
     let t0 = Instant::now();
-    lost.5.execute(Command::ClearNotice).await.expect("clear");
-    lost.5.execute(Command::RecoverStart { link: lost.3.clone(), phrase, relays: Vec::new() }).await.expect("the same link again");
+    lost.dev.execute(Command::ClearNotice).await.expect("clear");
+    lost.dev.execute(Command::RecoverStart { link: lost.link.clone(), phrase, relays: Vec::new() }).await.expect("the same link again");
     wait_for_secs(coord, "the take-over", STEP_SECS, |s| s.notice == format!("restore-superseded:{m}")).await;
-    let s = wait_for_secs(&lost.5, "the device rejoined", STEP_SECS, |s| {
+    let s = wait_for_secs(&lost.dev, "the device rejoined", STEP_SECS, |s| {
         s.notice.starts_with("recovered:") || s.notice.starts_with("recover-failed:")
     })
     .await;
     assert_eq!(s.notice, format!("recovered:{m}"));
-    let back = if m == "hal" { [&lost.5, &won.5] } else { [&won.5, &lost.5] };
+    let back = if m == "hal" { [&lost.dev, &won.dev] } else { [&won.dev, &lost.dev] };
     assert_level("rekey-lost", t0, back, &r).await;
     assert_eq!(restored_at(ace, m).await, lost_at, "no new block");
     let mut nodes = r.survivors();
@@ -665,4 +688,39 @@ async fn a_device_welcomed_past_another_seats_rekey_keeps_no_flag() {
         dov.execute(Command::Propose { surface: Surface::Organization, payload: payload.clone() }).await.is_ok()
     })
     .await;
+}
+
+const CROSS: Names = Names { order: ["una", "vic", "wes", "xia", "tom"], lost: ["wes", "xia"] };
+
+/// Case 7: the same crossing, but the winner lands while the loser still
+/// holds its Welcome. The loser re-keys the same request again: both
+/// devices join, nobody runs a link twice and nothing is reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rekey_that_lost_in_its_hold_restores_its_device_by_itself() {
+    trace();
+    let (_relay, url) = relay().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let r = found(tmp.path(), &url, CROSS, Gate::Seam).await;
+    let [lost, won] = crossed(&r, tmp.path(), &url).await;
+    let t0 = Instant::now();
+    for run in [&lost, &won] {
+        molt_net::group_runtime::__hold_outbox(&run.name, false);
+        WalletHandle::__hold_rekey_delivery(&run.to, false);
+        // the held outbox ends with its runtime; a new one reads the hold anew
+        run.by.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
+        run.by.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
+    }
+    for w in r.survivors() {
+        w.__hold_restore_seals(false);
+    }
+    opened(&won.dev, "the winning re-key's device").await;
+    opened(&lost.dev, "the losing re-key's device").await;
+    let back = if lost.seat == r.lost[0] { [&lost.dev, &won.dev] } else { [&won.dev, &lost.dev] };
+    assert_level("lost-in-hold", t0, back, &r).await;
+    for w in r.survivors() {
+        let notice = common::read_session(w).await.notice;
+        assert!(!notice.starts_with("restore-rekey-lost:"), "{notice}");
+        let s = status(w).await;
+        assert!(!s.mls_behind && !s.seats.iter().any(|x| x.restore_unfinished), "{}: {:?}", s.member, s.seats);
+    }
 }

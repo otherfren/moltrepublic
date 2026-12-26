@@ -237,6 +237,18 @@ fn a_feature_diff_never_shows_a_removal_and_renders_labels() {
 }
 
 #[test]
+fn open_feature_votes_name_what_they_add() {
+    let vote = |state: &str, op: &str, value: &str| -> ProposalView {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "surface": "organization", "payload": { "op": op, "value": value }, "approvals": 1, "threshold": 2, "state": state
+        }))
+        .expect("card")
+    };
+    let open = [vote("proposed", "set_features", "memory vault consulate"), vote("proposed", "set_name", "wallet"), vote("applied", "set_features", "quests")];
+    assert_eq!(crate::surfaces::feature_votes(&open, &["memory".to_string()]), ["consulate", "vault"]);
+}
+
+#[test]
 fn relay_pool_diff_marks_added_removed_kept() {
     let rows = relay_pool_diff("wss://a wss://b", "wss://b wss://c");
     assert_eq!(

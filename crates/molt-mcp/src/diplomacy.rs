@@ -8,6 +8,7 @@ use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::Command;
 use serde_json::{from_value, json, Value};
 
+use crate::consulate::{files, opt};
 use crate::{str_arg, Scope, ToolDef};
 
 fn nothing() -> Value {
@@ -137,12 +138,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "diplomacy_message",
             command: "diplomacy_message",
             scope: Scope::Seat,
-            description: "Propose a message to a partner DAO. The whole DAO speaks: it goes out once the members decided and the block is final or stood for ten minutes. `text` or `json`, 64 KiB together. Refused for a contact that is not `active` or `verify_again`. The text of a rejected proposal is gone.",
+            description: "Propose a message to a partner DAO. The whole DAO speaks: it goes out once the members decided and the block is final or stood for ten minutes. `text`, `json` or `files`; text and json 64 KiB together, all of it within the partner's limit. Refused for a contact that is not `active` or `verify_again`. The text of a rejected proposal is gone.",
             schema: || json!({
                 "type": "object",
                 "properties": { "peer": { "type": "string", "description": "`peer` of a contact (diplomacy_contacts)" },
                     "text": { "type": "string" },
                     "json": { "description": "any JSON value" },
+                    "files": files(),
                     "reply_to": { "type": "string", "description": "`id` of the message it answers" } },
                 "required": ["peer"]
             }),
@@ -150,6 +152,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 peer: str_arg(args, "peer")?,
                 text: opt_str(args, "text")?.map(ExtText),
                 json: args.get("json").filter(|v| !v.is_null()).map(|v| ExtText(v.to_string())),
+                files: opt(args, "files", from_value)?.unwrap_or_default(),
                 reply_to: opt_str(args, "reply_to")?,
             }),
         },
@@ -405,7 +408,7 @@ mod tests {
         let message = || MessageView {
             id: t(), peer: t(), state: MessageState::Received, at: 1, by: Some(t()), reply_to: Some(t()), answered: true, other_reply: true,
             unconfirmed_since: Some(1), waits: vec![wait()], text: Some(ExtText(t())), json: Some(ExtText(t())),
-            files: vec![FileView { name: Some(ExtText(t())), mime: Some(ExtText(t())), size: 1, sha256: t(), state: FileState::Here, held: 1, secs_left: Some(1) }],
+            files: vec![FileView { name: Some(ExtText(t())), mime: Some(ExtText(t())), size: 1, sha256: t(), state: FileState::Here, held: 1, secs_left: Some(1), check: None, check_id: None }],
             external: Some(OutsideText { untrusted: true, text: Some(ExtText(t())), json: Some(ExtText(t())) }), precheck: checked(),
         };
         let others = || OtherRelays { count: 1, urls: vec![t()], untrusted: true };
@@ -455,7 +458,8 @@ mod tests {
         let full = json!({
             "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "relays": ["a"], "rev": 1, "desc": "a", "logo": true, "value": "off", "reason": "first", "confirm": true,
             "peer": "a", "text": "a", "json": "a", "reply_to": "a", "bytes": 5_000, "id": "a", "history": "keep", "folder": "inbox", "search": "a",
-            "oldest_first": true, "around": "a", "page": 0,
+            "oldest_first": true, "around": "a", "page": 0, "logo": true,
+            "files": [{ "name": "a", "mime": "a", "size": 1, "sha256": "a" }],
         });
         for t in tools() {
             let schema = (t.schema)();

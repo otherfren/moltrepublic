@@ -309,6 +309,9 @@ pub struct VersionView {
     /// The client has confirmed it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fetched: bool,
+    /// Its parts are left out: they may quote what the check did not pass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
 }
 
 impl fmt::Debug for VersionView {

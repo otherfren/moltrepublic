@@ -156,21 +156,35 @@ struct Landing {
 }
 
 /// Resolve `dest` for `name`, create its directory and name the `.part`
-/// file - the first half of every landing (queue plane, relay plane,
-/// local copy).
+/// file - the first half of a fetch's landing (queue plane, relay plane,
+/// local copy); what a killed fetch left there goes.
 fn prepare_landing(dest: &DestSpec, name: &str, id_hex: &str) -> Result<Landing, String> {
+    let landing = landing_at(dest, name, id_hex)?;
+    sweep_stale_spills(&landing.resolved.dir);
+    Ok(landing)
+}
+
+fn landing_at(dest: &DestSpec, name: &str, id_hex: &str) -> Result<Landing, String> {
     let resolved = dest.resolve(name);
     std::fs::create_dir_all(&resolved.dir)
         .map_err(|e| format!("creating {}: {e}", resolved.dir.display()))?;
-    sweep_stale_spills(&resolved.dir);
-    let part = resolved.dir.join(format!(".molt-download-{id_hex}.part"));
+    let part = resolved.dir.join(format!("{PART_PREFIX}{id_hex}{PART_SUFFIX}"));
     Ok(Landing { resolved, part })
 }
+
+const PART_PREFIX: &str = ".molt-download-";
+const PART_SUFFIX: &str = ".part";
 
 /// Where a v2 fetch spills manifest-chunk candidates: beside its `.part`,
 /// literally `<part>.mspill`.
 fn spill_path_for(part: &Path) -> PathBuf {
     PathBuf::from(format!("{}.mspill", part.display()))
+}
+
+/// Whether [`spill_path_for`] makes this name for a share: its id is 32 hex.
+fn is_our_spill(name: &str) -> bool {
+    let id = name.strip_prefix(PART_PREFIX).and_then(|n| n.strip_suffix(".mspill")?.strip_suffix(PART_SUFFIX));
+    id.is_some_and(|id| id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// A spill a killed fetch left behind is garbage after a day (a live
@@ -183,19 +197,10 @@ fn sweep_stale_spills(dir: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        let is_spill = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(".mspill"));
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > STALE_SPILL_AGE);
-        if is_spill && old {
-            let _ = std::fs::remove_file(&path);
+        let ours = entry.file_name().to_str().is_some_and(is_our_spill);
+        let old = |m: std::fs::Metadata| m.is_file() && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_SPILL_AGE);
+        if ours && entry.metadata().is_ok_and(old) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
@@ -216,6 +221,28 @@ fn finish_landing(landing: &Landing) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&landing.part);
         format!("moving into place: {e}")
     })
+}
+
+/// Has `write` fill a new file for `dest`; it is there whole or not at all.
+/// Blocking - call it off the runtime.
+pub(crate) fn land(
+    dest: &DestSpec,
+    name: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<u64>,
+) -> Result<(PathBuf, u64), String> {
+    let id = crate::chat::mint_message_id().map_err(|e| e.to_string())?;
+    let landing = landing_at(dest, name, &id.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&landing.part)
+        .map_err(|e| format!("creating: {e}"))?;
+    let wrote = write(&mut file).and_then(|n| file.sync_all().map(|()| n));
+    let bytes = wrote.map_err(|e| {
+        let _ = std::fs::remove_file(&landing.part);
+        format!("writing: {e}")
+    })?;
+    Ok((finish_landing(&landing)?, bytes))
 }
 
 /// Move `part` to the first free collision variant of `dir/name`. The
@@ -2013,19 +2040,53 @@ mod tests {
         let _sink = test_sink(&landing.part);
         assert!(!spill.exists(), "a retry drops the stale spill");
 
-        let orphan = tmp.path().join(".molt-download-bb.part.mspill");
-        std::fs::write(&orphan, b"orphan").expect("write orphan");
-        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
-        std::fs::File::options()
-            .write(true)
-            .open(&orphan)
-            .and_then(|f| f.set_modified(old))
-            .expect("age the orphan");
-        let fresh = tmp.path().join(".molt-download-cc.part.mspill");
+        let ours = |id: &str| tmp.path().join(format!(".molt-download-{}.part.mspill", id.repeat(16)));
+        let orphan = ours("bb");
+        day_old(&orphan);
+        let fresh = ours("cc");
         std::fs::write(&fresh, b"live").expect("write fresh");
         let _ = prepare_landing(&dest, "other.bin", "dd").expect("landing");
         assert!(!orphan.exists(), "a day-old spill is swept");
         assert!(fresh.exists(), "a fresh spill belongs to a live fetch");
+    }
+
+    fn day_old(path: &Path) {
+        std::fs::write(path, b"old").expect("write");
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+        std::fs::File::options().write(true).open(path).and_then(|f| f.set_modified(old)).expect("age it");
+    }
+
+    /// The folder is the member's: only what a fetch here names itself is swept.
+    #[test]
+    fn a_landing_leaves_every_other_file_of_the_folder() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dest = DestSpec { explicit: None, default_dir: tmp.path().display().to_string() };
+        let hex = "ab".repeat(16);
+        let names = [
+            "archive.mspill".to_string(),
+            ".mspill".to_string(),
+            format!("{hex}.part.mspill"),
+            ".molt-download-notes.part.mspill".to_string(),
+            format!(".molt-download-{}.part.mspill", hex.to_uppercase()),
+            format!(".molt-download-{hex}.mspill"),
+            format!(".molt-download-{hex}.part"),
+        ];
+        let theirs = names.map(|n| tmp.path().join(n));
+        theirs.iter().for_each(|p| day_old(p));
+        let _ = prepare_landing(&dest, "other.bin", "dd").expect("landing");
+        let left: Vec<bool> = theirs.iter().map(|p| p.exists()).collect();
+        assert_eq!(left, [true; 7]);
+    }
+
+    /// One that never leaves a spill sweeps not even those.
+    #[test]
+    fn saving_a_file_sweeps_nothing() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dest = DestSpec { explicit: None, default_dir: tmp.path().display().to_string() };
+        let spill = tmp.path().join(format!(".molt-download-{}.part.mspill", "ab".repeat(16)));
+        day_old(&spill);
+        land(&dest, "n.txt", |to| std::io::Write::write_all(to, b"x").map(|()| 1)).expect("saved");
+        assert!(spill.exists());
     }
 
     /// The landing file is never pre-sized: a size claim allocates nothing

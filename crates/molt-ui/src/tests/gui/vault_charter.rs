@@ -27,6 +27,18 @@ fn checks_in(scope: &Handle, label: &str) -> Vec<Handle> {
         .collect()
 }
 
+/// The feature table's row `name` inside `scope`.
+fn line_in(scope: &Handle, name: &str) -> Option<Handle> {
+    let want = name.to_string();
+    let all = scope.query_descendants().match_type_name("FeatureLine").find_all();
+    all.into_iter().find(|l| l.accessible_label().is_some_and(|n| n.as_str() == want))
+}
+
+/// What the row's status column says.
+fn status(line: &Handle) -> String {
+    line.accessible_description().map(|d| d.to_string()).unwrap_or_default()
+}
+
 fn window_root(ui: &AppWindow) -> Handle {
     i_slint_backend_testing::ElementRoot::root_element(ui)
 }
@@ -72,9 +84,13 @@ fn the_vault_box_is_disabled_outside_2_to_n_minus_2() {
         let few = s.get_feat_vault_members().to_string();
         let before = crate::actions::ritual::charter_features(&ui).contains(&"vault".to_string());
         assert_eq!(before, allowed, "{m}-of-{n}: ticked by default iff allowed");
-        click(&ui, &wizard_vault_box(&ui));
+        let boxes = checks_in(&window_root(&ui), &s.get_feat_vault());
+        assert_eq!(boxes.len(), usize::from(allowed), "{m}-of-{n}: a box only where there is a choice");
+        if let Some(b) = boxes.first() {
+            click(&ui, b);
+        }
         let after = crate::actions::ritual::charter_features(&ui).contains(&"vault".to_string());
-        assert!(!after, "{m}-of-{n}: a click unticks an allowed box, a disabled one stays off");
+        assert!(!after, "{m}-of-{n}: a click unticks it");
         let shown = |t: &str| Handle::find_by_accessible_label(&ui, t).next().is_some();
         assert_eq!(shown(&low), !allowed && m < 2, "{m}-of-{n}: the low line");
         assert_eq!(shown(&few), !allowed && m >= 2 && n < 5, "{m}-of-{n}: the seats line");
@@ -82,19 +98,19 @@ fn the_vault_box_is_disabled_outside_2_to_n_minus_2() {
     }
 }
 
-/// The reason sits on the vault box's own line, not below the grid.
+/// The reason sits in the vault's own row, not below the table.
 #[test]
 fn the_vault_reason_sits_beside_the_box() {
     i_slint_backend_testing::init_no_event_loop();
     let (ui, _shown) = setup_form(4, 5);
     let high = ui.global::<Strings>().get_feat_vault_high().to_string();
     let reason = Handle::find_by_accessible_label(&ui, &high).next().expect("reason shown");
-    let check = wizard_vault_box(&ui);
-    let (cy, ch) = (check.absolute_position().y, check.size().height);
-    let (ry, rh) = (reason.absolute_position().y, reason.size().height);
-    let mid = ry + rh / 2.0;
-    assert!(mid > cy && mid < cy + ch, "reason centre {mid} within the box row {cy}..{}", cy + ch);
-    assert!(reason.absolute_position().x > check.absolute_position().x, "right of the box");
+    let row = line_in(&window_root(&ui), "Vault").expect("the row");
+    assert_eq!(status(&row), "not possible");
+    let (top, low) = (row.absolute_position().y, row.absolute_position().y + row.size().height);
+    let at = reason.absolute_position();
+    assert!(at.y >= top && at.y + reason.size().height <= low + 1.0, "{} in {top}..{low}", at.y);
+    assert!(at.x > row.absolute_position().x + 20.0, "indented or right of the name");
 }
 
 /// Where the bounds allow it the vault is ticked; elsewhere it never
@@ -153,28 +169,31 @@ fn the_charter_echo_shows_the_vault() {
         .next()
         .expect("the charter fold renders its CharterView");
     let label = ui.global::<Strings>().get_feat_vault().to_string();
-    let vault = checks_in(&view, &label);
-    assert_eq!(vault.len(), 1, "the echo has one vault row");
-    assert!(has_text(&vault[0], "✓"), "the founder echo shows the proposed vault");
+    assert_eq!(status(&line_in(&view, &label).expect("the vault's row")), "active", "the proposed vault");
+    assert_eq!(status(&line_in(&view, "Robo-Scrum").expect("the board's row")), "off");
+    assert!(view.query_descendants().match_type_name("AppCheck").find_all().is_empty(), "nothing to choose here");
 }
 
-/// No founding ratifies the Consulate: its row says so and takes no click.
+/// No founding ratifies them: their rows say so and offer no box.
 #[test]
-fn the_founding_table_names_the_consulate_but_never_picks_it() {
+fn the_founding_table_names_what_a_later_vote_enables() {
     i_slint_backend_testing::init_no_event_loop();
     let (ui, _shown) = setup_form(3, 5);
     let s = ui.global::<Strings>();
-    let boxes = |ui: &AppWindow| checks_in(&window_root(ui), &ui.global::<Strings>().get_feat_consulate());
-    assert!(boxes(&ui).is_empty(), "not before the build offers it");
+    let names = [s.get_feat_consulate(), s.get_feat_diplomacy()];
+    assert!(names.iter().all(|n| line_in(&window_root(&ui), n).is_none()), "not before the build offers it");
     ui.global::<crate::Consulate>().set_offered(true);
+    ui.global::<crate::Diplomacy>().set_offered(true);
     settle();
-    let row = boxes(&ui);
-    assert_eq!(row.len(), 1);
-    assert!(has_text(&window_root(&ui), &s.get_feat_d_consulate()), "how it is enabled");
     let before = crate::actions::ritual::charter_features(&ui);
-    click(&ui, &row[0]);
-    settle();
-    assert!(!has_text(&boxes(&ui)[0], "✓"), "the box stays empty");
+    for name in names {
+        let row = line_in(&window_root(&ui), &name).expect("the row");
+        assert_eq!(status(&row), "off", "{name}");
+        assert!(has_text(&row, &s.get_feat_later()), "{name}: how it is enabled");
+        assert!(row.query_descendants().match_type_name("AppCheck").find_all().is_empty(), "{name}");
+        click(&ui, &row);
+        settle();
+    }
     assert_eq!(crate::actions::ritual::charter_features(&ui), before);
 }
 
@@ -241,8 +260,7 @@ fn the_org_modal_names_why_the_vault_is_locked() {
         let s = ui.global::<Strings>();
         let dlg = modal(&ui);
         assert!(
-            checks_in(&dlg, &format!("{}{}", s.get_feat_vault(), s.get_feat_wip())).is_empty()
-                && checks_in(&dlg, &format!("{}{}{}", s.get_feat_vault(), s.get_feat_wip(), s.get_feat_mock())).is_empty(),
+            checks_in(&dlg, &s.get_feat_vault()).is_empty(),
             "no vault checkbox in the dialog"
         );
         let why = match enable {
@@ -261,7 +279,7 @@ fn the_org_modal_names_why_the_vault_is_locked() {
 #[test]
 fn the_org_modal_offers_the_vault_when_it_can_be_enabled() {
     let (ui, _shown, got) = org_modal(OFFER);
-    let vault = format!("{}{}", ui.global::<Strings>().get_feat_vault(), ui.global::<Strings>().get_feat_wip());
+    let vault = ui.global::<Strings>().get_feat_vault();
     let mut boxes = checks_in(&modal(&ui), &vault);
     assert_eq!(boxes.len(), 1, "one vault box");
     click(&ui, &boxes.remove(0));
@@ -306,7 +324,7 @@ fn an_enabled_consulate_rides_every_feature_vote() {
 #[test]
 fn the_org_modal_votes_the_consulate_in_once_the_build_offers_it() {
     let (ui, _shown, got) = org_modal(ON);
-    let name = format!("{}{}", ui.global::<Strings>().get_feat_consulate(), ui.global::<Strings>().get_feat_wip());
+    let name = ui.global::<Strings>().get_feat_consulate();
     assert!(checks_in(&modal(&ui), &name).is_empty(), "not before");
     ui.global::<crate::Consulate>().set_offered(true);
     settle();
@@ -332,49 +350,33 @@ fn a_ticked_board_reaches_create_propose() {
     );
 }
 
-/// The setup form's features are a table: chat and file sharing locked
-/// on, every row with a status - active for the finished ones, in
-/// progress for the unfinished, inactive where the bounds rule it out.
+/// Every row has its status; what is unfinished says so there, not in its
+/// name, and the columns hold where a row has no box.
 #[test]
 fn the_feature_table_states_each_rows_status() {
     i_slint_backend_testing::init_no_event_loop();
-    let count = |ui: &AppWindow, t: &str| Handle::find_by_accessible_label(ui, t).count();
-    let (ui, _shown) = setup_form(3, 5);
-    let s = ui.global::<Strings>();
-    for locked in [s.get_feat_chat(), s.get_feat_files(), s.get_feat_block_v2()] {
-        let row = checks_in(&window_root(&ui), &locked);
-        assert_eq!(row.len(), 1, "{locked}: one row");
-        assert!(has_text(&row[0], "✓"), "{locked}: always on");
-    }
-    assert_eq!(count(&ui, &s.get_feat_st_active()), 4, "chat, file sharing, block format, shared memory");
-    assert_eq!(count(&ui, &s.get_feat_st_wip()), 3, "Robo-Scrum, vault, wallet");
-    assert_eq!(count(&ui, &s.get_feat_st_off()), 0);
-    for name in [s.get_feat_quests(), s.get_feat_vault(), s.get_feat_wallet()] {
-        assert!(checks_in(&window_root(&ui), &format!("{name}{}", s.get_feat_wip())).is_empty(), "{name}: no suffix");
-    }
-    drop(_shown);
-    // 1-of-3: neither the vault nor the purse is possible
     for (m, n) in [(3, 5), (1, 3)] {
         let (ui, _shown) = setup_form(m, n);
+        let possible = m == 3;
         let s = ui.global::<Strings>();
-        if m == 1 {
-            assert_eq!(count(&ui, &s.get_feat_st_off()), 2);
+        let root = window_root(&ui);
+        let row = |name: slint::SharedString| line_in(&root, &name).expect("row");
+        for locked in [s.get_feat_chat(), s.get_feat_files(), s.get_feat_block_v2()] {
+            let row = row(locked);
+            assert_eq!(status(&row), "active");
+            assert!(has_text(&row, "✓"));
         }
-        // the conditional vault/wallet rows keep their columns
-        let xs = |t: &str| -> Vec<f32> {
-            Handle::find_by_accessible_label(&ui, t).map(|e| e.absolute_position().x).collect()
-        };
-        let col = |label: slint::SharedString| checks_in(&window_root(&ui), &label)[0].absolute_position().x;
-        let x0 = col(s.get_feat_memory());
-        for name in [s.get_feat_vault(), s.get_feat_wallet()] {
-            assert!((col(name.clone()) - x0).abs() < 1.0, "{m}-of-{n}: {name} box in column 1");
+        assert_eq!(status(&row(s.get_feat_memory())), "active", "ticked by default");
+        assert_eq!(status(&row(s.get_feat_quests())), "off");
+        assert_eq!(status(&row(s.get_feat_vault())), if possible { "active" } else { "not possible" });
+        assert_eq!(status(&row(s.get_feat_wallet())), if possible { "off" } else { "not possible" });
+        for name in [s.get_feat_quests(), s.get_feat_vault(), s.get_feat_wallet()] {
+            assert!(has_text(&row(name), &s.get_feat_st_wip()));
         }
-        let status: Vec<f32> = [s.get_feat_st_active(), s.get_feat_st_wip(), s.get_feat_st_off()]
-            .iter()
-            .flat_map(|t| xs(t))
-            .collect();
-        assert_eq!(status.len(), 7, "{m}-of-{n}: one status per row");
-        assert!(status.iter().all(|x| (x - status[0]).abs() < 1.0), "{m}-of-{n}: status in one column: {status:?}");
+        assert!(!has_text(&row(s.get_feat_memory()), &s.get_feat_st_wip()));
+        let words: Vec<f32> = Handle::find_by_element_id(&ui, "FeatureLine::fl-word").map(|e| e.absolute_position().x).collect();
+        assert_eq!(words.len(), 7);
+        assert!(words.iter().all(|x| (x - words[0]).abs() < 1.0), "{m}-of-{n}: one column: {words:?}");
     }
 }
 
@@ -382,7 +384,7 @@ fn the_feature_table_states_each_rows_status() {
 #[test]
 fn the_org_modal_votes_the_board_in() {
     let (ui, _shown, got) = org_modal(NEWER);
-    let board = format!("{}{}", ui.global::<Strings>().get_feat_quests(), ui.global::<Strings>().get_feat_wip());
+    let board = ui.global::<Strings>().get_feat_quests();
     let mut boxes = checks_in(&modal(&ui), &board);
     assert_eq!(boxes.len(), 1, "one Robo-Scrum box");
     click(&ui, &boxes.remove(0));
@@ -393,36 +395,171 @@ fn the_org_modal_votes_the_board_in() {
     assert_eq!(keys, vec!["quests"]);
 }
 
+/// One row "Vault": on without the rotation it offers the update, with
+/// what that costs, and says why where it has to wait.
 #[test]
-fn vault_rotation_vote_warns_about_recovery() {
+fn the_vault_row_offers_its_update() {
     let (ui, _shown, got) = org_modal(ON);
+    let row = || line_in(&modal(&ui), "Vault").expect("row");
+    assert_eq!(status(&row()), "active", "nothing to offer");
+    ui.set_org_rotation_wait("waits: bob runs an older build".into());
+    settle();
+    assert_eq!(status(&row()), "update available");
+    assert!(has_text(&row(), "waits: bob runs an older build"));
+    assert!(checks_in(&modal(&ui), "Vault").is_empty(), "not yet");
+    ui.set_org_rotation_wait("".into());
     ui.set_org_rotation_available(true);
     settle();
-    let mut boxes = checks_in(&modal(&ui), "Vault key rotation");
-    assert_eq!(boxes.len(), 1);
-    click(&ui, &boxes.remove(0));
+    let vaults = modal(&ui).query_descendants().match_type_name("FeatureLine").find_all();
+    let vaults = vaults.iter().filter(|l| l.accessible_label().is_some_and(|n| n.to_lowercase().contains("vault"))).count();
+    assert_eq!(vaults, 1, "the vault is named once");
+    click(&ui, &checks_in(&modal(&ui), "Vault").remove(0));
     settle();
-    assert!(has_text(&modal(&ui), "Recovery needs m surviving shares. Backups and phrases alone cannot restore new protected deposits."));
+    assert!(has_text(&row(), "Recovery needs m surviving shares. Backups and phrases alone cannot restore new protected deposits."));
     confirm(&ui);
     assert_eq!(got.borrow()[0].1.trim(), "vault-rotation");
+    ui.set_org_feat_votes(crate::FeatureVotes { rotation: true, ..Default::default() });
+    ui.set_org_features_modal_open(true);
+    settle();
+    assert_eq!(status(&row()), "in a vote");
+    assert!(checks_in(&modal(&ui), "Vault").is_empty(), "one vote is enough");
 }
 
-/// Diplomacy is named at the founding too, and picked by no click there.
+/// The vault's update is a vote of its own: it neither holds back the
+/// Consulate nor goes out a second time.
 #[test]
-fn the_founding_table_names_diplomacy_but_never_picks_it() {
-    i_slint_backend_testing::init_no_event_loop();
-    let (ui, _shown) = setup_form(3, 5);
-    let boxes = |ui: &AppWindow| checks_in(&window_root(ui), &ui.global::<Strings>().get_feat_diplomacy());
-    assert!(boxes(&ui).is_empty(), "not before the build offers it");
+fn an_open_rotation_vote_stands_apart() {
+    let (ui, _shown, got) = org_modal(ON);
+    ui.global::<crate::Consulate>().set_offered(true);
+    ui.set_org_rotation_available(true);
+    settle();
+    click(&ui, &checks_in(&modal(&ui), "Vault").remove(0));
+    ui.set_org_feat_votes(crate::FeatureVotes { rotation: true, ..Default::default() });
+    settle();
+    assert_eq!(status(&line_in(&modal(&ui), "Vault").expect("row")), "in a vote");
+    let consulate = checks_in(&modal(&ui), "Consulate");
+    assert_eq!(consulate.len(), 1, "it can be proposed");
+    click(&ui, &consulate[0]);
+    settle();
+    confirm(&ui);
+    assert_eq!(got.borrow()[0], ("set_features".to_string(), " consulate".to_string()));
+}
+
+/// Where a vault is possible the Consulate stands on it: ticking it ticks
+/// the vault, unticking the vault takes it back.
+#[test]
+fn the_consulate_brings_the_vault_along() {
+    let (ui, _shown, got) = org_modal(OFFER);
+    ui.global::<crate::Consulate>().set_offered(true);
     ui.global::<crate::Diplomacy>().set_offered(true);
     settle();
-    let row = boxes(&ui);
-    assert_eq!(row.len(), 1);
-    let before = crate::actions::ritual::charter_features(&ui);
-    click(&ui, &row[0]);
+    let row = |name: &str| line_in(&modal(&ui), name).expect("row");
+    let tick = |name: &str| {
+        click(&ui, &checks_in(&modal(&ui), name).remove(0));
+        settle();
+    };
+    let on = |name: &str| has_text(&row(name), "✓");
+    assert_eq!(status(&row("Consulate")), "needs the Vault");
+    assert_eq!(status(&row("Diplomacy")), "off", "stands alone");
+    let x = |name: &str| checks_in(&modal(&ui), name).remove(0).absolute_position().x;
+    assert!(x("Consulate") > x("Vault") + 15.0 && (x("Diplomacy") - x("Vault")).abs() < 1.0, "indented");
+    let gap = row("Consulate").absolute_position().y - row("Vault").absolute_position().y - row("Vault").size().height;
+    assert!(gap.abs() < 1.0, "right below: {gap}");
+    tick("Consulate");
+    assert!(on("Consulate") && on("Vault"));
+    assert!(has_text(&row("Consulate"), "The Vault is in the same vote"));
+    tick("Vault");
+    assert!(!on("Consulate") && !on("Vault"));
+    tick("Vault");
+    assert!(!on("Consulate") && on("Vault"), "the vault alone");
+    tick("Consulate");
+    confirm(&ui);
+    assert_eq!(got.borrow()[0], ("set_features".to_string(), " vault consulate".to_string()));
+    // its own vote is under way: the Consulate waits for it
+    ui.set_org_feat_votes(crate::FeatureVotes { vault: true, ..Default::default() });
+    ui.set_org_features_modal_open(true);
     settle();
-    assert!(!has_text(&boxes(&ui)[0], "✓"), "the box stays empty");
-    assert_eq!(crate::actions::ritual::charter_features(&ui), before);
+    assert_eq!((status(&row("Vault")).as_str(), status(&row("Consulate")).as_str()), ("in a vote", "needs the Vault"));
+    assert!(checks_in(&modal(&ui), "Consulate").is_empty());
+}
+
+/// Without a possible vault it goes alone and says why; one that runs
+/// without a possible one names the offer.
+#[test]
+fn the_consulate_goes_without_an_impossible_vault() {
+    for (enable, why) in [(NEWER, "needs a newer republic"), (FEW, "needs 5 or more members")] {
+        let (ui, _shown, got) = org_modal(enable);
+        ui.global::<crate::Consulate>().set_offered(true);
+        settle();
+        let row = line_in(&modal(&ui), "Consulate").expect("row");
+        assert_eq!(status(&row), "off");
+        assert!(has_text(&row, &format!("without the Vault: {why}")));
+        click(&ui, &checks_in(&modal(&ui), "Consulate").remove(0));
+        confirm(&ui);
+        assert_eq!(got.borrow()[0].1, " consulate");
+    }
+    let (ui, _shown, _got) = org_modal(OFFER);
+    let g = ui.global::<crate::Consulate>();
+    for (mode, word) in [(1, "active"), (2, "paused"), (3, "off")] {
+        g.set_mode(mode);
+        settle();
+        let row = line_in(&modal(&ui), "Consulate").expect("row");
+        assert_eq!(status(&row), word);
+        assert_eq!(has_text(&row, "Switch on"), mode == 3);
+        assert_eq!(checks_in(&modal(&ui), "Vault").len(), 1, "the vault is offered");
+    }
+}
+
+/// The table under Organization: the dialog's rows without a box.
+#[test]
+fn the_organization_shows_the_same_table() {
+    let (ui, _shown, _got) = org_modal(OFFER);
+    ui.set_org_features_modal_open(false);
+    ui.set_screen(AppScreen::Main);
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab { key: "organization".into(), ..SurfaceTab::default() }])));
+    ui.set_selected_surface("organization".into());
+    ui.set_selected_view("status".into());
+    let c = ui.global::<crate::Consulate>();
+    c.set_offered(true);
+    c.set_mode(2);
+    ui.set_org_feat_votes(crate::FeatureVotes { quests: true, ..Default::default() });
+    let went: Rc<RefCell<Vec<String>>> = Rc::default();
+    let sink = went.clone();
+    ui.on_select_view(move |s, v| sink.borrow_mut().push(format!("{s} {v}")));
+    // both languages, a large font, three themes, a narrow window
+    for (width, font, lang, theme) in [(1440, 14.0, 0, 0), (1440, 21.0, 1, 1), (990, 14.0, 1, 2), (990, 21.0, 1, 0)] {
+        ui.window().set_size(slint::PhysicalSize::new(width, 2400));
+        apply_strings(&ui, lang);
+        ui.global::<Theme>().set_fs_app(font);
+        ui.global::<Theme>().set_theme_index(theme);
+        settle();
+        settle();
+        let table = Handle::find_by_element_type_name(&ui, "OrgFeatures").next().expect("the table");
+        let (left, right) = (table.absolute_position().x, table.absolute_position().x + table.size().width);
+        let rows = table.query_descendants().match_type_name("FeatureLine").find_all();
+        assert_eq!(rows.len(), 7, "chat, files, wiki, board, vault, consulate, wallet");
+        let mut low = f32::MIN;
+        for row in &rows {
+            let (y, h) = (row.absolute_position().y, row.size().height);
+            assert!(y >= low - 0.5, "{width} {font}: rows do not overlap");
+            assert!(h >= 28.0 && h < 9.0 * font, "{width} {font}: {h}");
+            low = y + h;
+            for e in row.query_descendants().match_predicate(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text)).find_all() {
+                let (at, size) = (e.absolute_position(), e.size());
+                assert!(at.x >= left && at.x + size.width <= right + 0.5, "{width} {font}: {:?} {} + {} in {left}..{right}", e.accessible_label(), at.x, size.width);
+                assert!(at.y >= y && at.y + size.height <= low + 0.5, "{width} {font}: {:?} in its row", e.accessible_label());
+            }
+        }
+        assert!(table.query_descendants().match_type_name("AppCheck").find_all().is_empty(), "to read, not to pick");
+    }
+    apply_strings(&ui, 0);
+    settle();
+    let table = Handle::find_by_element_type_name(&ui, "OrgFeatures").next().expect("the table");
+    assert_eq!(status(&line_in(&table, "Robo-Scrum").expect("row")), "in a vote");
+    assert_eq!(status(&line_in(&table, "Consulate").expect("row")), "paused");
+    let vote = Handle::find_by_accessible_label(&ui, "To the vote").next().expect("the way");
+    click(&ui, &vote);
+    assert_eq!(*went.borrow(), ["organization pending"]);
 }
 
 /// An enabled Diplomacy rides like the Consulate, off or not.
@@ -444,8 +581,7 @@ fn an_enabled_diplomacy_rides_every_feature_vote() {
 #[test]
 fn the_org_modal_votes_diplomacy_in_once_the_build_offers_it() {
     let (ui, _shown, got) = org_modal(ON);
-    let name = format!("{}{}", ui.global::<Strings>().get_feat_diplomacy(), ui.global::<Strings>().get_feat_wip());
-    assert_eq!(name, "Diplomacy (Work in Progress)");
+    let name = ui.global::<Strings>().get_feat_diplomacy();
     assert!(checks_in(&modal(&ui), &name).is_empty(), "not before");
     ui.global::<crate::Diplomacy>().set_offered(true);
     settle();

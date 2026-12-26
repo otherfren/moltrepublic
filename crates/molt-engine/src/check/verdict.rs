@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use molt_core::check::{check_digest, check_status, CheckItem, CheckResult, CheckState, BEING_SAVED, JUDGED, NOT_WAITING};
+use molt_core::check::{check_digest, check_status, is_checkable, text_with_files, CheckItem, CheckResult, CheckState, BEING_SAVED, JUDGED, NOT_WAITING};
 use molt_core::consulate::is_revoked;
-use molt_core::ext_store::{Book, ExtRecord};
+use molt_core::ext_store::{Book, ExtFile, ExtRecord, ExtText};
 use molt_core::wake::EXTERNAL_REASON;
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
@@ -19,6 +19,7 @@ use super::{Caller, Open, TextId};
 use crate::diplomacy::check::is_partner;
 use crate::diplomacy::Diplomacy;
 use crate::ext_store::consulate::{request_of, Consulate};
+use crate::ext_store::files::BlobAt;
 use crate::ext_store::shelf::hash_of;
 use crate::State;
 
@@ -31,6 +32,7 @@ const NOT_THE_CHECKER: &str = "only the checker's key";
 const NOT_THE_SEAT: &str = "only the window or the seat key";
 const UNKNOWN: &str = "no such text here";
 const OTHER_CONTENT: &str = "the digest is not this content's";
+pub(crate) const FILE_NOT_PASSED: &str = "file not passed: the checker's OK or check_release";
 const NOT_TOGETHER: &str = "what was shown has changed, look again";
 const NOT_RELEASABLE: &str = "only a rejected or failed text is released or checked again";
 
@@ -250,6 +252,24 @@ impl State {
         }
     }
 
+    /// The same for the content of `f`, a file from outside.
+    pub(crate) fn file_state(&self, store: Book, f: &ExtFile, open: bool) -> CheckState {
+        let id = (store, hash_of(&molt_core::check::file_text_id(store, &f.sha256)));
+        if !self.judged(&id) && !self.is_readable(&id, f) {
+            return CheckState::NotCheckable;
+        }
+        match self.check_state(&id, open) {
+            // over, whatever is set up later
+            CheckState::NotSetUp if !open => CheckState::NotChecked,
+            s => s,
+        }
+    }
+
+    /// As far as the checker is known to be able to read it.
+    fn is_readable(&self, id: &TextId, f: &ExtFile) -> bool {
+        is_checkable(f) && !self.check.file.kept.text(id).is_some_and(|t| t.no_text)
+    }
+
     /// Whether text `id` failed so often that only a member has it checked
     /// again.
     pub(crate) fn check_stopped(&self, id: &Hash) -> bool {
@@ -270,15 +290,36 @@ impl State {
         let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
         let client = |id: &Hash| shelf.and_then(|s| s.root(id)).map(|e| e.group.clone()).unwrap_or_default();
         let requests = self.ext_requests_open().into_iter().map(|r| (hash_of(&r.id), r.since));
-        let requests = requests.map(|(id, since)| ((Book::Consulate, id), Open { since, client: client(&id), seen: false }));
-        requests.chain(self.dip_texts().into_iter().map(|(id, o)| ((Book::Diplomacy, id), o))).collect()
+        let requests = requests.map(|(id, since)| ((Book::Consulate, id), Open { since, client: client(&id), seen: false, file: None }));
+        let mut open: BTreeMap<TextId, Open> = requests.chain(self.dip_texts().into_iter().map(|(id, o)| ((Book::Diplomacy, id), o))).collect();
+        let files = self.open_files(&open);
+        open.extend(files.into_iter().map(|(id, (o, _))| (id, o)));
+        open
+    }
+
+    /// The files the checker can read, or that were judged, once the text of
+    /// theirs among `texts` passed; each with its root.
+    fn open_files(&self, texts: &BTreeMap<TextId, Open>) -> BTreeMap<TextId, (Open, TextId)> {
+        let mut out = BTreeMap::new();
+        for store in [Book::Consulate, Book::Diplomacy] {
+            for f in self.outside_files(store) {
+                let (id, root) = ((store, f.id), (store, f.root));
+                let Some((t, at)) = texts.get(&root).zip(f.at).filter(|_| self.judged(&id) || self.is_readable(&id, &f.file)) else { continue };
+                if self.check_state(&root, true).passes() {
+                    out.entry(id).or_insert_with(|| (Open { since: t.since, client: t.client.clone(), seen: t.seen, file: Some(at) }, root));
+                }
+            }
+        }
+        out
+    }
+
+    /// `id` is the content of a file from outside that is named here.
+    fn is_file(&self, id: &TextId) -> bool {
+        self.outside_files(id.0).iter().any(|f| f.id == id.1)
     }
 
     fn text_open(&self, id: &TextId) -> bool {
-        match id.0 {
-            Book::Consulate => self.ext_request_open(&hex::encode(id.1)),
-            Book::Diplomacy => self.dip_texts().contains_key(&id.1),
-        }
+        self.open_texts().contains_key(id)
     }
 
     /// The open texts without a verdict.
@@ -477,8 +518,9 @@ impl State {
         request_of(e)?;
         let held = e.records().find(|h| matches!(h.rec, ExtRecord::Request(_)))?;
         let Some(ExtRecord::Request(r)) = self.full_record(o, &held.hash) else { return None };
-        let digest = check_digest(Book::Consulate, &r.id, r.text.as_ref(), r.json.as_ref(), Some(&r.idem));
-        Some(CheckItem { store: Book::Consulate, id: r.id, digest, text: r.text, json: r.json, idempotency_key: Some(r.idem) })
+        let text = text_with_files(r.text, &r.files);
+        let digest = check_digest(Book::Consulate, &r.id, text.as_ref(), r.json.as_ref(), Some(&r.idem));
+        Some(CheckItem { store: Book::Consulate, id: r.id, digest, text, json: r.json, idempotency_key: Some(r.idem) })
     }
 
     fn require_checker(&self) -> Result<(), MoltError> {
@@ -507,10 +549,22 @@ impl State {
         self.ext_ready::<Diplomacy>(now);
         self.check_unanswered(now);
         let mut due = self.check_dues(now);
+        // one file a turn: the engine waits for the disk meanwhile
+        let (mut looked, mut put_off) = (false, false);
         for id in self.check_turns(&due) {
-            // its file may not be readable now: the next one
-            if let Some(mut item) = self.check_item(&id) {
-                let key = due.remove(&id).map(|t| t.client).unwrap_or_default();
+            let Some(Open { client: key, file, .. }) = due.remove(&id) else { continue };
+            let item = match file {
+                None => self.check_item(&id),
+                Some(_) if looked => {
+                    put_off = true;
+                    None
+                }
+                Some(at) => {
+                    looked = true;
+                    self.file_item(&id, &at, now)
+                }
+            };
+            if let Some(mut item) = item {
                 if !self.check_spend(now, &key) {
                     break;
                 }
@@ -521,28 +575,55 @@ impl State {
                 return Ok(Reply::CheckItem { item: Some(Box::new(item)) });
             }
         }
+        if put_off {
+            self.check.runner.note_put_off();
+        }
         Ok(Reply::CheckItem { item: None })
     }
 
-    /// The content of text `id`, or why there is none.
-    fn checked_text(&self, store: Book, id: &str) -> Result<(TextId, CheckItem), MoltError> {
+    /// File `id` as the checker gets it; one that is no text, or cannot be read
+    /// now, is not in the way of the next.
+    fn file_item(&mut self, id: &TextId, at: &BlobAt, now: u64) -> Option<CheckItem> {
+        let mut all = Vec::new();
+        let read = at.open().and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut all));
+        if let Err(e) = read {
+            tracing::warn!(store = id.0.as_str(), id = %hex::encode(id.1), error = %e, "check=file_not_read");
+            self.check_failed(*id, now);
+            return None;
+        }
+        let Ok(text) = String::from_utf8(all) else {
+            self.check.file.edit_text(id, |t| t.no_text = true);
+            return None;
+        };
+        let name = hex::encode(id.1);
+        Some(CheckItem { store: id.0, digest: name.clone(), id: name, text: Some(ExtText(text)), json: None, idempotency_key: None })
+    }
+
+    /// Text `id` and the digest of its content, or why there is none. A file's
+    /// id names its content already.
+    fn checked_text(&self, store: Book, id: &str) -> Result<(TextId, String), MoltError> {
         let text = (store, hash_of(id));
-        let item = if hex::encode(text.1) == id { self.check_item(&text) } else { None };
-        item.map(|i| (text, i)).ok_or(MoltError::Check(UNKNOWN))
+        let digest = match hex::encode(text.1) {
+            own if own != id => None,
+            own if self.is_file(&text) => Some(own),
+            _ => self.check_item(&text).map(|i| i.digest),
+        };
+        digest.map(|d| (text, d)).ok_or(MoltError::Check(UNKNOWN))
     }
 
     /// The digest of text `id`; of one that is out without a look at the disk.
     fn digest_of(&self, store: Book, id: &str) -> Result<(TextId, String), MoltError> {
         let text = (store, hash_of(id));
-        let held = store == Book::Diplomacy || self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&text.1).is_some());
+        let held = store == Book::Diplomacy || self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&text.1).is_some()) || self.is_file(&text);
         let out = self.check.served.get(&text).filter(|_| held && hex::encode(text.1) == id);
-        out.map_or_else(|| self.checked_text(store, id).map(|(text, item)| (text, item.digest)), |o| Ok((text, o.digest.clone())))
+        out.map_or_else(|| self.checked_text(store, id), |o| Ok((text, o.digest.clone())))
     }
 
-    /// `word` on the content of `digest`.
-    fn word(&self, digest: String, word: Word) -> To {
+    /// `word` on the content of `digest`, which is text `id`.
+    fn word(&self, id: &TextId, digest: String, word: Word) -> To {
         let owed = word != Word::Rejected && self.wake_armed(EXTERNAL_REASON);
-        To::Word { judged: Judged { digest, word, at: self.presence_now() }, owed, by: self.caller }
+        let news = word != Word::Rejected && id.0 == Book::Diplomacy && self.is_file(id);
+        To::Word { judged: Judged { digest, word, at: self.presence_now() }, owed, news, by: self.caller }
     }
 
     /// `to` is on the disk.
@@ -553,7 +634,11 @@ impl State {
         let (store, name) = (id.0.as_str(), hex::encode(id.1));
         match to {
             To::Word { judged, by, .. } if judged.word == Word::Released => tracing::info!(store, id = %name, by = by.surface(), "check=released"),
-            To::Word { .. } => {
+            To::Word { judged, .. } => {
+                if judged.word == Word::Rejected {
+                    // what was shared about it is no longer noted as passed
+                    self.check.shares_at = 0;
+                }
                 self.check.runner.note_judged();
                 // the checker works: what failed before need not wait so long
                 let soon = self.presence_now().saturating_add(REST_SECS[0]);
@@ -609,13 +694,26 @@ impl State {
         if !self.text_open(&hash) {
             return Err(MoltError::Check(NOT_WAITING));
         }
-        let to = self.word(known, if result == CheckResult::Ok { Word::Ok } else { Word::Rejected });
+        let to = self.word(&hash, known, if result == CheckResult::Ok { Word::Ok } else { Word::Rejected });
         self.check_change(vec![(hash, to)])
     }
 
-    /// Whether text `id` was rejected or failed.
+    /// Whether text `id` was rejected or failed, or is a file nobody can check
+    /// or will check any more.
     fn refused_or_failed(&self, id: &TextId) -> bool {
-        self.session.settings.consulate_check && matches!(self.check_state(id, false), CheckState::Rejected | CheckState::Failed)
+        let refused = |s| matches!(s, CheckState::Rejected | CheckState::Failed);
+        let unchecked = |s| matches!(s, CheckState::NotCheckable | CheckState::NotChecked);
+        let files = || self.outside_files(id.0).into_iter().filter(|f| f.id == id.1);
+        let mut of_file = files().map(|f| self.file_state(id.0, &f.file, self.root_open(id.0, &f.root)));
+        self.session.settings.consulate_check && (refused(self.check_state(id, false)) || of_file.any(|s| refused(s) || unchecked(s)))
+    }
+
+    /// The request or message `root` is one whose files are still checked.
+    fn root_open(&self, store: Book, root: &Hash) -> bool {
+        match store {
+            Book::Consulate => self.ext.open.as_ref().and_then(|o| o.shelf.root(root)).is_some_and(|e| e.life.is_open(self.presence_now())),
+            Book::Diplomacy => self.dip_root_open(root),
+        }
     }
 
     /// The texts a member's word is about, with their digests: `id`, and
@@ -624,14 +722,14 @@ impl State {
         self.require_seat()?;
         let mut out = Vec::new();
         for id in std::iter::once(id).chain(beside) {
-            let (text, item) = self.checked_text(store, id)?;
+            let (text, digest) = self.checked_text(store, id)?;
             if !self.refused_or_failed(&text) {
                 return Err(MoltError::Check(NOT_RELEASABLE));
             }
             if self.check.file.is_changing(&text) {
                 return Err(MoltError::Check(BEING_SAVED));
             }
-            out.push((text, item.digest));
+            out.push((text, digest));
         }
         if let [(a, _), (b, _)] = out.as_slice() {
             if store != Book::Diplomacy || !self.dip_stand_together(&a.1, &b.1) {
@@ -644,7 +742,7 @@ impl State {
     /// [`molt_core::Command::CheckRelease`].
     pub(crate) fn cmd_check_release(&mut self, store: Book, id: &str, beside: Option<&str>) -> Result<Reply, MoltError> {
         let texts = self.meant(store, id, beside)?;
-        let to = |(text, digest)| (text, self.word(digest, Word::Released));
+        let to = |(text, digest)| (text, self.word(&text, digest, Word::Released));
         let changes = texts.into_iter().map(to).collect();
         self.check_change(changes)
     }
@@ -689,8 +787,17 @@ impl State {
         let kept = &self.check.file.kept;
         let owed = kept.texts.iter().filter(|(id, t)| t.owed && self.ext_request_open(id)).map(|(id, _)| hash_of(id));
         let mut out: Vec<TextId> = owed.filter(|id| self.check_of(id).map_or(true, CheckState::passes)).map(|id| (Book::Consulate, id)).collect();
+        let files: Vec<(TextId, TextId)> = if kept.texts.iter().chain(&kept.partner_texts).any(|(_, t)| t.owed) {
+            let files = self.open_files(&self.open_texts()).into_iter().map(|(id, (_, root))| (id, root));
+            let read = |id: &TextId| !self.session.settings.consulate_check || self.check_state(id, true).passes();
+            files.filter(|(id, _)| kept.text(id).is_some_and(|t| t.owed) && read(id)).collect()
+        } else {
+            Vec::new()
+        };
+        out.extend(files.iter().map(|(id, _)| *id).filter(|id| id.0 == Book::Consulate));
         if kept.partner_texts.values().any(|t| t.owed) {
             let (open, waits) = (self.dip_texts(), self.dip_waits_for_agent());
+            out.extend(files.iter().filter(|(_, root)| root.0 == Book::Diplomacy && waits(&root.1)).map(|(id, _)| *id));
             let owed = kept.partner_texts.iter().filter(|(_, t)| t.owed).map(|(id, _)| hash_of(id));
             let due = owed.filter(|id| open.contains_key(id) && self.dip_passes(id) && waits(id));
             out.extend(due.map(|id| (Book::Diplomacy, id)));

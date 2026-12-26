@@ -57,9 +57,23 @@ pub(crate) struct Text {
     /// The agent's wake for it is still owed, or was given.
     pub(crate) owed: bool,
     pub(crate) told: bool,
-    /// A member opened it and no agent has read it: it is news to them.
+    /// A member opened it and no agent has read it: it is news to them. Of a
+    /// partner's file: it opened, and no agent has read its message since.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unseen: bool,
+    /// A file the checker rejected, asked for again: what quotes it stays
+    /// closed until it passes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) refused: bool,
+    /// A file that said it was text and is not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) no_text: bool,
+}
+
+impl Text {
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused || self.judged.as_ref().is_some_and(|j| j.word == Word::Rejected)
+    }
 }
 
 /// The file.
@@ -133,12 +147,18 @@ impl Kept {
 }
 
 /// The file as it is written. Where it would be too large the verdicts stay:
-/// first the places of files go, and one without a place is withheld; then
+/// first what a look at a file tells again, then the places of files, and one without a place is withheld; then
 /// what is held, and nothing of that is deleted meanwhile.
 pub(super) fn fit(next: &mut Kept, max: usize) -> Option<Vec<u8>> {
     let mut plain = serde_json::to_vec(next).ok()?;
     if plain.len() > max {
         tracing::warn!(bytes = plain.len(), "checks=near_the_limit");
+        let again = Text { no_text: true, ..Text::default() };
+        next.texts.retain(|_, t| *t != again);
+        next.partner_texts.retain(|_, t| *t != again);
+        plain = serde_json::to_vec(next).ok()?;
+    }
+    if plain.len() > max {
         next.shares.clear();
         plain = serde_json::to_vec(next).ok()?;
     }
@@ -152,8 +172,9 @@ pub(super) fn fit(next: &mut Kept, max: usize) -> Option<Vec<u8>> {
 /// What becomes of a text.
 #[derive(Debug, Clone)]
 pub(super) enum To {
-    /// Judged; `owed`: the agent is to be woken for it.
-    Word { judged: Judged, owed: bool, by: Caller },
+    /// Judged; `owed`: the agent is to be woken for it; `news`: it makes a
+    /// message worth another look.
+    Word { judged: Judged, owed: bool, news: bool, by: Caller },
     /// Back to the queue.
     Again { by: Caller },
 }
@@ -173,8 +194,8 @@ impl Change {
         let text = kept.entry(&self.id);
         let unseen = text.unseen;
         *text = match &self.to {
-            To::Word { judged, owed, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, unseen, ..Text::default() },
-            To::Again { .. } => Text { told: text.told, unseen, ..Text::default() },
+            To::Word { judged, owed, news, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, unseen: unseen || *news, ..Text::default() },
+            To::Again { .. } => Text { told: text.told, unseen, refused: text.is_refused(), ..Text::default() },
         };
     }
 }
@@ -325,11 +346,16 @@ impl State {
             return;
         }
         let kept = &self.check.file.kept;
-        let gone = |id: &&String| self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&hash_of(id)).is_none());
+        let files = |book| self.outside_files(book).into_iter().map(|f| f.id).collect::<BTreeSet<_>>();
+        let (theirs, partners) = (files(Book::Consulate), files(Book::Diplomacy));
+        let gone = |id: &&String| {
+            let id = hash_of(id);
+            !theirs.contains(&id) && self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&id).is_none())
+        };
         let requests: Vec<String> = kept.texts.keys().filter(gone).cloned().collect();
         let mut texts = Vec::new();
         if let Some(held) = self.dip_texts_held() {
-            texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id))).cloned());
+            texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id)) && !partners.contains(&hash_of(id))).cloned());
         }
         if !(requests.is_empty() && texts.is_empty()) {
             self.check.file.edit(|k| {
@@ -419,6 +445,17 @@ mod tests {
         let back: Kept = serde_json::from_slice(&plain).expect("read");
         assert_eq!((back.texts, back.partner_texts, back.quoting), (want.texts, want.partner_texts, want.quoting));
         assert!(back.held.is_empty(), "nothing is deleted on its word");
+    }
+
+    /// However many files a client calls text.
+    #[test]
+    fn files_that_are_no_text_push_no_verdict_out() {
+        let mut k = full(1_000, 0);
+        let want = k.clone();
+        k.texts.extend((0..100_000).map(|n| (format!("{n:064x}"), Text { no_text: true, ..Text::default() })));
+        assert!(serde_json::to_vec(&k).expect("json").len() > FILE_MAX);
+        let plain = fit(&mut k, FILE_MAX).expect("a file");
+        assert_eq!(serde_json::from_slice::<Kept>(&plain).expect("read"), want);
     }
 
     #[test]

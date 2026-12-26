@@ -5,9 +5,9 @@
 // from outside, never markup or a link.
 
 import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyRelay, DiplomacyStep, DiplomacyTalk } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press, ScrollHint, Sight } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote, CheckNote } from "parts.slint";
-import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
+import { PaneHeader, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Grip } from "communication.slint";
 
 // The widths header and rows share.
@@ -85,6 +85,32 @@ component Card inherits Rectangle {
     border-width: Theme.border-w;
     border-color: Theme.line;
     clip: true;
+}
+
+// As high as what it holds, up to `room`; past that it scrolls.
+component Snug inherits Card {
+    in property <length> room;
+    in property <length> pad: 0px;
+    height: min(root.room, sn-body.preferred-height);
+    fl := Flickable {
+        width: 100%;
+        height: 100%;
+        viewport-width: self.width;
+        viewport-height: sn-body.preferred-height;
+        sn-body := VerticalLayout {
+            padding: root.pad;
+            spacing: root.pad;
+            alignment: start;
+            @children
+        }
+    }
+    Sight { }
+    ScrollHint {
+        x: parent.width - 7px;
+        view-h: fl.height;
+        content-h: fl.viewport-height;
+        scroll-y: fl.viewport-y;
+    }
 }
 
 component Mark inherits Text {
@@ -893,6 +919,20 @@ component PartnerDetails inherits VerticalLayout {
     if !Diplomacy.partner.draft: Administration { }
 }
 
+// What stands before the partners, or instead of them.
+component BookState inherits VerticalLayout {
+    if Diplomacy.steps.length > 0: SetupList { links: false; }
+    if !Diplomacy.booked || Diplomacy.book-failed: EmptyView {
+        text: !Diplomacy.book-failed ? Strings.cm-loading : Diplomacy.booked ? Strings.cm-stale : Strings.cm-failed;
+        action: Diplomacy.book-failed ? Strings.cm-retry : "";
+        acted => { Diplomacy.step("retry"); }
+    }
+    if Diplomacy.booked && Diplomacy.contacts.length == 0 && Diplomacy.steps.length == 0: VerticalLayout {
+        padding: 12px;
+        VaultNote { text: Strings.dp-no-partners; }
+    }
+}
+
 component PartnersPane inherits VerticalLayout {
     callback copy(string);
     spacing: 8px;
@@ -920,6 +960,8 @@ component PartnersPane inherits VerticalLayout {
         property <length> list-h: book.top-h(Diplomacy.split * (book.height - book.grip));
         property <bool> one: book.height < 320px * Theme.ui-scale;
         property <bool> alone: book.one && Diplomacy.chosen-present;
+        // nothing to list or to open: a card as high as what it says
+        property <bool> none: Diplomacy.contacts.length == 0 && !Diplomacy.chosen-present;
         if book.alone: Actions {
             x: 0px;
             y: 0px;
@@ -933,23 +975,21 @@ component PartnersPane inherits VerticalLayout {
                 clicked => { Diplomacy.step("retry"); }
             }
         }
-        if !book.alone: Card {
+        if book.none: Snug {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            room: book.height;
+            BookState { }
+        }
+        if !book.none && !book.alone: Card {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: book.one ? book.height : book.list-h;
             list := Kept {
                 at <=> Diplomacy.book-y;
-                if Diplomacy.steps.length > 0: SetupList { links: false; }
-                if !Diplomacy.booked || Diplomacy.book-failed: EmptyView {
-                    text: !Diplomacy.book-failed ? Strings.cm-loading : Diplomacy.booked ? Strings.cm-stale : Strings.cm-failed;
-                    action: Diplomacy.book-failed ? Strings.cm-retry : "";
-                    acted => { Diplomacy.step("retry"); }
-                }
-                if Diplomacy.booked && Diplomacy.contacts.length == 0 && Diplomacy.steps.length == 0: VerticalLayout {
-                    padding: 12px;
-                    VaultNote { text: Strings.dp-no-partners; }
-                }
+                BookState { }
                 for c in Diplomacy.contacts: BookRow {
                     c: c;
                     selected: c.id == Diplomacy.chosen;
@@ -959,7 +999,7 @@ component PartnersPane inherits VerticalLayout {
                 }
             }
         }
-        if !book.one: Grip {
+        if !book.one && !book.none: Grip {
             x: 0px;
             y: book.list-h;
             width: parent.width;
@@ -967,7 +1007,7 @@ component PartnersPane inherits VerticalLayout {
             share: book.list-h / max(1px, book.height);
             shift(by) => { Diplomacy.split = book.top-h(book.list-h + by) / max(1px, book.height - book.grip); }
         }
-        if !book.one || book.alone: Card {
+        if !book.none && (!book.one || book.alone): Card {
             x: 0px;
             y: book.alone ? 40px * Theme.ui-scale : book.list-h + book.grip;
             width: parent.width;
@@ -989,90 +1029,122 @@ component Section inherits VerticalLayout {
     @children
 }
 
-component OurPane inherits PanePanel {
+component OurKey inherits Section {
     callback copy(string);
-    Section {
-        title: Strings.dp-key;
-        Text {
-            text: Diplomacy.key-line;
-            color: Diplomacy.key-bad ? Theme.bad : Theme.text;
-            font-size: Theme.fs-body;
-            wrap: word-wrap;
-        }
-        if Diplomacy.own-print != "": CurrentNumber { copy(text) => { root.copy(text); } }
-        if Diplomacy.old-print != "": OurNumber {
-            label: Strings.dp-fp-old;
-            digits: Diplomacy.old-print;
-            hint: Strings.dp-fp-old-for;
-            copy(text) => { root.copy(text); }
-        }
-        for t in Diplomacy.key-waits: Banner { text: t; }
-        if Diplomacy.key-running: Banner { text: Strings.dp-key-open; }
-        if Diplomacy.key-running || Diplomacy.key-create: VerticalLayout {
-            spacing: 4px;
-            for s in Diplomacy.seats: HorizontalLayout {
-                spacing: 8px;
-                Dot { tone: s.tone; }
-                Cell {
-                    text: s.name + " · " + (s.online ? Strings.dp-online : Strings.dp-offline) + (s.step == "" ? "" : " · " + s.step);
-                    color: s.online ? Theme.text : Theme.warn;
-                }
-            }
-        }
-        if Diplomacy.key-trouble != "": Banner { text: Diplomacy.key-trouble; }
-        if Diplomacy.key-fault != "": Banner { text: Diplomacy.key-fault; }
-        if Diplomacy.key-shares != "": Banner { text: Diplomacy.key-shares; }
-        Actions {
-            if Diplomacy.key-create: AppButton {
-                label: (Diplomacy.key-running ? Strings.dp-key-again : Strings.dp-key-create) + "…";
-                primary: !Diplomacy.key-running;
-                target: Diplomacy.key-running ? "again" : "";
-                clicked => { Diplomacy.open-form(8, ""); }
-            }
-            if Diplomacy.key-renew: AppButton {
-                label: Strings.dp-key-renew + "…";
-                clicked => { Diplomacy.open-form(9, ""); }
-            }
-            if Diplomacy.key-renew: AppButton {
-                label: Strings.dp-key-stolen + "…";
-                clicked => { Diplomacy.open-form(10, ""); }
-            }
-        }
-        if Diplomacy.key-trouble != "": Actions {
-            AppButton {
-                label: Strings.dp-key-restart + "…";
-                clicked => { Diplomacy.open-form(11, ""); }
+    title: Strings.dp-key;
+    Text {
+        text: Diplomacy.key-line;
+        color: Diplomacy.key-bad ? Theme.bad : Theme.text;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+    }
+    if Diplomacy.own-print != "": CurrentNumber { copy(text) => { root.copy(text); } }
+    if Diplomacy.old-print != "": OurNumber {
+        label: Strings.dp-fp-old;
+        digits: Diplomacy.old-print;
+        hint: Strings.dp-fp-old-for;
+        copy(text) => { root.copy(text); }
+    }
+    for t in Diplomacy.key-waits: Banner { text: t; }
+    if Diplomacy.key-running: Banner { text: Strings.dp-key-open; }
+    if Diplomacy.key-running || Diplomacy.key-create: VerticalLayout {
+        spacing: 4px;
+        for s in Diplomacy.seats: HorizontalLayout {
+            spacing: 8px;
+            Dot { tone: s.tone; }
+            Cell {
+                text: s.name + " · " + (s.online ? Strings.dp-online : Strings.dp-offline) + (s.step == "" ? "" : " · " + s.step);
+                color: s.online ? Theme.text : Theme.warn;
             }
         }
     }
-    Rectangle { height: Theme.border-w; background: Theme.line; }
-    Section {
-        title: Strings.dp-profile;
-        VaultNote { text: Diplomacy.profile-name == "" ? Strings.dp-need-profile : Diplomacy.profile-name; }
-        if Diplomacy.profile-desc != "": VaultNote { text: Diplomacy.profile-desc; }
-        if Diplomacy.profile-hidden-chars: HiddenNote { }
-        HorizontalLayout {
-            alignment: start;
-            AppButton {
-                label: (Diplomacy.profile-name == "" ? Strings.dp-profile-set : Strings.dp-profile-edit) + "…";
-                clicked => { Diplomacy.open-form(7, ""); }
-            }
+    if Diplomacy.key-trouble != "": Banner { text: Diplomacy.key-trouble; }
+    if Diplomacy.key-fault != "": Banner { text: Diplomacy.key-fault; }
+    if Diplomacy.key-shares != "": Banner { text: Diplomacy.key-shares; }
+    Actions {
+        if Diplomacy.key-create: AppButton {
+            label: (Diplomacy.key-running ? Strings.dp-key-again : Strings.dp-key-create) + "…";
+            primary: !Diplomacy.key-running;
+            target: Diplomacy.key-running ? "again" : "";
+            clicked => { Diplomacy.open-form(8, ""); }
+        }
+        if Diplomacy.key-renew: AppButton {
+            label: Strings.dp-key-renew + "…";
+            clicked => { Diplomacy.open-form(9, ""); }
+        }
+        if Diplomacy.key-renew: AppButton {
+            label: Strings.dp-key-stolen + "…";
+            clicked => { Diplomacy.open-form(10, ""); }
         }
     }
-    Rectangle { height: Theme.border-w; background: Theme.line; }
-    Section {
-        title: Strings.dp-switch;
-        Actions {
-            AppButton {
-                label: Diplomacy.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
-                target: Diplomacy.mode;
-                clicked => { Diplomacy.set-mode(Diplomacy.mode == 2 ? 1 : 2); }
+    if Diplomacy.key-trouble != "": Actions {
+        AppButton {
+            label: Strings.dp-key-restart + "…";
+            clicked => { Diplomacy.open-form(11, ""); }
+        }
+    }
+}
+
+component OurProfile inherits Section {
+    title: Strings.dp-profile;
+    VaultNote { text: Diplomacy.profile-name == "" ? Strings.dp-need-profile : Diplomacy.profile-name; }
+    if Diplomacy.profile-desc != "": VaultNote { text: Diplomacy.profile-desc; }
+    if Diplomacy.profile-hidden-chars: HiddenNote { }
+    HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: (Diplomacy.profile-name == "" ? Strings.dp-profile-set : Strings.dp-profile-edit) + "…";
+            clicked => { Diplomacy.open-form(7, ""); }
+        }
+    }
+}
+
+component OurSwitch inherits Section {
+    title: Strings.dp-switch;
+    Actions {
+        AppButton {
+            label: Diplomacy.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
+            target: Diplomacy.mode;
+            clicked => { Diplomacy.set-mode(Diplomacy.mode == 2 ? 1 : 2); }
+        }
+        AppButton {
+            label: Strings.cs-off-short + "…";
+            clicked => { Diplomacy.open-form(12, ""); }
+        }
+    }
+}
+
+component OurPane inherits Rectangle {
+    callback copy(string);
+    vertical-stretch: 1;
+    property <bool> wide: root.width >= 860px * Theme.ui-scale;
+    op-card := Snug {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        room: parent.height;
+        pad: 14px;
+        if root.wide: HorizontalLayout {
+            spacing: 20px;
+            VerticalLayout {
+                width: (root.width - 28px - 42px) * 0.55;
+                alignment: start;
+                OurKey { copy(text) => { root.copy(text); } }
             }
-            AppButton {
-                label: Strings.cs-off-short + "…";
-                clicked => { Diplomacy.open-form(12, ""); }
+            Rectangle { width: 2px; background: Theme.line; }
+            VerticalLayout {
+                width: (root.width - 28px - 42px) * 0.45;
+                alignment: start;
+                spacing: 16px;
+                OurProfile { }
+                OurSwitch { }
             }
         }
+        if !root.wide: OurKey { copy(text) => { root.copy(text); } }
+        if !root.wide: Rectangle { height: Theme.border-w; background: Theme.line; }
+        if !root.wide: OurProfile { }
+        if !root.wide: Rectangle { height: Theme.border-w; background: Theme.line; }
+        if !root.wide: OurSwitch { }
     }
 }
 
@@ -1170,6 +1242,20 @@ component TalkRow inherits Pick {
     }
 }
 
+component TalksState inherits VerticalLayout {
+    if !Diplomacy.booked: EmptyView {
+        text: Diplomacy.book-failed ? Strings.cm-failed : Strings.cm-loading;
+        action: Diplomacy.book-failed ? Strings.cm-retry : "";
+        acted => { Diplomacy.step("retry"); }
+    }
+    if Diplomacy.booked && Diplomacy.book-failed: BookStale { }
+    if Diplomacy.booked && Diplomacy.talks.length == 0: EmptyView {
+        text: Strings.dp-no-active;
+        action: Strings.dp-to-book;
+        acted => { Diplomacy.step("book"); }
+    }
+}
+
 component TalksPane inherits VerticalLayout {
     callback approve(int);
     callback decline(int);
@@ -1179,7 +1265,7 @@ component TalksPane inherits VerticalLayout {
         spacing: 8px;
         PaneHeader {
             horizontal-stretch: 1;
-            glyph: "🤝";
+            glyph: "🗣️";
             title: Strings.dp-talks;
             mock: false;
         }
@@ -1195,24 +1281,22 @@ component TalksPane inherits VerticalLayout {
         property <bool> narrow: self.width < 820px * Theme.ui-scale;
         property <length> side: self.narrow ? self.width : 270px * Theme.ui-scale;
         property <length> from: self.narrow ? 0px : self.side + 10px;
-        if !body.narrow || Diplomacy.talk == "": Card {
+        property <bool> none: Diplomacy.talks.length == 0 && Diplomacy.talk == "";
+        if body.none: Snug {
+            x: 0px;
+            y: 0px;
+            width: body.side;
+            room: body.height;
+            TalksState { }
+        }
+        if !body.none && (!body.narrow || Diplomacy.talk == ""): Card {
             x: 0px;
             y: 0px;
             width: body.side;
             height: parent.height;
             talks := Kept {
                 at <=> Diplomacy.talks-y;
-                if !Diplomacy.booked: EmptyView {
-                    text: Diplomacy.book-failed ? Strings.cm-failed : Strings.cm-loading;
-                    action: Diplomacy.book-failed ? Strings.cm-retry : "";
-                    acted => { Diplomacy.step("retry"); }
-                }
-                if Diplomacy.booked && Diplomacy.book-failed: BookStale { }
-                if Diplomacy.booked && Diplomacy.talks.length == 0: EmptyView {
-                    text: Strings.dp-no-active;
-                    action: Strings.dp-to-book;
-                    acted => { Diplomacy.step("book"); }
-                }
+                TalksState { }
                 for t in Diplomacy.talks: TalkRow {
                     t: t;
                     selected: t.id == Diplomacy.talk;

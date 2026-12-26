@@ -204,7 +204,7 @@ def load_config(path):
             raise config_fault(f"field={name} only_for={only}")
     if cfg.get("effort", "low") not in EFFORTS:
         raise config_fault("field=effort want=" + "|".join(EFFORTS))
-    for name, default, low, high in (("model_seconds", 45, 5, 80), ("max_chars", 20_000, 100, 200_000)):
+    for name, default, low, high in (("model_seconds", 45, 5, 80), ("max_chars", 20_000, 100, 262_144)):
         if not low <= cfg.setdefault(name, default) <= high:
             raise config_fault(f"field={name} want={low}..{high}")
     try:

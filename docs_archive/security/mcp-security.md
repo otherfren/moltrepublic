@@ -487,7 +487,9 @@ cannot tell "omitted" from "set to the default" (H5, fixed 2026-08-07).
   an MCP client without the text until the check passed it. Releasing a
   rejected or failed one, or having it checked again, is a tool of the seat
   key like the window's button (`check_release`, `check_again`; decided
-  2026-12-25). The read-only and the checker's key have neither.
+  2026-12-25). The read-only and the checker's key have neither. A file from
+  outside goes to an agent's disk path only once it passed too
+  (`external_file_save`).
 
 * **Quit** (the window's quit confirm). Ends the local *process*, not shared
   republic state. A network-reachable shutdown verb would let any tokened

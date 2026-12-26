@@ -125,12 +125,12 @@ fn size_and_backup_labels() {
 
 /// Guard: every nav sub-view of every surface has a real icon — the
 /// "▪️" fallback showing up in the sidebar means someone added a view
-/// without extending `view_icon`.
+/// without extending `nav_icon`.
 #[test]
 fn every_view_has_an_icon() {
     for surface in Surface::ALL {
         for (key, _) in surface.views() {
-            assert_ne!(view_icon(key), "▪️", "view `{key}` has no icon");
+            assert_ne!(nav_icon(surface, key), "▪️", "view `{key}` has no icon");
         }
     }
 }

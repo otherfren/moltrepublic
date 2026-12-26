@@ -14,18 +14,20 @@ use molt_core::consulate::view::{
 };
 use molt_core::consulate::{decision_of, key_of, ConsulateRefusal, Discard, Mode, Send, VersionVote};
 use molt_core::ext_store::{
-    content_digest, message_id, version_id, ClosedKind, Content, ExtRecord, ExtText, FileView, Message, Role, CONTENT_MAX,
+    content_digest, message_id, version_id, ClosedKind, Content, ExtFile, ExtRecord, ExtText, FileView, Message, Role, CONTENT_MAX,
 };
 use molt_core::{ChannelRef, ChatMessage, MoltError, ProposalRecord, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
-use super::client::{parts, Parts};
+use super::client::{parts, parts_beside, Parts};
 use super::*;
 use crate::ext_store::consulate::{
     closed_by_off, confirmed, contents, has_cancel, intakes, is_message, marks, messages, request_of, Entry,
 };
+use crate::check::verdict::FILE_NOT_PASSED;
+use crate::ext_store::files::BlobAt;
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -38,8 +40,9 @@ fn salt() -> Result<String, MoltError> {
     Ok(hex::encode(b))
 }
 
-fn own_parts(text: Option<String>, json: Option<String>) -> Result<(Option<ExtText>, Option<ExtText>), MoltError> {
-    parts(text.map(ExtText), json.map(ExtText), CONTENT_MAX).map_err(|e| {
+fn own_parts(text: Option<String>, json: Option<String>, files: &[ExtFile]) -> Result<(Option<ExtText>, Option<ExtText>), MoltError> {
+    let read = if files.is_empty() { parts } else { parts_beside };
+    read(text.map(ExtText), json.map(ExtText), CONTENT_MAX).map_err(|e| {
         refused(ConsulateRefusal::Malformed(match e {
             Parts::TooLarge => format!("over {CONTENT_MAX} bytes"),
             Parts::Malformed(why) => why,
@@ -180,9 +183,9 @@ impl<'a> Look<'a> {
 
 /// The files of the first record of `e` that is `of` these.
 fn look_files(st: &State, e: &Entry, of: impl Fn(&ExtRecord) -> bool, withheld: bool) -> Vec<FileView> {
-    let named = |ours| !withheld && (ours || st.reads_file_names());
     let rec = e.records().map(|h| &h.rec).find(|r| of(r));
-    st.ext.open.as_ref().zip(rec).map(|(o, rec)| o.file_views(e, rec, named)).unwrap_or_default()
+    let open = e.life.is_open(st.presence_now());
+    st.ext.open.as_ref().zip(rec).map(|(o, rec)| st.files_shown(o, e, rec, withheld, open)).unwrap_or_default()
 }
 
 /// The categories of one row. Nothing here is withheld from anybody: it is
@@ -341,9 +344,10 @@ impl State {
             _ => {}
         }
         let decided = e.life.decided.and(e.life.version.as_ref());
+        let withheld = self.withholds_quotes(&hash);
         let mut versions: Vec<VersionView> = contents(e)
             .map(|(hash, c)| {
-                let full = if row.withheld { None } else { self.full_record(o, hash) };
+                let full = if withheld { None } else { self.full_record(o, hash) };
                 let (text, json) = match full {
                     Some(ExtRecord::Content(c)) => (raw(c.text), raw(c.json)),
                     _ => (None, None),
@@ -355,9 +359,10 @@ impl State {
                     at: c.at,
                     text,
                     json,
-                    files: look_files(self, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version), row.withheld),
+                    files: look_files(self, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version), withheld),
                     decided: decided == Some(&c.version),
                     fetched: confirmed(e, &c.version).is_some(),
+                    withheld,
                 }
             })
             .collect();
@@ -403,6 +408,35 @@ impl State {
         Ok(e.group.clone())
     }
 
+    /// Whether the client with `key` is to get anything.
+    pub(crate) fn takes_answers(&self, key: &str) -> Result<(), MoltError> {
+        self.require_feature(Surface::Consulate)?;
+        if self.ext_caught_up().is_none() {
+            return Err(refused(ConsulateRefusal::StoreBehind));
+        }
+        self.consulate_key(key)?;
+        if self.consulate_accepts(key, molt_storage::now_secs()).is_none() {
+            return Err(refused(ConsulateRefusal::KeyStopped));
+        }
+        Ok(())
+    }
+
+    /// File `sha256` of the request or message `id`, or of its `version`, if
+    /// this caller may have it.
+    pub(crate) fn consulate_file(&self, o: &Open, id: &str, version: Option<&str>, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
+        let hash = hash_of(id);
+        o.shelf.root(&hash).filter(|_| hex::encode(hash) == id).ok_or(refused(ConsulateRefusal::RequestUnknown))?;
+        if self.withholds(&hash) || version.is_some() && self.withholds_quotes(&hash) {
+            return Err(MoltError::Check(FILE_NOT_PASSED));
+        }
+        let of = |r: &ExtRecord| match (r, version) {
+            (ExtRecord::Request(_) | ExtRecord::Message(_), None) => true,
+            (ExtRecord::Content(c), Some(v)) => c.version == v,
+            _ => false,
+        };
+        self.file_of(o, &hash, of, sha256)
+    }
+
     fn sealing_key(&self) -> Result<&molt_storage::SigningKey, MoltError> {
         self.identity_sk.as_ref().ok_or(refused(ConsulateRefusal::NotWritten))
     }
@@ -414,16 +448,17 @@ impl State {
         role: Role,
         text: Option<String>,
         json: Option<String>,
+        files: Vec<ExtFile>,
     ) -> Result<Reply, MoltError> {
         self.require_feature(Surface::Consulate)?;
         let key = self.key_of_request(&request)?;
         if let Some(why) = self.ext_request_blocker(&request, &key) {
             return Err(refused(why));
         }
-        let (text, json) = own_parts(text, json)?;
+        let (text, json) = own_parts(text, json, &files)?;
         self.open_cap_gate()?;
         let (rid, salt) = (self.republic_id(), salt()?);
-        let version = version_id(&rid, &request, role, &salt, &content_digest(text.as_ref(), json.as_ref(), &[]));
+        let version = version_id(&rid, &request, role, &salt, &content_digest(text.as_ref(), json.as_ref(), &files));
         let mut c = Content {
             version: version.clone(),
             request: request.clone(),
@@ -431,7 +466,7 @@ impl State {
             salt,
             text,
             json,
-            files: Vec::new(),
+            files,
             by: self.member(),
             at: self.presence_now(),
             sig: String::new(),
@@ -459,19 +494,13 @@ impl State {
         about: Option<String>,
         text: Option<String>,
         json: Option<String>,
+        files: Vec<ExtFile>,
     ) -> Result<Reply, MoltError> {
-        self.require_feature(Surface::Consulate)?;
-        if self.ext_caught_up().is_none() {
-            return Err(refused(ConsulateRefusal::StoreBehind));
-        }
-        self.consulate_key(&key)?;
-        if self.consulate_accepts(&key, molt_storage::now_secs()).is_none() {
-            return Err(refused(ConsulateRefusal::KeyStopped));
-        }
-        let (text, json) = own_parts(text, json)?;
+        self.takes_answers(&key)?;
+        let (text, json) = own_parts(text, json, &files)?;
         self.open_cap_gate()?;
         let (rid, salt) = (self.republic_id(), salt()?);
-        let digest = content_digest(text.as_ref(), json.as_ref(), &[]);
+        let digest = content_digest(text.as_ref(), json.as_ref(), &files);
         let id = message_id(&rid, &key, about.as_deref(), &salt, &digest);
         let mut m = Message {
             id: id.clone(),
@@ -481,7 +510,7 @@ impl State {
             salt,
             text,
             json,
-            files: Vec::new(),
+            files,
             by: self.member(),
             at: self.presence_now(),
             sig: String::new(),

@@ -83,6 +83,9 @@ pub(crate) struct Relinkable {
     pub epoch: Option<u64>,
     /// The re-key's Welcome, owed again when its run asks again.
     pub welcome: Option<molt_core::PendingRekeyWelcome>,
+    /// The request's KeyPackage while the Welcome is held: a lost re-key
+    /// runs again with it. Empty once the Welcome may have left.
+    pub key_package: String,
 }
 
 /// B4: an anchor-first recovery between the served anchor and the
@@ -290,6 +293,10 @@ pub(crate) fn nostr_rekey(
     })?;
     Ok(NostrRekey { commit, welcome, prev_exporter, stamp })
 }
+
+/// See `RecoveryState::rekey_seam`.
+#[cfg(test)]
+pub(crate) type RekeySeam = Box<dyn FnMut(u8, &[u8]) + Send>;
 
 /// Pending consented restores one seat may hold: a retry or two.
 const CONSENTED_PER_SEAT: usize = 3;
@@ -1656,14 +1663,7 @@ impl State {
         };
         // F2 remembers a run only once its re-key really happened
         if self.group_net.is_some() {
-            let link_relays = match &pending.card {
-                ChainChange::Membership { relays, .. } => relays.clone(),
-                _ => Vec::new(),
-            };
-            if self.coordinator_rekey_nostr(member, &kp, &link_relays, height) {
-                self.note_rekeyed_run(member, &pending);
-                self.note_relinkable(member, &pending, height);
-            } else {
+            if !self.coordinator_rekey_nostr(member, &kp, &pending, height) {
                 self.restore_interrupted(member, pending, height);
             }
             return;
@@ -1741,6 +1741,13 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    fn at_rekey(&mut self, point: u8, commit: &[u8]) {
+        if let Some(seam) = self.recovery.rekey_seam.as_mut() {
+            seam(point, commit);
+        }
+    }
+
     /// The relays this node may dial moved: every owed re-key delivery
     /// starts again on them (the old task may wait for consent to a relay
     /// that never returns). None dialable: it waits for the next move.
@@ -1782,7 +1789,14 @@ impl State {
     /// Steps 2 and 3 are off the actor; 1 and 4 are on it. Every failure is
     /// named — a recovery that quietly does nothing leaves a member locked out
     /// with no way to find out why.
-    fn coordinator_rekey_nostr(&mut self, member: &str, key_package: &[u8], link_relays: &[String], height: u64) -> bool {
+    ///
+    /// `false` = the group was not touched. A re-key that lost its epoch in
+    /// here already is `true`: its marker saw to it.
+    fn coordinator_rekey_nostr(&mut self, member: &str, key_package: &[u8], run: &PendingRecovery, height: u64) -> bool {
+        let link_relays: &[String] = match &run.card {
+            ChainChange::Membership { relays, .. } => relays,
+            _ => &[],
+        };
         // **Everything that can fail is resolved BEFORE the group is touched.**
         //
         // `nostr_rekey` advances the epoch and evicts the old leaf, and there
@@ -1856,9 +1870,6 @@ impl State {
                 return false;
             }
         };
-        // the re-key merged: forget the seat's old window BEFORE anything
-        // records - a record may persist the ratchet (§11)
-        self.drain_rekeys(&mls);
         let payload = molt_net::welcome::WelcomePayload {
             welcome: rekey.welcome.clone(),
             rotation_seed,
@@ -1867,6 +1878,31 @@ impl State {
             block_v2: self.block_v2_from().is_some(),
             rekeyed,
         };
+        // the Welcome and its marker BEFORE the first drain: a loss stays
+        // listed in the group state until a drain takes it, so from here on
+        // each one finds them (gap 17)
+        let digest = molt_net::commit_digest(&rekey.commit);
+        self.owe_welcome(molt_core::PendingRekeyWelcome {
+            member: member.to_string(),
+            to: to.clone(),
+            from: self.anchor_before(member, height),
+            height,
+            commit: rekey.commit.clone(),
+            stamp: rekey.stamp,
+            welcome: rekey.welcome.clone(),
+            link_relays: link_relays.to_vec(),
+            founded_ts: payload.founded_ts,
+            block_v2: payload.block_v2,
+            rekeyed: payload.rekeyed.clone(),
+            held: true,
+        });
+        self.note_rekeyed_run(member, run);
+        self.note_relinkable(member, run, height);
+        #[cfg(test)]
+        self.at_rekey(1, &rekey.commit);
+        // the re-key merged: forget the seat's old window BEFORE anything
+        // records - a record may persist the ratchet (§11)
+        self.drain_rekeys(&mls);
         // the commit goes into the LOG too (review M8): the delivery task
         // publishes it a few times now, the outbox re-offers it from here
         // for every laggard the guarantee later finds — at the same stamp,
@@ -1878,7 +1914,6 @@ impl State {
                 stamp: rekey.stamp,
             },
         );
-        let anchor_first = self.recovery.anchor_first_seats.contains(&(member.to_string(), to.clone()));
         let parked = self.drop_seam.parks_rekey();
         if parked {
             if let Some(group) = self.group_net.take() {
@@ -1892,22 +1927,17 @@ impl State {
         // anything is published. A kill after that leaves this seat at most
         // an epoch ahead; the outbox re-offers the commit and the next open
         // re-sends the Welcome (§11, gap 1)
-        let welcomes = self.owe_welcome(molt_core::PendingRekeyWelcome {
-            member: member.to_string(),
-            to: to.clone(),
-            from: self.anchor_before(member, height),
-            height,
-            commit: rekey.commit.clone(),
-            stamp: rekey.stamp,
-            welcome: rekey.welcome.clone(),
-            link_relays: link_relays.to_vec(),
-            founded_ts: payload.founded_ts,
-            block_v2: payload.block_v2,
-            rekeyed: payload.rekeyed.clone(),
-        });
-        if !self.record_own_rekey(commit_env, &mls, Some(welcomes)) {
-            tracing::warn!(%member, "rekey_persist=unconfirmed");
+        #[cfg(test)]
+        self.at_rekey(2, &rekey.commit);
+        match self.record_own_rekey(commit_env, &mls, &digest) {
+            // lost before it was logged: the marker keeps the request
+            None => return true,
+            Some(false) => tracing::warn!(%member, "rekey_persist=unconfirmed"),
+            Some(true) => {}
         }
+        self.snapshot_to_disk();
+        #[cfg(test)]
+        self.at_rekey(3, &rekey.commit);
         // an older delivery of the seat is moot: its record was just replaced
         self.recovery.rekey_deliveries.retain(|d| {
             let moot = d.member == member;
@@ -1925,6 +1955,7 @@ impl State {
                 payload.clone(),
                 member.to_string(),
                 self.card_relays(link_relays),
+                crate::nostr_ritual::WELCOME_HOLD,
                 self.cmd_tx.clone(),
             );
             self.recovery.rekey_deliveries.push(crate::nostr_ritual::RekeyDelivery {
@@ -1936,17 +1967,22 @@ impl State {
                 task: Some(task),
             });
         }
-        // the rejoiner's trust root, over the same 445 channel it just
-        // joined - unless it verified the anchor before the seal (B4)
-        if !anchor_first {
-            self.recovery.seal_first_seats.insert((member.to_string(), self.working_nostr_pk(member)));
+        tracing::info!(%member, stamp, "re-keyed the group on Nostr");
+        true
+    }
+
+    /// The first Welcome of a re-key leaves: what it makes true is said at
+    /// its epoch, never on one a contest may still roll back.
+    pub(crate) fn announce_rejoin(&mut self, member: &str, to: &str) {
+        // the rejoiner's trust root, over the same 445 channel it joins -
+        // unless it verified the anchor before the seal (B4)
+        let seat = (member.to_string(), to.to_string());
+        if !self.recovery.anchor_first_seats.contains(&seat) {
+            self.recovery.seal_first_seats.insert(seat);
             self.snapshot_to_disk();
             self.serve_chain_anchor();
         }
-        // …and the same quiet system line the mesh arm posts. It is encrypted
-        // at the NEW epoch, so it can outrun the commit that is still being
-        // published — a survivor holds it and retries after the merge
-        // (N5.3c), which is exactly what that hold exists for.
+        // …and the same quiet system line the mesh arm posts
         let me = self.member();
         if let Err(e) = self.post_message_with_kind(
             me,
@@ -1957,7 +1993,5 @@ impl State {
         ) {
             tracing::warn!(error = %e, "could not post the rejoin notice");
         }
-        tracing::info!(%member, stamp, "re-keyed the group on Nostr and offered the chain anchor");
-        true
     }
 }

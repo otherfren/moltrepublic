@@ -901,7 +901,10 @@ trusted: every later restore of that seat reaches it as a merge.
   behind the group's key reports `mls_behind` (status, and the health
   line `behind the group's key - restore this seat`) once a peer acked it
   at its current epoch, then live frames stood unreadable past one resend
-  round while its own frames went unacked. Since v0.2.0 the round starts
+  round while its own frames went unacked: an own, ackable log entry above
+  every peer's acked floor, never a peer's entry
+  (`foreign_entries_above_the_acked_floor_are_not_mls_behind`,
+  `an_own_unacked_frame_below_foreign_entries_is_mls_behind`). Since v0.2.0 the round starts
   anew with every peer frame that opens, so an ack beside a held frame no
   longer silences it for good
   (`an_ack_beside_a_held_frame_does_not_silence_mls_behind`,
@@ -1158,7 +1161,9 @@ another hangs: each envelope waits the accepting relay plus the 2 s
 grace until the hung one trips its breaker. After a stop by signal, a
 second SIGTERM/SIGINT ends the process at once (`stop=forced`, exit 1, no
 durable close); a run that ended otherwise (the window closed, stdio
-closed) keeps its close. SIGKILL always ends it. The service unit's
+closed) keeps its close. SIGKILL always ends it. Past the close the
+process waits at most 5 s for blocking work still running, such as the
+read on an open stdin. The service unit's
 `TimeoutStopSec` (180) lies above the farewells' 15 s plus one attempt.
 The close shows no progress meanwhile, and MCP requests wait for it.
 

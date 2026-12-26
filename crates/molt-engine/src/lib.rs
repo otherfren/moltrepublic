@@ -1935,6 +1935,14 @@ pub(crate) struct RecoveryState {
     pub(crate) relinkable: HashMap<String, chain::Relinkable>,
     /// The last spent marker per seat: its re-key may still lose a contest.
     pub(crate) relink_spent: HashMap<String, chain::Relinkable>,
+    /// The newest re-key merged here and when (memory only).
+    pub(crate) last_rekey: Option<(String, u64)>,
+    /// Per run, its re-keys a contest rolled back before the Welcome left.
+    pub(crate) rekeys_lost: HashMap<String, u32>,
+    /// Test seam: called with this node's own re-key commit at each point
+    /// a foreign commit may merge.
+    #[cfg(test)]
+    pub(crate) rekey_seam: Option<chain::RekeySeam>,
     /// C.2: seats whose sealed re-key waits for a reachable group.
     pub(crate) held_rekeys: std::collections::BTreeSet<String>,
     /// `(attempt, started)` of verified runs, newest last (bounded).
@@ -2694,6 +2702,10 @@ impl State {
                 rekeyed: std::collections::VecDeque::new(),
                 relinkable: HashMap::new(),
                 relink_spent: HashMap::new(),
+                last_rekey: None,
+                rekeys_lost: HashMap::new(),
+                #[cfg(test)]
+                rekey_seam: None,
                 held_rekeys: std::collections::BTreeSet::new(),
                 sealed_reports: HashMap::new(),
                 printed: std::collections::BTreeSet::new(),
@@ -3344,6 +3356,7 @@ impl State {
             }
             Command::NetPresenceTick => self.cmd_net_presence_tick(),
             Command::NetDeliveryTick => self.cmd_net_delivery_tick(),
+            Command::NetWelcomeRelease { member, commit } => self.cmd_net_welcome_release(&member, &commit),
             Command::NetWelcomeDelivered { member, commit } => self.cmd_net_welcome_delivered(&member, &commit),
 
             // session.rs
@@ -3536,7 +3549,7 @@ impl State {
             Command::DiplomacyMode { value } => self.cmd_diplomacy_mode(value),
             Command::DiplomacyKeyInit { reason } => self.cmd_diplomacy_key_init(reason),
             Command::DiplomacyKeyRestart { confirm } => self.cmd_diplomacy_key_restart(confirm),
-            Command::DiplomacyMessage { peer, text, json, reply_to } => self.cmd_diplomacy_message(peer, text, json, reply_to.as_deref()),
+            Command::DiplomacyMessage { peer, text, json, files, reply_to } => self.dip_message_with(peer, text, json, files, reply_to.as_deref()),
             Command::DiplomacyLimit { peer, bytes } => self.cmd_diplomacy_limit(peer, bytes),
             Command::DiplomacyCancel { id } => self.cmd_diplomacy_cancel(id),
             Command::DiplomacySeparate { peer, history } => self.cmd_diplomacy_separate(peer, history),
@@ -3561,9 +3574,12 @@ impl State {
             Command::CheckAgain { store, id, beside } => self.cmd_check_again(store, &id, beside.as_deref()),
             Command::TestCheck { command } => self.cmd_test_check(command),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
-            Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
+            Command::ConsulateAnswer { request, role, text, json, files } => self.cmd_consulate_answer(request, role, text, json, files),
             Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),
-            Command::ConsulateSend { key, about, text, json } => self.cmd_consulate_send(key, about, text, json),
+            Command::ConsulateSend { key, about, text, json, files } => self.cmd_consulate_send(key, about, text, json, files),
+            Command::ExternalFileAdd { store, to, path, name, mime } => self.cmd_external_file_add(store, &to, &path, name, mime),
+            Command::ExternalFileSave { store, id, version, sha256, dest } => self.cmd_external_file_save(store, &id, version.as_deref(), &sha256, dest),
+            Command::NetExternalFile { store, ticket, kept } => self.cmd_net_external_file(store, ticket, kept),
             Command::ConsulateExternal(call) => self.cmd_consulate_external(&call),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
@@ -3907,6 +3923,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateAnswer { .. }
                 | Command::ConsulateDiscard { .. }
                 | Command::ConsulateSend { .. }
+                | Command::ExternalFileAdd { .. }
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

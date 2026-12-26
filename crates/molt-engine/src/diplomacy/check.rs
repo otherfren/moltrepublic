@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::check::{check_digest, partner_words_id, CheckItem, CheckState, Checked};
+use molt_core::check::{check_digest, partner_words_id, text_with_files, CheckItem, CheckState, Checked};
 use molt_core::diplomacy::{CancelMessage, Card, Contact, DiplomacyOp, Limit, ModeValue, OutsideText, Purge, Said, Separate};
 use molt_core::ext_store::{Book, DipRecord, ExtText};
 use molt_core::wake::{PartnerNews, WakeAction};
@@ -19,7 +19,8 @@ use super::book::{content, inbound_hash, Diplomacy};
 use super::contact::{card_of, cards, signed_card};
 use super::group::Party;
 use crate::check::held::{HeldTexts, Owners};
-use crate::check::{Caller, Open as OpenText, ABOUT_DEPTH};
+use crate::check::{Caller, Open as OpenText, TextId, ABOUT_DEPTH};
+use crate::ext_store::files::outside_ids;
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -128,7 +129,7 @@ impl State {
                 let conn = self.dip_conn(o, party.contact()).unwrap_or_default();
                 let names = self.dip_names_proposed().filter(|(p, _)| p == peer).map(|(_, w)| w);
                 let mut names = names.chain([Words::named(&party.contact().pk, &party.contact().name)]);
-                o.shelf.index().messages_of(&conn).all(|id| self.check_state(&(Book::Diplomacy, *id), live).passes())
+                o.shelf.index().messages_of(&conn).all(|id| self.dip_quoted(o, id, live).passes())
                     && names.all(|w| self.dip_words_pass(&w))
                     && self.dip_keys_pass(o, peer)
             }
@@ -206,8 +207,15 @@ impl State {
         }
         let live = self.dip_text_live(peer);
         let next = ours.and_then(|c| self.dip_reply_check(o, peer, c.reply_to.as_deref()?, depth + 1));
-        let all = theirs.iter().map(|id| self.check_state(&(Book::Diplomacy, *id), live)).chain(next);
+        let all = theirs.iter().map(|id| self.dip_quoted(o, id, live)).chain(next);
         all.min_by_key(|s| s.passes())
+    }
+
+    /// How what members wrote about message `root` of a partner stands: a file
+    /// of it that was rejected closes it too.
+    fn dip_quoted(&self, o: &Open<Diplomacy>, root: &Hash, live: bool) -> CheckState {
+        let state = self.check_state(&(Book::Diplomacy, *root), live);
+        o.shelf.root(root).map_or(state, |e| self.with_refused::<Diplomacy>(state, e))
     }
 
     /// The partner of `peer` is a contact, and Diplomacy is not off: what it
@@ -240,7 +248,19 @@ impl State {
 
     /// The same of message `root` of a contact.
     pub(super) fn dip_message_checked(&self, root: &Hash, party: &Party<'_>) -> Checked {
-        self.dip_text_checked(*root, party.is_live() && self.diplomacy_mode().value != ModeValue::Off, false)
+        self.dip_text_checked(*root, self.dip_is_checked(party), false)
+    }
+
+    /// What `party` wrote still goes to the checker.
+    pub(super) fn dip_is_checked(&self, party: &Party<'_>) -> bool {
+        party.is_live() && self.diplomacy_mode().value != ModeValue::Off
+    }
+
+    /// The same of the one that sent message `root`.
+    pub(crate) fn dip_root_open(&self, root: &Hash) -> bool {
+        let Some(o) = self.dip.ext.open.as_ref() else { return false };
+        let Some(t) = o.shelf.index().inbound(root) else { return false };
+        self.dip_group().parties().find(|p| self.dip_conn_fits(o, p.contact(), &t.said).is_ok()).is_some_and(|p| self.dip_is_checked(&p))
     }
 
     /// The same of a message of ours, by what it answers.
@@ -297,7 +317,7 @@ impl State {
         let mut out: BTreeMap<Hash, OpenText> = BTreeMap::new();
         let mut words = |w: &Words, client: &str| {
             let since = ix.cards_of(&w.pk).next_back().and_then(|r| o.shelf.root(&r)).map_or(0, |e| e.life.since);
-            out.entry(w.id()).or_insert_with(|| OpenText { since, client: client.to_string(), seen: false });
+            out.entry(w.id()).or_insert_with(|| OpenText { since, client: client.to_string(), seen: false, file: None });
         };
         for p in g.parties() {
             let c = p.contact();
@@ -322,7 +342,7 @@ impl State {
             for root in ix.messages_of(&conn) {
                 let Some(e) = o.shelf.root(root) else { continue };
                 let seen = !e.life.unread && !self.dip_unseen_by_agent(root);
-                out.insert(*root, OpenText { since: e.life.since, client: client(&c.peer), seen });
+                out.insert(*root, OpenText { since: e.life.since, client: client(&c.peer), seen, file: None });
             }
         }
         out
@@ -343,6 +363,13 @@ impl State {
         self.check.file.kept.text(&(Book::Diplomacy, *root)).is_some_and(|t| t.unseen)
     }
 
+    /// The files of message `root` that opened since an agent read it.
+    fn dip_new_files(&self, root: &Hash) -> Vec<TextId> {
+        let e = self.dip.ext.open.as_ref().and_then(|o| o.shelf.root(root));
+        let new = |id: &TextId| self.check.file.kept.text(id).is_some_and(|t| t.unseen);
+        e.map(|e| outside_ids::<Diplomacy>(e).filter(new).collect()).unwrap_or_default()
+    }
+
     /// Notes who has looked at message `root`, `new` until now: what a member
     /// opens stays news for the agent until an agent has read it.
     pub(super) fn dip_note_read(&mut self, root: &Hash, new: bool, passes: bool) {
@@ -350,6 +377,11 @@ impl State {
         let unseen = if self.caller == Caller::Window { had || !passes || new && self.session.settings.consulate_check } else { had && !passes };
         if unseen != had {
             self.check.file.edit_text(&(Book::Diplomacy, *root), |t| t.unseen = unseen);
+        }
+        if self.caller != Caller::Window && passes {
+            for id in self.dip_new_files(root) {
+                self.check.file.edit_text(&id, |t| t.unseen = false);
+            }
         }
     }
 
@@ -360,7 +392,7 @@ impl State {
             let Some(Said::Message { .. }) = o.shelf.index().inbound(id).map(|t| t.said.said()) else { return None };
             let bytes = self.ext_bytes(o, &inbound_hash(e)?)?;
             let Ok(DipRecord::Inbound(i)) = DipRecord::from_bytes(&bytes) else { return None };
-            (i.text, i.json)
+            (text_with_files(i.text, &i.files), i.json)
         } else {
             (None, Some(self.dip_words(o).into_iter().find(|w| w.id() == *id)?.json()))
         };
@@ -414,6 +446,13 @@ impl State {
             for card in ix.cards_of(pk).filter_map(|id| signed_card(o, &id)) {
                 texts.entry(Words::of_card(pk, &card.card).id()).or_default().extend(of.iter().cloned());
             }
+        }
+        let files = |(id, of): (&Hash, &Owners)| {
+            let ids: Vec<Hash> = o.shelf.root(id).map(|e| self.refused_files::<Diplomacy>(e).map(|f| f.1).collect()).unwrap_or_default();
+            ids.into_iter().map(|f| (f, of.clone())).collect::<Vec<_>>()
+        };
+        for (id, of) in texts.iter().flat_map(files).collect::<Vec<_>>() {
+            texts.entry(id).or_default().extend(of);
         }
         let names = self.dip_names_ever();
         for (id, of, _) in names.iter().filter(|(_, _, used)| *used) {
@@ -505,13 +544,20 @@ impl State {
 
     /// Whether message `root` waits for the running command's caller. For the
     /// window: nobody opened it. For an agent also one a member opened before
-    /// an agent could read it, until it is answered.
+    /// an agent could read it, until it is answered, and one of which a file
+    /// opened since.
     pub(super) fn dip_message_waits(&self, o: &Open<Diplomacy>, root: &Hash) -> bool {
         let unread = o.shelf.root(root).is_some_and(|e| e.life.unread);
         if self.caller == Caller::Window {
             return unread;
         }
-        if !unread && !self.dip_unseen_by_agent(root) || !self.dip_passes(root) {
+        if !self.dip_passes(root) {
+            return false;
+        }
+        if !self.dip_new_files(root).is_empty() {
+            return true;
+        }
+        if !unread && !self.dip_unseen_by_agent(root) {
             return false;
         }
         let answered = || {

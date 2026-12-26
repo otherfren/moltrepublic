@@ -918,7 +918,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
             13 => {
                 let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).filter(|p| !p.is_empty()).ok_or(())?.clone();
                 let reply_to = (!about.is_empty() && !st.write_to.contains(&about)).then_some(about);
-                Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
+                Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), files: Vec::new(), reply_to }
             }
             14 => Command::DiplomacyCancel { id: about },
             RELEASE => {

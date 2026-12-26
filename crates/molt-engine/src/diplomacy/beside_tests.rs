@@ -3,10 +3,12 @@
 //! What is known of a partner beside its statements, and records a seat on
 //! v0.2.1 cannot read.
 
-use molt_core::diplomacy::{Said, Statement};
+use molt_core::check::file_text_id;
+use molt_core::diplomacy::{Folder, Said, Statement};
 use molt_core::ext_store::{
     beside_root, sha256_hex, Book, DipRecord, ExtFile, ExtText, PartnerAbilities, PartnerLogo, EXT_FILES_CAP, LOGO_MIME, LOGO_NAME,
 };
+use molt_core::{Command, Reply};
 use molt_storage::identity_sign;
 use serde_json::{json, Value};
 
@@ -16,7 +18,7 @@ use super::drive_tests::runtime;
 use super::review_tests::{hand, Ghost};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::{NotPut, Verdict};
-use crate::State;
+use crate::{Caller, State};
 
 /// Every seat of `a` says that it reads records with files, or says it no more.
 pub(super) fn declare(a: &mut Dao, yes: bool) {
@@ -485,6 +487,18 @@ fn lend(d: &mut Dao, all: &[Vec<u8>]) {
     d.pass(30);
 }
 
+/// The steps of a member's file, as its task asks for them.
+fn attach(st: &mut State, ticket: u64, blob: molt_storage::ext_blobs::StagedBlob) {
+    use crate::consulate::files::{Beside, Slot};
+    let slot = Slot::default();
+    slot.put(Beside::Whole(blob));
+    st.beside = Some(slot.clone());
+    st.cmd_net_external_file(Book::Diplomacy, ticket, false).expect("a place");
+    let Some(Beside::Place(blob, scope)) = slot.take() else { panic!("no place") };
+    blob.keep(&scope).expect("kept");
+    st.cmd_net_external_file(Book::Diplomacy, ticket, true).expect("in");
+}
+
 /// The card for a message with these files, all here at each seat of `a`.
 fn put_up(a: &mut Dao, all: &[Vec<u8>]) -> Value {
     let to = super::message_tests::peer(a);
@@ -494,8 +508,9 @@ fn put_up(a: &mut Dao, all: &[Vec<u8>]) -> Value {
         let (ticket, blobs) = a.seat().ext_file_begin::<Diplomacy>(&to, true, size).expect("room");
         let mut w = blobs.stage(size).expect("stage");
         w.push(b).expect("push");
-        a.seat().ext_file_staged::<Diplomacy>(ticket, Some(w.finish().expect("whole"))).expect("in");
-        files.push(ExtFile { name: ExtText(format!("{i}.bin")), mime: ExtText("application/octet-stream".into()), size, sha256: sha256_hex(b) });
+        attach(a.seat(), ticket, w.finish().expect("whole"));
+        let mime = if size < 10 { "text/plain" } else { "application/octet-stream" };
+        files.push(ExtFile { name: ExtText(format!("{i}.bin")), mime: ExtText(mime.into()), size, sha256: sha256_hex(b) });
     }
     a.seat().dip_message_with(to, Some(ExtText("see".into())), None, files, None).expect("put up");
     let card = a.seat().proposals.values().find(|p| p.payload["op"] == "message").expect("a card").payload.clone();
@@ -530,7 +545,7 @@ fn files_whole(d: &Dao) -> Vec<usize> {
 
 #[test]
 fn a_message_with_files_is_acknowledged_by_who_holds_them() {
-    use molt_core::diplomacy::{Folder, MessageState};
+    use molt_core::diplomacy::MessageState;
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = with_files();
@@ -727,7 +742,7 @@ fn a_logo_goes_with_the_card_and_comes_in_checked() {
 /// More than a partner's share is kept as a message and never as files.
 #[test]
 fn a_partner_cannot_fill_the_disk() {
-    use molt_core::diplomacy::{Folder, MessageState};
+    use molt_core::diplomacy::MessageState;
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = with_files();
@@ -787,6 +802,254 @@ fn pieces_of_another_file_are_given_up() {
     b.pass(1_500);
     assert_eq!(files_whole(&b), [0, 0, 0], "too often");
     assert!(!b.aside.iter().any(is_want), "nor asked again");
+}
+
+fn save(d: &mut Dao, caller: Caller, id: &str, sha256: &str, dest: &std::path::Path) -> Result<Vec<u8>, String> {
+    let cmd = Command::ExternalFileSave {
+        store: Book::Diplomacy,
+        id: id.into(),
+        version: None,
+        sha256: sha256.into(),
+        dest: Some(dest.to_string_lossy().into_owned()),
+    };
+    let st = d.seat();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    (st.deferred_reply, st.caller) = (Some(tx), caller);
+    let r = st.handle(cmd);
+    st.caller = Caller::Internal;
+    let r = if st.deferred_reply.take().is_some() { r } else { rx.try_recv().expect("an answer") };
+    let Reply::ExternalFileSaved { path, .. } = r.map_err(|e| e.to_string())? else { panic!("not saved") };
+    Ok(std::fs::read(path).expect("written"))
+}
+
+/// Names go with the message; each file opens after its own check or release.
+#[test]
+fn a_partners_file_opens_after_its_message_and_itself() {
+    use super::check_tests::{ask, judge, next, set_up};
+    use molt_core::check::{CheckResult, CheckState};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let (tmp, all) = (tempfile::tempdir().expect("tmp"), some_files());
+    let at = tmp.path().join("out");
+    let sent = send_files(&mut a, &all);
+    let sha = [sha256_hex(&all[0]), sha256_hex(&all[1])];
+    assert_eq!(save(&mut a, Caller::Seat, &sent, &sha[1], &at).expect("our own"), all[1]);
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    lend(&mut b, &all);
+    set_up(&mut b);
+    let row = |b: &mut Dao| {
+        let q = Command::DiplomacyList { folder: Folder::Inbox, peer: None, search: String::new(), oldest_first: false, around: None, page: 0 };
+        let Reply::DiplomacyList(v) = ask(b, Caller::Seat, q).expect("a list") else { panic!("no list") };
+        v.rows.into_iter().find(|r| !r.files.is_empty()).expect("listed")
+    };
+    let id = row(&mut b).id;
+    assert!(row(&mut b).files.iter().all(|f| f.name.is_none() && f.mime.is_none()));
+    let shut = "check: file not passed: the checker's OK or check_release";
+    assert_eq!(save(&mut b, Caller::Seat, &id, &sha[1], &at).expect_err("unchecked"), shut);
+    assert_eq!(save(&mut b, Caller::Window, &id, &sha[1], &at).expect("the member's"), all[1]);
+    let mut said = Vec::new();
+    while let Some(i) = next(&mut b) {
+        if i.id != file_text_id(Book::Diplomacy, &sha[1]) {
+            assert_eq!(save(&mut b, Caller::Seat, &id, &sha[1], &at).expect_err("not yet"), shut);
+        }
+        judge(&mut b, &i, CheckResult::Ok);
+        said.extend(i.text.map(|t| t.0));
+    }
+    assert!(said.ends_with(&["see\n\nfiles:\n0.bin (application/octet-stream)\n1.bin (text/plain)".into(), "short".into()]), "{said:?}");
+    let files = row(&mut b).files;
+    assert_eq!(files.iter().map(|f| f.check).collect::<Vec<_>>(), [Some(CheckState::NotCheckable), Some(CheckState::Ok)]);
+    assert_eq!(files[0].name.as_ref().expect("shown").0, "0.bin");
+    assert_eq!(save(&mut b, Caller::Seat, &id, &sha[1], &at).expect("open"), all[1]);
+    assert_eq!(save(&mut b, Caller::Seat, &id, &sha[0], &at).expect_err("nobody read it"), shut);
+    let release = Command::CheckRelease { store: Book::Diplomacy, id: files[0].check_id.clone().expect("its name"), beside: None };
+    ask(&mut b, Caller::Seat, release).expect("released");
+    assert_eq!(save(&mut b, Caller::Seat, &id, &sha[0], &at).expect("open"), all[0]);
+}
+
+/// What members wrote about a message goes with a file of it the checker
+/// rejected, until that is released; one nobody can check closes nothing.
+#[test]
+fn a_rejected_file_closes_what_members_wrote_about_its_message() {
+    use super::check_tests::{ask, body, discuss, judge, newest, next, patch, read_by_agents, set_up, AGENTS};
+    use super::message_tests::{peer, put_up};
+    use molt_core::check::{CheckResult, CheckState};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let all = some_files();
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    lend(&mut b, &all);
+    set_up(&mut b);
+    let name = file_text_id(Book::Diplomacy, &sha256_hex(&all[1]));
+    let mut last = None;
+    while let Some(i) = next(&mut b) {
+        if i.id == name {
+            last = Some(i);
+            break;
+        }
+        judge(&mut b, &i, CheckResult::Ok);
+    }
+    let last = last.expect("the file");
+    let listed = |b: &mut Dao, who, folder| {
+        let q = Command::DiplomacyList { folder, peer: None, search: String::new(), oldest_first: false, around: None, page: 0 };
+        let Reply::DiplomacyList(v) = ask(b, who, q).expect("a list") else { panic!("no list") };
+        v.rows
+    };
+    let id = listed(&mut b, Caller::Seat, Folder::Inbox).into_iter().find(|r| !r.files.is_empty()).expect("listed").id;
+    let draft = put_up(&mut b, "of-the-draft", Some(&id))["id"].as_str().expect("id").to_string();
+    let reply = newest(&mut b);
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to, 2_000).expect("put up");
+    let limit = newest(&mut b);
+    discuss(&mut b, 20, patch(reply), "of-the-reply");
+    discuss(&mut b, 21, patch(limit), "of-the-limit");
+    let seen = |b: &mut Dao| {
+        let drafts = AGENTS.map(|who| body(ask(b, who, Command::DiplomacyRead { id: draft.clone() })).contains("of-the-draft"));
+        assert!(drafts.iter().all(|d| *d == drafts[0]), "{drafts:?}");
+        [drafts[0], read_by_agents(b, "of-the-reply"), read_by_agents(b, "of-the-limit")]
+    };
+    let own = |b: &mut Dao| listed(b, Caller::Seat, Folder::Inbox).into_iter().find(|r| r.id == id).expect("listed");
+    assert_eq!(seen(&mut b), [true; 3], "one waits, one cannot be checked");
+    judge(&mut b, &last, CheckResult::Rejected);
+    assert_eq!(seen(&mut b), [false; 3]);
+    let vote = b.seat().proposals[&reply].payload.clone();
+    assert!(!b.seat().partner_vote_passed(&vote));
+    let row = own(&mut b);
+    assert!(!row.precheck.withheld && row.external.is_some_and(|e| e.text.is_some()), "its own words passed");
+    assert_eq!(row.files[1].check, Some(CheckState::Rejected));
+    ask(&mut b, Caller::Window, Command::CheckAgain { store: Book::Diplomacy, id: name.clone(), beside: None }).expect("again");
+    assert_eq!(seen(&mut b), [false; 3], "until it passes");
+    let i = next(&mut b).expect("it is out again");
+    judge(&mut b, &i, CheckResult::Rejected);
+    ask(&mut b, Caller::Seat, Command::CheckRelease { store: Book::Diplomacy, id: name, beside: None }).expect("released");
+    assert_eq!(seen(&mut b), [true; 3]);
+}
+
+/// The partner's history is deleted with the file: what was said of it stays
+/// closed.
+#[test]
+fn a_rejected_file_of_a_partner_that_went_stays_quoted() {
+    use super::check_tests::{discuss, judge, newest, next, patch, read_by_agents, set_up};
+    use super::message_tests::peer;
+    use molt_core::check::CheckResult;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let all = some_files();
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    lend(&mut b, &all);
+    set_up(&mut b);
+    let name = file_text_id(Book::Diplomacy, &sha256_hex(&all[1]));
+    while let Some(i) = next(&mut b) {
+        let word = if i.id == name { CheckResult::Rejected } else { CheckResult::Ok };
+        judge(&mut b, &i, word);
+    }
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to.clone(), 2_000).expect("put up");
+    let limit = newest(&mut b);
+    discuss(&mut b, 21, patch(limit), "of-the-limit");
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+    b.decide(json!({ "op": "separate", "peer": to, "history": "delete" }));
+    b.pass(600);
+    b.seat().check_tick();
+    b.pass(600);
+    let held = b.seat().dip.ext.open.as_ref().map(|o| o.shelf.index().all_texts().count());
+    assert_eq!(held, Some(0), "gone");
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+}
+
+/// `b` got a message with a text file and another; the checker's items of it,
+/// the file last.
+fn received() -> (Dao, Vec<Vec<u8>>, molt_core::check::CheckItem, String) {
+    use super::check_tests::{ask, judge, next, set_up};
+    let (mut a, mut b) = with_files();
+    let all = some_files();
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    lend(&mut b, &all);
+    set_up(&mut b);
+    super::message_tests::arm(&mut b, 0, &["external"]);
+    let name = file_text_id(Book::Diplomacy, &sha256_hex(&all[1]));
+    let file = loop {
+        let i = next(&mut b).expect("the file comes");
+        if i.id == name {
+            break i;
+        }
+        judge(&mut b, &i, molt_core::check::CheckResult::Ok);
+    };
+    let q = Command::DiplomacyList { folder: Folder::Inbox, peer: None, search: String::new(), oldest_first: false, around: None, page: 0 };
+    let Reply::DiplomacyList(v) = ask(&mut b, Caller::Seat, q).expect("a list") else { panic!("no list") };
+    let id = v.rows.into_iter().find(|r| !r.files.is_empty()).expect("listed").id;
+    (b, all, file, id)
+}
+
+fn read(b: &mut Dao, id: &str) -> molt_core::diplomacy::MessageView {
+    let Reply::DiplomacyMessage(m) = super::check_tests::ask(b, Caller::Seat, Command::DiplomacyRead { id: id.into() }).expect("read") else { panic!("none") };
+    *m
+}
+
+/// The contact ended before the checker saw the file; what is kept of it can
+/// still be opened.
+#[test]
+fn a_partners_file_whose_check_ended_is_released() {
+    use molt_core::check::CheckState;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut b, all, file, id) = received();
+    b.seat().check.reset_workspace();
+    // it passed, the file did not
+    let text = (Book::Diplomacy, hash_of(&id));
+    b.seat().check.file.edit_text(&text, |t| {
+        t.judged = Some(crate::check::kept::Judged { digest: String::new(), word: crate::check::kept::Word::Ok, at: 0 });
+    });
+    assert_eq!(read(&mut b, &id).files[1].check, Some(CheckState::Waiting));
+    let to = super::message_tests::peer(&mut b);
+    b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    b.pass(600);
+    assert_eq!(read(&mut b, &id).files[1].check, Some(CheckState::NotChecked));
+    let release = Command::CheckRelease { store: Book::Diplomacy, id: file.id, beside: None };
+    super::check_tests::ask(&mut b, Caller::Seat, release).expect("released");
+    assert_eq!(read(&mut b, &id).files[1].check, Some(CheckState::Released));
+    let tmp = tempfile::tempdir().expect("tmp");
+    assert_eq!(save(&mut b, Caller::Seat, &id, &sha256_hex(&all[1]), &tmp.path().join("out")).expect("open"), all[1]);
+}
+
+/// A message that was read is news again once a file of it opens, by OK or by
+/// a release, until an agent looks at it.
+#[test]
+fn a_file_that_opens_later_wakes_for_a_message_already_read() {
+    use super::check_tests::{ask, body, judge};
+    use super::message_tests::woke;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut b, _, file, id) = received();
+    let news = |b: &mut Dao| body(ask(b, Caller::Seat, Command::ReadActions)).contains(&id);
+    b.pass(10);
+    assert_eq!(woke(&mut b, 0), ["external"]);
+    let other = read(&mut b, &id).files[0].check_id.clone().expect("its name");
+    assert!(!news(&mut b) && woke(&mut b, 0).is_empty());
+    judge(&mut b, &file, molt_core::check::CheckResult::Ok);
+    b.pass(10);
+    assert_eq!(woke(&mut b, 0), ["external"]);
+    assert!(news(&mut b), "until it was read");
+    ask(&mut b, Caller::Window, Command::DiplomacyRead { id: id.clone() }).expect("read");
+    assert!(news(&mut b), "the member read it, no agent did");
+    read(&mut b, &id);
+    assert!(!news(&mut b));
+    ask(&mut b, Caller::Window, Command::CheckRelease { store: Book::Diplomacy, id: other, beside: None }).expect("released");
+    b.pass(10);
+    assert_eq!(woke(&mut b, 0), ["external"], "one nobody could check");
+    assert!(news(&mut b));
+    read(&mut b, &id);
+    b.pass(10);
+    assert!(!news(&mut b) && woke(&mut b, 0).is_empty());
 }
 
 /// The files seat `i` is to publish for the others, by their size.

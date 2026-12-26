@@ -6,9 +6,9 @@
 
 mod common;
 
-use common::{approve, consulate, door, eventually, http, size_limit, upload};
-use molt_core::ext_store::{FileState, Role};
-use molt_core::{Command, Reply};
+use common::{approve, consulate, door, download, eventually, http, size_limit, upload};
+use molt_core::ext_store::{Book, FileState, Role};
+use molt_core::{Command, ProposalState, Reply};
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -27,7 +27,7 @@ async fn submit_at_a_read_at_b_and_confirm() {
     let id = taken["id"].as_str().expect("an id").to_string();
     let path = format!("/v1/requests/{id}/result");
     eventually("the request at b", || async { http(at_b, &key, "GET", &path, "").await.0 == 200 }).await;
-    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None };
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None, files: vec![] };
     b.execute(answer).await.expect("put up");
     approve(&a, "answer").await;
     eventually("the answer at b", || async { http(at_b, &key, "GET", &path, "").await.1["status"] == "answered" }).await;
@@ -49,7 +49,7 @@ async fn submit_at_a_read_at_b_and_confirm() {
     eventually("the queue at b", || async { http(at_b, &key, "GET", "/v1/queue", "").await.1["entries"] == json!([]) }).await;
 
     // a message without a request before it
-    let send = Command::ConsulateSend { key: key_id, about: None, text: Some("a note".into()), json: None };
+    let send = Command::ConsulateSend { key: key_id, about: None, text: Some("a note".into()), json: None, files: vec![] };
     b.execute(send).await.expect("send");
     approve(&a, "message").await;
     for at in [at_a, at_b] {
@@ -79,7 +79,7 @@ fn bytes(n: usize) -> Vec<u8> {
 async fn a_request_takes_its_file_along() {
     let relay = MockRelay::run().await.expect("relay");
     let tmp = tempfile::tempdir().expect("tmp");
-    let (a, b, key, _) = consulate(tmp.path(), &relay.url().await.to_string()).await;
+    let (a, b, key, key_id) = consulate(tmp.path(), &relay.url().await.to_string()).await;
     let (at_a, at_b) = (door(&a).await, door(&b).await);
     size_limit(&a, &b, 200_000).await;
     for at in [at_a, at_b] {
@@ -116,6 +116,57 @@ async fn a_request_takes_its_file_along() {
     for at in [at_a, at_b] {
         eventually("two hold it", || async { http(at, &key, "POST", "/v1/requests", &body).await.1["intake"] == "replicated" }).await;
     }
+
+    // the answer's file: from a's disk, by a's vote and b's, to both doors
+    let seat = a.for_caller(molt_engine::Caller::Seat);
+    let (from, reply) = (tmp.path().join("reply.pdf"), bytes(120_000));
+    std::fs::write(&from, &reply).expect("write");
+    let add = |path: &std::path::Path| Command::ExternalFileAdd { store: Book::Consulate, to: key_id.clone(), path: path.to_string_lossy().into_owned(), name: None, mime: None };
+    std::fs::write(tmp.path().join("empty"), b"").expect("write");
+    for (name, why) in [("none", "not readable"), (".", "no plain file"), ("empty", "empty")] {
+        let got = seat.execute(add(&tmp.path().join(name))).await.expect_err(name).to_string();
+        assert!(got.contains(why), "{name}: {got}");
+    }
+    let Reply::ExternalFile { file } = seat.execute(add(&from)).await.expect("taken in") else { panic!("no file") };
+    assert_eq!((file.name.0.as_str(), file.mime.0.as_str(), file.size), ("reply.pdf", "application/pdf", 120_000));
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: None, json: None, files: vec![file.clone()] };
+    b.execute(room(1)).await.expect("no room");
+    seat.execute(answer).await.expect("put up");
+    // b has the answer but not its file: no vote on it
+    let draft = || async {
+        let Ok(Reply::ConsulateItem(v)) = b.execute(Command::ConsulateRead { id: id.clone() }).await else { return None };
+        v.versions.first().and_then(|v| v.files.first().map(|f| f.state))
+    };
+    eventually("the answer at b", || async { draft().await == Some(FileState::NoRoom) }).await;
+    let card = || async {
+        let Ok(Reply::Proposals { proposals, .. }) = b.execute(Command::LIST_ALL_PROPOSALS).await else { return None };
+        proposals.iter().find(|p| p.state == ProposalState::Proposed && p.payload["op"] == "answer").map(|p| p.id)
+    };
+    eventually("its card at b", || async { card().await.is_some() }).await;
+    let vote = Command::Approve { proposal: card().await.expect("a card"), note: None };
+    let refused = b.execute(vote.clone()).await.expect_err("a file is missing").to_string();
+    assert!(refused.contains("files still on their way"), "{refused}");
+    b.execute(room(2_000_000_000)).await.expect("room");
+    eventually("the file at b", || async { draft().await == Some(FileState::Here) }).await;
+    b.execute(vote).await.expect("now it can");
+    let path = format!("/v1/requests/{id}/result");
+    for at in [at_a, at_b] {
+        eventually("the answer", || async { http(at, &key, "GET", &path, "").await.1["status"] == "answered" }).await;
+        let told = http(at, &key, "GET", &path, "").await.1;
+        let answer_id = told["answer_id"].as_str().expect("an id");
+        assert_eq!(told["files"][0]["sha256"], file.sha256);
+        assert_eq!(download(at, &key, answer_id, &file.sha256).await, reply);
+    }
+    // the client's own file, to a folder at b
+    let out = tmp.path().join("out");
+    std::fs::create_dir(&out).expect("a folder");
+    let save = Command::ExternalFileSave { store: Book::Consulate, id, version: None, sha256: brought["sha256"].as_str().expect("a hash").into(), dest: Some(out.to_string_lossy().into_owned()) };
+    let agent = b.for_caller(molt_engine::Caller::Seat);
+    let refused = agent.execute(save.clone()).await.expect_err("unchecked").to_string();
+    assert!(refused.contains("check_release"), "{refused}");
+    let window = b.for_caller(molt_engine::Caller::Window);
+    let Reply::ExternalFileSaved { path, .. } = window.execute(save).await.expect("saved") else { panic!("not saved") };
+    assert_eq!(std::fs::read(path).expect("written"), bytes(100_000));
 }
 
 /// Of this process, client included, KiB.

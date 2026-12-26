@@ -3426,12 +3426,19 @@ impl<L: OutboxLog, S: StateStore, K: EngineSink> crate::epoch_hold::HeldIngest<(
     }
 }
 
-/// `mls_behind`'s second half: own frames went out and no peer's ack
-/// covers the published tail.
-async fn own_frames_unacked<S: StateStore>(store: &S) -> bool {
+/// `mls_behind`'s second half: an own frame went out that no peer's ack
+/// covers. A floor is a log position that moves only with an ack, so the
+/// entries above it may all be the peers' own.
+async fn own_frames_unacked<L: OutboxLog, S: StateStore>(log: &L, store: &S, me: &MemberId) -> bool {
     let state = store.load().await;
     let offered = state.group.map_or(0, |g| g.offered);
-    offered > 0 && state.outbound.values().all(|c| c.acked_floor < offered)
+    let floor = state.outbound.values().map(|c| c.acked_floor).max().unwrap_or(0);
+    if floor >= offered {
+        return false;
+    }
+    log.read_range(floor.saturating_add(1), offered)
+        .await
+        .is_ok_and(|tail| tail.iter().any(|e| crate::supervisor::own_ackable(me, e)))
 }
 
 /// **The winner echo** (`rekey_binding_plan.md` §4.1): a contest this seat
@@ -3565,7 +3572,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
             if !state.mls_behind
                 && unread_since.is_some_and(|at| at.elapsed() >= resend_after)
                 && (acked_at_epoch == Some(mls.epoch()) || (joined_at > 0 && joined_epoch == mls.epoch()))
-                && own_frames_unacked(&store).await
+                && own_frames_unacked(&log, &store, &me).await
             {
                 state.mls_behind = true;
                 let _ = health.send(state.clone());
@@ -4687,6 +4694,50 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         assert!(!pair.health.borrow().mls_behind, "a quiet seat read as behind");
         pair.walter.shutdown().await;
+    }
+
+    /// Walter, acked at this epoch by petra who then left, holds an
+    /// unreadable frame; the log ends with entries of petra's, after his own
+    /// unacked one if `own_unacked`. What the health says a resend round and a
+    /// cursor save later.
+    async fn behind_with_foreign_entries(own_unacked: bool) -> bool {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.shutdown().await;
+        if own_unacked {
+            walter_sends(&pair, 2);
+        }
+        for seq in 3..=5 {
+            pair.walter_log.push(molt_core::EventEnvelope { by: "petra".to_string(), ..walter_event(seq) });
+        }
+        pair.wake.send_modify(|n| *n += 1);
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the unreadable frame");
+        // the cursor reaches the store on its save interval
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let behind = pair.health.borrow().mls_behind;
+        pair.walter.shutdown().await;
+        behind
+    }
+
+    /// **A quiet group is no lag:** peers' entries above the acked floor are
+    /// nothing walter sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn foreign_entries_above_the_acked_floor_are_not_mls_behind() {
+        assert!(!behind_with_foreign_entries(false).await, "peers' entries counted as walter's unacked frames");
+    }
+
+    /// The same log with one own frame unacked below them: behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_own_unacked_frame_below_foreign_entries_is_mls_behind() {
+        assert!(behind_with_foreign_entries(true).await, "a seat truly behind said nothing");
     }
 
     /// **An ack clears it:** petra acked, went away, a junk frame stands
