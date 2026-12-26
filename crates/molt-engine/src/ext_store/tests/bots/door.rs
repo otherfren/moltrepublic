@@ -809,6 +809,10 @@ fn a_part_waits_for_more_than_half_of_the_seats() {
         assert_eq!((v.stop, v.next, v.text), (ONE, Some(next), None));
         assert_eq!(b.actions(t.st("a"))[0].stop, ONE);
         assert_eq!(waiting(&mut t), [WakeAction::WaitingForSeats { reply: id.clone(), have: 1, need: 2, since: at }]);
+        assert!(t.w.wakes("a").is_empty(), "nobody can vote on it");
+        t.w.arm("a", &["vote"]);
+        assert!(waiting(&mut t).is_empty(), "only for who asked to hear of it");
+        t.w.arm("a", &["external"]);
         assert_eq!(b.report_told(t.st("a"), &id, at, step), Ok(ReportTold { result: ReportResult::Duplicate, stop: ONE }));
         t.up("ab");
         t.live(70);

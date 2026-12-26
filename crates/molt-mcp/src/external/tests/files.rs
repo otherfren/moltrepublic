@@ -20,7 +20,7 @@ pub(super) struct Store {
     whole: Mutex<Vec<(usize, String)>>,
     broken: Mutex<usize>,
     /// What a download gives, by which name, and what is missing at its end.
-    out: Mutex<(Vec<u8>, String, usize)>,
+    pub(super) out: Mutex<(Vec<u8>, String, usize)>,
     /// Downloads wait here while it is locked.
     hold: tokio::sync::Mutex<()>,
 }
