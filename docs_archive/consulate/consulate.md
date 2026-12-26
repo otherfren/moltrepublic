@@ -225,10 +225,11 @@ The DAO may combine the votes.
   more reads as answered and expired after the retention period.
 - The **API keys** view is a table: name, short id, state, open requests,
   limits, last change. It sorts at the header, searches description and key id,
-  filters by state and pages by 25, over the keys the engine lists; a key whose
+  filters by state above that column and pages by 25, over the keys the engine lists; a key whose
   new secret waits comes first. A click opens a key's details, actions and way
   to its requests. A slim line with the number of keys (32 at most), the DAO's
-  limits, pause and off stays put. The secret never appears in queue or vote
+  limits, pause and off stays put; in a narrow window the count stands beside
+  the title and the defaults behind "Limits". The secret never appears in queue or vote
   history.
 - "Last change" and "last renewal" are read from the decided cards; once those
   are gone there is no date.

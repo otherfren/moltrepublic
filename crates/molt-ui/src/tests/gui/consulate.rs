@@ -1109,6 +1109,43 @@ mod on_screen {
     }
 
     #[test]
+    fn the_state_filter_stands_above_its_column() {
+        let (ui, _shown) = screen("keys", 0);
+        land(&ui, with_keys(many(3)));
+        let header = Handle::find_by_element_type_name(&ui, "KeyHeader").find(|h| shown_in(h, "Status")).expect("header");
+        let filter = Handle::find_by_element_type_name(&ui, "AppDropdown").next().expect("filter");
+        let (h, f) = (header.absolute_position(), filter.absolute_position());
+        assert!((h.x - f.x).abs() < 1.0 && (header.size().width - filter.size().width).abs() < 1.0, "{} {}", h.x, f.x);
+        assert!(f.y < h.y);
+    }
+
+    fn shown_in(e: &Handle, label: &str) -> bool {
+        let label = label.to_string();
+        e.query_descendants().match_predicate(move |d| d.accessible_label().is_some_and(|l| l == label.as_str())).find_first().is_some()
+    }
+
+    /// The lowest window with a large font still shows three keys whole, the
+    /// first with a secret to show.
+    #[test]
+    fn a_low_window_shows_three_keys() {
+        for lang in [0, 1] {
+            let (ui, _shown) = screen("keys", lang);
+            ui.window().set_size(slint::PhysicalSize::new(990, 600));
+            ui.global::<crate::Theme>().set_fs_app(21.0);
+            let mut k = many(6);
+            k.keys[0].to_reveal = true;
+            land(&ui, with_keys(k));
+            settle();
+            let pane = Handle::find_by_element_type_name(&ui, "KeysPane").next().expect("pane");
+            let foot = Handle::find_by_element_type_name(&ui, "KeysSwitch").next().expect("foot").absolute_position().y;
+            assert!(foot < pane.absolute_position().y + pane.size().height);
+            let whole = Handle::find_by_element_type_name(&ui, "KeyRow").filter(|r| r.absolute_position().y + r.size().height <= foot).count();
+            assert!(whole >= 3, "{lang}: {whole}");
+            assert!(any(&ui, |l| l.contains("32")), "the count stays in view");
+        }
+    }
+
+    #[test]
     fn an_empty_key_table_is_as_high_as_its_word() {
         let (ui, _shown) = screen("keys", 0);
         let mut none = keys();

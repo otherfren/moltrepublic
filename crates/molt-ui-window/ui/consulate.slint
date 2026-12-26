@@ -1312,7 +1312,7 @@ component KeyRow inherits Rectangle {
             padding-left: 12px;
             padding-right: 14px;
             HorizontalLayout {
-                height: KeyCols.line;
+                height: root.wide ? KeyCols.line : KeyCols.line * 0.8;
                 spacing: KeyCols.gap;
                 kr-name := Text {
                     horizontal-stretch: 1;
@@ -1332,7 +1332,7 @@ component KeyRow inherits Rectangle {
                 if root.wide: KeyCell { width: KeyCols.changed; text: root.k.changed == "" ? "-" : root.k.changed; }
             }
             if !root.wide: KeyCell {
-                height: KeyCols.line * 0.7;
+                height: KeyCols.line * 0.55;
                 text: root.k.state + " · " + (root.k.own ? Strings.cs-own : Strings.cs-dao-default) + (root.k.changed == "" ? "" : " · " + root.k.changed);
                 color: root.k.stopped || root.k.to-reveal ? Theme.warn : Theme.dim;
             }
@@ -1342,6 +1342,7 @@ component KeyRow inherits Rectangle {
             padding-left: 12px;
             padding-bottom: 8px;
             AppButton {
+                height: root.wide ? 34px * Theme.ui-scale : 28px * Theme.ui-scale;
                 label: Strings.cs-reveal;
                 primary: true;
                 target: root.k.id;
@@ -1361,10 +1362,12 @@ component KeyHeader inherits SortHeader {
 }
 
 component KeysSwitch inherits HorizontalLayout {
+    in property <string> hint;
     alignment: start;
     spacing: 8px;
     AppButton {
         label: Strings.cs-limits + "…";
+        tooltip: root.hint;
         clicked => { Consulate.open-form(5, ""); }
     }
     AppButton {
@@ -1379,34 +1382,30 @@ component KeysSwitch inherits HorizontalLayout {
 }
 
 // The DAO-wide limits and the switch; it stays put while the keys scroll.
+component KeysCount inherits KeyCell {
+    text: Consulate.key-room + (Consulate.revoked == "" ? "" : " · " + Consulate.revoked);
+    min-width: 0px;
+    preferred-width: 0px;
+}
+
 component KeysFoot inherits Rectangle {
     background: Theme.panel;
     border-radius: Theme.win95 ? 0px : 8px;
     border-width: Theme.border-w;
     border-color: Theme.line;
-    property <bool> wide: root.width > 900px * Theme.ui-scale;
-    VerticalLayout {
+    HorizontalLayout {
         padding: 8px;
         padding-left: 12px;
         padding-right: 12px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                kf-room := VaultNote {
-                    text: Consulate.key-room + (Consulate.revoked == "" ? "" : " · " + Consulate.revoked);
-                    preferred-width: 0px;
-                }
-                if Consulate.keyed && root.wide: VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; preferred-width: 0px; }
-                // the rows need the height; the limits' dialog has them all
-                if Consulate.keyed && !root.wide: KeyCell { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; min-width: 0px; preferred-width: 0px; }
-            }
-            if root.wide: VerticalLayout { alignment: center; KeysSwitch { } }
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            KeysCount { }
+            if Consulate.keyed: VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; preferred-width: 0px; }
         }
-        if !root.wide: KeysSwitch { }
+        VerticalLayout { alignment: center; KeysSwitch { } }
     }
 }
 
@@ -1424,13 +1423,15 @@ component KeysEmpty inherits VerticalLayout {
 
 component KeysPane inherits VerticalLayout {
     spacing: 8px;
+    property <bool> wide: root.width > 860px * Theme.ui-scale;
     HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
-            horizontal-stretch: 1;
+            horizontal-stretch: root.wide ? 1 : 0;
             alignment: center;
             PaneHeader { glyph: "🔑"; title: Strings.cs-title-keys; mock: false; }
         }
+        if !root.wide: KeysCount { horizontal-stretch: 1; }
         VerticalLayout {
             alignment: center;
             AppButton {
@@ -1453,13 +1454,15 @@ component KeysPane inherits VerticalLayout {
             edited => { Consulate.asked-keys(); }
         }
         AppDropdown {
-            width: 230px * Theme.ui-scale;
+            width: KeyCols.state;
             height: 38px * Theme.ui-scale;
             name: Strings.cs-col-state;
             model: [Strings.cs-all-states, Strings.cs-key-waits, Strings.cs-key-stopped, Strings.cs-key-overlap, Strings.cs-valid];
             current-index <=> Consulate.key-state;
             changed(i) => { Consulate.asked-keys(); }
         }
+        // the filter stands above its column
+        if root.wide: Rectangle { width: KeyCols.open + KeyCols.limits + KeyCols.changed + 2 * KeyCols.gap + 16px; }
     }
     // nothing to list: as high as what it says
     if Consulate.key-total == 0: Rectangle {
@@ -1469,9 +1472,8 @@ component KeysPane inherits VerticalLayout {
         border-color: Theme.line;
         KeysEmpty { }
     }
-    if Consulate.key-total > 0: panel := Rectangle {
+    if Consulate.key-total > 0: Rectangle {
         vertical-stretch: 1;
-        property <bool> wide: self.width > 860px * Theme.ui-scale;
         background: Theme.panel;
         border-radius: Theme.win95 ? 0px : 8px;
         border-width: Theme.border-w;
@@ -1485,10 +1487,10 @@ component KeysPane inherits VerticalLayout {
                 spacing: KeyCols.gap;
                 KeyHeader { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; label: Strings.cs-col-name; by: "name"; }
                 KeyHeader { width: KeyCols.short; label: Strings.cs-col-short; by: "short"; }
-                if panel.wide: KeyHeader { width: KeyCols.state; label: Strings.cs-col-state; by: "state"; }
+                if root.wide: KeyHeader { width: KeyCols.state; label: Strings.cs-col-state; by: "state"; }
                 KeyHeader { width: KeyCols.open; label: Strings.cs-col-open; by: "open"; }
-                if panel.wide: KeyCell { width: KeyCols.limits; text: Strings.cs-col-limits; color: Theme.faint; font-weight: 700; }
-                if panel.wide: KeyHeader { width: KeyCols.changed; label: Strings.cs-col-changed; by: "changed"; }
+                if root.wide: KeyCell { width: KeyCols.limits; text: Strings.cs-col-limits; color: Theme.faint; font-weight: 700; }
+                if root.wide: KeyHeader { width: KeyCols.changed; label: Strings.cs-col-changed; by: "changed"; }
             }
             Rectangle { height: Theme.border-w; background: Theme.line; }
             list := Kept {
@@ -1497,7 +1499,7 @@ component KeysPane inherits VerticalLayout {
                 KeysEmpty { }
                 for k in Consulate.keys: KeyRow {
                     k: k;
-                    wide: panel.wide;
+                    wide: root.wide;
                     room: list.height;
                 }
             }
@@ -1513,7 +1515,9 @@ component KeysPane inherits VerticalLayout {
             paged(by) => { Consulate.turn-keys(by); }
         }
     }
-    KeysFoot { }
+    if root.wide: KeysFoot { }
+    // the rows need the height: count above, defaults behind "Limits"
+    if !root.wide: KeysSwitch { hint: Strings.cs-dao-default + ": " + Consulate.dao-limits; }
     if Consulate.key-total == 0: Rectangle { vertical-stretch: 1; }
 }
 
