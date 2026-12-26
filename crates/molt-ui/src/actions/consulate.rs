@@ -14,15 +14,16 @@ use slint::{ComponentHandle, Model, ModelRc};
 use crate::app::Ctx;
 use crate::consulate::compare::Compared;
 use crate::consulate::versions::Comparison;
+use crate::consulate::keys::{entry_lines, vault_name, KeyQuery, KEY_PAGE};
 use crate::consulate::{
     pick_of, Empty, Place, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
-    ConsulateUi, Failed, Secret, Views,
+    ConsulateUi, Failed, Secret, ToVault, Views,
 };
 use crate::dialog::Sent;
 use crate::i18n::error_toast;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, ProposalRowData, SurfacesBundle};
-use crate::{AppWindow, Consulate, ConsulateHint, ConsulateLine, ConsulateVersionRow, ProgressStep, ProposalRow, Strings};
+use crate::{AppWindow, Consulate, ConsulateHint, ConsulateLine, ConsulateKeyEntry, ConsulateVersionRow, ProgressStep, ProposalRow, Strings};
 
 const HOUR: u32 = 3_600;
 /// The second click of a pair must not reach the vote that moved up.
@@ -86,6 +87,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
         st.mode = mode;
         st.threshold = b.org_stats.threshold;
         st.reachable = b.members.iter().filter(|m| m.name == b.member || m.state == 0).count();
+        st.key_facts = b.key_facts.clone();
         st.pending = b.surfaces.iter().find(|s| s.key == "consulate").map(|s| s.pending.clone()).unwrap_or_default();
     });
     render(ui);
@@ -112,6 +114,8 @@ fn reset(ui: &AppWindow) {
     g.set_more(false);
     g.set_more_hints(false);
     g.set_key_marked("".into());
+    g.set_keys_y(0.0);
+    show_key_query(&g, &KeyQuery::default());
     g.set_sort("received".into());
     g.set_ascending(false);
     g.set_list_y(0.0);
@@ -139,6 +143,11 @@ fn render_dialogs(g: &Consulate<'_>) {
         let s = st.secret();
         g.set_secret_label(s.map(|s| s.label.as_str()).unwrap_or_default().into());
         g.set_secret(s.map(|s| s.secret.0.as_str()).unwrap_or_default().into());
+        let to = s.filter(|_| st.key_facts.vault_on);
+        let name = to.map(|s| vault_name(&st.key_facts, &s.key, &s.name)).unwrap_or_default();
+        g.set_secret_replaces(st.key_facts.entries.iter().any(|e| e.mine && !e.open && e.name == name));
+        g.set_secret_vault(name.into());
+        g.set_secret_put(to.map_or(0, |s| s.vault as i32));
     });
 }
 
@@ -233,8 +242,25 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_sees_json(json.into());
         g.set_sees_hidden_chars(st.sees_hides());
 
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let keys: Vec<_> = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k, now)).collect();
+        let now = now();
+        let page = st.key_page(now);
+        let keys: Vec<_> = page.rows.iter().map(|k| key_row(&l, k, now, st.key_changed(k))).collect();
+        let open = page.rows.iter().find(|k| k.key == st.key_open);
+        let entries: Vec<_> = open.iter().flat_map(|k| entry_lines(&l, &st.key_facts, k)).collect();
+        let entries = entries.into_iter().map(|e| ConsulateKeyEntry { id: e.id.into(), text: e.text.into(), old: e.old }).collect();
+        sync_rows(&g.get_key_entries(), entries, |m| g.set_key_entries(m));
+        g.set_key_open(st.key_open.as_str().into());
+        g.set_key_page(i32::try_from(page.page + 1).unwrap_or(1));
+        g.set_key_pages(i32::try_from(page.pages).unwrap_or(1));
+        let from = page.page * KEY_PAGE;
+        g.set_key_range(match page.hits {
+            0 => "".into(),
+            n => format!("{}-{} / {n}", from + 1, from + page.rows.len()).into(),
+        });
+        g.set_key_total(st.keys.as_ref().map_or(0, |k| i32::try_from(k.keys.len()).unwrap_or(i32::MAX)));
+        let (room, full) = st.key_room();
+        g.set_key_room(room.into());
+        g.set_key_full(full.into());
         if replaced(&g.get_keys(), &keys, |k| k.id.clone()) {
             g.set_keys(ModelRc::new(slint::VecModel::from(keys)));
         } else {
@@ -456,6 +482,9 @@ fn place(ui: &AppWindow) -> Place {
         list_y: st.scroll.map_or(g.get_list_y(), |s| s.0),
         detail_y: st.scroll.map_or(g.get_detail_y(), |s| s.1),
         jumped: st.jumped.clone().map(Box::new),
+        keys: st.key_query.clone(),
+        key_open: st.key_open.clone(),
+        keys_y: g.get_keys_y(),
     })
 }
 
@@ -482,7 +511,10 @@ fn put(ui: &AppWindow, p: Place) {
         (st.picked, st.version) = (p.version.is_some(), p.version);
         st.scroll = Some((p.list_y, p.detail_y));
         st.jumped = p.jumped.map(|j| *j);
+        (st.key_query, st.key_open) = (p.keys.clone(), p.key_open);
     });
+    show_key_query(&g, &p.keys);
+    g.set_keys_y(p.keys_y);
     render(ui);
 }
 
@@ -495,6 +527,9 @@ pub(crate) fn requests_of(ui: &AppWindow, key: &str) {
         key: Some(key.to_string()),
         sort: here.sort,
         ascending: here.ascending,
+        keys: here.keys,
+        key_open: here.key_open,
+        keys_y: here.keys_y,
         jumped: Some(Box::new((key.to_string(), from))),
         ..Place::default()
     });
@@ -510,10 +545,71 @@ fn jump_back(ui: &AppWindow) {
     }
 }
 
-/// The card of the selected request's key.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn show_key_query(g: &Consulate<'_>, q: &KeyQuery) {
+    g.set_key_search(q.search.as_str().into());
+    g.set_key_state(q.state);
+    g.set_key_sort(if q.sort.is_empty() { "name".into() } else { q.sort.as_str().into() });
+    g.set_key_descending(q.descending);
+}
+
+/// The key table's search, filter or order changed: its first page.
+fn asked_keys(ui: &AppWindow) {
+    let g = ui.global::<Consulate>();
+    let q = KeyQuery {
+        search: g.get_key_search().to_string(),
+        state: g.get_key_state(),
+        sort: g.get_key_sort().to_string(),
+        descending: g.get_key_descending(),
+        page: 0,
+    };
+    with(|st| st.key_query = q);
+    leave_key_page(ui);
+}
+
+/// Other rows come up: from the top, and nothing leads to one of them.
+fn leave_key_page(ui: &AppWindow) {
+    let g = ui.global::<Consulate>();
+    g.set_key_marked("".into());
+    g.set_keys_y(0.0);
+    render(ui);
+}
+
+/// The new secret on screen as a deposit of this seat, and its key.
+pub(crate) fn secret_deposit(st: &ConsulateUi) -> Option<(String, Command)> {
+    let s = st.secret().filter(|s| s.vault == ToVault::No && st.key_facts.vault_on)?;
+    let deposit = Command::VaultSeal {
+        name: vault_name(&st.key_facts, &s.key, &s.name),
+        kind: "key".to_string(),
+        text: molt_core::vault::SecretText(s.secret.0.clone()),
+    };
+    Some((s.key.clone(), deposit))
+}
+
+/// How far the secret of `key` got.
+pub(crate) fn secret_put(ui: &AppWindow, workspace: &str, key: &str, to: ToVault) {
+    with(|st| {
+        if let Some(s) = st.secrets.iter_mut().find(|s| s.workspace == workspace && s.key == key) {
+            s.vault = to;
+        }
+    });
+    render_dialogs(&ui.global::<Consulate>());
+}
+
+/// The selected request's key, opened in the table.
 fn key_of_item(ui: &AppWindow) {
     let Some(key) = with(|st| st.item.as_ref().map(|i| i.row.key.clone())) else { return };
-    ui.global::<Consulate>().set_key_marked(key.into());
+    let g = ui.global::<Consulate>();
+    let q = with(|st| {
+        st.show_key(&key, now());
+        st.key_query.clone()
+    });
+    show_key_query(&g, &q);
+    g.set_key_marked(key.into());
+    render(ui);
     ui.invoke_select_view("consulate".into(), "keys".into());
 }
 
@@ -840,7 +936,9 @@ pub(crate) fn show_secret(ui: &AppWindow, workspace: &str, asked: &str, res: Res
         Ok(Reply::ConsulateKey { key, secret }) => {
             with(|st| {
                 let label = if here { st.key_label(&key) } else { key.get(..4).unwrap_or(&key).to_string() };
-                st.secrets.push(Secret { workspace: workspace.to_string(), label, secret });
+                let name = st.keys.iter().filter(|_| here).flat_map(|k| &k.keys).find(|k| k.key == key).map(key_name);
+                let name = name.unwrap_or_default();
+                st.secrets.push(Secret { workspace: workspace.to_string(), label, secret, key, name, vault: ToVault::No });
             });
             render_dialogs(&ui.global::<Consulate>());
             if !here {
@@ -1015,6 +1113,37 @@ pub(crate) fn wire_local(ui: &AppWindow) {
             requests_of(&ui, &key);
         }
     });
+    g.on_asked_keys(on(ui, asked_keys));
+    let weak = ui.as_weak();
+    g.on_sort_keys(move |by| {
+        let Some(ui) = weak.upgrade() else { return };
+        let g = ui.global::<Consulate>();
+        g.set_key_descending(g.get_key_sort() == by && !g.get_key_descending());
+        g.set_key_sort(by);
+        asked_keys(&ui);
+    });
+    let weak = ui.as_weak();
+    g.on_turn_keys(move |by| {
+        let Some(ui) = weak.upgrade() else { return };
+        with(|st| {
+            let (at, last) = { let p = st.key_page(now()); (p.page, p.pages - 1) };
+            st.key_query.page = at.saturating_add_signed(isize::try_from(by).unwrap_or(0)).min(last);
+        });
+        leave_key_page(&ui);
+    });
+    let weak = ui.as_weak();
+    g.on_pick_key(move |key| {
+        let Some(ui) = weak.upgrade() else { return };
+        with(|st| st.key_open = if st.key_open == key.as_str() { String::new() } else { key.to_string() });
+        ui.global::<Consulate>().set_key_marked("".into());
+        render(&ui);
+    });
+    let weak = ui.as_weak();
+    g.on_vault_entry(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_vault_focus(id);
+        ui.invoke_select_view("vault".into(), "secrets".into());
+    });
     let weak = ui.as_weak();
     g.on_to_desk(move |desk| {
         if let Some(ui) = weak.upgrade() {
@@ -1106,6 +1235,23 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 if let Some(ui) = weak.upgrade() {
                     show_secret(&ui, &workspace, &key, res);
                     ui.global::<Consulate>().invoke_refresh();
+                }
+            });
+        });
+    });
+    let cx = ctx.clone();
+    g.on_put_secret(move || {
+        let Some(ui) = cx.weak.upgrade() else { return };
+        let Some((workspace, (key, cmd))) = with(|st| Some((st.workspace.clone(), secret_deposit(st)?))) else { return };
+        secret_put(&ui, &workspace, &key, ToVault::Sending);
+        let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+        cx.rt.spawn(async move {
+            let res = w.execute(cmd).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                secret_put(&ui, &workspace, &key, if res.is_ok() { ToVault::Proposed } else { ToVault::No });
+                if let Err(e) = res {
+                    ui.invoke_show_toast_error(error_toast(&ui, &e));
                 }
             });
         });

@@ -17,7 +17,7 @@ export component ChoiceCard inherits Rectangle {
     in property <string> key;
     in property <string> rest;
     in property <string> sub;
-    in property <image> icon;
+    in property <string> icon;
     in property <bool> marked: false;
     callback chosen();
     height: 88px * Theme.ui-scale;
@@ -36,13 +36,14 @@ export component ChoiceCard inherits Rectangle {
         background: Theme.accent-soft;
         border-width: Theme.border-w;
         border-color: Theme.accent;
-        Image {
-            source: root.icon;
-            colorize: Theme.accent;
-            width: 28px;
-            height: 28px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+        cc-icon := Text {
+            text: root.icon;
+            font-family: "Twemoji Mozilla";
+            font-size: 28px;
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
     VerticalLayout {
@@ -258,6 +259,22 @@ export global NavReveal {
     }
 }
 
+// The coloured glyph of a surface.
+global SurfaceIcon {
+    pure public function of(key: string) -> string {
+        return key == "organization" ? "🏠"
+            : key == "chat" ? "💬"
+            : key == "memory" ? "📚"
+            : key == "quests" ? "📋"
+            : key == "files" ? "📁"
+            : key == "vault" ? "🔐"
+            : key == "wallet" ? "💰"
+            : key == "consulate" ? "🏛️"
+            : key == "diplomacy" ? "🤝"
+            : "▪️";
+    }
+}
+
 // One top-level surface entry in the sidebar: icon + name, a pending-
 // proposals badge when decisions await, and a chevron (the selected
 // surface's group is the expanded one). In compact mode (collapsed icon
@@ -273,7 +290,6 @@ export component SurfaceRow inherits Rectangle {
     in property <image> logo;
     in property <bool> logo-set: false;
     out property <bool> shows-logo: root.s.key == "organization" && root.logo-set && LogoFit.square(root.logo);
-    property <string> emoji: root.s.key == "consulate" ? "🏛" : root.s.key == "diplomacy" ? "🤝" : "";
     // open votes, plus the chat's unread messages
     property <int> badge: root.s.pending-count + root.s.unread-count;
     callback chosen();
@@ -318,28 +334,14 @@ export component SurfaceRow inherits Rectangle {
                 image-fit: cover;
             }
         }
-        if root.emoji != "": sr-emoji := Text {
-            text: root.emoji;
+        if !root.shows-logo: sr-emoji := Text {
+            text: SurfaceIcon.of(root.s.key);
             font-family: "Twemoji Mozilla";
             font-size: 18px;
             width: 100%;
             height: 100%;
             horizontal-alignment: center;
             vertical-alignment: center;
-        }
-        if !root.shows-logo && root.emoji == "": sr-icon := Image {
-            source: root.s.key == "organization" ? @image-url("assets/republic.svg")
-                : root.s.key == "chat" ? @image-url("assets/chat.svg")
-                : root.s.key == "memory" ? @image-url("assets/memory.svg")
-                : root.s.key == "quests" ? @image-url("assets/board.svg")
-                : root.s.key == "vault" ? @image-url("assets/vault.svg")
-                : root.s.key == "files" ? @image-url("assets/folder.svg")
-                : @image-url("assets/treasury.svg");
-            colorize: Theme.accent;
-            width: 20px;
-            height: 20px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
         }
         if root.compact && root.badge > 0: sr-dot := Rectangle {
             x: parent.width - 6px;
@@ -659,14 +661,13 @@ export component BoardRow inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             height: 20px * Theme.ui-scale;
-            Image {
+            br-icon := Text {
                 width: 16px * Theme.ui-scale;
-                height: 16px * Theme.ui-scale;
-                y: (parent.height - self.height) / 2;
-                colorize: Board.tone(root.state);
-                source: root.state == 0 ? @image-url("assets/task-edit.svg")
-                    : root.state == 1 ? @image-url("assets/task-play.svg")
-                    : @image-url("assets/task-done.svg");
+                text: root.state == 0 ? "✏️" : root.state == 1 ? "▶️" : "✅";
+                font-family: "Twemoji Mozilla";
+                font-size: 12px * Theme.ui-scale;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
             if root.mark > 0: Text {
                 text: Board.mark-glyph(root.mark);
@@ -2832,125 +2833,365 @@ export component SeedConfirmStep inherits VerticalLayout {
     }
 }
 
-// The charter's feature selection as a table: checkbox + name, status
-// (active · in progress · inactive) and a description, or why a row is
-// inactive. `editable` is the founder's form; the echo is read-only.
+// Why a founding's rule leaves no room for the Vault.
+export global FeatureWhy {
+    pure public function vault(low: bool, few: bool) -> string {
+        return low ? Strings.feat-vault-low : few ? Strings.feat-vault-members : Strings.feat-vault-high;
+    }
+}
+
+// One feature in the table: a box where there is a choice, its status, what
+// it is for (and why not), an action. In a narrow table the last two go below.
+component FeatureLine inherits Rectangle {
+    in property <string> name;
+    in property <string> about;
+    in property <string> why;
+    // 0 off · 1 active · 2 in a vote · 3 not possible · 4 update available ·
+    // 5 paused · 6 needs the Vault · 7 switched off by a vote
+    in property <int> state;
+    in property <bool> wip;
+    in property <bool> box; // it can be picked
+    in property <bool> picking; // the table offers boxes
+    in-out property <bool> checked;
+    in property <bool> nested; // stands on the row above
+    in property <bool> narrow;
+    in property <string> action;
+    callback toggled(bool);
+    callback acted();
+    out property <length> name-w: 240px * Theme.ui-scale;
+    property <length> state-w: 150px * Theme.ui-scale;
+    property <length> indent: root.nested ? 26px * Theme.ui-scale : 0px;
+    property <length> line: 28px * Theme.ui-scale;
+    property <string> word: root.state == 1 ? Strings.feat-st-active
+        : root.state == 2 ? Strings.feat-st-vote
+        : root.state == 3 ? Strings.feat-st-no
+        : root.state == 4 ? Strings.feat-st-update
+        : root.state == 5 ? Strings.cs-h-paused
+        : root.state == 6 ? Strings.feat-st-needs-vault
+        : Strings.feat-st-off;
+    property <color> tone: root.state == 1 ? Theme.good
+        : root.state == 2 || root.state == 4 ? Theme.accent
+        : root.state == 5 || root.state == 6 ? Theme.warn
+        : Theme.faint;
+    accessible-role: list-item;
+    accessible-label: root.name;
+    accessible-description: root.word;
+    // the line down from what it stands on
+    if root.nested: Rectangle {
+        x: 9px * Theme.ui-scale;
+        y: 0px;
+        width: 2px;
+        height: 6px + root.line / 2;
+        background: Theme.accent;
+    }
+    if root.nested: fl-link := Rectangle {
+        x: 9px * Theme.ui-scale;
+        y: 6px + root.line / 2;
+        width: 13px * Theme.ui-scale;
+        height: 2px;
+        background: Theme.accent;
+    }
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: root.narrow ? 0px : root.name-w;
+                preferred-width: root.narrow ? 0px : root.name-w;
+                max-width: root.narrow ? 100000px : root.name-w;
+                padding-left: root.indent;
+                alignment: start;
+                if root.box: AppCheck {
+                    label: root.name;
+                    checked <=> root.checked;
+                    toggled(on) => { root.toggled(on); }
+                }
+                // on, and no vote takes it back
+                if root.picking && !root.box && root.state == 1: AppCheck {
+                    label: root.name;
+                    checked: true;
+                    enabled: false;
+                }
+                if !root.box && !(root.picking && root.state == 1): HorizontalLayout {
+                    padding-left: root.picking ? 30px * Theme.ui-scale : 0px;
+                    Text {
+                        height: root.line;
+                        text: root.name;
+                        color: root.state == 1 || root.state == 2 || root.state >= 4 ? Theme.text : Theme.dim;
+                        font-size: Theme.fs-body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            VerticalLayout {
+                width: root.state-w;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: (root.line - 9px) / 2;
+                        Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: root.tone; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        padding-top: (root.line - Theme.fs-cap * 1.3) / 2;
+                        fl-word := Text {
+                            text: root.word;
+                            color: Theme.text;
+                            font-size: Theme.fs-cap;
+                            wrap: word-wrap;
+                        }
+                        if root.wip: fl-wip := Text {
+                            text: Strings.feat-st-wip;
+                            color: Theme.faint;
+                            font-size: Theme.fs-cap;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            if !root.narrow: VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: start;
+                padding-top: (root.line - Theme.fs-cap * 1.3) / 2;
+                if root.about != "": Text {
+                    preferred-width: 0px;
+                    text: root.about;
+                    color: Theme.dim;
+                    font-size: Theme.fs-cap;
+                    wrap: word-wrap;
+                }
+                if root.why != "": Text {
+                    preferred-width: 0px;
+                    text: root.why;
+                    color: Theme.warn;
+                    font-size: Theme.fs-cap;
+                    wrap: word-wrap;
+                }
+            }
+            if !root.narrow && root.action != "": VerticalLayout {
+                alignment: start;
+                AppButton {
+                    height: root.line;
+                    label: root.action;
+                    target: root.name;
+                    clicked => { root.acted(); }
+                }
+            }
+        }
+        if root.narrow: VerticalLayout {
+            padding-left: root.indent + 30px * Theme.ui-scale;
+            spacing: 2px;
+            if root.about != "": Text {
+                preferred-width: 0px;
+                text: root.about;
+                color: Theme.dim;
+                font-size: Theme.fs-cap;
+                wrap: word-wrap;
+            }
+            if root.why != "": Text {
+                preferred-width: 0px;
+                text: root.why;
+                color: Theme.warn;
+                font-size: Theme.fs-cap;
+                wrap: word-wrap;
+            }
+            if root.action != "": HorizontalLayout {
+                alignment: start;
+                AppButton {
+                    height: root.line;
+                    label: root.action;
+                    target: root.name;
+                    clicked => { root.acted(); }
+                }
+            }
+        }
+    }
+}
+
+// The DAO's features, the same table at the founding, in the signed charter
+// and under Organization. `editable` offers a box where there is a choice.
 export component FeatureTable inherits Rectangle {
-    in property <bool> editable: false;
+    in property <bool> editable;
+    // the choice of a founding: a tick decides, no vote follows
+    in property <bool> founding;
+    in property <bool> block-v2: true;
     in-out property <bool> memory;
     in-out property <bool> quests;
     in-out property <bool> vault;
+    in-out property <bool> rotation; // the Vault's update
+    in-out property <bool> consulate;
+    in-out property <bool> diplomacy;
     in-out property <bool> wallet;
-    in property <bool> vault-ok: true;
-    in property <bool> wallet-ok: true;
-    // m < 2: the shared reason both bounded rows give
-    in property <bool> low: false;
-    // n < 5 under the majority rule: the vault's own reason
-    in property <bool> few: false;
-    background: Theme.panel-2;
-    border-radius: Theme.win95 ? 0px : 8px;
-    border-width: Theme.border-w;
-    border-color: Theme.line;
+    // FeatureLine.state of each
+    in property <int> memory-state;
+    in property <int> quests-state;
+    in property <int> vault-state;
+    in property <int> consulate-state;
+    in property <int> diplomacy-state;
+    in property <int> wallet-state;
+    in property <string> vault-why;
+    in property <string> wallet-why;
+    in property <bool> consulate-shown;
+    in property <bool> diplomacy-shown;
+    // a vote can still turn the Vault on, so the Consulate stands on it
+    in property <bool> vault-possible;
+    in property <string> no-vault-why; // why there can be none
+    callback acted(string);
+    property <bool> narrow;
+    function fit() { root.narrow = root.width < 600px * Theme.ui-scale; }
+    property <length> fitting: 600px * Theme.ui-scale;
+    init => { root.fit(); }
+    changed width => { root.fit(); }
+    changed fitting => { root.fit(); }
+    pure function at(state: int, on: bool) -> int {
+        return root.founding && state == 0 && on ? 1 : state;
+    }
+    pure function act(state: int) -> string {
+        return root.founding ? "" : state == 2 ? Strings.feat-to-vote : state == 7 ? Strings.cs-switch-on : "";
+    }
     VerticalLayout {
-        padding: 14px;
-        padding-left: 18px;
-        padding-right: 22px;
-        spacing: 10px;
-        Text {
-            text: Strings.cw-features;
-            color: Theme.text;
-            font-size: Theme.fs-h2;
-            font-weight: 700;
+        if !root.narrow: Rectangle {
+            HorizontalLayout {
+                padding-bottom: 4px;
+                spacing: 14px;
+                Text { width: 240px * Theme.ui-scale; text: Strings.feat-col-name; color: Theme.faint; font-size: Theme.fs-cap; font-weight: 700; }
+                Text { width: 150px * Theme.ui-scale; text: Strings.feat-col-status; color: Theme.faint; font-size: Theme.fs-cap; font-weight: 700; }
+                Text { horizontal-stretch: 1; min-width: 0px; text: Strings.feat-col-about; color: Theme.faint; font-size: Theme.fs-cap; font-weight: 700; overflow: elide; }
+            }
         }
-        GridLayout {
-            spacing-horizontal: 18px;
-            spacing-vertical: 4px;
-            Row {
-                Text { text: Strings.feat-col-name; color: Theme.faint; font-size: Theme.fs-cap; }
-                Text { text: Strings.feat-col-status; color: Theme.faint; font-size: Theme.fs-cap; }
-                Text { text: Strings.feat-col-about; color: Theme.faint; font-size: Theme.fs-cap; }
-            }
-            Row {
-                AppCheck { label: Strings.feat-chat; checked: true; enabled: false; }
-                DotLabel { tone: Theme.good; label: Strings.feat-st-active; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-always; color: Theme.dim; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
-            Row {
-                AppCheck { label: Strings.feat-files; checked: true; enabled: false; }
-                DotLabel { tone: Theme.good; label: Strings.feat-st-active; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-always; color: Theme.dim; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
-            // every founding carries it (block_identity_plan.md §4 (b)): fixed
-            Row {
-                AppCheck { label: Strings.feat-block-v2; checked: true; enabled: false; }
-                DotLabel { tone: Theme.good; label: Strings.feat-st-active; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-block-v2; color: Theme.dim; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
-            Row {
-                AppCheck { label: Strings.feat-memory; checked <=> root.memory; enabled: root.editable; }
-                DotLabel { tone: Theme.good; label: Strings.feat-st-active; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-memory; color: Theme.dim; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
-            Row {
-                AppCheck { label: Strings.feat-quests; checked <=> root.quests; enabled: root.editable; }
-                DotLabel { tone: Theme.warn; label: Strings.feat-st-wip; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-quests; color: Theme.dim; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
-            Row {
-                // a grid cell must not be an `if`: it loses its column
-                HorizontalLayout {
-                    if root.vault-ok: AppCheck { label: Strings.feat-vault; checked <=> root.vault; enabled: root.editable; }
-                    if !root.vault-ok: AppCheck { label: Strings.feat-vault; checked: false; enabled: false; }
-                }
-                DotLabel {
-                    tone: root.vault-ok ? Theme.warn : Theme.faint;
-                    label: root.vault-ok ? Strings.feat-st-wip : Strings.feat-st-off;
-                    label-size: Theme.fs-cap;
-                }
-                Text {
-                    text: root.vault-ok ? Strings.feat-d-vault : (root.low ? Strings.feat-vault-low : (root.few ? Strings.feat-vault-members : Strings.feat-vault-high));
-                    color: root.vault-ok ? Theme.dim : Theme.faint;
-                    font-size: Theme.fs-cap;
-                    vertical-alignment: center;
-                }
-            }
-            Row {
-                // a grid cell must not be an `if`: it loses its column
-                HorizontalLayout {
-                    if root.wallet-ok: AppCheck { label: Strings.feat-wallet; checked <=> root.wallet; enabled: root.editable; }
-                    if !root.wallet-ok: AppCheck { label: Strings.feat-wallet; checked: false; enabled: false; }
-                }
-                DotLabel {
-                    tone: root.wallet-ok ? Theme.warn : Theme.faint;
-                    label: root.wallet-ok ? Strings.feat-st-wip : Strings.feat-st-off;
-                    label-size: Theme.fs-cap;
-                }
-                Text {
-                    text: root.wallet-ok ? Strings.feat-d-wallet : (root.low ? Strings.wl-bounds-low : Strings.wl-bounds-high);
-                    color: root.wallet-ok ? Theme.dim : Theme.faint;
-                    font-size: Theme.fs-cap;
-                    vertical-alignment: center;
-                }
-            }
-            // no founding ratifies it: named here, enabled by a later vote
-            if root.editable && Consulate.offered: Row {
-                AppCheck { label: Strings.feat-consulate; checked: false; enabled: false; }
-                DotLabel { tone: Theme.faint; label: Strings.feat-st-off; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-consulate; color: Theme.faint; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
-            if root.editable && Diplomacy.offered: Row {
-                AppCheck { label: Strings.feat-diplomacy; checked: false; enabled: false; }
-                DotLabel { tone: Theme.faint; label: Strings.feat-st-off; label-size: Theme.fs-cap; }
-                Text { text: Strings.feat-d-consulate; color: Theme.faint; font-size: Theme.fs-cap; vertical-alignment: center; }
-            }
+        Rectangle { height: 1px; background: Theme.line; }
+        FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-chat;
+            about: Strings.feat-d-always;
+            state: 1;
+        }
+        FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-files;
+            about: Strings.feat-d-always;
+            state: 1;
+        }
+        // every founding carries it; an older DAO switches in its settings
+        if root.block-v2: FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-block-v2;
+            about: Strings.feat-d-block-v2;
+            state: 1;
+        }
+        FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-memory;
+            about: Strings.feat-d-memory;
+            state: root.at(root.memory-state, root.memory);
+            box: root.editable && root.memory-state == 0;
+            checked <=> root.memory;
+            action: root.act(root.memory-state);
+            acted => { root.acted("memory"); }
+        }
+        FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-quests;
+            about: Strings.feat-d-quests;
+            wip: true;
+            state: root.at(root.quests-state, root.quests);
+            box: root.editable && root.quests-state == 0;
+            checked <=> root.quests;
+            action: root.act(root.quests-state);
+            acted => { root.acted("quests"); }
+        }
+        if root.vault-state != 4: FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-vault;
+            about: Strings.feat-d-vault;
+            why: root.vault-why;
+            wip: true;
+            state: root.at(root.vault-state, root.vault);
+            box: root.editable && root.vault-state == 0;
+            checked <=> root.vault;
+            // what needs it does not go without it
+            toggled(on) => { if (!on && root.vault-possible && !root.founding) { root.consulate = false; } }
+            action: root.act(root.vault-state);
+            acted => { root.acted("vault"); }
+        }
+        if root.vault-state == 4: FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-vault;
+            about: root.editable && root.vault-why == "" ? Strings.feat-d-rotation : Strings.feat-d-vault;
+            why: root.vault-why != "" ? root.vault-why : root.rotation ? Strings.feat-vault-recovery : "";
+            wip: true;
+            state: 4;
+            box: root.editable && root.vault-why == "";
+            checked <=> root.rotation;
+        }
+        if root.consulate-shown: FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            nested: true;
+            name: Strings.feat-consulate;
+            about: Strings.feat-d-consulate;
+            wip: true;
+            why: root.founding ? Strings.feat-later
+                : root.consulate-state == 0 && root.vault-possible && root.consulate ? Strings.feat-with-vault
+                : (root.consulate-state == 1 || root.consulate-state == 5) && root.vault-possible ? Strings.feat-vault-addable
+                : root.no-vault-why != "" ? Strings.feat-without-vault + ": " + root.no-vault-why
+                : "";
+            state: !root.founding && root.consulate-state == 0 && root.vault-possible ? 6 : root.consulate-state;
+            // the Vault's own vote goes first
+            box: root.editable && !root.founding && root.consulate-state == 0 && root.vault-state != 2;
+            checked <=> root.consulate;
+            toggled(on) => { if (on && root.vault-possible) { root.vault = true; } }
+            action: root.act(root.consulate-state);
+            acted => { root.acted("consulate"); }
+        }
+        if root.diplomacy-shown: FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-diplomacy;
+            about: Strings.feat-d-diplomacy;
+            wip: true;
+            why: root.founding ? Strings.feat-later : "";
+            state: root.diplomacy-state;
+            box: root.editable && !root.founding && root.diplomacy-state == 0;
+            checked <=> root.diplomacy;
+            action: root.act(root.diplomacy-state);
+            acted => { root.acted("diplomacy"); }
+        }
+        FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            name: Strings.feat-wallet;
+            about: Strings.feat-d-wallet;
+            why: root.wallet-why;
+            wip: true;
+            state: root.at(root.wallet-state, root.wallet);
+            box: root.editable && root.wallet-state == 0;
+            checked <=> root.wallet;
+            action: root.act(root.wallet-state);
+            acted => { root.acted("wallet"); }
         }
         // what ticking the purse consents to (design §3.3)
-        if root.wallet-ok && root.wallet: VerticalLayout {
+        if root.founding && root.wallet-state == 0 && root.wallet: VerticalLayout {
             spacing: 2px;
             for line in [Strings.wl-note-sees, Strings.wl-note-lost, Strings.wl-note-spend]: Text {
+                preferred-width: 0px;
                 text: line;
                 color: Theme.dim;
                 font-size: Theme.fs-cap;
+                wrap: word-wrap;
             }
         }
     }
@@ -3028,19 +3269,20 @@ export component CharterView inherits Rectangle {
             }
         }
         // the feature selection as it will be (or was) signed - read-only
-        HorizontalLayout {
-            alignment: start;
-            FeatureTable {
-                memory: root.feat-memory;
-                quests: root.feat-quests;
-                vault: root.feat-vault;
-                wallet: root.feat-wallet;
-                // a signed selection is a fact, whatever the bounds say
-                vault-ok: root.vault-ok || root.feat-vault;
-                wallet-ok: root.wallet-ok || root.feat-wallet;
-                low: root.low;
-                few: root.few;
-            }
+        Text {
+            text: Strings.cw-features;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: 700;
+        }
+        // a signed selection is a fact, whatever the bounds say
+        FeatureTable {
+            memory-state: root.feat-memory ? 1 : 0;
+            quests-state: root.feat-quests ? 1 : 0;
+            vault-state: root.feat-vault ? 1 : root.vault-ok ? 0 : 3;
+            wallet-state: root.feat-wallet ? 1 : root.wallet-ok ? 0 : 3;
+            vault-why: root.feat-vault || root.vault-ok ? "" : FeatureWhy.vault(root.low, root.few);
+            wallet-why: root.feat-wallet || root.wallet-ok ? "" : root.low ? Strings.wl-bounds-low : Strings.wl-bounds-high;
         }
     }
 }

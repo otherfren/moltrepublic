@@ -542,18 +542,18 @@ fn an_unvoted_limit_reads_as_the_dao_default() {
         to_reveal: false,
         open: 5,
     };
-    let r = key_row(&Lexicon::of(0), &k, 100);
+    let r = key_row(&Lexicon::of(0), &k, 100, String::new());
     assert!(!r.own && r.full);
     let note = |stopped, until| {
         let k = molt_core::consulate::KeyView { stopped, overlap_until: until, ..k.clone() };
-        key_row(&Lexicon::of(0), &k, 100).note.to_string()
+        key_row(&Lexicon::of(0), &k, 100, String::new()).note.to_string()
     };
     assert_eq!((note(false, None).as_str(), note(true, Some(200)).as_str()), ("Valid", "Revocation up for a vote - stopped on this seat"));
     assert!(note(false, Some(101)).starts_with("Old key works until"));
     assert_eq!(note(false, Some(100)), "Valid", "over");
     assert_eq!((r.name.as_str(), r.desc.as_str(), r.open.as_str()), ("shop", "the order desk", "5 of 5 open"));
     let own = molt_core::consulate::KeyView { limits: KeyLimits { open: Some(9), ..KeyLimits::default() }, ..k };
-    assert!(key_row(&Lexicon::of(0), &own, 0).own);
+    assert!(key_row(&Lexicon::of(0), &own, 0, String::new()).own);
 }
 
 #[test]

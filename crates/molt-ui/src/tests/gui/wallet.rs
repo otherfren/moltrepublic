@@ -360,7 +360,7 @@ fn the_wallet_checkbox_is_opt_in_within_bounds() {
         assert!(!wallet(), "{m}-of-{n}: off by default");
         assert!(!shown(&ui, &s.get_wl_note_lost()), "{m}-of-{n}: no consent lines yet");
         let label = s.get_feat_wallet().to_string();
-        let row = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppCheck")
+        let row = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, if allowed { "AppCheck" } else { "FeatureLine" })
             .find(|c| {
                 c.query_descendants()
                     .match_predicate({
@@ -404,7 +404,7 @@ fn the_org_modal_proposes_the_set_up() {
         settle();
         let s = ui.global::<Strings>();
         let dlg = Handle::find_by_element_type_name(&ui, "ConfirmModal").next().expect("the dialog");
-        let label = format!("{}{}", s.get_feat_wallet(), s.get_feat_wip());
+        let label = s.get_feat_wallet().to_string();
         let boxes: Vec<Handle> = dlg
             .query_descendants()
             .match_type_name("AppCheck")
@@ -509,7 +509,7 @@ fn the_org_modal_asks_the_node_and_shows_the_consent() {
     let s = ui.global::<Strings>();
     let dlg = Handle::find_by_element_type_name(&ui, "ConfirmModal").next().expect("the dialog");
     assert!(!has_text(&dlg, &s.get_wl_note_sees()), "unticked: no lines");
-    let label = format!("{}{}", s.get_feat_wallet(), s.get_feat_wip());
+    let label = s.get_feat_wallet().to_string();
     let purse_box = dlg
         .query_descendants()
         .match_type_name("AppCheck")

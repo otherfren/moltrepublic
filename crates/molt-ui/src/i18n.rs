@@ -271,6 +271,9 @@ pub(crate) fn refusal_de(t: &str) -> String {
     match t {
         "a seat runs an older build" => return "ein Sitz läuft mit einer älteren Version".to_string(),
         "needs block-v2" => return "braucht Blockformat v2".to_string(),
+        "needs the Vault" => return "braucht den Vault".to_string(),
+        "vault rotation unavailable" => return "dieser Build kann es noch nicht".to_string(),
+        "vault rotation proof exceeds relay budget" => return "zu viele Mitglieder für ein Relay".to_string(),
         "a cut is open" => return "ein Checkpoint ist offen".to_string(),
         // a request's thread (engine `consulate/thread.rs`)
         "unknown request" => return "unbekannte Anfrage".to_string(),
@@ -1305,8 +1308,18 @@ lexicon! {
     feat_col_status: "Status", "Status";
     feat_col_about: "Description", "Beschreibung";
     feat_st_active: "active", "aktiv";
-    feat_st_wip: "in progress", "in Arbeit";
-    feat_st_off: "inactive", "inaktiv";
+    feat_st_wip: "work in progress", "in Arbeit";
+    feat_st_off: "off", "aus";
+    feat_st_vote: "in a vote", "in Abstimmung";
+    feat_st_no: "not possible", "nicht möglich";
+    feat_st_update: "update available", "Update verfügbar";
+    feat_st_needs_vault: "needs the Vault", "braucht den Vault";
+    feat_to_vote: "To the vote", "Zur Abstimmung";
+    feat_later: "after the founding, by vote", "nach der Gründung, per Abstimmung";
+    feat_with_vault: "The Vault is in the same vote", "Der Vault steht in derselben Abstimmung";
+    feat_without_vault: "without the Vault", "ohne den Vault";
+    feat_vault_addable: "runs without the Vault - it can be added", "läuft ohne den Vault - er lässt sich ergänzen";
+    feat_d_rotation: "Update: protected deposits with rotating keys", "Update: geschützte Einlagen mit wechselnden Schlüsseln";
     feat_d_always: "always on", "immer an";
     feat_d_memory: "shared wiki", "gemeinsames Wiki";
     feat_d_quests: "tasks on voted boards", "Aufgaben auf abgestimmten Boards";
@@ -1319,9 +1332,6 @@ lexicon! {
     feat_vault_rotation: "Vault key rotation", "Vault-Schlüsselrotation";
     feat_vault_recovery: "Recovery needs m surviving shares. Backups and phrases alone cannot restore new protected deposits.", "Die Wiederherstellung erfordert m erhaltene Anteile. Backups und Seed-Phrasen allein reichen für neu geschützte Einlagen nicht aus.";
     feat_wallet: "Wallet", "Wallet";
-    // suffix on an enable-able feature whose pane is still a mock (vault)
-    feat_mock: " (ui mock)", " (ui mock)";
-    feat_wip: " (Work in Progress)", " (Work in Progress)";
     feat_vault_bounds: "needs a threshold of 2 or more and 2 more members than that", "braucht Schwelle ab 2 und 2 Mitglieder mehr als die Schwelle";
     feat_vault_low: "needs a threshold of 2 or more", "braucht Schwelle ab 2";
     feat_vault_high: "needs 2 more members than the threshold", "braucht 2 Mitglieder mehr als die Schwelle";
@@ -2362,7 +2372,7 @@ lexicon! {
     wl_loss_confirm: "Set aside", "Beiseitelegen";
     // the Consulate
     feat_consulate: "Consulate", "Konsulat";
-    feat_d_consulate: "after the founding, by vote", "nach der Gründung, per Abstimmung";
+    feat_d_consulate: "requests of outside clients, answered by the DAO", "Anfragen von außen, die die DAO beantwortet";
     cs_title_requests: "Requests", "Anfragen";
     cs_title_keys: "API keys", "API-Schlüssel";
     cs_waiting: "Waiting", "Wartend";
@@ -2525,6 +2535,23 @@ lexicon! {
     cs_limits: "Limits", "Grenzen";
     cs_keep_hours: "Keep closed requests (hours)", "Geschlossene Anfragen behalten (Stunden)";
     cs_bad_number: "Not a valid number", "Keine gültige Zahl";
+    cs_col_name: "Name", "Name";
+    cs_col_short: "Short", "Kurz";
+    cs_col_open: "Open requests", "Offen";
+    cs_col_limits: "Limits", "Grenzen";
+    cs_col_changed: "Last change", "Geändert";
+    cs_key_waits: "new secret to show", "neuer Schlüssel wartet";
+    cs_key_stopped: "revocation in a vote", "Sperrung in Abstimmung";
+    cs_key_overlap: "renewed, the old one still works", "erneuert, der alte gilt noch";
+    cs_keys_of: "{a} of {b} keys", "{a} von {b} Schlüsseln";
+    cs_keys_full: "All {} keys are in use - revoke one first", "Alle {} Schlüssel sind vergeben - erst einen sperren";
+    cs_vault_entry: "Vault entry with this name: by {s}", "Vault-Eintrag mit diesem Namen: von {s}";
+    cs_vault_open: "vote open", "Abstimmung offen";
+    cs_vault_old: "before the last renewal", "vor der letzten Erneuerung";
+    cs_vault_put: "Put into the Vault", "In den Vault legen";
+    cs_vault_note: "A vote of its own. Whoever reads it can act as this client.", "Eine eigene Abstimmung. Wer ihn liest, kann als dieser Client auftreten.";
+    cs_vault_named: "Name in the Vault", "Name im Vault";
+    cs_vault_proposed: "Up for a vote in the Vault", "Im Vault zur Abstimmung";
     cs_no_keys: "No API keys yet", "Noch keine API-Schlüssel";
     cs_revoked_n: "Revoked for good: {}", "Endgültig gesperrt: {}";
     cs_pause: "Propose pause", "Pause vorschlagen";
@@ -2547,6 +2574,7 @@ lexicon! {
     cs_n_secret: "New secret - the old one works for {} h", "Neues Geheimnis - das alte gilt noch {} h";
     // Diplomacy
     feat_diplomacy: "Diplomacy", "Diplomatie";
+    feat_d_diplomacy: "messages with partner DAOs", "Nachrichten mit Partner-DAOs";
     dp_new_message: "Propose message", "Nachricht vorschlagen";
     dp_reply: "Propose reply", "Antwort vorschlagen";
     dp_hidden_chars: "Contains invisible characters not shown here", "Enthält unsichtbare Zeichen, die hier fehlen";

@@ -21,12 +21,12 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, Editor, Press, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
 import {
-    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
+    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, FeatureWhy, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
@@ -882,6 +882,12 @@ component OrgSettingsCard inherits DetailGroup {
             }
         }
     }
+}
+
+// The feature table over a DAO that exists.
+component OrgFeatures inherits FeatureTable {
+    consulate-shown: Consulate.offered || Consulate.mode != 0;
+    diplomacy-shown: Diplomacy.offered || Diplomacy.mode != 0;
 }
 
 // The Shared Files table, ONE component for both views: `persistent`
@@ -2832,6 +2838,38 @@ export component AppWindow inherits Window {
     // a ratified `wallet` with no set-up voted is no purse yet (W10)
     property <bool> org-wallet-on: root.org-feat-wallet && Purse.phase != 2;
     in-out property <bool> org-features-modal-open: false;
+    in property <bool> org-feat-block-v2;
+    in property <string> org-rotation-wait; // why the Vault's update waits
+    in property <FeatureVotes> org-feat-votes;
+    // the feature table's states (parts.slint, FeatureLine)
+    property <int> of-memory-state: root.org-feat-memory ? 1 : root.org-feat-votes.memory ? 2 : 0;
+    property <int> of-quests-state: root.org-feat-quests ? 1 : root.org-feat-votes.quests ? 2 : 0;
+    property <int> of-vault-state: root.org-vault-enable == 0
+            ? (root.org-feat-votes.rotation ? 2 : root.org-rotation-available || root.org-rotation-wait != "" ? 4 : 1)
+        : root.org-feat-votes.vault ? 2
+        : root.org-vault-enable == 1 ? 0 : 3;
+    property <string> of-no-vault: root.org-vault-enable <= 1 ? ""
+        : root.org-vault-enable == 2 ? Strings.vault-newer-republic
+        : root.org-vault-enable == 4 ? Strings.feat-vault-members : Strings.feat-vault-bounds;
+    property <string> of-vault-why: root.of-vault-state == 4 ? root.org-rotation-wait : root.of-no-vault;
+    property <int> of-consulate-state: Consulate.mode == 1 ? 1 : Consulate.mode == 2 ? 5 : Consulate.mode == 3 ? 7
+        : root.org-feat-votes.consulate ? 2 : 0;
+    property <int> of-diplomacy-state: Diplomacy.mode == 1 ? 1 : Diplomacy.mode == 2 ? 5 : Diplomacy.mode == 3 ? 7
+        : root.org-feat-votes.diplomacy ? 2 : 0;
+    // the purse (W4): its own set-up vote, never a set_features key
+    property <int> of-wallet-state: root.org-wallet-on ? 1 : Purse.open-vote ? 2 : Purse.phase == 2 ? 0 : 3;
+    property <string> of-wallet-why: root.of-wallet-state != 3 ? "" : Purse.phase == 1 ? Strings.wl-bounds : Strings.wl-not-chain;
+    function feature-act(key: string) {
+        if (key == "wallet") {
+            root.wallet-view("status");
+        } else if (key == "consulate" && Consulate.mode == 3) {
+            Consulate.set-mode(1);
+        } else if (key == "diplomacy" && Diplomacy.mode == 3) {
+            Diplomacy.set-mode(1);
+        } else {
+            root.select-view("organization", "pending");
+        }
+    }
     property <bool> of-memory-draft;
     property <bool> of-quests-draft;
     property <bool> of-vault-draft;
@@ -4015,13 +4053,14 @@ export component AppWindow inherits Window {
                         border-width: Theme.border-w;
                         border-color: Theme.line;
                         background: gear-ta.has-hover ? Theme.raised : Theme.panel-2;
-                        Image {
-                            source: @image-url("assets/gear.svg");
-                            colorize: Theme.dim;
-                            width: 18px;
-                            height: 18px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
+                        rail-gear := Text {
+                            text: "⚙️";
+                            font-family: "Twemoji Mozilla";
+                            font-size: 17px;
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
                         gear-ta := TouchArea {
                             enabled: !root.run-active;
@@ -4173,7 +4212,7 @@ export component AppWindow inherits Window {
                             key: Strings.choice-open-key;
                             rest: Strings.choice-open-rest;
                             sub: Strings.choice-open-sub;
-                            icon: @image-url("assets/open.svg");
+                            icon: "📂";
                             marked: root.choice-focus == 0;
                             chosen => {
                                 root.choice-go(0);
@@ -4183,7 +4222,7 @@ export component AppWindow inherits Window {
                             key: Strings.choice-create-key;
                             rest: Strings.choice-create-rest;
                             sub: Strings.choice-create-sub;
-                            icon: @image-url("assets/create.svg");
+                            icon: "✨";
                             marked: root.choice-focus == 1;
                             chosen => {
                                 root.choice-go(1);
@@ -4194,7 +4233,7 @@ export component AppWindow inherits Window {
                             key: Strings.choice-restore-key;
                             rest: Strings.choice-restore-rest;
                             sub: Strings.choice-restore-sub;
-                            icon: @image-url("assets/join.svg");
+                            icon: "🔗";
                             marked: root.choice-focus == 2;
                             chosen => {
                                 root.choice-go(2);
@@ -4204,7 +4243,7 @@ export component AppWindow inherits Window {
                             lead: Strings.choice-backup-lead;
                             key: Strings.choice-backup-key;
                             rest: Strings.choice-backup-rest;
-                            icon: @image-url("assets/restore.svg");
+                            icon: "💾";
                             marked: root.choice-focus == 3;
                             chosen => {
                                 root.choice-go(3);
@@ -4436,19 +4475,22 @@ export component AppWindow inherits Window {
                     // bounds follow the rule above
                     RestoreWay {
                         title: Strings.cw-features;
-                        HorizontalLayout {
-                            alignment: start;
-                            FeatureTable {
-                                editable: true;
-                                memory <=> root.cw-feat-memory;
-                                quests <=> root.cw-feat-quests;
-                                vault <=> root.cw-feat-vault;
-                                wallet <=> root.cw-feat-wallet;
-                                vault-ok: root.cw-vault-allowed;
-                                wallet-ok: root.cw-wallet-allowed;
-                                low: root.cw-threshold < 2;
-                                few: root.cw-members < 5;
-                            }
+                        FeatureTable {
+                            editable: true;
+                            founding: true;
+                            memory <=> root.cw-feat-memory;
+                            quests <=> root.cw-feat-quests;
+                            vault <=> root.cw-feat-vault;
+                            wallet <=> root.cw-feat-wallet;
+                            property <bool> low: root.cw-threshold < 2;
+                            property <string> no-vault: root.cw-vault-allowed ? "" : FeatureWhy.vault(self.low, root.cw-members < 5);
+                            vault-state: root.cw-vault-allowed ? 0 : 3;
+                            vault-why: self.no-vault;
+                            wallet-state: root.cw-wallet-allowed ? 0 : 3;
+                            wallet-why: root.cw-wallet-allowed ? "" : self.low ? Strings.wl-bounds-low : Strings.wl-bounds-high;
+                            // no founding ratifies them: a later vote does
+                            consulate-shown: Consulate.offered;
+                            diplomacy-shown: Diplomacy.offered;
                         }
                     }
 
@@ -7364,55 +7406,57 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                // the charter's feature selection: the same
-                                // checkbox language as the wizard, read-only;
                                 // the pencil proposes an enable (m-of-n vote,
                                 // enable-only - the engine refuses removals)
-                                DetailGroup {
-                                    title: Strings.cw-features;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        GridLayout {
-                                            horizontal-stretch: 1;
-                                            spacing: 4px;
-                                            Row {
-                                                AppCheck { label: Strings.feat-chat; checked: true; enabled: false; }
-                                                AppCheck { label: Strings.feat-memory; checked: root.org-feat-memory; enabled: false; }
+                                Rectangle {
+                                    background: Theme.panel-2;
+                                    border-radius: Theme.win95 ? 0px : 8px;
+                                    border-width: Theme.border-w;
+                                    border-color: Theme.line;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 7px;
+                                        HorizontalLayout {
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: Strings.cw-features;
+                                                color: Theme.faint;
+                                                font-size: Theme.fs-cap;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
                                             }
-                                            Row {
-                                                AppCheck { label: Strings.feat-quests + Strings.feat-wip; checked: root.org-feat-quests; enabled: false; }
-                                                AppCheck {
-                                                    // the mock suffix only where no real vault can exist (a v5 genesis)
-                                                    label: Strings.feat-vault + Strings.feat-wip + (!root.vault-real && (root.org-vault-enable == 0 || root.org-vault-enable == 2) ? Strings.feat-mock : "");
-                                                    checked: root.org-feat-vault;
-                                                    enabled: false;
+                                            AppButton {
+                                                width: 26px * Theme.ui-scale;
+                                                height: 26px * Theme.ui-scale;
+                                                pad: 0px;
+                                                label: "✎";
+                                                tooltip: Strings.org-edit;
+                                                tooltip-left: true;
+                                                clicked => {
+                                                    root.of-memory-draft = false;
+                                                    root.of-quests-draft = false;
+                                                    root.of-vault-draft = false;
+                                                    root.of-rotation-draft = false;
+                                                    root.of-wallet-draft = false;
+                                                    root.of-consulate-draft = false;
+                                                    root.of-diplomacy-draft = false;
+                                                    root.org-features-modal-open = true;
                                                 }
                                             }
-                                            Row {
-                                                AppCheck { label: Strings.feat-wallet + Strings.feat-wip; checked: root.org-wallet-on; enabled: false; }
-                                                if Consulate.offered || Consulate.mode != 0: AppCheck { label: Strings.feat-consulate + Strings.feat-wip; checked: Consulate.mode == 1 || Consulate.mode == 2; enabled: false; }
-                                            }
-                                            if Diplomacy.offered || Diplomacy.mode != 0: Row {
-                                                AppCheck { label: Strings.feat-diplomacy + Strings.feat-wip; checked: Diplomacy.mode == 1 || Diplomacy.mode == 2; enabled: false; }
-                                            }
                                         }
-                                        AppButton {
-                                            width: 26px * Theme.ui-scale;
-                                            height: 26px * Theme.ui-scale;
-                                            pad: 0px;
-                                            label: "✎";
-                                            tooltip: Strings.org-edit;
-                                            tooltip-left: true;
-                                            clicked => {
-                                                root.of-memory-draft = root.org-feat-memory;
-                                                root.of-quests-draft = root.org-feat-quests;
-                                                root.of-vault-draft = false;
-                                                root.of-rotation-draft = false;
-                                                root.of-wallet-draft = false;
-                                                root.of-consulate-draft = false;
-                                                root.of-diplomacy-draft = false;
-                                                root.org-features-modal-open = true;
-                                            }
+                                        OrgFeatures {
+                                            memory-state: root.of-memory-state;
+                                            quests-state: root.of-quests-state;
+                                            vault-state: root.of-vault-state;
+                                            vault-why: root.of-vault-why;
+                                            consulate-state: root.of-consulate-state;
+                                            diplomacy-state: root.of-diplomacy-state;
+                                            wallet-state: root.of-wallet-state;
+                                            wallet-why: root.of-wallet-why;
+                                            vault-possible: root.org-vault-enable == 1;
+                                            no-vault-why: root.of-no-vault;
+                                            block-v2: root.org-feat-block-v2;
+                                            acted(key) => { root.feature-act(key); }
                                         }
                                     }
                                 }
@@ -12299,150 +12343,70 @@ export component AppWindow inherits Window {
     if root.org-features-modal-open: ConfirmModal {
         title: Strings.cw-features;
         body: "";
+        dialog-width: 860px;
         confirm-label: Strings.oc-propose;
-        confirm-enabled: (root.of-memory-draft && !root.org-feat-memory)
-            || (root.of-quests-draft && !root.org-feat-quests)
-            || (root.of-rotation-draft && root.org-rotation-available)
-            || (root.of-vault-draft && root.org-vault-enable == 1)
-            || (root.of-consulate-draft && Consulate.offered && Consulate.mode == 0)
-            || (root.of-diplomacy-draft && Diplomacy.offered && Diplomacy.mode == 0)
-            || (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && !Purse.submitting && Purse.node != "");
+        property <bool> purse: root.of-wallet-draft && root.of-wallet-state == 0 && !Purse.submitting && Purse.node != "";
+        // the draft may be older than the state: only what is still off counts
+        property <bool> memory: root.of-memory-draft && root.of-memory-state == 0;
+        property <bool> quests: root.of-quests-draft && root.of-quests-state == 0;
+        property <bool> rotation: root.of-rotation-draft && root.org-rotation-available;
+        property <bool> vault: root.of-vault-draft && root.of-vault-state == 0;
+        property <bool> consulate: root.of-consulate-draft && root.of-consulate-state == 0
+            && (root.org-vault-enable != 1 || self.vault);
+        property <bool> diplomacy: root.of-diplomacy-draft && root.of-diplomacy-state == 0;
+        property <bool> set: self.memory || self.quests || self.rotation || self.vault || self.consulate || self.diplomacy;
+        confirm-enabled: self.set || self.purse;
         dismissed => {
             root.org-features-modal-open = false;
         }
         confirmed => {
             root.org-features-modal-open = false;
-            if (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && !Purse.submitting && Purse.node != "") {
+            if (self.purse) {
                 Purse.set-up();
             }
-            // OR-in the LIVE flags: a peer's enable can commit while the
-            // modal is open, and the stale draft would then propose a set
-            // omitting it - refused by the engine for a box the user never
-            // touched (review 2026-08-12)
-            // the wallet never rides: only its set-up vote adds it, and
-            // the engine keeps an enabled vault or wallet by union (an
-            // enabled Consulate or Diplomacy, off or not, has to ride); a
-            // purse alone proposes no set_features
-            if ((root.of-memory-draft && !root.org-feat-memory)
-                || (root.of-quests-draft && !root.org-feat-quests)
-                || (root.of-rotation-draft && root.org-rotation-available)
-                || (root.of-vault-draft && root.org-vault-enable == 1)
-                || (root.of-consulate-draft && Consulate.offered && Consulate.mode == 0)
-                || (root.of-diplomacy-draft && Diplomacy.offered && Diplomacy.mode == 0)) {
+            // what is on rides along, or the engine refuses the set; the
+            // vault and the wallet it keeps by itself
+            if (self.set) {
                 root.org-propose("set_features",
-                    (root.of-memory-draft || root.org-feat-memory ? " memory" : "")
-                    + (root.of-quests-draft || root.org-feat-quests ? " quests" : "")
-                    + (root.of-rotation-draft && root.org-rotation-available ? " vault-rotation" : "")
-                    + (root.of-vault-draft && root.org-vault-enable == 1 ? " vault" : "")
-                    + (Consulate.mode != 0 || (root.of-consulate-draft && Consulate.offered) ? " consulate" : "")
-                    + (Diplomacy.mode != 0 || (root.of-diplomacy-draft && Diplomacy.offered) ? " diplomacy" : ""));
+                    (self.memory || root.org-feat-memory ? " memory" : "")
+                    + (self.quests || root.org-feat-quests ? " quests" : "")
+                    + (self.rotation ? " vault-rotation" : "")
+                    + (self.vault ? " vault" : "")
+                    + (self.consulate || Consulate.mode != 0 ? " consulate" : "")
+                    + (self.diplomacy || Diplomacy.mode != 0 ? " diplomacy" : ""));
             }
         }
         VerticalLayout {
             spacing: 4px;
-            AppCheck { label: Strings.feat-chat; checked: true; enabled: false; }
-            AppCheck {
-                label: Strings.feat-memory;
-                checked <=> root.of-memory-draft;
-                enabled: !root.org-feat-memory;
-            }
-            AppCheck {
-                label: Strings.feat-quests + Strings.feat-wip;
-                checked <=> root.of-quests-draft;
-                enabled: !root.org-feat-quests;
-            }
-            // vault (spec §3, E4): votable only in a prepared republic
-            // within the bounds; otherwise the row names why
-            if root.org-vault-enable == 0: AppCheck { label: Strings.feat-vault + Strings.feat-wip; checked: true; enabled: false; }
-            if root.org-vault-enable == 1: AppCheck {
-                label: Strings.feat-vault + Strings.feat-wip;
-                checked <=> root.of-vault-draft;
-            }
-            if root.org-vault-enable >= 2: HorizontalLayout {
-                height: 28px * Theme.ui-scale;
-                spacing: 10px;
-                Text {
-                    text: Strings.feat-vault + Strings.feat-wip;
-                    color: Theme.dim;
-                    font-size: Theme.fs-body;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.org-vault-enable == 2 ? Strings.vault-newer-republic : root.org-vault-enable == 4 ? Strings.feat-vault-members : Strings.feat-vault-bounds;
-                    color: Theme.faint;
-                    font-size: Theme.fs-cap;
-                    vertical-alignment: center;
-                }
-            }
-            if root.org-rotation-on: AppCheck { label: Strings.feat-vault-rotation; checked: true; enabled: false; }
-            if root.org-rotation-available: AppCheck {
-                label: Strings.feat-vault-rotation;
-                checked <=> root.of-rotation-draft;
-            }
-            if root.org-rotation-available && root.of-rotation-draft: Text {
-                text: Strings.feat-vault-recovery;
-                color: Theme.warn;
-                font-size: Theme.fs-body;
-                wrap: word-wrap;
-            }
-            if Consulate.mode == 1 || Consulate.mode == 2: AppCheck { label: Strings.feat-consulate + Strings.feat-wip; checked: true; enabled: false; }
-            if Consulate.offered && Consulate.mode == 0: AppCheck {
-                label: Strings.feat-consulate + Strings.feat-wip;
-                checked <=> root.of-consulate-draft;
-            }
-            if Consulate.mode == 3: AppButton {
-                label: Strings.feat-consulate + " · " + Strings.cs-switch-on;
-                clicked => {
+            OrgFeatures {
+                editable: true;
+                memory <=> root.of-memory-draft;
+                quests <=> root.of-quests-draft;
+                vault <=> root.of-vault-draft;
+                rotation <=> root.of-rotation-draft;
+                consulate <=> root.of-consulate-draft;
+                diplomacy <=> root.of-diplomacy-draft;
+                wallet <=> root.of-wallet-draft;
+                memory-state: root.of-memory-state;
+                quests-state: root.of-quests-state;
+                vault-state: root.of-vault-state;
+                vault-why: root.of-vault-why;
+                consulate-state: root.of-consulate-state;
+                diplomacy-state: root.of-diplomacy-state;
+                wallet-state: root.of-wallet-state;
+                wallet-why: root.of-wallet-why;
+                vault-possible: root.org-vault-enable == 1;
+                no-vault-why: root.of-no-vault;
+                block-v2: root.org-feat-block-v2;
+                acted(key) => {
                     root.org-features-modal-open = false;
-                    Consulate.set-mode(1);
+                    root.feature-act(key);
                 }
-            }
-            if Diplomacy.mode == 1 || Diplomacy.mode == 2: AppCheck { label: Strings.feat-diplomacy + Strings.feat-wip; checked: true; enabled: false; }
-            if Diplomacy.offered && Diplomacy.mode == 0: AppCheck {
-                label: Strings.feat-diplomacy + Strings.feat-wip;
-                checked <=> root.of-diplomacy-draft;
-            }
-            if Diplomacy.mode == 3: AppButton {
-                label: Strings.feat-diplomacy + " · " + Strings.cs-switch-on;
-                clicked => {
-                    root.org-features-modal-open = false;
-                    Diplomacy.set-mode(1);
-                }
-            }
-            // the purse (W4): its own set-up vote, never a set_features key
-            if root.org-wallet-on: AppCheck { label: Strings.feat-wallet + Strings.feat-wip; checked: true; enabled: false; }
-            if Purse.open-vote: AppButton {
-                label: Strings.feat-wallet + " · " + (Purse.voted ? Strings.wl-voted : Strings.wl-vote);
-                clicked => {
-                    root.org-features-modal-open = false;
-                    root.wallet-view("status");
-                }
-            }
-            if !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote: AppCheck {
-                enabled: !Purse.submitting;
-                label: Strings.feat-wallet + Strings.feat-wip;
-                checked <=> root.of-wallet-draft;
             }
             // ticking it is consenting to these (design §3.3); the set-up
             // needs this seat's node first (U4)
             if !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && root.of-wallet-draft: PurseNotes { }
             if !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && root.of-wallet-draft && Purse.node == "": NodeChooser { }
-            if !root.org-wallet-on && Purse.phase != 2: HorizontalLayout {
-                height: 28px * Theme.ui-scale;
-                spacing: 10px;
-                Text {
-                    text: Strings.feat-wallet + Strings.feat-wip;
-                    color: Theme.dim;
-                    font-size: Theme.fs-body;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: Purse.phase == 1 ? Strings.wl-bounds : Strings.wl-not-chain;
-                    color: Theme.faint;
-                    font-size: Theme.fs-cap;
-                    vertical-alignment: center;
-                }
-            }
         }
     }
 

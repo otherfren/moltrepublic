@@ -317,12 +317,47 @@ fn the_close_button_holds_its_label_at_every_font() {
     }
 }
 
+/// What the bundled emoji font draws; any other glyph would come from a
+/// system font, or not at all.
+fn drawn(text: &str) -> bool {
+    const FONT: &[u8] = include_bytes!("../../../../molt-ui-window/ui/assets/fonts/Twemoji.Mozilla.ttf");
+    let face = ttf_parser::Face::parse(FONT, 0).expect("font");
+    !text.is_empty() && text.chars().filter(|c| *c != '\u{FE0F}').all(|c| face.glyph_index(c).is_some())
+}
+
+/// Every surface has its own coloured glyph, and none of its views shows
+/// the same one below it.
 #[test]
-fn consulate_and_diplomacy_have_their_own_icons() {
-    let (ui, _shown) = nav_at(14.0, (1440, 900), "inbox");
-    let icons: Vec<_> = Handle::find_by_element_id(&ui, "SurfaceRow::sr-emoji").filter_map(|e| e.accessible_label()).collect();
-    assert_eq!(icons, ["🏛", "🤝"]);
-    assert_eq!(Handle::find_by_element_id(&ui, "SurfaceRow::sr-icon").count(), 4);
+fn every_surface_has_its_own_coloured_icon() {
+    let (ui, _shown) = nav_at(14.0, (1440, 1200), "inbox");
+    let all = molt_core::Surface::ALL;
+    ui.set_surfaces(ModelRc::new(VecModel::from(
+        all.iter().map(|s| SurfaceTab { key: s.as_str().into(), name: s.as_str().into(), ..SurfaceTab::default() }).collect::<Vec<_>>(),
+    )));
+    wait(400);
+    let icons = |id: &str| -> Vec<String> {
+        Handle::find_by_element_id(&ui, id).filter_map(|e| e.accessible_label()).map(|l| l.to_string()).collect()
+    };
+    let shown = icons("SurfaceRow::sr-emoji");
+    assert_eq!(shown.len(), all.len());
+    assert_eq!(shown.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len(), "{shown:?}");
+    for (s, icon) in all.iter().zip(&shown) {
+        assert!(drawn(icon) && icon != "▪️", "{}: {icon}", s.as_str());
+        for v in s.views().iter().map(|(key, _)| *key).filter(|key| *key != "board") {
+            let view = crate::labels::view_icon(v);
+            assert!(drawn(view) && view != "▪️", "{v}: {view}");
+            assert_ne!(view, icon, "{v} below {}", s.as_str());
+        }
+    }
+    let gear = icons("ChromeControls::cc-gear-icon");
+    assert!(gear.len() == 1 && drawn(&gear[0]), "{gear:?}");
+    // the start screen folds the bar to its rail
+    ui.set_screen(AppScreen::Choice);
+    wait(100);
+    let gear = icons("AppWindow::rail-gear");
+    assert!(gear.len() == 1 && drawn(&gear[0]), "{gear:?}");
+    let ways = icons("ChoiceCard::cc-icon");
+    assert_eq!(ways.iter().filter(|g| drawn(g)).collect::<std::collections::BTreeSet<_>>().len(), 4, "{ways:?}");
 }
 
 /// The Consulate's title beside its filter check and button.

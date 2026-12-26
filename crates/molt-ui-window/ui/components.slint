@@ -1308,13 +1308,14 @@ export component ChromeControls inherits HorizontalLayout {
         border-width: Theme.border-w;
         border-color: Theme.line;
         background: g-ta.has-hover ? Theme.raised : Theme.panel-2;
-        Image {
-            source: @image-url("assets/gear.svg");
-            colorize: Theme.text;
-            width: 18px * Theme.ui-scale;
-            height: self.width;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+        cc-gear-icon := Text {
+            text: "⚙️";
+            font-family: "Twemoji Mozilla";
+            font-size: 17px * Theme.ui-scale;
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
         g-ta := TouchArea {
             enabled: root.controls-enabled;

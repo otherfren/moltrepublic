@@ -50,6 +50,12 @@ own. Messages between DAOs are
 - **Own surface** for queue, discussions and votes.
 - **Optional charter feature**, enabled by charter consensus. Each instance then
   decides locally which external interfaces it opens.
+- **On top of the Vault.** Where a Vault is possible (`status.vault_enable` =
+  `offer`) a new `set_features` with `consulate` is refused with "needs the
+  Vault", unless `vault` is on or in the same vote. Where none is possible the
+  Consulate goes without. The rule holds on proposing, in the window and over
+  MCP; the chain takes either, and a Consulate enabled without the Vault stays.
+  *(decided 2026-12-26)*
 - **Pause and switch off.** A vote can pause the surface or switch it off again.
   This departs from the enable-only rule in
   [charter features](../ritual/charter_features.md), for the
@@ -217,9 +223,24 @@ The DAO may combine the votes.
   when enough others released it a minute ago. A decision that still waits for
   finality reads `open` everywhere. An answer whose text no instance holds any
   more reads as answered and expired after the retention period.
-- The **API keys** view lists short id, status, description and load ("3 of 5
-  open"), linking to the key's open requests. The secret never appears in queue
-  or vote history.
+- The **API keys** view is a table: name, short id, state, open requests,
+  limits, last change. It sorts at the header, searches description and key id,
+  filters by state and pages by 25, over the keys the engine lists; a key whose
+  new secret waits comes first. A click opens a key's details, actions and way
+  to its requests. A slim line with the number of keys (32 at most), the DAO's
+  limits, pause and off stays put. The secret never appears in queue or vote
+  history.
+- "Last change" and "last renewal" are read from the decided cards; once those
+  are gone there is no date.
+- **Into the Vault**, of one's own accord and per key: beside "Copy" the new
+  secret can be proposed as a Vault deposit "API key <name> · <short id>", kind
+  `key`. That is a vote of its own, and whoever reads it can act as the client.
+  The slot is depositor and name, so a renewed secret replaces the old version
+  only where the same member deposits it. Over MCP: `consulate_key_reveal`, then
+  `vault_seal`.
+- Whether an entry holds the current secret nobody but a reader can know. A
+  key's details therefore list every entry with its short id in the name, with
+  member and date or "vote open", and mark one from before the last renewal.
 
 ### Limits
 
@@ -736,8 +757,8 @@ Sample data:
   three columns, else the details lie below the list. Selection, version, draft
   and scroll position survive the change. A message the DAO sent has no answer
   column. `Consulate.three-columns` in `theme.slint` turns it off.
-- **Keys and requests.** A key's card leads to its requests, by the whole key
-  id; a request leads to its key's card. "Previous view" restores filters,
+- **Keys and requests.** A key's details lead to its requests, by the whole key
+  id; a request opens its key in the table, on the page it stands on. "Previous view" restores filters,
   order, page, selection and scroll. Each republic comes back as it was left,
   until the program ends.
 - **Live updates** keep the selection by request id and move neither focus nor
