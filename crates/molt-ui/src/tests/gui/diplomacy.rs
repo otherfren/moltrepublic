@@ -995,6 +995,52 @@ mod on_screen {
         }
     }
 
+    /// Key, profile and switch: as high as their content, side by side where
+    /// there is room, one below the other where not.
+    #[test]
+    fn our_dao_is_as_high_as_what_it_holds() {
+        let (ui, _shown) = screen_with("contacts", 0, facts(vec![], vec![], vec![]));
+        ui.global::<Diplomacy>().set_tab(1);
+        for (width, font, lang, theme, beside) in [(1440, 14.0, 0, 0, true), (1440, 14.0, 1, 1, true), (900, 14.0, 1, 2, false), (900, 21.0, 0, 0, false)] {
+            ui.window().set_size(slint::PhysicalSize::new(width, 1600));
+            crate::i18n::apply_strings(&ui, lang);
+            ui.global::<crate::Theme>().set_fs_app(font);
+            ui.global::<crate::Theme>().set_theme_index(theme);
+            settle();
+            settle();
+            let one = |id: &str| Handle::find_by_element_id(&ui, id).next().unwrap_or_else(|| panic!("{id}"));
+            let kind = |name: &str| Handle::find_by_element_type_name(&ui, name).next().unwrap_or_else(|| panic!("{name}"));
+            let card = one("OurPane::op-card");
+            let (key, profile, switch) = (kind("OurKey"), kind("OurProfile"), kind("OurSwitch"));
+            let end = |e: &Handle| e.absolute_position().y + e.size().height;
+            let last = [&key, &profile, &switch].iter().map(|e| end(e)).fold(0.0, f32::max);
+            assert!((end(&card) - last - 14.0).abs() < 2.0, "{width} {font}: {} for {last}", end(&card));
+            assert_eq!(profile.absolute_position().x > key.absolute_position().x + 200.0, beside, "{width} {font}");
+            assert!(switch.absolute_position().y >= end(&profile), "{width} {font}");
+            if !beside {
+                assert!(profile.absolute_position().y >= end(&key));
+            }
+            let right = card.absolute_position().x + card.size().width;
+            for e in [&key, &profile, &switch] {
+                assert!(e.absolute_position().x + e.size().width <= right + 0.5, "{width} {font}");
+            }
+        }
+        // lower than its content: it scrolls
+        ui.window().set_size(slint::PhysicalSize::new(900, 420));
+        settle();
+        let card = Handle::find_by_element_id(&ui, "OurPane::op-card").next().expect("card");
+        assert!(card.absolute_position().y + card.size().height <= 420.0);
+    }
+
+    #[test]
+    fn an_empty_book_is_as_high_as_its_word() {
+        let (ui, _shown) = screen_with("contacts", 0, facts(vec![], vec![], vec![]));
+        let snug = Handle::find_by_element_type_name(&ui, "Snug").next().expect("card");
+        let state = Handle::find_by_element_type_name(&ui, "BookState").next().expect("words");
+        assert!((snug.size().height - state.size().height).abs() < 1.0 && state.size().height > 20.0);
+        assert!(Handle::find_by_element_type_name(&ui, "Grip").next().is_none(), "no empty details below");
+    }
+
     /// Selecting, typing and clicking as a member does.
     fn type_text(ui: &AppWindow, text: &str) {
         for c in text.chars() {

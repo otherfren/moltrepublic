@@ -951,12 +951,13 @@ component RequestsView inherits VerticalLayout {
         }
         // nothing to open below: the way out of an empty list has the room
         property <bool> bare: Consulate.empty != 0 && Consulate.selected == "";
-        property <length> list-h: area.bare ? area.height : area.top-h(Consulate.split * (area.height - area.grip));
+        property <length> bare-h: min(area.height, (Consulate.stale ? 230px : 150px) * Theme.ui-scale);
+        property <length> list-h: area.bare ? area.bare-h : area.top-h(Consulate.split * (area.height - area.grip));
         Rectangle {
             x: 0px;
             y: 0px;
-            width: area.three ? area.list-w : parent.width;
-            height: area.three ? parent.height : area.list-h;
+            width: area.three && !area.bare ? area.list-w : parent.width;
+            height: area.three && !area.bare ? parent.height : area.list-h;
             background: Theme.panel;
             border-radius: Theme.win95 ? 0px : 8px;
             border-width: Theme.border-w;
@@ -1211,150 +1212,327 @@ component KeyChanges inherits HorizontalLayout {
     }
 }
 
-component KeyCard inherits Rectangle {
+global KeyCols {
+    out property <length> short: 64px * Theme.ui-scale;
+    out property <length> state: 210px * Theme.ui-scale;
+    out property <length> open: 110px * Theme.ui-scale;
+    out property <length> limits: 120px * Theme.ui-scale;
+    out property <length> changed: 104px * Theme.ui-scale;
+    out property <length> line: 34px * Theme.ui-scale;
+    out property <length> gap: 10px;
+}
+
+component KeyCell inherits Text {
+    color: Theme.dim;
+    font-size: Theme.fs-cap;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// What a vote can change, and what it says about the key.
+component KeyDetails inherits VerticalLayout {
     in property <ConsulateKeyRow> k;
     in property <bool> one-row;
-    background: Theme.panel-2;
-    border-radius: Theme.win95 ? 0px : 8px;
-    property <bool> marked: Consulate.key-marked == root.k.id;
-    border-width: root.marked ? max(2px, Theme.border-w) : Theme.border-w;
-    border-color: root.marked ? Theme.accent : Theme.line;
-    // the state goes below where it would cut the name
-    property <bool> note-beside: name.preferred-width + short.preferred-width + note-size.preferred-width + open.preferred-width + 64px <= root.width;
-    note-size := Text {
-        visible: false;
+    padding: 12px;
+    padding-top: 4px;
+    spacing: 6px;
+    if root.k.desc != "": VaultNote { text: root.k.desc; preferred-width: 0px; }
+    if root.k.note != Strings.cs-valid: VaultNote {
         text: root.k.note;
-        font-size: Theme.fs-cap;
-        accessible-role: none;
+        color: root.k.stopped ? Theme.warn : Theme.dim;
+        preferred-width: 0px;
     }
-    // the card a request led to comes into view
+    VaultNote { text: (root.k.own ? Strings.cs-own : Strings.cs-limits) + ": " + root.k.limits; preferred-width: 0px; }
+    for e in Consulate.key-entries: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            ke-text := VaultNote { text: e.text; color: e.old ? Theme.warn : Theme.dim; preferred-width: 0px; }
+        }
+        AppButton {
+            label: Strings.feat-vault;
+            target: e.id;
+            clicked => { Consulate.vault-entry(e.id); }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        AppButton {
+            label: Strings.cs-requests-of;
+            target: root.k.id;
+            clicked => { Consulate.requests-of(root.k.id); }
+        }
+        if root.one-row: KeyChanges { k: root.k; }
+    }
+    if !root.one-row: KeyChanges { k: root.k; }
+}
+
+component KeyRow inherits Rectangle {
+    in property <ConsulateKeyRow> k;
+    in property <bool> wide;
+    in property <length> room; // the list's height on screen
+    property <bool> open: Consulate.key-open == root.k.id;
+    accessible-role: list-item;
+    accessible-label: root.k.name;
+    accessible-item-selected: root.open;
+    accessible-action-default => { Consulate.pick-key(root.k.id); }
+    background: root.k.to-reveal ? Theme.accent-soft : ta.has-hover && !root.open ? Theme.raised : root.open ? Theme.panel-2 : transparent;
+    // the row a request led to comes into view
     init => {
-        if (root.marked) {
+        if (Consulate.key-marked == root.k.id) {
             Consulate.keys-y = -root.y;
         }
     }
+    if root.open || root.k.to-reveal: Rectangle { x: 0px; width: 3px; background: Theme.accent; }
+    ta := Press {
+        y: 0px;
+        height: head.preferred-height;
+        target: root.k.id;
+        mouse-cursor: pointer;
+        hit => { Consulate.pick-key(root.k.id); }
+    }
+    KeyStop {
+        y: 0px;
+        height: head.preferred-height;
+        target: root.k.id;
+        pressed => { Consulate.pick-key(root.k.id); }
+        changed has-focus => {
+            if (self.has-focus && root.y + Consulate.keys-y < 0px) {
+                Consulate.keys-y = -root.y;
+            } else if (self.has-focus && root.y + self.height + Consulate.keys-y > root.room) {
+                Consulate.keys-y = root.room - root.y - self.height;
+            }
+        }
+    }
     VerticalLayout {
-        padding: 12px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 10px;
-            name := Text {
-                min-width: 0px;
-                text: root.k.name;
-                color: Theme.text;
-                font-size: Theme.fs-body;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
+        alignment: start;
+        head := VerticalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            HorizontalLayout {
+                height: root.wide ? KeyCols.line : KeyCols.line * 0.8;
+                spacing: KeyCols.gap;
+                kr-name := Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: root.k.name;
+                    color: Theme.text;
+                    font-size: Theme.fs-body;
+                    font-weight: root.open ? 700 : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                KeyCell { width: KeyCols.short; text: root.k.short; color: Theme.accent; font-family: "DejaVu Sans Mono"; }
+                if root.wide: KeyCell { width: KeyCols.state; text: root.k.state; color: root.k.stopped || root.k.to-reveal ? Theme.warn : Theme.dim; }
+                KeyCell { width: KeyCols.open; text: root.k.open; color: root.k.full ? Theme.warn : Theme.dim; }
+                if root.wide: KeyCell { width: KeyCols.limits; text: root.k.own ? Strings.cs-own : Strings.cs-dao-default; }
+                if root.wide: KeyCell { width: KeyCols.changed; text: root.k.changed == "" ? "-" : root.k.changed; }
             }
-            short := Text {
-                text: root.k.short;
-                color: Theme.accent;
-                font-family: "DejaVu Sans Mono";
-                font-size: Theme.fs-body;
-                vertical-alignment: center;
-            }
-            if root.note-beside: Text {
-                text: root.k.note;
-                color: root.k.stopped ? Theme.warn : Theme.dim;
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            open := Text {
-                text: root.k.open;
-                color: root.k.full ? Theme.warn : Theme.dim;
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
+            if !root.wide: KeyCell {
+                height: KeyCols.line * 0.55;
+                text: root.k.state + " · " + (root.k.own ? Strings.cs-own : Strings.cs-dao-default) + (root.k.changed == "" ? "" : " · " + root.k.changed);
+                color: root.k.stopped || root.k.to-reveal ? Theme.warn : Theme.dim;
             }
         }
-        if !root.note-beside: VaultNote {
-            text: root.k.note;
-            color: root.k.stopped ? Theme.warn : Theme.dim;
-        }
-        if root.k.desc != "": VaultNote { text: root.k.desc; }
-        VaultNote { text: (root.k.own ? Strings.cs-own : Strings.cs-limits) + ": " + root.k.limits; }
-        HorizontalLayout {
+        if root.k.to-reveal: HorizontalLayout {
             alignment: start;
-            spacing: 8px;
-            if root.k.to-reveal: AppButton {
+            padding-left: 12px;
+            padding-bottom: 8px;
+            AppButton {
+                height: root.wide ? 34px * Theme.ui-scale : 28px * Theme.ui-scale;
                 label: Strings.cs-reveal;
                 primary: true;
                 target: root.k.id;
                 clicked => { Consulate.reveal(root.k.id); }
             }
-            AppButton {
-                label: Strings.cs-requests-of;
-                target: root.k.id;
-                clicked => { Consulate.requests-of(root.k.id); }
-            }
-            if root.one-row: KeyChanges { k: root.k; }
         }
-        if !root.one-row: KeyChanges { k: root.k; }
+        if root.open: KeyDetails { k: root.k; one-row: root.width > 640px * Theme.ui-scale; }
+        Rectangle { height: Theme.border-w; background: Theme.line; }
+    }
+}
+
+component KeyHeader inherits SortHeader {
+    in property <string> by;
+    active: Consulate.key-sort == root.by;
+    desc: Consulate.key-descending;
+    clicked => { Consulate.sort-keys(root.by); }
+}
+
+component KeyState inherits AppDropdown {
+    name: Strings.cs-col-state;
+    model: [Strings.cs-all-states, Strings.cs-key-waits, Strings.cs-key-stopped, Strings.cs-key-overlap, Strings.cs-valid];
+    current-index <=> Consulate.key-state;
+    changed(i) => { Consulate.asked-keys(); }
+}
+
+// The same column again turns the order round, as at the header.
+component KeySort inherits AppDropdown {
+    pure function titled(at: int, label: string) -> string {
+        return Consulate.key-sort-at != at ? label : label + (Consulate.key-descending ? " ▼" : " ▲");
+    }
+    name: Strings.cs-sort;
+    model: [self.titled(0, Strings.cs-col-name), self.titled(1, Strings.cs-col-short), self.titled(2, Strings.cs-col-state), self.titled(3, Strings.cs-col-open), self.titled(4, Strings.cs-col-changed)];
+    current-index <=> Consulate.key-sort-at;
+    changed(i) => { Consulate.sort-keys(Consulate.key-sorts[i]); }
+}
+
+component KeysSwitch inherits HorizontalLayout {
+    in property <string> hint;
+    alignment: start;
+    spacing: 8px;
+    AppButton {
+        label: Strings.cs-limits + "…";
+        tooltip: root.hint;
+        clicked => { Consulate.open-form(5, ""); }
+    }
+    AppButton {
+        label: Consulate.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
+        target: Consulate.mode;
+        clicked => { Consulate.set-mode(Consulate.mode == 2 ? 1 : 2); }
+    }
+    AppButton {
+        label: Strings.cs-off-short + "…";
+        clicked => { Consulate.open-form(6, ""); }
+    }
+}
+
+// The DAO-wide limits and the switch; it stays put while the keys scroll.
+component KeysCount inherits KeyCell {
+    text: Consulate.key-room + (Consulate.revoked == "" ? "" : " · " + Consulate.revoked);
+    min-width: 0px;
+    preferred-width: 0px;
+}
+
+component KeysFoot inherits Rectangle {
+    background: Theme.panel;
+    border-radius: Theme.win95 ? 0px : 8px;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            KeysCount { }
+            if Consulate.keyed: VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; preferred-width: 0px; }
+        }
+        VerticalLayout { alignment: center; KeysSwitch { } }
+    }
+}
+
+// What stands where rows would, or that they are old.
+component KeysEmpty inherits VerticalLayout {
+    if !Consulate.keyed || Consulate.keys-failed: EmptyView {
+        text: !Consulate.keys-failed ? Strings.cm-loading : Consulate.keyed ? Strings.cm-stale : Strings.cm-failed;
+        action: Consulate.keys-failed ? Strings.cm-retry : "";
+        acted => { Consulate.retry(); }
+    }
+    if Consulate.keyed && !Consulate.keys-failed && Consulate.keys.length == 0: EmptyView {
+        text: Consulate.key-total == 0 ? Strings.cs-no-keys : Strings.cm-no-hits;
     }
 }
 
 component KeysPane inherits VerticalLayout {
     spacing: 8px;
+    property <bool> wide: root.width > 860px * Theme.ui-scale;
     HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
-            horizontal-stretch: 1;
+            horizontal-stretch: root.wide ? 1 : 0;
             alignment: center;
             PaneHeader { glyph: "🔑"; title: Strings.cs-title-keys; mock: false; }
         }
+        if !root.wide: KeysCount { horizontal-stretch: 1; }
         VerticalLayout {
             alignment: center;
             AppButton {
                 label: Strings.cs-new-key + "…";
                 primary: true;
+                enabled: Consulate.key-full == "";
                 clicked => { Consulate.open-form(1, ""); }
             }
         }
     }
-    if Consulate.mode == 2: Banner { text: Strings.cs-paused-note; }
-    panel := Rectangle {
+    if Consulate.key-full != "": Banner { text: Consulate.key-full; font-size: Theme.fs-cap; preferred-width: 0px; }
+    if Consulate.mode == 2: Banner { text: Strings.cs-paused-note; preferred-width: 0px; }
+    if Consulate.key-total > 0: HorizontalLayout {
+        spacing: 8px;
+        AppField {
+            horizontal-stretch: 1;
+            min-width: 120px;
+            placeholder: Strings.cs-search;
+            text <=> Consulate.key-search;
+            edited => { Consulate.asked-keys(); }
+        }
+        // not every column has a header to sort by here
+        if !root.wide: KeySort { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+        if !root.wide: KeyState { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+        if root.wide: KeyState { width: KeyCols.state; }
+        // the filter stands above its column
+        if root.wide: Rectangle { width: KeyCols.open + KeyCols.limits + KeyCols.changed + 2 * KeyCols.gap + 16px; }
+    }
+    // nothing to list: as high as what it says
+    if Consulate.key-total == 0: Rectangle {
+        background: Theme.panel;
+        border-radius: Theme.win95 ? 0px : 8px;
+        border-width: Theme.border-w;
+        border-color: Theme.line;
+        KeysEmpty { }
+    }
+    if Consulate.key-total > 0: Rectangle {
         vertical-stretch: 1;
         background: Theme.panel;
         border-radius: Theme.win95 ? 0px : 8px;
         border-width: Theme.border-w;
         border-color: Theme.line;
-        Kept {
-        at <=> Consulate.keys-y;
-        pad: 12px;
-        gap: 10px;
-        if !Consulate.keyed || Consulate.keys-failed: EmptyView {
-            padding: 0px;
-            text: !Consulate.keys-failed ? Strings.cm-loading : Consulate.keyed ? Strings.cm-stale : Strings.cm-failed;
-            action: Consulate.keys-failed ? Strings.cm-retry : "";
-            acted => { Consulate.retry(); }
-        }
-        if Consulate.keyed && Consulate.keys.length == 0: VaultNote { text: Strings.cs-no-keys; }
-        for k in Consulate.keys: KeyCard {
-            k: k;
-            one-row: panel.width > 800px * Theme.ui-scale;
-        }
-        if Consulate.revoked != "": VaultNote { text: Consulate.revoked; }
-        Rectangle { height: Theme.border-w; background: Theme.line; }
-        if Consulate.keyed: VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            AppButton {
-                label: Strings.cs-limits + "…";
-                clicked => { Consulate.open-form(5, ""); }
+        clip: true;
+        VerticalLayout {
+            HorizontalLayout {
+                height: 28px * Theme.ui-scale;
+                padding-left: 12px;
+                padding-right: 14px;
+                spacing: KeyCols.gap;
+                KeyHeader { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; label: Strings.cs-col-name; by: "name"; }
+                KeyHeader { width: KeyCols.short; label: Strings.cs-col-short; by: "short"; }
+                if root.wide: KeyHeader { width: KeyCols.state; label: Strings.cs-col-state; by: "state"; }
+                KeyHeader { width: KeyCols.open; label: Strings.cs-col-open; by: "open"; }
+                if root.wide: KeyCell { width: KeyCols.limits; text: Strings.cs-col-limits; color: Theme.faint; font-weight: 700; }
+                if root.wide: KeyHeader { width: KeyCols.changed; label: Strings.cs-col-changed; by: "changed"; }
             }
-            AppButton {
-                label: Consulate.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
-                target: Consulate.mode;
-                clicked => { Consulate.set-mode(Consulate.mode == 2 ? 1 : 2); }
-            }
-            AppButton {
-                label: Strings.cs-off-short + "…";
-                clicked => { Consulate.open-form(6, ""); }
+            Rectangle { height: Theme.border-w; background: Theme.line; }
+            list := Kept {
+                vertical-stretch: 1;
+                at <=> Consulate.keys-y;
+                KeysEmpty { }
+                for k in Consulate.keys: KeyRow {
+                    k: k;
+                    wide: root.wide;
+                    room: list.height;
+                }
             }
         }
-    }    }
+    }
+    if Consulate.key-pages > 1: HorizontalLayout {
+        spacing: 10px;
+        alignment: center;
+        KeyCell { text: Consulate.key-range; }
+        PagerRow {
+            page: Consulate.key-page;
+            pages: Consulate.key-pages;
+            paged(by) => { Consulate.turn-keys(by); }
+        }
+    }
+    if root.wide: KeysFoot { }
+    // the rows need the height: count above, defaults behind "Limits"
+    if !root.wide: KeysSwitch { hint: Strings.cs-dao-default + ": " + Consulate.dao-limits; }
+    if Consulate.key-total == 0: Rectangle { vertical-stretch: 1; }
 }
 
 export component ConsulatePane inherits VerticalLayout {
@@ -1501,13 +1679,45 @@ export component ConsulateDialogs inherits Rectangle {
         fixed-warning: Strings.cs-once;
         title: Consulate.secret-label;
         cancel-label: "";
-        alt-label: Strings.vt-copy;
         confirm-label: Strings.cs-close;
-        alted => { root.copy(Consulate.secret); }
+        confirm-enabled: Consulate.secret-put != 1;
         confirmed => { Consulate.close-secret(); }
         AppField {
             read-only: true;
             text: Consulate.secret;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            AppButton {
+                label: Strings.vt-copy;
+                target: Consulate.secret-label;
+                clicked => { root.copy(Consulate.secret); }
+            }
+            if Consulate.secret-vault != "" && (Consulate.secret-put <= 1 || Consulate.secret-put == 5): AppButton {
+                label: Strings.cs-vault-put;
+                enabled: Consulate.secret-put != 1;
+                target: Consulate.secret-label;
+                clicked => { Consulate.put-secret(); }
+            }
+        }
+        if Consulate.secret-vault != "": VaultNote {
+            preferred-width: 0px;
+            text: Strings.cs-vault-named + ": " + Consulate.secret-vault;
+        }
+        if Consulate.secret-vault != "": VaultNote {
+            preferred-width: 0px;
+            text: Consulate.secret-put == 2 ? Strings.cs-vault-proposed : Consulate.secret-put == 3 ? Strings.cs-vault-inside : Strings.cs-vault-note;
+        }
+        if Consulate.secret-put >= 4: VaultNote {
+            preferred-width: 0px;
+            color: Theme.warn;
+            text: Consulate.secret-put == 4 ? Strings.cs-secret-old : Strings.cs-vault-failed;
+        }
+        if Consulate.secret-replaces && Consulate.secret-put != 2 && Consulate.secret-put != 3: VaultNote {
+            preferred-width: 0px;
+            color: Theme.warn;
+            text: Strings.vt-replaces + " " + Consulate.secret-vault + ". " + Strings.vt-replaces-tail;
         }
     }
 }

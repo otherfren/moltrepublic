@@ -22,6 +22,7 @@ use crate::surfaces::ProposalRowData;
 use crate::{ConsulateKeyRow, ConsulateRow};
 
 pub(crate) mod compare;
+pub(crate) mod keys;
 pub(crate) mod steps;
 pub(crate) mod versions;
 
@@ -82,6 +83,9 @@ pub(crate) struct Place {
     pub(crate) list_y: f32,
     pub(crate) detail_y: f32,
     pub(crate) jumped: Option<Box<(String, Place)>>,
+    pub(crate) keys: keys::KeyQuery,
+    pub(crate) key_open: String,
+    pub(crate) keys_y: f32,
 }
 
 /// The pane's UI-local state between pushes.
@@ -108,6 +112,10 @@ pub(crate) struct ConsulateUi {
     pub(crate) item: Option<ItemView>,
     pub(crate) gone: bool,
     pub(crate) keys: Option<KeysView>,
+    pub(crate) key_query: keys::KeyQuery,
+    /// The key whose details are open.
+    pub(crate) key_open: String,
+    pub(crate) key_facts: keys::Facts,
     /// Asked again after a read that failed.
     pub(crate) retrying: bool,
     /// The open cards of the surface.
@@ -149,6 +157,22 @@ pub(crate) struct Secret {
     /// The key's short id and name.
     pub(crate) label: String,
     pub(crate) secret: molt_core::consulate::KeyText,
+    pub(crate) key: String,
+    /// Which of the key's secrets it is.
+    pub(crate) gen: u32,
+    pub(crate) vault: ToVault,
+}
+
+/// How far a secret got on its way into the vault.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToVault {
+    #[default]
+    No,
+    Sending,
+    /// The deposit's proposal.
+    Proposed(u64),
+    /// The engine said the key has another secret by now, or none.
+    Outdated,
 }
 
 /// Text from outside, or from another seat, as the window may draw it:
@@ -448,7 +472,7 @@ pub(crate) fn key_name(k: &KeyView) -> String {
     one_line(first_line(&k.desc))
 }
 
-pub(crate) fn key_row(l: &Lexicon, k: &KeyView, now: u64) -> ConsulateKeyRow {
+pub(crate) fn key_row(l: &Lexicon, k: &KeyView, now: u64, changed: String) -> ConsulateKeyRow {
     let rest = k.desc.split_once('\n').map(|(_, rest)| rest.trim()).unwrap_or_default();
     let note = if k.stopped {
         l.cs_stopped.to_string()
@@ -456,7 +480,15 @@ pub(crate) fn key_row(l: &Lexicon, k: &KeyView, now: u64) -> ConsulateKeyRow {
         k.overlap_until.filter(|t| *t > now).map_or_else(|| l.cs_valid.to_string(), |t| fill(l.cs_overlap, &stamp_label(t)))
     };
     let own = k.limits != KeyLimits::default();
+    let state = match keys::stand(k, now) {
+        keys::Stand::Waits => l.cs_key_waits,
+        keys::Stand::Stopped => l.cs_key_stopped,
+        keys::Stand::Overlap => l.cs_key_overlap,
+        keys::Stand::Valid => l.cs_valid,
+    };
     ConsulateKeyRow {
+        state: state.into(),
+        changed: changed.into(),
         id: k.key.as_str().into(),
         short: key_short(&k.key).into(),
         name: key_name(k).into(),
