@@ -22,6 +22,7 @@ use molt_net::dip_lane::{DipLane, Mail, Partner};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::beside::{letter, letter_of, Beside, Load};
 use super::book::{content_hash, invite, marks, own, own_by, receipt, Diplomacy, End};
 use super::contact::{is_acknowledged, refused, token_to, Gate};
 use super::group::Party;
@@ -96,9 +97,9 @@ impl Tried {
 
 /// A mailbox this seat may listen at.
 #[derive(Clone, PartialEq, Eq)]
-struct Spot {
-    nonce: MemberSecret,
-    relays: Vec<String>,
+pub(super) struct Spot {
+    pub(super) nonce: MemberSecret,
+    pub(super) relays: Vec<String>,
 }
 
 type Secrets = Vec<(u32, MemberSecret)>;
@@ -164,11 +165,11 @@ pub(super) struct Parcel {
     pub(super) peer: String,
     pub(super) relays: Vec<String>,
     pub(super) nonce: MemberSecret,
-    inbox: InboxPublic,
+    pub(super) inbox: InboxPublic,
     /// In this order, each with a time of its own.
     pub(super) envelopes: Vec<molt_daokey::SecretBytes>,
-    root: String,
-    k: u32,
+    pub(super) root: String,
+    pub(super) k: u32,
 }
 
 /// The post's place in the engine.
@@ -190,7 +191,8 @@ pub(super) struct Post {
     /// Attempts under way, one per partner, and what each sends.
     busy: BTreeMap<String, (String, Attempting)>,
     /// When a partner was heard last.
-    heard: BTreeMap<String, u64>,
+    pub(super) heard: BTreeMap<String, u64>,
+    pub(super) beside: Beside,
     /// Statements of partners that came again, and when.
     again: BTreeMap<String, u64>,
     echoes: BTreeMap<String, Echo>,
@@ -209,7 +211,13 @@ impl Post {
 
 /// Dropped, it says nothing more.
 #[derive(Default)]
-struct Attempting(Option<tokio::task::JoinHandle<()>>);
+pub(super) struct Attempting(Option<tokio::task::JoinHandle<()>>);
+
+impl Attempting {
+    pub(super) fn is_over(&self) -> bool {
+        self.0.as_ref().map_or(true, tokio::task::JoinHandle::is_finished)
+    }
+}
 
 impl Drop for Attempting {
     fn drop(&mut self) {
@@ -225,14 +233,60 @@ impl Parcel {
     }
 }
 
-struct Attempt {
+pub(super) struct Attempt {
     lane: DipLane,
     parcel: Parcel,
     scope: u64,
     cmd_tx: mpsc::Sender<crate::Envelope>,
 }
 
+/// The way to one partner's mailbox.
+pub(super) struct Line {
+    lane: DipLane,
+    partner: Partner,
+    tags: Arc<Mailbox>,
+    inbox: InboxPublic,
+    rng: rand_chacha::ChaCha20Rng,
+}
+
+impl Line {
+    fn new(lane: DipLane, p: &Parcel) -> Result<Self, String> {
+        let seed = super::drive::random().ok_or("no random numbers")?;
+        Ok(Self {
+            lane,
+            partner: Partner { id: p.peer.clone(), relays: p.relays.clone() },
+            tags: Arc::new(p.mailbox()?),
+            inbox: p.inbox.clone(),
+            rng: rand_chacha::ChaCha20Rng::from_seed(*seed),
+        })
+    }
+
+    pub(super) async fn send(&mut self, envelope: &molt_daokey::SecretBytes) -> Result<(), String> {
+        let now = crate::now_secs();
+        let tag = self.tags.tag(now);
+        let mailbox = self.tags.clone();
+        let prove = move |tag: &Hash, author: &Hash, event: &[u8]| mailbox.prove(tag, author, event).ok();
+        let events = seal::seal(&self.inbox, &tag, envelope, &mut self.rng).map_err(|e| e.to_string())?;
+        self.lane.send(&self.partner, &tag, now, &events, &prove).await.map_err(|e| e.to_string())
+    }
+}
+
 impl Attempt {
+    /// What nobody waits for: pieces, as long as their message is due, or a
+    /// word that is said again.
+    async fn beside(self, load: Option<Load>) {
+        let done = match Line::new(self.lane.clone(), &self.parcel) {
+            Ok(mut line) => match load {
+                Some(load) => load.run(&mut line, &self).await,
+                None => self.say(&mut line, false).await,
+            },
+            Err(e) => Err(e),
+        };
+        if let Err(error) = done {
+            tracing::debug!(peer = %self.parcel.peer, %error, "diplomacy_post=not_sent");
+        }
+    }
+
     async fn run(self) {
         let done = self.send().await;
         let Self { parcel: Parcel { peer, root, k, .. }, scope, cmd_tx, .. } = self;
@@ -243,25 +297,19 @@ impl Attempt {
     }
 
     async fn send(&self) -> Result<(), String> {
-        let p = &self.parcel;
-        let mailbox = p.mailbox()?;
-        let partner = Partner { id: p.peer.clone(), relays: p.relays.clone() };
-        let seed = super::drive::random().ok_or("no random numbers")?;
-        let mut rng = rand_chacha::ChaCha20Rng::from_seed(*seed);
-        let prove = move |tag: &Hash, author: &Hash, event: &[u8]| mailbox.prove(tag, author, event).ok();
-        let tags = p.mailbox()?;
-        for (i, envelope) in p.envelopes.iter().enumerate() {
+        self.say(&mut Line::new(self.lane.clone(), &self.parcel)?, true).await
+    }
+
+    async fn say(&self, line: &mut Line, asks: bool) -> Result<(), String> {
+        for (i, envelope) in self.parcel.envelopes.iter().enumerate() {
             if i > 0 {
                 // a relay hands out one second's events in any order
                 tokio::time::sleep(Duration::from_millis(1_100)).await;
             }
-            if !self.due().await {
+            if asks && !self.due().await {
                 return Err("no longer said".into());
             }
-            let now = crate::now_secs();
-            let tag = tags.tag(now);
-            let events = seal::seal(&p.inbox, &tag, envelope, &mut rng).map_err(|e| e.to_string())?;
-            self.lane.send(&partner, &tag, now, &events, &prove).await.map_err(|e| e.to_string())?;
+            line.send(envelope).await?;
         }
         Ok(())
     }
@@ -269,7 +317,7 @@ impl Attempt {
 
 impl Attempt {
     /// Asked right before each envelope: the vote may be gone since.
-    async fn due(&self) -> bool {
+    pub(super) async fn due(&self) -> bool {
         let (reply, answer) = oneshot::channel();
         let cmd = Command::NetDipDue { peer: self.parcel.peer.clone(), root: self.parcel.root.clone(), scope: Some(self.scope) };
         self.cmd_tx.send(crate::Envelope::internal(cmd, reply)).await.is_ok() && matches!(answer.await, Ok(Ok(_)))
@@ -368,6 +416,10 @@ impl Listening {
 }
 
 fn envelope(stmt: Vec<u8>, sig: &str, second: Option<&str>, text: Option<ExtText>, json: Option<ExtText>) -> Option<molt_daokey::SecretBytes> {
+    plain(stmt, sig, second, text, json)?.encode().ok()
+}
+
+fn plain(stmt: Vec<u8>, sig: &str, second: Option<&str>, text: Option<ExtText>, json: Option<ExtText>) -> Option<seal::Envelope> {
     let bytes64 = |sig: &str| {
         let mut out = [0; 64];
         hex::decode_to_slice(sig, &mut out).ok().map(|()| out)
@@ -375,7 +427,7 @@ fn envelope(stmt: Vec<u8>, sig: &str, second: Option<&str>, text: Option<ExtText
     let signature = bytes64(sig)?;
     let second = second.map(|s| bytes64(s).ok_or(())).transpose().ok()?;
     let bytes = |t: Option<ExtText>| t.map(|t| t.0.into_bytes()).unwrap_or_default();
-    seal::Envelope { statement: stmt, signature, text: bytes(text), json: bytes(json), second }.encode().ok()
+    Some(seal::Envelope { statement: stmt, signature, text: bytes(text), json: bytes(json), second })
 }
 
 impl State {
@@ -400,7 +452,7 @@ impl State {
 
     /// Two that see this differently both act: a partner takes in each statement
     /// once.
-    fn dip_near(&self, relays: &[String]) -> Vec<String> {
+    pub(super) fn dip_near(&self, relays: &[String]) -> Vec<String> {
         self.roster().into_iter().filter(|m| self.dip_able(m)).filter(|m| self.member_relays(m).iter().any(|r| relays.contains(r))).collect()
     }
 
@@ -420,6 +472,7 @@ impl State {
         self.dip_count();
         self.dip_stop(now);
         self.dip_send_due(now);
+        self.dip_beside_tick(now);
         self.dip_ears(now);
         if self.dip.ext.open.as_mut().is_some_and(|o| std::mem::take(&mut o.gone)) {
             self.check.pruned = false;
@@ -580,7 +633,11 @@ impl State {
                 let bytes = self.ext_bytes(o, &content_hash(o.shelf.root(&hash_of(id))?)?)?;
                 let DipRecord::Content(c) = DipRecord::from_bytes(&bytes).ok()? else { return None };
                 let (stmt, sig) = ours()?;
-                vec![envelope(stmt, &sig, None, c.text, c.json)?]
+                if c.files.is_empty() {
+                    vec![envelope(stmt, &sig, None, c.text, c.json)?]
+                } else {
+                    vec![letter_of(plain(stmt, &sig, None, c.text, c.json)?, &c.files, &c.salt)?]
+                }
             }
             What::Receipt => {
                 let sig = receipt(o.shelf.root(&root)?, Side::Ours)?.sig.clone();
@@ -708,6 +765,12 @@ impl State {
         self.dip.post.busy.insert(peer, (root, Attempting(Some(task))));
     }
 
+    /// Something that goes beside the statements.
+    pub(super) fn dip_spawn(&self, parcel: Parcel, load: Option<Load>) -> Option<Attempting> {
+        let (lane, cmd_tx) = (self.dip_lane().ok()?, self.cmd_tx.upgrade()?);
+        Some(Attempting(Some(tokio::spawn(Attempt { lane, parcel, scope: self.net_scope, cmd_tx }.beside(load)))))
+    }
+
     fn dip_lane(&self) -> Result<DipLane, molt_net::NetError> {
         Ok(DipLane::new(self.dialer_for()?, self.relay_gate.gate()))
     }
@@ -729,6 +792,8 @@ impl State {
             let sent = Sent { k, at: now };
             self.dip.post.tried.insert((root.to_string(), true), Tried { sent, passed });
             self.with_ext::<Diplomacy, _>(|st, o| st.dip_mark(o, &hash_of(root), Some(sent)));
+            let first = self.dip.post.first.get(root).copied();
+            self.dip_push(peer, root, k, first);
         } else {
             let wait = pause(root, k.saturating_add(2));
             self.dip.post.failed.insert(root.to_string(), passed.saturating_add(wait));
@@ -740,7 +805,7 @@ impl State {
 
     /// The DAO's mailboxes: one per contact, also of one that may not know
     /// yet that it ended, and one per open link of ours.
-    fn dip_mailboxes(&self, o: &Open<Diplomacy>, now: u64) -> BTreeMap<String, Spot> {
+    pub(super) fn dip_mailboxes(&self, o: &Open<Diplomacy>, now: u64) -> BTreeMap<String, Spot> {
         let card = self.dip_own_card(o, now).map(|c| c.card.relays).unwrap_or_default();
         let mut out = BTreeMap::new();
         for p in self.dip_group().parties() {
@@ -770,8 +835,13 @@ impl State {
 
     /// Two seats per mailbox and day; the next steps in for a silent one.
     pub(super) fn dip_listens(&self, mailbox: &str, relays: &[String], now: u64) -> bool {
-        let me = self.member();
-        order(&format!("{mailbox}/{}", now / DAY), &self.dip_near(relays)).iter().take(LISTENERS).any(|s| *s == me)
+        self.dip_listeners(mailbox, relays, now).contains(&self.member())
+    }
+
+    pub(super) fn dip_listeners(&self, mailbox: &str, relays: &[String], now: u64) -> Vec<String> {
+        let mut all = order(&format!("{mailbox}/{}", now / DAY), &self.dip_near(relays));
+        all.truncate(LISTENERS);
+        all
     }
 
     /// Paused, mail is still taken in; off, an end and receipts are.
@@ -857,13 +927,23 @@ impl State {
         let behind = refused(DiplomacyRefusal::StoreBehind);
         let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return Err(behind) };
         let text = |b: Vec<u8>| if b.is_empty() { Ok(None) } else { String::from_utf8(b).map(|t| Some(ExtText(t))) };
-        let read = seal::Envelope::decode(&envelope.0).ok().and_then(|e| {
+        let (plain, files, key) = match seal::Enclosure::decode(&envelope.0) {
+            Ok(e @ seal::Enclosure::Letter { .. }) => match letter(e) {
+                Some((e, files, key)) => (Ok(e), files, Some(key)),
+                None => return Ok(Reply::Ack),
+            },
+            Ok(e) => return self.dip_enclosed(mailbox, e, now),
+            Err(_) => (seal::Envelope::decode(&envelope.0), Vec::new(), None),
+        };
+        let read = plain.ok().and_then(|e| {
             Some(Inbound {
                 stmt: hex::encode(&e.statement),
                 sig: hex::encode(e.signature),
                 new_sig: e.second.map(hex::encode),
                 text: text(e.text).ok()?,
                 json: text(e.json).ok()?,
+                files,
+                key,
             })
         });
         let Some((inbound, said)) = read.and_then(|i| i.statement().ok().map(|s| (i, s))) else {
@@ -926,7 +1006,10 @@ impl State {
         let from_link = if link { Some(mailbox.to_string()) } else { None };
         let Some(arrival) = self.dip_arrival(digest.clone(), from_link, now) else { return Err(behind) };
         match self.ext_put::<Diplomacy>(vec![DipRecord::Inbound(inbound), DipRecord::Arrival(arrival)]) {
-            Ok(()) => tracing::info!(statement = %&digest[..8], "diplomacy_mail=stored"),
+            Ok(()) => {
+                tracing::info!(statement = %&digest[..8], "diplomacy_mail=stored");
+                self.dip_files_follow(&root);
+            }
             Err(NotPut::Disk) => return Err(refused(DiplomacyRefusal::NotWritten)),
             Err(NotPut::NotOpen) => return Err(behind),
             // the partner says it again

@@ -564,7 +564,7 @@ mod tests {
         let s = Statement::new(&pk, None, None, Said::Card(card)).expect("a card");
         let stmt = hex::encode(s.to_bytes());
         let hidden = stmt.clone();
-        let inbound = crate::ext_store::Inbound { stmt, sig: "00".repeat(64), new_sig: None, text: None, json: None };
+        let inbound = crate::ext_store::Inbound { stmt, sig: "00".repeat(64), new_sig: None, text: None, json: None, files: Vec::new(), key: None };
         let external = Outside { untrusted: true, name: t.clone(), desc: t.clone() };
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {

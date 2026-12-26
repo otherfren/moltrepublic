@@ -72,7 +72,7 @@ its unique id. It never sees the republic's id, members, threshold or charter.
 ### 1.8 Logo and external description
 
 Name and description for partners are decided by consensus. The charter text
-stays internal. The DAO logo is to be shown as well; it is not built.
+stays internal. A profile with `logo` shows the DAO's image (PNG, JPEG or WebP, 200 KB); the window does not show a partner's yet.
 
 ### 1.9 One-sided termination
 
@@ -228,7 +228,7 @@ without a GUI, with the same rights and consensus rules.
 |---|---|
 | Key vote and key record, profile, switch, contacts, limits, separations | block |
 | Message decision, taking back | block: salted hash, message id, partner |
-| Files of a message | sealed beside the store, up to `external_files_bytes` (2 GiB); no way in or out yet ([plan](../../docs/16_external_files.md)) |
+| Files of a message | sealed beside the store, up to `external_files_bytes` (2 GiB); they travel after the message, and a seat signs the receipt once it holds them. Members cannot attach any yet ([plan](../../docs/16_external_files.md)) |
 | Message content, receipts, cards, links | diplomacy store (deletable, own catch-up; same core as the Consulate) |
 | This seat's key share | one sealed file on this device, beside the workspace folder; never in a backup or export |
 | Internal discussion | the vote's chat |

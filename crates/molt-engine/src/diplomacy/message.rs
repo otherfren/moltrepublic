@@ -11,9 +11,10 @@ use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
     OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
 };
-use molt_core::ext_store::{DipContent, DipRecord, ExtText, FileView, CONTENT_MAX};
+use molt_core::ext_store::{files_digest, files_ok, DipContent, DipRecord, ExtFile, ExtText, FileView, CONTENT_MAX};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
+use molt_net::file_plane::ext_files_key;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
@@ -24,6 +25,7 @@ use super::group::{Decided, Party};
 use super::waits::wait;
 use crate::consulate::client::{parts, Parts};
 use crate::ext_store::consulate::preview;
+use crate::ext_store::files::whole_bytes;
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -61,6 +63,15 @@ fn found(r: &MessageView, needle: &str) -> bool {
     [text, json].into_iter().flatten().any(|t| t.0.to_lowercase().contains(needle))
 }
 
+/// What the statement of `c` says of its parts, `cd` being their digest: with
+/// files it names their key too.
+pub(super) fn signed_content(c: &DipContent, cd: &str) -> String {
+    if c.files.is_empty() {
+        return cd.to_string();
+    }
+    files_digest(cd, &ext_files_key(&hash_of(&c.salt)))
+}
+
 impl State {
     /// A seat approves only a text it can read, with every file it names.
     pub(crate) fn dip_text_missing(&self, payload: &Value) -> Option<DiplomacyRefusal> {
@@ -82,6 +93,18 @@ impl State {
         peer: String,
         text: Option<ExtText>,
         json: Option<ExtText>,
+        reply_to: Option<&str>,
+    ) -> Result<Reply, MoltError> {
+        self.dip_message_with(peer, text, json, Vec::new(), reply_to)
+    }
+
+    /// The same with files that came in by `ext_file_begin(peer, true, ..)`.
+    pub(crate) fn dip_message_with(
+        &mut self,
+        peer: String,
+        text: Option<ExtText>,
+        json: Option<ExtText>,
+        files: Vec<ExtFile>,
         reply_to: Option<&str>,
     ) -> Result<Reply, MoltError> {
         self.dip_ready_key()?;
@@ -106,14 +129,23 @@ impl State {
             return Err(refused(DiplomacyRefusal::Undelivered));
         }
         let reply_to = reply_to.map(|id| self.dip_message_id(o, &peer, id).ok_or(void(VoidReason::UnknownMessage))).transpose()?;
-        let (text, json) = parts(text, json, CONTENT_MAX).map_err(|e| {
-            refused(DiplomacyRefusal::Malformed(match e {
-                Parts::TooLarge => format!("over {CONTENT_MAX} bytes"),
-                Parts::Malformed(why) => why,
-            }))
-        })?;
-        let (bytes, limit) = ([&text, &json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>(), self.dip_agreed(o, c));
-        if u32::try_from(bytes).map_or(true, |b| b > limit) {
+        let malformed = |why: String| refused(DiplomacyRefusal::Malformed(why));
+        // files need no text beside them
+        let blank = text.is_none() && json.is_none() && !files.is_empty();
+        let (text, json) = if blank { (None, None) } else {
+            parts(text, json, CONTENT_MAX).map_err(|e| {
+                malformed(match e {
+                    Parts::TooLarge => format!("over {CONTENT_MAX} bytes"),
+                    Parts::Malformed(why) => why,
+                })
+            })?
+        };
+        files_ok(&files, [&text, &json].into_iter().flatten().map(|t| t.0.len()).sum()).map_err(malformed)?;
+        if !files.is_empty() && !self.dip_takes_files(o, c, self.presence_now()) {
+            return Err(refused(DiplomacyRefusal::PartnerTakesNoFiles));
+        }
+        let limit = self.dip_agreed(o, c);
+        if whole_bytes(text.as_ref(), json.as_ref(), &files) > u64::from(limit) {
             return Err(refused(DiplomacyRefusal::OverLimit(limit)));
         }
         self.open_cap_gate()?;
@@ -126,7 +158,7 @@ impl State {
             salt: hex::encode(*salt),
             text,
             json,
-            files: Vec::new(),
+            files,
             by: self.member(),
             at: self.presence_now(),
             sig: String::new(),
@@ -225,6 +257,7 @@ impl State {
         if precheck.withheld {
             blank(&mut external);
         }
+        let files = self.dip_files(o, e, precheck.withheld);
         Some(MessageView {
             id: hex::encode(root),
             peer: party.contact().peer.clone(),
@@ -238,7 +271,7 @@ impl State {
             waits: Vec::new(),
             text: None,
             json: None,
-            files: Vec::new(),
+            files,
             external,
             precheck,
         })
@@ -314,7 +347,7 @@ impl State {
             return Some(d.message.peer == c.peer && d.message.version == version());
         }
         if let Some(t) = o.shelf.index().own_message(&c.id).and_then(|root| o.shelf.index().own(root)) {
-            return Some(matches!(t.said.said(), Said::Message { content, .. } if content == cd));
+            return Some(matches!(t.said.said(), Said::Message { content, .. } if *content == signed_content(c, cd)));
         }
         votes.get(&c.id).map(|v| v.contains(&version()))
     }

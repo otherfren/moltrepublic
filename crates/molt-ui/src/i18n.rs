@@ -128,6 +128,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::FilesUnready(seats) => format!("noch keine Dateien - älterer Build: {seats}"),
         D::FilesAwaited => "Dateien noch unterwegs".into(),
         D::FileMissing => "Datei nicht hochgeladen".into(),
+        D::PartnerTakesNoFiles => "Partner kann noch keine Dateien empfangen".into(),
         D::Full => "zu viele offen".into(),
         D::BadLink => "kein gültiger Link".into(),
         D::OwnLink => "eigener Link".into(),

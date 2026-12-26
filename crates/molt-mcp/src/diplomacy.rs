@@ -86,13 +86,15 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "at most 64 bytes" },
-                    "desc": { "type": "string", "description": "at most 512 bytes" }
+                    "desc": { "type": "string", "description": "at most 512 bytes" },
+                    "logo": { "type": "boolean", "description": "show the DAO's image, if it is at most 200 KB; absent: as it is" }
                 },
                 "required": ["name"]
             }),
             build: |args| Ok(Command::DiplomacyProfile {
                 name: str_arg(args, "name")?,
                 desc: if args.get("desc").is_some() { typed(from_value(args["desc"].clone()), "desc")? } else { String::new() },
+                logo: if args.get("logo").is_some() { typed(from_value(args["logo"].clone()), "logo")? } else { None },
             }),
         },
         ToolDef {

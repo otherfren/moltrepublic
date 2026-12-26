@@ -90,7 +90,7 @@ impl Desk {
         d
     }
 
-    fn signers(&self) -> Vec<&'static str> {
+    pub(super) fn signers(&self) -> Vec<&'static str> {
         self.names[..usize::from(self.m)].to_vec()
     }
 

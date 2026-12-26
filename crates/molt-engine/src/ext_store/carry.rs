@@ -16,6 +16,7 @@ use molt_net::ext_frames::Hash;
 use molt_net::file_plane::{ext_file_key, fetch_series_v2_with, FetchOpts, Manifest, PieceSink, SeriesExpect, FETCH_QUIET};
 use molt_net::ritual_net::GroupChannel;
 use molt_storage::ext_blobs::{BlobPart, ExtBlobs};
+use molt_daokey::seal::MAX_RANGES;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -106,6 +107,8 @@ pub(super) struct Carry {
     running: BTreeMap<FileId, Fetch>,
     /// When a file may be tried again, and in which order the turns went.
     tried: BTreeMap<FileId, (u64, u64)>,
+    /// The turn each key or partner had last.
+    served: BTreeMap<String, u64>,
     turns: u64,
     wants: BTreeMap<(MessageId, String), Asked>,
     answered: BTreeMap<MessageId, u64>,
@@ -130,8 +133,19 @@ impl Carry {
         out
     }
 
-    /// The fetches to start now: those never tried first, in the order given,
-    /// then the one whose turn is longest ago. One that stands still, or reads
+    /// The pieces of `id` that a running fetch has.
+    pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
+        self.running.get(id).map(|f| look(&f.seen, |s| s.here.clone()))
+    }
+
+    /// Ends the fetch of `id`: it comes another way.
+    pub(super) fn leave(&mut self, id: &FileId) {
+        self.running.remove(id);
+    }
+
+    /// The fetches to start now, in turn by whose they are; of one key those
+    /// never tried first, in the order given, then the one whose turn is longest
+    /// ago. One that stands still, or reads
     /// what nobody sends any more, ends.
     fn turn(&mut self, wanted: &[Wanted], way: &Way, clock: u64) -> Vec<Wanted> {
         let ids: BTreeMap<&FileId, &Wanted> = wanted.iter().map(|w| (&w.id, w)).collect();
@@ -150,13 +164,32 @@ impl Carry {
             .filter(|w| !self.running.contains_key(&w.id) && self.tried.get(&w.id).map_or(true, |(at, _)| clock >= *at))
             .collect();
         next.sort_by_key(|w| self.tried.get(&w.id).map_or(0, |(_, turn)| *turn));
-        next.into_iter().take(FETCHES.saturating_sub(self.running.len())).cloned().collect()
+        let mut at_once: BTreeMap<&str, usize> = BTreeMap::new();
+        for id in self.running.keys() {
+            *at_once.entry(&id.group).or_default() += 1;
+        }
+        let mut out = Vec::new();
+        for _ in self.running.len()..FETCHES {
+            let whose = |w: &&Wanted| (at_once.get(&*w.id.group).copied(), self.served.get(&w.id.group).copied());
+            let Some(i) = (0..next.len()).min_by_key(|i| next.get(*i).map(whose)) else { break };
+            let w = next.remove(i);
+            *at_once.entry(&w.id.group).or_default() += 1;
+            out.push(w.clone());
+        }
+        out
     }
 
     fn started(&mut self, w: &Wanted, way: Way, task: Option<tokio::task::AbortHandle>, seen: Shared, clock: u64) {
         self.turns += 1;
+        self.served.insert(w.id.group.clone(), self.turns);
         self.tried.insert(w.id.clone(), (clock.saturating_add(RETRY_SECS), self.turns));
         self.running.insert(w.id.clone(), Fetch { series: w.series(), way, task, seen, held: 0, moved_at: clock });
+    }
+
+    /// The files `asker` asked for lately.
+    #[cfg(test)]
+    pub(super) fn asked_by(&self, asker: &str) -> usize {
+        self.wants.keys().filter(|(_, a)| a == asker).count()
     }
 
     /// Whether this seat answers `asker` now: the first in `line` at its first
@@ -223,6 +256,20 @@ fn to_ask(missing: Vec<(u32, u32)>, here: &BTreeSet<u32>, count: u32) -> Vec<(u3
     out
 }
 
+/// What of `ranges` is `here`.
+fn held_of(ranges: &[(u32, u32)], here: &BTreeSet<u32>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for i in here.iter().filter(|i| ranges.iter().any(|(a, b)| (a..=b).contains(i))) {
+        let full = out.len() >= MAX_RANGES;
+        match out.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(*i) => *last = *i,
+            _ if full => break,
+            _ => out.push((*i, *i)),
+        }
+    }
+    out
+}
+
 /// One file to fetch, with all a task needs.
 struct Job {
     channel: GroupChannel,
@@ -263,15 +310,22 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let stale = Arc::new(AtomicBool::new(false));
     let mut sink = Sink { part: Mutex::new(part), held, seen: seen.clone(), stale: stale.clone() };
     let (mut quiet_since, mut had) = (Instant::now(), 0usize);
-    let gone = stale.clone();
+    let (gone, all) = (stale.clone(), usize::try_from(count).unwrap_or(usize::MAX));
+    let (enough, mut asked) = (Arc::new(AtomicBool::new(false)), false);
+    let ends = enough.clone();
     let mut on_quiet = move |missing: Vec<(u32, u32)>| {
+        let (have, ranges) = look(&seen, |s| (s.here.len(), to_ask(missing, &s.here, count)));
         if gone.load(Ordering::SeqCst) {
             return false;
         }
-        let (have, ranges) = look(&seen, |s| (s.here.len(), to_ask(missing, &s.here, count)));
         if have != had {
             (had, quiet_since) = (have, Instant::now());
         } else if quiet_since.elapsed() >= ASK_EVERY && !ranges.is_empty() {
+            // nobody who has a file whole sends its manifest: its hash decides
+            if have == all && std::mem::replace(&mut asked, true) {
+                ends.store(true, Ordering::SeqCst);
+                return false;
+            }
             quiet_since = Instant::now();
             crate::try_send_internal(&ask, Command::NetPieceWantSend { id: series, ranges, generation: Some(scope) });
         }
@@ -284,6 +338,7 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let part = sink.part.into_inner().unwrap_or_else(PoisonError::into_inner);
     match done {
         Ok(_) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
+        Err(_) if enough.load(Ordering::SeqCst) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
         Err(e) => {
             drop(part);
             if stale.load(Ordering::SeqCst) {
@@ -314,7 +369,7 @@ impl Wanted {
             stored: false,
             wiki_base: false,
             vault: None,
-            ext: Some(ExtSource { book, file: self.name.clone(), sha256: self.id.sha256.clone() }),
+            ext: Some(ExtSource { book, file: self.name.clone(), sha256: self.id.sha256.clone(), owner: self.id.group.clone(), part: false }),
             expires_at: None,
         }
     }
@@ -332,7 +387,11 @@ impl State {
                 book.is_theirs(&id);
             }
         }
-        let wanted = book.wanted();
+        let (moved, done) = book.mail_news(clock);
+        o.changed |= moved;
+        o.touched.extend(done);
+        let mut wanted = book.wanted();
+        wanted.retain(|w| !book.mail.has(&w.id));
         if wanted.is_empty() && book.carry.running.is_empty() {
             return;
         }
@@ -389,8 +448,15 @@ impl State {
             line.sort_unstable();
             let layout = Manifest::layout_for(Manifest::piece_count_for(w.id.size))?;
             let ranges = crate::net::files::bounded_want_ranges(ranges, layout.top);
-            let answers = whole && !ranges.is_empty() && book.carry.answers(&me, from, &line, id, st.ext_clock());
-            Some(answers.then(|| w.job(B::BOOK, ranges)))
+            // of a partner's file two seats may have a half each
+            let here = if whole { None } else { Some(book.here(&w.id).filter(|_| book.is_mailed(&w.id))?) };
+            let ranges = here.as_ref().map_or(ranges.clone(), |here| held_of(&ranges, here));
+            let answers = !ranges.is_empty() && book.carry.answers(&me, from, &line, id, st.ext_clock());
+            Some(answers.then(|| {
+                let mut job = w.job(B::BOOK, ranges);
+                job.ext.iter_mut().for_each(|e| e.part = !whole);
+                job
+            }))
         });
         let Some(Some(job)) = job else { return false };
         if let Some(job) = job {

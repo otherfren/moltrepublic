@@ -90,7 +90,7 @@ fn own_records(st: &mut State, load: &Load) {
         let said = Said::Message { id: "ab".repeat(32), reply_to: None, content: "0".repeat(64) };
         let s = Statement::new(&"01".repeat(32), Some(&"02".repeat(32)), Some(&"03".repeat(32)), said).expect("message");
         let text = Some(ExtText("d".repeat(20_000)));
-        let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig, new_sig: None, text, json: None });
+        let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig, new_sig: None, text, json: None, files: Vec::new(), key: None });
         let hash = o.shelf.name(&rec);
         o.shelf.open_root(rec, "a", "", 3, true).expect("room");
         (0..load.diplomacy).for_each(|_| o.broadcast(hash));

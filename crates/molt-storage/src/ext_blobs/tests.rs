@@ -102,6 +102,9 @@ fn an_unfinished_file_goes_on_after_a_restart() {
     let blobs = s.ext_blobs(B);
     assert!(!blobs.list().expect("list")[&name].whole);
     assert!(is(&blobs.read(&name, &sha(&b), size(&b)).err().expect("not whole"), ErrorKind::NotFound));
+    let some = |i| blobs.read_some(&name, &sha(&b), size(&b), i);
+    assert_eq!(some(4).expect("here"), b[4 * BLOB_PIECE..5 * BLOB_PIECE]);
+    assert!(some(1).is_err() && some(2).is_err() && some(6).is_err() && blobs.read_some(&name, &sha(b"x"), size(&b), 4).is_err());
     let mut part = blobs.resume(&name, &sha(&b), size(&b)).expect("resume");
     assert_eq!(part.held().expect("held"), [0, 4]);
     assert!(part.digest().is_err());

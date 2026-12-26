@@ -436,7 +436,7 @@ async fn a_file_from_outside_goes_out_and_not_once_it_is_gone() {
     use sha2::Digest as _;
     let bytes = pattern(PIECE_PAYLOAD_LEN + 7);
     let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
-    let of = molt_core::ExtSource { book: molt_core::ext_store::Book::Diplomacy, file: "f".to_string(), sha256 };
+    let of = molt_core::ExtSource { book: molt_core::ext_store::Book::Diplomacy, file: "f".to_string(), sha256, owner: String::new(), part: false };
     let (m, _) = manifest_of_reader(bytes.as_slice()).expect("manifest");
     let layout = Manifest::layout_for(m.count).expect("layout");
     let file_job = molt_core::PublishJob {

@@ -494,7 +494,7 @@ fn a_partners_name_stays_marked() {
     assert_eq!(refusal(put(&mut a, None)), DiplomacyRefusal::NameNeeded);
     for bad in ["\u{202e}Ben", "Be\u{200b}n", " ", "Ben\n"] {
         assert!(matches!(refusal(put(&mut a, Some(bad))), DiplomacyRefusal::Malformed(_)), "{bad:?}");
-        let r = a.seat().cmd_diplomacy_profile(bad.into(), String::new());
+        let r = a.seat().cmd_diplomacy_profile(bad.into(), String::new(), None);
         assert!(matches!(refusal(r), DiplomacyRefusal::Malformed(_)), "our own profile: {bad:?}");
     }
     put(&mut a, Some("Ben")).expect("put up");
@@ -541,7 +541,7 @@ fn fill(st: &mut State, p: &Ghost, from: u64, since: u64, receipted: bool) -> u6
         for n in from.. {
             let text = "x".repeat(120);
             let s = p.message(&format!("{n:064x}"), &text);
-            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: Some(ExtText(text)), json: None });
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: Some(ExtText(text)), json: None, files: Vec::new(), key: None });
             let id = StoreRecord::root(&rec);
             if o.shelf.open_root(rec, &payer, "", 3, true).is_err() {
                 return n - from;
@@ -653,7 +653,7 @@ fn a_partner_fills_no_other_partners_echoes_when(flood: bool) {
     let now = a.d.now;
     a.seat().with_ext::<Diplomacy, _>(|_, o| {
         for (g, s) in mails.iter().map(|s| (&p, s)).chain([(&q, &last)]) {
-            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText("x".into())), json: None });
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText("x".into())), json: None, files: Vec::new(), key: None });
             let id = StoreRecord::root(&rec);
             o.shelf.open_root(rec, "a", "", 3, true).expect("room");
             let kind = super::book::End::Heard { peer: g.peer.clone(), receipt: Some("0".repeat(128)) };
@@ -899,7 +899,7 @@ pub(super) fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, ow
 
 pub(super) fn told_by(p: &Ghost, n: u64, text: &str) -> (Statement, DipRecord) {
     let s = p.message(&format!("{n:064x}"), text);
-    let rec = Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText(text.into())), json: None };
+    let rec = Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText(text.into())), json: None, files: Vec::new(), key: None };
     (s, DipRecord::Inbound(rec))
 }
 
@@ -1012,7 +1012,7 @@ fn laden(o: &mut crate::ext_store::Open<Diplomacy>, p: &Ghost, n: u64, seats: &[
     let (rec, payer) = match n % 7 {
         0 => (inbound, format!("\0{:016x}", n / 7 % 16)),
         1 => {
-            let bare = Inbound { stmt: stmt.clone(), sig: sig.clone(), new_sig: Some(sig.clone()), text: None, json: None };
+            let bare = Inbound { stmt: stmt.clone(), sig: sig.clone(), new_sig: Some(sig.clone()), text: None, json: None, files: Vec::new(), key: None };
             (DipRecord::Inbound(bare), seat)
         }
         2 => (statement("11"), String::new()),

@@ -14,7 +14,8 @@ use molt_storage::ext_blobs::{blob_disk_len, BlobFound, BlobReader, ExtBlobs, Le
 use tokio::sync::oneshot;
 
 use super::carry::Carry;
-use super::shelf::{hash_of, len64, RootEntry, StoreRecord};
+use super::landing::Mail;
+use super::shelf::{hash_of, len64, RootEntry, StoreRecord, RootLife as _};
 use super::{Consulate, NotPut, Open, Rules};
 use crate::diplomacy::Diplomacy;
 use crate::{Caller, State};
@@ -36,7 +37,7 @@ const CHECK_BYTES: u64 = 64 << 20;
 const SWEEP_FILES: usize = 64;
 
 /// Runs `f` off the actor; tests see its result at once.
-fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+pub(super) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (say, hear) = oneshot::channel();
     let run = move || drop(say.send(f()));
     if cfg!(test) {
@@ -47,6 +48,15 @@ fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> onesh
     hear
 }
 
+/// Where the keys of a record's files come from.
+#[derive(Clone, Copy)]
+pub(crate) enum Seed<'a> {
+    /// The record's salt.
+    Salt(&'a str),
+    /// The key itself: a partner gives no salt away.
+    Key(&'a str),
+}
+
 /// What a record brings along beside its text.
 pub(crate) struct Attached<'a> {
     /// The key or the partner it counts against.
@@ -54,15 +64,18 @@ pub(crate) struct Attached<'a> {
     /// A member wrote it: its names are no outside text, and nobody outside
     /// learns that such a file is here.
     pub(crate) ours: bool,
-    /// The record's salt, 64 hex.
-    pub(crate) salt: &'a str,
+    /// What the files' keys come from, 64 hex.
+    pub(crate) seed: Seed<'a>,
     pub(crate) files: &'a [ExtFile],
 }
 
 impl Attached<'_> {
     /// What opens its files.
     pub(crate) fn key(&self) -> [u8; 32] {
-        ext_files_key(&hash_of(self.salt))
+        match self.seed {
+            Seed::Salt(salt) => ext_files_key(&hash_of(salt)),
+            Seed::Key(key) => hash_of(key),
+        }
     }
 
     fn ids(&self) -> impl Iterator<Item = FileId> + '_ {
@@ -73,14 +86,14 @@ impl Attached<'_> {
 /// One file as a group pays for it, however many records name it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FileId {
-    group: String,
-    ours: bool,
+    pub(super) group: String,
+    pub(super) ours: bool,
     pub(crate) sha256: String,
     pub(crate) size: u64,
 }
 
 impl FileId {
-    pub(super) fn new(group: &str, ours: bool, f: &ExtFile) -> Self {
+    pub(crate) fn new(group: &str, ours: bool, f: &ExtFile) -> Self {
         Self { group: group.to_string(), ours, sha256: f.sha256.clone(), size: f.size }
     }
 
@@ -130,6 +143,10 @@ impl One {
 pub(super) struct Named {
     key: [u8; 32],
     files: BTreeSet<FileId>,
+    /// In the record's order.
+    order: Vec<FileId>,
+    ahead: bool,
+    over: bool,
     /// Its seat's clock when it was taken in.
     at: Option<u64>,
 }
@@ -141,6 +158,11 @@ struct Rec {
     from: u64,
     key: [u8; 32],
     files: BTreeSet<FileId>,
+    order: Vec<FileId>,
+    /// It came before its files.
+    ahead: bool,
+    /// Its client took the request back: only who asks gets its files.
+    over: bool,
     /// There is room for all of them.
     room: bool,
 }
@@ -201,6 +223,7 @@ pub(crate) struct FileBook {
     /// The files by the series they travel as.
     series: BTreeMap<MessageId, (Hash, FileId)>,
     pub(super) carry: Carry,
+    pub(super) mail: Mail,
 }
 
 /// A file of a record, to fetch or to hand on.
@@ -233,6 +256,7 @@ impl FileBook {
             room: Room::default(),
             series: BTreeMap::new(),
             carry: Carry::default(),
+            mail: Mail::default(),
         }
     }
 
@@ -351,7 +375,11 @@ impl FileBook {
             self.retry = true;
         }
         for (rec, named) in &now {
-            if self.recs.contains_key(rec) {
+            if let Some(r) = self.recs.get_mut(rec) {
+                if named.over && !std::mem::replace(&mut r.over, named.over) {
+                    self.ended.extend(self.series.iter().filter(|(_, (r, _))| r == rec).map(|(s, _)| *s));
+                }
+                r.over = named.over;
                 continue;
             }
             for id in &named.files {
@@ -366,7 +394,7 @@ impl FileBook {
                 }
             }
             let from = named.at.unwrap_or(wall).min(wall);
-            self.recs.insert(*rec, Rec { root, since, from, key: named.key, files: named.files.clone(), room: false });
+            self.recs.insert(*rec, Rec { root, since, from, key: named.key, files: named.files.clone(), order: named.order.clone(), ahead: named.ahead, over: named.over, room: false });
             let travels = self.of_record(rec).into_iter().map(|w| (w.series(), (*rec, w.id)));
             self.series.extend(travels);
             self.retry = true;
@@ -569,9 +597,18 @@ impl FileBook {
     /// The files of `rec` that are to go out from here: each once, whatever
     /// records name it. Who misses one asks.
     pub(super) fn hand_out(&mut self, rec: &Hash) -> Vec<Wanted> {
+        if self.recs.get(rec).is_some_and(|r| r.over) {
+            return Vec::new();
+        }
         let files = self.of_record(rec);
         let first = |w: &Wanted| self.files.get_mut(&w.id).is_some_and(|f| f.whole && !std::mem::replace(&mut f.handed, true));
         files.into_iter().filter(first).collect()
+    }
+
+    /// The series that may still go out unasked.
+    fn on_their_way(&self) -> Vec<MessageId> {
+        let goes = |rec: &Hash| self.recs.get(rec).is_some_and(|r| !r.over);
+        self.series.iter().filter(|(_, (rec, _))| goes(rec)).map(|(s, _)| *s).collect()
     }
 
     /// The other seats have `id` themselves.
@@ -584,7 +621,7 @@ impl FileBook {
     /// The files to fetch, those of the oldest record first.
     pub(crate) fn wanted(&self) -> Vec<Wanted> {
         let missing: BTreeSet<&Hash> = self.files.values().filter(|f| !f.whole).flat_map(|f| &f.recs).collect();
-        let mut recs: Vec<(&Hash, &Rec)> = missing.into_iter().filter_map(|h| Some((h, self.recs.get(h).filter(|r| r.room)?))).collect();
+        let mut recs: Vec<(&Hash, &Rec)> = missing.into_iter().filter_map(|h| Some((h, self.recs.get(h).filter(|r| r.room && !r.over)?))).collect();
         recs.sort_by_key(|(h, r)| (r.since, **h));
         let mut seen = BTreeSet::new();
         let files = recs.into_iter().flat_map(|(h, _)| self.of_record(h));
@@ -602,6 +639,55 @@ impl FileBook {
         let (rec, id) = self.series.get(&series)?;
         let (r, f) = (self.recs.get(rec)?, self.files.get(id)?);
         Some((Wanted { id: id.clone(), key: r.key, name: f.name.clone(), from: r.from }, f.whole))
+    }
+
+    /// File number `place` of the record under `root` that came before its
+    /// files.
+    pub(super) fn placed(&self, root: &Hash, place: u8) -> Option<Wanted> {
+        let recs = self.by_root.get(root)?;
+        let (_, r) = recs.iter().filter_map(|h| self.recs.get_key_value(h)).find(|(_, r)| r.ahead)?;
+        let id = r.order.get(usize::from(place))?;
+        Some(Wanted { id: id.clone(), key: r.key, name: self.files.get(id)?.name.clone(), from: r.from })
+    }
+
+    pub(super) fn is_whole(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| f.whole)
+    }
+
+    pub(super) fn has_room(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| self.is_paid(f))
+    }
+
+    /// The files that are not whole here.
+    pub(super) fn missing(&self) -> Vec<FileId> {
+        self.files.iter().filter(|(_, f)| !f.whole && !f.recs.is_empty()).map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(super) fn missing_of(&self, root: &Hash) -> Vec<Wanted> {
+        (0u8..=u8::MAX).map_while(|n| self.placed(root, n)).filter(|w| !self.is_whole(&w.id)).collect()
+    }
+
+    /// The roots with a record that came before its files, some still missing.
+    pub(crate) fn awaited(&self) -> BTreeSet<Hash> {
+        self.by_root.keys().filter(|root| !self.missing_of(root).is_empty()).copied().collect()
+    }
+
+    /// The pieces of an unfinished file, if this seat knows them.
+    pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
+        let known = match (self.mail.here(id), self.carry.here(id)) {
+            (Some(a), Some(b)) => Some(a.union(&b).copied().collect()),
+            (a, b) => a.or(b),
+        };
+        // one restarted has them on the disk, and has not looked yet
+        known.or_else(|| {
+            let f = self.files.get(id)?;
+            (f.held == 0 && !self.found.contains_key(&f.name)).then(BTreeSet::new)
+        })
+    }
+
+    /// Whether a record that came before its files names it.
+    pub(super) fn is_mailed(&self, id: &FileId) -> bool {
+        self.files.get(id).is_some_and(|f| f.recs.iter().any(|r| self.recs.get(r).is_some_and(|r| r.ahead)))
     }
 
     /// How `a`'s files stand here; `named`: with their names and types.
@@ -693,12 +779,13 @@ impl State {
         let wall = self.presence_now();
         for root in o.shelf.take_filed() {
             let e = o.shelf.root(&root);
+            let over = e.is_some_and(|e| e.life.is_taken_back());
             let named = e.into_iter().flat_map(|e| {
                 let live = e.records().filter(|h| !h.inert);
                 let taken = e.records().filter_map(|h| h.rec.made_at()).min();
                 live.filter_map(move |h| {
                     let a = h.rec.attached(&e.group)?;
-                    Some((h.hash, Named { key: a.key(), files: a.ids().collect(), at: h.rec.made_at().or(taken) }))
+                    Some((h.hash, Named { key: a.key(), files: a.ids().collect(), order: a.ids().collect(), ahead: h.rec.comes_ahead(), over, at: h.rec.made_at().or(taken) }))
                 })
             });
             let named = named.collect();
@@ -739,7 +826,7 @@ impl State {
         book.check(clock);
         o.touched.extend(book.checked(clock));
         if first {
-            self.spawn_keep_publish(B::BOOK, book.series.keys().copied().collect());
+            self.spawn_keep_publish(B::BOOK, book.on_their_way());
         }
     }
 
@@ -747,8 +834,11 @@ impl State {
     pub(super) fn ext_files_came<B: Rules>(&self, o: &Open<B>, recs: &[B::Rec]) -> Result<(), NotPut> {
         let group = |r: &B::Rec| o.shelf.root(&r.root()).map(|e| e.group.clone());
         for r in recs {
+            if r.is_later() && self.ext_files_unready().is_some() {
+                return Err(NotPut::FilesUnready);
+            }
             let group = group(r).unwrap_or_default();
-            let Some(a) = r.attached(&group) else { continue };
+            let Some(a) = r.attached(&group).filter(|_| !r.comes_ahead()) else { continue };
             if self.ext_files_unready().is_some() {
                 return Err(NotPut::FilesUnready);
             }
@@ -827,6 +917,6 @@ pub(crate) fn whole_bytes(text: Option<&ExtText>, json: Option<&ExtText>, files:
 
 /// Files that are whole here.
 #[cfg(test)]
-pub(super) fn whole_files<B: Rules>(o: &Open<B>) -> usize {
+pub(crate) fn whole_files<B: Rules>(o: &Open<B>) -> usize {
     o.files.as_ref().map_or(0, |b| b.files.values().filter(|f| f.whole).count())
 }

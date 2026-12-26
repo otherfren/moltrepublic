@@ -82,6 +82,15 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     fn made_at(&self) -> Option<u64> {
         None
     }
+    /// Its files come after it.
+    fn comes_ahead(&self) -> bool {
+        false
+    }
+    /// v0.2.1 cannot read it: that build starts an empty store at the first
+    /// such record in its part of the index.
+    fn is_later(&self) -> bool {
+        false
+    }
     /// Where its room comes from when `payer` pays.
     fn room(&self, _payer: &str) -> Room {
         Room::All
@@ -126,6 +135,14 @@ const PARTNERS_MIN: u64 = 16;
 pub(crate) trait RootLife: Default + Clone + Serialize + DeserializeOwned {
     /// It takes one of the places its openers have.
     fn counts(&self) -> bool;
+    /// Since when it is here, unix seconds.
+    fn since(&self) -> u64 {
+        0
+    }
+    /// Who sent it took it back.
+    fn is_taken_back(&self) -> bool {
+        false
+    }
     /// Its longest JSON, but for what its records pay.
     const LONGEST: u64;
 }
@@ -218,6 +235,8 @@ pub(crate) struct RootEntry<R, X> {
 /// One root as the index has it.
 struct SavedPart {
     json: Vec<u8>,
+    /// See [`StoreRecord::is_later`].
+    later: bool,
     files: Vec<Hash>,
 }
 
@@ -242,15 +261,24 @@ impl Step {
         let mut body = Vec::with_capacity(len + self.meta.len() + self.tombs.len() + 64);
         body.extend_from_slice(format!("{{\"v\":{BODY_V},\"meta\":").as_bytes());
         body.extend_from_slice(&self.meta);
-        body.extend_from_slice(b",\"roots\":[");
-        for (i, r) in self.roots.iter().enumerate() {
-            if i > 0 {
-                body.push(b',');
+        let put = |body: &mut Vec<u8>, later| {
+            body.push(b'[');
+            for (i, r) in self.roots.iter().filter(|r| r.later == later).enumerate() {
+                if i > 0 {
+                    body.push(b',');
+                }
+                body.extend_from_slice(&r.json);
             }
-            body.extend_from_slice(&r.json);
-        }
-        body.extend_from_slice(b"],\"tombs\":");
+            body.push(b']');
+        };
+        body.extend_from_slice(b",\"roots\":");
+        put(&mut body, false);
+        body.extend_from_slice(b",\"tombs\":");
         body.extend_from_slice(&self.tombs);
+        if self.roots.iter().any(|r| r.later) {
+            body.extend_from_slice(b",\"later\":");
+            put(&mut body, true);
+        }
         body.push(b'}');
         ExtChange {
             put: self.put.iter().map(|(h, b)| (hex::encode(h), b.to_vec())).collect(),
@@ -268,6 +296,14 @@ impl<R, X> RootEntry<R, X> {
     /// Its records in serving order.
     pub(crate) fn records(&self) -> impl Iterator<Item = &Held<R>> {
         self.slots.values()
+    }
+
+    /// One of them v0.2.1 cannot read.
+    pub(crate) fn is_later(&self) -> bool
+    where
+        R: StoreRecord,
+    {
+        self.records().any(|h| h.rec.is_later())
     }
 
     /// The record in `slot`.
@@ -367,6 +403,10 @@ struct SavedBody<R, X, K> {
     meta: Meta,
     roots: Vec<SavedRoot<R, X>>,
     tombs: Vec<Tomb<K>>,
+    /// Roots with a record v0.2.1 cannot read; it skips the list and writes
+    /// the index without it.
+    #[serde(default = "Vec::new")]
+    later: Vec<SavedRoot<R, X>>,
 }
 
 const BODY_V: u32 = 1;
@@ -454,7 +494,7 @@ where
         let mut s = Self::new(rid);
         s.meta = body.meta;
         s.tombs = body.tombs.into_iter().map(|t| (hash_of(&t.id), t)).collect();
-        for root in body.roots {
+        for root in body.roots.into_iter().chain(body.later) {
             let lost = |r: &SavedRecord<R>| r.file.is_some() && (missing.contains(&r.hash) || !index.records.contains(&r.hash));
             if root.records.iter().any(lost) {
                 tracing::warn!(root = %root.id, "ext_root=lost");
@@ -529,11 +569,14 @@ where
     /// Changes the book's state of a root; the change is owed to the disk.
     pub(crate) fn edit(&mut self, id: &Hash, f: impl FnOnce(&mut X)) {
         let Some(root) = self.roots.get_mut(id) else { return };
-        let before = root.life.counts();
+        let (before, was_back) = (root.life.counts(), root.life.is_taken_back());
         root.saved = None;
         f(&mut root.life);
         let after = root.life.counts();
         self.dirty = true;
+        if was_back != root.life.is_taken_back() {
+            self.refiled.extend(self.filed.get(id));
+        }
         if before != after {
             self.tally(id, after);
         }
@@ -614,6 +657,11 @@ where
     /// The rows of a summary.
     pub(crate) fn rows(&self) -> BTreeMap<Hash, RowDigest> {
         self.roots.iter().map(|(id, r)| (*id, r.digest)).collect()
+    }
+
+    /// The roots with a record v0.2.1 cannot read that came before `at`.
+    pub(crate) fn later_before(&self, at: u64) -> BTreeSet<Hash> {
+        self.roots.iter().filter(|(_, r)| r.is_later() && r.life.since() < at).map(|(id, _)| *id).collect()
     }
 
     fn cost(rec: &R, file: Option<u64>) -> Load {
@@ -943,7 +991,8 @@ where
                         .collect(),
                 };
                 let files = r.records().filter(|h| h.file).map(|h| h.hash).collect();
-                r.saved = Some(Arc::new(SavedPart { json: json(&root)?, files }));
+                let later = r.is_later();
+                r.saved = Some(Arc::new(SavedPart { json: json(&root)?, later, files }));
             }
             roots.extend(r.saved.clone());
         }

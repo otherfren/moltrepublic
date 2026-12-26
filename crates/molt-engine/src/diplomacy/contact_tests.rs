@@ -28,6 +28,8 @@ const DAY: u64 = 86_400;
 pub(super) struct Dao {
     pub(super) d: Desk,
     pub(super) out: Vec<Parcel>,
+    /// What went beside the statements.
+    pub(super) aside: Vec<Parcel>,
 }
 
 impl Dao {
@@ -41,7 +43,7 @@ impl Dao {
                 st.chain.member_relays.insert(seat.to_string(), vec![RELAY.to_string()]);
             }
         });
-        let mut dao = Self { d, out: Vec::new() };
+        let mut dao = Self { d, out: Vec::new(), aside: Vec::new() };
         dao.decide(json!({ "op": "key_init", "gen": 1, "reason": "first" }));
         dao.d.pass(400);
         dao.d.pass(400);
@@ -90,6 +92,7 @@ impl Dao {
             }
             for (st, _) in &mut self.d.seats {
                 self.out.append(st.dip.post.out.as_mut().expect("kept"));
+                self.aside.append(&mut st.dip.post.beside.out);
             }
         }
     }
@@ -128,6 +131,27 @@ impl Dao {
         self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some(draft.external.name.clone()), Vec::new(), None).expect("put up");
         let of = |st: &State| st.proposals.iter().filter(|(_, p)| p.payload["op"] == "contact").max_by_key(|(id, _)| **id).map(|(_, p)| p.payload.clone());
         of(self.seat()).expect("put up")
+    }
+
+    /// Hands what went beside the statements of `from` to both listening seats.
+    pub(super) fn hear_aside(&mut self, from: &mut Dao) -> usize {
+        let parcels = std::mem::take(&mut from.aside);
+        for p in &parcels {
+            self.take_aside(p);
+        }
+        self.pass(30);
+        parcels.len()
+    }
+
+    pub(super) fn take_aside(&mut self, p: &Parcel) {
+        for (st, _) in &mut self.d.seats {
+            let (now, o) = (st.presence_now(), st.dip.ext.open.as_ref().expect("open"));
+            let at = st.dip_mailboxes(o, now).into_iter().find(|(_, at)| at.nonce == p.nonce);
+            let Some((mailbox, _)) = at.filter(|(m, at)| st.dip_listens(m, &at.relays, now)) else { continue };
+            for e in &p.envelopes {
+                st.cmd_net_dip_mail(&mailbox, &SecretBytes(e.to_vec()), None).expect("taken");
+            }
+        }
     }
 
     /// Hands every envelope of `from` to a seat that listens at its mailbox.
@@ -896,7 +920,7 @@ fn only_seats_of_the_dao_vouch() {
     // the partner's card without a link of ours that is open
     let st = b.seat();
     let card = super::contact::cards(st.dip.ext.open.as_ref().expect("open")).next().expect("held").1;
-    let rec = DipRecord::Inbound(molt_core::ext_store::Inbound { stmt: card.stmt, sig: card.sig, new_sig: None, text: None, json: None });
+    let rec = DipRecord::Inbound(molt_core::ext_store::Inbound { stmt: card.stmt, sig: card.sig, new_sig: None, text: None, json: None, files: Vec::new(), key: None });
     let st = a.seat();
     assert!(st.ext_put::<super::Diplomacy>(vec![rec]).is_err(), "nobody vouches, and it is our own");
     let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), Vec::new(), None);
@@ -1034,7 +1058,7 @@ async fn with_key(root: &std::path::Path, url: &str, names: &[&'static str; 3], 
     })
     .await;
     common::approve_op(&seats[1], "key_set").await;
-    seats[0].execute(Command::DiplomacyProfile { name: title.into(), desc: String::new() }).await.expect("put up");
+    seats[0].execute(Command::DiplomacyProfile { name: title.into(), desc: String::new(), logo: None }).await.expect("put up");
     common::approve_op(&seats[1], "profile").await;
     common::eventually("a signed card at every seat", 300, || async {
         let mut all = true;

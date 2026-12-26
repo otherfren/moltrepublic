@@ -392,6 +392,23 @@ impl ExtBlobs {
         Ok(BlobReader { blobs: self.clone(), name: name.to_string(), file, head, next: 0, plain: Vec::new(), at: 0 })
     }
 
+    /// Piece `index` of the file `name`, whole or not.
+    ///
+    /// # Errors
+    /// `NotFound`, `InvalidData`: that piece is not here.
+    pub fn read_some(&self, name: &str, sha256: &str, size: u64, index: u32) -> io::Result<Vec<u8>> {
+        match self.read(name, sha256, size) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            whole => return whole?.piece(index),
+        }
+        let mut file = File::open(self.part(name))?;
+        let head = self.read_head(&mut file)?;
+        if head.sha != sha_of(sha256)? || head.size != size {
+            return Err(bad("another file"));
+        }
+        self.read_slot(&mut file, &head, index)
+    }
+
     /// Whether the whole file `name` still is what its hash says; one that is
     /// not is removed.
     ///

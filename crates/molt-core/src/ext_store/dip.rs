@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
+    files_ok,
     content_digest, hex_ok, parts_ok, put_all, put_bytes, put_count, put_parts, put_u64, record_hash_bytes, seat_ok,
     sha256_hex, tagged, ExtFile, ExtText, MemberId, RECORD_MAX,
 };
@@ -83,6 +84,21 @@ pub struct Inbound {
     /// A message's JSON part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<ExtText>,
+    /// A message's files. A build before `molt-ext-files-v1` reads no record
+    /// that has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ExtFile>,
+    /// What their keys come from, 64 hex; with files only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<MemberSecret>,
+}
+
+impl Inbound {
+    /// A statement without parts.
+    #[must_use]
+    pub fn bare(stmt: String, sig: String) -> Self {
+        Self { stmt, sig, new_sig: None, text: None, json: None, files: Vec::new(), key: None }
+    }
 }
 
 impl std::fmt::Debug for Inbound {
@@ -108,6 +124,51 @@ pub struct Arrival {
     /// The seat's signature.
     pub sig: String,
 }
+
+/// What a partner's builds can take, as it said itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartnerAbilities {
+    /// The connection.
+    pub peer: String,
+    /// The number of the partner's card it goes with.
+    pub card: u32,
+    /// The partner's clock, unix seconds: a later one is newer.
+    pub at: u32,
+    /// The names, ascending; empty for none.
+    pub names: Vec<String>,
+    /// The seat that took it in.
+    pub via: MemberId,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// The image a partner's card names; its bytes are the record's file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartnerLogo {
+    /// The connection.
+    pub peer: String,
+    /// The digest of the partner's card, 64 hex; the file's keys come from it.
+    pub card: String,
+    /// Named [`LOGO_NAME`], of type [`LOGO_MIME`]: neither says anything.
+    pub file: ExtFile,
+    /// The seat that took it in.
+    pub via: MemberId,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// The name of every logo's file.
+pub const LOGO_NAME: &str = "logo";
+/// The type of every logo's file.
+pub const LOGO_MIME: &str = "image";
+/// The longest logo, bytes.
+pub const LOGO_MAX: u64 = 200_000;
+/// Abilities one partner names.
+pub const ABILITIES_MAX: usize = 8;
+/// The longest name of one, bytes.
+pub const ABILITY_LEN_MAX: usize = 63;
 
 /// Whose DAO key signed a receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -220,6 +281,10 @@ pub enum DipRecord {
     Invite(Invite),
     /// A seat's own state of a root.
     Mark(DipMark),
+    /// What a partner's builds can take.
+    Abilities(PartnerAbilities),
+    /// A partner's logo.
+    Logo(PartnerLogo),
 }
 
 /// The preimage of [`message_version`].
@@ -251,6 +316,23 @@ pub fn inbox_root(epoch: u32) -> String {
 pub fn invite_root(token: &MemberSecret) -> String {
     let mut out = tagged("molt-dip-invite-root-v1");
     put_bytes(&mut out, token.0.as_bytes());
+    sha256_hex(&out)
+}
+
+/// The root of what is known of a partner beside its statements.
+#[must_use]
+pub fn beside_root(peer: &str) -> String {
+    let mut out = tagged("molt-dip-beside-root-v1");
+    put_bytes(&mut out, peer.as_bytes());
+    sha256_hex(&out)
+}
+
+/// What a message with files is signed as: the digest of its parts and the
+/// key of its files, so that nobody hands two receivers different keys.
+#[must_use]
+pub fn files_digest(content: &str, key: &[u8; 32]) -> String {
+    let mut out = tagged("molt-dip-files-v1");
+    put_all(&mut out, &[content, &sha256_hex(key)]);
     sha256_hex(&out)
 }
 
@@ -393,6 +475,46 @@ impl Invite {
     }
 }
 
+impl PartnerAbilities {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-dip-rec-abilities-v1");
+        put_all(&mut out, &[rid, &self.peer, &self.via]);
+        put_u64(&mut out, u64::from(self.card));
+        put_u64(&mut out, u64::from(self.at));
+        put_count(&mut out, self.names.len());
+        self.names.iter().for_each(|n| put_bytes(&mut out, n.as_bytes()));
+        out
+    }
+
+    /// Whether it replaces `other` of the same partner: the partner's card
+    /// says which is newer, then its clock. Never the arrival.
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        let said = |a: &Self| (a.card, a.at, a.names.clone());
+        // the same said twice is one record: the lowest seat's
+        said(self).cmp(&said(other)).then_with(|| (&other.via, &other.sig).cmp(&(&self.via, &self.sig))).is_gt()
+    }
+}
+
+impl PartnerLogo {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-dip-rec-logo-v1");
+        put_all(&mut out, &[rid, &self.peer, &self.card, &self.via]);
+        put_parts(&mut out, None, None, std::slice::from_ref(&self.file));
+        out
+    }
+
+    /// Whether it wins over `other` for the same card.
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        (&self.via, &self.sig) < (&other.via, &other.sig)
+    }
+}
+
 impl DipMark {
     /// What the seat signs.
     #[must_use]
@@ -466,6 +588,7 @@ impl DipRecord {
             Self::InboxKey(k) => inbox_root(k.epoch),
             Self::Invite(i) => invite_root(&i.token),
             Self::Mark(m) => m.root.clone(),
+            Self::Abilities(PartnerAbilities { peer, .. }) | Self::Logo(PartnerLogo { peer, .. }) => beside_root(peer),
         })
     }
 
@@ -517,12 +640,36 @@ impl DipRecord {
                 hex_ok("root", &m.root, 64)?;
                 seat_ok("by", &m.by, &m.sig)?;
             }
+            Self::Abilities(a) => {
+                hex_ok("peer", &a.peer, 16)?;
+                abilities_ok(&a.names)?;
+                seat_ok("via", &a.via, &a.sig)?;
+            }
+            Self::Logo(l) => {
+                hex_ok("peer", &l.peer, 16)?;
+                hex_ok("card", &l.card, 64)?;
+                if l.file.name.0 != LOGO_NAME || l.file.mime.0 != LOGO_MIME || l.file.size > LOGO_MAX {
+                    return Err(format!("logo: at most {LOGO_MAX} bytes, unnamed"));
+                }
+                files_ok(std::slice::from_ref(&l.file), 0)?;
+                seat_ok("via", &l.via, &l.sig)?;
+            }
         }
         if self.to_bytes().len() > RECORD_MAX {
             return Err(format!("record: at most {RECORD_MAX} bytes"));
         }
         Ok(())
     }
+}
+
+/// # Errors
+/// Too many names, one of a wrong form, or not ascending.
+pub fn abilities_ok(names: &[String]) -> Result<(), String> {
+    let ok = |n: &String| (1..=ABILITY_LEN_MAX).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_graphic());
+    if names.len() > ABILITIES_MAX || !names.iter().all(ok) || !names.windows(2).all(|w| w[0] < w[1]) {
+        return Err("abilities: malformed".to_string());
+    }
+    Ok(())
 }
 
 fn check_inbound(i: &Inbound) -> Result<(), String> {
@@ -534,14 +681,25 @@ fn check_inbound(i: &Inbound) -> Result<(), String> {
     }
     match stmt.said() {
         Said::Message { content, .. } => {
-            parts_ok(i.text.as_ref(), i.json.as_ref(), &[])?;
-            if content_digest(i.text.as_ref(), i.json.as_ref(), &[]) != *content {
+            parts_ok(i.text.as_ref(), i.json.as_ref(), &i.files)?;
+            let parts = content_digest(i.text.as_ref(), i.json.as_ref(), &i.files);
+            let signed = match &i.key {
+                None if i.files.is_empty() => parts,
+                Some(k) if !i.files.is_empty() => {
+                    hex_ok("key", &k.0, 64)?;
+                    let mut key = [0; 32];
+                    hex::decode_to_slice(&k.0, &mut key).map_err(|_| "key: not hex".to_string())?;
+                    files_digest(&parts, &key)
+                }
+                _ => return Err("key: with files, and only then".to_string()),
+            };
+            if signed != *content {
                 return Err("content: does not match the statement".to_string());
             }
         }
         // it is a `receipt` record
         Said::Receipt { .. } => return Err("stmt: a receipt".to_string()),
-        _ if i.text.is_some() || i.json.is_some() => return Err("content: on a message only".to_string()),
+        _ if i.text.is_some() || i.json.is_some() || !i.files.is_empty() || i.key.is_some() => return Err("content: on a message only".to_string()),
         _ => {}
     }
     Ok(())

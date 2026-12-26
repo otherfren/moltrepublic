@@ -10,6 +10,7 @@
 pub(crate) mod consulate;
 mod carry;
 pub(crate) mod files;
+mod landing;
 pub(crate) mod outbox;
 pub(crate) mod shelf;
 pub(crate) mod sync;
@@ -19,7 +20,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use molt_core::consulate::ConsulateRefusal;
-use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
+use molt_core::ext_store::{Book, ClosedKind, ExtRecord, EXT_FILES_CAP};
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::{
     record_frames, summary_frames, want_frame, Accepted, Assembler, ExtFrame, Hash, SUMMARY_ROWS_MAX, WANT_HELD_MAX,
@@ -70,6 +71,8 @@ const REFUSED_MAX: usize = 4_096;
 const GIVEN_UP_MAX: usize = 1_024;
 /// This seat was away when a beat is this late.
 const AWAY_SECS: u64 = 30;
+/// How long summaries name a new root v0.2.1 cannot read, and how often then.
+const LATER_SECS: u64 = 86_400;
 /// Its first summaries follow each other soon: one may get lost.
 const AGAIN: u8 = 3;
 
@@ -233,6 +236,9 @@ pub(crate) struct Open<B: Rules = Consulate> {
     sent_at: u64,
     pub(crate) summary_due: u64,
     summary_sent: u64,
+    /// When a summary last named every root, and whether the next one has to.
+    listed_all: Option<u64>,
+    list_all: bool,
     online: BTreeSet<String>,
     noted_at: u64,
     /// The decisions waiting to leave.
@@ -280,6 +286,8 @@ impl<B: Rules> Open<B> {
             sent_at: 0,
             summary_due: 0,
             summary_sent: 0,
+            listed_all: None,
+            list_all: false,
             online: BTreeSet::new(),
             noted_at: 0,
             release: Release::default(),
@@ -1031,13 +1039,35 @@ impl State {
             return false;
         }
         o.summary_step = None;
+        let clock = self.ext_clock();
         let mut rows = o.shelf.rows();
+        if o.list_all || o.listed_all.map_or(true, |at| clock.saturating_sub(at) >= LATER_SECS) {
+            (o.list_all, o.listed_all) = (false, Some(clock));
+        } else {
+            let left = self.ext_left_out(o);
+            rows.retain(|id, _| !left.contains(id));
+        }
         if rows.len() > SUMMARY_ROWS_MAX {
             tracing::error!(rows = rows.len(), "ext_summary=truncated");
             rows = rows.into_iter().take(SUMMARY_ROWS_MAX).collect();
         }
         o.tx.extend(summary_frames(B::BOOK, o.shelf.meta.gen, &rows).into_iter().flatten());
         !o.tx.is_empty()
+    }
+
+    /// Whether `seat` said that it reads the records v0.2.1 cannot.
+    fn ext_reads_later(&self, seat: &str) -> bool {
+        self.seat_announced(seat, EXT_FILES_CAP) == Some(true)
+    }
+
+    /// The roots summaries leave out while a seat cannot read them, or it asks
+    /// for them for ever: those the others had a day to hear of.
+    fn ext_left_out<B: Rules>(&self, o: &Open<B>) -> BTreeSet<Hash> {
+        let old = o.shelf.later_before(self.presence_now().saturating_sub(LATER_SECS));
+        if old.is_empty() || self.ext_files_unready().is_none() {
+            return BTreeSet::new();
+        }
+        old
     }
 
     fn ext_next_serve<B: Rules>(&self, o: &mut Open<B>) -> bool {
@@ -1110,7 +1140,10 @@ impl State {
             Accepted::Summary { gen, rows, .. } => {
                 let news = o.sync.is_news(from, gen);
                 let (shelf, refused) = (&o.shelf, &o.refused);
-                let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
+                let left = self.ext_left_out(o);
+                let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).filter(|id| !left.contains(id)).collect();
+                // one that catches up hears of all it can read
+                o.list_all |= asks(gen) && !left.is_empty() && self.ext_reads_later(from);
                 let differs = o.sync.listing(from, (gen, rows), clock, &held, |id| mine::<B>(shelf, refused, id));
                 // an older one took the place of the one compared
                 match differs {
@@ -1133,8 +1166,9 @@ impl State {
             Accepted::Want(w) => {
                 let mut online: Vec<String> = self.roster().into_iter().filter(|m| self.member_online(m)).collect();
                 online.sort();
+                let reads = self.ext_reads_later(from);
                 for id in &w.ids {
-                    if o.shelf.root(id).is_none() {
+                    if !o.shelf.root(id).is_some_and(|e| reads || !e.is_later()) {
                         continue;
                     }
                     let lacks: Vec<Hash> = o.held_of(id).filter(|h| !w.held.contains(h)).collect();

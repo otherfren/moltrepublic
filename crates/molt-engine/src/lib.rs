@@ -3520,7 +3520,7 @@ impl State {
             Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev } => {
                 self.cmd_diplomacy_contact_propose(&draft, &fingerprint, name, relays, rev)
             }
-            Command::DiplomacyProfile { name, desc } => self.cmd_diplomacy_profile(name, desc),
+            Command::DiplomacyProfile { name, desc, logo } => self.cmd_diplomacy_profile(name, desc, logo),
             Command::DiplomacyMode { value } => self.cmd_diplomacy_mode(value),
             Command::DiplomacyKeyInit { reason } => self.cmd_diplomacy_key_init(reason),
             Command::DiplomacyKeyRestart { confirm } => self.cmd_diplomacy_key_restart(confirm),

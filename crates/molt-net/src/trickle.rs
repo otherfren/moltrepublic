@@ -172,6 +172,10 @@ pub fn enqueue_publish(state: &mut TransportState, job: PublishJob) -> bool {
     if is_whole(existing) {
         return false;
     }
+    if let (Some(old), Some(new)) = (existing.ext.as_mut(), job.ext.as_ref()) {
+        // whole by now
+        old.part &= new.part;
+    }
     if is_whole(&job) {
         *existing = job;
         return true;
@@ -314,17 +318,24 @@ fn class_of(job: &PublishJob) -> usize {
     }
 }
 
+/// Whose job it is: of files from outside, their key or partner.
+fn owner_of(job: &PublishJob) -> &str {
+    job.ext.as_ref().map(|e| e.owner.as_str()).filter(|o| !o.is_empty()).unwrap_or(&job.series)
+}
+
 /// Whose turn it is.
 #[derive(Default)]
 struct Order {
     turn: u32,
-    /// The series each class published last.
-    last: [Option<String>; 4],
+    /// The turn each owner and each series had last.
+    owners: HashMap<String, u64>,
+    series: HashMap<String, u64>,
+    picks: u64,
 }
 
 impl Order {
-    /// The unfinished job this tick serves; in a class each in turn. `first`:
-    /// only the first class can go out now.
+    /// The unfinished job this tick serves; in a class each owner in turn, and
+    /// each job of an owner. `first`: only the first class can go out now.
     fn pick(&mut self, jobs: &[PublishJob], first: bool) -> Option<PublishJob> {
         let mut classes: [Vec<&PublishJob>; 4] = Default::default();
         for j in jobs.iter().filter(|j| u64::from(j.next) < job_total(&j.ranges)) {
@@ -342,10 +353,13 @@ impl Order {
         if !(first && class == 0) {
             self.turn = self.turn.wrapping_add(1);
         }
-        let last = self.last[class].as_ref();
-        let after = last.and_then(|l| group.iter().position(|j| j.series == *l)).map_or(0, |p| (p + 1) % group.len());
-        let job = (*group.get(after)?).clone();
-        self.last[class] = Some(job.series.clone());
+        self.owners.retain(|o, _| jobs.iter().any(|j| owner_of(j) == o));
+        self.series.retain(|s, _| jobs.iter().any(|j| j.series == *s));
+        let last = |j: &PublishJob| (self.owners.get(owner_of(j)).copied(), self.series.get(&j.series).copied());
+        let job = (*group.iter().min_by_key(|j| last(j))?).clone();
+        self.picks += 1;
+        self.owners.insert(owner_of(&job).to_string(), self.picks);
+        self.series.insert(job.series.clone(), self.picks);
         Some(job)
     }
 }
@@ -557,6 +571,9 @@ async fn tick_job<S: StateStore>(
         };
         return publish_held_piece(chan, store, &job, manifests, day, source).await;
     }
+    if let Some(of) = job.ext.as_ref().filter(|of| of.part) {
+        return publish_part_piece(chan, store, &job, day, of).await;
+    }
     if let Some(of) = &job.ext {
         return publish_held_piece(chan, store, &job, manifests, day, HeldSource::File { of, size: job.size }).await;
     }
@@ -764,6 +781,40 @@ async fn publish_held_piece<S: StateStore>(
     }
 }
 
+/// One piece of a file that is not whole here: whoever asked checks the file
+/// as a whole.
+async fn publish_part_piece<S: StateStore>(
+    chan: &GroupChannel,
+    store: &S,
+    job: &PublishJob,
+    day: u64,
+    of: &molt_core::ExtSource,
+) -> Result<(), Hold> {
+    let place = index_at(&job.ranges, job.next).filter(|i| *i < job.count).zip(<[u8; 32]>::try_from(job.key.as_slice()).ok());
+    let Some((index, key)) = place else {
+        drop_job(store, job.series.clone(), "malformed job".into()).await;
+        return Err(Hold::Failed);
+    };
+    let framed = match store.ext_piece(of, job.size, index).await {
+        Some(slice) => frame_piece(index, job.count, &slice).ok(),
+        None => None,
+    };
+    let Some(framed) = framed else {
+        drop_job(store, job.series.clone(), "the piece is gone".into()).await;
+        return Err(Hold::Failed);
+    };
+    match publish_piece_paced(chan, &outer_key(&key), &framed, crate::ritual_net::now_secs()).await {
+        Ok(_) => {
+            advance(store, job, day).await;
+            Ok(())
+        }
+        Err(e) => {
+            tracing::debug!(series = %job.series, index, error = %e, "file trickle: held piece held");
+            Err(Hold::Failed)
+        }
+    }
+}
+
 /// One piece went out: the day's counter and the job's cursor advance, a
 /// finished job leaves the queue.
 async fn advance<S: StateStore>(store: &S, job: &PublishJob, day: u64) {
@@ -888,7 +939,7 @@ mod tests {
         // a file from outside goes ahead of whole mirrors, behind the base and
         // what somebody asked for
         let ext = |j: PublishJob| PublishJob {
-            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new() }),
+            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new(), owner: String::new(), part: false }),
             ..j
         };
         let first = ext(PublishJob { ranges: whole_series_ranges(Manifest::layout_for(3).expect("layout")), ..job("e", vec![]) });
@@ -903,8 +954,8 @@ mod tests {
 
     /// The first pick after `last`.
     fn pick_job(jobs: &[PublishJob], last: Option<&str>) -> Option<PublishJob> {
-        let last = [(); 4].map(|()| last.map(String::from));
-        Order { turn: 0, last }.pick(jobs, false)
+        let last: HashMap<String, u64> = last.map(|l| (l.to_string(), 1)).into_iter().collect();
+        Order { owners: last.clone(), series: last, picks: 1, turn: 0 }.pick(jobs, false)
     }
 
     /// So many turns of these jobs, none of which ends.
@@ -939,7 +990,7 @@ mod tests {
             expires_at: None,
         };
         let ext = |j: PublishJob| PublishJob {
-            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new() }),
+            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new(), owner: String::new(), part: false }),
             ..j
         };
         let vault = PublishJob { vault: Some("h".into()), ..job("vault", whole()) };
@@ -954,9 +1005,49 @@ mod tests {
         let got = turns(&[ext(job("e", vec![(1, 1)])), base, job("mirror", whole())], 256);
         assert!(got["base"] >= 190 && got.len() == 3, "{got:?}");
         // beside a first-offer round only the first class goes out
-        let mut order = Order { turn: LATER_EVERY - 1, last: Default::default() };
+        let mut order = Order { turn: LATER_EVERY - 1, ..Order::default() };
         let base = PublishJob { wiki_base: true, ..job("base", vec![(0, 0)]) };
         assert_eq!(order.pick(&[job("mirror", whole()), base], true).map(|j| j.series), Some("base".into()));
+    }
+
+    /// Files from outside go out in turn by whose they are, then by file; a
+    /// piece somebody asked for goes first, whoever's it is.
+    #[test]
+    fn one_owners_files_do_not_hold_up_anothers() {
+        let whole = || whole_series_ranges(Manifest::layout_for(3).expect("layout"));
+        let job = |series: String, owner: &str, ranges: Vec<(u32, u32)>| PublishJob {
+            series,
+            key: vec![0; 32],
+            path: String::new(),
+            count: 3,
+            size: 3,
+            root: String::new(),
+            ranges,
+            next: 0,
+            started_at: 0,
+            stored: false,
+            wiki_base: false,
+            vault: None,
+            ext: Some(molt_core::ExtSource {
+                book: molt_core::ext_store::Book::Consulate,
+                file: String::new(),
+                sha256: String::new(),
+                owner: owner.into(),
+                part: false,
+            }),
+            expires_at: None,
+        };
+        for ranges in [whole(), vec![(1, 1)]] {
+            let mut jobs: Vec<_> = (0..20).map(|i| job(format!("a{i}"), "a", ranges.clone())).collect();
+            jobs.push(job("b".into(), "b", ranges.clone()));
+            jobs.push(job("c".into(), "c", ranges));
+            let got = turns(&jobs, 120);
+            assert_eq!((got["b"], got["c"]), (40, 40), "{got:?}");
+            assert!((0..20).all(|i| got[&format!("a{i}")] == 2), "each file in turn: {got:?}");
+        }
+        let jobs = [job("a".into(), "a", whole()), job("b".into(), "b", whole()), job("asked".into(), "a", vec![(1, 1)])];
+        let got = turns(&jobs, 80);
+        assert!(got["asked"] >= 55, "{got:?}");
     }
 
     /// The range walk: positions map onto indices in range order.

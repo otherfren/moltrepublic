@@ -909,7 +909,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 Command::DiplomacySeparate { peer: about, history }
             }
             6 => Command::DiplomacyPurge { peer: about },
-            7 => Command::DiplomacyProfile { name: g.get_form_name().trim().to_string(), desc: g.get_form_text().trim().to_string() },
+            7 => Command::DiplomacyProfile { name: g.get_form_name().trim().to_string(), desc: g.get_form_text().trim().to_string(), logo: None },
             8 => Command::DiplomacyKeyInit { reason: st.key().create.ok_or(())? },
             9 => Command::DiplomacyKeyInit { reason: KeyReason::Planned },
             10 => Command::DiplomacyKeyInit { reason: KeyReason::Compromise },
