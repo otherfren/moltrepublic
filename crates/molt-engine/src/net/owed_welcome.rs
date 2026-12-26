@@ -87,19 +87,29 @@ impl State {
         let ours = |w: &PendingRekeyWelcome| w.member == member && molt_net::commit_digest(&w.commit) == *commit;
         let owed = self.recovery.rekey_welcomes.iter().find(|w| ours(w) && self.owed_verdict(w) == Owed::Send).cloned();
         let blocked = self.recovery.owed_wait_since.is_some() || self.delivery.evicted || self.seat_restored_elsewhere();
+        // a record still owed goes out again on the beat
+        let forget_task = |st: &mut State| {
+            st.recovery.rekey_deliveries.retain(|d| d.member != member || molt_net::commit_digest(&d.rekey.commit) != *commit);
+        };
         let Some(owed) = owed.filter(|_| !blocked) else {
-            // a record still owed goes out again on the beat
-            self.recovery.rekey_deliveries.retain(|d| d.member != member || molt_net::commit_digest(&d.rekey.commit) != *commit);
+            forget_task(self);
             return Err(MoltError::Recover("welcome not owed".to_string()));
         };
         if owed.held {
+            let r = &self.recovery;
+            let before = (r.rekey_welcomes.clone(), r.relinkable.clone(), r.relink_spent.clone(), r.rekeys_lost.clone());
             for w in self.recovery.rekey_welcomes.iter_mut().filter(|w| ours(w)) {
                 w.held = false;
             }
             self.note_welcome_released(member, commit);
-            // the marker's snapshot was queued first: both are on disk before
-            // the Welcome leaves
-            self.persist_owed_welcomes();
+            let marked = self.active.as_ref().is_some_and(|a| a.handle.snapshot_blocking(self.snapshot_now()));
+            if !marked || !self.persist_owed_welcomes() {
+                let r = &mut self.recovery;
+                (r.rekey_welcomes, r.relinkable, r.relink_spent, r.rekeys_lost) = before;
+                forget_task(self);
+                tracing::warn!(%member, marked, "welcome_release=unconfirmed");
+                return Err(MoltError::Recover("welcome release not on disk".to_string()));
+            }
             self.announce_rejoin(member, &owed.to);
         }
         Ok(Reply::Ack)
@@ -309,13 +319,14 @@ impl State {
         self.active.as_ref().is_some_and(|a| a.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()))
     }
 
-    /// Write the owed-Welcome list through the writer, synced.
-    pub(crate) fn persist_owed_welcomes(&self) {
-        if let Some(active) = self.active.as_ref() {
-            if !active.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()) {
-                tracing::warn!(owed = self.recovery.rekey_welcomes.len(), "rekey_welcome_persist=unconfirmed");
-            }
+    /// Write the owed-Welcome list through the writer, synced; whether it is
+    /// on disk.
+    pub(crate) fn persist_owed_welcomes(&self) -> bool {
+        let ok = self.active.as_ref().is_some_and(|a| a.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()));
+        if !ok {
+            tracing::warn!(owed = self.recovery.rekey_welcomes.len(), "rekey_welcome_persist=unconfirmed");
         }
+        ok
     }
 
     /// The reopen: the owed list from disk. Nothing goes out before the

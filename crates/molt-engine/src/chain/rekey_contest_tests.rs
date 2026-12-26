@@ -588,3 +588,43 @@ fn a_rekey_merged_before_the_own_restore_is_caught_up_counts() {
         assert_eq!(device.recovery.unfinished.contains("eve"), below, "below={below}");
     }
 }
+
+/// The Welcome leaves only once the disk says so: the marker and the owed
+/// record, whichever cannot be written. A loss until then is healed, and the
+/// next beat releases once the disk writes again.
+#[test]
+fn a_release_the_disk_did_not_take_is_refused() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for broken in ["snapshot", "owed"] {
+        let mut p = play(&["dora"], &["eve"]);
+        p.petra.st.resume_sealed_restores();
+        assert!(p.petra.owed("dora").expect("owed").held);
+        p.petra.on_disk();
+        let (block, aside) = match broken {
+            "snapshot" => (p.petra.dir.join("snapshots"), Some(p.petra.dir.join("aside"))),
+            _ => (p.petra.dir.join("tmp").join("transport.state"), None),
+        };
+        match &aside {
+            Some(to) => {
+                std::fs::create_dir_all(&block).expect("there");
+                std::fs::rename(&block, to).expect("aside");
+                std::fs::write(&block, b"").expect("in its way");
+            }
+            None => std::fs::create_dir_all(&block).expect("in its way"),
+        }
+        assert!(p.petra.release("dora").is_none(), "{broken}: it left unwritten");
+        assert!(p.petra.owed("dora").expect("owed").held, "{broken}");
+        assert!(!p.petra.st.recovery.relinkable["dora"].key_package.is_empty(), "{broken}: a loss is still healed");
+        match &aside {
+            Some(from) => {
+                std::fs::remove_file(&block).expect("away");
+                std::fs::rename(from, &block).expect("back");
+            }
+            None => std::fs::remove_dir(&block).expect("away"),
+        }
+        assert!(p.petra.release("dora").is_some(), "{broken}: the disk writes again");
+        let owed = molt_storage::peek_transport_state(&p.petra.dir).expect("written").rekey_welcomes;
+        assert!(owed.iter().all(|w| !w.held), "{broken}");
+    }
+}

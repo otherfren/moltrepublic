@@ -4045,7 +4045,8 @@ enum WriterMsg {
     /// The per-member twin of [`WriterMsg::Logo`]: reconcile ONE member's
     /// `avatar-<stem>.<ext>` with its applied profile picture. Idempotent.
     Avatar(String, Option<(String, Vec<u8>)>),
-    Snapshot(WorkspaceSnapshot),
+    /// Write a snapshot; whoever waits hears whether it is on disk.
+    Snapshot(WorkspaceSnapshot, Option<mpsc::SyncSender<bool>>),
     /// Outbox read: every envelope with `from <= seq <= to`. Served by the
     /// writer thread so reads are consistently ordered with queued appends
     /// (same channel, FIFO — a read enqueued after an append sees it).
@@ -4352,7 +4353,14 @@ impl StorageHandle {
 
     /// Enqueue a snapshot write.
     pub fn snapshot(&self, snap: WorkspaceSnapshot) {
-        let _ = self.tx.send(WriterMsg::Snapshot(snap));
+        let _ = self.tx.send(WriterMsg::Snapshot(snap, None));
+    }
+
+    /// [`Self::snapshot`], waited for. One over the size cap counts as
+    /// written: no later one would fit either.
+    #[must_use]
+    pub fn snapshot_blocking(&self, snap: WorkspaceSnapshot) -> bool {
+        self.send_acked(|ack| WriterMsg::Snapshot(snap, Some(ack)))
     }
 
     /// Run one compaction round on the writer thread and wait for it (WP4a
@@ -4799,7 +4807,7 @@ impl StorageHandle {
     /// the LOCK, and join the thread. Blocks until durable.
     pub fn close(self, closing_snapshot: Option<WorkspaceSnapshot>) {
         if let Some(snap) = closing_snapshot {
-            let _ = self.tx.send(WriterMsg::Snapshot(snap));
+            let _ = self.tx.send(WriterMsg::Snapshot(snap, None));
         }
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         if self.tx.send(WriterMsg::Close(ack_tx)).is_ok() {
@@ -5592,11 +5600,17 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         });
                         let _ = reply.send(bytes);
                     }
-                    Ok(WriterMsg::Snapshot(snap)) => {
-                        match ws.sync().and_then(|()| ws.write_snapshot(&snap)) {
+                    Ok(WriterMsg::Snapshot(snap, ack)) => {
+                        let ok = match ws.sync().and_then(|()| ws.write_snapshot(&snap)) {
                             // the older snapshots and the log still open it
-                            Ok(()) | Err(StorageError::TooLarge { .. }) => {}
-                            Err(e) => fail(&failed_flag, "snapshot", &e),
+                            Ok(()) | Err(StorageError::TooLarge { .. }) => true,
+                            Err(e) => {
+                                fail(&failed_flag, "snapshot", &e);
+                                false
+                            }
+                        };
+                        if let Some(ack) = ack {
+                            let _ = ack.send(ok);
                         }
                         dirty = false;
                         last_sync = Instant::now();

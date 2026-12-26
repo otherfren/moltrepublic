@@ -329,7 +329,9 @@ reachable: the old leaf leaves within seconds of the seal.
     merge and before the first drain. A loss stays listed in the group
     state until a drain takes it, and only the actor drains: every loss
     finds the marker.
-  - `held` is cleared on disk before the Welcome leaves. After a restart a
+  - `held` is cleared on disk before the Welcome leaves; a write that
+    fails refuses the release and the beat asks again
+    (`a_release_the_disk_did_not_take_is_refused`). After a restart a
     held Welcome waits anew and may still be re-keyed; one no longer held
     may have left, so its loss is only reported.
   - An owed Welcome found on disk whose epoch another commit took is

@@ -251,7 +251,6 @@ impl State {
                 r.rekeys_lost.remove(&m.attempt);
             }
         }
-        self.snapshot_to_disk();
     }
 
     /// Ends a `restore-rekey-lost` notice naming `member`.
