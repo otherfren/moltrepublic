@@ -58,7 +58,10 @@ impl State {
                 (!runs).then_some(ConsulateRefusal::RequestUnknown)
             }
             On::Reply { customer: c, gen: g, .. } if *c != customer || *g != gen => Some(ConsulateRefusal::RequestUnknown),
-            On::Reply { digest, .. } => (!has_content(&recs, digest)).then_some(ConsulateRefusal::ContentAwaited),
+            On::Reply { digest, .. } => {
+                let whole = has_content(&recs, digest) && e.records().all(|h| o.is_whole(e, &h.rec));
+                (!whole).then_some(ConsulateRefusal::ContentAwaited)
+            }
         }
     }
 
@@ -79,6 +82,9 @@ impl State {
         let (recs, _) = self.bots_fitting(&f, o, e);
         if !drafts(&recs).any(|d| d.customer == r.customer && d.gen == r.gen && d.closes == r.closes) {
             return Some(ConsulateRefusal::VersionUnknown);
+        }
+        if !e.records().all(|h| o.is_whole(e, &h.rec)) {
+            return Some(ConsulateRefusal::ContentAwaited);
         }
         let mut life = e.life.clone();
         life.since = f.now;

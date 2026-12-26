@@ -93,6 +93,18 @@ pub enum WakeAction {
         /// When it came here (unix seconds).
         since: u64,
     },
+    /// A reply to a customer whose next part waits until more seats have what
+    /// came before it: seats that are away are missing, not a vote.
+    WaitingForSeats {
+        /// The reply's version.
+        reply: String,
+        /// The seats that have it.
+        have: usize,
+        /// More than half of all seats.
+        need: usize,
+        /// When its delivery began (unix seconds).
+        since: u64,
+    },
     /// Something of a partner DAO.
     Partner {
         /// What it is.

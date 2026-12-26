@@ -4,6 +4,7 @@ use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported, 
 use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, ReportTold, Stop};
 use molt_core::consulate::export::{Export, Exported, FORMAT};
 use molt_core::ext_store::bots::{report_name, DeliveryState, PartResult, LIST_PART_BYTES};
+use molt_core::wake::WakeAction;
 use molt_core::{MoltError, Reply as Told, SupersededKind};
 
 use crate::ext_store::bots::{delivery_of, seats_stop};
@@ -101,7 +102,7 @@ impl Town {
     }
 
     /// Time enough for a block to count, without being final.
-    fn gate(&mut self) {
+    pub(super) fn gate(&mut self) {
         // in steps no seat takes for having been away
         for _ in 0..=GATE / 30 {
             self.w.now += 29;
@@ -754,7 +755,7 @@ fn a_result_holds_whenever_it_comes() {
 const ONE: Option<Stop> = Some(Stop::Seats { have: 1, need: 2 });
 
 impl Town {
-    fn up(&mut self, names: &str) {
+    pub(super) fn up(&mut self, names: &str) {
         for s in &mut self.w.seats {
             s.up = names.contains(&s.name);
         }
@@ -786,6 +787,11 @@ impl Town {
     }
 }
 
+fn waiting(t: &mut Town) -> Vec<WakeAction> {
+    let all = t.st("a").read_actions();
+    all.into_iter().filter(|a| matches!(a, WakeAction::WaitingForSeats { .. })).collect()
+}
+
 /// No part leaves before more than half of the seats have what comes before
 /// it: the beginning, then each result.
 #[test]
@@ -794,6 +800,7 @@ fn a_part_waits_for_more_than_half_of_the_seats() {
     let id = t.decided(1, "hello", &[]);
     t.gate();
     let at = t.w.now;
+    t.w.arm("a", &["external"]);
     for (step, next) in [(begun(3), 0), (accepted(0), 1), (Step::Refused { part: 1, reason: x("no") }, 2)] {
         t.up("a");
         assert_eq!(b.report_told(t.st("a"), &id, at, step.clone()), Ok(ReportTold { result: ReportResult::Stored, stop: ONE }));
@@ -801,12 +808,14 @@ fn a_part_waits_for_more_than_half_of_the_seats() {
         let v = view(&b, &mut t, &id);
         assert_eq!((v.stop, v.next, v.text), (ONE, Some(next), None));
         assert_eq!(b.actions(t.st("a"))[0].stop, ONE);
+        assert_eq!(waiting(&mut t), [WakeAction::WaitingForSeats { reply: id.clone(), have: 1, need: 2, since: at }]);
         assert_eq!(b.report_told(t.st("a"), &id, at, step), Ok(ReportTold { result: ReportResult::Duplicate, stop: ONE }));
         t.up("ab");
         t.live(70);
         let v = view(&b, &mut t, &id);
         assert_eq!((v.stop, v.next, v.text), (None, Some(next), Some(x("hello"))));
         assert_eq!(v.begun.map(|b| b.at), Some(at));
+        assert!(waiting(&mut t).is_empty());
     }
     t.up("a");
     assert_eq!(b.report_told(t.st("a"), &id, at, accepted(2)), Ok(ReportTold { result: ReportResult::Stored, stop: Some(Stop::Ended) }));

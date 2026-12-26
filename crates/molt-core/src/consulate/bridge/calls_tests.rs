@@ -106,7 +106,7 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
     let all = vec![
         ("not begun", view()),
         ("begun, and one of two seats has it: ask again, send nothing", stopped(begun.clone(), Stop::Seats { have: 1, need: 2 })),
-        ("begun, and more than half of the seats have it", begun),
+        ("begun, and more than half of the seats have it", begun.clone()),
         ("one part has its result, and one of two seats knows", stopped(one.clone(), Stop::Seats { have: 1, need: 2 })),
         ("one part has its result", one.clone()),
         ("held between two parts", stopped(one.clone(), Stop::Held { until: 1_798_250_000 })),
@@ -116,8 +116,8 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
         ("done", stopped(done, Stop::Ended)),
         ("an earlier reply first", stopped(view(), Stop::Earlier)),
         ("the bot or the Consulate rests", stopped(view(), Stop::Paused)),
-        ("the customer was blocked, ended or came back", stopped(view(), Stop::GenerationOver)),
-        ("begun, and its block is not released any more", stopped(view(), Stop::Waits)),
+        ("begun, and the customer was blocked, ended or came back", stopped(begun.clone(), Stop::GenerationOver)),
+        ("begun, and its block is not released any more", stopped(begun.clone(), Stop::Waits)),
         ("past its time", ActionView { state: D::Expired, ..stopped(view(), Stop::Ended) }),
     ];
     all.into_iter().map(|(name, v)| (name, BridgeAnswer::Action(Box::new(v)))).collect()
@@ -126,7 +126,7 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
 fn calls() -> Vec<Value> {
     use AdmissionState as A;
     use EventResult as E;
-    let row = |state, stop| ActionRow { action: "55".repeat(32), customer: message().customer, answers: vec![message().provider_event], state, stop };
+    let row = |n: u8, state, stop| ActionRow { action: hex::encode([n; 32]), customer: message().customer, answers: vec![message().provider_event], state, stop };
     let events = [
         E::Stored,
         E::Duplicate,
@@ -196,10 +196,10 @@ fn calls() -> Vec<Value> {
             json!([]),
             vec![
                 ("the last page", BridgeAnswer::Actions(vec![
-                    row(DeliveryState::Begun, None),
-                    ActionRow { answers: Vec::new(), ..row(DeliveryState::Waiting, Some(Stop::Earlier)) },
-                    row(DeliveryState::Uncertain, Some(Stop::Uncertain)),
-                    row(DeliveryState::Begun, Some(Stop::Held { until: 1_798_250_000 })),
+                    row(0x55, DeliveryState::Begun, None),
+                    ActionRow { answers: Vec::new(), ..row(0x56, DeliveryState::Waiting, Some(Stop::Earlier)) },
+                    row(0x57, DeliveryState::Uncertain, Some(Stop::Uncertain)),
+                    row(0x58, DeliveryState::Begun, Some(Stop::Held { until: 1_798_250_000 })),
                 ])),
                 ("nothing to do", BridgeAnswer::Actions(vec![])),
             ],
@@ -284,7 +284,9 @@ fn made() -> Value {
             "Any call may answer with a word of `any_call`. A refused call has changed nothing, but `op_reused` keeps the second content for the members. A client takes a word it does not know by its status.",
             "`retry_after` is the header Retry-After, in seconds; the body repeats it as `retry_after_seconds`.",
             "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
-            "Files are not in here yet: POST /v1/files and GET /v1/bridge/actions/{id}/files/{sha256} follow docs/16_external_files.md."
+            "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
+            "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
+            "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file."
         ],
         "protocol": BRIDGE_PROTOCOL,
         "republic_id": RID,

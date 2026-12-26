@@ -12,10 +12,10 @@ use molt_core::consulate::client::{
     POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
 };
 use molt_core::consulate::bots::bots_of_key;
-use molt_core::consulate::door::{BridgeAnswer, BridgeAsk, BridgeTold, BRIDGE_PROTOCOL, CHECKS_PER_MIN};
+use molt_core::consulate::door::{BridgeAnswer, BridgeAsk, BRIDGE_PROTOCOL, CHECKS_PER_MIN};
 use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
 use molt_core::ext_store::{
-    canonical_json, clean_file_name, content_digest, files_ok, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtFile,
+    canonical_json, clean_file_name, content_digest, files_ok, Book, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtFile,
     ExtRecord, ExtText, Intake, Request, Role, CONTENT_MAX, FILES_BYTES_MAX, FILES_MAX, IDEM_MAX,
 };
 use molt_core::{MoltError, Reply};
@@ -23,6 +23,7 @@ use molt_net::ext_frames::Hash;
 use molt_storage::consulate_key::{check_key, ConsulateKey, KeyMatch};
 use molt_storage::identity_sign;
 
+use crate::ext_store::bots::Bots;
 use crate::consulate::files::Beside;
 use crate::ext_store::consulate::{
     closed_by_off, confirmed, contents, has_cancel, holds_version, intakes, is_held, is_message, marks, messages, request_of,
@@ -53,7 +54,7 @@ pub(crate) struct Calls {
     checks: BTreeMap<String, VecDeque<u64>>,
     files: BTreeMap<String, VecDeque<u64>>,
     /// By ticket: whose it is, and whether it still comes in.
-    uploads: BTreeMap<u64, (String, Weak<()>)>,
+    uploads: BTreeMap<(Book, u64), (String, Weak<()>)>,
 }
 
 /// Counts a call at `at` on the running clock, or says when the next passes.
@@ -163,12 +164,13 @@ impl State {
     /// Gives back the room of uploads that broke off.
     pub(crate) fn end_uploads(&mut self) {
         let Some(o) = self.ext.open.as_mut() else { return };
-        let gone: Vec<u64> = o.calls.uploads.iter().filter(|(_, (_, alive))| alive.strong_count() == 0).map(|(t, _)| *t).collect();
-        for ticket in gone {
-            if let Some(o) = self.ext.open.as_mut() {
-                o.calls.uploads.remove(&ticket);
-            }
-            let _ = self.ext_file_staged::<Consulate>(ticket, None);
+        let gone: Vec<(Book, u64)> = o.calls.uploads.iter().filter(|(_, (_, alive))| alive.strong_count() == 0).map(|(t, _)| *t).collect();
+        for (book, ticket) in gone {
+            self.upload_over(book, ticket);
+            let _ = match book {
+                Book::Bots => self.ext_file_staged::<Bots>(ticket, None),
+                _ => self.ext_file_staged::<Consulate>(ticket, None),
+            };
         }
     }
 
@@ -207,8 +209,9 @@ impl State {
         // a bridge brings and takes nothing but its customers' messages
         let bridge = !bots_of_key(&self.chain.consulate.group, caller.key.id()).is_empty();
         match ask {
-            ExternalAsk::Bridge(ask) => return self.external_bridge(&caller, ask).map(ExternalAnswer::Bridge),
-            ExternalAsk::Capabilities => {}
+            ExternalAsk::Bridge(ask) => return self.external_bridge(&caller, ask),
+            // a file waits for the event that names it
+            ExternalAsk::Capabilities | ExternalAsk::FileBegin { .. } => {}
             _ if bridge => return Err(Code::Forbidden.into()),
             _ => {}
         }
@@ -274,15 +277,29 @@ impl State {
 
     /// A bridge's call. While the DAO rests it is answered too: each answer
     /// says so itself.
-    fn external_bridge(&mut self, caller: &Caller, ask: &BridgeAsk) -> Door<BridgeTold> {
+    fn external_bridge(&mut self, caller: &Caller, ask: &BridgeAsk) -> Door<ExternalAnswer> {
         let (key, at) = (caller.key.id(), self.passed_secs());
+        let again = self.beside.as_ref().is_some_and(|b| b.is_again());
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
-        if ask.is_check() {
+        if let BridgeAsk::File { .. } = ask {
+            if !again {
+                admit(&mut calls.files, key, caller.limits.polls_per_min, at)?;
+            }
+        } else if ask.is_check() {
             admit(&mut calls.checks, key, CHECKS_PER_MIN, at)?;
         } else {
             admit(&mut calls.polls, key, caller.limits.polls_per_min, at)?;
         }
         let told = match ask.clone() {
+            BridgeAsk::File { action, sha256 } => match self.bridge_file(key, &action, &sha256, again) {
+                Ok((file, from)) => {
+                    if !again {
+                        self.beside.as_ref().ok_or(Code::Busy)?.put(Beside::Bytes(from));
+                    }
+                    return Ok(ExternalAnswer::File(file));
+                }
+                Err(why) => Err(why),
+            },
             BridgeAsk::Bots => self.bridge_bots(key).map(BridgeAnswer::Bots),
             BridgeAsk::Customers { bot, after } => self.bridge_customers(key, &bot, &after).map(BridgeAnswer::Customers),
             BridgeAsk::Contact(m) => self.bridge_contact(key, *m).map(BridgeAnswer::Contact),
@@ -292,7 +309,7 @@ impl State {
             BridgeAsk::Action { id } => self.bridge_action(key, &id).map(|a| BridgeAnswer::Action(Box::new(a))),
             BridgeAsk::Report(m) => self.bridge_report(key, *m).map(BridgeAnswer::Report),
         };
-        Ok(told.into())
+        Ok(ExternalAnswer::Bridge(told.into()))
     }
 
     /// Whether this instance may speak for the DAO: with itself, the seats
@@ -695,7 +712,10 @@ impl State {
             return Err(Code::TooLarge.into());
         }
         self.end_uploads();
-        let begun = self.ext_file_begin::<Consulate>(caller.key.id(), false, size);
+        let (book, begun) = match self.bridge_brings_for(caller.key.id()) {
+            Some(machine) => (Book::Bots, self.ext_file_begin::<Bots>(&machine, false, size)),
+            None => (Book::Consulate, self.ext_file_begin::<Consulate>(caller.key.id(), false, size)),
+        };
         let (ticket, blobs) = begun.map_err(|why| ExternalError::from(match why {
             NotPut::FilesUnready => Code::FilesUnavailable,
             NotPut::Full("files") => Code::NoRoom,
@@ -704,7 +724,7 @@ impl State {
         }))?;
         let alive = Arc::new(());
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
-        calls.uploads.insert(ticket, (caller.key.id().to_string(), Arc::downgrade(&alive)));
+        calls.uploads.insert((book, ticket), (caller.key.id().to_string(), Arc::downgrade(&alive)));
         // without a way for the bytes its room is free again at once
         self.beside.as_ref().ok_or(Code::Busy)?.put(Beside::Room(blobs, alive));
         Ok(ExternalAnswer::Room { ticket })
@@ -716,15 +736,19 @@ impl State {
         if self.consulate_mode().value == ModeValue::Off {
             return Err(Code::Paused.into());
         }
+        let book = if self.bridge_brings_for(caller.key.id()).is_some() { Book::Bots } else { Book::Consulate };
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
-        if calls.uploads.get(&ticket).map_or(true, |(key, _)| key != caller.key.id()) {
+        if calls.uploads.get(&(book, ticket)).map_or(true, |(key, _)| key != caller.key.id()) {
             return Err(Code::NotFound.into());
         }
         if kept {
-            return self.external_file_kept(ticket);
+            return self.external_file_kept(book, ticket);
         }
         let Some(Beside::Whole(blob)) = self.beside.as_ref().and_then(|b| b.take()) else { return Err(Code::Busy.into()) };
-        let placed = self.ext_file_place::<Consulate>(ticket, &blob);
+        let placed = match book {
+            Book::Bots => self.ext_file_place::<Bots>(ticket, &blob),
+            _ => self.ext_file_place::<Consulate>(ticket, &blob),
+        };
         let beside = self.beside.as_ref().ok_or(Code::Busy)?;
         match placed {
             Ok(Placed::At(scope)) => {
@@ -734,7 +758,7 @@ impl State {
             Ok(Placed::Here(id)) => {
                 // removing it is no work for the actor
                 beside.put(Beside::Whole(blob));
-                self.upload_over(ticket);
+                self.upload_over(book, ticket);
                 Ok(ExternalAnswer::Staged { sha256: id.sha256, size: id.size })
             }
             Err(why) => {
@@ -744,15 +768,19 @@ impl State {
         }
     }
 
-    fn external_file_kept(&mut self, ticket: u64) -> Door<ExternalAnswer> {
-        let id = self.ext_file_kept::<Consulate>(ticket).map_err(|why| Self::not_stored(&why))?;
-        self.upload_over(ticket);
+    fn external_file_kept(&mut self, book: Book, ticket: u64) -> Door<ExternalAnswer> {
+        let kept = match book {
+            Book::Bots => self.ext_file_kept::<Bots>(ticket),
+            _ => self.ext_file_kept::<Consulate>(ticket),
+        };
+        let id = kept.map_err(|why| Self::not_stored(&why))?;
+        self.upload_over(book, ticket);
         Ok(ExternalAnswer::Staged { sha256: id.sha256, size: id.size })
     }
 
-    fn upload_over(&mut self, ticket: u64) {
+    fn upload_over(&mut self, book: Book, ticket: u64) {
         if let Some(o) = self.ext.open.as_mut() {
-            o.calls.uploads.remove(&ticket);
+            o.calls.uploads.remove(&(book, ticket));
         }
     }
 

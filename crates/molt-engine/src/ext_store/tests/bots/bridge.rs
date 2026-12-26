@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use molt_core::consulate::bots::CustomerState as Is;
-use molt_core::consulate::door::{ActionRow, ActionView, AdmissionState, BridgeRefusal, ContactResult, EventResult, ReportResult, ReportTold, Stop};
+use molt_core::consulate::door::{ActionRow, ActionView, AdmissionState, BridgeAnswer, BridgeRefusal, ContactResult, EventResult, ReportResult, ReportTold, Stop};
 
+use super::examples::{possible, possible_rows};
 use super::*;
 
 pub(super) type Told<T> = Result<T, BridgeRefusal>;
@@ -123,11 +124,15 @@ impl Bridge {
     }
 
     pub(super) fn actions(&self, st: &mut State) -> Vec<ActionRow> {
-        st.bridge_actions(&self.key, BOT, None).expect("told")
+        let rows = st.bridge_actions(&self.key, BOT, None).expect("told");
+        possible_rows(&BridgeAnswer::Actions(rows.clone()).body()["actions"]);
+        rows
     }
 
     pub(super) fn action(&self, st: &mut State, id: &str) -> Told<ActionView> {
-        st.bridge_action(&self.key, id)
+        let view = st.bridge_action(&self.key, id)?;
+        possible(&BridgeAnswer::Action(Box::new(view.clone())).body());
+        Ok(view)
     }
 
     pub(super) fn report(&self, st: &mut State, id: &str, step: Step) -> Told<ReportResult> {

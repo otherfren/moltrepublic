@@ -16,11 +16,13 @@ mod deliver;
 #[cfg_attr(not(test), allow(dead_code))]
 mod desk;
 mod door;
+mod files;
 mod ground;
 mod judge;
 mod place;
 mod release;
 mod sign;
+mod waits;
 
 use std::collections::BTreeSet;
 
@@ -39,6 +41,7 @@ pub(crate) use self::door::{Door, OpenEvent};
 pub(crate) use self::ground::Ground;
 pub(crate) use self::sign::On;
 use self::ground::Facts;
+use super::files::Attached;
 use super::consulate::{intake_cost, mark_cost, preview};
 use super::shelf::{hash_of, json_len, RootEntry, RootLife, Slot, StoreRecord, Tomb, PARTNER};
 use super::{ExtRuntime, Open, Rules, Verdict};
@@ -158,6 +161,18 @@ impl StoreRecord for BotRecord {
             Self::Intake(i) => intake_cost(json_len(&i.via)),
             Self::Mark(m) => mark_cost(json_len(&m.by)),
             _ => 0,
+        }
+    }
+
+    fn attached<'a>(&'a self, _group: &'a str) -> Option<Attached<'a>> {
+        self::files::attached(self)
+    }
+
+    fn made_at(&self) -> Option<u64> {
+        match self {
+            Self::Intake(i) => Some(i.at),
+            Self::Reply(r) => Some(r.at),
+            _ => None,
         }
     }
 
@@ -362,6 +377,10 @@ impl Rules for Bots {
 
     fn runtime_mut(st: &mut State) -> &mut ExtRuntime<Self> {
         &mut st.ext_bots
+    }
+
+    fn takes_from(st: &State, group: &str) -> bool {
+        st.bots_take_files_of(group)
     }
 
     fn facts(st: &State, o: &mut Open<Self>, now: u64) -> Facts {

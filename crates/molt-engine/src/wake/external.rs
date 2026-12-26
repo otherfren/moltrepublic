@@ -153,6 +153,16 @@ impl State {
         out
     }
 
+    /// The `read_actions` entries for replies that wait for seats. They wake
+    /// nobody: no vote helps them.
+    pub(super) fn external_waits(&self) -> Vec<WakeAction> {
+        if !self.wants_external() {
+            return Vec::new();
+        }
+        let waits = self.bots_waiting_for_seats().into_iter().take(PARTNER_ROWS);
+        waits.map(|w| WakeAction::WaitingForSeats { reply: w.version, have: w.have, need: w.need, since: w.since }).collect()
+    }
+
     /// The store has something new of a partner: wake if it waits for this
     /// seat.
     pub(crate) fn partner_woke(&mut self, news: &BTreeSet<Hash>) {

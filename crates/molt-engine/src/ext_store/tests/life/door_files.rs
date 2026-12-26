@@ -43,7 +43,7 @@ impl World {
         ConsulateKey::parse(&self.key.to_text()).expect("a key")
     }
 
-    fn call_beside(&mut self, key: &ConsulateKey, name: &str, ask: ExternalAsk, slot: &Slot) -> Door {
+    pub(in crate::ext_store::tests) fn call_beside(&mut self, key: &ConsulateKey, name: &str, ask: ExternalAsk, slot: &Slot) -> Door {
         self.st(name).beside = Some(slot.clone());
         let answer = self.call_as(key, name, ask);
         self.st(name).beside = None;
@@ -68,7 +68,7 @@ impl World {
         self.call_as(key, name, ExternalAsk::FileKept { ticket })
     }
 
-    fn bring_as(&mut self, key: &ConsulateKey, name: &str, b: &[u8]) -> Door {
+    pub(in crate::ext_store::tests) fn bring_as(&mut self, key: &ConsulateKey, name: &str, b: &[u8]) -> Door {
         let c = self.begin(key, name, size(b))?;
         self.end(key, name, c, b)
     }
@@ -78,7 +78,7 @@ impl World {
         self.bring_as(&key, name, b)
     }
 
-    fn fetch_as(&mut self, key: &ConsulateKey, name: &str, ask: ExternalAsk) -> Result<(ExtFile, Vec<u8>), ExternalError> {
+    pub(in crate::ext_store::tests) fn fetch_as(&mut self, key: &ConsulateKey, name: &str, ask: ExternalAsk) -> Result<(ExtFile, Vec<u8>), ExternalError> {
         let slot = Slot::default();
         let ExternalAnswer::File(f) = self.call_beside(key, name, ask, &slot)? else { panic!("no file") };
         let Some(Beside::Bytes(at)) = slot.take() else { panic!("no bytes") };

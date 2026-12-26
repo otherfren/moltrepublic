@@ -346,6 +346,8 @@ mod bridge;
 mod calls;
 mod door;
 mod ends;
+mod examples;
+mod files;
 mod order;
 
 /// Later than most tests, and as late as a seat signs.

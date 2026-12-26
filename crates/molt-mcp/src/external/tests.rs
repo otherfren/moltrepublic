@@ -7,7 +7,7 @@ use std::time::Instant;
 use molt_core::consulate::client::{
     ExternalStatus, IntakeState, JsonPart, QueueEntry, QueueKind, RequestResult, RequestStatus, POLL_AFTER_SECS,
 };
-use molt_core::consulate::door::BridgeTold;
+use molt_core::consulate::door::{BridgeAsk, BridgeTold};
 use molt_core::ext_store::ExtText;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -148,7 +148,7 @@ fn fake() -> (Ask, Arc<Seen>) {
             }
             at.asks.lock().expect("lock").push(call.ask.clone());
             let long = *at.long.lock().expect("lock");
-            if matches!(call.ask, ExternalAsk::FileBegin { .. } | ExternalAsk::File { .. }) {
+            if matches!(call.ask, ExternalAsk::FileBegin { .. } | ExternalAsk::File { .. } | ExternalAsk::Bridge(BridgeAsk::File { .. })) {
                 return files::given(&at, &call.ask);
             }
             Ok(Given::Answer(match answered(&call.ask) {

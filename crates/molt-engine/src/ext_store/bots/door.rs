@@ -16,10 +16,12 @@ use molt_core::ext_store::{Intake, MemberSecret};
 use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
 
+use super::files::event_files;
 use super::ground::{Facts, Fate};
 use super::release::Served;
 use super::{contents, hash_of, intakes, kind_of, Bots, Kind, Told};
 use crate::consulate::client::{wait_for, HOUR, MINUTE};
+use crate::ext_store::files::whole_bytes;
 use crate::ext_store::shelf::RootLife;
 use crate::ext_store::{NotPut, Open};
 use crate::State;
@@ -287,7 +289,9 @@ impl State {
         }
         let conflict = contents(&here).next().is_some();
         let closed = held.is_some_and(|e| e.life.closed.is_some());
-        if let Some(no) = self.bridge_event_waits(o, &f, &rec.event.said, conflict) {
+        let whole = |a| self.ext_files_unready().is_none() && o.files.as_ref().is_some_and(|b| b.holds(&a));
+        let files = event_files(&rec).map_or(true, whole);
+        if let Some(no) = self.bridge_event_waits(o, &f, &rec.event.said, (conflict, files)) {
             return Ok(no);
         }
         if closed {
@@ -311,8 +315,8 @@ impl State {
         Ok(if conflict { EventResult::Conflict } else { EventResult::Stored })
     }
 
-    /// Why the event is not taken in now.
-    fn bridge_event_waits(&self, o: &Open<Bots>, f: &Facts, e: &Event, conflict: bool) -> Option<EventResult> {
+    /// Why the event is not taken in now; `here`: with its files.
+    fn bridge_event_waits(&self, o: &Open<Bots>, f: &Facts, e: &Event, (conflict, here): (bool, bool)) -> Option<EventResult> {
         let Served::Is(c) = self.bots_served(o, f, &e.customer) else { return Some(EventResult::UnknownCustomer) };
         if c.bot != e.bot || e.gen > c.gen || c.state == CustomerState::Ended {
             return Some(EventResult::UnknownCustomer);
@@ -328,11 +332,10 @@ impl State {
         }
         let limits = &f.g.limits;
         let bytes = c.limits.bytes.unwrap_or(limits.bytes);
-        if e.text.as_ref().is_some_and(|t| t.0.len() > usize::try_from(bytes).unwrap_or(usize::MAX)) {
+        if whole_bytes(e.text.as_ref(), None, &e.files) > u64::from(bytes) {
             return Some(EventResult::TooLarge);
         }
-        // the store has no files yet
-        if !e.files.is_empty() {
+        if !here {
             return Some(EventResult::FileMissing);
         }
         if conflict {

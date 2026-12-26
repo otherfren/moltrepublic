@@ -116,7 +116,9 @@ impl WalletHandle {
         let slot = Slot::default();
         slot.put(Beside::Again);
         let ended = |e: &ExternalError| matches!(e.code, Code::InvalidKey | Code::NotFound | Code::Paused);
-        self.beside(call, &slot).await.map_or_else(|e| !ended(&e), |_| true)
+        // a bridge's refusal comes as an answer
+        let goes = |a: ExternalAnswer| !matches!(a, ExternalAnswer::Bridge(t) if t.status < 500);
+        self.beside(call, &slot).await.map_or_else(|e| !ended(&e), goes)
     }
 
     async fn beside(&self, call: ExternalCall, slot: &Slot) -> Answered {

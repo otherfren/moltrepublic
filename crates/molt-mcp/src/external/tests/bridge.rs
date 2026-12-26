@@ -2,7 +2,7 @@
 
 //! A bridge's routes against the calls both projects agreed on.
 
-use molt_core::consulate::door::{BridgeAsk, BODY_MAX, EVENTS_BODY_MAX};
+use molt_core::consulate::door::{BODY_MAX, EVENTS_BODY_MAX};
 
 use super::*;
 
@@ -47,7 +47,7 @@ async fn every_agreed_call_reaches_the_engine_as_sent() {
         assert_eq!(send(at, other, path, "").await.status, 405, "{path}");
     }
     assert_eq!(names.len(), 8, "{names:?}");
-    for path in ["/v1/bridge", "/v1/bridge/", "/v1/bridge/keys", "/v1/bridge/actions/a/b"] {
+    for path in ["/v1/bridge", "/v1/bridge/", "/v1/bridge/keys", "/v1/bridge/actions/a/b", "/v1/bridge/actions/a/files"] {
         assert_eq!(send(at, "GET", path, "").await.status, 404, "{path}");
     }
 }
@@ -84,4 +84,17 @@ async fn a_body_is_bounded_and_its_refusal_shows_nothing_of_it() {
     let large = format!("{one}{}", " ".repeat(EVENTS_BODY_MAX - one.len()));
     assert_eq!(send(at, "POST", "/v1/bridge/events", &large).await.status, 409, "as large as agreed");
     assert!(matches!(&seen.asks()[..], [ExternalAsk::Bridge(BridgeAsk::Events { .. })]));
+}
+
+/// The bytes come as every file does, and end the connection.
+#[tokio::test]
+async fn a_replys_file_is_an_attachment() {
+    let (at, seen) = up().await;
+    *seen.store.out.lock().expect("lock") = (b"some bytes".to_vec(), "x.txt".into(), 0);
+    let all = raw(at, request("GET", "/v1/bridge/actions/00aa/files/00bb", "", "").as_bytes(), false).await;
+    let g = got(&all);
+    assert!(g.status == 200 && all.ends_with("\r\n\r\nsome bytes"), "{all}");
+    assert!(g.head.contains("content-disposition: attachment; filename=\"x.txt\"") && g.head.contains("connection: close"), "{}", g.head);
+    assert_eq!(asked(&seen), json!({ "call": "file", "action": "00aa", "sha256": "00bb" }));
+    assert_eq!(send(at, "GET", "/v1/bridge/actions/00aa/files/00bb?a=b", "").await.status, 400);
 }

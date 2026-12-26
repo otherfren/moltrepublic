@@ -51,7 +51,7 @@ pub(super) fn given(at: &Arc<Seen>, ask: &ExternalAsk) -> Answered {
             });
             Ok(Given::Upload(Upload { pieces, done }))
         }
-        ExternalAsk::File { .. } => {
+        ExternalAsk::File { .. } | ExternalAsk::Bridge(_) => {
             let (bytes, name, cut) = at.store.out.lock().expect("lock").clone();
             let file = ExtFile { name: ExtText(name), mime: ExtText("text/html".into()), size: size_of(&bytes), sha256: SHA.into() };
             let (to, pieces) = mpsc::channel(2);

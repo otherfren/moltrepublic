@@ -44,7 +44,7 @@ fn a_bridges_key_and_a_clients_open_different_calls() {
     assert_eq!((status, &no["error"]), (403, &"no_bridge".into()));
 
     let id = || x(&"ab".repeat(32));
-    let submit = || ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("text")), json: None, about: None };
+    let submit = || ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("text")), json: None, about: None, files: vec![] };
     let asks = || {
         [
             submit(),
@@ -54,6 +54,7 @@ fn a_bridges_key_and_a_clients_open_different_calls() {
             ExternalAsk::Queue,
             ExternalAsk::Message { id: id() },
             ExternalAsk::Confirm { id: id() },
+            ExternalAsk::File { id: id(), of: None, sha256: id() },
         ]
     };
     for ask in asks() {

@@ -434,7 +434,7 @@ impl Face {
         // no other call is as long as a file over MCP may be
         let long = matches!(route, Route::Mcp) && body.size_hint().lower() > len64(BODY_MAX);
         let slot = match route {
-            Route::Upload | Route::Download(_) => self.file_slot(&id),
+            Route::Upload | Route::Download(_) | Route::Bridge(bridge::Call::File { .. }) => self.file_slot(&id),
             _ if long => self.file_slot(&id),
             _ => self.calls.take(&id, |_| CALLS_PER_KEY, usize::MAX).ok_or(Code::Busy.into()),
         }?;

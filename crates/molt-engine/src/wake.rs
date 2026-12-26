@@ -445,6 +445,7 @@ impl State {
             _ => (0, 0),
         });
         out.extend(self.external_requests());
+        out.extend(self.external_waits());
         self.refresh_board_cache();
         out.extend(self.task_actions(self.presence_now()));
         out.extend(self.wake.pokes.iter().map(|(by, since)| WakeAction::Poke {

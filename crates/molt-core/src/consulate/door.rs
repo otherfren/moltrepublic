@@ -69,6 +69,14 @@ pub enum BridgeAsk {
     },
     /// `POST /v1/bridge/receipts`.
     Report(Box<ByMachine<Report>>),
+    /// `GET /v1/bridge/actions/{id}/files/{sha256}`: the bytes come beside the
+    /// answer.
+    File {
+        /// The reply.
+        action: String,
+        /// SHA-256 of its bytes.
+        sha256: String,
+    },
 }
 
 impl BridgeAsk {

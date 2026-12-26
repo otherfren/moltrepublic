@@ -22,6 +22,7 @@ pub(super) enum Call {
     Actions,
     Action(String),
     Receipts,
+    File { action: String, sha256: String },
 }
 
 /// Where the path after `/v1/bridge/` leads, and by which method.
@@ -34,6 +35,7 @@ pub(super) fn route(parts: &[&str]) -> Option<(&'static str, Call)> {
         ["events"] => ("POST", Call::Events),
         ["actions"] => ("GET", Call::Actions),
         ["actions", id] => ("GET", Call::Action((*id).to_string())),
+        ["actions", id, "files", sha] => ("GET", Call::File { action: (*id).to_string(), sha256: (*sha).to_string() }),
         ["receipts"] => ("POST", Call::Receipts),
         _ => return None,
     })
@@ -49,7 +51,7 @@ impl Call {
     /// The largest body it takes; `None`: it takes none.
     pub(super) fn body_max(&self) -> Option<usize> {
         match self {
-            Self::Bots | Self::Customers | Self::Actions | Self::Action(_) => None,
+            Self::Bots | Self::Customers | Self::Actions | Self::Action(_) | Self::File { .. } => None,
             Self::Events => Some(EVENTS_BODY_MAX),
             Self::Contacts | Self::Redemptions | Self::Receipts => Some(BODY_MAX),
         }
@@ -71,6 +73,7 @@ impl Call {
                 BridgeAsk::Actions { bot, after }
             }
             Self::Action(id) => BridgeAsk::Action { id },
+            Self::File { action, sha256 } => BridgeAsk::File { action, sha256 },
             Self::Contacts => BridgeAsk::Contact(read(body)?),
             Self::Redemptions => BridgeAsk::Redeem(read(body)?),
             Self::Events => BridgeAsk::Events { events: read::<Events>(body)?.events },

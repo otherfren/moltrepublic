@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The files of a customer's messages and of the replies to them.
+
+use molt_core::consulate::client::{ExternalAnswer, ExternalAsk, ExternalCode as Code, ExternalError};
+use molt_core::consulate::door::{BridgeAsk, EventResult as E};
+use molt_core::ext_store::{ExtFile, EXT_FILES_CAP};
+
+use super::super::files::{bytes, file};
+use super::bridge::Bridge;
+use super::*;
+use crate::consulate::files::{Beside, Slot};
+
+impl Town {
+    fn with_files() -> (Self, Bridge, ConsulateKey) {
+        let (mut t, b) = Self::served();
+        for n in ABC {
+            t.w.declare(n, &[EXT_FILES_CAP]);
+        }
+        let key = ConsulateKey::parse(&t.w.key.to_text()).expect("a key");
+        (t, b, key)
+    }
+
+    fn bring(&mut self, key: &ConsulateKey, name: &str, b: &[u8]) -> Result<ExternalAnswer, ExternalError> {
+        self.meet();
+        self.w.bring_as(key, name, b)
+    }
+
+    /// `name` gets every file it waits for.
+    fn hand(&mut self, name: &str, b: &[u8]) {
+        let now = self.w.st(name).ext_clock();
+        let o = self.open(name);
+        let book = o.files.as_mut().expect("its files");
+        for want in book.wanted() {
+            assert_eq!(want.id.sha256, file("", b).sha256);
+            let mut part = book.blobs.resume(&want.name, &want.id.sha256, want.id.size).expect("begin");
+            part.put(0, b).expect("put");
+            part.finish().expect("whole");
+            let roots = book.landed(&want.id, 1, true, now);
+            o.touched.extend(roots);
+        }
+    }
+
+    fn whole(&mut self, name: &str, id: &str) -> bool {
+        let o = self.open(name);
+        let e = o.shelf.root(&hash_of(id)).expect("held");
+        let whole = e.records().all(|h| o.is_whole(e, &h.rec));
+        whole
+    }
+
+    /// Room for a member's file at every seat.
+    fn staged(&mut self, b: &[u8]) {
+        let size = u64::try_from(b.len()).expect("fits");
+        for n in ABC {
+            let (ticket, blobs) = self.w.st(n).ext_file_begin::<Bots>(BOT, true, size).expect("room");
+            let mut w = blobs.stage(size).expect("stage");
+            w.push(b).expect("push");
+            let blob = w.finish().expect("whole");
+            self.w.st(n).ext_file_staged::<Bots>(ticket, Some(blob)).expect("kept");
+        }
+    }
+}
+
+fn with(b: &Bridge, m: u32, files: Vec<ExtFile>) -> Event {
+    Event { files, ..b.event(1, 1, m, "see") }
+}
+
+/// An event waits at the door for its file, the later ones behind it; once
+/// taken in it is one at every seat, and no seat answers it before it has the
+/// file.
+#[test]
+fn an_event_needs_its_file_first() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = bytes(1_000, 1);
+    let e = with(&b, 1, vec![file("x.txt", &data)]);
+    let both = || vec![e.clone(), b.event(1, 1, 2, "later")];
+    assert_eq!(b.events(t.st("a"), both()), Ok(vec![E::FileMissing, E::AfterEarlier]));
+    t.bring(&key, "a", &data).expect("a bridge brings it");
+    assert_eq!(b.events(t.st("a"), both()), Ok(vec![E::Stored, E::Stored]));
+    t.run(5);
+    assert_eq!(b.events(t.st("b"), vec![e.clone()]), Ok(vec![E::Duplicate]), "it needs no file for that");
+
+    assert!(t.whole("a", &e.id()) && !t.whole("b", &e.id()));
+    let on = [(e.id(), None)];
+    let until = t.w.now + DAY;
+    t.w.st("a").bots_answer(&person(1), &on, "yes", until).expect("put up");
+    t.run(5);
+    let vote = t.w.st("a").proposals.values().find(|p| p.payload["op"] == "reply").expect("a card").payload.clone();
+    assert!(t.w.st("a").ext_sign_blocker(&vote).is_none());
+    assert!(matches!(t.w.st("b").ext_sign_blocker(&vote), Some(Why::ContentAwaited)));
+    t.hand("b", &data);
+    t.run(2);
+    assert!(t.whole("b", &e.id()));
+    assert!(t.w.st("b").ext_sign_blocker(&vote).is_none());
+}
+
+/// A file counts for the bridge that brought it, and with the text for the
+/// size of the message.
+#[test]
+fn a_file_counts_for_its_bridge() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = bytes(1_000, 1);
+    let other = ConsulateKey::draw().expect("random");
+    t.w.commit(key_set(&other));
+    t.w.finalize();
+    t.run(5);
+    t.bring(&other, "a", &data).expect("a client's");
+    let e = with(&b, 1, vec![file("x", &data)]);
+    assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::FileMissing]), "it learns nothing of a client's file");
+    let limit = u64::from(molt_core::consulate::settings_of(&t.w.st("a").chain.consulate.group).limits.bytes);
+    let large = ExtFile { size: limit, ..file("x", &data) };
+    assert_eq!(b.events(t.st("a"), vec![with(&b, 1, vec![large])]), Ok(vec![E::TooLarge]));
+    t.bring(&key, "a", &data).expect("the bridge's");
+    t.w.declare("c", &[]);
+    assert_eq!(t.bring(&key, "a", b"more").expect_err("c could not read it").code, Code::FilesUnavailable);
+    assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::FileMissing]));
+    t.w.declare("c", &[EXT_FILES_CAP]);
+    assert_eq!(b.events(t.st("a"), vec![e]), Ok(vec![E::Stored]));
+}
+
+/// The files of a reply go out while its text does.
+#[test]
+fn a_replys_file_goes_out_with_it() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = bytes(1_000, 1);
+    let mut r = t.draft("a", 1, "here");
+    r.files = vec![file("a/b.txt", &data)];
+    r.version = r.derived_version(&t.w.rid());
+    r.sig = t.w.sign("a", &r.signed_bytes(&t.w.rid()));
+    let vote = t.reply(&r, &[], t.w.now + 5 * DAY);
+    assert_eq!(t.put("a", vec![BotRecord::Reply(r.clone())]), Err(NotPut::FileMissing));
+    t.staged(&data);
+    t.put("a", vec![BotRecord::Reply(r.clone())]).expect("put up");
+    t.w.commit(val(ConsulateOp::Reply(vote)));
+    t.live(5);
+    let sha = r.files[0].sha256.clone();
+    let ask = |sha: &str| ExternalAsk::Bridge(BridgeAsk::File { action: r.version.clone(), sha256: sha.into() });
+    let refused = |t: &mut Town, sha: &str| {
+        t.meet();
+        match t.w.call_beside(&key, "a", ask(sha), &Slot::default()) {
+            Ok(ExternalAnswer::Bridge(told)) => told.status,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(refused(&mut t, &sha), 404, "not before its block counts");
+    t.gate();
+    assert_eq!(b.action(t.st("a"), &r.version).expect("an action").files, r.files);
+    t.meet();
+    let (f, got) = t.w.fetch_as(&key, "a", ask(&sha)).expect("the bytes");
+    assert_eq!((f.name.0.as_str(), got), ("b.txt", data));
+    assert_eq!(refused(&mut t, &"ab".repeat(32)), 404);
+
+    // one under way goes on while the seats hear of the beginning, no longer
+    let goes_on = |t: &mut Town| {
+        t.meet();
+        let slot = Slot::default();
+        slot.put(Beside::Again);
+        matches!(t.w.call_beside(&key, "a", ask(&sha), &slot), Ok(ExternalAnswer::File(_)))
+    };
+    t.up("a");
+    b.report(t.st("a"), &r.version, begun(2)).expect("begun");
+    assert_eq!((refused(&mut t, &sha), goes_on(&mut t)), (409, true));
+    t.change(1, CustomerState::Blocked);
+    assert_eq!((refused(&mut t, &sha), goes_on(&mut t)), (409, false));
+}

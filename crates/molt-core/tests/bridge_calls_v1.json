@@ -9,7 +9,9 @@
     "Any call may answer with a word of `any_call`. A refused call has changed nothing, but `op_reused` keeps the second content for the members. A client takes a word it does not know by its status.",
     "`retry_after` is the header Retry-After, in seconds; the body repeats it as `retry_after_seconds`.",
     "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
-    "Files are not in here yet: POST /v1/files and GET /v1/bridge/actions/{id}/files/{sha256} follow docs/16_external_files.md."
+    "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
+    "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
+    "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file."
   ],
   "any_call": [
     "invalid_key",
@@ -423,7 +425,7 @@
                 "stop": null
               },
               {
-                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "action": "5656565656565656565656565656565656565656565656565656565656565656",
                 "answers": [],
                 "customer": "cc21c8124e299356",
                 "state": "waiting",
@@ -432,7 +434,7 @@
                 }
               },
               {
-                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "action": "5757575757575757575757575757575757575757575757575757575757575757",
                 "answers": [
                   "m:17"
                 ],
@@ -443,7 +445,7 @@
                 }
               },
               {
-                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "action": "5858585858585858585858585858585858585858585858585858585858585858",
                 "answers": [
                   "m:17"
                 ],
@@ -961,7 +963,10 @@
             "answers": [
               "m:17"
             ],
-            "begun": null,
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -974,17 +979,20 @@
               }
             ],
             "gen": 1,
-            "next": null,
-            "parts": null,
+            "next": 0,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
             "results": {},
-            "state": "waiting",
+            "state": "begun",
             "stop": {
               "why": "generation_over"
             },
             "text": null,
             "until": 1798300000
           },
-          "name": "the customer was blocked, ended or came back",
+          "name": "begun, and the customer was blocked, ended or came back",
           "status": 200
         },
         {
@@ -993,7 +1001,10 @@
             "answers": [
               "m:17"
             ],
-            "begun": null,
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
             "bot": "00000000000000b1",
             "contradicted": false,
             "customer": "cc21c8124e299356",
@@ -1006,10 +1017,13 @@
               }
             ],
             "gen": 1,
-            "next": null,
-            "parts": null,
+            "next": 0,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
             "results": {},
-            "state": "waiting",
+            "state": "begun",
             "stop": {
               "why": "waits"
             },
