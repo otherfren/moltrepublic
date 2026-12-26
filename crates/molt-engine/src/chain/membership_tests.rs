@@ -1999,7 +1999,7 @@ fn a_restore_held_on_a_claim_the_peer_since_lowered_is_signed() {
 
 /// The `MembershipProposed` frame of a v2 card for dora, as petra (the
 /// coordinator) sends it, and the change it registers.
-pub(super) fn dora_card_frame(b: &Builder, id: u64) -> (molt_core::WorkspaceEvent, ChainChange) {
+pub(crate) fn dora_card_frame(b: &Builder, id: u64) -> (molt_core::WorkspaceEvent, ChainChange) {
     let npk = "dd".repeat(32);
     let consent = consent_v2_for(b, "dora", &npk, &[], 0, &"cc".repeat(32));
     let frame = molt_core::WorkspaceEvent::MembershipProposed {

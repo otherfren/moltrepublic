@@ -379,3 +379,37 @@ fn a_disk_that_fills_up_ends_the_upload_only() {
     w.submit_files("a", "one", &[("x", &b)]);
     assert_eq!(BOOK, Book::Consulate);
 }
+
+/// Once records with files are here, a device that cannot read them takes no
+/// seat.
+#[test]
+fn a_restore_onto_a_build_without_files_is_not_welcomed() {
+    use molt_core::chain::{BLOCK_V2_CAP, CONSULATE_CAP};
+    for (live, capable) in [(false, false), (true, false), (true, true)] {
+        let mut w = World::with_files(&["petra", "walter", "dora"]);
+        if live {
+            w.submit_files("petra", "one", &[("x", b"x")]);
+        }
+        let (_, change) = crate::chain::membership_tests::dora_card_frame(&w.b, 8);
+        let mut caps = vec![BLOCK_V2_CAP.to_string(), CONSULATE_CAP.to_string()];
+        caps.extend(capable.then(|| EXT_FILES_CAP.to_string()));
+        let block = w.b.commit(change.clone(), &["petra", "walter"]);
+        let rt = w._rt.handle().clone();
+        let _guard = rt.enter();
+        let coord = w.st("petra");
+        let run = crate::chain::PendingRecovery {
+            key_package: "beef".to_string(),
+            reply: String::new(),
+            card: change,
+            ticket: "t".to_string(),
+            sealed: None,
+            held_since: None,
+            started: 0,
+        };
+        coord.recovery.pending.insert("dora".to_string(), run);
+        coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps));
+        coord.receive_block(block);
+        let refused = coord.session.notice == "restore-unwelcomed:dora";
+        assert_eq!(refused, live && !capable, "{live} {capable} {}", coord.session.notice);
+    }
+}
