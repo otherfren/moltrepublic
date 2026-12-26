@@ -1083,7 +1083,7 @@ fn a_reply_begun_twice_stops() {
 }
 
 /// What a machine of a branch that went said settles nothing: the present
-/// one's word on the same is kept.
+/// one's word on the same is kept and contradicts nothing.
 #[test]
 fn a_displaced_machines_word_is_no_duplicate() {
     let (mut t, b) = Town::served();
@@ -1099,7 +1099,7 @@ fn a_displaced_machines_word_is_no_duplicate() {
     let other = Bridge { machine, ..Bridge::of(&t) };
     let e = b.event(1, 1, 1, "one");
     let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
-    assert_eq!(other.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    assert_eq!(other.report(t.st("a"), &id, Step::Refused { part: 0, reason: x("no") }), Ok(ReportResult::Stored));
     assert_eq!(other.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
     assert_eq!(other.contact(t.st("a"), c.clone()), Ok(ContactResult::Stored));
     t.live(3);
