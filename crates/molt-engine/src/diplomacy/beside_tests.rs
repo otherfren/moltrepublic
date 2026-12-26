@@ -842,3 +842,23 @@ fn a_logo_is_bound_to_its_card() {
     assert_eq!(judge(a.seat(), &l2), Verdict::Wait, "that card is over");
     assert!((0..3).all(|i| shown(&a.d.seats[i].0, &p.peer).as_ref() == Some(&good)));
 }
+
+/// An image that another one replaces gives its room back.
+#[test]
+fn a_replaced_image_gives_its_place_back() {
+    use molt_daokey::seal::Enclosure;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    declare(&mut a, true);
+    let st = a.seat();
+    let mut tickets = Vec::new();
+    while let Ok((ticket, _)) = st.ext_file_begin::<Diplomacy>(&p.peer, false, 100) {
+        tickets.push(ticket);
+    }
+    let _disk = st.dip.post.beside.staging(&p.peer, *tickets.last().expect("one"));
+    let e = Enclosure::Logo(picture(8, image::ImageFormat::Png)).encode().expect("fits");
+    st.cmd_net_dip_mail(&p.peer, &molt_core::vault::SecretBytes(e.to_vec()), None).expect("taken");
+    assert!(st.ext_file_begin::<Diplomacy>(&p.peer, false, 100).is_ok());
+}

@@ -131,6 +131,14 @@ impl Beside {
     pub(super) fn release(&mut self, peer: &str) {
         self.loads.remove(peer);
     }
+
+    /// The disk still works on an image of `peer`, under `ticket`.
+    pub(super) fn staging(&mut self, peer: &str, ticket: u64) -> oneshot::Sender<std::io::Result<StagedBlob>> {
+        let (say, hear) = oneshot::channel();
+        let image = Image { bytes: std::sync::Arc::default(), sha256: "one".into(), step: Step::Staging(ticket, hear) };
+        self.images.insert(peer.to_string(), image);
+        say
+    }
 }
 
 /// Pieces of one file, `first` to `last`, to send.
@@ -683,7 +691,11 @@ impl State {
         if held.is_some_and(|l| l.file.sha256 == sha256) || comes.is_some_and(|i| i.sha256 == sha256) {
             return;
         }
-        self.dip.post.beside.images.insert(c.peer.clone(), Image { bytes: std::sync::Arc::new(bytes), sha256, step: Step::Waits });
+        let image = Image { bytes: std::sync::Arc::new(bytes), sha256, step: Step::Waits };
+        let old = self.dip.post.beside.images.insert(c.peer.clone(), image);
+        if let Some(Step::Staging(ticket, _) | Step::Keeping(ticket, _)) = old.map(|i| i.step) {
+            drop(self.ext_file_staged::<Diplomacy>(ticket, None));
+        }
         self.dip_take_logo(&c.peer);
     }
 

@@ -1,6 +1,6 @@
 # Files in Consulate and Diplomacy, and the DAO logo
 
-**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F3 are built ("As built" at the end); F4 to F6 are not.** Open entries "Files" of
+**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F4 are built ("As built" at the end); F5 and F6 are not.** Open entries "Files" of
 [Consulate](11_consulate_remainder.md) and "Files", "logo" of
 [Diplomacy](12_diplomacy_remainder.md).
 
@@ -109,8 +109,8 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   give an agent no right. Written and sent only while every seat declares `molt-ext-files-v1`.
 - **The newest wins by what the partner signed, never by arrival.** Neither envelope is signed, the card is: abilities go
   by the card's number (its time), then the time they name themselves, then their bytes; one that names a time
-  more than 10 minutes ahead of ours, or a card we do not have, is refused and not kept, so the next one gets through; a logo stands only while the newest card names
-  its hash.
+  more than 10 minutes ahead of ours is refused and not kept, so the next one gets through; one about a card we do not
+  have yet waits for it in memory; a logo stands only while the newest card names its hash.
 - **The logo's bytes are a file** of its record and travel like one: in the record 200 KB would not fit. Its keys come from the
   digest of the partner's card, so every seat makes the same.
 - **Going back to v0.2.1.** That build reads the index in one go, starts an empty store at the first record it does
