@@ -318,7 +318,9 @@ released like a message (1.4).
 - **Records nobody gives.** The first catch-up asks for each three times, or five if
   nothing of it is here, and counts it as settled from then on. One turned away for want
   of room is asked for once more first. A seat counts by its last list, so what is new
-  in it is asked for too. Of all that is still
+  in it is waited for too, but only in the first hour: what a seat adds to its list
+  later is asked for and holds nothing up, or a catch-up beside steady writers might
+  never end. Of all that is still
   asked for, the one asked longest ago comes first. The Consulate's store does the
   same.
 - **What a seat cannot know is `unknown`.** It lacks its share of the key the partner
