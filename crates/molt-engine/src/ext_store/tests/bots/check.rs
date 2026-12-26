@@ -193,6 +193,48 @@ fn talk_stays_shut_after_the_words_went() {
     }
 }
 
+/// A backup brings no checks: the votes there were on a customer stay shut, and
+/// what is said of a message waits until its text passed anew.
+#[test]
+fn a_missing_file_opens_no_talk_of_a_customer() {
+    let (mut t, b) = Town::checked();
+    let set = |t: &Town, rev: u32| val(ConsulateOp::CustomerSet(CustomerSet { rev, ..t.set(1) }));
+    let vote = set(&t, 2);
+    t.w.card("a", 900, &vote);
+    let ids = [t.wrote(&b, 1, MARK), t.wrote(&b, 2, "hello")];
+    let threads = ids.clone().map(|request| {
+        let Ok(Told::TaskChat { channel }) = t.w.st("a").ask(Caller::Seat, Command::ConsulateThread { request }) else { panic!("a thread") };
+        channel.channel
+    });
+    t.judge(CheckResult::Rejected);
+    let gone = discard(&t.w, &ids[0]);
+    t.w.commit(gone);
+    t.live(3);
+    let patch = |id: u64| ChannelRef::Patch { id: ProposalId(id) };
+    let kept = |t: &mut Town, c: &ChannelRef| t.w.st("a").channel_kept_from_agents(c);
+
+    // the votes on customers alone tell that there was one
+    let st = t.w.st("a");
+    let all = st.chain.consulate.group.clone();
+    st.chain.consulate.group.retain(|(_, p)| p["op"] != "key_set");
+    st.check_adopt(Ok(None));
+    st.chain.consulate.group = all;
+    assert!(t.w.st("a").check.file.kept.lost_any);
+    assert!(kept(&mut t, &patch(900)) && kept(&mut t, &threads[1]));
+    t.judge(CheckResult::Ok);
+    assert!(!kept(&mut t, &threads[1]), "its text passed");
+    t.live(3);
+    t.w.check_beat("a");
+    assert!(kept(&mut t, &patch(900)), "nobody knows what it quotes");
+    t.skip(40 * DAY);
+    t.run(125);
+    assert!(t.life("a", &ids[0]).is_none(), "it is gone");
+    assert!(kept(&mut t, &threads[0]) && kept(&mut t, &patch(900)));
+    let later = set(&t, 3);
+    t.w.card("a", 901, &later);
+    assert!(!kept(&mut t, &patch(901)), "a later one quotes none of it");
+}
+
 /// The thread of a message and the discussion of a vote to discard it are read
 /// once its text passed, by an agent as in the window, and go with it.
 #[test]
