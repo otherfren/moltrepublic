@@ -54,6 +54,7 @@ impl Bridge {
             reply_to: None,
             text: Some(x(text)),
             omitted: None,
+            omitted_why: None,
             files: vec![],
         }
     }

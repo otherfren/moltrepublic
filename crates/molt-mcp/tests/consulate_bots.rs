@@ -115,6 +115,7 @@ async fn a_customer_is_let_in_and_answered() {
         reply_to: None,
         text: Some(ExtText("a question".into())),
         omitted: None,
+        omitted_why: None,
         files: Vec::new(),
     };
     let sent = json!({ "events": [bridge.signed(one.clone())] });

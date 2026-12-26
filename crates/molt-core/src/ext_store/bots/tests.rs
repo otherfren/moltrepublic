@@ -45,6 +45,7 @@ fn event(provider_event: &str, text: &str) -> EventRecord {
         reply_to: None,
         text: Some(x(text)),
         omitted: None,
+        omitted_why: None,
         files: vec![],
     };
     EventRecord { digest: event.digest(RID), event: by_machine(event) }

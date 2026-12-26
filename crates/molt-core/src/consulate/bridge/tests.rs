@@ -57,6 +57,7 @@ pub(super) fn message() -> Event {
         reply_to: None,
         text: Some(t("Grüße")),
         omitted: None,
+        omitted_why: None,
         files: vec![],
     }
 }
@@ -78,6 +79,11 @@ pub(super) fn edit() -> Event {
 
 fn answered() -> Event {
     Event { provider_event: "m:18".into(), reply_to: Some(Target::Event { event: message().id() }), ..message() }
+}
+
+/// A caption whose file was too large to bring.
+pub(super) fn caption() -> Event {
+    Event { provider_event: "m:19".into(), omitted: Some("document".into()), omitted_why: Some("too_large".into()), ..message() }
 }
 
 pub(super) fn reports() -> Vec<Report> {
@@ -118,7 +124,7 @@ fn made() -> Value {
     for c in [contact(Some("zoe_example"), true), contact(None, false)] {
         signed.push(entry("contact", val(serde_json::to_value(&c)), c.signed_bytes(RID), json!({})));
     }
-    for e in [message(), answered(), edit()] {
+    for e in [message(), answered(), edit(), caption()] {
         let more = json!({ "event_id": e.id(), "event_digest": e.digest(RID) });
         signed.push(entry("event", val(serde_json::to_value(&e)), e.signed_bytes(RID), more));
     }
@@ -143,6 +149,7 @@ fn made() -> Value {
             "code_hash": code_hash(&CODE),
         },
         "omitted_words": OMITTED,
+        "omitted_why_words": OMITTED_WHY,
         "signed": signed,
     })
 }
@@ -161,7 +168,7 @@ fn the_vectors_pass_their_own_checks() {
     assert_eq!(redemption().code_hash(), Some(code_hash(&CODE)));
     contact(Some("zoe_example"), true).check("telegram").expect("contact");
     contact(None, false).check("telegram").expect("contact");
-    for e in [message(), answered(), edit()] {
+    for e in [message(), answered(), edit(), caption()] {
         e.check("telegram").expect("event");
     }
     for r in reports() {
@@ -205,9 +212,25 @@ fn no_field_stays_unsigned() {
     each(&contact(Some("zoe_example"), true), Contact::signed_bytes);
     each(&edit(), Event::signed_bytes);
     each(&answered(), Event::signed_bytes);
+    each(&caption(), Event::signed_bytes);
     reports().iter().for_each(|r| each(r, Report::signed_bytes));
     let kinds: std::collections::BTreeSet<_> = reports().iter().map(|r| r.signed_bytes(RID)).collect();
     assert_eq!(kinds.len(), 8);
+}
+
+/// The why is added at the end, and only where there is one: every other event
+/// keeps its bytes and its JSON.
+#[test]
+fn only_an_event_with_a_why_has_more_bytes() {
+    let without = Event { omitted_why: None, ..caption() };
+    let mut want = without.signed_bytes(RID);
+    put_all(&mut want, &["omitted_why", "too_large"]);
+    assert_eq!(caption().signed_bytes(RID), want);
+    let digests: std::collections::BTreeSet<_> = OMITTED_WHY.map(|w| Event { omitted_why: Some(w.into()), ..caption() }.digest(RID)).into_iter().chain([without.digest(RID)]).collect();
+    assert_eq!(digests.len(), 4, "each is another content");
+    let v = serde_json::to_value(&without).expect("json");
+    assert!(v.get("omitted_why").is_none());
+    assert_eq!(serde_json::from_value::<Event>(v).expect("read"), without);
 }
 
 #[test]
@@ -224,6 +247,9 @@ fn a_bad_record_is_refused() {
         Event { text: Some(t(&"a".repeat(TEXT_MAX + 1))), ..e.clone() },
         Event { text: None, ..e.clone() },
         Event { omitted: Some("a cat".into()), ..e.clone() },
+        Event { omitted_why: Some("lost".into()), ..caption() },
+        Event { omitted_why: Some(String::new()), ..caption() },
+        Event { omitted: None, ..caption() },
         Event { edits: Some(e.id()), ..e.clone() },
         Event { edits: None, ..edit() },
         Event { gen: 1, ..edit() },

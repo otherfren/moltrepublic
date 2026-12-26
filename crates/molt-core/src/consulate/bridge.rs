@@ -18,6 +18,7 @@
 //! event      = L("molt-bridge-event-v1") L(rid) L(bot) L(customer) L(context id) L(le32 gen) L(provider event)
 //!              L(le64 at) L(edits or "") L(target) L(names or "") L(text or "") L(omitted or "")
 //!              L(le32 files) files * (L(name) L(mime) L(le64 size) L(sha256))
+//!              and only where it says why: L("omitted_why") L(omitted_why)
 //! report     = L("molt-bridge-report-v1") L(rid) L(bot) L(action) L(le64 at) L(step) body
 //!     body of 1 begun      = L(le32 parts) parts * L(digest)
 //!     body of 2 accepted   = L(le32 part) L(reference)
@@ -62,6 +63,9 @@ pub const OMITTED: [&str; 24] = [
     "live_photo", "location", "other", "paid_media", "photo", "poll", "rich_message", "sticker", "story", "venue", "video",
     "video_note", "voice", "widget",
 ];
+/// Why the bridge left it out: over a limit, not at the messenger any more,
+/// not taken by the messenger or the DAO.
+pub const OMITTED_WHY: [&str; 3] = ["too_large", "gone", "refused"];
 /// The most files of an event.
 pub const FILES_MAX: usize = 8;
 /// The most parts of a reply: a seat's mark names the beginning and each
@@ -204,6 +208,9 @@ pub struct Event {
     pub text: Option<ExtText>,
     /// What the bridge could not take along, of [`OMITTED`].
     pub omitted: Option<String>,
+    /// Why, of [`OMITTED_WHY`]; the bridge's word, only beside `omitted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_why: Option<String>,
     /// The files.
     pub files: Vec<ExtFile>,
 }
@@ -391,6 +398,9 @@ impl Event {
         if self.omitted.as_ref().is_some_and(|o| !OMITTED.contains(&o.as_str())) {
             return Err("omitted: unknown word".to_string());
         }
+        if self.omitted_why.as_ref().is_some_and(|w| self.omitted.is_none() || !OMITTED_WHY.contains(&w.as_str())) {
+            return Err("omitted_why: unknown word, or nothing omitted".to_string());
+        }
         if self.files.len() > FILES_MAX {
             return Err(format!("files: at most {FILES_MAX}"));
         }
@@ -440,6 +450,10 @@ impl Event {
             put_all(&mut out, &[&f.name.0, &f.mime.0]);
             put_u64(&mut out, f.size);
             put_bytes(&mut out, f.sha256.as_bytes());
+        }
+        // by its name: what else may stand here one day has another
+        if let Some(why) = &self.omitted_why {
+            put_all(&mut out, &["omitted_why", why]);
         }
         out
     }

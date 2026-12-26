@@ -155,6 +155,9 @@ pub struct EventContent {
     /// The kind of what the bridge could not take along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted: Option<String>,
+    /// Why, as far as the bridge says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_why: Option<String>,
     /// How it stands with the check, which knows it by its digest.
     #[serde(flatten)]
     pub checked: Checked,

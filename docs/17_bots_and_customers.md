@@ -79,7 +79,9 @@ group pick entries by `op` and pass over the new ones. Without the feature no bl
   requests, the replies that have not reached their end (`next_pushed_out` names the one at risk).
 - **A build before this one** cannot open the folder of a DAO with the feature (storage version 11).
 
-`omitted` is one of the 24 words of `OMITTED`: the kinds the Telegram parser knows, and `other`. A chat id of Telegram is a plain
+`omitted` is one of the 24 words of `OMITTED`: the kinds the Telegram parser knows, and `other`. It may stand beside a text: a caption
+whose file could not be brought. `omitted_why` (`too_large`, `gone`, `refused`) says why, only beside `omitted`; it is the bridge's word, signed and in the
+digest only where it stands, so an event without it keeps its bytes. Members and agents see both also while the text is withheld. A chat id of Telegram is a plain
 decimal; another spelling would be another context. For Telegram the shape check also holds `edits` against the provider
 event id.
 

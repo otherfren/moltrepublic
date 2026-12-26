@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 
-use super::tests::{contact, edit, message, redemption, reports, t, BOT, MACHINE, RID, SECRET};
+use super::tests::{caption, contact, edit, message, redemption, reports, t, BOT, MACHINE, RID, SECRET};
 use super::*;
 use crate::consulate::bots::{BotState, CustomerState};
 use crate::consulate::client::{ExternalCode, ExternalError};
@@ -195,7 +195,7 @@ fn calls() -> Vec<Value> {
             "POST",
             "/v1/bridge/events",
             "",
-            json!([{ "events": [signed(message())] }, { "events": [signed(message()), signed(edit())] }]),
+            json!([{ "events": [signed(message())] }, { "events": [signed(message()), signed(edit())] }, { "events": [signed(caption())] }]),
             vec![("every result there is, one for each event in its order", BridgeAnswer::Events(events.to_vec()))],
             &["not_your_bot", "machine", "malformed"],
         ),
@@ -295,6 +295,7 @@ fn made() -> Value {
             "`retry_after` is the header Retry-After, in seconds; the body repeats it as `retry_after_seconds`.",
             "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
             "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
+            "A caption whose file could not be brought goes with its text, `omitted` (the kind left out) and `omitted_why`. The why stands only beside `omitted`, and enters the signed bytes and the digest only where it stands.",
             "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
             "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
             "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing.",

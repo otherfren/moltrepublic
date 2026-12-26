@@ -258,6 +258,7 @@ impl Town {
             reply_to: None,
             text: Some(x(text)),
             omitted: None,
+            omitted_why: None,
             files: vec![],
         };
         EventRecord { digest: event.digest(&self.w.rid()), event: self.by(machine, event) }

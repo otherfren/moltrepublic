@@ -228,7 +228,7 @@ impl State {
             } else {
                 None
             };
-            let content = EventContent { digest: cut.digest.clone(), omitted: said.omitted.clone(), checked, external };
+            let content = EventContent { digest: cut.digest.clone(), omitted: said.omitted.clone(), omitted_why: said.omitted_why.clone(), checked, external };
             let view = out.get_or_insert_with(|| EventView {
                 event: id.to_string(),
                 gen: said.gen,

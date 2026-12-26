@@ -10,6 +10,7 @@
     "`retry_after` is the header Retry-After, in seconds; the body repeats it as `retry_after_seconds`.",
     "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
     "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
+    "A caption whose file could not be brought goes with its text, `omitted` (the kind left out) and `omitted_why`. The why stands only beside `omitted`, and enters the signed bytes and the digest only where it stands.",
     "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
     "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
     "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing.",
@@ -407,6 +408,28 @@
                 "text": null
               },
               "sig": "5181950dd4b42b774f3773ad353e2703abd6f70d9c4b8ed3dd74488b0cea8877c639696aa9059615ea5dc2a7a5a3c5b70f545f6e902f2300438cd20159f20d0d"
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+              "said": {
+                "at": 1798200000,
+                "bot": "00000000000000b1",
+                "context_id": "de1d9cea6ec393258105a66d65ce7fc0115a6a655e72fe48af9be2c4b1383048",
+                "customer": "cc21c8124e299356",
+                "edits": null,
+                "files": [],
+                "gen": 1,
+                "omitted": "document",
+                "omitted_why": "too_large",
+                "provider_event": "m:19",
+                "reply_to": null,
+                "text": "Grüße"
+              },
+              "sig": "63e6858da7434daa17e4d86ffb5e8d8a514061908011eae6110c073a30e7c290f6e3c178a752110f180d43f228748a7b87d98ce73e3a7dc423ab4a9779758c06"
             }
           ]
         }
