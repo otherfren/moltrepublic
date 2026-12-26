@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Files of requests, answers and messages on screen
+//! Files of requests, answers, messages and replies on screen
 //! (`docs_archive/consulate/external_files.md`): their lines, and what a
 //! preview may show. Pure; the wiring is `actions/ext_files.rs`.
 
@@ -40,7 +40,11 @@ pub(crate) struct FileKey {
 
 impl FileKey {
     fn text(&self) -> String {
-        let store = if self.store == Book::Consulate { "c" } else { "d" };
+        let store = match self.store {
+            Book::Consulate => "c",
+            Book::Diplomacy => "d",
+            Book::Bots => "b",
+        };
         let or = |o: &Option<String>| o.clone().unwrap_or_default();
         [store, &self.id, &or(&self.version), &self.sha256, &or(&self.check_id)].join("|")
     }
@@ -50,7 +54,12 @@ impl FileKey {
         let [store, id, version, sha256, check_id] = p.as_slice() else { return None };
         let part = |s: &str| (!s.is_empty()).then(|| s.to_string());
         Some(Self {
-            store: if *store == "c" { Book::Consulate } else { Book::Diplomacy },
+            store: match *store {
+                "c" => Book::Consulate,
+                "d" => Book::Diplomacy,
+                "b" => Book::Bots,
+                _ => return None,
+            },
             id: part(id)?,
             version: part(version),
             sha256: part(sha256)?,

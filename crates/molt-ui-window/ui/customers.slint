@@ -4,8 +4,9 @@
 // conversation with each. Names, texts and files of a customer are from
 // outside: plain text, marked as such, never markup or a link.
 
-import { Theme, Strings, Customers, CustomerRow, CustomerEntry, CustomerBody, CustomerWord, Consulate } from "theme.slint";
+import { Theme, Strings, Customers, CustomerRow, CustomerEntry, CustomerBody, CustomerWord, Consulate, ExtFiles } from "theme.slint";
 import { AppButton, AppField, AppArea, AppCheck, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
+import { FileList, AttachList } from "files.slint";
 import { PagerRow, HiddenNote, ProposalCard } from "parts.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
 import { Tone, Kept, EmptyView, Labeled } from "communication.slint";
@@ -156,16 +157,7 @@ component BodyView inherits VerticalLayout {
     if root.b.head != "": Cell { text: root.b.head; font-weight: 700; }
     if root.b.text != "": Said { text: root.b.text; }
     if root.b.omitted != "": Said { text: root.b.omitted; color: Theme.dim; font-italic: true; }
-    for f in root.b.files: HorizontalLayout {
-        spacing: 6px;
-        Text { text: "📎"; font-family: "Twemoji Mozilla"; font-size: Theme.fs-cap; }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 4px;
-            Said { text: f.line; font-size: Theme.fs-cap; }
-            if f.word.id != "": Asks { word: f.word; }
-        }
-    }
+    if root.b.files.length > 0: FileList { files: root.b.files; }
     if root.b.hidden: HiddenNote { }
     if root.b.check != "": Said {
         text: root.b.check;
@@ -188,9 +180,9 @@ component BodyView inherits VerticalLayout {
 component Entry inherits HorizontalLayout {
     in property <CustomerEntry> e;
     in property <length> room;
-    padding-left: root.e.ours ? root.room * 15% : 0px;
-    padding-right: root.e.ours ? 0px : root.room * 15%;
+    alignment: root.e.ours ? end : start;
     Rectangle {
+        width: root.room * 85%;
         accessible-role: list-item;
         accessible-label: (root.e.ours ? "" : Strings.cs-outside + ", ") + root.e.head + ", " + root.e.state;
         background: root.e.ours ? Theme.accent-soft : Theme.panel-2;
@@ -319,7 +311,7 @@ component Talk inherits VerticalLayout {
                 }
             }
             if Customers.present && Customers.entries.length == 0: VaultNote { text: Strings.bc-no-talk; }
-            for e in Customers.entries: Entry { e: e; room: root.width; }
+            for e in Customers.entries: Entry { e: e; room: root.width - 24px; }
             for p in Customers.cards: ProposalCard {
                 p: p;
                 approve => { if (!Consulate.votes-rest) { root.approve(p.id); } }
@@ -379,7 +371,7 @@ export component CustomerDialogs inherits Rectangle {
             : Customers.form == 3 ? Strings.bc-hold
             : Customers.form == 9 ? Strings.cs-release-btn
             : Customers.form == 10 ? Strings.bc-hold-off : Strings.cm-propose;
-        confirm-enabled: !Customers.busy && !Customers.form-bad && (Customers.form != 1 || Customers.form-text != "");
+        confirm-enabled: !Customers.busy && !Customers.form-bad && (Customers.form != 1 || (ExtFiles.ready && (Customers.form-text != "" || ExtFiles.attached.length > 0)));
         dismissed => { Customers.close-form(); }
         confirmed => { Customers.confirm-form(); }
         if Customers.form <= 2: AppArea {
@@ -390,6 +382,7 @@ export component CustomerDialogs inherits Rectangle {
             init => { self.focus-input(); }
             ctrl-accepted => { modal.confirm-from-field(); }
         }
+        if Customers.form == 1: AttachList { typed: Customers.form-text; }
         if Customers.form == 1 || Customers.form == 3: NumberField {
             label: Customers.form == 1 ? Strings.bc-days : Strings.bc-hold-hours;
             value <=> Customers.form-number;

@@ -13,14 +13,16 @@ use molt_core::consulate::desk::{Answers, BotsView, CustomerItem, CustomerView, 
 use molt_core::consulate::door::Stop;
 use molt_core::ext_store::bots::{DeliveryState, PartResult};
 use molt_core::consulate::{ConsulateRefusal, VoidReason};
-use molt_core::ext_store::{FileState, FileView};
+use molt_core::ext_store::Book;
 use molt_core::MoltError;
 
 use crate::consulate::{check_text, hides, one_line, plain, short};
 use crate::dialog::Dialogs;
+use crate::ext_files::{self, Owner};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::ProposalRowData;
+use crate::ExtFileRow;
 
 /// Rows of one page of the list.
 pub(crate) const ROWS: usize = 50;
@@ -128,14 +130,14 @@ pub(crate) struct About {
 }
 
 /// One content: of a message, or of a reply.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Body {
     pub(crate) text: String,
     /// What the bridge left out.
     pub(crate) omitted: String,
     /// Which of two contents under one id.
     pub(crate) head: String,
-    pub(crate) files: Vec<(String, Word)>,
+    pub(crate) files: Vec<ExtFileRow>,
     pub(crate) hidden: bool,
     pub(crate) check: String,
     pub(crate) unseen: bool,
@@ -145,7 +147,7 @@ pub(crate) struct Body {
 }
 
 /// A message, an edit or a reply in the conversation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Entry {
     pub(crate) id: String,
     pub(crate) ours: bool,
@@ -219,33 +221,9 @@ fn quoting(check_id: Option<&String>) -> Word {
     Word { id: check_id.cloned().unwrap_or_default(), again: false }
 }
 
-pub(crate) fn size(n: u64) -> String {
-    match n {
-        n if n >= 1_000_000 => format!("{:.1} MB", n as f64 / 1e6),
-        n if n >= 1_000 => format!("{:.1} kB", n as f64 / 1e3),
-        n => format!("{n} B"),
-    }
-}
-
-fn file_word(f: &FileView) -> Word {
-    let c = Checked { check: f.check, check_id: f.check_id.clone(), ..Checked::default() };
-    word(&c, "")
-}
-
-fn file_line(l: &Lexicon, f: &FileView) -> String {
-    let name = f.name.as_ref().map(|n| one_line(&n.0)).filter(|n| !n.is_empty()).unwrap_or_else(|| l.bc_file.into());
-    let state = match f.state {
-        FileState::Here => "",
-        FileState::UnderWay => l.bc_file_comes,
-        FileState::NoRoom => l.bc_file_no_room,
-    };
-    let check = f.check.map(|c| check_text(l, Some(c), false, true)).unwrap_or_default();
-    [name, size(f.size), state.into(), check].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
-}
-
-fn body(l: &Lexicon, text: Option<&String>, files: &[FileView]) -> Body {
+fn body(text: Option<&String>, files: Vec<ExtFileRow>) -> Body {
     let text = text.map(String::as_str).unwrap_or_default();
-    Body { text: plain(text), hidden: hides(text), files: files.iter().map(|f| (file_line(l, f), file_word(f))).collect(), ..Body::default() }
+    Body { text: plain(text), hidden: hides(text), files, ..Body::default() }
 }
 
 fn omitted(l: &Lexicon, c: &EventContent) -> String {
@@ -293,7 +271,9 @@ fn event(l: &Lexicon, v: &CustomerView, e: &EventView, answered: bool) -> Entry 
         let (check, unseen) = checked(l, &c.checked);
         let head = if e.contents.len() > 1 { count(l.bc_version_n, n + 1) } else { String::new() };
         let word = word(&c.checked, &c.digest);
-        Body { head, omitted: omitted(l, c), check, unseen, word, digest: c.digest.clone(), ..body(l, said.and_then(|x| x.text.as_ref()), said.map_or(&[], |x| &x.files)) }
+        let theirs = Owner { store: Book::Bots, id: &e.event, version: None, ours: false };
+        let files = said.map(|x| ext_files::rows(l, theirs, &x.files)).unwrap_or_default();
+        Body { head, omitted: omitted(l, c), check, unseen, word, digest: c.digest.clone(), ..body(said.and_then(|x| x.text.as_ref()), files) }
     });
     let (state, tone) = if e.open {
         (l.bc_ev_open, 1)
@@ -373,7 +353,8 @@ fn reply(l: &Lexicon, r: &ReplyView, mail: bool) -> Entry {
         notes.push(if why.is_empty() { line } else { format!("{line}: {why}") });
     }
     let (state, tone) = reply_word(l, r, mail);
-    let text = body(l, r.text.as_ref(), &r.files);
+    let ours = Owner { store: Book::Bots, id: &r.reply, version: None, ours: true };
+    let text = body(r.text.as_ref(), ext_files::rows(l, ours, &r.files));
     let quoted = r.check_id.is_some();
     let check = if quoted { l.bc_quotes.to_string() } else { String::new() };
     Entry {
@@ -505,7 +486,7 @@ impl CustomersUi {
         let Some(v) = &self.one else { return false };
         let l = self.lex();
         let about = self.about(&l, v);
-        let of = |b: &Body| b.word.id == id || b.files.iter().any(|f| f.1.id == id);
+        let of = |b: &Body| b.word.id == id;
         !id.is_empty() && (about.word.id == id || about.notes.iter().any(|n| n.2.id == id) || self.talk(&l, v).iter().any(|e| e.bodies.iter().any(of)))
     }
 

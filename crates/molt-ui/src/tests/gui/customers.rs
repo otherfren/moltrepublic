@@ -11,7 +11,7 @@ fn settle() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
 }
 
-fn screen() -> (AppWindow, Shown) {
+pub(super) fn screen() -> (AppWindow, Shown) {
     backend();
     let ui = AppWindow::new().expect("headless window");
     ui.window().set_size(slint::PhysicalSize::new(1400, 1000));
@@ -78,7 +78,7 @@ fn one_bot_needs_no_filter() {
 }
 
 /// One customer with a question that waits, chosen.
-fn chosen(ui: &AppWindow) -> String {
+pub(super) fn chosen(ui: &AppWindow) -> String {
     let id = customer(1, "").customer;
     let list = || vec![customer(1, "Ann")];
     pane::land(ui, &pane::ask(), landed(list(), None));
@@ -121,7 +121,7 @@ fn a_dialog_is_the_command() {
         } else if form == 7 {
             g.set_form_bytes("2000".into());
         }
-        assert_eq!(format!("{:?}", pane::form_command(&g)), format!("{:?}", Ok::<_, ()>(cmd)));
+        assert_eq!(format!("{:?}", pane::form_command(&ui)), format!("{:?}", Ok::<_, ()>(cmd)));
         g.invoke_close_form();
         assert_eq!((g.get_form(), g.get_form_text().as_str()), (0, ""));
     }
@@ -129,7 +129,7 @@ fn a_dialog_is_the_command() {
         g.invoke_open_form(form, "".into());
         g.set_form_text("said".into());
         g.set_form_number(number.into());
-        assert!(pane::form_command(&g).is_err(), "{form} {number}");
+        assert!(pane::form_command(&ui).is_err(), "{form} {number}");
         g.invoke_close_form();
     }
 }
@@ -144,7 +144,7 @@ fn an_answer_closes_only_what_asked() {
     g.invoke_tick("e1".into(), "d1".into());
     g.invoke_open_form(1, "".into());
     g.set_form_text("said".into());
-    let cmd = pane::form_command(&g).expect("a command");
+    let cmd = pane::form_command(&ui).expect("a command");
     let out = pane::sending(&ui).expect("out");
     assert!(g.get_busy() && pane::sending(&ui).is_none(), "one at a time");
     pane::settled(&ui, &out, &cmd, Err(molt_core::MoltError::BadPayload("no".into())));

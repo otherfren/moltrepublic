@@ -2795,9 +2795,6 @@ export global Strings {
     in property <string> bc-left;
     in property <string> bc-held-until;
     in property <string> bc-pending;
-    in property <string> bc-file;
-    in property <string> bc-file-comes;
-    in property <string> bc-file-no-room;
     in property <string> bc-left-out;
     in property <string> bc-deleted;
     in property <string> bc-why-large;
@@ -3486,17 +3483,12 @@ export struct CustomerWord {
     again: bool, // it can be checked again
 }
 
-export struct CustomerFile {
-    line: string,
-    word: CustomerWord,
-}
-
 // One content of a message or a reply.
 export struct CustomerBody {
     head: string, // which of two, "" = the only one
     text: string,
     omitted: string,
-    files: [CustomerFile],
+    files: [ExtFileRow],
     hidden: bool, // it holds characters not shown
     check: string,
     unseen: bool,

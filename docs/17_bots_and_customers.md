@@ -443,11 +443,11 @@ the co-equality test.
 | | |
 |---|---|
 | Bots | machine, state, how large a message with files may be now; propose bot, machine, name, pause, end; the invitation code shown once |
-| Customers | search, open messages, last message; notes, hold, block, end, back in, limits; the conversation. One reply closes the messages ticked, later arrivals never |
+| Customers | search, open messages, last message; notes, hold, block, end, back in, limits; the conversation. One reply closes the messages ticked, later arrivals never. Files go with a reply, and each is looked at, saved or released on its own |
 | Requests | as today. A customer's message is no row there; "For me" leads to the customers with open messages |
 | Delivery | decided, released, begun, accepted per part, uncertain, with reason. By email "handed to the mail server", never "delivered" |
 
-**Open:** a bot's last contact in the list, replies with files from the window.
+**Open:** a bot's last contact in the list.
 
 Names, usernames and edits are outside text: withheld until the check passed.
 

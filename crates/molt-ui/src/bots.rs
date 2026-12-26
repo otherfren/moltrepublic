@@ -8,7 +8,8 @@ use molt_core::consulate::desk::{BotView, BotsView, InviteView};
 use molt_core::consulate::{KeyText, KeyView, KeysView};
 
 use crate::consulate::{key_label_of, one_line, short};
-use crate::customers::{fill, size};
+use crate::customers::fill;
+use crate::ext_files::size;
 use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;

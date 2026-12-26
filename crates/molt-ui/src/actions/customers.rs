@@ -5,11 +5,12 @@
 use std::cell::RefCell;
 
 use molt_core::consulate::bots::{CustomerLimits, CustomerState};
-use molt_core::ext_store::Book;
+use molt_core::ext_store::{Book, ExtFile};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
 use slint::{ComponentHandle, Model, ModelRc};
 
+use super::ext_files::{self, Draft, Target};
 use super::consulate::{go_chat, now, put_cards, rest_votes};
 use crate::app::Ctx;
 use crate::consulate::{number, thread_key};
@@ -18,7 +19,7 @@ use crate::dialog::Sent;
 use crate::i18n::error_toast;
 use crate::models::{models_eq, patch_nested, sync_rows, sync_strings};
 use crate::surfaces::SurfacesBundle;
-use crate::{AppWindow, CustomerBody, CustomerEntry, CustomerFile, CustomerNote, CustomerRow, CustomerWord, Customers, Strings};
+use crate::{AppWindow, CustomerBody, CustomerEntry, CustomerNote, CustomerRow, CustomerWord, Customers, Strings};
 
 thread_local! {
     static STATE: RefCell<CustomersUi> = RefCell::new(CustomersUi::default());
@@ -95,12 +96,11 @@ fn to_word(w: Word) -> CustomerWord {
 }
 
 fn to_body(old: Option<&CustomerBody>, b: Body, ticked: Option<&String>) -> CustomerBody {
-    let files = b.files.into_iter().map(|(line, word)| CustomerFile { line: line.into(), word: to_word(word) }).collect();
     CustomerBody {
         head: b.head.into(),
         text: b.text.into(),
         omitted: b.omitted.into(),
-        files: patch_nested(old.map(|o| &o.files), files, PartialEq::eq),
+        files: patch_nested(old.map(|o| &o.files), b.files, PartialEq::eq),
         hidden: b.hidden,
         check: b.check.into(),
         unseen: b.unseen,
@@ -191,6 +191,7 @@ fn recheck(ui: &AppWindow) {
     }
 }
 
+const REPLY: i32 = 1;
 const RELEASE: i32 = 9;
 /// Hex digits of a customer's id; a message's has 64.
 const CUSTOMER_ID: usize = 16;
@@ -199,11 +200,27 @@ const DAYS: &str = "7";
 const HOLD_HOURS: &str = "24";
 
 /// Everything the open dialog would send.
-fn draft(g: &Customers<'_>) -> Vec<String> {
+fn draft(ui: &AppWindow) -> Vec<String> {
+    let g = ui.global::<Customers>();
     let fields = [
         g.get_form_text(), g.get_form_number(), g.get_form_open(), g.get_form_bytes(), g.get_form_min(), g.get_form_hour(),
     ];
-    std::iter::once(g.get_form().to_string()).chain(fields.iter().map(ToString::to_string)).collect()
+    std::iter::once(g.get_form().to_string()).chain(fields.iter().map(ToString::to_string)).chain(files(ui).into_iter().map(|f| f.sha256)).collect()
+}
+
+/// What the files of an open reply go with; `None` = the dialog takes none.
+pub(crate) fn file_target(ui: &AppWindow) -> Option<Target> {
+    let g = ui.global::<Customers>();
+    let beside = g.get_form_text().len() as u64;
+    with(|st| {
+        let to = Some(st.about.customer.clone()).filter(|c| g.get_form() == REPLY && !c.is_empty())?;
+        let draft = Draft { workspace: st.workspace.clone(), store: Book::Bots, to, about: String::new() };
+        Some(Target { draft, limit: None, takes: true, beside })
+    })
+}
+
+fn files(ui: &AppWindow) -> Vec<ExtFile> {
+    file_target(ui).map(|t| ext_files::of(&t.draft)).unwrap_or_default()
 }
 
 fn close_form(ui: &AppWindow) {
@@ -215,6 +232,8 @@ fn close_form(ui: &AppWindow) {
     g.set_form(0);
     g.set_form_text("".into());
     g.set_busy(false);
+    ext_files::drop_of(Book::Bots);
+    ext_files::refresh(ui);
 }
 
 /// Open dialog `form` on the chosen customer; `id`: the message or the text.
@@ -229,7 +248,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
         let Some(row) = st.one.as_ref().map(|v| v.row.clone()) else { return false };
         let l = st.lex();
         let (title, body) = match form {
-            1 => (l.bc_reply, if about.answers.is_empty() { l.bc_reply_none.to_string() } else { l.bc_closes.replacen("{}", &about.answers.len().to_string(), 1) }),
+            REPLY => (l.bc_reply, if about.answers.is_empty() { l.bc_reply_none.to_string() } else { l.bc_closes.replacen("{}", &about.answers.len().to_string(), 1) }),
             2 => (l.bc_note, l.bc_note_hint.into()),
             3 => (l.bc_hold, l.bc_hold_body.into()),
             4 => (l.bc_block, l.bc_block_body.into()),
@@ -256,20 +275,25 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
     if ready {
         g.set_form_bad(false);
         g.set_form(form);
+        ext_files::refresh(ui);
         render(ui);
     }
 }
 
 /// The open dialog as a command; `Err`: a field is no number.
-pub(crate) fn form_command(g: &Customers<'_>) -> Result<Command, ()> {
+pub(crate) fn form_command(ui: &AppWindow) -> Result<Command, ()> {
+    let g = ui.global::<Customers>();
     let times = |by: u32| number(&g.get_form_number())?.filter(|n| *n > 0).and_then(|n| n.checked_mul(by)).ok_or(());
     let about = with(|st| st.about.clone());
     let customer = about.customer;
     let state = |state| Command::ConsulateCustomerSet { customer: customer.clone(), state: Some(state), limits: None };
     Ok(match g.get_form() {
-        1 => {
-            let text = Some(g.get_form_text().to_string()).filter(|t| !t.trim().is_empty()).ok_or(())?;
-            Command::ConsulateReply { customer, closes: about.answers, text: Some(text), files: Vec::new(), valid_secs: Some(times(86_400)?) }
+        REPLY => {
+            let (text, files) = (Some(g.get_form_text().to_string()).filter(|t| !t.trim().is_empty()), files(ui));
+            if text.is_none() && files.is_empty() {
+                return Err(());
+            }
+            Command::ConsulateReply { customer, closes: about.answers, text, files, valid_secs: Some(times(86_400)?) }
         }
         2 => Command::ConsulateNote { customer, text: g.get_form_text().to_string() },
         3 => Command::ConsulateHold { customer, secs: times(3_600)? },
@@ -299,12 +323,14 @@ pub(crate) fn form_command(g: &Customers<'_>) -> Result<Command, ()> {
 pub(crate) struct Out {
     workspace: String,
     sent: Sent,
+    /// Whose files went along.
+    files: Option<Draft>,
 }
 
 /// `None` while the last one from here is still out.
 pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
-    let draft = draft(&ui.global::<Customers>());
-    let out = with(|st| Some(Out { workspace: st.workspace.clone(), sent: st.dialogs.send(draft)? }));
+    let (draft, files) = (draft(ui), file_target(ui).map(|t| t.draft));
+    let out = with(|st| Some(Out { files, workspace: st.workspace.clone(), sent: st.dialogs.send(draft)? }));
     render(ui);
     out
 }
@@ -312,12 +338,15 @@ pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
 /// The engine's word: accepted closes the dialog that asked, unless it was
 /// written in since; a refusal keeps it.
 pub(crate) fn settled(ui: &AppWindow, out: &Out, cmd: &Command, res: Result<Reply, MoltError>) {
-    let draft = draft(&ui.global::<Customers>());
+    let draft = draft(ui);
     let (own, here) = with(|st| (st.dialogs.answered(&out.sent, &draft), st.workspace == out.workspace));
     if !here {
         return;
     }
     if let Err(e) = res {
+        if let Some(d) = &out.files {
+            ext_files::refused(ui, d, &e);
+        }
         render(ui);
         ui.invoke_show_toast_error(error_toast(ui, &e));
         return;
@@ -533,7 +562,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         if g.get_form() == 0 {
             return;
         }
-        match form_command(&g) {
+        match form_command(&ui) {
             Ok(cmd) => send(&cx, &ui, cmd),
             Err(()) => g.set_form_bad(true),
         }

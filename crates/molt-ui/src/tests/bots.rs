@@ -41,7 +41,7 @@ fn a_bot_says_what_it_can_take() {
     let mut st = BotsUi { asked: 1, ..BotsUi::default() };
     assert!(st.land(1, views()) && !st.land(1, views()));
     let rows = st.rows();
-    assert_eq!((rows[0].state.as_str(), rows[0].files.as_str(), rows[0].lacks.as_str()), ("Running", "A message with its files: up to 5.0 MB", ""));
+    assert_eq!((rows[0].state.as_str(), rows[0].files.as_str(), rows[0].lacks.as_str()), ("Running", "A message with its files: up to 5 MB", ""));
     assert!(rows[0].bridge.starts_with("5e1f · Bot bridge · "), "{}", rows[0].bridge);
     assert_eq!((rows[0].invites.len(), rows[0].invites[0].to_reveal), (1, true));
     assert_eq!((rows[1].state.as_str(), rows[1].files.as_str()), ("No bridge yet", ""));
@@ -51,7 +51,7 @@ fn a_bot_says_what_it_can_take() {
         k.keys[0].effective.bytes = 65_536;
     }
     let small = &st.rows()[0];
-    assert_eq!((small.files.as_str(), small.raise.as_str()), ("Files hardly fit: only 65.5 kB per message", KEY));
+    assert_eq!((small.files.as_str(), small.raise.as_str()), ("Files hardly fit: only 66 kB per message", KEY));
     if let Some(b) = st.bots.as_mut() {
         b.bots[1].state = BotState::Ended;
     }

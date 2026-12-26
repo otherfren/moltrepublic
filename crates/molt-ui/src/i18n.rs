@@ -2585,9 +2585,6 @@ lexicon! {
     bc_left: "Left the bot", "Hat den Bot verlassen";
     bc_held_until: "Held until {}", "Angehalten bis {}";
     bc_pending: "Being admitted", "Wird aufgenommen";
-    bc_file: "File", "Datei";
-    bc_file_comes: "being fetched", "wird geholt";
-    bc_file_no_room: "no room for it here", "hier kein Platz dafür";
     bc_left_out: "{} not brought along", "{} nicht übernommen";
     bc_deleted: "Deleted by the customer", "Vom Kunden gelöscht";
     bc_why_large: "too large", "zu groß";

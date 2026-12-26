@@ -488,3 +488,68 @@ mod drawn {
         }
     }
 }
+
+/// The bot pays for a reply's files, the engine keeps them for its customer.
+#[test]
+fn a_reply_goes_out_with_its_files() {
+    use crate::actions::customers as cu;
+    let (ui, _shown) = super::customers::screen();
+    xf::wire_local(&ui);
+    xf::enter_workspace(&ui, "w");
+    let (g, x) = (ui.global::<crate::Customers>(), ui.global::<ExtFiles>());
+    let customer = super::customers::chosen(&ui);
+    g.invoke_open_form(2, "".into());
+    assert!(xf::taking(&ui).is_none(), "a note takes none");
+    g.invoke_close_form();
+    g.invoke_open_form(1, "".into());
+    assert!(cu::form_command(&ui).is_err(), "nothing written");
+    match xf::taking(&ui).expect("a reply takes files").command("/tmp/a.png".into()) {
+        Command::ExternalFileAdd { store: Book::Bots, to, .. } => assert_eq!(to, customer),
+        other => panic!("{other:?}"),
+    }
+    let f = file(1, "a.png", 10);
+    attach(&ui, &f);
+    assert_eq!((attached(&ui), x.get_ready()), (vec!["a.png".to_string()], true));
+    let cmd = cu::form_command(&ui).expect("files alone are enough");
+    assert!(matches!(&cmd, Command::ConsulateReply { text: None, files, .. } if *files == vec![f.clone()]), "{cmd:?}");
+    // the engine let go of it: it is attached again, the text stays
+    g.set_form_text("here".into());
+    let out = cu::sending(&ui).expect("out");
+    cu::settled(&ui, &out, &cmd, Err(MoltError::Consulate(molt_core::consulate::ConsulateRefusal::FileMissing)));
+    assert_eq!((g.get_form(), g.get_form_text().as_str(), x.get_gone(), x.get_ready()), (1, "here", true, false));
+    attach(&ui, &f);
+    let out = cu::sending(&ui).expect("out");
+    cu::settled(&ui, &out, &cmd, Ok(Reply::Ack));
+    g.invoke_open_form(1, "".into());
+    assert_eq!(attached(&ui), Vec::<String>::new(), "the next one starts without");
+}
+
+#[test]
+fn a_customers_file_is_found_again_by_its_message() {
+    use super::super::customers::{customer, event, landed, reply, view};
+    use crate::actions::customers as cu;
+    let (ui, _shown) = super::customers::screen();
+    let customer_id = super::customers::chosen(&ui);
+    let mut said = event(1, 10, Some("see this"));
+    said.contents[0].external.as_mut().expect("read").files = vec![seen(1, "a.png", "image/png", Some(CheckState::Rejected))];
+    let mut ours = reply(1, 20, "and this");
+    ours.files = vec![seen(2, "b.png", "image/png", None)];
+    cu::land(&ui, &cu::ask(), landed(vec![customer(1, "Ann")], Some(view(vec![said], vec![ours]))));
+    let entries = ui.global::<crate::Customers>().get_entries();
+    assert_eq!(ui.global::<crate::Customers>().get_selected().as_str(), customer_id);
+    let row = |n: usize| entries.row_data(n).expect("an entry").bodies.row_data(0).expect("a content").files.row_data(0).expect("a file");
+    let (theirs, ours) = (row(0), row(1));
+    assert_eq!((theirs.asks, theirs.unseen, theirs.release, theirs.again), (true, true, true, true));
+    assert_eq!((ours.asks, ours.check.as_str(), ours.save, ours.release), (false, "", true, false));
+    for (row, of, n) in [(&theirs, "e1", 1), (&ours, "r1", 2)] {
+        match xf::save_command(row, std::path::Path::new("/nowhere/a.png")) {
+            Ok(Command::ExternalFileSave { store: Book::Bots, id, version: None, sha256, .. }) => assert_eq!((id.as_str(), sha256), (of, sha(n))),
+            other => panic!("{other:?}"),
+        }
+    }
+    match xf::word(&theirs, true) {
+        Some(Command::CheckRelease { store: Book::Bots, id, beside: None }) => assert_eq!(id, sha(901)),
+        other => panic!("{other:?}"),
+    }
+    assert!(xf::word(&ours, true).is_none());
+}

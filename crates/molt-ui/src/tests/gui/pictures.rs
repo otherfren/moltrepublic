@@ -768,6 +768,24 @@ fn scenes() -> Vec<Scene> {
             settle();
             drawn
         }),
+        ("customers-files", |f| {
+            let drawn = customers(f, true);
+            crate::actions::customers::with(|st| {
+                let v = st.one.as_mut().expect("a customer");
+                v.events[2].contents[0].external.as_mut().expect("read").files = all_states(f).into_iter().skip(1).take(3).collect();
+                v.replies[0].files = all_states(f).into_iter().take(1).collect();
+            });
+            crate::actions::customers::render(&drawn.0);
+            drawn.0.global::<crate::Customers>().set_talk_y(-500.0);
+            settle();
+            drawn
+        }),
+        ("customers-files-reply", |f| {
+            let drawn = customers(f, true);
+            drawn.0.global::<crate::Customers>().invoke_open_form(1, "".into());
+            put_files(&drawn.0);
+            drawn
+        }),
         ("bots-list", bots_view),
         ("bots-files-small", |f| bots_with(f, 65_536)),
         ("bots-dialog-new", |f| bots_dialog(f, 1)),

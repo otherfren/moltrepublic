@@ -135,7 +135,7 @@ fn close_dialogs(ui: &AppWindow) {
     g.set_form(0);
     g.set_release_ask("".into());
     render_dialogs(&g);
-    ext_files::drop_consulate();
+    ext_files::drop_of(Book::Consulate);
     ext_files::refresh(ui);
 }
 
@@ -792,7 +792,7 @@ pub(crate) fn file_target(ui: &AppWindow) -> Option<Target> {
     let beside = [g.get_compose_text(), g.get_compose_json()].iter().map(|t| t.len() as u64).sum();
     with(|st| {
         let (to, limit) = st.file_key(kind, g.get_compose_key())?;
-        let draft = Draft { workspace: st.workspace.clone(), consulate: true, to, about: st.about.clone() };
+        let draft = Draft { workspace: st.workspace.clone(), store: Book::Consulate, to, about: st.about.clone() };
         Some(Target { draft, limit, takes: true, beside })
     })
 }

@@ -24,8 +24,9 @@ const KEPT: Duration = Duration::from_secs(3_600);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Draft {
     pub(crate) workspace: String,
-    pub(crate) consulate: bool,
-    /// The API key or partner: the engine keeps a file for this one alone.
+    pub(crate) store: Book,
+    /// The API key, partner or customer: the engine keeps a file for this one
+    /// alone.
     pub(crate) to: String,
     pub(crate) about: String,
 }
@@ -89,7 +90,7 @@ pub(crate) fn enter_workspace(ui: &AppWindow, workspace: &str) {
 }
 
 fn target(ui: &AppWindow) -> Option<Target> {
-    super::consulate::file_target(ui).or_else(|| super::diplomacy::file_target(ui))
+    super::consulate::file_target(ui).or_else(|| super::diplomacy::file_target(ui)).or_else(|| super::customers::file_target(ui))
 }
 
 /// Shows the files of the draft that is on screen now.
@@ -143,9 +144,9 @@ pub(crate) fn gone_out(ui: &AppWindow, draft: &Draft, files: &[ExtFile]) {
     refresh(ui);
 }
 
-/// The files of the Consulate's dialog do not outlive it.
-pub(crate) fn drop_consulate() {
-    with(|st| st.kept.retain(|d, _| !d.consulate));
+/// The files of `store`'s dialog do not outlive it.
+pub(crate) fn drop_of(store: Book) {
+    with(|st| st.kept.retain(|d, _| d.store != store));
 }
 
 /// The engine no longer has the files of `draft`: they are attached again, what
@@ -166,8 +167,7 @@ pub(crate) struct Taking {
 
 impl Taking {
     pub(crate) fn command(&self, path: String) -> Command {
-        let store = if self.draft.consulate { Book::Consulate } else { Book::Diplomacy };
-        Command::ExternalFileAdd { store, to: self.draft.to.clone(), path, name: None, mime: None }
+        Command::ExternalFileAdd { store: self.draft.store, to: self.draft.to.clone(), path, name: None, mime: None }
     }
 }
 
@@ -350,6 +350,7 @@ fn say(cx: &Ctx, workspace: String, cmd: Command, done: &'static str) {
             }
             ui.global::<crate::Consulate>().invoke_refresh();
             ui.global::<crate::Diplomacy>().invoke_refresh();
+            ui.global::<crate::Customers>().invoke_refresh();
         });
     });
 }

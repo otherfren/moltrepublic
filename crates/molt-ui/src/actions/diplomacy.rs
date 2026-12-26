@@ -796,7 +796,7 @@ pub(crate) fn file_target(ui: &AppWindow) -> Option<Target> {
 }
 
 fn file_draft(workspace: &str, (to, about): (String, String)) -> Draft {
-    Draft { workspace: workspace.to_string(), consulate: false, to, about }
+    Draft { workspace: workspace.to_string(), store: Book::Diplomacy, to, about }
 }
 
 /// Why nothing can go to a recipient the writing dialog offers.
