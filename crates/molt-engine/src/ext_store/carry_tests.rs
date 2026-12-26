@@ -139,7 +139,7 @@ async fn a_removed_file_takes_the_knowledge_of_its_pieces_along() {
     let other = bytes(3 * PIECE_PAYLOAD_LEN, 2);
     assert!(s.book.mailed(&root, 0, vec![sealed(0, &b), sealed(1, &other)], 0));
     s.book.mail_news(1);
-    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 2, 3)], 2)));
+    assert_eq!(s.book.mail_lacks(&root, 501), Some((vec![(0, 2, 3)], 2)));
     // five minutes later the other seats are asked, and the fetch finds a wrong piece
     s.book.mail_news(400);
     let (_relay, url) = common::relay().await;
@@ -148,19 +148,19 @@ async fn a_removed_file_takes_the_knowledge_of_its_pieces_along() {
     let (ask, _asks) = mpsc::channel(64);
     let seen = Shared::default();
     s.book.carry.started(&w, Way::default(), None, seen.clone(), 400);
-    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 2, 3)], 2)), "it has not looked yet");
+    assert_eq!(s.book.mail_lacks(&root, 501), Some((vec![(0, 2, 3)], 2)), "it has not looked yet");
     tokio::time::timeout(WAIT, s.asks(&w, &chan, ask, seen.clone())).await.expect("in time").expect_err("another content");
     look(&seen, |s| s.end = Some(End::Failed));
     let news = s.book.carry.news(401);
     assert_eq!(news, [(w.id.clone(), 0, Some(End::Failed))]);
-    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 0, 3)], 0)), "nothing is here any more");
+    assert_eq!(s.book.mail_lacks(&root, 501), Some((vec![(0, 0, 3)], 0)), "nothing is here any more");
 
     // the mailbox brings another content
     s.book.carry.knows(&w.id, BTreeSet::from([0, 1]));
     assert!(s.book.mailed(&root, 0, (0..3).map(|i| sealed(i, &other)).collect(), 500));
     s.book.mail_news(501);
     assert_eq!(s.book.__held(&w.id), Some(0), "none of it is here");
-    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 0, 3)], 0)));
+    assert_eq!(s.book.mail_lacks(&root, 501), Some((vec![(0, 0, 3)], 0)));
 }
 
 /// Another way made the file whole while the fetch read a wrong piece: only what
