@@ -322,6 +322,15 @@ impl State {
         }
     }
 
+    /// The disk no longer says whose the texts are.
+    #[cfg(test)]
+    pub(crate) fn check_forget_notes(&mut self) {
+        self.check_settle(true);
+        self.check.file.edit(|k| k.held.clear());
+        self.check_save();
+        self.check_settle(true);
+    }
+
     /// Drops what was kept of texts that are gone.
     pub(super) fn check_prune(&mut self) {
         let behind = self.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced) || self.dip.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced);

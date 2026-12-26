@@ -150,6 +150,12 @@ impl crate::State {
         self.bots_hold(customer, (secs > 0).then_some(secs.into()))
     }
 
+    /// [`molt_core::Command::ConsulateNote`].
+    pub(crate) fn cmd_consulate_note(&mut self, customer: &str, text: &str) -> Result<Reply, MoltError> {
+        self.require_bots()?;
+        self.bots_note(customer, text.trim())
+    }
+
     /// [`molt_core::Command::ConsulateReply`].
     pub(crate) fn cmd_consulate_reply(
         &mut self,

@@ -238,13 +238,28 @@ fn a_seats_key_reads_no_unchecked_text() {
     for by in [Caller::Seat, Caller::Internal] {
         let v = t.customer(by, 1);
         assert!(v.row.checked.withheld && v.events[0].contents[0].checked.withheld && v.replies.iter().all(|r| r.withheld));
-        let Ok(Told::ConsulateCustomers(rows)) = t.ask("a", by, Command::ConsulateCustomers { bot: None, after: None }) else { panic!("rows") };
+        let Ok(Told::ConsulateCustomers(rows)) = t.ask("a", by, Command::ConsulateCustomers { bot: None, after: None, search: String::new() }) else { panic!("rows") };
         let rows: CustomersView = *rows;
         let json = format!("{}{}", serde_json::to_string(&v).expect("json"), serde_json::to_string(&rows).expect("json"));
         assert!(!json.contains("SENTINEL"), "{json}");
     }
     let json = serde_json::to_string(&t.customer(Caller::Window, 1)).expect("json");
     assert_eq!(json.matches("SENTINEL").count(), 4, "{json}");
+}
+
+/// Nothing checks what the messenger says to a part: the window alone reads it.
+#[test]
+fn a_messengers_reason_is_for_the_window() {
+    let (mut t, b) = Town::served();
+    t.w.st("a").session.settings.consulate_check = true;
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    b.report(t.st("a"), &id, begun(1)).expect("begun");
+    b.report(t.st("a"), &id, Step::Refused { part: 0, reason: x("SENTINEL") }).expect("told");
+    for (by, said) in [(Caller::Seat, ""), (Caller::Window, "SENTINEL")] {
+        let r = t.customer(by, 1).replies.remove(0);
+        assert_eq!(r.results.get(&0), Some(&molt_core::ext_store::bots::PartResult::Refused { reason: x(said) }), "{by:?}");
+    }
 }
 
 /// A reply may quote anything of its customer: it is read, like the talk on
@@ -264,13 +279,62 @@ fn a_reply_is_read_once_all_its_customer_wrote_passed() {
     assert_eq!(shown(&mut t).as_deref(), Some("to one"));
 }
 
+/// One note per member, for all of them; the newest counts, an empty one is
+/// gone, and a clock set back changes nothing.
+#[test]
+fn a_member_notes_what_they_know_of_a_customer() {
+    let (mut t, _) = Town::served();
+    t.w.st("a").session.settings.consulate_check = false;
+    let note = |t: &mut Town, by: &str, text: &str| t.ask(by, Caller::Seat, Command::ConsulateNote { customer: person(1), text: text.into() });
+    let long = format!("the baker {}", "y".repeat(3_000));
+    note(&mut t, "a", "first").expect("kept");
+    assert_eq!(no(&note(&mut t, "a", " first ")), Why::NoChange);
+    t.w.now -= 60;
+    note(&mut t, "a", &long).expect("kept");
+    note(&mut t, "b", "pays late").expect("kept");
+    t.live(3);
+    let read = |t: &mut Town| t.customer(Caller::Seat, 1).notes.into_iter().map(|n| (n.by, n.text.expect("read"))).collect::<Vec<_>>();
+    let mut both = read(&mut t);
+    both.sort();
+    assert_eq!(both, [("a".into(), long), ("b".into(), "pays late".to_string())]);
+    note(&mut t, "b", "").expect("taken back");
+    assert_eq!(no(&note(&mut t, "b", "")), Why::NoChange);
+    t.live(3);
+    assert_eq!(read(&mut t).len(), 1);
+    assert!(matches!(no(&note(&mut t, "a", &"y".repeat(4_097))), Why::Malformed(_)));
+}
+
+/// A customer is found by id, names and notes, but not by what the caller may
+/// not read.
+#[test]
+fn a_search_tells_nothing_of_what_is_withheld() {
+    let (mut t, b) = Town::checked();
+    t.ask("a", Caller::Seat, Command::ConsulateNote { customer: person(1), text: format!("Bakes {}bread", "very good ".repeat(300)) }).expect("kept");
+    let find = |t: &mut Town, by: Caller, search: &str| {
+        let ask = Command::ConsulateCustomers { bot: None, after: None, search: search.into() };
+        let Ok(Told::ConsulateCustomers(v)) = t.ask("a", by, ask) else { panic!("rows") };
+        v.rows.iter().filter(|r| r.customer == person(1)).count()
+    };
+    assert_eq!((find(&mut t, Caller::Seat, "bREAD"), find(&mut t, Caller::Seat, "nobody")), (1, 0));
+    t.calls_itself(&b, "SENTINEL");
+    for (word, seat) in [("sentinel", 0), ("handle", 0), ("bread", 0), (person(1).as_str(), 1)] {
+        assert_eq!((find(&mut t, Caller::Seat, word), find(&mut t, Caller::Window, word)), (seat, 1), "{word}");
+    }
+    let notes = t.customer(Caller::Seat, 1).notes;
+    assert!(notes[0].withheld && notes[0].text.is_none());
+    t.judge(CheckResult::Ok);
+    for word in ["sentinel", "handle", "bread"] {
+        assert_eq!(find(&mut t, Caller::Seat, word), 1, "{word}");
+    }
+}
+
 /// Without the feature the commands say so.
 #[test]
 fn a_dao_without_bots_refuses_the_commands() {
     let mut w = World::new(&ABC);
     for cmd in [
         Command::ConsulateBots,
-        Command::ConsulateCustomers { bot: None, after: None },
+        Command::ConsulateCustomers { bot: None, after: None, search: String::new() },
         Command::ConsulateBotCreate { provider: "telegram".into(), account: "1".into(), name: "a".into(), machine: None },
         Command::ConsulateHold { customer: person(1), secs: 1 },
         Command::ConsulateInviteReveal { invite: invite_of(1) },

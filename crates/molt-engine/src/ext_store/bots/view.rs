@@ -8,12 +8,14 @@ use std::collections::BTreeMap;
 use molt_core::chain::CONSULATE_BOTS_FEATURE;
 use molt_core::consulate::bots::{CustomerSet, CustomerState};
 use molt_core::consulate::desk::{
-    BotView, BotsView, CustomerItem, CustomerView, CustomersView, EventContent, EventView, InviteView, Outside, ReplyView,
+    BotView, BotsView, CustomerItem, CustomerView, CustomersView, EventContent, EventView, InviteView, NoteView, Outside,
+    ReplyView,
 };
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, VoidReason};
-use molt_core::ext_store::bots::{customer_root, event_order, BotRecord, PartResult};
+use molt_core::ext_store::bots::{customer_root, event_order, BotRecord, Note, PartResult};
 use molt_core::ext_store::{ExtText, FileView};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
+use molt_net::ext_frames::Hash;
 
 use crate::ext_store::shelf::RootLife;
 
@@ -33,6 +35,13 @@ fn count(n: usize) -> u32 {
 
 fn raw(t: Option<ExtText>) -> Option<String> {
     t.map(|t| t.0)
+}
+
+/// The members' notes on a customer, as far as the index holds them.
+fn notes<'a>(o: &'a Open<Bots>, customer: &str) -> impl Iterator<Item = (&'a Hash, &'a Note)> + 'a {
+    let e = o.shelf.root(&hash_of(&customer_root(customer)));
+    let held = e.into_iter().flat_map(|e| e.records()).filter(|h| !h.inert);
+    held.filter_map(|h| if let BotRecord::Note(n) = &h.rec { Some((&h.hash, n)) } else { None }).filter(|(_, n)| !n.text.0.is_empty())
 }
 
 /// How many messages of a customer wait, and when the last one came here.
@@ -117,15 +126,45 @@ impl State {
     }
 
     /// [`molt_core::Command::ConsulateCustomers`].
-    pub(crate) fn cmd_consulate_customers(&self, bot: Option<&str>, after: Option<&str>) -> Result<Reply, MoltError> {
+    pub(crate) fn cmd_consulate_customers(&self, bot: Option<&str>, after: Option<&str>, search: &str) -> Result<Reply, MoltError> {
         let (o, f) = self.bots_desk()?;
         let load = Self::bots_load(o);
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| bot.map_or(true, |b| c.bot == b) && after.map_or(true, |a| id.as_str() > a));
-        let mut rows: Vec<CustomerItem> = theirs.take(PAGE + 1).map(|(_, (_, c))| self.customer_item(o, &f, c, &load)).collect();
+        let needle = search.trim().to_lowercase();
+        let theirs = theirs.map(|(_, (_, c))| self.customer_item(o, &f, c, &load)).filter(|r| needle.is_empty() || self.customer_found(o, r, &needle));
+        let mut rows: Vec<CustomerItem> = theirs.take(PAGE + 1).collect();
         let more = rows.len() > PAGE;
         rows.truncate(PAGE);
         let next = rows.last().filter(|_| more).map(|r| r.customer.clone());
         Ok(Reply::ConsulateCustomers(Box::new(CustomersView { synced: o.shelf.meta.synced, rows, next })))
+    }
+
+    /// What this caller is not shown is not searched either.
+    fn customer_found(&self, o: &Open<Bots>, r: &CustomerItem, needle: &str) -> bool {
+        let names = r.external.iter().flat_map(|x| [x.name.as_deref(), x.username.as_deref()]).flatten();
+        let mut it = names.chain([r.customer.as_str()]);
+        let has = |t: &str| t.to_lowercase().contains(needle);
+        // the index holds the beginning of a long one
+        let long = |hash, n: &Note| n.text.0.ends_with('…') && matches!(self.bots_full(o, hash), Some(BotRecord::Note(n)) if has(&n.text.0));
+        it.any(has) || !self.notes_withheld(&r.customer) && notes(o, &r.customer).any(|(hash, n)| has(&n.text.0) || long(hash, n))
+    }
+
+    /// A note may quote the customer.
+    fn notes_withheld(&self, customer: &str) -> bool {
+        !self.reads_file_names() && !self.customers_pass(&client(customer))
+    }
+
+    fn notes_view(&self, o: &Open<Bots>, customer: &str) -> Vec<NoteView> {
+        let withheld = self.notes_withheld(customer);
+        let mut all: Vec<NoteView> = notes(o, customer)
+            .map(|(hash, n)| {
+                let full = if withheld { None } else { self.bots_full(o, hash) };
+                let text = if let Some(BotRecord::Note(n)) = full { Some(n.text.0) } else { None };
+                NoteView { by: n.by.clone(), at: n.at, text, withheld }
+            })
+            .collect();
+        all.sort_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)));
+        all
     }
 
     /// [`molt_core::Command::ConsulateCustomer`].
@@ -150,7 +189,7 @@ impl State {
         replies.sort_by(|a, b| (a.at, &a.reply).cmp(&(b.at, &b.reply)));
         let row = self.customer_item(o, &f, c, &Self::bots_load(o));
         let events = events.into_iter().filter_map(|(_, e)| e).collect();
-        Ok(Reply::ConsulateCustomer(Box::new(CustomerView { row, events, replies })))
+        Ok(Reply::ConsulateCustomer(Box::new(CustomerView { row, notes: self.notes_view(o, customer), events, replies })))
     }
 
     /// The files of a record; a withheld one's stay unnamed.

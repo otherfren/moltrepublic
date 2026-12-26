@@ -272,7 +272,7 @@ WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close threa
              consulate_key_reveal consulate_settings consulate_mode
              consulate_answer consulate_discard consulate_send check_release check_again
              consulate_bot_create consulate_bot_edit consulate_invite_create consulate_invite_reveal
-             consulate_invite_end consulate_customer_set consulate_hold consulate_reply
+             consulate_invite_end consulate_customer_set consulate_hold consulate_note consulate_reply
              diplomacy_key_init diplomacy_profile diplomacy_mode diplomacy_link_create
              diplomacy_link_import diplomacy_contact_propose diplomacy_message diplomacy_cancel
              diplomacy_limit diplomacy_separate diplomacy_purge diplomacy_key_restart

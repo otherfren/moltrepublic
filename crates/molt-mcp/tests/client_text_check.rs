@@ -146,7 +146,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("answers with ids or an acknowledgement", &[
         "approve", "approve_branch", "backup_fetch", "backup_now", "board_mark", "board_task_chat", "cancel_download", "chat_send", "choose_branch",
         "clear_notice", "close_workspace", "confirm_seed_backup", "consulate_answer", "consulate_discard", "consulate_key_create", "consulate_key_edit",
-        "consulate_bot_create", "consulate_bot_edit", "consulate_customer_set", "consulate_hold", "consulate_invite_create", "consulate_invite_end", "consulate_reply",
+        "consulate_bot_create", "consulate_bot_edit", "consulate_customer_set", "consulate_hold", "consulate_invite_create", "consulate_invite_end", "consulate_note", "consulate_reply",
         "consulate_key_renew", "consulate_key_revoke", "consulate_mode", "consulate_send", "consulate_settings", "create_cancel", "create_finish",
         "create_propose", "create_start", "decline", "decrypt_workspace", "delete_chat", "delete_workspace", "encrypt_workspace", "evidence_adopt",
         "evidence_dismiss", "evidence_offer", "join_cancel", "join_confirm_charter", "join_decline_charter", "join_finish", "join_start",

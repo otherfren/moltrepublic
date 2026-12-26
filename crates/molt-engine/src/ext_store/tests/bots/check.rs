@@ -38,7 +38,7 @@ impl Town {
         all
     }
 
-    fn calls_itself(&mut self, b: &Bridge, name: &str) {
+    pub(super) fn calls_itself(&mut self, b: &Bridge, name: &str) {
         let (at_ms, customer) = (self.w.now * 1_000, person(1));
         let c = Contact { bot: BOT.into(), customer, context: x("1"), at_ms, reachable: true, name: x(name), username: Some(x("handle")) };
         b.contact(self.st("a"), c).expect("kept");
@@ -191,6 +191,25 @@ fn talk_stays_shut_after_the_words_went() {
         assert!(t.life("a", &id).is_none(), "{word:?}: it is gone");
         assert_eq!(t.w.st("a").channel_kept_from_agents(&ChannelRef::Patch { id: ProposalId(900) }), shut, "{word:?}");
     }
+}
+
+/// While the disk does not say whose a text was, it stays.
+#[test]
+fn a_text_goes_only_once_the_check_noted_it() {
+    let (mut t, b) = Town::checked();
+    let id = t.wrote(&b, 1, MARK);
+    let vote = discard(&t.w, &id);
+    t.w.commit(vote);
+    t.live(3);
+    t.w.st("a").check_forget_notes();
+    t.w.no_writes("a", true);
+    t.skip(40 * DAY);
+    t.run(125);
+    assert_eq!((t.life("a", &id).is_some(), t.life("c", &id).is_some()), (true, false));
+    t.w.no_writes("a", false);
+    t.w.check_beat("a");
+    t.run(125);
+    assert!(t.life("a", &id).is_none());
 }
 
 /// The day's texts are shared: beside the API keys all customers together get

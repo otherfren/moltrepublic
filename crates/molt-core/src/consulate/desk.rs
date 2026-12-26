@@ -237,12 +237,36 @@ impl fmt::Debug for ReplyView {
     }
 }
 
+/// What a member wrote about a customer.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteView {
+    /// The member.
+    pub by: MemberId,
+    /// When, unix seconds.
+    pub at: u64,
+    /// The text; left out while it may quote one that has not passed the check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The text is left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
+}
+
+impl fmt::Debug for NoteView {
+    /// Without the text.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NoteView").field("by", &self.by).field("at", &self.at).finish_non_exhaustive()
+    }
+}
+
 /// A customer with their messages and the replies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomerView {
     /// Their row.
     #[serde(flatten)]
     pub row: CustomerItem,
+    /// The members' notes, one each.
+    pub notes: Vec<NoteView>,
     /// In the messenger's order.
     pub events: Vec<EventView>,
     /// In the order they were written.

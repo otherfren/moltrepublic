@@ -3584,10 +3584,13 @@ impl State {
             }
             Command::ConsulateInviteReveal { invite } => self.cmd_consulate_invite_reveal(&invite),
             Command::ConsulateInviteEnd { invite } => self.cmd_consulate_invite_end(&invite),
-            Command::ConsulateCustomers { bot, after } => self.cmd_consulate_customers(bot.as_deref(), after.as_deref()),
+            Command::ConsulateCustomers { bot, after, search } => {
+                self.cmd_consulate_customers(bot.as_deref(), after.as_deref(), &search)
+            }
             Command::ConsulateCustomer { customer } => self.cmd_consulate_customer(&customer),
             Command::ConsulateCustomerSet { customer, state, limits } => self.cmd_consulate_customer_set(&customer, state, limits),
             Command::ConsulateHold { customer, secs } => self.cmd_consulate_hold(&customer, secs),
+            Command::ConsulateNote { customer, text } => self.cmd_consulate_note(&customer, &text),
             Command::ConsulateReply { customer, closes, text, valid_secs } => {
                 self.cmd_consulate_reply(&customer, &closes, &text, valid_secs)
             }
@@ -3940,6 +3943,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateInviteEnd { .. }
                 | Command::ConsulateCustomerSet { .. }
                 | Command::ConsulateHold { .. }
+                | Command::ConsulateNote { .. }
                 | Command::ConsulateReply { .. }
                 | Command::WalletInit
                 | Command::WalletConsent { .. }

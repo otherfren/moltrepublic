@@ -165,10 +165,15 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "bot": { "type": "string", "description": "of one bot only" },
-                    "after": { "type": "string", "description": "`next` of the page before" }
+                    "after": { "type": "string", "description": "`next` of the page before" },
+                    "search": { "type": "string", "description": "only those whose id, names or notes contain it; a text you are not shown is not searched" }
                 }
             }),
-            build: |args| Ok(Command::ConsulateCustomers { bot: opt_str_arg(args, "bot")?, after: opt_str_arg(args, "after")? }),
+            build: |args| Ok(Command::ConsulateCustomers {
+                bot: opt_str_arg(args, "bot")?,
+                after: opt_str_arg(args, "after")?,
+                search: opt_str_arg(args, "search")?.unwrap_or_default(),
+            }),
         },
         ToolDef {
             name: "consulate_customer",
@@ -219,6 +224,21 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 customer: str_arg(args, "customer")?,
                 secs: opt(args, "secs", from_value)?.ok_or("`secs` is required")?,
             }),
+        },
+        ToolDef {
+            name: "consulate_note",
+            command: "consulate_note",
+            scope: Scope::Seat,
+            description: "Your member's note about a customer, without a vote; every member reads it, the customer never does. One per member: it replaces the one before, and an empty text removes it. consulate_customer shows all of them.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "customer": { "type": "string", "description": CUSTOMER },
+                    "text": { "type": "string", "description": "at most 4 KiB" }
+                },
+                "required": ["customer", "text"]
+            }),
+            build: |args| Ok(Command::ConsulateNote { customer: str_arg(args, "customer")?, text: str_arg(args, "text")? }),
         },
         ToolDef {
             name: "consulate_reply",

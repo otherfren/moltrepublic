@@ -234,7 +234,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
 - **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since}`. It wakes nobody.
 - **The pre-check** covers customers' messages and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
-- **Open in B5:** files in a reply, notes, search.
+- **Open in B5:** files in a reply.
 - **The door answers only** while this seat is up to date and compared its bots' store since it started, was away, or had no fresh head of enough others for 30 s, with as many seats as
   the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
   (`BridgeRefusal`); one event of another bridge or with a wrong field refuses all of the call.
@@ -397,7 +397,8 @@ Names, usernames and edits are outside text: withheld until the check passed.
 | `consulate_invite_create {bot, valid_secs?, second_vote?, limits?}` | vote; seven days if nothing is said |
 | `consulate_invite_reveal {invitation}` | the code, once, on the proposer's seat after the vote |
 | `consulate_invite_end {invitation}` | vote |
-| `consulate_customers {bot?, after?}`, `consulate_customer {customer}` | the list; one with messages, replies and delivery |
+| `consulate_customers {bot?, after?, search?}`, `consulate_customer {customer}` | the list; one with notes, messages, replies and delivery |
+| `consulate_note {customer, text}` | at once; empty removes this member's note |
 | `consulate_customer_set {customer, state?, limits?}` | vote: block, back in, end, limits |
 | `consulate_hold {customer, secs}` | at once; 0 ends it |
 | `consulate_reply {customer, closes, text, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft |
@@ -415,7 +416,9 @@ Names, usernames and edits are outside text: withheld until the check passed.
   (`content still on its way`).
 - **For about a minute after the vote on `consulate-bots`** the seats compare their stores and refuse what a member asks of a bot with
   `waiting for the other members' data`.
-- **Not built yet:** the note on a customer, the history of ended ones beyond their record, search.
+- **Search** looks through ids, names and whole notes, as far as the caller reads them. A note is withheld like a reply, as it may
+  quote the customer.
+- **History** is what the store still holds; what was deleted leaves no trace a member could read.
 
 ## Migration of a bot that runs with an API key
 
@@ -446,7 +449,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
 | B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
 | B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
-| B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. Open: files in a reply, notes, search |
+| B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. Open: files in a reply |
 | C1 | window |
 | C2 | bridge side in moltbridge; migration |
 | C3 | real nodes with a simulated messenger; access review; Codex rounds |

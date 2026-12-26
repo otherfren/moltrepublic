@@ -132,7 +132,7 @@ impl Town {
     }
 
     /// A reply written at b to `events`, voted and applied; its id.
-    fn decided(&mut self, n: u64, text: &str, events: &[&str]) -> String {
+    pub(super) fn decided(&mut self, n: u64, text: &str, events: &[&str]) -> String {
         let id = self.propose(n, text, events);
         self.w.st("c").cmd_approve(ProposalId(id), None).expect("signs");
         self.talk();

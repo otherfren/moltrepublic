@@ -7,7 +7,7 @@ use molt_core::consulate::bots::{Closes, Reply as ReplyVote};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
 use molt_core::ext_store::bots::{
-    content_that_counts, customer_root, BotRecord, BotSecret, Hold, ListPart, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
+    content_that_counts, customer_root, BotRecord, BotSecret, Hold, ListPart, Note, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
 };
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
@@ -85,6 +85,31 @@ impl State {
         };
         h.sig = identity_sign(sk, &h.signed_bytes(&self.republic_id()));
         self.ext_put::<Bots>(vec![BotRecord::Hold(h)]).map_err(not_kept)?;
+        Ok(Reply::Ack)
+    }
+
+    /// This member's note on a customer; the newest of each member counts.
+    pub(crate) fn bots_note(&mut self, customer: &str, text: &str) -> Result<Reply, MoltError> {
+        let sk = self.desk()?;
+        let (_, c) = consulate::bots::customer_of(&self.chain.consulate.group, customer)
+            .ok_or(refused(ConsulateRefusal::Void(consulate::VoidReason::UnknownCustomer)))?;
+        if c.state == consulate::bots::CustomerState::Ended {
+            return Err(refused(ConsulateRefusal::Void(consulate::VoidReason::CustomerEnded)));
+        }
+        let me = self.member();
+        let e = self.bots_open().and_then(|o| Some((o, o.shelf.root(&hash_of(&customer_root(customer)))?)));
+        let own = e.and_then(|(o, e)| {
+            let own = e.records().find(|h| matches!(&h.rec, BotRecord::Note(n) if n.by == me))?;
+            if let Some(BotRecord::Note(n)) = self.bots_full(o, &own.hash) { Some(n) } else { None }
+        });
+        if own.as_ref().map_or("", |n| n.text.0.as_str()) == text {
+            return Err(refused(ConsulateRefusal::NoChange));
+        }
+        // a clock set back does not keep the older one
+        let at = own.map_or(0, |n| n.at.saturating_add(1)).max(self.presence_now());
+        let mut n = Note { customer: customer.to_string(), text: ExtText(text.to_string()), by: me, at, sig: String::new() };
+        n.sig = identity_sign(sk, &n.signed_bytes(&self.republic_id()));
+        self.ext_put::<Bots>(vec![BotRecord::Note(n)]).map_err(not_kept)?;
         Ok(Reply::Ack)
     }
 

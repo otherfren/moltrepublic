@@ -6905,6 +6905,10 @@ pub enum Command {
         /// The last one of the page before.
         #[serde(default)]
         after: Option<String>,
+        /// Only those whose id, names or notes contain it, as far as the
+        /// caller reads them.
+        #[serde(default)]
+        search: String,
     },
     /// One customer with their messages and the replies.
     ConsulateCustomer {
@@ -6929,6 +6933,14 @@ pub enum Command {
         customer: String,
         /// For how long; 0 ends this seat's hold.
         secs: u32,
+    },
+    /// What this seat's member notes about a customer, for all members; takes
+    /// the place of their note before, and an empty text removes it.
+    ConsulateNote {
+        /// The customer.
+        customer: String,
+        /// The note, 4 KiB at most.
+        text: String,
     },
     /// Store a reply to a customer and propose it.
     ConsulateReply {
