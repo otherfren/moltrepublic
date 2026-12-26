@@ -1158,7 +1158,9 @@ another hangs: each envelope waits the accepting relay plus the 2 s
 grace until the hung one trips its breaker. After a stop by signal, a
 second SIGTERM/SIGINT ends the process at once (`stop=forced`, exit 1, no
 durable close); a run that ended otherwise (the window closed, stdio
-closed) keeps its close. SIGKILL always ends it. The service unit's
+closed) keeps its close. SIGKILL always ends it. Past the close the
+process waits at most 5 s for blocking work still running, such as the
+read on an open stdin. The service unit's
 `TimeoutStopSec` (180) lies above the farewells' 15 s plus one attempt.
 The close shows no progress meanwhile, and MCP requests wait for it.
 

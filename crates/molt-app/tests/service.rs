@@ -27,6 +27,15 @@ impl Node {
 
     /// `token_line`: the `[mcp]` token entry verbatim, `""` for none.
     fn spawn_with(dir: &Path, open_on_start: &str, token_line: &str) -> Node {
+        Node::start(dir, open_on_start, token_line, false)
+    }
+
+    /// Without `--mcp-tcp`, stdin a pipe of the caller's.
+    fn spawn_on_stdio(dir: &Path) -> Node {
+        Node::start(dir, "", &format!("token = \"{TOKEN}\"\n"), true)
+    }
+
+    fn start(dir: &Path, open_on_start: &str, token_line: &str, stdio: bool) -> Node {
         let port = free_port();
         let mcp_tcp = free_port();
         let config = dir.join("config.toml");
@@ -40,12 +49,13 @@ impl Node {
             ),
         )
         .expect("write config");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_moltd"))
-            .arg("--config")
-            .arg(&config)
-            .arg("--mcp-tcp")
-            .arg(format!("127.0.0.1:{mcp_tcp}"))
-            .stdin(Stdio::null())
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_moltd"));
+        cmd.arg("--config").arg(&config);
+        if !stdio {
+            cmd.arg("--mcp-tcp").arg(format!("127.0.0.1:{mcp_tcp}"));
+        }
+        let mut child = cmd
+            .stdin(if stdio { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -186,6 +196,23 @@ fn sigterm_stops_a_headless_node_with_exit_0() {
     drop(connect(node.port));
     node.sigterm();
     assert_eq!(node.wait_exit(15), Some(0), "{}", node.stderr());
+}
+
+/// MCP on stdio: whoever started the node may keep its stdin open.
+#[test]
+fn sigterm_stops_a_node_whose_stdin_stays_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut node = Node::spawn_on_stdio(dir.path());
+    let stdin = node.child.stdin.take().expect("stdin pipe");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !node.stderr().contains("MCP transport: stdio") {
+        assert!(Instant::now() < deadline, "never served stdio\n{}", node.stderr());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(connect(node.port));
+    node.sigterm();
+    assert_eq!(node.wait_exit(15), Some(0), "{}", node.stderr());
+    drop(stdin);
 }
 
 #[test]
