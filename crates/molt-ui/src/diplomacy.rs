@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
+use molt_core::check::{CheckState, Checked};
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, CardRelays, Contact, ContactState,
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
@@ -17,18 +18,18 @@ use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapsho
 use molt_engine::WalletHandle;
 use serde_json::Value;
 
-use crate::consulate::{hides, one_line, plain, short};
+use crate::consulate::{check_text, hides, one_line, plain, short};
 use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
-use crate::{DiplomacyContactRow, DiplomacyPrint, DiplomacyRelay, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk};
+use crate::{DiplomacyCheck, DiplomacyContactRow, DiplomacyPrint, DiplomacyRelay, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk};
 
 /// How long a message may be under way before its row says since when.
 const PATIENCE_SECS: u64 = 86_400;
 
 /// A Diplomacy vote's own part of a card.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CardPart {
     /// This seat's own computation.
     pub(crate) fingerprint: String,
@@ -42,6 +43,8 @@ pub(crate) struct CardPart {
     pub(crate) hidden: bool,
     /// So do the partner's words.
     pub(crate) outside_hidden: bool,
+    /// Of the name up for the vote.
+    pub(crate) check: crate::DiplomacyCheck,
 }
 
 /// What a message's card shows beside its payload.
@@ -113,6 +116,8 @@ pub(crate) struct Facts {
     pub(crate) said: BTreeMap<u64, Said>,
     /// The operations up for a vote.
     pub(crate) open: Vec<Value>,
+    /// How the names among them stand with the check.
+    pub(crate) names: Vec<Checked>,
     /// Decided, not final yet: the titles.
     pub(crate) settling: Vec<String>,
 }
@@ -276,6 +281,7 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
     let mut missing = "";
     match op {
         DiplomacyOp::Contact(c) => {
+            row.dip.check = check_of_words(&l, &p.precheck);
             row.dip.fingerprint = dip::fingerprint(&c.pk);
             match claims(&l, f, &row.dip.fingerprint) {
                 Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
@@ -336,7 +342,7 @@ pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &S
         said.insert(p.id.0, Said::of(&v, answered.as_ref()));
     }
     let settling = settling(lang, &org.diplomacy_waiting, &group);
-    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
+    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), names: snap.pending.iter().map(|p| p.precheck.clone()).collect(), settling }
 }
 
 /// The titles of the decisions that are not final.
@@ -661,6 +667,35 @@ fn parts(m: &MessageView) -> (String, String) {
 
 fn hides_any(m: &MessageView) -> bool {
     raw_parts(m).into_iter().flatten().any(hides)
+}
+
+/// How a partner's text stands with the check; `id`: what a member's word on it
+/// is about. `outgoing`: a text of ours, which goes with the one it answers.
+fn check_of(l: &Lexicon, c: &Checked, id: &str, outgoing: bool) -> DiplomacyCheck {
+    let asks = !outgoing && matches!(c.check, Some(CheckState::Rejected | CheckState::Failed));
+    DiplomacyCheck {
+        id: [c.check_id.as_deref().unwrap_or(id)].into_iter().chain(c.check_beside.as_deref()).collect::<Vec<_>>().join(" ").into(),
+        line: check_text(l, c.check, c.check_stopped, !outgoing).into(),
+        unseen: c.check.is_some_and(|c| !c.passes()),
+        may_release: asks,
+        may_check_again: asks && c.check_again,
+    }
+}
+
+/// The text a member's word is about, and the one beside it.
+pub(crate) fn meant(id: &str) -> (String, Option<String>) {
+    let mut ids = id.split(' ').map(str::to_string);
+    (ids.next().unwrap_or_default(), ids.next())
+}
+
+/// The same of a partner's name and description; nothing is said of them with
+/// the check off.
+fn check_of_words(l: &Lexicon, c: &Checked) -> DiplomacyCheck {
+    let mut row = check_of(l, c, "", false);
+    if c.check.is_none() {
+        row.line = Default::default();
+    }
+    row
 }
 
 /// The start of a message, one line.
@@ -1096,7 +1131,17 @@ impl DiplomacyUi {
             state: state.into(),
             tone,
             at: stamp_label(m.at).into(),
+            check: check_of(&l, &m.precheck, &m.id, m.external.is_none()),
         }
+    }
+
+    /// Whether text `id` on screen still asks for a member's word.
+    pub(crate) fn undecided(&self, id: &str) -> bool {
+        let l = self.lex();
+        let item = self.spot().and_then(|s| s.item.as_ref()).map(|m| check_of(&l, &m.precheck, &m.id, m.external.is_none()));
+        let voted = self.facts.names.iter().map(|c| check_of_words(&l, c));
+        let shown = item.into_iter().chain(self.chosen().map(|c| c.row.check)).chain(voted);
+        shown.into_iter().any(|c| c.may_release && c.id == id)
     }
 
     pub(crate) fn range(&self) -> String {
@@ -1193,7 +1238,7 @@ impl DiplomacyUi {
 
     fn contact_row(&self, l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
         let (state, tone) = standing(l, c);
-        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone }
+        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone, check: check_of_words(l, &c.precheck) }
     }
 
     /// The conversations, the last one spoken in first.
@@ -1219,6 +1264,7 @@ impl DiplomacyUi {
                 at: m.map(|m| stamp_label(m.at)).unwrap_or_default().into(),
                 text: m.map(start_of).unwrap_or_default().into(),
                 outside: m.is_some_and(|m| m.external.is_some()),
+                unseen: m.is_some_and(|m| m.precheck.check.is_some_and(|c| !c.passes())),
                 state: word.into(),
                 tone,
                 unread: talk.map(|t| t.unread).filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default().into(),
@@ -1796,6 +1842,7 @@ fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
         name: one_line(&d.external.name).into(),
         state: l.dp_c_new.into(),
         tone: 1,
+        check: check_of_words(l, &d.precheck),
     }
 }
 

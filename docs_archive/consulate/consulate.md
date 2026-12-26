@@ -527,11 +527,12 @@ clients.
 
 ### Pre-check
 
-A model without tools judges a client's text before an agent sees it
-(`engine/check.rs`, `engine/check/`, `mcp/check.rs`). On by default
+A model without tools judges a text from outside before an agent sees it
+(`engine/check.rs`, `engine/check/`, `engine/diplomacy/check.rs`,
+`mcp/check.rs`): a client's here, a partner DAO's in Diplomacy. On by default
 (`[consulate] check`), also after an update. The reference checker program is
-`scripts/molt-check.py`: [setup](precheck_setup.md). Partner texts in Diplomacy
-are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md).
+`scripts/molt-check.py`: [setup](precheck_setup.md). One switch, key, command
+and day's count serve both stores.
 
 - **Withheld** from every MCP key until it passed: text, JSON and idempotency
   key, the drafts and answers on it, messages that follow it up, and the
@@ -574,16 +575,28 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   `silent`.
 - **Verdict:** kept per seat in `checks.state` beside the store
   (`engine/check/kept.rs`), for the digest `molt-check-digest-v1` over store,
-  id, text, JSON and idempotency key. Never in the store's index, whose count
+  id, text, JSON and idempotency key. The checker gets another value, made of
+  this one and a random one of this opening of the workspace, and echoes it: a
+  word on what was handed out before, or in another DAO with the same text,
+  counts for nothing. The verdict is never in the store's index, whose count
   decides what a seat accepts, nor in a block, a peer frame or an export. It is
   on the disk before it is acknowledged, shown or woken for; the engine goes on
   meanwhile, and one that is not written is refused. It counts only while the
   check is on, the store is caught up and the request is open; for a text that
   stopped after three tries only within the third one's 120 s.
-- **Release:** a member lets a rejected or failed text through in the window, on
-  this seat only, logged, a closed request too. No later verdict replaces it.
-  Only while the request is open a member can have the text checked again instead.
-  No `ui_action` leads to either.
+- **Release:** the window or the seat key (`check_release`) lets a rejected or
+  failed text through, on this seat only, a closed request too. The log says
+  which (`by=window`, `by=mcp`), never the text. No later verdict replaces it.
+  Only while the request is open either can have the text checked again instead
+  (`check_again`). Where a contact's row leaves out two refused texts, its card
+  and the name we voted on, `check_id` and `check_beside` name both. A word on
+  the pair counts for exactly these two and only while they stand together;
+  else neither changes. The read-only and the checker's key can do neither, and no
+  `ui_action` leads to them.
+- **Way out for an agent:** where a reply leaves out a rejected or failed text,
+  its own key `withheld_hint` names the tool. A client's words stand only as
+  strings below `external`, so they cannot put that key there. The tool answers
+  without the text. A released text is still outside data.
 - **Runner:** `[consulate] check_command` runs while a text is due: one run at a
   time, 120 s. After one without a word all of them pause 60 s, doubling to an
   hour while the checker asks for no text. A text that failed rests 300 s, after
@@ -594,11 +607,59 @@ are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md
   the 120 s of what is out begin anew afterwards.
 - **Fair use:** the API keys take turns. A text without a word three times stays
   `failed` until a member acts, or another key or command is set, also one set
-  while the workspace was closed. Of the day's
-  200 one API key gets at most 100 while there are several.
+  while the workspace was closed. While both stores have clients each gets at
+  most 100 of the day's 200, and one client at most half of what its store has
+  while that has several. A partner is one client, an ended one while
+  a text of its waits; DAOs that are no contacts are one together.
 - **Report:** `GET /v1/capabilities` tells a client's operator of it
   ([client guide](#client-guide)). It asks the same function as every read
   (`State::precheck_report`) and names no command, key, count or model output.
+  It is about clients' texts alone: it says nothing of partners, and no word on
+  a partner's text changes it.
+- **Votes on a client.** What is said of a vote to set or revoke an API key is
+  read once every request held of that client passed. Votes on the switch, the
+  settings, our own key and our own card carry nobody's text.
+- **What went without having passed** (`engine/check/held.rs`): a request, a
+  message, a card with or without a successor, a name voted down or replaced. The
+  votes there were then on its client or partner stay withheld (`quoting`); later
+  ones do not.
+  - The checks file lists each held text that has not passed, and whose it is. No
+    record is deleted before that is on the disk: if it cannot be written, the
+    deletion waits. A listed text that is missing withholds at once, so a stop in
+    between opens nothing.
+  - Nothing is concluded while a store catches up.
+  - A noted vote is let go of when it is decided, no message of its discussion is
+    held and no file shared there, and it was noted longer ago than chat is kept
+    on the disk. So there are never more than votes this seat knows of.
+  - A file too large for its 8 MiB keeps every verdict: first the places of
+    shared files are left out (such a file is withheld), then the list (nothing
+    is deleted meanwhile). After an unreadable file every vote on a client or
+    partner there was stays withheld.
+- **Partners** (`engine/diplomacy/check.rs`). Their texts are each message, and
+  the name, description and relays of each card (id `molt-check-partner-words-v1`
+  over key, name, description and relays). The name we voted on for a partner counts as such a
+  text too, for it mostly comes from its card. Until they passed:
+  - a message's row has no text, no search finds it, and reading it gives the
+    row alone and leaves it unread; `external.untrusted` stays;
+  - a contact and a draft have no name and no description, and of the relays that
+    are not ours too only the number; a contact vote has an
+    empty name and `withheld: true`;
+  - our replies to a message, their cards and the vote to take one back are
+    withheld with it, and so is the discussion of all of these and of a contact
+    vote, with the files shared there. A reply to a reply goes with all before
+    it. Other messages of ours stay readable;
+  - the discussion of a vote on a partner we have (its name, relays or key, limit,
+    separation, deletion) is read once every text held of it passed, its cards
+    under older and newer keys too;
+  - `external` wakes for a message, a new partner's request or a vote on either
+    only once the text passed. A message a member opened counts as
+    news for the agent until an agent reads it, whichever came first.
+  A message is checked while its partner is a contact and Diplomacy is not off.
+  An open vote on a partner's name carries that name's own state and `check_id`,
+  on the card in the window and over MCP.
+  The checker gets the cards under older and newer keys too, for the same client. A DAO
+  that ever had a DAO key treats unknown cards and files of unknown origin as
+  one that ever had an API key does.
 - **Test:** `test_check` runs a command once with an invented sample, after the
   texts that are due and at most once a minute; the outcome is
   `session.check_test`.

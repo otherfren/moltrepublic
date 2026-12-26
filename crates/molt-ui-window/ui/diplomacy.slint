@@ -6,7 +6,7 @@
 
 import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyRelay, DiplomacyStep, DiplomacyTalk } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
-import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
+import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote, CheckNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Grip } from "communication.slint";
 
@@ -111,6 +111,15 @@ component Said inherits Text {
     overflow: elide;
 }
 
+// Agents do not see the text.
+component Unseen inherits Text {
+    text: "⚠";
+    color: Theme.warn;
+    font-size: Theme.fs-cap;
+    vertical-alignment: center;
+    accessible-label: Strings.cs-unseen;
+}
+
 component Row inherits Pick {
     in property <DiplomacyRow> r;
     in property <bool> two; // lines, where the columns do not fit
@@ -124,6 +133,7 @@ component Row inherits Pick {
         Mark { r: root.r; }
         Cell { width: Cols.at; text: root.r.at; }
         if !Cols.one-partner: Cell { width: Cols.partner; text: root.r.partner; }
+        if root.r.check.unseen: Unseen { }
         Said { r: root.r; }
         HorizontalLayout {
             width: Cols.state;
@@ -163,6 +173,7 @@ component Row inherits Pick {
             }
             HorizontalLayout {
                 spacing: Cols.gap;
+                if root.r.check.unseen: Unseen { }
                 Said { r: root.r; }
                 if !Cols.one-partner: Cell { text: root.r.at; }
             }
@@ -317,6 +328,7 @@ component Details inherits VerticalLayout {
     if Diplomacy.tight: Around { }
     if !Diplomacy.item.outgoing && Diplomacy.reply-why != "": VaultNote { text: Diplomacy.reply-why; }
     if !Diplomacy.item.outgoing: VaultNote { text: Strings.cs-outside; }
+    if Diplomacy.item.check.line != "": CheckNote { c: Diplomacy.item.check; }
     Content {
         text: Diplomacy.text;
         json: Diplomacy.json;
@@ -611,6 +623,7 @@ component BookRow inherits Pick {
             vertical-alignment: center;
             overflow: elide;
         }
+        if root.c.check.unseen: Unseen { }
         Dot { tone: root.c.tone; }
         Cell {
             horizontal-stretch: 1;
@@ -817,6 +830,7 @@ component PartnerDetails inherits VerticalLayout {
     for n in Diplomacy.notes: Banner { text: n; font-size: Theme.fs-cap; }
     if Diplomacy.claims != "": OutsideNote { text: Diplomacy.claims; }
     if Diplomacy.claims-hidden-chars: HiddenNote { }
+    if Diplomacy.partner.check.line != "": CheckNote { c: Diplomacy.partner.check; }
     if Diplomacy.no-relay: Banner { text: Strings.dp-no-relay; }
     Actions {
         if Diplomacy.dead: AppButton {
@@ -1144,6 +1158,7 @@ component TalkRow inherits Pick {
                 accessible-label: Strings.cs-outside;
             }
             if !root.t.outside: Dot { tone: root.t.tone; }
+            if root.t.unseen: Unseen { }
             Cell {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -1320,7 +1335,7 @@ export component DiplomacyDialogs inherits Rectangle {
         child-focus: self.f == 1 || self.f == 2 || self.f == 3 || self.f == 4 || self.f == 7 || self.f == 13 || self.f == 15;
         title: Diplomacy.form-title;
         body: Diplomacy.form-body;
-        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : Strings.cm-propose;
+        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : self.f == 17 ? Strings.cs-release-btn : Strings.cm-propose;
         confirm-enabled: !Diplomacy.busy && !Diplomacy.form-bad
             && (self.f != 1 || Diplomacy.form-text != "")
             && (self.f != 2 || (Diplomacy.form-name != "" && Diplomacy.form-print != ""))

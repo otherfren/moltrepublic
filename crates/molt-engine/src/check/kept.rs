@@ -3,29 +3,35 @@
 //! What this seat's check remembers, in a file of its own beside the store.
 //! A word counts once it is on the disk; the actor does not wait for that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use molt_core::check::BEING_SAVED;
 use molt_core::ext_store::Book;
 use molt_core::{MoltError, Reply};
-use molt_net::ext_frames::Hash;
 use molt_storage::StorageError;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+use super::held::{name, Owners};
 use super::shares::Origins;
+use super::{Caller, TextId};
+use crate::ext_store::shelf::hash_of;
 use crate::State;
+
+/// The largest file the storage takes, less its frame.
+#[allow(clippy::as_conversions)] // u64 -> usize in const context, 8 MiB
+const FILE_MAX: usize = (molt_storage::ext_files::CHECKS_CAP - 4_096) as usize;
 
 pub(super) const NOT_KEPT: &str = "not saved, try again";
 
-/// How a client's text was judged.
+/// How a text from outside was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Word {
     Ok,
     Rejected,
-    /// Let through by this seat's member.
+    /// Let through by this seat's member, in the window or with its key.
     Released,
 }
 
@@ -38,7 +44,7 @@ pub(crate) struct Judged {
     pub(crate) at: u64,
 }
 
-/// One request's text.
+/// One text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Text {
@@ -51,6 +57,9 @@ pub(crate) struct Text {
     /// The agent's wake for it is still owed, or was given.
     pub(crate) owed: bool,
     pub(crate) told: bool,
+    /// A member opened it and no agent has read it: it is news to them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unseen: bool,
 }
 
 /// The file.
@@ -62,7 +71,10 @@ pub(crate) struct Kept {
     /// The republic had the Consulate, and an API key, at some time.
     pub(crate) opened: bool,
     pub(crate) keyed: bool,
-    /// The first of these, by its id.
+    /// It had a DAO key: partners could write to it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) partnered: bool,
+    /// The first API key, by its id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) first_key: Option<String>,
     /// The lowest height above which the chain once was another: what it
@@ -75,39 +87,94 @@ pub(crate) struct Kept {
     pub(crate) checker: String,
     /// By request id.
     pub(crate) texts: BTreeMap<String, Text>,
+    /// The partners', by message root or by the id of their words.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) partner_texts: BTreeMap<String, Text>,
+    /// The texts held here that did not pass, and whose they are.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) held: BTreeMap<String, Owners>,
+    /// The names for a partner that are no longer in use, and settled.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) names_gone: BTreeSet<String>,
+    /// The votes on a client or partner that were there when a text of its
+    /// went without having passed, and when that was: they may quote it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) quoting: BTreeMap<u64, u64>,
+    /// The file before could not be read: any vote there was may be one of
+    /// these.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lost_any: bool,
     /// By share id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shares: Origins,
 }
 
 impl Kept {
-    pub(crate) fn text(&self, id: &Hash) -> Option<&Text> {
-        self.texts.get(&hex::encode(id))
+    pub(crate) fn text(&self, id: &TextId) -> Option<&Text> {
+        let of = match id.0 {
+            Book::Consulate => &self.texts,
+            Book::Diplomacy => &self.partner_texts,
+        };
+        of.get(&hex::encode(id.1))
     }
+
+    pub(super) fn entry(&mut self, id: &TextId) -> &mut Text {
+        let of = match id.0 {
+            Book::Consulate => &mut self.texts,
+            Book::Diplomacy => &mut self.partner_texts,
+        };
+        of.entry(hex::encode(id.1)).or_default()
+    }
+
+    /// Every text of both stores.
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Text> {
+        self.texts.values_mut().chain(self.partner_texts.values_mut())
+    }
+}
+
+/// The file as it is written. Where it would be too large the verdicts stay:
+/// first the places of files go, and one without a place is withheld; then
+/// what is held, and nothing of that is deleted meanwhile.
+pub(super) fn fit(next: &mut Kept, max: usize) -> Option<Vec<u8>> {
+    let mut plain = serde_json::to_vec(next).ok()?;
+    if plain.len() > max {
+        tracing::warn!(bytes = plain.len(), "checks=near_the_limit");
+        next.shares.clear();
+        plain = serde_json::to_vec(next).ok()?;
+    }
+    if plain.len() > max {
+        next.held.clear();
+        plain = serde_json::to_vec(next).ok()?;
+    }
+    Some(plain)
 }
 
 /// What becomes of a text.
 #[derive(Debug, Clone)]
 pub(super) enum To {
     /// Judged; `owed`: the agent is to be woken for it.
-    Word { judged: Judged, owed: bool },
+    Word { judged: Judged, owed: bool, by: Caller },
     /// Back to the queue.
-    Again,
+    Again { by: Caller },
 }
 
 /// A change that somebody waits for.
 pub(super) struct Change {
-    pub(super) id: Hash,
+    pub(super) id: TextId,
     pub(super) to: To,
     pub(super) reply: Option<oneshot::Sender<Result<Reply, MoltError>>>,
 }
 
 impl Change {
     fn apply(&self, kept: &mut Kept) {
-        let text = kept.texts.entry(hex::encode(self.id)).or_default();
+        if matches!(&self.to, To::Word { judged, .. } if judged.word != Word::Rejected) {
+            kept.held.remove(&name(&self.id));
+        }
+        let text = kept.entry(&self.id);
+        let unseen = text.unseen;
         *text = match &self.to {
-            To::Word { judged, owed } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, ..Text::default() },
-            To::Again => Text { told: text.told, ..Text::default() },
+            To::Word { judged, owed, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, unseen, ..Text::default() },
+            To::Again { .. } => Text { told: text.told, unseen, ..Text::default() },
         };
     }
 }
@@ -115,12 +182,16 @@ impl Change {
 struct Saving {
     rx: Receiver<Result<(), StorageError>>,
     changes: Vec<Change>,
+    /// [`Kept::held`] as it is written.
+    held: BTreeMap<String, Owners>,
 }
 
 /// The file and what is on its way to it.
 #[derive(Default)]
 pub(crate) struct Keeper {
     pub(crate) kept: Kept,
+    /// [`Kept::held`] as it is on the disk.
+    noted: BTreeMap<String, Owners>,
     waiting: Vec<Change>,
     saving: Option<Saving>,
     dirty: bool,
@@ -137,9 +208,14 @@ impl Keeper {
         });
         let kept = parsed.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "checks=unreadable, every text waits again");
-            Kept::default()
+            Kept { lost_any: true, ..Kept::default() }
         });
-        *self = Self { kept, ..Self::default() };
+        *self = Self { noted: kept.held.clone(), kept, ..Self::default() };
+    }
+
+    /// The disk says that text `id` is here, and that it is `of` these.
+    pub(super) fn is_noted(&self, id: &TextId, of: &Owners) -> bool {
+        self.noted.get(&name(id)).is_some_and(|had| had.is_empty() || of.is_subset(had))
     }
 
     /// Changes what nobody waits for; the next beat saves it.
@@ -149,12 +225,12 @@ impl Keeper {
     }
 
     /// Changes text `id` likewise.
-    pub(crate) fn edit_text(&mut self, id: &Hash, f: impl FnOnce(&mut Text)) {
-        self.edit(|k| f(k.texts.entry(hex::encode(id)).or_default()));
+    pub(crate) fn edit_text(&mut self, id: &TextId, f: impl FnOnce(&mut Text)) {
+        self.edit(|k| f(k.entry(id)));
     }
 
     /// A word on `id` is on its way to the disk.
-    pub(super) fn is_changing(&self, id: &Hash) -> bool {
+    pub(super) fn is_changing(&self, id: &TextId) -> bool {
         let saving = self.saving.iter().flat_map(|s| &s.changes);
         self.waiting.iter().chain(saving).any(|c| c.id == *id)
     }
@@ -183,21 +259,26 @@ impl Keeper {
             self.dirty = true;
         }
         self.failed = done.is_err();
-        self.saving.take().map(|s| (s.changes, done.is_ok()))
+        let s = self.saving.take()?;
+        if done.is_ok() {
+            self.noted = s.held;
+        }
+        Some((s.changes, done.is_ok()))
     }
 }
 
 impl State {
-    /// Hands `to` to the writer; the caller hears once it is on the disk.
-    pub(super) fn check_change(&mut self, id: Hash, to: To) -> Result<Reply, MoltError> {
-        if self.check.file.is_changing(&id) {
+    /// Hands `changes` to the writer, as one; the caller hears once they are on
+    /// the disk, and nobody hears of them before.
+    pub(super) fn check_change(&mut self, changes: Vec<(TextId, To)>) -> Result<Reply, MoltError> {
+        if changes.iter().any(|(id, _)| self.check.file.is_changing(id)) {
             return Err(MoltError::Check(BEING_SAVED));
         }
         if self.active.is_none() {
             return Err(MoltError::Check(NOT_KEPT));
         }
-        let reply = self.deferred_reply.take();
-        self.check.file.waiting.push(Change { id, to, reply });
+        let mut reply = self.deferred_reply.take();
+        self.check.file.waiting.extend(changes.into_iter().map(|(id, to)| Change { id, to, reply: reply.take() }));
         self.check_save();
         Ok(Reply::Ack)
     }
@@ -218,11 +299,12 @@ impl State {
                 crate::try_send_internal(&tx, molt_core::Command::NetCheckKept);
             }
         };
-        let rx = serde_json::to_vec(&next).ok().and_then(|plain| active.handle.save_ext_checks(Book::Consulate, plain, done));
+        let plain = fit(&mut next, FILE_MAX);
+        let rx = plain.and_then(|plain| active.handle.save_ext_checks(Book::Consulate, plain, done));
         match rx {
             Some(rx) => {
                 f.dirty = false;
-                f.saving = Some(Saving { rx, changes });
+                f.saving = Some(Saving { rx, changes, held: next.held });
             }
             None => {
                 f.dirty = true;
@@ -231,19 +313,29 @@ impl State {
         }
     }
 
-    /// Drops what was kept of requests that are gone.
+    /// Drops what was kept of texts that are gone.
     pub(super) fn check_prune(&mut self) {
-        let Some(shelf) = self.ext.open.as_ref().map(|o| &o.shelf).filter(|s| s.meta.synced) else {
+        let behind = self.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced) || self.dip.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced);
+        if behind {
             // it may lose some until it has caught up
             self.check.pruned = false;
             return;
-        };
+        }
         if std::mem::replace(&mut self.check.pruned, true) {
             return;
         }
-        let gone = |id: &String| shelf.root(&crate::ext_store::shelf::hash_of(id)).is_none();
-        if self.check.file.kept.texts.keys().any(gone) {
-            self.check.file.edit(|k| k.texts.retain(|id, _| !gone(id)));
+        let kept = &self.check.file.kept;
+        let gone = |id: &&String| self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&hash_of(id)).is_none());
+        let requests: Vec<String> = kept.texts.keys().filter(gone).cloned().collect();
+        let mut texts = Vec::new();
+        if let Some(held) = self.dip_texts_held() {
+            texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id))).cloned());
+        }
+        if !(requests.is_empty() && texts.is_empty()) {
+            self.check.file.edit(|k| {
+                requests.iter().for_each(|id| drop(k.texts.remove(id)));
+                texts.iter().for_each(|id| drop(k.partner_texts.remove(id)));
+            });
         }
     }
 
@@ -266,7 +358,7 @@ impl State {
             if kept {
                 c.apply(&mut self.check.file.kept);
                 self.check_changed(&c.id, &c.to);
-                // its request may have gone meanwhile
+                // its text may have gone meanwhile
                 self.check.pruned = false;
             }
             if let Some(reply) = c.reply {
@@ -294,5 +386,46 @@ impl State {
         self.check_settle(true);
         self.check.closing = false;
         !self.check.file.dirty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ext_store::shelf::ROOTS_MAX;
+
+    fn full(texts: u64, quoting: u64) -> Kept {
+        let hex = |n: u64, c: char| format!("{n:016x}{}", c.to_string().repeat(48));
+        let judged = |n| Judged { digest: hex(n, 'd'), word: Word::Rejected, at: 1_800_000_000 };
+        let text = |n| Text { judged: Some(judged(n)), told: true, unseen: true, ..Text::default() };
+        let mut k = Kept { on: true, ..Kept::default() };
+        for n in 0..texts {
+            k.texts.insert(hex(n, 'a'), text(n));
+            k.partner_texts.insert(hex(n, 'b'), text(n));
+            k.held.insert(format!("c{}", hex(n, 'a')), Owners::from([hex(n, 'e')]));
+            k.held.insert(format!("d{}", hex(n, 'b')), Owners::from([hex(n, 'e')]));
+        }
+        k.quoting.extend((0..quoting).map(|n| (u64::MAX - n, 1_800_000_000)));
+        k
+    }
+
+    /// Two full stores of rejected texts, and more votes than a DAO holds.
+    #[test]
+    fn the_largest_file_keeps_every_verdict() {
+        let mut k = full(ROOTS_MAX, 10_000);
+        let want = k.clone();
+        let plain = fit(&mut k, FILE_MAX).expect("a file");
+        assert!(plain.len() <= FILE_MAX, "{}", plain.len());
+        let back: Kept = serde_json::from_slice(&plain).expect("read");
+        assert_eq!((back.texts, back.partner_texts, back.quoting), (want.texts, want.partner_texts, want.quoting));
+        assert!(back.held.is_empty(), "nothing is deleted on its word");
+    }
+
+    #[test]
+    fn a_file_with_room_is_written_whole() {
+        let mut k = full(20, 3);
+        let want = k.clone();
+        let plain = fit(&mut k, FILE_MAX).expect("a file");
+        assert_eq!(serde_json::from_slice::<Kept>(&plain).expect("read"), want);
     }
 }

@@ -11,6 +11,7 @@ use std::time::Duration;
 use molt_core::check::{check_digest, CheckItem, CheckResult};
 use molt_core::consulate::client::LastRun;
 use molt_core::consulate::had_key;
+use molt_core::diplomacy::had_dao_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
 
@@ -22,7 +23,8 @@ use crate::State;
 const RUN_SECS: u64 = 120;
 /// Texts handed to the checker a UTC day.
 pub(crate) const DAILY_MAX: u64 = 200;
-/// Of these at most so many of one client, where there are several.
+/// Of these at most so many of one store, while both have clients. And half of
+/// what a store may have for one client, where it has several.
 pub(crate) const BUDGET_SHARE: u64 = DAILY_MAX / 2;
 /// So many failures and a text waits for a member.
 pub(crate) const TRIES: u8 = 3;
@@ -42,7 +44,7 @@ struct Run {
     own: bool,
     /// Tells it from the others.
     seq: u64,
-    /// It got a text.
+    /// It got a client's text.
     given: bool,
     /// It said a word on one of its own, whatever became of it.
     spoke: bool,
@@ -121,9 +123,9 @@ impl Runner {
 
     /// A text went out: to which run, whose end will tell; none to a checker
     /// that connects by itself.
-    pub(super) fn note_given(&mut self) -> Option<u64> {
+    pub(super) fn note_given(&mut self, store: Book) -> Option<u64> {
         let r = self.run.as_mut()?;
-        r.given = true;
+        r.given |= store == Book::Consulate;
         Some(r.seq)
     }
 
@@ -258,8 +260,11 @@ impl State {
         self.check_unanswered(now);
         self.retry_count();
         self.check_history();
+        self.note_held(Book::Consulate);
+        self.note_held(Book::Diplomacy);
         self.check_prune();
         self.note_shares(now);
+        self.prune_quoting(now);
         self.check_switched();
         self.check_wakes();
         self.check_pump(now);
@@ -281,13 +286,14 @@ impl State {
         let (had, group) = (&self.check.file.kept, &self.chain.consulate.group);
         let opened = had.opened || self.consulate_enabled();
         let keyed = had.keyed || had_key(group);
+        let partnered = had.partnered || had_dao_key(&self.chain.diplomacy.group);
         // a key that is missing may still come while the seat is behind
         let certain = self.fork_held().is_some() || !self.chain_behind();
         let fork = if certain { self.fork_seen() } else { had.fork };
         let first = || group.iter().find_map(|(_, p)| p.get("key").filter(|_| had_key(&[(0, p.clone())]))?.as_str().map(str::to_string));
         let first_key = had.first_key.clone().or_else(first);
-        if (opened, keyed, fork, &first_key) != (had.opened, had.keyed, had.fork, &had.first_key) {
-            self.check.file.edit(|k| (k.opened, k.keyed, k.fork, k.first_key) = (opened, keyed, fork, first_key));
+        if (opened, keyed, partnered, fork, &first_key) != (had.opened, had.keyed, had.partnered, had.fork, &had.first_key) {
+            self.check.file.edit(|k| (k.opened, k.keyed, k.partnered, k.fork, k.first_key) = (opened, keyed, partnered, fork, first_key));
         }
     }
 

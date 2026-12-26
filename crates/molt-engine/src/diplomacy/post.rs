@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use molt_core::diplomacy::{DiplomacyRefusal, ModeValue, Said, Statement, RELAYS_MAX};
-use molt_core::ext_store::{DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side};
+use molt_core::ext_store::{Book, DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side};
 use molt_core::vault::SecretBytes;
 use molt_core::{put_bytes, Command, MoltError, Reply};
 use molt_daokey::rand_core::SeedableRng;
@@ -415,11 +415,15 @@ impl State {
             };
             return;
         }
+        self.note_held(Book::Diplomacy);
         self.dip_draw(now);
         self.dip_count();
         self.dip_stop(now);
         self.dip_send_due(now);
         self.dip_ears(now);
+        if self.dip.ext.open.as_mut().is_some_and(|o| std::mem::take(&mut o.gone)) {
+            self.check.pruned = false;
+        }
         let news = self.dip.ext.open.as_mut().map(|o| o.take_news()).unwrap_or_default();
         if !news.is_empty() {
             self.emit_session(crate::SessionScope::Full);

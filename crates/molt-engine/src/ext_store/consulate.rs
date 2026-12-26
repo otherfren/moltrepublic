@@ -950,6 +950,14 @@ impl State {
                 && !f.revoked.contains(&e.group);
             over(c) && !held_back
         });
+        let may_go = || request_of(e).map_or(true, |r| self.text_may_go(&(Book::Consulate, *id), &crate::check::held::Owners::from([r.key.clone()])));
+        let gone = gone.filter(|_| {
+            let goes = may_go();
+            if !goes {
+                o.touched.insert(*id);
+            }
+            goes
+        });
         if let Some(c) = gone {
             let retry = request_of(e).map(|r| retry_hash(&r.key, &r.idem.0)).unwrap_or_default();
             // decided, but the off came before it left

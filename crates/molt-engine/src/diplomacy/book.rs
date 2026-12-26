@@ -476,6 +476,7 @@ impl State {
                 let held = o.shelf.root(&id).and_then(|e| Some((content(e)?, e.life.cd.as_deref()?)));
                 if held.is_some_and(|(h, old)| !fits(h, old)) && fits(c, &cd) {
                     o.shelf.discard(&id);
+                    o.gone = true;
                 } else if held.is_some_and(|(h, old)| h.derived_version_of(&rid, old) != c.derived_version_of(&rid, &cd)) {
                     return Ok(Verdict::Known);
                 }
@@ -927,6 +928,9 @@ impl State {
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });
         }
         o.touched.insert(id);
+        // the card it takes the place of goes next
+        let before: Vec<Hash> = o.shelf.index().inbound(&id).filter(|t| matches!(t.said.said(), Said::Card(_))).map(|t| t.said.from().to_string()).map(|pk| o.shelf.index().cards_of(&pk).collect()).unwrap_or_default();
+        o.touched.extend(before);
         Ok(Verdict::Took)
     }
 
@@ -1097,10 +1101,18 @@ impl State {
         match self.dip_fate(o, f, id, e) {
             Fate::Stays if e.life.taken.is_none() && self.dip_taken(o, id) => o.shelf.edit(id, |l| l.taken = Some(f.now)),
             Fate::Stays => {}
-            Fate::Goes => return o.shelf.discard(id),
+            _ if !self.dip_may_go(o, id) => {
+                o.touched.insert(*id);
+                return;
+            }
+            Fate::Goes => {
+                o.gone = true;
+                return o.shelf.discard(id);
+            }
             Fate::Ends(kind, retry) => {
                 let (owner, now) = (e.owner.clone(), f.now);
                 let tomb = Tomb { id: hex::encode(id), owner, retry, group: String::new(), kind, closed_at: now, deleted_at: now };
+                o.gone = true;
                 return o.shelf.bury(id, tomb);
             }
         }

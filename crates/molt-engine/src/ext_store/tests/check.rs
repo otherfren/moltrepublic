@@ -11,6 +11,8 @@ use crate::Caller;
 
 const ABC: [&str; 3] = ["a", "b", "c"];
 pub(super) const MARK: &str = "zebra-marker";
+/// Who neither checks nor releases.
+pub(super) const STRANGERS: [Caller; 3] = [Caller::Internal, Caller::Read, Caller::Checker];
 /// Every caller that is not the window.
 pub(super) const OTHERS: [Caller; 4] = [Caller::Internal, Caller::Seat, Caller::Read, Caller::Checker];
 
@@ -195,6 +197,39 @@ fn a_vote_note_on_a_withheld_request_is_withheld() {
     assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains(MARK));
 }
 
+/// What is said of a client as such may quote whatever it wrote.
+#[test]
+fn a_vote_on_a_key_goes_with_the_texts_of_its_client() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.card("a", 71, &json!({ "op": "mode", "rev": 1, "value": "paused", "off_rev": 0 }));
+    w.say(1, ChannelRef::Patch { id: ProposalId(70) }, MARK);
+    w.say(2, ChannelRef::Patch { id: ProposalId(71) }, "of the switch");
+    let shown = |w: &mut World| OTHERS.map(|c| body(w.st("a").ask(c, chat(None))).contains(MARK));
+    assert!(shown(&mut w).iter().all(|s| !s));
+    assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains("of the switch"));
+    let item = w.next("a").expect("one");
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert!(shown(&mut w).iter().all(|s| *s));
+    // a later one is rejected, and goes
+    let two = w.marked("a", 2);
+    w.run(3);
+    let item = w.next("a").expect("the other");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    assert!(shown(&mut w).iter().all(|s| !s));
+    let cancel = w.cancel(&two, "a");
+    w.st("a").ext_put_local(vec![cancel]).expect("kept");
+    w.run(6);
+    w.skip(super::RETENTION + 10);
+    assert!(w.life("a", &two).is_none(), "gone");
+    assert!(w.life("a", &id).is_some_and(|l| l.closed.is_none()) && w.state_of("a", &id) == CheckState::Ok);
+    w.st("a").check_tick();
+    assert!(shown(&mut w).iter().all(|s| !s), "it may be quoted there");
+}
+
 #[test]
 fn a_thread_whose_request_is_not_held_is_withheld() {
     let mut w = World::new(&ABC);
@@ -311,7 +346,7 @@ impl World {
     }
 
     pub(super) fn release(&mut self, name: &str, caller: Caller, id: &str) -> Result<Reply, molt_core::MoltError> {
-        self.st(name).ask(caller, Command::CheckRelease { store: Book::Consulate, id: id.to_string() })
+        self.st(name).ask(caller, Command::CheckRelease { store: Book::Consulate, id: id.to_string(), beside: None })
     }
 }
 
@@ -373,7 +408,7 @@ fn a_word_counts_for_the_content_it_was_given_on() {
 }
 
 #[test]
-fn only_the_checker_checks_and_only_the_window_releases() {
+fn only_the_checker_checks_and_only_the_seat_releases() {
     let mut w = World::new(&ABC);
     w.set_up("a");
     let id = w.marked("a", 1);
@@ -388,8 +423,9 @@ fn only_the_checker_checks_and_only_the_window_releases() {
     }
     assert!(w.release("a", Caller::Window, &id).is_err(), "it still waits");
     w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
-    for caller in OTHERS {
-        assert!(w.release("a", caller, &id).is_err(), "{caller:?}");
+    for caller in STRANGERS {
+        let got = body(w.release("a", caller, &id));
+        assert!(got.contains("only the window or the seat key") && !got.contains(MARK), "{caller:?} {got}");
     }
     assert_eq!(w.state_of("a", &id), CheckState::Rejected);
     w.release("a", Caller::Window, &id).expect("released");
@@ -399,6 +435,69 @@ fn only_the_checker_checks_and_only_the_window_releases() {
     assert_eq!(w.state_of("a", &id), CheckState::Released);
     assert!(w.release("a", Caller::Window, &id).is_err(), "nothing left to release");
     assert!(w.rows("b", Caller::Seat, &id).remove(0).withheld, "on this seat only");
+}
+
+/// The agent's word is the member's, under the same conditions and for this
+/// seat alone. The answer is no text; the ordinary read has it afterwards.
+#[test]
+fn the_seat_key_releases_like_the_window() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    assert!(w.release("a", Caller::Seat, &id).is_err(), "it still waits");
+    let item = w.next("a").expect("one");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    w.again("a", Caller::Seat, &id).expect("asked again");
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    let item = w.next("a").expect("one");
+    w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+    assert!(matches!(w.release("a", Caller::Seat, &id), Ok(Reply::Ack)));
+    assert_eq!(w.state_of("a", &id), CheckState::Released);
+    assert!(body(w.st("a").ask(Caller::Seat, Command::ConsulateRead { id: id.clone() })).contains(MARK));
+    assert!(w.release("a", Caller::Seat, &id).is_err() && w.again("a", Caller::Seat, &id).is_err(), "nothing left to do");
+    assert!(w.rows("b", Caller::Seat, &id).remove(0).withheld, "on this seat only");
+}
+
+/// Which surface let a text through is on record, the text is not.
+#[test]
+fn the_log_names_the_surface_that_released() {
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = out.clone();
+    let sub = tracing_subscriber::fmt().with_ansi(false).with_writer(move || Sink(sink.clone())).finish();
+    // with one subscriber alive, a parallel test's thread can switch a log
+    // line off for this one
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    tracing::subscriber::with_default(sub, || {
+        for (caller, surface) in [(Caller::Window, "window"), (Caller::Seat, "mcp")] {
+            let mut w = World::new(&ABC);
+            w.set_up("a");
+            let id = w.marked("a", 1);
+            w.run(3);
+            for again in [true, false] {
+                let item = w.next("a").expect("one");
+                w.submit_word("a", &item, CheckResult::Rejected).expect("taken");
+                let done = if again { w.again("a", caller, &id) } else { w.release("a", caller, &id) };
+                done.expect("done");
+            }
+            let log = String::from_utf8(std::mem::take(&mut *out.lock().expect("lock"))).expect("utf8");
+            for word in ["asked_again", "released"] {
+                let line = log.lines().find(|l| l.contains(&format!("check={word}"))).unwrap_or_else(|| panic!("{word}: {log}"));
+                assert!(line.contains(&format!("by=\"{surface}\"")) && line.contains(&id), "{line}");
+            }
+            assert!(!log.contains(MARK));
+        }
+    });
 }
 
 /// The queue needs no state of its own; a verdict outlives a restart and
@@ -447,7 +546,7 @@ fn no_frame_and_no_block_carries_a_verdict() {
     w.run(SUMMARY_SECS + 100);
     w.lose_store("b");
     w.run(130);
-    assert!(w.st("b").check.file.kept.text(&hash_of(&x.id)).is_none());
+    assert!(w.st("b").check.file.kept.text(&(Book::Consulate, hash_of(&x.id))).is_none());
     assert!(w.same_rows(), "it moves no digest the seats compare");
     let has = |bytes: &[u8]| [x.digest.as_bytes(), &hex::decode(&x.digest).expect("hex")[..]].iter().any(|d| bytes.windows(d.len()).any(|b| b == *d));
     assert!(!w.log.iter().any(|(_, f)| has(f)));

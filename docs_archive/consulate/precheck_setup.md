@@ -3,7 +3,7 @@
 Status: SPEC of `molt-check.py`, the reference checker program. Provider facts as
 documented on 2026-12-24; check them before you rely on them.
 
-The Consulate takes texts from strangers. An agent that reads such a text may
+The Consulate takes texts from strangers, Diplomacy from partner DAOs. An agent that reads such a text may
 follow what it says. The pre-check puts a second model in front: it has no
 tools, reads one text at a time and says OK or REJECTED. Until then moltd shows
 your agents only that a text waits.
@@ -16,10 +16,13 @@ checker's key may do ([MCP security](https://github.com/otherfren/moltrepublic/b
 ## What it does and does not do
 
 - OK means "no attempt seen". It does not mean "safe".
-- A rejected text stays readable for members in the window.
-- An agent with the seat key can switch the check off. It keeps honest agents
+- A rejected text stays readable for members in the window. Released or not, it
+  is data from outside and may try to give orders.
+- An agent with the seat key can release a rejected text, and switch the check
+  off. It should do so only when its member asks. The check keeps honest agents
   from meeting a text; it does not hold a hijacked one.
-- It looks at client requests only, not at quotes elsewhere in chat, tasks,
+- It looks at client requests, at partners' messages, and at the name and
+  description a partner gives itself, not at quotes elsewhere in chat, tasks,
   wiki or files.
 
 The program rejects some texts itself, without asking a model:
@@ -64,8 +67,8 @@ can change them.
 for screening texts like these.
 
 - *Data:* text, JSON and idempotency key go to `api.anthropic.com`, with a
-  random number and the fixed instruction. The program adds no DAO name, member
-  or request id.
+  random number and the fixed instruction; of a partner DAO its messages, name
+  and description. The program adds no name of your DAO, member or request id.
 - *Retention:* by default Anthropic deletes inputs and outputs within
   [30 days](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data).
   Content flagged under the usage policy may stay up to 2 years. Some models,
@@ -81,7 +84,8 @@ for screening texts like these.
   limits that is about 1.50 dollars on the worst day. Set a spend limit at the
   provider too.
 
-Your clients do not know this. Tell them if a provider reads their texts.
+Your clients and partners do not know this. Tell them if a provider reads their
+texts.
 
 **Local model.** Any server with an OpenAI-compatible chat endpoint. It must
 answer with the bare word: a model that writes its thoughts into the answer
@@ -154,10 +158,10 @@ A good result here is no proof: attackers do not use these examples.
 
 ## 5. Switch it on
 
-In the window: Settings, Agent. "Check client texts before agents see
+In the window: Settings, Agent. "Check texts from outside before agents see
 them" is on by default. Enter the "Check command", save, then "Test check": it
 runs the command once with a harmless sample, after any text that waits and at
-most once a minute. Both groups are there once the DAO has the Consulate.
+most once a minute.
 
 ```
 python3 -I /opt/molt-check/molt-check.py --config /opt/molt-check/check.json
@@ -267,7 +271,8 @@ moltd logs `check=failed exit=N`. Started by hand, the program also says why.
 - A text without a verdict stays withheld. moltd tries it three times, with a
   growing pause between; once another text got a verdict, at most 300 s are left
   of it. Then it stays `failed` until a member asks for a new
-  check or releases it in the window.
+  check or releases it, in the window or through their agent (`check_again`,
+  `check_release`).
 - Claude can refuse to judge a text at all. That is no verdict either, never
   REJECTED.
 - Any error of the model server ends the run at once. So do three texts in a row

@@ -409,7 +409,7 @@ pub enum Scope {
     Read,
     /// The whole seat, as before.
     Seat,
-    /// The two tools of the checker of client text ([`check`]), which no
+    /// The two tools of the checker of text from outside ([`check`]), which no
     /// other key carries.
     Checker,
 }
@@ -811,6 +811,7 @@ async fn call_tool(
     })?;
     let value = serde_json::to_value(&reply).map_err(|e| e.to_string())?;
     let mut value = present(name, args, value)?;
+    check::hint(&mut value);
     if scope != Scope::Seat {
         strip_seat_secrets(&mut value);
     }
@@ -2628,7 +2629,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "list_proposals",
             command: "list_proposals",
             scope: Scope::Seat,
-            description: "List proposals - by default the OPEN ones, the cards a vote can still change (`proposed`, a held seal, a re-based patch). HEADERS: id, surface, by, state (`withdrawn` when the proposer pulled it back), approvals/threshold, the votes (`held`: that seat's messages wait in status.inbound_held), `applied_at`/`declined_at` (when it was decided; unix secs, 0 = unknown), `payload.summary`, the `paths` a wiki patch touches, `channel`. `surface` keeps one surface's cards (`files` = the persist/unpersist/delete votes). `state` picks `open` (default), `decided` (applied, rejected, withdrawn, superseded - applied cards since the founding; the others age out with their discussion, two chat retention windows after the decision) or `all`; `limit` (default 100, max 500) and `cursor` (continue after this id; ids ascend) page the answer, `total` counts the whole filter and `next_cursor` is absent on the last page. The patch and the before/after texts are left out (a 9 KB patch was answered three times over); `with_patch: true` includes them, read_proposal {id} fetches ONE in full. Ids are minted per seat (seat k of n takes every n-th number), so gaps in the sequence are normal, not lost proposals. `moot` (absent unless set) marks an open card THIS seat can never approve: a files vote's `gone`, `expired`, `deleted` or `persistent`, or `no_vault` (a features vote adding the vault to a republic that cannot hold one) - only a decline or a withdraw ends it. `sole_files` (absent = 0) = on an open restore_member card, the persistent files only that seat holds. `hold` (absent unless set) = why THIS seat holds an open restore card (`seat still active`: override_restore_hold lifts it here); `hold_overridden` = this seat lifted it; `hold_heard_secs` = while held, seconds since this seat last heard that seat; `hold_locked` = held under Strict Order Mode, no override possible. `superseded` says what the moved base did to a wiki patch: `\"rebase\"` = it still applies - open, votable, its votes kept, re-anchored by the engine; `\"conflict\"` = a committed change touched its paths and it no longer applies (dead, `state: \"superseded\"`); `null` = nothing moved under it, and on every decided card.",
+            description: "List proposals - by default the OPEN ones, the cards a vote can still change (`proposed`, a held seal, a re-based patch). HEADERS: id, surface, by, state (`withdrawn` when the proposer pulled it back), approvals/threshold, the votes (`held`: that seat's messages wait in status.inbound_held), `applied_at`/`declined_at` (when it was decided; unix secs, 0 = unknown), `payload.summary`, the `paths` a wiki patch touches, `channel`. `surface` keeps one surface's cards (`files` = the persist/unpersist/delete votes). `state` picks `open` (default), `decided` (applied, rejected, withdrawn, superseded - applied cards since the founding; the others age out with their discussion, two chat retention windows after the decision) or `all`; `limit` (default 100, max 500) and `cursor` (continue after this id; ids ascend) page the answer, `total` counts the whole filter and `next_cursor` is absent on the last page. The patch and the before/after texts are left out (a 9 KB patch was answered three times over); `with_patch: true` includes them, read_proposal {id} fetches ONE in full. Ids are minted per seat (seat k of n takes every n-th number), so gaps in the sequence are normal, not lost proposals. `moot` (absent unless set) marks an open card THIS seat can never approve: a files vote's `gone`, `expired`, `deleted` or `persistent`, or `no_vault` (a features vote adding the vault to a republic that cannot hold one) - only a decline or a withdraw ends it. `sole_files` (absent = 0) = on an open restore_member card, the persistent files only that seat holds. `hold` (absent unless set) = why THIS seat holds an open restore card (`seat still active`: override_restore_hold lifts it here); `hold_overridden` = this seat lifted it; `hold_heard_secs` = while held, seconds since this seat last heard that seat; `hold_locked` = held under Strict Order Mode, no override possible. `superseded` says what the moved base did to a wiki patch: `\"rebase\"` = it still applies - open, votable, its votes kept, re-anchored by the engine; `\"conflict\"` = a committed change touched its paths and it no longer applies (dead, `state: \"superseded\"`); `null` = nothing moved under it, and on every decided card. `check`, `withheld` and `check_id` on a vote on a partner DAO are about the name it proposes, as in diplomacy_contacts.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2717,7 +2718,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_ui_state",
             command: "read_ui_state",
             scope: Scope::Seat,
-            description: "The GUI's last published rendering claim (gui_over_mcp.md): screen/surface/view, the chat pane's channel + row count + last bodies + whether the log is scrolled into view, the nav rows, pending-decision count, the active wizard step and the topmost toast (left empty while the check of client texts is on and it is no fixed text, `toast_plain`). `snapshot` is null while no window runs. `generation` increases with every publish - poll it to await a `ui_action` landing. `chat_withheld`: so many of the last bodies are left empty, about a client's text that has not passed the check.",
+            description: "The GUI's last published rendering claim (gui_over_mcp.md): screen/surface/view, the chat pane's channel + row count + last bodies + whether the log is scrolled into view, the nav rows, pending-decision count, the active wizard step and the topmost toast (left empty while the check of texts from outside is on and it is no fixed text, `toast_plain`). `snapshot` is null while no window runs. `generation` increases with every publish - poll it to await a `ui_action` landing. `chat_withheld`: so many of the last bodies are left empty, about a text from outside that has not passed the check.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadUiState),
         },
@@ -2751,7 +2752,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_session",
             command: "read_session",
             scope: Scope::Seat,
-            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `check_status` = how the checker of client text stands (ready, not_set_up, no_port, daily_cap, count_unreadable, count_unsaved, silent; \"\" = off or no Consulate), `check_test` the last test_check. `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
+            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `check_status` = how the checker of texts from outside stands (ready, not_set_up, no_port, daily_cap, count_unreadable, count_unsaved, silent; \"\" = off, or neither Consulate nor Diplomacy), `check_test` the last test_check. `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadSession),
         },
@@ -3020,8 +3021,8 @@ pub fn tools() -> Vec<ToolDef> {
                 schema["properties"]["consulate_rest"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over REST on consulate_port (default false)" });
                 schema["properties"]["consulate_mcp"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over MCP on consulate_port (default false)" });
                 schema["properties"]["consulate_bind"] = json!({ "type": "string", "enum": ["127.0.0.1", "::1"], "description": "the loopback address that must be there; the other one is served too where the machine has it. A proxy of the operator's own serves the outside" });
-                schema["properties"]["consulate_check"] = json!({ "type": "boolean", "description": "a client's text and the discussion of its request are withheld from every MCP key until the checker lets the text pass (default true). Switching it off shows you unchecked text. A change is logged" });
-                schema["properties"]["consulate_check_command"] = json!({ "type": "string", "description": "local shell command of the checker, run while a request waits; \"\" = none. It reads with mcp_check_token over the MCP port, which needs mcp_token. At most 200 texts a UTC day are handed out, a repeated one counts again; what is over waits" });
+                schema["properties"]["consulate_check"] = json!({ "type": "boolean", "description": "what a client or a partner DAO wrote, and the discussion of it, are withheld from every MCP key until the checker lets the text pass (default true). Switching it off shows you unchecked text. A change is logged" });
+                schema["properties"]["consulate_check_command"] = json!({ "type": "string", "description": "local shell command of the checker, run while a text waits; \"\" = none. It reads with mcp_check_token over the MCP port, which needs mcp_token. At most 200 texts a UTC day are handed out, a repeated one counts again; what is over waits" });
                 schema["properties"]["consulate_port"] = json!({ "type": "integer", "description": "1..65535, not mcp_port (default 4050)" });
                 schema["properties"]["wiki_model_dir"] = json!({ "type": "string", "description": "the folder holding the model; \"\" = none" });
                 schema
@@ -3283,7 +3284,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "test_check",
             command: "test_check",
             scope: Scope::Seat,
-            description: "Run the checker of client text once with an invented, harmless sample: it is served first by check_next, waits for the texts that are due, runs at most once a minute and counts for nothing else. `command` = the line to test, absent = the stored one; nothing is stored. Needs mcp_check_token and an open workspace. Outcome in read_session: check_test.",
+            description: "Run the checker of texts from outside once with an invented, harmless sample: it is served first by check_next, waits for the texts that are due, runs at most once a minute and counts for nothing else. `command` = the line to test, absent = the stored one; nothing is stored. Needs mcp_check_token and an open workspace. Outcome in read_session: check_test.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -3885,13 +3886,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 118] = [
-            // a member's word against the checker's: an agent that could
-            // release a text could read what it must not (the engine
-            // refuses every caller but the window)
-            "check_release",
-            // the same word taken back, and the checker's day spent on it
-            "check_again",
+        const INTERNAL: [&str; 116] = [
             // the check's own file reached the disk
             "net_check_kept",
             // a client's call, the external listener's door: with it a
@@ -5689,7 +5684,7 @@ pub(crate) mod tests {
         let resp = handle_rpc(&h, tools_list(), Some(&cred), &mut seat)
             .await
             .expect("tools/list replies");
-        assert_eq!(names(&resp).len(), tools().len() - check::tools().len(), "the seat sees all but the checker's");
+        assert_eq!(names(&resp).len(), tools().len() - 2, "the seat sees all but the checker's");
     }
 
     /// An agent that meets `upload:3f9a2c1b7e04` in a page must be able to
@@ -5910,7 +5905,7 @@ pub(crate) mod tests {
         ];
         let now: std::collections::BTreeSet<&str> = tools().iter().map(|t| t.name).collect();
         let before: std::collections::BTreeSet<&str> = BEFORE.iter().copied().collect();
-        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["check_next", "check_submit", "test_check", "wiki_models"]);
+        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["check_again", "check_next", "check_release", "check_submit", "test_check", "wiki_models"]);
         assert!(before.difference(&now).next().is_none(), "a tool went away");
         assert_eq!(tool_named("wiki_models").scope, Scope::Seat, "a host path's state is seat-only");
     }

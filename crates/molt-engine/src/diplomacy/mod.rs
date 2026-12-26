@@ -6,6 +6,7 @@
 //! contacts, and the post.
 
 mod book;
+pub(crate) mod check;
 mod contact;
 mod drive;
 mod group;
@@ -43,6 +44,10 @@ pub(crate) fn key_fits(t: u16, n: u8) -> bool {
     u32::from(t) * u32::from(n) <= KEY_WORK_MAX
 }
 
+#[cfg(test)]
+mod check_gone_tests;
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod contact_tests;
 #[cfg(test)]

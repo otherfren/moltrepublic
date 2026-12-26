@@ -426,6 +426,10 @@ sees no names, keys or text.
 
 - Everything a partner wrote, its name and description included, is marked as
   untrusted external data and is never part of titles, logs or wake variables.
+- An agent sees none of it before this seat's checker said OK, or the text was
+  released in the window or with the seat key
+  ([pre-check](../consulate/consulate.md), "Partners"). The window shows it, how
+  the check stands, "Release for my agent" and "Check again".
 - It is shown as plain text. The window says when a text holds characters it
   leaves out.
 - `external` wakes on a new message, a new partner's request, a partner's new key,
@@ -452,8 +456,9 @@ always does): if the contact changed since, it is refused. Other relays are only
 change as a set, not by their order.
 
 Contacts and drafts show the relays a vote can name (`cards`, `common`) and the
-open vote on them. Of the partner's other relays a member tool gets the number
-only: their addresses are its own text. The window shows them.
+open vote on them. Of the partner's other relays a member tool gets the number,
+and their addresses once this seat's check passed the card: they are the partner's
+own text. With the check off it gets the number only. The window shows them.
 
 ## Window
 

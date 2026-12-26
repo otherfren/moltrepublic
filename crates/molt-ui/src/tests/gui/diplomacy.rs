@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Diplomacy pane, headless. The engine's answers are handed in.
 
+use molt_core::check::{CheckState, Checked};
 use molt_core::diplomacy::*;
-use molt_core::ext_store::MemberSecret;
+use molt_core::ext_store::{Book, MemberSecret};
 use molt_core::{Command, Reply};
 
 use super::super::diplomacy::*;
@@ -438,6 +439,33 @@ mod on_screen {
                 if let Some(want) = want {
                     assert!(shown(&ui, &want), "{want}");
                 }
+            }
+        }
+    }
+
+    /// A name up for a vote has its own check, on the card.
+    #[test]
+    fn a_proposed_name_is_released_on_its_vote() {
+        for (state, open) in [(CheckState::Rejected, true), (CheckState::Ok, false)] {
+            let (ui, _shown) = screen("proposals", 0);
+            let mut p = vote(7, contact_op(PEER, 2, 2, "Harbour Two"));
+            p.precheck = Checked { check_again: open, ..checked(state, &hex(79)) };
+            let f = Facts { names: vec![p.precheck.clone()], open: vec![p.payload.clone()], ..known() };
+            crate::mirror::apply_surfaces(&ui, &voting(0, f, vec![p]));
+            ui.set_selected_surface("diplomacy".into());
+            ui.set_selected_view("proposals".into());
+            settle();
+            assert!(shown(&ui, "Approve"));
+            assert_eq!((shown(&ui, "Release for my agent"), shown(&ui, "Check again")), (open, open));
+            let g = ui.global::<Diplomacy>();
+            if open {
+                press(&ui, false, "Release for my agent");
+                let sent = pane::form_command(&g);
+                assert_eq!(g.get_form(), 17);
+                assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id, beside: None }) if *id == hex(79)), "{sent:?}");
+            } else {
+                g.invoke_open_form(17, hex(79).into());
+                assert_eq!(g.get_form(), 0);
             }
         }
     }
@@ -2377,7 +2405,7 @@ let word = g.get_item().state;
         let mut c = contact(PEER, "Harbour", ContactState::Active);
         c.relays = own(used);
         c.cards[0].common = own(common);
-        c.cards[0].others = OtherRelays { count: few.len(), urls: own(few) };
+        c.cards[0].others = OtherRelays { count: few.len(), urls: own(few), untrusted: true };
         c
     }
 
@@ -2875,4 +2903,56 @@ let word = g.get_item().state;
         settle();
         assert!(shown(&ui, "Diplomacy: switch on") && shown(&ui, "End the connection with Harbour"));
     }
+}
+
+fn checked(state: CheckState, id: &str) -> Checked {
+    let asks = matches!(state, CheckState::Rejected | CheckState::Failed);
+    Checked { check: Some(state), check_again: asks, check_id: (!id.is_empty()).then(|| id.to_string()), ..Checked::default() }
+}
+
+/// A partner's message says how it stands with the check; members read it in
+/// any case.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_message_says_what_agents_see_of_it() {
+    let (ui, _shown) = screen("inbox", 0);
+    let g = ui.global::<Diplomacy>();
+    let shown = |state| {
+        let m = MessageView { precheck: checked(state, ""), ..inbound(60, "text 60") };
+        let list = Some(page(vec![m.clone()], 0, 1));
+        land(&ui, Views { list: list.clone(), ..Views::default() });
+        g.invoke_select(hex(60).into());
+        land(&ui, Views { list, item: Some(Ok(m)), ..Views::default() });
+        let button = |name: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, name).next().is_some();
+        assert_eq!(g.get_text().as_str(), "text 60");
+        (g.get_item().check.line.to_string(), g.get_item().check.unseen, button("Release for my agent"), button("Check again"))
+    };
+    assert_eq!(shown(CheckState::Ok), ("Automatic check passed - agents see it".into(), false, false, false));
+    assert_eq!(shown(CheckState::NotSetUp), ("Check: not set up - agents do not see it".into(), true, false, false));
+    assert_eq!(shown(CheckState::Rejected), ("Check: rejected - agents do not see it".into(), true, true, true));
+}
+
+/// Release asks first, and closes once there is nothing to release.
+#[test]
+fn a_partners_text_is_released_by_a_dialog() {
+    let mut f = known();
+    f.book.as_mut().expect("a book").contacts[0].precheck = Checked { check_beside: Some(hex(78)), ..checked(CheckState::Rejected, &hex(77)) };
+    let (ui, _shown) = screen_with("contacts", 0, f.clone());
+    let g = ui.global::<Diplomacy>();
+    g.invoke_open_form(17, hex(77).into());
+    assert_eq!(g.get_form(), 0, "of no text on screen");
+    g.invoke_pick(PEER.into());
+    settle();
+    assert!(g.get_partner().check.may_release && g.get_partner().check.may_check_again);
+    g.invoke_open_form(17, hex(77).into());
+    assert_eq!(g.get_form(), 0, "two stand there");
+    let both = g.get_partner().check.id;
+    g.invoke_open_form(17, both);
+    assert_eq!(g.get_form(), 17);
+    let sent = pane::form_command(&g);
+    assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id, beside: Some(ref b) }) if (id, b) == (&hex(77), &hex(78))), "{sent:?}");
+    f.book.as_mut().expect("a book").contacts[0].precheck = checked(CheckState::Released, &hex(77));
+    pane::apply(&ui, &bundle(0, "w", f));
+    settle();
+    assert_eq!((g.get_form(), g.get_partner().check.line.as_str()), (0, "Released for this seat's agent"));
 }

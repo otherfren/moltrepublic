@@ -252,6 +252,31 @@ fn a_late_word_is_seen() {
     }
 }
 
+/// A word counts for the opening and the run its text went to: one from an
+/// opening before says nothing of either.
+#[test]
+fn a_word_of_another_opening_is_no_sign_of_this_checker() {
+    let mut w = World::serving(&ABC);
+    w.set_up("a");
+    w.set(|_| {});
+    let id = w.marked("a", 1);
+    w.run(1);
+    let old = w.next("a").expect("the text");
+    w.st("a").check.reset_workspace();
+    w.set_up("a");
+    let new = w.next("a").expect("the text again");
+    assert_ne!(old.digest, new.digest);
+    assert!(w.submit_word("a", &old, CheckResult::Ok).is_err());
+    assert_eq!(w.last_run(), "unknown");
+    w.now += 130;
+    w.check_beat("a");
+    assert_eq!(w.last_run(), "unavailable");
+    assert!(w.submit_word("a", &old, CheckResult::Ok).is_err());
+    assert_eq!(w.last_run(), "unavailable");
+    w.submit_word("a", &new, CheckResult::Ok).expect("late, and its own");
+    assert_eq!((w.last_run(), w.state_of("a", &id)), (json!("ok"), molt_core::check::CheckState::Ok));
+}
+
 #[test]
 fn a_test_counts_for_the_command_that_is_set() {
     let mut w = World::serving(&ABC);

@@ -726,6 +726,12 @@ pub fn key_init_of(list: &[Entry]) -> Option<(u64, KeyInit)> {
     }
 }
 
+/// Whether the DAO ever had a key: without one no partner writes to it.
+#[must_use]
+pub fn had_dao_key(list: &[Entry]) -> bool {
+    last(list, "key_set").next().is_some()
+}
+
 /// The newest key record, whether or not it may still sign.
 #[must_use]
 pub fn key_of(list: &[Entry]) -> Option<DaoKeySet> {

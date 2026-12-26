@@ -2507,7 +2507,7 @@ pub(crate) struct State {
     /// The operator a running [`Command::AsOperator`] names on the chat
     /// message it posts.
     pub(crate) chat_operator: Option<molt_core::ChatOperator>,
-    /// The check of client text.
+    /// The check of text from outside.
     pub(crate) check: check::verdict::Checks,
     /// Who gave the running command.
     pub(crate) caller: Caller,
@@ -3541,12 +3541,12 @@ impl State {
             Command::ConsulateRead { id } => self.cmd_consulate_read(&id),
             Command::CheckNext => self.cmd_check_next(),
             Command::CheckSubmit { store, id, digest, result } => self.cmd_check_submit(store, &id, &digest, result),
-            Command::CheckRelease { store, id } => self.cmd_check_release(store, &id),
+            Command::CheckRelease { store, id, beside } => self.cmd_check_release(store, &id, beside.as_deref()),
             Command::NetCheckKept => {
                 self.check_settle(false);
                 Ok(Reply::Ack)
             }
-            Command::CheckAgain { store, id } => self.cmd_check_again(store, &id),
+            Command::CheckAgain { store, id, beside } => self.cmd_check_again(store, &id, beside.as_deref()),
             Command::TestCheck { command } => self.cmd_test_check(command),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
             Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),

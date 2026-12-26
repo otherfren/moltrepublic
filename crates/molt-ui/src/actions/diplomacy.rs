@@ -6,14 +6,14 @@ use std::cell::RefCell;
 use std::future::Future;
 
 use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
-use molt_core::ext_store::{ExtText, MemberSecret};
+use molt_core::ext_store::{Book, ExtText, MemberSecret};
 use molt_core::{Command, MoltError, Reply};
 use slint::{ComponentHandle, Model as _};
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
 use crate::dialog::Sent;
-use crate::diplomacy::{can_end, is_dead, puts_up, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, NEW_CONTACT, OUTBOX, RELAYS, RENAME, TALK};
+use crate::diplomacy::{can_end, is_dead, meant, puts_up, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, NEW_CONTACT, OUTBOX, RELAYS, RENAME, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -109,11 +109,19 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     }
 }
 
+/// The dialog that asks whether to release a text; reached by hand alone, like
+/// the Consulate's.
+const RELEASE: i32 = 17;
+
 /// What the open dialog rests on changed: a comparison starts over with what is
 /// there now, an end is not proposed.
 fn recheck(ui: &AppWindow) {
     let g = &ui.global::<Diplomacy>();
     let form = g.get_form();
+    // nothing is left to release
+    if form == RELEASE && !with(|st| st.dialogs.busy() || st.undecided(&st.about)) {
+        return outdated(ui, true);
+    }
     // what is under way was checked on its way out
     if !(form == 5 || puts_up(form)) || with(|st| st.dialogs.busy()) {
         return;
@@ -850,6 +858,12 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
                 }
             }
             14 => set(l.dp_take_back, st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default().as_str()),
+            RELEASE => {
+                if !st.undecided(about) {
+                    return false;
+                }
+                set(l.cs_release_title, l.cs_release_body);
+            }
             _ => return false,
         }
         st.about = about.to_string();
@@ -907,6 +921,10 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
             }
             14 => Command::DiplomacyCancel { id: about },
+            RELEASE => {
+                let (id, beside) = meant(&about);
+                Command::CheckRelease { store: Book::Diplomacy, id, beside }
+            }
             _ => return Err(()),
         })
     })
@@ -1017,6 +1035,12 @@ pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, Mo
                 Reply::DiplomacyDraft(d) if close => show_partner(ui, &d.draft),
                 Reply::DiplomacyDraft(_) => ui.invoke_show_toast(with(|st| st.lex().dp_link_imported).into()),
                 _ if s.form == 11 => {}
+                _ if matches!(s.cmd, Command::CheckRelease { .. } | Command::CheckAgain { .. }) => {
+                    let l = with(|st| st.lex());
+                    let again = matches!(s.cmd, Command::CheckAgain { .. });
+                    ui.invoke_show_toast(if again { l.cs_asked_again } else { l.cs_released }.into());
+                    g.invoke_refresh();
+                }
                 _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
             }
             render(ui);
@@ -1137,6 +1161,14 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.on_confirm_form(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
         if let Some(s) = confirm(&ui) {
+            send(&cx, s);
+        }
+    });
+    let cx = ctx.clone();
+    g.on_check_again(move |id| {
+        let Some(ui) = cx.weak.upgrade().filter(|_| with(|st| st.undecided(&id))) else { return };
+        let (id, beside) = meant(&id);
+        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id, beside }) {
             send(&cx, s);
         }
     });

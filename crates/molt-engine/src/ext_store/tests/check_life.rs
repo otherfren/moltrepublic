@@ -383,3 +383,18 @@ fn a_wake_owed_for_a_passed_text_outlives_the_seat() {
     w.check_beat("a");
     assert!(w.wakes("a").is_empty(), "told once");
 }
+
+/// An identical text may stand in another DAO: what was handed out before the
+/// workspace was opened counts for nothing.
+#[test]
+fn a_word_counts_only_for_the_opening_it_was_asked_in() {
+    let mut w = World::new(&ABC);
+    let (id, late) = w.one();
+    w.reopen("a");
+    assert!(w.submit_word("a", &late, CheckResult::Ok).is_err());
+    assert_eq!(w.state_of("a", &id), CheckState::Waiting);
+    let item = w.next("a").expect("again");
+    assert_eq!((item.id.clone(), item.text.is_some()), (late.id, true));
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert_eq!(w.state_of("a", &id), CheckState::Ok);
+}
