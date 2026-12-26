@@ -97,6 +97,15 @@ impl State {
         open.chain(requests).chain(messages).filter_map(of).collect()
     }
 
+    /// Whether a workspace without a checks file, as from a backup, may have
+    /// had one that said what went: it has a vote on a client or partner, or a
+    /// discussion whose card is not here.
+    pub(super) fn may_have_lost_checks(&self) -> bool {
+        let outside = self.consulate_enabled() || self.diplomacy_enabled() || !self.chain.consulate.group.is_empty() || !self.chain.diplomacy.group.is_empty();
+        let cardless = |c: &ChannelRef| matches!(c, ChannelRef::Patch { .. }) && matches!(self.talks_of(c), About::Unknown);
+        !self.votes_on_clients().is_empty() || outside && self.chat.iter().any(|m| cardless(&m.channel))
+    }
+
     /// Whether what is said of vote `id` may quote a text that went without
     /// having passed.
     pub(super) fn may_quote_a_gone_text(&self, id: u64, surface: Surface, payload: &Value) -> bool {

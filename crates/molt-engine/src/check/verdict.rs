@@ -180,7 +180,12 @@ impl State {
 
     /// The file as read at open.
     pub(crate) fn check_adopt(&mut self, read: Result<Option<Vec<u8>>, molt_storage::StorageError>) {
+        let missing = matches!(read, Ok(None));
         self.check.file.adopt(read);
+        if missing && self.may_have_lost_checks() {
+            tracing::warn!("checks=missing, votes on clients and partners stay withheld");
+            self.check.file.edit(|k| k.lost_any = true);
+        }
         self.check_checker();
         self.check_history();
     }

@@ -34,8 +34,10 @@ rights and separate OS users.
   length-prefixed. What the checker gets and echoes is bound to the opening of
   the workspace as well.
 - **Runner.** Own command, 120 s timeout, own daily cap on the texts handed out,
-  outside the wake rest and budget. The queue is every open request without a verdict, so restart,
-  restore and crash need no extra state. The agent is woken only after OK.
+  outside the wake rest and budget. The queue is every open request without a verdict, so restart
+  and crash need no extra state. A backup brings no verdicts: after a restore every
+  text waits again, and the votes there were on a client or partner stay withheld,
+  as nobody knows which text went rejected. The agent is woken only after OK.
 - **Checker program.** One Python file, standard library, one model call without
   tools, model configurable (Claude or local). Only the exact answer `OK` or
   `REJECTED` counts; anything else submits nothing.

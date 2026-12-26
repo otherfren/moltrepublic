@@ -100,8 +100,8 @@ pub(crate) struct Kept {
     /// went without having passed, and when that was: they may quote it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) quoting: BTreeMap<u64, u64>,
-    /// The file before could not be read: any vote there was may be one of
-    /// these.
+    /// The file before could not be read or is missing: any vote there was may
+    /// be one of these.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) lost_any: bool,
     /// By share id.

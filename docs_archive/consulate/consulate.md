@@ -634,7 +634,10 @@ and day's count serve both stores.
   - A file too large for its 8 MiB keeps every verdict: first the places of
     shared files are left out (such a file is withheld), then the list (nothing
     is deleted meanwhile). After an unreadable file every vote on a client or
-    partner there was stays withheld.
+    partner there was stays withheld. A missing one counts as such (a backup
+    leaves it out) where the workspace has such a vote, or a discussion whose
+    card is not here; so the first start after an update from a build without the
+    check withholds those votes once.
 - **Partners** (`engine/diplomacy/check.rs`). Their texts are each message, and
   the name, description and relays of each card (id `molt-check-partner-words-v1`
   over key, name, description and relays). The name we voted on for a partner counts as such a
