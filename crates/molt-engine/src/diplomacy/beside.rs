@@ -516,8 +516,9 @@ impl State {
         let Some(sk) = self.identity_sk.as_ref() else { return };
         let mut r = PartnerAbilities { peer: c.peer.clone(), card, at, names, via: self.member(), sig: String::new() };
         r.sig = identity_sign(sk, &r.signed_bytes(&self.republic_id()));
-        if let Err(why) = self.ext_put::<Diplomacy>(vec![DipRecord::Abilities(r)]) {
-            tracing::debug!(peer = %c.peer, %why, ahead = u64::from(at).saturating_sub(now), "diplomacy_abilities=refused");
+        match self.ext_put::<Diplomacy>(vec![DipRecord::Abilities(r)]) {
+            Ok(()) => tracing::info!(peer = %c.peer, "diplomacy_abilities=stored"),
+            Err(why) => tracing::debug!(peer = %c.peer, %why, ahead = u64::from(at).saturating_sub(now), "diplomacy_abilities=refused"),
         }
     }
 
@@ -539,8 +540,9 @@ impl State {
         let file = ExtFile { name: ExtText(LOGO_NAME.into()), mime: ExtText(LOGO_MIME.into()), size, sha256: hash };
         let mut r = PartnerLogo { peer: c.peer.clone(), card: card.digest, file, via: self.member(), sig: String::new() };
         r.sig = identity_sign(sk, &r.signed_bytes(&self.republic_id()));
-        if let Err(why) = self.ext_put::<Diplomacy>(vec![DipRecord::Logo(r)]) {
-            tracing::debug!(peer = %c.peer, %why, "diplomacy_logo=refused");
+        match self.ext_put::<Diplomacy>(vec![DipRecord::Logo(r)]) {
+            Ok(()) => tracing::info!(peer = %c.peer, "diplomacy_logo=stored"),
+            Err(why) => tracing::debug!(peer = %c.peer, %why, "diplomacy_logo=refused"),
         }
     }
 

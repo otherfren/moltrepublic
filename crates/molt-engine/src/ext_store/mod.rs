@@ -564,6 +564,7 @@ impl State {
         match shelf {
             Ok(shelf) => {
                 let files = FileBook::new(active.handle.ext_blobs(B::BOOK));
+                tracing::info!(book = ?B::BOOK, roots = shelf.roots().count(), later = shelf.later_before(u64::MAX).len(), "ext_store=opened");
                 let open = Open { files: Some(files), ..Open::new(&rid, shelf) };
                 B::runtime_mut(self).open = Some(Box::new(open));
             }
@@ -1169,6 +1170,7 @@ impl State {
                 let reads = self.ext_reads_later(from);
                 for id in &w.ids {
                     if !o.shelf.root(id).is_some_and(|e| reads || !e.is_later()) {
+                        tracing::debug!(%from, "ext_want=not_served");
                         continue;
                     }
                     let lacks: Vec<Hash> = o.held_of(id).filter(|h| !w.held.contains(h)).collect();
