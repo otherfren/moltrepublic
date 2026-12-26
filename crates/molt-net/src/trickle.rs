@@ -327,8 +327,8 @@ fn owner_of(job: &PublishJob) -> &str {
 #[derive(Default)]
 struct Order {
     turn: u32,
-    /// The turn each owner and each series had last, by class: one with work in
-    /// two of them loses no place in the one behind.
+    /// The turn each owner and each series had last, or came in, by class: one
+    /// with work in two of them loses no place in the one behind.
     owners: HashMap<(usize, String), u64>,
     series: HashMap<(usize, String), u64>,
     picks: u64,
@@ -356,12 +356,18 @@ impl Order {
         }
         self.owners.retain(|(_, o), _| jobs.iter().any(|j| owner_of(j) == o));
         self.series.retain(|(_, s), _| jobs.iter().any(|j| j.series == *s));
+        // a new one comes before the one just served, and after all others that wait
+        let new = (2 * self.picks).saturating_sub(1);
+        for j in group {
+            self.owners.entry((class, owner_of(j).to_string())).or_insert(new);
+            self.series.entry((class, j.series.clone())).or_insert(new);
+        }
         let of = |map: &HashMap<(usize, String), u64>, name: &str| map.get(&(class, name.to_string())).copied();
         let last = |j: &PublishJob| (of(&self.owners, owner_of(j)), of(&self.series, &j.series));
         let job = (*group.iter().min_by_key(|j| last(j))?).clone();
         self.picks += 1;
-        self.owners.insert((class, owner_of(&job).to_string()), self.picks);
-        self.series.insert((class, job.series.clone()), self.picks);
+        self.owners.insert((class, owner_of(&job).to_string()), 2 * self.picks);
+        self.series.insert((class, job.series.clone()), 2 * self.picks);
         Some(job)
     }
 }
@@ -956,7 +962,7 @@ mod tests {
 
     /// The first pick after `last`.
     fn pick_job(jobs: &[PublishJob], last: Option<&str>) -> Option<PublishJob> {
-        let last: HashMap<(usize, String), u64> = last.into_iter().flat_map(|l| (0..4).map(move |class| ((class, l.to_string()), 1))).collect();
+        let last: HashMap<(usize, String), u64> = last.into_iter().flat_map(|l| (0..4).map(move |class| ((class, l.to_string()), 2))).collect();
         Order { owners: last.clone(), series: last, picks: 1, turn: 0 }.pick(jobs, false)
     }
 
@@ -1060,6 +1066,16 @@ mod tests {
             *got.entry(if picked.starts_with("asked") { "asked".to_string() } else { picked }).or_insert(0u32) += 1;
         }
         assert_eq!((got["asked"], got.get("a"), got.get("b"), got.get("c")), (300, Some(&50), Some(&25), Some(&25)));
+        // one owner's new files, and new owners, keep coming
+        for new_owners in [false, true] {
+            let (mut order, mut old) = (Order::default(), 0);
+            for i in 0..100 {
+                let owner = if new_owners { format!("o{i}") } else { "a".to_string() };
+                let jobs = [job(format!("n{i}"), &owner, whole()), job("old".into(), "a", whole())];
+                old += usize::from(order.pick(&jobs, false).expect("work").series == "old");
+            }
+            assert!(old >= 40, "{old} of 100");
+        }
     }
 
     /// The range walk: positions map onto indices in range order.
