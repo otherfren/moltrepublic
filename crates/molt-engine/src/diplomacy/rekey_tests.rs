@@ -91,7 +91,7 @@ pub(super) fn verify(d: &mut Dao) {
     assert_eq!(c.state, ContactState::VerifyAgain);
     let new = c.new_fingerprints.last().expect("to compare").clone();
     assert_ne!(new, c.fingerprint);
-    let of = |fp: &str, d: &mut Dao| d.seat().cmd_diplomacy_contact_propose(&c.peer, fp, None, Vec::new());
+    let of = |fp: &str, d: &mut Dao| d.seat().cmd_diplomacy_contact_propose(&c.peer, fp, None, Vec::new(), None);
     assert_eq!(refusal(of(&c.fingerprint, d)), DiplomacyRefusal::Fingerprint, "the one of the old key");
     of(&new, d).expect("put up");
     let vote = card(d, "contact");
@@ -235,8 +235,9 @@ fn a_partner_key_waits_for_our_vote() {
     let key = b.seat().dao.key().expect("a key").1.to_string();
     assert_eq!((c.state, c.fingerprint.as_str()), (ContactState::VerifyAgain, old.as_str()));
     assert_eq!(c.new_fingerprints, [fingerprint(&key)]);
+    assert_eq!(c.cards.iter().map(|k| &k.fingerprint).collect::<Vec<_>>(), [&c.new_fingerprints[0]], "a vote takes the new key's card");
     // on `knows_old_key` the older number is no use to the partner any more
-    let r = a.seat().cmd_diplomacy_contact_propose(&c.peer, &old, None, Vec::new());
+    let r = a.seat().cmd_diplomacy_contact_propose(&c.peer, &old, None, Vec::new(), None);
     assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
     // a key nobody told this seat of gets no signature
     let mut other = serde_json::to_value(&a.seat().dip_contacts()[0].1).expect("json");
@@ -397,10 +398,10 @@ fn a_link_outlives_a_new_key() {
     let draft = b.import(&link);
     assert_eq!((Some(&draft.fingerprint), &draft.our_fingerprint), (first.as_ref(), &None));
     let typed = |d: &mut Dao, draft: &DraftView, said: &Option<String>| {
-        let r = d.seat().cmd_diplomacy_contact_propose(&draft.draft, said.as_deref().expect("a number"), Some("P".into()), Vec::new());
+        let r = d.seat().cmd_diplomacy_contact_propose(&draft.draft, said.as_deref().expect("a number"), Some("P".into()), Vec::new(), None);
         r.map(|_| card(d, "contact"))
     };
-    assert_eq!(refusal(b.seat().cmd_diplomacy_contact_propose(&draft.draft, &v.own_fingerprint.expect("key"), Some("P".into()), Vec::new())), DiplomacyRefusal::Fingerprint);
+    assert_eq!(refusal(b.seat().cmd_diplomacy_contact_propose(&draft.draft, &v.own_fingerprint.expect("key"), Some("P".into()), Vec::new(), None)), DiplomacyRefusal::Fingerprint);
     let vote = typed(&mut b, &draft, &first).expect("put up");
     b.decide(vote);
     b.pass(120);
@@ -680,7 +681,7 @@ fn voted_in_a_pause() -> (Dao, Dao, Vec<KeyShare>) {
     renew(&mut b, 2);
     talk(&mut a, &mut b, 2);
     let c = contact(&mut a);
-    a.seat().cmd_diplomacy_contact_propose(&c.peer, &c.new_fingerprints[0], None, Vec::new()).expect("put up");
+    a.seat().cmd_diplomacy_contact_propose(&c.peer, &c.new_fingerprints[0], None, Vec::new(), None).expect("put up");
     let vote = card(&mut a, "contact");
     a.mode("paused");
     a.decide(vote);
@@ -842,7 +843,7 @@ fn a_false_announcement_stands_beside_the_true_one() {
 
     let c = contact(&mut a);
     assert!(c.new_fingerprints.contains(&want));
-    a.seat().cmd_diplomacy_contact_propose(&c.peer, &want, None, Vec::new()).expect("put up");
+    a.seat().cmd_diplomacy_contact_propose(&c.peer, &want, None, Vec::new(), None).expect("put up");
     let vote = card(&mut a, "contact");
     a.decide(vote);
     talk(&mut a, &mut b, 6);

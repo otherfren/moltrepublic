@@ -1694,6 +1694,13 @@ with §20 on the receiver):
 Answering gap wants inside `(log_seq, offered]` while the walk runs costs
 nothing measurable here, so it stays.
 
+The draw follows the pace of the walk, not its order (the same walk on a
+virtual clock, `net::gap_sim_tests`): at 50 and 60 ms per publish 384 gap
+re-publishes in every order, at 100 ms 773 tail first and 768 fresh first.
+From about 80 ms the walk outlasts the 60 s order bound. No chat is lost,
+but about 60 of 1,560 are applied before an older one with fresh frames
+first, 1 to 5 with the tail first.
+
 *Stances.* An older decline released after a newer approval cannot flip
 the outcome: each member's stance on a card carries a `(stamp, wire seq)`
 mark, and an older one is dropped (`newer_stance`, `proposals.rs:1569`,
@@ -1718,7 +1725,9 @@ a_failed_log_read_does_not_count_a_rewound_round_as_walked,
 a_round_does_not_re_offer_what_it_first_offered}`, the keystones
 `crates/molt-engine/tests/nostr_fresh_first.rs` and
 `nostr_fresh_first_long_walk.rs` (both orders, and fresh-first with the
-bound off: red before §20); `net::seat_report_tests::only_a_seat_declared_on_a_safe_build_frees_fresh_frames`.
+bound off: red before §20); the orders compared at a fixed pace,
+`net::gap_sim_tests::{a_long_walk_draws_the_same_whichever_order_it_goes,
+a_walk_past_the_order_bound_loses_order_but_no_chat}`; `net::seat_report_tests::only_a_seat_declared_on_a_safe_build_frees_fresh_frames`.
 
 ## 19. A round still being acknowledged is no stall (v0.1.6)
 

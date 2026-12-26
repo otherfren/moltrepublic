@@ -83,6 +83,36 @@ impl std::fmt::Debug for Outside {
     }
 }
 
+/// The relays of a card that fewer than two of our seats have declared. Their
+/// addresses are the partner's own text, so only this node's window gets them.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OtherRelays {
+    /// How many.
+    pub count: usize,
+    /// Which; empty over MCP.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
+}
+
+impl std::fmt::Debug for OtherRelays {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtherRelays").field("count", &self.count).finish_non_exhaustive()
+    }
+}
+
+/// The relays on the card of one key of a partner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardRelays {
+    /// Of that key.
+    pub fingerprint: String,
+    /// What a vote on this key can name: two of our seats have declared them.
+    pub common: Vec<String>,
+    /// The rest.
+    #[serde(default)]
+    pub others: OtherRelays,
+}
+
 /// A partner without a contact of ours yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftView {
@@ -98,6 +128,12 @@ pub struct DraftView {
     pub our_fingerprint: Option<String>,
     /// Its relays that two of our seats reach.
     pub common: Vec<String>,
+    /// The rest of its relays.
+    #[serde(default)]
+    pub others: OtherRelays,
+    /// The open vote on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vote: Option<u64>,
     /// Its own words.
     pub external: Outside,
 }
@@ -195,6 +231,16 @@ pub struct ContactView {
     pub limit_theirs: Option<u32>,
     /// Where the partner is met.
     pub relays: Vec<String>,
+    /// Counts the votes that changed it; a proposal names the one it rests on.
+    #[serde(default)]
+    pub rev: u32,
+    /// What a vote on it can name: the card of its key, or of each new one.
+    /// None of a key whose card is not here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<CardRelays>,
+    /// The open vote on its name, relays or key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vote: Option<u64>,
     /// What it calls itself now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Outside>,
@@ -234,6 +280,10 @@ pub struct ContactsView {
     /// What this seat waits for by design.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<WaitView>,
+    /// This seat holds what the others hold; no contact is put to the vote
+    /// before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synced: bool,
     /// The DAO's card is signed: links can be made.
     pub card: bool,
     /// Links of ours still open.
@@ -501,9 +551,10 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
+            rev: 1, cards: Vec::new(), vote: None,
             new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
-        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], external };
+        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], others: OtherRelays { count: 1, urls: relays }, vote: None, external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {
             assert!(!shown.contains(&t) && !shown.contains(&hidden), "{shown}");
         }

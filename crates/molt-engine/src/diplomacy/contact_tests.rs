@@ -125,7 +125,7 @@ impl Dao {
 
     /// Puts the draft up; the block is this DAO's vote.
     pub(super) fn propose(&mut self, draft: &DraftView) -> Value {
-        self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some(draft.external.name.clone()), Vec::new()).expect("put up");
+        self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some(draft.external.name.clone()), Vec::new(), None).expect("put up");
         let of = |st: &State| st.proposals.iter().filter(|(_, p)| p.payload["op"] == "contact").max_by_key(|(id, _)| **id).map(|(_, p)| p.payload.clone());
         of(self.seat()).expect("put up")
     }
@@ -382,6 +382,112 @@ fn relays_alone_make_one_card_a_day() {
     assert_eq!(rev(&mut a).relays.len(), 1, "after a day");
 }
 
+/// What the partner's card offers, what of it can be voted on, and the vote
+/// under way: all a member needs to change a contact.
+#[test]
+fn a_contact_shows_what_a_vote_can_change() {
+    const SECOND: &str = "ws://second.example";
+    let rt = runtime();
+    let _guard = rt.enter();
+    let reach = |d: &mut Dao, relays: &[&str]| {
+        let relays: Vec<String> = relays.iter().map(|r| r.to_string()).collect();
+        d.d.all(|st| {
+            for seat in super::drive_tests::ABC {
+                st.chain.member_relays.insert(seat.to_string(), relays.clone());
+            }
+        });
+    };
+    let as_window = |d: &mut Dao| {
+        d.seat().caller = crate::Caller::Window;
+        let v = d.view();
+        d.seat().caller = crate::Caller::Seat;
+        v
+    };
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    reach(&mut a, &[RELAY, SECOND]);
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "we trade", "logo": false }));
+    a.pass(900);
+    let draft = b.import(&a.link());
+    assert_eq!((draft.common.as_slice(), draft.others.count, draft.others.urls.len()), ([RELAY.to_string()].as_slice(), 1, 0), "no agent reads the partner's own text");
+    let shown = as_window(&mut b);
+    assert!(shown.synced);
+    assert_eq!((shown.drafts[0].others.urls.as_slice(), shown.drafts[0].vote), ([SECOND.to_string()].as_slice(), None));
+    let vote = b.propose(&draft);
+    let open = b.seat().proposals.iter().find(|(_, p)| p.payload == vote).map(|(id, _)| *id);
+    assert!(open.is_some() && b.view().drafts[0].vote == open);
+    b.decide(vote);
+
+    let c = b.view().contacts.remove(0);
+    assert_eq!((c.vote, c.cards.len(), c.cards[0].others.count, c.cards[0].others.urls.len()), (None, 1, 1, 0));
+    assert_eq!((&c.cards[0].fingerprint, &c.cards[0].common), (&c.fingerprint, &c.relays));
+    assert_eq!(as_window(&mut b).contacts[0].cards[0].others.urls, [SECOND]);
+    let put = |b: &mut Dao, name: Option<&str>, relays: &[&str]| {
+        let relays = relays.iter().map(|r| r.to_string()).collect();
+        b.seat().cmd_diplomacy_contact_propose(&c.peer, &c.fingerprint, name.map(str::to_string), relays, None)
+    };
+    assert_eq!(refusal(put(&mut b, None, &[SECOND])), DiplomacyRefusal::NoCommonRelay);
+
+    // its name alone, then its relays alone; a second open vote is no error
+    reach(&mut b, &[RELAY, SECOND]);
+    assert_eq!(b.view().contacts[0].cards[0].common, [RELAY, SECOND]);
+    put(&mut b, Some("Tower"), &[RELAY]).expect("put up");
+    let first = b.view().contacts[0].vote.expect("open");
+    put(&mut b, None, &[SECOND]).expect("put up");
+    assert_eq!(b.view().contacts[0].vote, Some(first));
+    let renamed = b.seat().proposals[&first].payload.clone();
+    b.decide(renamed);
+    let now = b.view().contacts.remove(0);
+    assert_eq!((now.name.as_str(), now.relays.as_slice(), now.vote), ("Tower", [RELAY.to_string()].as_slice(), None), "the other one is void");
+    put(&mut b, None, &[SECOND]).expect("put up");
+    let id = b.view().contacts[0].vote.expect("open");
+    let moved = b.seat().proposals[&id].payload.clone();
+    b.decide(moved);
+    let now = b.view().contacts.remove(0);
+    assert_eq!((now.name.as_str(), now.relays.as_slice()), ("Tower", [SECOND.to_string()].as_slice()));
+}
+
+/// A proposal rests on the contact its proposer saw: a new name brings no
+/// older relays back, and the order of the relays is no change.
+#[test]
+fn a_contact_is_changed_only_as_the_proposer_saw_it() {
+    const SECOND: &str = "ws://second.example";
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    for d in [&mut a, &mut b] {
+        d.d.all(|st| {
+            for seat in super::drive_tests::ABC {
+                st.chain.member_relays.insert(seat.to_string(), vec![RELAY.to_string(), SECOND.to_string()]);
+            }
+        });
+    }
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "we trade", "logo": false }));
+    a.pass(900);
+    let draft = b.import(&a.link());
+    let first = |b: &mut Dao, rev| b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("Ada".into()), Vec::new(), rev);
+    assert_eq!(refusal(first(&mut b, Some(1))), DiplomacyRefusal::Changed, "a draft is no contact yet");
+    first(&mut b, Some(0)).expect("put up");
+    let made = b.seat().proposals.values().find(|p| p.payload["op"] == "contact").expect("open").payload.clone();
+    b.decide(made);
+
+    let seen = b.view().contacts.remove(0);
+    assert_eq!((seen.rev, seen.relays.len()), (1, 2));
+    let put = |b: &mut Dao, name: Option<&str>, relays: Vec<String>, rev| {
+        b.seat().cmd_diplomacy_contact_propose(&seen.peer, &seen.fingerprint, name.map(str::to_string), relays, rev)
+    };
+    let turned: Vec<String> = seen.relays.iter().rev().cloned().collect();
+    assert_eq!(refusal(put(&mut b, None, turned, Some(1))), DiplomacyRefusal::NoChange);
+    put(&mut b, None, vec![SECOND.into()], Some(1)).expect("put up");
+    let id = b.view().contacts[0].vote.expect("open");
+    let moved = b.seat().proposals[&id].payload.clone();
+    b.decide(moved);
+    assert_eq!(b.view().contacts[0].rev, 2);
+    let open = b.seat().proposals.len();
+    assert_eq!(refusal(put(&mut b, Some("Tower"), seen.relays.clone(), Some(1))), DiplomacyRefusal::Changed);
+    assert_eq!(b.seat().proposals.len(), open);
+    put(&mut b, Some("Tower"), vec![SECOND.into()], Some(2)).expect("put up");
+}
+
 /// The card changes only once the chain is what the others have.
 #[test]
 fn nothing_is_signed_beside_a_longer_chain() {
@@ -416,17 +522,17 @@ fn a_wrong_fingerprint_opens_no_card() {
     let last = if wrong.ends_with('0') { "1" } else { "0" };
     wrong.replace_range(wrong.len() - 1.., last);
     for typed in ["", wrong.as_str(), &read_out[..65], &ours] {
-        let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, typed, Some("A".into()), Vec::new());
+        let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, typed, Some("A".into()), Vec::new(), None);
         assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
     }
     assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "contact"));
-    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), vec!["ws://other.example".into()]);
+    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), vec!["ws://other.example".into()], None);
     assert_eq!(refusal(r), DiplomacyRefusal::NoCommonRelay);
-    let r = b.seat().cmd_diplomacy_contact_propose(&"0".repeat(64), &draft.fingerprint, Some("A".into()), Vec::new());
+    let r = b.seat().cmd_diplomacy_contact_propose(&"0".repeat(64), &draft.fingerprint, Some("A".into()), Vec::new(), None);
     assert_eq!(refusal(r), DiplomacyRefusal::UnknownDraft);
     assert_eq!(draft.fingerprint, read_out);
     assert_eq!(read_out, fingerprint(&a.view().key.expect("key")));
-    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &read_out.replace(' ', ""), Some("A".into()), Vec::new()).expect("put up");
+    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &read_out.replace(' ', ""), Some("A".into()), Vec::new(), None).expect("put up");
 }
 
 #[test]
@@ -793,7 +899,7 @@ fn only_seats_of_the_dao_vouch() {
     let rec = DipRecord::Inbound(molt_core::ext_store::Inbound { stmt: card.stmt, sig: card.sig, new_sig: None, text: None, json: None });
     let st = a.seat();
     assert!(st.ext_put::<super::Diplomacy>(vec![rec]).is_err(), "nobody vouches, and it is our own");
-    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), Vec::new());
+    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), Vec::new(), None);
     assert!(r.is_ok());
     assert_eq!(refusal(b.seat().cmd_diplomacy_mode(ModeValue::On)), DiplomacyRefusal::NoChange);
     assert!(!matches!(refusal(b.seat().cmd_diplomacy_key_init(molt_core::diplomacy::KeyReason::First)), DiplomacyRefusal::Void(VoidReason::Early)));
@@ -949,7 +1055,7 @@ async fn contacts(w: &WalletHandle) -> ContactsView {
 }
 
 async fn decide(seats: &[WalletHandle], draft: DraftView) {
-    let propose = Command::DiplomacyContactPropose { draft: draft.draft, fingerprint: draft.fingerprint, name: Some("Ada".into()), relays: Vec::new() };
+    let propose = Command::DiplomacyContactPropose { draft: draft.draft, fingerprint: draft.fingerprint, name: Some("Ada".into()), relays: Vec::new(), rev: Some(0) };
     seats[0].execute(propose).await.expect("put up");
     common::approve_op(&seats[1], "contact").await;
 }

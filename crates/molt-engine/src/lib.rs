@@ -3517,8 +3517,8 @@ impl State {
             Command::DiplomacyContacts => self.cmd_diplomacy_contacts(),
             Command::DiplomacyLinkCreate => self.cmd_diplomacy_link_create(),
             Command::DiplomacyLinkImport { link } => self.cmd_diplomacy_link_import(&link),
-            Command::DiplomacyContactPropose { draft, fingerprint, name, relays } => {
-                self.cmd_diplomacy_contact_propose(&draft, &fingerprint, name, relays)
+            Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev } => {
+                self.cmd_diplomacy_contact_propose(&draft, &fingerprint, name, relays, rev)
             }
             Command::DiplomacyProfile { name, desc } => self.cmd_diplomacy_profile(name, desc),
             Command::DiplomacyMode { value } => self.cmd_diplomacy_mode(value),
