@@ -85,6 +85,7 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
         C::NoChange => "nichts zu ändern".into(),
         C::VoteOpen => "Abstimmung läuft noch".into(),
         C::NoSecret => "kein Geheimnis hier - Schlüssel erneuern".into(),
+        C::NoCode => "kein Code hier - neue Einladung anlegen".into(),
         C::KeysFile => "Schlüsseldatei nicht verfügbar".into(),
         C::StoreBehind => "Speicher holt noch auf".into(),
         C::RequestUnknown => "Anfrage nicht hier".into(),
