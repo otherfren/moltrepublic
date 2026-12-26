@@ -57,12 +57,23 @@ pub(crate) struct Text {
     /// The agent's wake for it is still owed, or was given.
     pub(crate) owed: bool,
     pub(crate) told: bool,
-    /// A member opened it and no agent has read it: it is news to them.
+    /// A member opened it and no agent has read it: it is news to them. Of a
+    /// partner's file: it opened, and no agent has read its message since.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unseen: bool,
+    /// A file the checker rejected, asked for again: what quotes it stays
+    /// closed until it passes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) refused: bool,
     /// A file that said it was text and is not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) no_text: bool,
+}
+
+impl Text {
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused || self.judged.as_ref().is_some_and(|j| j.word == Word::Rejected)
+    }
 }
 
 /// The file.
@@ -161,8 +172,9 @@ pub(super) fn fit(next: &mut Kept, max: usize) -> Option<Vec<u8>> {
 /// What becomes of a text.
 #[derive(Debug, Clone)]
 pub(super) enum To {
-    /// Judged; `owed`: the agent is to be woken for it.
-    Word { judged: Judged, owed: bool, by: Caller },
+    /// Judged; `owed`: the agent is to be woken for it; `news`: it makes a
+    /// message worth another look.
+    Word { judged: Judged, owed: bool, news: bool, by: Caller },
     /// Back to the queue.
     Again { by: Caller },
 }
@@ -182,8 +194,8 @@ impl Change {
         let text = kept.entry(&self.id);
         let unseen = text.unseen;
         *text = match &self.to {
-            To::Word { judged, owed, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, unseen, ..Text::default() },
-            To::Again { .. } => Text { told: text.told, unseen, ..Text::default() },
+            To::Word { judged, owed, news, .. } => Text { judged: Some(judged.clone()), owed: *owed && !text.told, told: text.told, unseen: unseen || *news, ..Text::default() },
+            To::Again { .. } => Text { told: text.told, unseen, refused: text.is_refused(), ..Text::default() },
         };
     }
 }

@@ -5,10 +5,11 @@
 
 use molt_core::check::{CheckItem, CheckResult, CheckState, CHECKED_FILE_MAX};
 use molt_core::ext_store::{ExtFile, FileView};
-use molt_core::{Command, MoltError, Reply};
+use molt_core::{ChannelRef, Command, MoltError, ProposalId, Reply};
 
-use super::check::{body, OTHERS, STRANGERS};
+use super::check::{body, chat, thread, MARK, OTHERS, STRANGERS};
 use super::files::{bytes, file};
+use crate::ext_store::member_files::plain_file;
 use super::*;
 use crate::Caller;
 
@@ -26,7 +27,8 @@ impl World {
 
     /// The request's files as `caller` sees them at `a`.
     fn seen(&mut self, caller: Caller, id: &str) -> Vec<FileView> {
-        self.rows("a", caller, id).remove(0).external.expect("a request").files
+        let row = self.rows("a", caller, id).into_iter().find(|r| r.id == id);
+        row.and_then(|r| r.external).expect("a request").files
     }
 
     fn check_file(&mut self, id: &str) -> Option<CheckState> {
@@ -186,6 +188,121 @@ fn a_rejected_file_is_released_or_checked_again() {
     assert_eq!(w.check_file(&id), Some(CheckState::Released));
 }
 
+/// What members wrote about the request `id` whose text passed: a draft of
+/// its answer with a vote, their thread, that vote's discussion, one on its
+/// client, and a message that follows it up.
+fn quoted(w: &mut World, id: &str) -> (String, u64) {
+    let c = w.content(id, "a", 1, &format!("draft {MARK}"));
+    let version = c.version.clone();
+    w.st("a").ext_put_local(vec![ExtRecord::Content(c)]).expect("kept");
+    let about = w.write_about("a", 1, Some(id));
+    w.run(3);
+    let vote = w.propose("b", &json!({ "op": "answer", "request": id, "key": w.key.id(), "version": version }));
+    w.card("a", 9_000, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.say(1, thread(id), &format!("thread {MARK}"));
+    w.say(2, ChannelRef::Patch { id: ProposalId(vote) }, &format!("note {MARK}"));
+    w.say(3, ChannelRef::Patch { id: ProposalId(9_000) }, &format!("client {MARK}"));
+    (about, vote)
+}
+
+/// What `caller` reads of it: thread, note, client, draft, message.
+fn quotes(w: &mut World, caller: Caller, id: &str, about: &str) -> [bool; 5] {
+    let said = body(w.st("a").ask(caller, chat(None)));
+    let has = |what: &str| said.contains(&format!("{what} {MARK}"));
+    let read = body(w.st("a").ask(caller, Command::ConsulateRead { id: id.to_string() }));
+    assert!(read.contains("\"text\":\"hello\""), "its own words passed: {read}");
+    [has("thread"), has("note"), has("client"), read.contains(MARK), w.rows("a", caller, about).remove(0).preview.is_some()]
+}
+
+/// A member's words may quote it. A file that waits or that nobody can check
+/// closes nothing; one asked for again stays rejected until it passes.
+#[test]
+fn a_rejected_file_closes_what_members_wrote_about_its_request() {
+    let mut w = World::checking(&ABC);
+    for b in [b"x".as_slice(), b"y"] {
+        w.upload("a", false, b).expect("room");
+    }
+    let mut pdf = file("n.pdf", b"y");
+    pdf.mime = ExtText("application/pdf".into());
+    let r = w.request_with("one", vec![file("n.txt", b"x"), pdf]);
+    let id = w.put_in("a", r).expect("taken in");
+    w.run(3);
+    w.judge(CheckResult::Ok);
+    let (about, vote) = quoted(&mut w, &id);
+    let all = |w: &mut World| OTHERS.map(|c| quotes(w, c, &id, &about));
+    let (open, shut) = ([[true; 5]; 4], [[false; 5]; 4]);
+    assert_eq!(all(&mut w), open, "one waits, one cannot be checked");
+    let votes = |w: &mut World| w.st("a").external_vote_waits(vote);
+    assert!(votes(&mut w));
+    let name = w.judge(CheckResult::Rejected).id;
+    assert_eq!(all(&mut w), shut);
+    assert_eq!(quotes(&mut w, Caller::Window, &id, &about), [true; 5]);
+    assert!(!votes(&mut w), "an agent could not read what it votes on");
+    let Ok(Reply::ConsulateItem(v)) = w.st("a").ask(Caller::Seat, Command::ConsulateRead { id: id.clone() }) else { panic!("an item") };
+    assert_eq!((v.row.withheld, v.versions[0].withheld), (false, true));
+    w.st("a").ask(Caller::Seat, Command::CheckAgain { store: Book::Consulate, id: name.clone(), beside: None }).expect("again");
+    assert_eq!((w.check_file(&id), all(&mut w)), (Some(CheckState::Waiting), shut));
+    let left = |w: &mut World| {
+        let v = w.st("a").ask(Caller::Seat, Command::ConsulateRead { id: id.clone() });
+        body(v).contains(MARK)
+    };
+    w.reopen("a");
+    w.run(3);
+    assert!(!left(&mut w), "a restart opens nothing");
+    assert_eq!(w.judge(CheckResult::Rejected).id, name);
+    w.release("a", Caller::Seat, &name).expect("released");
+    assert!(left(&mut w));
+}
+
+#[test]
+fn a_release_or_an_ok_of_the_file_opens_it_again() {
+    for released in [true, false] {
+        let mut w = World::checking(&ABC);
+        let id = w.submit_files("a", "one", &[("n.txt", b"x")]);
+        w.run(3);
+        w.judge(CheckResult::Ok);
+        let (about, vote) = quoted(&mut w, &id);
+        let name = w.judge(CheckResult::Rejected).id;
+        w.wakes("a");
+        assert_eq!(quotes(&mut w, Caller::Seat, &id, &about), [false; 5]);
+        if released {
+            w.release("a", Caller::Seat, &name).expect("released");
+        } else {
+            w.st("a").ask(Caller::Window, Command::CheckAgain { store: Book::Consulate, id: name, beside: None }).expect("again");
+            w.judge(CheckResult::Ok);
+        }
+        for caller in OTHERS {
+            assert_eq!(quotes(&mut w, caller, &id, &about), [true; 5], "{caller:?} {released}");
+        }
+        assert!(w.st("a").external_vote_waits(vote));
+        assert_eq!(w.wakes("a"), ["external"], "{released}");
+    }
+}
+
+/// Deleted with its request, never let through: what was said of the client
+/// may still quote it.
+#[test]
+fn a_rejected_file_that_went_stays_quoted() {
+    let mut w = World::checking(&ABC);
+    let id = w.submit_files("a", "one", &[("n.txt", b"x")]);
+    w.run(3);
+    w.judge(CheckResult::Ok);
+    w.judge(CheckResult::Rejected);
+    w.card("a", 9_000, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.say(3, ChannelRef::Patch { id: ProposalId(9_000) }, MARK);
+    let shown = |w: &mut World| body(w.st("a").ask(Caller::Seat, chat(None))).contains(MARK);
+    assert!(!shown(&mut w));
+    let cancel = w.cancel(&id, "a");
+    w.st("a").ext_put_local(vec![cancel]).expect("kept");
+    w.run(6);
+    w.skip(super::RETENTION + 10);
+    w.run(6);
+    assert!(w.life("a", &id).is_none(), "gone");
+    assert!(!shown(&mut w));
+    w.st("a").check_tick();
+    assert!(!shown(&mut w));
+}
+
 #[test]
 fn without_the_check_files_are_open() {
     let mut w = World::checking(&ABC);
@@ -242,12 +359,88 @@ fn only_a_plain_file_for_a_known_key_is_taken_in() {
     std::fs::write(at("one.pdf"), b"x").expect("write");
     let key = w.key.id().to_string();
     let mut add = |store, to: &str, path: String| body(w.st("a").ask(Caller::Seat, Command::ExternalFileAdd { store, to: to.into(), path, name: None, mime: None }));
-    for (path, why) in [(at("none"), "not readable"), (at("."), "no plain file"), (at("empty"), "empty"), ("../x".into(), "absolute path")] {
-        let got = add(Book::Consulate, &key, path.clone());
+    for (path, why) in [(at("none"), "not readable"), (at("."), "no plain file"), (at("empty"), "empty")] {
+        let got = plain_file(std::path::Path::new(&path)).expect_err(&path).to_string();
         assert!(got.contains(why), "{path} {got}");
     }
+    let (mut opened, size) = plain_file(std::path::Path::new(&at("one.pdf"))).expect("plain");
+    std::fs::write(at("two.pdf"), b"yy").expect("write");
+    std::fs::rename(at("two.pdf"), at("one.pdf")).expect("replaced");
+    let mut got = Vec::new();
+    std::io::Read::read_to_end(&mut opened, &mut got).expect("read");
+    assert_eq!((size, got.as_slice()), (1, b"x".as_slice()), "what was looked at is what is read");
+    assert!(add(Book::Consulate, &key, "../x".into()).contains("absolute path"));
     assert!(add(Book::Consulate, "00000000000000ab", at("one.pdf")).starts_with("consulate: "));
     w.declare("b", &[]);
     let old = w.st("a").ask(Caller::Seat, Command::ExternalFileAdd { store: Book::Consulate, to: key, path: at("one.pdf"), name: None, mime: None });
     assert_eq!(old.expect_err("an older build").to_string(), "consulate: no files yet - older build: b");
+}
+
+/// The actor opens no path a member names: one on a dead mount would hold it.
+#[test]
+fn the_actor_does_not_look_at_the_path() {
+    let mut w = World::with_files(&ABC);
+    w.run(2);
+    let (rt, key) = (w._rt.handle().clone(), w.key.id().to_string());
+    let _guard = rt.enter();
+    let add = Command::ExternalFileAdd { store: Book::Consulate, to: key, path: "/no/such/file".into(), name: None, mime: None };
+    let got = body(w.st("a").ask(Caller::Seat, add));
+    assert!(!got.contains("not readable"), "{got}");
+}
+
+/// Its request was withdrawn before the checker saw the file.
+#[test]
+fn a_file_whose_check_ended_is_released() {
+    for set_up in [true, false] {
+        let mut w = World::checking(&ABC);
+        let tmp = tempfile::tempdir().expect("tmp");
+        let id = w.submit_files("a", "one", &[("n.txt", b"x")]);
+        w.run(3);
+        w.judge(CheckResult::Ok);
+        let v = w.seen(Caller::Seat, &id).remove(0);
+        let name = v.check_id.expect("its name");
+        assert!(w.release("a", Caller::Seat, &name).is_err(), "it waits");
+        let cancel = w.cancel(&id, "a");
+        w.st("a").ext_put_local(vec![cancel]).expect("kept");
+        w.run(6);
+        if !set_up {
+            w.st("a").session.settings.consulate_check_command.clear();
+        }
+        assert_eq!((w.next("a"), w.check_file(&id)), (None, Some(CheckState::NotChecked)), "{set_up}");
+        w.release("a", Caller::Seat, &name).expect("released");
+        assert_eq!(w.check_file(&id), Some(CheckState::Released));
+        assert_eq!(w.save(Caller::Seat, &id, None, &v.sha256, &tmp.path().join("out")).expect("open"), b"x");
+    }
+}
+
+/// Files that are no text after all: each costs a turn of its own.
+#[test]
+fn a_turn_of_the_checker_reads_one_file() {
+    let mut w = World::checking(&ABC);
+    let id = w.submit_files("a", "one", &[("1", &[0xff, 1]), ("2", &[0xff, 2]), ("3", &[0xff, 3])]);
+    w.run(3);
+    w.judge(CheckResult::Ok);
+    for n in 1..=3 {
+        assert_eq!(w.next("a"), None);
+        let looked = w.seen(Caller::Seat, &id).iter().filter(|f| f.check == Some(CheckState::NotCheckable)).count();
+        assert_eq!(looked, n);
+    }
+}
+
+/// The run that got none of them is followed by the next at once.
+#[test]
+fn a_file_put_off_waits_for_no_pause() {
+    let mut w = World::checking(&ABC);
+    w.st("a").session.settings.consulate_check_command = "sleep 0.3".to_string();
+    let id = w.submit_files("a", "one", &[("1", &[0xff, 1]), ("2", &[0xff, 2])]);
+    w.run(3);
+    w.judge(CheckResult::Ok);
+    let runs = w.st("a").check.runner.runs;
+    for n in 1..=2 {
+        w.st("a").check_tick();
+        assert_eq!(w.st("a").check.runner.runs, runs + n, "a run at once");
+        assert_eq!(w.next("a"), None);
+        w.st("a").check.runner.await_idle();
+    }
+    assert!(w.seen(Caller::Seat, &id).iter().all(|f| f.check == Some(CheckState::NotCheckable)));
 }

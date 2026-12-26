@@ -991,7 +991,10 @@ impl State {
                 && !f.revoked.contains(&e.group);
             over(c) && !held_back
         });
-        let may_go = || request_of(e).map_or(true, |r| self.text_may_go(&(Book::Consulate, *id), &crate::check::held::Owners::from([r.key.clone()])));
+        let may_go = || {
+            let of = request_of(e).map(|r| crate::check::held::Owners::from([r.key.clone()]));
+            of.map_or(true, |of| self.text_may_go(&(Book::Consulate, *id), &of) && self.files_may_go::<Consulate>(e, &of))
+        };
         let gone = gone.filter(|_| {
             let goes = may_go();
             if !goes {

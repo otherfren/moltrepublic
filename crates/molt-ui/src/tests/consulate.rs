@@ -64,6 +64,7 @@ pub(super) fn version(v: &str, role: Role, text: Option<&str>) -> VersionView {
         files: vec![],
         decided: false,
         fetched: false,
+        withheld: false,
     }
 }
 

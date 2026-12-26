@@ -255,6 +255,12 @@ pub(crate) struct Outside {
     pub(crate) at: Option<BlobAt>,
 }
 
+/// The names the check has for the files from outside that `e` brought.
+pub(crate) fn outside_ids<B: Rules>(e: &RootEntry<B::Rec, B::Life>) -> impl Iterator<Item = (Book, Hash)> + '_ {
+    let theirs = e.records().filter_map(|h| h.rec.attached(&e.group).filter(|a| !a.ours));
+    theirs.flat_map(|a| a.files).map(|f| (B::BOOK, hash_of(&file_text_id(B::BOOK, &f.sha256))))
+}
+
 /// What becomes of a file that came in.
 pub(crate) enum Placed {
     /// It was here already.

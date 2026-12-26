@@ -56,6 +56,10 @@ pub(crate) enum Beside {
     /// Where to write; the room is given back once the `Arc` is gone.
     Room(ExtBlobs, Arc<()>),
     Whole(StagedBlob),
+    /// A member's file of so many bytes for this key or partner is to come in.
+    Want(String, u64),
+    /// Its ticket, and where to write.
+    Begun(u64, ExtBlobs),
     /// To keep under this scope.
     Place(StagedBlob, String),
     Bytes(BlobAt),

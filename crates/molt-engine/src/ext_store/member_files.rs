@@ -4,6 +4,7 @@
 //! pass between two places on this disk, off the actor; nothing here looks at
 //! what they say.
 
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -52,21 +53,26 @@ fn mime_of(name: &str) -> &'static str {
     }
 }
 
-/// The plain file at `path` and its size.
-fn plain_file(path: &Path) -> Result<u64, MoltError> {
-    let found = std::fs::metadata(path).map_err(|e| bad(format!("file: not readable: {e}")))?;
-    if !found.is_file() {
-        return Err(bad("file: no plain file"));
+/// The plain file at `path`, open, and its size.
+pub(super) fn plain_file(path: &Path) -> Result<(File, u64), MoltError> {
+    let unread = |e: std::io::Error| bad(format!("file: not readable: {e}"));
+    let none = || bad("file: no plain file");
+    // before it is opened: a pipe would wait for its other end
+    if !std::fs::metadata(path).map_err(unread)?.is_file() {
+        return Err(none());
     }
+    let file = File::open(path).map_err(unread)?;
+    let found = file.metadata().map_err(unread)?;
     match found.len() {
+        _ if !found.is_file() => Err(none()),
         0 => Err(bad("file: empty")),
         n if n > FILES_BYTES_MAX => Err(bad(format!("file: at most {FILES_BYTES_MAX} bytes"))),
-        n => Ok(n),
+        n => Ok((file, n)),
     }
 }
 
-fn copy_in(blobs: &ExtBlobs, path: &Path, size: u64) -> std::io::Result<StagedBlob> {
-    let (mut from, mut to) = (std::fs::File::open(path)?, blobs.stage(size)?);
+fn copy_in(blobs: &ExtBlobs, mut from: File, size: u64) -> std::io::Result<StagedBlob> {
+    let mut to = blobs.stage(size)?;
     let mut piece = vec![0; BLOB_PIECE];
     loop {
         match from.read(&mut piece)? {
@@ -81,23 +87,28 @@ struct Coming {
     engine: mpsc::Sender<Envelope>,
     workspace: molt_core::WorkspaceId,
     store: Book,
-    ticket: u64,
 }
 
 impl Coming {
-    async fn say(&self, slot: &Slot, kept: bool) -> Result<(), MoltError> {
+    async fn say(&self, ticket: u64, slot: &Slot, kept: bool) -> Result<(), MoltError> {
         let (reply, hear) = oneshot::channel();
-        let cmd = Command::NetExternalFile { store: self.store, ticket: self.ticket, kept };
+        let cmd = Command::NetExternalFile { store: self.store, ticket, kept };
         let env = Envelope { beside: Some(slot.clone()), ..Envelope::internal_in(self.workspace.clone(), cmd, reply) };
         let gone = || MoltError::Engine("the engine is gone".to_string());
         self.engine.send(env).await.map_err(|_| gone())?;
         hear.await.map_err(|_| gone())?.map(drop)
     }
 
-    async fn run(self, blobs: ExtBlobs, path: PathBuf, mut file: ExtFile) -> Result<Reply, MoltError> {
+    async fn run(self, to: String, path: PathBuf, mut file: ExtFile) -> Result<Reply, MoltError> {
+        let gone = |e: tokio::task::JoinError| bad(format!("file: {e}"));
+        let (from, size) = tokio::task::spawn_blocking(move || plain_file(&path)).await.map_err(gone)??;
+        file.size = size;
+        files_ok(std::slice::from_ref(&file), 0).map_err(bad)?;
         let slot = Slot::default();
-        let size = file.size;
-        let copied = tokio::task::spawn_blocking(move || copy_in(&blobs, &path, size)).await;
+        slot.put(Beside::Want(to, size));
+        self.say(0, &slot, false).await?;
+        let Some(Beside::Begun(ticket, blobs)) = slot.take() else { return Err(MoltError::Engine("no place for the file".to_string())) };
+        let copied = tokio::task::spawn_blocking(move || copy_in(&blobs, from, size)).await;
         match copied.map_err(std::io::Error::other).and_then(|c| c) {
             Ok(blob) => {
                 file.sha256.clone_from(&blob.sha256);
@@ -105,21 +116,21 @@ impl Coming {
             }
             Err(e) => {
                 // gives its room back
-                let _ = self.say(&slot, false).await;
+                let _ = self.say(ticket, &slot, false).await;
                 return Err(bad(format!("file: {e}")));
             }
         }
-        self.say(&slot, false).await?;
+        self.say(ticket, &slot, false).await?;
         let keep = move || match slot.take() {
             Some(Beside::Place(blob, scope)) => blob.keep(&scope).map(|_| true),
             // it was here
             _ => Ok(false),
         };
         match tokio::task::spawn_blocking(keep).await.map_err(std::io::Error::other).and_then(|k| k) {
-            Ok(true) => self.say(&Slot::default(), true).await?,
+            Ok(true) => self.say(ticket, &Slot::default(), true).await?,
             Ok(false) => {}
             Err(e) => {
-                let _ = self.say(&Slot::default(), false).await;
+                let _ = self.say(ticket, &Slot::default(), false).await;
                 return Err(bad(format!("file: {e}")));
             }
         }
@@ -142,11 +153,11 @@ impl State {
             Book::Diplomacy => self.takes_message_files(to)?,
         }
         let path = molt_storage::expand_tilde(&self.host_path(path)?);
-        let size = plain_file(&path)?;
         let own = || path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = clean_file_name(&name.unwrap_or_else(own));
         let mime = mime.unwrap_or_else(|| mime_of(&name).to_string());
-        let file = ExtFile { name: ExtText(name), mime: ExtText(mime), size, sha256: "0".repeat(64) };
+        // size and hash once it was read
+        let file = ExtFile { name: ExtText(name), mime: ExtText(mime), size: 1, sha256: "0".repeat(64) };
         files_ok(std::slice::from_ref(&file), 0).map_err(bad)?;
         if self.ext_files_unready().is_some() {
             return Err(self.not_attached(store, NotPut::FilesUnready));
@@ -155,20 +166,10 @@ impl State {
         let Some(reply) = self.deferred_reply.take() else {
             return Err(MoltError::Engine("no reply channel".to_string()));
         };
-        let begun = match store {
-            Book::Consulate => self.ext_file_begin::<Consulate>(to, true, size),
-            Book::Diplomacy => self.ext_file_begin::<Diplomacy>(to, true, size),
-        };
-        let (ticket, blobs) = match begun {
-            Ok(begun) => begun,
-            Err(why) => {
-                self.deferred_reply = Some(reply);
-                return Err(self.not_attached(store, why));
-            }
-        };
-        let coming = Coming { engine, workspace: self.session.active_workspace.clone(), store, ticket };
+        let coming = Coming { engine, workspace: self.session.active_workspace.clone(), store };
+        let to = to.to_string();
         tokio::spawn(async move {
-            let _ = reply.send(coming.run(blobs, path, file).await);
+            let _ = reply.send(coming.run(to, path, file).await);
         });
         Ok(Reply::Ack)
     }
@@ -195,8 +196,14 @@ impl State {
         if kept {
             return self.ext_file_kept::<B>(ticket).map(drop);
         }
-        let Some((slot, Beside::Whole(blob))) = beside.and_then(|s| s.take().map(|b| (s, b))) else {
-            return self.ext_file_staged::<B>(ticket, None).map(drop);
+        let (slot, blob) = match beside.and_then(|s| s.take().map(|b| (s, b))) {
+            Some((slot, Beside::Want(to, size))) => {
+                let (ticket, blobs) = self.ext_file_begin::<B>(&to, true, size)?;
+                slot.put(Beside::Begun(ticket, blobs));
+                return Ok(());
+            }
+            Some((slot, Beside::Whole(blob))) => (slot, blob),
+            _ => return self.ext_file_staged::<B>(ticket, None).map(drop),
         };
         let placed = self.ext_file_place::<B>(ticket, &blob);
         // one that is not to stay is removed off the actor

@@ -288,7 +288,7 @@ impl State {
         if precheck.withheld {
             blank(&mut external);
         }
-        let files = self.dip_files(o, e, precheck.withheld);
+        let files = self.dip_files(o, e, precheck.withheld, self.dip_is_checked(party));
         Some(MessageView {
             id: hex::encode(root),
             peer: party.contact().peer.clone(),
@@ -308,8 +308,8 @@ impl State {
         })
     }
 
-    fn dip_files(&self, o: &Open<Diplomacy>, e: &Entry, withheld: bool) -> Vec<FileView> {
-        e.records().flat_map(|h| self.files_shown(o, e, &h.rec, withheld, true)).collect()
+    fn dip_files(&self, o: &Open<Diplomacy>, e: &Entry, withheld: bool, open: bool) -> Vec<FileView> {
+        e.records().flat_map(|h| self.files_shown(o, e, &h.rec, withheld, open)).collect()
     }
 
     /// The text of `root` is the one voted on, and no other vote names it.
@@ -363,7 +363,7 @@ impl State {
             waits,
             text,
             json,
-            files: self.dip_files(o, o.shelf.root(root)?, precheck.withheld || !self.dip_shows(o, root, open)),
+            files: self.dip_files(o, o.shelf.root(root)?, precheck.withheld || !self.dip_shows(o, root, open), true),
             external: None,
             precheck,
         })

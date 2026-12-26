@@ -50,6 +50,9 @@ external blob server is ruled out as in `file_transfer_nostr.md` §1.
      rights. It holds for this seat, this file, and is logged with who did it. The read-only and the checker
      key cannot release.
    The refusal names both ways. The verdict is bound to the file's hash.
+   A member who switches the check off opens files like texts, rejected ones too.
+   While a file is rejected, agents do not get what members wrote about its request or message either, until
+   it is released or passes a new check.
 
 ## Between the seats (one DAO)
 
@@ -196,7 +199,9 @@ over the test relay, one seat late, one restarted.
 
 - `external_file_add`, `external_file_save` and `files` in `consulate_answer`, `consulate_send` and `diplomacy_message`,
   one pair for both stores (`engine/ext_store/member_files.rs`). Copies run off the actor and end like a client's upload.
-- A text file for the checker (256 KiB at most) is read on the actor when it is handed out.
+- A text file for the checker (256 KiB at most) is read on the actor when it is handed out, one a turn.
+- A member's file is opened off the actor and copied from what was opened.
+- Saving deletes nothing in the member's folder.
 
 For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 

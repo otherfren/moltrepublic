@@ -196,7 +196,7 @@ What the window says when no text is checked:
 
 A rejected or failed text shows "Release" and, while the request is open, "Check
 again". To do without the check, switch it off: agents then read what strangers
-write.
+write and get their files, rejected ones too.
 
 ## 6. Look at every node that reads
 

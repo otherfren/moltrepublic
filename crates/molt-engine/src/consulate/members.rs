@@ -344,9 +344,10 @@ impl State {
             _ => {}
         }
         let decided = e.life.decided.and(e.life.version.as_ref());
+        let withheld = self.withholds_quotes(&hash);
         let mut versions: Vec<VersionView> = contents(e)
             .map(|(hash, c)| {
-                let full = if row.withheld { None } else { self.full_record(o, hash) };
+                let full = if withheld { None } else { self.full_record(o, hash) };
                 let (text, json) = match full {
                     Some(ExtRecord::Content(c)) => (raw(c.text), raw(c.json)),
                     _ => (None, None),
@@ -358,9 +359,10 @@ impl State {
                     at: c.at,
                     text,
                     json,
-                    files: look_files(self, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version), row.withheld),
+                    files: look_files(self, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version), withheld),
                     decided: decided == Some(&c.version),
                     fetched: confirmed(e, &c.version).is_some(),
+                    withheld,
                 }
             })
             .collect();
@@ -424,7 +426,7 @@ impl State {
     pub(crate) fn consulate_file(&self, o: &Open, id: &str, version: Option<&str>, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
         let hash = hash_of(id);
         o.shelf.root(&hash).filter(|_| hex::encode(hash) == id).ok_or(refused(ConsulateRefusal::RequestUnknown))?;
-        if self.withholds(&hash) {
+        if self.withholds(&hash) || version.is_some() && self.withholds_quotes(&hash) {
             return Err(MoltError::Check(FILE_NOT_PASSED));
         }
         let of = |r: &ExtRecord| match (r, version) {

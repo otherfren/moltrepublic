@@ -661,8 +661,16 @@ and day's count serve both stores.
   turns out not to be UTF-8, reads `not_checkable`. A verdict or release holds
   for these bytes in this store, whoever sends them. `check` and `check_id` stand
   at each file; `external_file_save` hands a file to an agent once its text and
-  the file itself passed or were released, to the window always, and the agent is
-  woken again when a file passed. Our own files need no check.
+  the file itself passed or were released, to the window always. A file that
+  passes or is released wakes the agent again, and makes a partner's message it
+  has read news once more. A file whose request or contact ended before it was
+  checked reads `not_checked` and can be released. Our own files need no check.
+- **A rejected file** closes to agents what members wrote about its request or
+  message, like a rejected text: the discussion, the votes' notes, drafts,
+  replies and follow-ups, and what is said of its client or partner as such. The
+  request's own text stays readable. It opens with a release or an OK after
+  `check_again`, not by asking for one. A file that waits, failed or cannot be
+  checked closes nothing.
 - **Notice and toast:** where the Consulate ever was an MCP client gets
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.
