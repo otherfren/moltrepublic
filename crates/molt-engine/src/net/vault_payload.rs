@@ -471,6 +471,7 @@ impl crate::State {
             stored: false,
             wiki_base: false,
             vault: Some(named.hash.clone()),
+            ext: None,
             expires_at: None,
         };
         self.spawn_enqueue_publish(job);

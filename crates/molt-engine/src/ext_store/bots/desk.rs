@@ -30,6 +30,8 @@ fn not_kept(why: NotPut) -> MoltError {
         NotPut::Disk => ConsulateRefusal::NotWritten,
         NotPut::NotOpen => ConsulateRefusal::StoreBehind,
         NotPut::Incomplete => ConsulateRefusal::ContentAwaited,
+        NotPut::FilesUnready => ConsulateRefusal::FilesUnready(String::new()),
+        NotPut::FileMissing => ConsulateRefusal::FileMissing,
         NotPut::Refused(why) => ConsulateRefusal::Malformed(why.to_string()),
     })
 }

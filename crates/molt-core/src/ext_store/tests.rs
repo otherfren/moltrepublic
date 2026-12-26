@@ -518,7 +518,7 @@ fn a_bad_record_is_refused() {
         msg(&|m| m.by = String::new()),
         msg(&|m| m.sig = String::new()),
         msg(&|m| m.text = None),
-        msg(&|m| m.files = vec![file()]),
+        msg(&|m| m.files = vec![file(); FILES_MAX + 1]),
         ExtRecord::Confirm(Confirm { target: String::new(), ..confirm() }),
         ExtRecord::Confirm(Confirm { version: "11".to_string(), ..confirm() }),
         ExtRecord::Confirm(Confirm { key: String::new(), ..confirm() }),
@@ -548,7 +548,17 @@ fn a_bad_record_is_refused() {
             r.text = t(&"a".repeat(long));
             r.json = t("1");
         }),
-        req(&|r| r.files = vec![file()]),
+        req(&|r| r.files = vec![file(); FILES_MAX + 1]),
+        req(&|r| r.files = vec![ExtFile { size: 0, ..file() }]),
+        req(&|r| r.files = vec![ExtFile { sha256: h("CC"), ..file() }]),
+        req(&|r| r.files = vec![ExtFile { sha256: "../../a".to_string(), ..file() }]),
+        req(&|r| r.files = vec![ExtFile { name: x(""), ..file() }]),
+        req(&|r| r.files = vec![ExtFile { name: x(&"a".repeat(256)), ..file() }]),
+        req(&|r| r.files = vec![ExtFile { mime: x("text/\n"), ..file() }]),
+        req(&|r| r.files = vec![file(), ExtFile { size: 4, ..file() }]),
+        // text and files count together
+        req(&|r| r.files = vec![ExtFile { size: FILES_BYTES_MAX, ..file() }]),
+        req(&|r| r.files = vec![ExtFile { size: u64::MAX, ..file() }, ExtFile { size: 9, sha256: h("dd"), ..file() }]),
         con(&|c| c.request = "dd".to_string()),
         con(&|c| c.salt = h("BB")),
         con(&|c| c.by = String::new()),
@@ -572,6 +582,12 @@ fn a_bad_record_is_refused() {
         msg(&|m| m.about = Some(h("dd"))),
         ExtRecord::Confirm(Confirm { version: String::new(), ..confirm() }),
         req(&|r| r.text = t(&"a".repeat(long))),
+        req(&|r| (r.text, r.files) = (None, vec![file(); FILES_MAX])),
+        req(&|r| (r.text, r.files) = (None, vec![ExtFile { size: FILES_BYTES_MAX, ..file() }])),
+        // kept as it was sent, cleaned before it reaches a disk
+        req(&|r| r.files = vec![ExtFile { name: x("../\u{202e}a"), ..file() }]),
+        msg(&|m| m.files = vec![file()]),
+        con(&|c| c.files = vec![file()]),
         req(&|r| r.idem = x(&"~ ".repeat(64))),
         req(&|r| {
             r.text = None;
@@ -712,4 +728,52 @@ fn canonical_json_stays_as_it_is() {
             assert_eq!(canonical_json(&one).as_ref(), Ok(&one), "{raw}");
         }
     }
+}
+
+/// A build without files reads and writes these very bytes.
+#[test]
+fn a_record_without_files_keeps_its_bytes() {
+    let records = [ExtRecord::Request(request()), ExtRecord::Content(content()), ExtRecord::Message(message())];
+    let hashes = records.map(|r| {
+        let text = String::from_utf8(r.to_bytes()).expect("json");
+        assert!(text.contains("\"files\":[]"), "{text}");
+        sha256_hex(text.as_bytes())
+    });
+    assert_eq!(hashes, [
+        "bcaaa6301ea88639984c5a27e7279392269443c3402340f29b83e1222dfdfc08",
+        "dd70686cab62cf3ad6c0226ce4c06ac8f479aa34c71d23a9eb0f123c18cd67c7",
+        "b9ba1c112afe034a9c476d76f8a84e0403e8d017ce7d71c91b460847e2d88daa",
+    ]);
+}
+
+#[test]
+fn a_file_name_is_fit_for_a_disk() {
+    for (name, clean) in [
+        ("a.txt", "a.txt"),
+        ("../../etc/passwd", "passwd"),
+        ("C:\\a\\b.pdf", "b.pdf"),
+        ("/", "file"),
+        ("..", "file"),
+        (".bashrc", "bashrc"),
+        ("a\n\u{0}b.txt", "ab.txt"),
+        ("fdp.\u{202e}exe", "fdp.exe"),
+        ("\u{2066}\u{200f}\u{feff}", "file"),
+        // what is taken out may not leave a path part behind
+        (".\u{200b}./\u{202e}.\u{0}./x", "x"),
+        ("a:b|c?.txt", "a_b_c_.txt"),
+        ("NUL.txt", "_NUL.txt"),
+        ("com1", "_com1"),
+        ("common.txt", "common.txt"),
+        ("a. ", "a"),
+        ("\u{fc}ber uns.pdf", "\u{fc}ber uns.pdf"),
+    ] {
+        assert_eq!(clean_file_name(name), clean, "{name:?}");
+        assert_eq!(clean_file_name(clean), clean, "{clean:?} stays");
+    }
+    let long = clean_file_name(&format!("{}.pdf", "\u{fc}".repeat(300)));
+    assert!(long.len() <= FILE_NAME_MAX && long.ends_with(".pdf"), "{long}");
+    let device = clean_file_name(&format!("con.{}", "a".repeat(300)));
+    assert!(device.len() <= FILE_NAME_MAX && device.starts_with("_con."), "{}", device.len());
+    let endless = clean_file_name(&"a.".repeat(400));
+    assert!(!endless.is_empty() && endless.len() <= FILE_NAME_MAX);
 }

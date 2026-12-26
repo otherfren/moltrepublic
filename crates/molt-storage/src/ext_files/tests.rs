@@ -6,14 +6,14 @@ use std::path::PathBuf;
 
 const B: Book = Book::Consulate;
 
-struct Ws {
-    _tmp: tempfile::TempDir,
+pub(crate) struct Ws {
+    pub(crate) _tmp: tempfile::TempDir,
     root: PathBuf,
     phrase: String,
-    ws: OpenedWorkspace,
+    pub(crate) ws: OpenedWorkspace,
 }
 
-fn make() -> Ws {
+pub(crate) fn make() -> Ws {
     let tmp = tempfile::tempdir().expect("tmp");
     let root = tmp.path().join("workspaces");
     let phrase = crate::generate_seed_phrase().expect("gen");

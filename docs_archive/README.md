@@ -111,6 +111,11 @@ numbered files of `docs/`.
 - Executed: `wiki/wiki_ontology_schema_plan.md` (issue 21); its spec of
   shipping behaviour is `wiki/ontology_schema.md`
 
+**Moved 2026-12-26.**
+
+- Partly executed, remainder in `docs/`: `chain/fallback_fork_plan.md`
+  (→ `docs/00_fallback_fork.md`)
+
 ## Rules
 
 - **Do not implement NEW work from a historical record in here.** If

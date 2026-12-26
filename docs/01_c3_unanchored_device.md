@@ -1,10 +1,10 @@
 # C.3: a device the chain does not anchor
 
 **Status: DESIGN DRAFT for discussion, not built; six owner decisions
-open (OD1-OD6, §8). Written before N3 was merged: its S4/OD4 must be
-re-checked against `crates/molt-engine/src/net/seat_stop.rs`.** Lane 5 of
+open (OD1-OD6, §8). Re-checked 2026-12-26; what master gained since the
+draft is in §0a.** Lane 5 of
 `docs_archive/rejoin/rejoin_completion_plan.md` §D4; gaps 3 and 15; decisions Q2, Q11,
-Q12. Describes master `fdadc8ba` (C.10 merged, N3 not built). Tags:
+Q12. Line numbers are master `fdadc8ba` (2026-11-29, before N3). Tags:
 [VERIFIED] = read in code, file:line in §9; [FROM SPEC] = read in a spec
 or a dependency's source; [INFERRED] = reasoned, not executed;
 [UNVERIFIED] = a claim this plan could not settle, with the check that would.
@@ -19,6 +19,15 @@ or a dependency's source; [INFERRED] = reasoned, not executed;
 | wire / signed layouts | none. Additive engine-dump fields, one additive status field, a wake reason, at most one new `Command` |
 | gap 15 | not an unanchored device; it closes with the rejoin's own re-key. Moves to the branch-choice lane (C.6, dark) |
 | size | ≈ 35 agent-h core, + 10 for "keep this device", + 4 for the one-leaf hardening (§7) |
+
+## 0a. On master since the draft
+
+| built | where | effect on this plan |
+|---|---|---|
+| N3 (v0.1.5) | `crates/molt-engine/src/net/seat_stop.rs` | it stops a device only if its own key anchored the seat on this branch (or is latched final), so D' keeps running: the behaviour OD4 recommends, pinned by `a_restored_device_whose_restore_is_displaced_does_not_stop`. S4's cut test is still missing |
+| gap 6's override (v0.1.5) | `cmd_override_restore_hold`, `recover_invite_start { override_hold }` | an operator can already lift `seat still active` by hand, for this seat's own signature and link. S2's waiver would do it on evidence, without that act |
+| one seat per commit, never a used KeyPackage (v0.2.0, `bcc94993`) | `crates/molt-net/src/mls.rs`, `used_packages` | closes the re-commit of a merged KeyPackage (§2.4) and the third [UNVERIFIED] item of S0. S6's check of the resulting leaf count is not built |
+| wake reasons moved | `crates/molt-core/src/wake.rs` (was `kanban_wake.rs`) | §5, §9 |
 
 ## 1. The situation after C.10 (and N3)
 
@@ -60,7 +69,7 @@ Not C.3: a dead first leaf of C.7 option C. The second restore's re-key removes 
 | fact | tag |
 |---|---|
 | one leaf per seat in an honest tree: join checks it (`check_tree`, mls.rs:1134-1151); the only commit is `restore_member`, one remove + one add of the same seat (mls.rs:600-665); receivers refuse a removal without its re-add (mls.rs:865-869) | [VERIFIED] |
-| receivers do NOT enforce one leaf per seat on a commit: adds are checked for the anchored identity key only (mls.rs:819-832); at runtime start `check_tree` only warns (net/mod.rs:1035-1050). A committer holding two KeyPackages of a seat could add two leaves | [VERIFIED] code; [INFERRED] exploit |
+| receivers do NOT enforce one leaf per seat on a commit: adds are checked for the anchored identity key only (mls.rs:819-832); at runtime start `check_tree` only warns (net/mod.rs:1035-1050). A committer holding two KeyPackages of a seat could add two leaves (since v0.2.0 a commit adds at most one leaf, from a package the seat never used; the leaf count itself is still unchecked) | [VERIFIED] code; [INFERRED] exploit |
 | both devices of a seat share credential and signature key; a sender is authenticated as the SEAT, never as a device (mls.rs:765-776) | [VERIFIED] |
 | the 445 frame's Nostr author is a fresh key per event (ritual_net.rs:461): it carries no device identity, and comparing it with `nostr_pk` is meaningless | [VERIFIED] |
 | neither `ChainChange::Membership` nor the consent bytes carry the KeyPackage (verify.rs:466-507) | [VERIFIED] |
@@ -105,7 +114,7 @@ own key against the chain, the one unforgeable observation in the system.
 | actor | can make the flag show | can suppress it | power gained |
 |---|---|---|---|
 | relay | nothing it lacks a commit for: proof needs a merged, MLS-authenticated re-key | delay it by withholding commits or cards | none |
-| one dishonest seat Y | a false `Proven` at seats that hold an open card of X: Y re-commits X's last KeyPackage (every member saw it in the Add) while that card is open, and C.10 attributes it to the card. This is C.10's documented residual (rejoin plan §C.10, "closed properly only by binding the KeyPackage") [INFERRED; whether openmls accepts a re-used KeyPackage is UNVERIFIED] | turn proofs into `Unknown` with an extra re-key of X | the same re-commit evicts X's live device TODAY, flag or not (`rekey_binding_plan.md` §7, "a member holding the seat's KeyPackage chooses the leaf"). C.3 adds: a false flag waives the activity gate for X (§3); a restore still needs X's phrase (consent, seat proof). Net: noise, no new power |
+| one dishonest seat Y | a false `Proven` at seats that hold an open card of X: Y re-commits X's last KeyPackage (every member saw it in the Add) while that card is open, and C.10 attributes it to the card. This is C.10's documented residual (rejoin plan §C.10, "closed properly only by binding the KeyPackage") [INFERRED]. Since v0.2.0 only with a package not merged before on this branch: a used one is refused | turn proofs into `Unknown` with an extra re-key of X | the same commit, with an unused package, evicts X's live device TODAY, flag or not (`rekey_binding_plan.md` §7, "a member holding the seat's KeyPackage chooses the leaf"). C.3 adds: a false flag waives the activity gate for X (§3); a restore still needs X's phrase (consent, seat proof). Net: noise, no new power |
 | the unanchored device | nothing beyond what the phrase gives it | stays silent | none: it holds the phrase |
 | a phrase thief whose restore was displaced | - | - | keeps reading until replaced (E2) or forever if the owner never acts; a bare removal would stop it, and costs §3 |
 
@@ -170,7 +179,7 @@ exists: E2's commit is today's restore commit, E3 has none.
 | status, per seat | `SeatSync.device_unanchored: bool` (additive, `serde(default)`, skipped when false), beside `restore_unfinished` (sync.rs:1720-1745) |
 | status, own device | `StatusView.device_unanchored: bool` |
 | log | `device_unanchored seat=<s> anchor=<a'> evidence=proven` once per episode; `device_unanchored_cleared seat=<s>` |
-| wake | reason `seat_unanchored`, like `chain_stuck` never switched off by `wake_on` (kanban_wake.rs:17-21, wake.rs:119-125), once per (seat, anchor) |
+| wake | reason `seat_unanchored`, like `chain_stuck` never switched off by `wake_on` (`CHAIN_STUCK_REASON`, `crates/molt-core/src/wake.rs`), once per (seat, anchor) |
 | GUI, Organization › Status › Seats | row line `device not on the chain - restore with a new link`; button opens the existing link flow |
 | GUI, own device | notice `this device is not on the chain - keep it or restore`; button `Keep this device` (E3) |
 | MCP | E2: `recover_invite_start` unchanged (its "seat still active" sentence gains "unless flagged"); E3: new tool `keep_device` (Scope::Seat, no arguments). Co-equality test covers it |
@@ -227,18 +236,18 @@ Owner files: `crates/molt-engine/src/net/recovery.rs` (books, flag),
 
 | step | content | red first (name: invariant) | h |
 |---|---|---|---|
-| S0 | settle the [UNVERIFIED] items: a consented card proposed by the restored seat itself is ingested (E3); `RecoverStart` on a device that holds the workspace; openmls on a re-used KeyPackage | - | 2 |
+| S0 | settle the [UNVERIFIED] items: a consented card proposed by the restored seat itself is ingested (E3); `RecoverStart` on a device that holds the workspace | - | 2 |
 | S1 | `leaf_anchor`, its inversion, the flag rule, `SeatSync`/`StatusView` fields, log, wake | `a_restore_card_that_cannot_reseal_flags_the_device`: positive evidence flags. `a_correct_restore_is_never_flagged` (re-key before block, displaced and re-sealed, plain): no false flag. `an_unattributed_rekey_flags_nothing`: Unknown never flags. `a_rewound_rekey_withdraws_the_flag`: rewind inverts | 8 |
 | S2 | the waiver in `restore_gate` for a flagged seat | `a_flagged_seat_restores_while_its_device_is_heard` (MockRelay, 2-of-3, F-a): E2 seals, the replaced leaf decrypts nothing afterwards, flag clears. `an_unflagged_live_seat_still_refuses_a_link`: B3 holds | 5 |
 | S3 | E3 `KeepDevice` (if OD1) | `keep_device_reanchors_without_a_rekey`: epoch unchanged, anchor = device, nothing owed at proof holders, gift-wraps to the seat reach it. `keep_device_is_refused_for_an_anchored_device` | 10 |
-| S4 | N3 interplay (in whichever lands second) | `an_unanchored_only_device_keeps_signing_cuts`: the n-of-n cut seals with D' signing (OD4) | 2 |
+| S4 | N3 interplay: the trigger already spares D' (§0a), the cut test is missing | `an_unanchored_only_device_keeps_signing_cuts`: the n-of-n cut seals with D' signing (OD4) | 2 |
 | S5 | MCP tool, GUI rows and buttons, EN/DE strings | GUI-logic tests under live-preview; co-equality | 6 |
 | S6 | one leaf per seat before merge (if OD5) | `a_commit_leaving_two_leaves_for_a_seat_is_refused_before_merge` (molt-net) | 4 |
 | review | independent review against §2-§4, fix round | each finding's test | 8 |
 | field | a copy of a real republic: F-a by two coordinators at one height, then E2 and E3 | - | (lane 6) |
 
 Total: core (S0-S2, S4, S5, review) ≈ 31; + S3 10; + S6 4.
-After: C.10 (merged). Beside: N3 (agree on OD4 first), the rank rule.
+C.10, N3 and the rank rule are on master.
 
 ## 8. Open owner decisions
 

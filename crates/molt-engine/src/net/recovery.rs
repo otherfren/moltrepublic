@@ -235,7 +235,8 @@ impl State {
             || (self.consulate_enabled() && !caps.iter().any(|c| c == molt_core::chain::CONSULATE_CAP))
             || (self.diplomacy_enabled() && !caps.iter().any(|c| c == molt_core::diplomacy::DIPLOMACY_CAP))
             || (self.bots_enabled() && !caps.iter().any(|c| c == molt_core::chain::CONSULATE_BOTS_CAP))
-            || (self.restore_needs_marks(&member) && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP));
+            || (self.restore_needs_marks(&member) && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP))
+            || (self.restore_needs_files() && !caps.iter().any(|c| c == molt_core::ext_store::EXT_FILES_CAP));
         if older {
             if !self.recovery.attempts.is_spent(&attempt) && proven() {
                 self.refuse_recover_request(&member, &sender_npub, crate::chain::older_device(&member), &attempt);
@@ -515,7 +516,7 @@ impl State {
     /// an unknown ticket stays a silent drop; the ticket is NOT spent (the
     /// same link with the right phrase still works).
     /// Item 7: a restore sealed for a device without Strict Order Mode,
-    /// `block-v2`, the rank, the hold, the Consulate, its bots, Diplomacy or task marks where
+    /// `block-v2`, the rank, the hold, the Consulate, its bots, Diplomacy, task marks or files where
     /// they run is not welcomed. Both sides are told; the seat needs a new link
     /// once the device runs a newer build. `true` = withheld; else the device's gate capabilities
     /// become the seat's.
@@ -534,6 +535,7 @@ impl State {
             || (self.diplomacy_enabled() && lacks(molt_core::diplomacy::DIPLOMACY_CAP))
             || (self.bots_enabled() && lacks(molt_core::chain::CONSULATE_BOTS_CAP))
             || (self.restore_needs_marks(member) && lacks(molt_core::board_marks::TASK_MARKS_CAP))
+            || (self.restore_needs_files() && lacks(molt_core::ext_store::EXT_FILES_CAP))
         {
             crate::chain::older_device(member)
         } else {

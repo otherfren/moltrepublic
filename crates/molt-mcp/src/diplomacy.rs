@@ -361,7 +361,8 @@ mod tests {
     }
 
     /// Fields that hold no text a partner wrote, or that may quote it.
-    const PLAIN: [&str; 27] = [
+    const PLAIN: [&str; 28] = [
+        "sha256",
         "check", "check_id", "check_beside",
         "mode", "key", "own_fingerprint", "old_fingerprint", "key_trouble", "why", "seats", "joined", "attested", "draft", "fingerprint",
         "our_fingerprint", "new_fingerprints", "common", "peer", "state", "checked", "relays", "id", "by", "reply_to", "reply", "folder", "around",
@@ -390,6 +391,7 @@ mod tests {
     fn replies() -> Vec<Reply> {
         use molt_core::check::{CheckState, Checked};
         use molt_core::diplomacy::*;
+        use molt_core::ext_store::{FileState, FileView};
         let t = || "a".to_string();
         let outside = || Outside { untrusted: true, name: t(), desc: t() };
         let checked = || Checked {
@@ -399,6 +401,7 @@ mod tests {
         let message = || MessageView {
             id: t(), peer: t(), state: MessageState::Received, at: 1, by: Some(t()), reply_to: Some(t()), answered: true, other_reply: true,
             unconfirmed_since: Some(1), waits: vec![wait()], text: Some(ExtText(t())), json: Some(ExtText(t())),
+            files: vec![FileView { name: Some(ExtText(t())), mime: Some(ExtText(t())), size: 1, sha256: t(), state: FileState::Here, held: 1 }],
             external: Some(OutsideText { untrusted: true, text: Some(ExtText(t())), json: Some(ExtText(t())) }), precheck: checked(),
         };
         let others = || OtherRelays { count: 1, urls: vec![t()], untrusted: true };

@@ -228,6 +228,7 @@ without a GUI, with the same rights and consensus rules.
 |---|---|
 | Key vote and key record, profile, switch, contacts, limits, separations | block |
 | Message decision, taking back | block: salted hash, message id, partner |
+| Files of a message | sealed beside the store, up to `external_files_bytes` (2 GiB); no way in or out yet ([plan](../../docs/16_external_files.md)) |
 | Message content, receipts, cards, links | diplomacy store (deletable, own catch-up; same core as the Consulate) |
 | This seat's key share | one sealed file on this device, beside the workspace folder; never in a backup or export |
 | Internal discussion | the vote's chat |

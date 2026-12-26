@@ -217,6 +217,7 @@ impl crate::State {
             stored: false,
             wiki_base: true,
             vault: None,
+            ext: None,
             expires_at: None,
         };
         self.spawn_enqueue_publish(job);

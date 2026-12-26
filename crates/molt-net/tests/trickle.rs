@@ -63,6 +63,7 @@ fn job(path: &std::path::Path, m: &Manifest, ranges: Vec<(u32, u32)>) -> molt_co
         stored: false,
         wiki_base: false,
         vault: None,
+        ext: None,
         expires_at: None,
     }
 }
@@ -324,6 +325,7 @@ async fn a_vault_job_publishes_the_held_payload_and_never_a_damaged_one() {
         path: "sid".to_string(),
         root: String::new(),
         vault: Some(hash.to_string()),
+        ext: None,
         ..job(std::path::Path::new(""), &m, whole_series_ranges(layout))
     };
     let damaged: Vec<u8> = bytes.iter().map(|b| b ^ 1).collect();
@@ -382,6 +384,7 @@ async fn a_vault_base_job_publishes_the_held_base_and_never_a_damaged_one() {
         path: String::new(),
         root: String::new(),
         vault: Some(hash.clone()),
+        ext: None,
         ..job(std::path::Path::new(""), &m, whole_series_ranges(layout))
     };
     let damaged: Vec<u8> = bytes.iter().map(|b| b ^ 1).collect();
@@ -399,6 +402,63 @@ async fn a_vault_base_job_publishes_the_held_base_and_never_a_damaged_one() {
         let indices: Vec<u32> = seen.iter().map(|(i, _)| *i).collect();
         assert_eq!(indices, expect);
         assert!(store.load().await.file_jobs.publish.is_empty(), "the job is done either way");
+        handle.shutdown().await;
+    }
+}
+
+/// A store that holds one file of a record from outside.
+#[derive(Clone)]
+struct ExtStore {
+    inner: MemStateStore,
+    of: molt_core::ExtSource,
+    bytes: Arc<Vec<u8>>,
+}
+
+impl StateStore for ExtStore {
+    async fn ext_piece(&self, of: &molt_core::ExtSource, size: u64, index: u32) -> Option<Vec<u8>> {
+        let at = usize::try_from(index).ok()?.checked_mul(PIECE_PAYLOAD_LEN)?;
+        let end = (at + PIECE_PAYLOAD_LEN).min(self.bytes.len());
+        let here = *of == self.of && u64::try_from(self.bytes.len()).ok() == Some(size) && at < self.bytes.len();
+        here.then(|| self.bytes[at..end].to_vec())
+    }
+    async fn load(&self) -> molt_core::TransportState {
+        self.inner.load().await
+    }
+    async fn save(&self, state: molt_core::TransportState) {
+        self.inner.save(state).await;
+    }
+}
+
+/// A file of a record goes out as its series; one that is damaged or went with
+/// its record does not, and its job goes too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_from_outside_goes_out_and_not_once_it_is_gone() {
+    use sha2::Digest as _;
+    let bytes = pattern(PIECE_PAYLOAD_LEN + 7);
+    let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
+    let of = molt_core::ExtSource { book: molt_core::ext_store::Book::Diplomacy, file: "f".to_string(), sha256 };
+    let (m, _) = manifest_of_reader(bytes.as_slice()).expect("manifest");
+    let layout = Manifest::layout_for(m.count).expect("layout");
+    let file_job = molt_core::PublishJob {
+        path: String::new(),
+        root: String::new(),
+        ext: Some(of.clone()),
+        ..job(std::path::Path::new(""), &m, whole_series_ranges(layout))
+    };
+    let damaged: Vec<u8> = bytes.iter().map(|b| b ^ 1).collect();
+    for (held, expect) in [(bytes.clone(), vec![layout.top, m.count, 0, 1]), (damaged, vec![]), (Vec::new(), vec![])] {
+        let relay = MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let store = ExtStore { inner: MemStateStore::new(), of: of.clone(), bytes: Arc::new(held) };
+        store.update(|s| enqueue_publish(s, file_job.clone())).await;
+        let chan = GroupChannel::new(dialer(), vec![url.clone()], SEED);
+        let (_busy_tx, busy) = tokio::sync::watch::channel(false);
+        let clock = Arc::new(AtomicU64::new(unix_now()));
+        let handle = spawn_trickle(chan, store.clone(), busy, config(Duration::from_millis(20), clock));
+        handle.wake();
+        let indices: Vec<u32> = arrivals(&url, Duration::from_secs(2)).await.iter().map(|(i, _)| *i).collect();
+        assert_eq!(indices, expect);
+        assert!(store.load().await.file_jobs.publish.is_empty());
         handle.shutdown().await;
     }
 }
@@ -470,6 +530,7 @@ fn vault_base_range(bytes: &[u8], ranges: Vec<(u32, u32)>) -> molt_core::Publish
         path: String::new(),
         root: String::new(),
         vault: Some(hex::encode(sha2::Sha256::digest(bytes))),
+        ext: None,
         ..job(std::path::Path::new(""), &m, ranges)
     }
 }

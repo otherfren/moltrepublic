@@ -403,3 +403,64 @@ async fn a_request_and_a_message_all_the_way() {
     assert_eq!(served(c, &key, result()).await["answer_id"], at_b["answer_id"]);
     assert_eq!(queue(c, &key).await.len(), 1, "the message was confirmed while c was away");
 }
+
+/// Taken in with files at one seat; the second gets them from it, and the third,
+/// away the whole time, from the second once the first and the relay's copy are
+/// gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_reach_every_seat() {
+    use super::files::whole_files;
+    const NAMES: [&str; 3] = ["file-ada", "file-ben", "file-cyd"];
+    let tmp = tempfile::tempdir().expect("tmp");
+    let db = Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
+    let limit = RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 };
+    let relay = nostr_relay_builder::LocalRelay::new(RelayBuilder::default().database(db.clone()).rate_limit(limit));
+    relay.run().await.expect("relay runs");
+    let url = relay.url().await.to_string();
+    let (seats, key) = consulate(tmp.path(), &url, &NAMES).await;
+    let (a, c) = (&seats[0], &seats[2]);
+    let id = common::read_session(c).await.active_workspace.clone();
+    c.execute(Command::CloseWorkspace).await.expect("close");
+    trust(NAMES[0], molt_core::ext_store::EXT_FILES_CAP).await;
+    let files: [Vec<u8>; 2] = [vec![1; 50_000], vec![2; 10]];
+    let job = submit_files(&key, files.to_vec());
+    on(NAMES[0], job).await.expect("taken in");
+    let whole = |seat: &'static str| async move { on(seat, |st| st.ext.open.as_ref().map_or(0, |o| whole_files(o))).await };
+    assert_eq!(whole(NAMES[0]).await, 2);
+    common::eventually("both files at b", 600, || async { whole(NAMES[1]).await == 2 }).await;
+    a.execute(Command::CloseWorkspace).await.expect("close");
+    let pieces = Filter::new().kind(nostr_relay_builder::prelude::Kind::Custom(molt_net::kinds::KIND_FILE_CHUNK));
+    db.delete(pieces).await.expect("the relay forgets");
+    c.execute(Command::OpenWorkspace { id }).await.expect("open");
+    on(NAMES[2], |st| st.chain.consulate_ready_override = Some(true)).await;
+    common::eventually("both files at c", 600, || async { whole(NAMES[2]).await == 2 }).await;
+}
+
+fn submit_files(key: &ConsulateKey, files: Vec<Vec<u8>>) -> impl FnOnce(&mut State) -> Result<(), String> + Send {
+    let (key_id, key) = (key.id().to_string(), key.to_text());
+    move |st| {
+        let mut named = Vec::new();
+        for (i, b) in files.iter().enumerate() {
+            let size = u64::try_from(b.len()).expect("fits");
+            let (ticket, blobs) = st.ext_file_begin::<super::Consulate>(&key_id, false, size).map_err(|e| format!("{e:?}"))?;
+            let mut w = blobs.stage(size).map_err(|e| e.to_string())?;
+            w.push(b).map_err(|e| e.to_string())?;
+            let blob = w.finish().map_err(|e| e.to_string())?;
+            let sha256 = blob.sha256.clone();
+            st.ext_file_staged::<super::Consulate>(ticket, Some(blob)).map_err(|e| format!("{e:?}"))?;
+            named.push(molt_core::ext_store::ExtFile { name: ExtText(format!("{i}.txt")), mime: ExtText("text/plain".into()), size, sha256 });
+        }
+        let key = ConsulateKey::parse(&key).expect("a key");
+        let (rid, idem) = (st.republic_id(), "files");
+        let salt = key.request_salt(&rid, idem);
+        let text = Some(ExtText("q".into()));
+        let id = request_id(&rid, &key_id, idem, None, &salt, &content_digest(text.as_ref(), None, &named));
+        let key_sig = key.sign_request(&rid, &id);
+        let mut i = Intake { request: id.clone(), via: st.member(), at: crate::now_secs(), epoch: 0, sig: String::new() };
+        i.sig = identity_sign(st.identity_sk.as_ref().expect("a key"), &i.signed_bytes(&rid));
+        let r = Request {
+            id, key: key_id, gen: 1, idem: ExtText(idem.into()), about: None, salt, text, json: None, files: named, key_sig,
+        };
+        st.ext_put_local(vec![ExtRecord::Request(r), ExtRecord::Intake(i)]).map_err(|e| e.to_string())
+    }
+}
