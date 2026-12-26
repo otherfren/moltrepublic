@@ -197,7 +197,7 @@ fn the_first_report_held_is_named() {
         let mut names = Vec::new();
         for (first, other) in [(begun(2), begun(1)), (accepted(0), no(0))] {
             let (first, other) = (said(&b, &id, now, first), said(&b, &id, now - 50, other));
-            t.send("a", "c", &[first.clone()]);
+            t.send("a", "c", std::slice::from_ref(&first));
             if crash {
                 t.crash("c", true);
                 t.live(1);
@@ -399,7 +399,7 @@ fn what_the_chain_does_not_have_is_not_told() {
     let id = t.decided(1, "hello", &[&e.id()]);
     t.gate();
     let first = said(&one, &id, t.w.now, begun(2));
-    ABC.into_iter().for_each(|n| t.send(if n == "a" { "b" } else { "a" }, n, &[first.clone()]));
+    ABC.into_iter().for_each(|n| t.send(if n == "a" { "b" } else { "a" }, n, std::slice::from_ref(&first)));
     t.live(3);
     let look = |t: &mut Town| {
         let row = t.st("a").bridge_customers(&one.key, BOT, "").expect("told").remove(0);
@@ -502,7 +502,7 @@ fn a_reply_decided_at_another_height_is_the_same() {
     assert!(t.w.st("c").chain.head.as_ref().expect("a head").height > head);
     let other = said(&b, &id, now - 50, begun(1));
     for (from, to) in [("b", "a"), ("a", "b"), ("a", "c")] {
-        t.send(from, to, &[other.clone()]);
+        t.send(from, to, std::slice::from_ref(&other));
     }
     t.live(200);
     t.gate();
