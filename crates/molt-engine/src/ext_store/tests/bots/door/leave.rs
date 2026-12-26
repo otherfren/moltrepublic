@@ -33,7 +33,7 @@ impl Town {
         (id, without)
     }
 
-    fn mark_of(&mut self, at: &str, by: &str, id: &str) -> BotRecord {
+    pub(super) fn mark_of(&mut self, at: &str, by: &str, id: &str) -> BotRecord {
         let of = |r: &BotRecord| matches!(r, BotRecord::Mark(m) if m.by == by);
         self.records(at, id).into_iter().find(of).expect("a mark")
     }

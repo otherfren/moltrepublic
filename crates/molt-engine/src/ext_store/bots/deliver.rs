@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bots::{BotState, Closes};
 use molt_core::consulate::bridge::{Report, Step};
+use molt_core::consulate::desk::SeatsHave;
 use molt_core::consulate::door::{ActionRow, ActionView, Begun, BridgeRefusal, ReportResult, ReportTold, Stop, AHEAD_MS, PAGE_MAX};
 use molt_core::consulate::ModeValue;
 use molt_core::ext_store::ExtText;
@@ -38,6 +39,8 @@ pub(super) struct Act<'a> {
     told: BTreeSet<&'a str>,
     /// The seats that have what comes before the next part, where too few do.
     pub(super) seats: Option<Stop>,
+    /// How many have it, where one that is away may still help.
+    pub(super) away: Option<SeatsHave>,
     /// The part a person has to settle: another machine than the present one
     /// may have sent it, or the seats never agree on the result before it.
     pub(super) doubt: Option<u32>,
@@ -76,7 +79,8 @@ fn awaited<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, d: &Deliv
 /// beginning or the result of the part before, or this one did not get it yet.
 /// Where some name what a former machine told and others the word of the
 /// `present` one, a person looks: whoever is away may have given leave.
-pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery, present: Option<&str>) -> Option<Stop> {
+/// Beside it how many have it, unless no seat that is away can help.
+pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery, present: Option<&str>) -> Option<(Stop, Option<SeatsHave>)> {
     let need = majority(seats.len());
     // `None`: enough name one. Those that named another never name this one
     let stop = |place: usize, never: Stop| {
@@ -84,7 +88,8 @@ pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<Str
         let lost = seats.len() + have < need + named(recs, seats, place).count();
         let names: BTreeSet<&String> = named(recs, seats, place).collect();
         let split = names.len() > 1 && reports(recs).any(|r| present != Some(&r.pk) && names.contains(&report_name(r)));
-        (have < need).then_some(if lost || split { never } else { Stop::Seats { have, need } })
+        let away = (!lost).then_some(SeatsHave { have, need });
+        (have < need).then_some((if lost || split { never } else { Stop::Seats { have, need } }, away))
     };
     if d.is_begun() {
         if let Some(why) = stop(0, Stop::Contradicts) {
@@ -93,7 +98,7 @@ pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<Str
     }
     if awaited(recs, seats, d).is_some() {
         // short of this seat's own
-        return Some(Stop::Seats { have: need - 1, need });
+        return Some((Stop::Seats { have: need - 1, need }, None));
     }
     let next = missing_of(d).or_else(|| u32::try_from(d.parts.as_ref()?.len()).ok())?;
     stop(place_of(next.checked_sub(1)?), Stop::Uncertain)
@@ -136,7 +141,7 @@ impl State {
         let (pid, until) = self.decided_until(f, &recs, version, &proofs).unzip();
         let delivery = delivery_of(&recs, f);
         let present = f.g.machine(&draft.bot);
-        let mut seats = seats_stop(&recs, &f.seats, &delivery, present);
+        let (mut seats, away) = seats_stop(&recs, &f.seats, &delivery, present).unzip();
         let awaited = awaited(&recs, &f.seats, &delivery);
         let is_held = |name: &String| e.records().any(|h| matches!(&h.rec, BotRecord::Report(r) if report_name(r) == *name));
         if let Some((begins, _)) = awaited.filter(|(_, name)| is_held(name)) {
@@ -171,6 +176,7 @@ impl State {
             began: by(1..=1),
             told: by(1..=4),
             seats,
+            away: away.flatten(),
             closed: self.reply_why(o, f, &recs, version, &e.life, &proofs).is_some(),
         })
     }

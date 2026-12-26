@@ -61,8 +61,8 @@ pub(crate) struct Text {
     /// partner's file: it opened, and no agent has read its message since.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unseen: bool,
-    /// A file the checker rejected, asked for again: what quotes it stays
-    /// closed until it passes.
+    /// A file the checker rejected, asked for again, or may have before its
+    /// word was lost: what quotes it stays closed until it passes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) refused: bool,
     /// A file that said it was text and is not.
@@ -72,7 +72,7 @@ pub(crate) struct Text {
 
 impl Text {
     pub(crate) fn is_refused(&self) -> bool {
-        self.refused || self.judged.as_ref().is_some_and(|j| j.word == Word::Rejected)
+        self.refused && !self.no_text || self.judged.as_ref().is_some_and(|j| j.word == Word::Rejected)
     }
 }
 
@@ -369,7 +369,7 @@ impl State {
             return;
         }
         let kept = &self.check.file.kept;
-        let files = |book| self.outside_files(book).into_iter().map(|f| f.id).collect::<BTreeSet<_>>();
+        let files = |book| self.outside_files(book).into_iter().map(|f| f.id).chain(self.members_files(book)).collect::<BTreeSet<_>>();
         let (theirs, partners) = (files(Book::Consulate), files(Book::Diplomacy));
         let gone = |id: &&String| {
             let id = hash_of(id);

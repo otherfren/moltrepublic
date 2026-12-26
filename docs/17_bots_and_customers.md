@@ -287,9 +287,9 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **A delivery another machine went on with:** the first part without a result reads `uncertain`, `next` is empty and no text is handed out, until the
   present machine reports what its operator found. The earlier one's late report is kept and leaves the doubt. Who may have sent it follows from what comes before
   it, as a majority names it: the machine that told that, `begun` or the result of the part before. If it is the present one, nothing is in doubt.
-- **An end told by a former machine** (`done`, `cancelled`, `customer_left`) ends the reply only where the `begun` a majority names is its own; its `expired` never
-  counts. Where that `begun` is the present machine's, it changes nothing. Else the reply is `uncertain`: `next` is null, nothing is sent, `begun` is refused. The
-  members read `said_ended` with the end it told. The present machine's operator ends it, or `until` does if it never began.
+- **An end told by a former machine** (`done`, `cancelled`, `customer_left`) ends no reply, whoever began it. Where the `begun` a majority names is the present
+  machine's, it changes nothing. Else, unless every part has its result, the reply is `uncertain`: `next` is null, nothing is sent, `begun` is refused. The
+  members read `said_ended` with the end it told. The present machine's operator ends it, or `until` does if it never began. Its `expired` never counts.
 - **Known limit:** whoever has a former machine's key and one seat can bring in a result or an end on a reply decided before the machine was
   replaced: a part, or a reply not begun yet, is in doubt until a person settles it or `until` passes. Nothing is closed or sent by that. Events and contacts a former machine signs still come in
   through one seat's `intake`.
@@ -395,6 +395,8 @@ already. Results without their `begun` read `{"why": "seats", "have": 0}`: it is
   Results count whenever they come.
 
 **For members and the operator** a begun reply without its majority reads `waiting for seats, 1 of 2`, in the window and in `read_actions`.
+Where a person is asked although a seat that is away may still settle it, the members' view has `seats: {have, need}` beside the `stop`; the bridge's answer
+has no such field.
 API-key clients: no change.
 
 | Sequence | Result |

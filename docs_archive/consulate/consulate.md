@@ -695,14 +695,15 @@ and day's count serve all three stores.
   has read news once more. A file whose request or contact ended before it was
   checked reads `not_checked` and can be released. Our own files need no check,
   except one with the same bytes as a file from outside in the same store: it
-  needs the word on that one. Where a text is withheld its files are listed
+  needs the word on that one, also once the one from outside is gone. Where a text is withheld its files are listed
   without name, type and hash.
 - **A rejected file** closes to agents what members wrote about its request or
   message, like a rejected text: the discussion, the votes' notes, drafts,
   replies and follow-ups, and what is said of its client or partner as such. The
   request's own text stays readable. It opens with a release or an OK after
   `check_again`, not by asking for one. A file that waits, failed or cannot be
-  checked closes nothing.
+  checked closes nothing. After a lost checks file each one held that can be
+  checked counts as rejected until its word came anew.
 - **Notice and toast:** where the Consulate ever was an MCP client gets
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.

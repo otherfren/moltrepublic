@@ -1056,12 +1056,13 @@ impl<B: Rules> Open<B> {
         rec.attached(&e.group).map_or(true, |a| self.files.as_ref().is_some_and(|f| f.holds(&a)))
     }
 
-    /// The files from outside that records here name, with their roots.
-    fn outside(&self) -> impl Iterator<Item = (Hash, &B::Rec, &str, &ExtFile)> {
+    /// The files that records here name, members' or from outside, with their
+    /// roots.
+    fn named_files(&self, ours: bool) -> impl Iterator<Item = (Hash, &B::Rec, &str, &ExtFile)> {
         let entries = self.shelf.with_files().filter_map(|root| Some((root, self.shelf.root(root)?)));
         let records = entries.flat_map(|(root, e)| e.records().map(move |h| (root, e, h)));
-        let theirs = records.filter_map(|(root, e, h)| Some((root, &h.rec, h.rec.attached(&e.group).filter(|a| !a.ours)?)));
-        theirs.flat_map(|(root, rec, a)| a.files.iter().map(move |f| (*root, rec, a.group, f)))
+        let files = records.filter_map(move |(root, e, h)| Some((root, &h.rec, h.rec.attached(&e.group).filter(|a| a.ours == ours)?)));
+        files.flat_map(|(root, rec, a)| a.files.iter().map(move |f| (*root, rec, a.group, f)))
     }
 }
 
@@ -1144,12 +1145,24 @@ impl State {
                 at: at(group, f),
                 file: f.clone(),
             };
-            o.outside().map(file).collect()
+            o.named_files(false).map(file).collect()
         }
         match book {
             Book::Consulate => of(self.ext.open.as_deref(), |_| None),
             Book::Diplomacy => of(self.dip.ext.open.as_deref(), |_| None),
             Book::Bots => of(self.ext_bots.open.as_deref(), text_of),
+        }
+    }
+
+    /// The files members put up in `book`, by the name the check would have.
+    pub(crate) fn members_files(&self, book: Book) -> BTreeSet<Hash> {
+        fn of<B: Rules>(o: Option<&Open<B>>) -> BTreeSet<Hash> {
+            o.into_iter().flat_map(|o| o.named_files(true)).map(|(_, _, _, f)| hash_of(&file_text_id(B::BOOK, &f.sha256))).collect()
+        }
+        match book {
+            Book::Consulate => of(self.ext.open.as_deref()),
+            Book::Diplomacy => of(self.dip.ext.open.as_deref()),
+            Book::Bots => of(self.ext_bots.open.as_deref()),
         }
     }
 

@@ -4,9 +4,10 @@ use molt_core::consulate::bridge::PARTS_MAX;
 use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported, InviteEnd};
 use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, ReportTold, Stop};
 use molt_core::consulate::export::{Export, Exported, FORMAT};
+use molt_core::consulate::desk::SeatsHave;
 use molt_core::ext_store::bots::{report_name, DeliveryState, PartResult, LIST_PART_BYTES};
 use molt_core::wake::WakeAction;
-use molt_core::{MoltError, Reply as Told, SupersededKind};
+use molt_core::{Command, MoltError, Reply as Told, SupersededKind};
 
 use crate::ext_store::bots::{delivery_by, seats_stop};
 
@@ -1053,6 +1054,32 @@ fn a_repeated_beginning_has_to_have_a_time_too() {
     assert_eq!(b.report_of(t.st("a"), &id, at, begun(1)), Ok(ReportResult::Duplicate));
 }
 
+/// Two seats name two beginnings and the third is away: a person is asked, and
+/// reads that a seat is missing.
+#[test]
+fn a_seat_that_is_away_stands_beside_the_doubt() {
+    let (mut t, old) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.up("a");
+    old.report(t.st("a"), &id, begun(2)).expect("begun");
+    t.up("bc");
+    let new = t.takes_over();
+    t.up("b");
+    new.report(t.st("b"), &id, begun(2)).expect("begun");
+    let blocks = t.w.st("b").chain.blocks.clone();
+    t.w.st("a").adopt_chain(blocks);
+    t.up("ab");
+    t.live(65);
+    for name in ["a", "b"] {
+        t.meet();
+        let ask = Command::ConsulateCustomer { customer: person(1) };
+        let Ok(Told::ConsulateCustomer(v)) = t.w.st(name).ask(crate::check::Caller::Window, ask) else { panic!("a customer") };
+        let r = &v.replies[0];
+        assert_eq!((r.stop.as_ref(), r.seats), (Some(&Stop::Contradicts), Some(SeatsHave { have: 1, need: 2 })), "{name}");
+    }
+}
+
 /// Where the seats left cannot make a majority any more, waiting ends: also
 /// at a door that has their marks and not the reports these name.
 #[test]
@@ -1069,11 +1096,18 @@ fn seats_that_can_never_agree_are_no_wait() {
     let stop = |reports: &[&BotRecord], marks: &[BotRecord], n: usize| {
         let recs: Vec<&BotRecord> = reports.iter().copied().chain(marks).collect();
         let seats = ABC[..n].iter().map(ToString::to_string).collect();
-        seats_stop(&recs, &seats, &delivery_by(&recs, &seats, Some(&b.machine.1)), Some(&b.machine.1))
+        seats_stop(&recs, &seats, &delivery_by(&recs, &seats, Some(&b.machine.1)), Some(&b.machine.1)).map(|s| s.0)
     };
     let split = [mark("a", &[&one]), mark("b", &["another"])];
     assert_eq!(stop(&[&first], &split, 3), Some(Stop::Seats { have: 1, need: 2 }), "the third may");
     assert_eq!(stop(&[&first], &split, 2), Some(Stop::Contradicts));
+    // of a former machine a person is asked, and told whether a seat may still help
+    for (n, away) in [(3, Some(SeatsHave { have: 1, need: 2 })), (2, None)] {
+        let recs: Vec<&BotRecord> = std::iter::once(&first).chain(&split).collect();
+        let seats = ABC[..n].iter().map(ToString::to_string).collect();
+        let d = delivery_by(&recs, &seats, Some(&b.machine.1));
+        assert_eq!(seats_stop(&recs, &seats, &d, Some("another machine")), Some((Stop::Contradicts, away)));
+    }
     let split = [mark("a", &[&one, &sent]), mark("b", &[&one, "another"])];
     assert_eq!(stop(&[&first, &result], &split, 3), Some(Stop::Seats { have: 1, need: 2 }));
     assert_eq!(stop(&[&first, &result], &split, 2), Some(Stop::Uncertain));

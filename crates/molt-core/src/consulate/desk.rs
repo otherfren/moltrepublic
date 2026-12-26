@@ -185,6 +185,15 @@ pub struct EventView {
     pub contents: Vec<EventContent>,
 }
 
+/// How many seats have something, and how many it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatsHave {
+    /// The seats that have it.
+    pub have: usize,
+    /// More than half of them.
+    pub need: usize,
+}
+
 /// A reply and its way to the customer.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyView {
@@ -209,6 +218,10 @@ pub struct ReplyView {
     /// Why nothing more of it may be sent now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
+    /// Beside a `stop` that asks a person: how many seats have what comes
+    /// before the next part. One that is away may settle it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seats: Option<SeatsHave>,
     /// Its parts, once begun.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<u32>,

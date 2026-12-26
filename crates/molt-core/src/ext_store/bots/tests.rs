@@ -361,9 +361,9 @@ fn a_beginning_counts_once_a_majority_names_it() {
     assert_eq!([2, 3, 4, 5, 15].map(majority), [2, 2, 3, 3, 8]);
 }
 
-/// The end a machine told that was replaced counts where the seats name its own
-/// beginning; else somebody has to look, and the clock still ends what never
-/// began.
+/// The end a machine told that was replaced settles nothing, whoever began:
+/// somebody has to look, unless every part has its result. The clock still ends
+/// what never began.
 #[test]
 fn an_end_told_by_a_former_machine_is_looked_at() {
     use DeliveryState as S;
@@ -384,7 +384,8 @@ fn an_end_told_by_a_former_machine_is_looked_at() {
         let d = of(&[old.clone(), its.clone()], None);
         assert_eq!((&d.begun, d.is_begun(), d.state(9, 1), d.state(9, 9)), (&None, false, S::Uncertain, S::Expired), "{end:?}");
         let d = of(&[old.clone(), its.clone()], Some(&its));
-        assert_eq!((d.said_ended(), d.state(9, 1)), (None, is), "{end:?}");
+        assert_eq!((d.said_ended(), d.state(9, 1), d.state(9, 9)), (Some(is), S::Uncertain, S::Uncertain), "{end:?}");
+        assert_eq!((d.is_begun(), d.contradicted), (true, false), "{end:?}");
         let d = of(&[old.clone(), other.clone()], Some(&other));
         assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Begun), "{end:?}: the present one goes on");
         let d = of(&[old.clone(), third.clone()], Some(&third));
@@ -393,6 +394,11 @@ fn an_end_told_by_a_former_machine_is_looked_at() {
         let d = of(&[old, by("a2", Step::Cancelled)], None);
         assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Cancelled));
     }
+    // all its parts have a result a majority names
+    let (its, took) = (by("a1", begun(1)), by("a1", accepted(0, "1")));
+    let names = [&its, &took].map(report_name);
+    let d = delivery([&its, &took, &by("a1", Step::Done)].into_iter(), &names.each_ref().map(|n| Some(n.as_str())), Some(&now));
+    assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Done));
     let d = of(&[by("a1", Step::Expired)], None);
     assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Waiting), "the clock says that");
 }

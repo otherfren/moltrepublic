@@ -694,16 +694,16 @@ pub struct Delivery {
     /// The present machine told a result, or a majority names one.
     told: bool,
     ended: BTreeSet<u8>,
-    /// The ends a machine told that no longer runs the bot, of a delivery it
-    /// did not begin.
+    /// The ends a machine told that no longer runs the bot, of a delivery the
+    /// present one did not begin.
     ended_before: BTreeSet<u8>,
 }
 
 /// Puts the reports on one reply together. `accepted` wins over whatever else
 /// is said of a part, and a refusal over a doubt. `named`: what a majority of
 /// the seats names, by [`place_of`]. `present`: the machine that runs the bot.
-/// Of another one the beginning and the results count that are named, and the
-/// end where that beginning is its own.
+/// Of another one the beginning and the results count that are named; its end
+/// is put to a person.
 #[must_use]
 pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, named: &[Option<&str>], present: Option<&str>) -> Delivery {
     let counts = named.first().copied().flatten();
@@ -745,7 +745,7 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, named:
             Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => {
                 let by = out.begun.as_ref().filter(|_| counts.is_some()).map(|(pk, _)| pk.as_str());
                 let end = step_of(&r.step).0;
-                if present == Some(pk) || by == Some(pk) {
+                if present == Some(pk) {
                     out.ended.insert(end);
                 } else if r.step != Step::Expired && (by.is_none() || by != present) {
                     out.ended_before.insert(end);

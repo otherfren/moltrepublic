@@ -169,10 +169,11 @@ impl State {
         if state.passes() && self.refused_files::<B>(e).next().is_some() { CheckState::Rejected } else { state }
     }
 
-    /// The files of `e` from outside that the checker rejected and nobody let
-    /// through since.
+    /// The files of `e` from outside that the checker rejected, or may have, and
+    /// nobody let through since.
     pub(crate) fn refused_files<'a, B: Rules>(&'a self, e: &'a RootEntry<B::Rec, B::Life>) -> impl Iterator<Item = TextId> + 'a {
-        outside_ids::<B>(e).filter(|id| self.check.file.kept.text(id).is_some_and(kept::Text::is_refused))
+        let kept = &self.check.file.kept;
+        outside_ids::<B>(e).filter(|id| kept.text(id).map_or(kept.lost_any, |t| t.is_refused() || kept.lost_any && t.judged.is_none()))
     }
 
     /// What a client is told of the check. Whether texts are withheld is asked

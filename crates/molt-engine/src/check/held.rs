@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use molt_core::check::is_checkable;
 use molt_core::ext_store::Book;
 use molt_core::{ChannelRef, ProposalId, ProposalState, Surface};
 use molt_net::ext_frames::Hash;
@@ -250,10 +251,24 @@ impl State {
             quoting.extend(on.map(|(id, _, _)| (id, now)));
         }
         let lost_any = kept.lost_any && !all;
+        let files = |book| self.outside_files(book).into_iter().map(move |f| ((book, f.id), f.file));
+        // any of these may have been rejected
+        let books = [Book::Consulate, Book::Diplomacy, Book::Bots].into_iter().filter(|_| all);
+        let doubted: Vec<TextId> = books.flat_map(files).filter(|(id, f)| is_checkable(f) && !self.judged(id)).map(|(id, _)| id).collect();
+        // what a member sends on needs its word also once it went here
+        let ours = self.members_files(book);
+        let sent_on: Vec<TextId> = files(book).map(|(id, _)| id).filter(|id| ours.contains(&id.1) && kept.text(id).is_none()).collect();
         let losing = self.customers_losing(&lost, all, now);
         if (&held, &names_gone, &quoting, &losing, lost_any) != (&kept.held, &kept.names_gone, &kept.quoting, &kept.customers_lost, kept.lost_any) {
             let to = (held, names_gone, quoting, losing, lost_any);
             self.check.file.edit(|k| (k.held, k.names_gone, k.quoting, k.customers_lost, k.lost_any) = to);
+            self.check_save();
+        }
+        if !(doubted.is_empty() && sent_on.is_empty()) {
+            self.check.file.edit(|k| {
+                sent_on.iter().for_each(|id| drop(k.entry(id)));
+                doubted.iter().for_each(|id| k.entry(id).refused = true);
+            });
             self.check_save();
         }
     }

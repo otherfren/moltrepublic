@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use molt_core::check::file_text_id;
 use molt_core::consulate::ConsulateRefusal;
 use molt_core::diplomacy::DiplomacyRefusal;
 use molt_core::ext_store::{clean_file_name, files_ok, mime_of, Book, ExtFile, ExtText, FILES_BYTES_MAX};
@@ -17,7 +18,7 @@ use molt_storage::ext_blobs::{ExtBlobs, StagedBlob, BLOB_PIECE};
 use tokio::sync::{mpsc, oneshot};
 
 use super::files::{BlobAt, Placed};
-use super::shelf::StoreRecord;
+use super::shelf::{hash_of, StoreRecord};
 use super::{Bots, Consulate, NotPut, Open, Rules};
 use crate::check::verdict::FILE_NOT_PASSED;
 use crate::consulate::files::{Beside, Slot};
@@ -249,9 +250,11 @@ impl State {
         Ok((f.clone(), at))
     }
 
-    /// Whether somebody outside sent the bytes of `f` into the same book.
+    /// Whether somebody outside sent the bytes of `f` into the same book: it is
+    /// here, or the check still has its entry.
     pub(super) fn is_also_from_outside(&self, store: Book, f: &ExtFile) -> bool {
-        self.outside_files(store).iter().any(|x| x.file.sha256 == f.sha256)
+        let id = (store, hash_of(&file_text_id(store, &f.sha256)));
+        self.check.file.kept.text(&id).is_some() || self.outside_files(store).iter().any(|x| x.id == id.1)
     }
 
     /// Whether the running command's caller may have the bytes of `f`, a file

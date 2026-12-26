@@ -698,7 +698,7 @@ impl State {
         }
     }
 
-    fn judged(&self, id: &TextId) -> bool {
+    pub(super) fn judged(&self, id: &TextId) -> bool {
         self.check.file.kept.text(id).is_some_and(|t| t.judged.is_some())
     }
 

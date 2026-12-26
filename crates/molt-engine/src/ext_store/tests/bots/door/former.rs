@@ -168,20 +168,67 @@ fn an_end_told_by_another_than_who_began_is_put_to_a_person() {
     assert_eq!(view(&third, &mut t, &id).state, DeliveryState::Cancelled);
 }
 
-/// What it began stands, and so does the end it tells of that.
+/// What it began stands, and the end it tells of that is looked at: a part is
+/// missing. Where none is, the results end it.
 #[test]
-fn it_ends_what_it_began() {
+fn it_does_not_end_what_it_began() {
+    for step in [Step::Cancelled, Step::CustomerLeft, Step::Done] {
+        let (mut t, old) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        old.report(t.st("a"), &id, begun(2)).expect("begun");
+        t.live(3);
+        old.report(t.st("a"), &id, accepted(0)).expect("one part out");
+        t.live(3);
+        let new = t.takes_over();
+        heard(&mut t, &said(&old, &id, T0, step.clone()));
+        t.live(62);
+        for name in ABC {
+            let v = b_view(&new, &mut t, name, &id);
+            assert_eq!((v.state, v.stop, v.next), (DeliveryState::Uncertain, Some(Stop::Uncertain), None), "{name}: {step:?}");
+            assert_eq!(t.closed(name, &id), None, "{name}: {step:?}");
+        }
+        assert_eq!(new.report(t.st("b"), &id, Step::Refused { part: 1, reason: x("not there") }), Ok(ReportResult::Stored));
+        t.live(3);
+        assert!(ABC.into_iter().all(|name| view_at(&new, &mut t, name, &id) == DeliveryState::Done), "{step:?}");
+    }
+}
+
+fn view_at(b: &Bridge, t: &mut Town, name: &str, id: &str) -> DeliveryState {
+    b_view(b, t, name, id).state
+}
+
+/// A report that waits for the marks that name it is there within minutes after
+/// they came, without a new block.
+#[test]
+fn a_report_that_waits_for_names_comes_again() {
     let (mut t, old) = Town::served();
+    let without = t.w.st("a").chain.blocks.clone();
     let id = t.decided(1, "hello", &[]);
     t.gate();
+    t.up("ab");
+    let r = said(&old, &id, t.w.now, begun(2));
     old.report(t.st("a"), &id, begun(2)).expect("begun");
     t.live(3);
-    let new = t.takes_over();
-    assert_eq!(old.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
-    t.live(3);
-    for name in ABC {
-        assert_eq!(b_view(&new, &mut t, name, &id).state, DeliveryState::Cancelled, "{name}");
+    let marks = ["a", "b"].map(|by| t.mark_of("a", by, &id));
+    t.up("abc");
+    t.displace(&without);
+    t.takes_over();
+    let had = reports_at(&mut t, "c", &id);
+    t.up("c");
+    t.send("a", "c", std::slice::from_ref(&r));
+    let early = reports_at(&mut t, "c", &id);
+    t.send("a", "c", &marks);
+    t.up("abc");
+    let head = t.w.st("c").chain.head.clone();
+    let mut secs = 0;
+    while reports_at(&mut t, "c", &id) == 0 && secs < 600 {
+        t.live(10);
+        secs += 10;
     }
+    assert_eq!((had, early), (0, 0), "it waits first");
+    assert!(secs < 600, "{secs}");
+    assert_eq!(t.w.st("c").chain.head, head);
 }
 
 /// Many words of a former machine leave no less room for the present one's.
@@ -361,6 +408,11 @@ fn what_it_began_with_leave_is_in_doubt_without_its_block_too() {
     // what it tells of that is heard
     assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
     assert_eq!(old.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
+    t.live(3);
+    for name in ABC {
+        assert_eq!((t.closed(name, &id), b_view(&new, &mut t, name, &id).state), (None, DeliveryState::Uncertain), "{name}: one part is missing");
+    }
+    assert_eq!(new.report(t.st("b"), &id, Step::Cancelled), Ok(ReportResult::Stored), "a person looked");
     t.live(3);
     assert!(ABC.into_iter().all(|name| t.closed(name, &id) == Some(ClosedKind::Sent)));
 }

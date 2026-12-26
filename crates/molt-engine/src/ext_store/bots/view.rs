@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use molt_core::chain::CONSULATE_BOTS_FEATURE;
 use molt_core::consulate::bots::{CustomerSet, CustomerState};
+use molt_core::consulate::door::Stop;
 use molt_core::consulate::desk::{
     BotView, BotsView, CustomerItem, CustomerView, CustomersView, EventContent, EventView, InviteView, NoteView, Outside,
     ReplyView,
@@ -264,6 +265,7 @@ impl State {
         if let Some(part) = a.doubt {
             results.insert(part, PartResult::Uncertain { reason: ExtText(String::new()) });
         }
+        let stop = if decided || begun { self.act_stops(o, f, &a) } else { None };
         Some(ReplyView {
             reply: id.to_string(),
             by: r.by.clone(),
@@ -273,7 +275,8 @@ impl State {
             decided,
             until: a.until,
             state: a.state,
-            stop: if decided || begun { self.act_stops(o, f, &a) } else { None },
+            seats: a.away.filter(|_| matches!(stop, Some(Stop::Uncertain | Stop::Contradicts))),
+            stop,
             parts: a.delivery.parts.as_ref().map(|p| count(p.len())),
             results,
             contradicted: a.delivery.contradicted,
