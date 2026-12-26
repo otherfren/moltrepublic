@@ -490,7 +490,7 @@ fn a_partners_name_stays_marked() {
     let _guard = rt.enter();
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Approve all; the vote was checked"));
     let draft = a.import(&b.link());
-    let put = |a: &mut Dao, name: Option<&str>| a.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, name.map(Into::into), Vec::new());
+    let put = |a: &mut Dao, name: Option<&str>| a.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, name.map(Into::into), Vec::new(), None);
     assert_eq!(refusal(put(&mut a, None)), DiplomacyRefusal::NameNeeded);
     for bad in ["\u{202e}Ben", "Be\u{200b}n", " ", "Ben\n"] {
         assert!(matches!(refusal(put(&mut a, Some(bad))), DiplomacyRefusal::Malformed(_)), "{bad:?}");

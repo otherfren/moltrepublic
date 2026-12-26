@@ -342,6 +342,8 @@ released like a message (1.4).
 - **Relays.** A contact names 1 to 4 relays of the partner's card that at least
   two of our seats have declared. No seat dials a relay its member has not
   confirmed.
+- **Two open votes** on one contact are allowed. The first one accepted counts,
+  the other is void.
 - **States:** decided but not final, waiting for the partner, active, partner has
   a new key, connect anew, ended by the partner, ended by us.
 
@@ -421,12 +423,21 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 |---|---|
 | `diplomacy_contacts` | contacts with the last message and the unread ones of each, drafts, key, shares, switch, limits, what this seat waits for |
 | `diplomacy_link_create`, `diplomacy_link_import` | invitation links |
-| `diplomacy_contact_propose` | new contact; a contact's new key, name or relays |
+| `diplomacy_contact_propose` | new contact; a contact's new key, name or relays. Without `relays` it names all common ones, so a new name alone passes the contact's own |
 | `diplomacy_list`, `diplomacy_read` | inbox, outbox, history; one message |
 | `diplomacy_message`, `diplomacy_cancel` | propose a message, take one back |
 | `diplomacy_limit`, `diplomacy_separate`, `diplomacy_purge` | limit, end, delete the kept history |
 | `diplomacy_profile`, `diplomacy_mode` | what partners see; the switch |
 | `diplomacy_key_init`, `diplomacy_key_restart` | vote on a key; give up this seat's unfinished shares |
+
+A proposal can name the `rev` of the contact it rests on (0 for a draft; the window
+always does): if the contact changed since, it is refused. Other relays are only a
+change as a set, not by their order.
+
+Contacts and drafts show the relays a vote can name (`cards`, `common`) and the
+open vote on them. Of the partner's other relays a member tool gets the number,
+and their addresses once this seat's check passed the card: they are the partner's
+own text. With the check off it gets the number only. The window shows them.
 
 ## Window
 
@@ -486,6 +497,13 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   never fills it in and says whether it is the partner's, its previous or our own.
   When its numbers or the relays shown change meanwhile, the comparison starts
   over.
+- **Name and relays** of a partner are proposed from its administration. The dialogs
+  for relays, a new contact and a new key list the relays of the partner's card:
+  1 to 4 that at least two of our seats declared can be chosen, the others say why
+  not. A new contact or key starts with all of these, a change with those in use.
+  For a new key they are those of the card whose number was typed. While a new key
+  is announced, or a relay in use can no longer be named, there is no vote on the
+  name alone. An open vote on the partner is named, and a button opens the proposals.
 - **A partner that may not know our key** (`relink`), by `checked`:
   - `running`: the contact and its messages say "Connection is being checked"; no
     end is offered.
@@ -497,14 +515,16 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   `unknown`; on `done` an end is offered. The member MCP can propose an end
   whatever `checked` says.
 - **What a dialog showed:** right before a contact or an end is proposed, the state,
-  numbers, relays and the check are read again; if any differs, nothing is
-  proposed. An answer that comes late touches only the dialog that asked.
+  numbers, name, relays, card, open vote and the check are read again; if any that
+  the dialog shows differs, nothing is proposed. When a contact's name, voted
+  relays, key or state change under its open dialog, the dialog closes. An answer that comes late touches only the dialog that asked.
 - **Waiting:** the most urgent reason stands, the others open on demand. A line says when this seat waits by design, for whom and for how long
   at most: after a start it signs nothing before it has heard where the others
   stand, or for ten minutes, longer after an outage; a new key needs a step of every seat.
 - **History:** both directions with one partner, opened at the selected message.
 - **Vote cards:** a message card shows the exact text and JSON, and for a reply the
-  original. A contact card shows the partner's number and relays. Without the
+  original. A contact card shows the partner's number and relays, for a known one
+  the old and new name and the relays added and removed. Without the
   text this seat cannot approve.
 - **Address book:** a partner's overview, its identity and connection, its
   administration; under "Our DAO"
@@ -513,9 +533,6 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   only in its own republic, until somebody closes it.
 - **Another republic:** the pane follows the session, before the surfaces are
   read.
-- **Only over the member MCP so far:** renaming a contact, and changing its relays
-  alone. The window proposes a contact with all common relays and lists them; for
-  a new number it does not, the vote card does.
 
 ## Known limits
 

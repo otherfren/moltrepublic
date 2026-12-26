@@ -36,29 +36,35 @@ pub(crate) fn is_partner(client: &str) -> bool {
     client.starts_with("p-")
 }
 
-/// What a partner is called, by itself or by us.
+/// What a partner is called, by itself or by us; of a card also the relays,
+/// which are its own text too.
 #[derive(Clone)]
 struct Words {
     pk: String,
     name: String,
     desc: String,
+    relays: Vec<String>,
 }
 
 impl Words {
     fn of_card(pk: &str, c: &Card) -> Self {
-        Self { pk: pk.to_string(), name: c.name.clone(), desc: c.desc.clone() }
+        Self { pk: pk.to_string(), name: c.name.clone(), desc: c.desc.clone(), relays: c.relays.clone() }
     }
 
     fn named(pk: &str, name: &str) -> Self {
-        Self { pk: pk.to_string(), name: name.to_string(), desc: String::new() }
+        Self { pk: pk.to_string(), name: name.to_string(), desc: String::new(), relays: Vec::new() }
     }
 
     fn id(&self) -> Hash {
-        hash_of(&partner_words_id(&self.pk, &self.name, &self.desc))
+        hash_of(&partner_words_id(&self.pk, &self.name, &self.desc, &self.relays))
     }
 
     fn json(&self) -> ExtText {
-        ExtText(serde_json::json!({ "name": self.name, "description": self.desc }).to_string())
+        let mut out = serde_json::json!({ "name": self.name, "description": self.desc });
+        if !self.relays.is_empty() {
+            out["relays"] = self.relays.clone().into();
+        }
+        ExtText(out.to_string())
     }
 }
 
@@ -69,8 +75,9 @@ pub(crate) enum Talk {
     Reply { peer: String, to: String },
     /// The contact `peer` with `pk` under `name`.
     Contact { peer: String, pk: String, name: String },
-    /// The partner on the connection `peer`, whatever it wrote.
-    Peer { peer: String },
+    /// The partner on the connection `peer`, whatever it wrote; `named`: the
+    /// key and the name a vote gives it.
+    Peer { peer: String, named: Option<(String, String)> },
     Unknown,
 }
 
@@ -88,8 +95,9 @@ impl State {
         let Ok(op) = serde_json::from_value(payload.clone()) else { return Talk::Unknown };
         match op {
             DiplomacyOp::Message(m) => reply(m.peer, m.reply_to),
+            DiplomacyOp::Contact(c) if c.rev > 1 || self.dip_group().peer(&c.peer).is_some() => Talk::Peer { peer: c.peer, named: Some((c.pk, c.name)) },
             DiplomacyOp::Contact(c) => Talk::Contact { peer: c.peer, pk: c.pk, name: c.name },
-            DiplomacyOp::Limit(Limit { peer, .. }) | DiplomacyOp::Separate(Separate { peer, .. }) | DiplomacyOp::Purge(Purge { peer }) => Talk::Peer { peer },
+            DiplomacyOp::Limit(Limit { peer, .. }) | DiplomacyOp::Separate(Separate { peer, .. }) | DiplomacyOp::Purge(Purge { peer }) => Talk::Peer { peer, named: None },
             DiplomacyOp::KeyInit(_) | DiplomacyOp::KeySet(_) | DiplomacyOp::Profile(_) | DiplomacyOp::Mode(_) => Talk::Nothing,
             DiplomacyOp::Cancel(CancelMessage { id }) => {
                 if let Some(d) = self.dip_group().message(&id) {
@@ -107,11 +115,11 @@ impl State {
             Talk::Nothing => true,
             Talk::Unknown => false,
             Talk::Reply { peer, to } => self.dip.ext.open.as_ref().is_some_and(|o| self.dip_reply_check(o, peer, to, 0).map_or(true, CheckState::passes)),
-            Talk::Contact { peer, pk, name } => {
-                let Some(o) = self.dip.ext.open.as_ref() else { return false };
-                card_of(o, pk).is_some() && self.dip_words_pass(&Words::named(pk, name)) && self.dip_key_passes(o, pk) && self.dip_keys_pass(o, peer)
-            }
-            Talk::Peer { peer } => {
+            Talk::Contact { peer, pk, name } => self.dip_named_passes(peer, pk, name),
+            Talk::Peer { peer, named } => {
+                if named.as_ref().is_some_and(|(pk, name)| !self.dip_named_passes(peer, pk, name)) {
+                    return false;
+                }
                 let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return false };
                 let g = self.dip_group();
                 let Some(party) = g.peer(peer) else { return false };
@@ -126,6 +134,22 @@ impl State {
         }
     }
 
+    /// Whether agents may read what the contact `peer` is called with `pk` and
+    /// `name`.
+    fn dip_named_passes(&self, peer: &str, pk: &str, name: &str) -> bool {
+        let Some(o) = self.dip.ext.open.as_ref() else { return false };
+        card_of(o, pk).is_some() && self.dip_words_pass(&Words::named(pk, name)) && self.dip_key_passes(o, pk) && self.dip_keys_pass(o, peer)
+    }
+
+    /// What the card of the vote `payload` itself shows of a partner.
+    pub(crate) fn dip_card_talk(&self, payload: &Value) -> Talk {
+        match self.dip_talk(payload) {
+            Talk::Peer { peer, named: Some((pk, name)) } => Talk::Contact { peer, pk, name },
+            Talk::Peer { named: None, .. } => Talk::Nothing,
+            talk => talk,
+        }
+    }
+
     /// What `talk` is about is no longer held.
     pub(crate) fn dip_talk_gone(&self, talk: &Talk) -> bool {
         let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return false };
@@ -133,7 +157,7 @@ impl State {
             Talk::Nothing | Talk::Unknown => false,
             Talk::Reply { peer, to } => self.dip_texts_under(o, peer, to).is_empty() && o.shelf.root(&hash_of(to)).and_then(content).is_none(),
             Talk::Contact { pk, .. } => card_of(o, pk).is_none(),
-            Talk::Peer { peer } => self.dip_group().peer(peer).is_none(),
+            Talk::Peer { peer, .. } => self.dip_group().peer(peer).is_none(),
         }
     }
 
@@ -426,7 +450,7 @@ impl State {
     pub(crate) fn dip_waits_for_agent(&self) -> impl Fn(&Hash) -> bool {
         let mut texts: BTreeSet<Hash> = self.partner_news().iter().filter_map(|(_, a)| self.dip_news_text(a)).collect();
         for (_, p) in self.proposals.iter().filter(|(id, p)| p.surface == Surface::Diplomacy && self.external_vote_waits(**id)) {
-            texts.extend(self.dip_talk_texts(&self.dip_talk(&p.payload)));
+            texts.extend(self.dip_talk_texts(&self.dip_card_talk(&p.payload)));
         }
         move |id| texts.contains(id)
     }
@@ -455,6 +479,12 @@ impl State {
     /// Whether the running command's caller may read the words of this card.
     pub(super) fn dip_card_passes(&self, pk: &str, card: &Card) -> bool {
         self.caller == Caller::Window || self.dip_passes(&Words::of_card(pk, card).id())
+    }
+
+    /// Whether the running command's caller gets the addresses on this card
+    /// that are no relays of ours: an agent only after the check.
+    pub(super) fn dip_relays_shown(&self, pk: &str, card: &Card) -> bool {
+        self.caller == Caller::Window || self.session.settings.consulate_check && self.dip_card_passes(pk, card)
     }
 
     /// Whether agents may read text `id` of a partner.

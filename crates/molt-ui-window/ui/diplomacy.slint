@@ -4,7 +4,7 @@
 // book and the DAO key. What a partner wrote is plain text here, marked as
 // from outside, never markup or a link.
 
-import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyStep, DiplomacyTalk } from "theme.slint";
+import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, DiplomacyRelay, DiplomacyStep, DiplomacyTalk } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote, CheckNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
@@ -691,6 +691,83 @@ component PartnerHistory inherits Actions {
     }
 }
 
+// A vote on this contact is under way: what a second one means, and the way
+// to all open ones.
+component VoteOpen inherits VerticalLayout {
+    spacing: 4px;
+    Banner { text: Strings.dp-vote-open; font-size: Theme.fs-cap; preferred-width: 0px; }
+    Actions {
+        AppButton {
+            label: Strings.dp-open-votes;
+            target: Diplomacy.partner.id;
+            clicked => { Diplomacy.step("vote"); }
+        }
+    }
+}
+
+// A relay to choose, its whole address on screen.
+component RelayPick inherits Rectangle {
+    in property <DiplomacyRelay> r;
+    accessible-role: checkbox;
+    accessible-label: root.r.url;
+    accessible-description: root.r.note;
+    accessible-enabled: root.r.can;
+    accessible-checkable: true;
+    accessible-checked: root.r.on;
+    accessible-action-default => { Diplomacy.pick-relay(root.r.url); }
+    background: root.r.can && press.has-hover ? Theme.raised : transparent;
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 20px * Theme.ui-scale;
+                height: self.width;
+                border-radius: Theme.win95 ? 0px : 4px;
+                border-width: Theme.border-w;
+                border-color: root.r.on ? Theme.accent : Theme.line;
+                background: root.r.on ? Theme.accent : root.r.can ? Theme.panel : Theme.raised;
+                if root.r.on: Text {
+                    text: "✓";
+                    color: Theme.accent-ink;
+                    font-size: Theme.fs-body;
+                    font-weight: 700;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.r.url;
+                color: root.r.can ? Theme.text : Theme.dim;
+                font-size: Theme.fs-body;
+                wrap: char-wrap;
+                preferred-width: 0px;
+            }
+            Text {
+                text: root.r.note;
+                color: root.r.can ? Theme.dim : Theme.warn;
+                font-size: Theme.fs-cap;
+                wrap: word-wrap;
+                preferred-width: 0px;
+            }
+        }
+    }
+    press := Press {
+        target: root.r.url;
+        enabled: root.r.can;
+        mouse-cursor: pointer;
+        hit => { Diplomacy.pick-relay(root.r.url); }
+    }
+    KeyStop {
+        target: root.r.url;
+        enabled: root.r.can;
+        pressed => { Diplomacy.pick-relay(root.r.url); }
+    }
+}
+
 component Administration inherits VerticalLayout {
     spacing: 10px;
     Rectangle { height: Theme.border-w; background: Theme.line; }
@@ -711,6 +788,23 @@ component Administration inherits VerticalLayout {
         if !Diplomacy.tight: PurgeButton { }
     }
     if Diplomacy.tight: PurgeButton { }
+    if Diplomacy.voted: VoteOpen { }
+    Actions {
+        AppButton {
+            label: Strings.dp-name-propose + "…";
+            enabled: Diplomacy.name-why == "";
+            target: Diplomacy.partner.id;
+            clicked => { Diplomacy.open-form(15, Diplomacy.partner.id); }
+        }
+        AppButton {
+            label: Strings.dp-relays-propose + "…";
+            enabled: Diplomacy.relays-why == "";
+            target: Diplomacy.partner.id;
+            clicked => { Diplomacy.open-form(16, Diplomacy.partner.id); }
+        }
+    }
+    if Diplomacy.name-why != "": VaultNote { text: Diplomacy.name-why; preferred-width: 0px; }
+    if Diplomacy.relays-why != "" && Diplomacy.relays-why != Diplomacy.name-why: VaultNote { text: Diplomacy.relays-why; preferred-width: 0px; }
 }
 
 component PartnerDetails inherits VerticalLayout {
@@ -1238,16 +1332,18 @@ export component DiplomacyDialogs inherits Rectangle {
         property <int> f: Diplomacy.form;
         property <string> why: self.f == 13 ? Diplomacy.form-whys[Diplomacy.form-pick] : "";
         dialog-width: self.f == 13 ? 620px : 520px;
-        child-focus: self.f == 1 || self.f == 2 || self.f == 3 || self.f == 4 || self.f == 7 || self.f == 13;
+        child-focus: self.f == 1 || self.f == 2 || self.f == 3 || self.f == 4 || self.f == 7 || self.f == 13 || self.f == 15;
         title: Diplomacy.form-title;
         body: Diplomacy.form-body;
-        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : self.f == 15 ? Strings.cs-release-btn : Strings.cm-propose;
+        confirm-label: self.f == 1 ? Strings.dp-link-import : self.f == 5 ? Strings.dp-end-propose : self.f == 11 ? Strings.dp-key-restart : self.f == 17 ? Strings.cs-release-btn : Strings.cm-propose;
         confirm-enabled: !Diplomacy.busy && !Diplomacy.form-bad
             && (self.f != 1 || Diplomacy.form-text != "")
             && (self.f != 2 || (Diplomacy.form-name != "" && Diplomacy.form-print != ""))
             && (self.f != 3 || Diplomacy.form-print != "")
             && (self.f != 4 || Diplomacy.form-number != "")
             && (self.f != 7 || Diplomacy.form-name != "")
+            && (self.f != 15 || Diplomacy.form-name != "")
+            && Diplomacy.form-block == ""
             && self.why == ""
             && (self.f != 13 || !Diplomacy.form-pick-first || Diplomacy.form-pick > 0)
             && (self.f != 13 || Diplomacy.form-text != "" || Diplomacy.form-json != "");
@@ -1266,11 +1362,14 @@ export component DiplomacyDialogs inherits Rectangle {
                 accepted => { dlg.confirm-from-field(); }
             }
         }
-        if dlg.f == 2 || dlg.f == 7: Labeled {
-            label: dlg.f == 2 ? Strings.dp-name : Strings.dp-profile-name;
+        if Diplomacy.form-voted: VoteOpen { }
+        if Diplomacy.form-note != "" && (dlg.f == 15 || dlg.f == 16): Banner { text: Diplomacy.form-note; font-size: Theme.fs-cap; }
+        if dlg.f == 2 || dlg.f == 7 || dlg.f == 15: Labeled {
+            label: dlg.f == 7 ? Strings.dp-profile-name : Strings.dp-name;
             AppField {
                 text <=> Diplomacy.form-name;
                 init => { self.focus-input(); }
+                edited => { Diplomacy.form-edited(); }
                 accepted => { dlg.confirm-from-field(); }
             }
         }
@@ -1290,10 +1389,11 @@ export component DiplomacyDialogs inherits Rectangle {
             }
             if Diplomacy.form-note != "": Banner { text: Diplomacy.form-note; font-size: Theme.fs-cap; }
         }
-        if Diplomacy.form-relays != "": Labeled {
-            label: Strings.dp-relays;
-            VaultNote { text: Diplomacy.form-relays; }
+        if Diplomacy.form-relays.length > 0: Labeled {
+            label: Strings.dp-relays-pick;
+            for r in Diplomacy.form-relays: RelayPick { r: r; }
         }
+        if Diplomacy.form-block != "": VaultNote { text: Diplomacy.form-block; preferred-width: 0px; }
         if dlg.f == 4: Labeled {
             label: Strings.dp-limit-kb;
             AppField {

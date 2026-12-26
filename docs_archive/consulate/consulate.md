@@ -291,6 +291,7 @@ several such instances ("doors"), and one key works at all of them.
 | `queue_list` | `GET /v1/queue` | - | answers and messages not confirmed yet |
 | `message_read` | `GET /v1/messages/{id}` | message `id` | one message |
 | `queue_confirm` | `POST /v1/queue/{id}/confirm` | `answer_id`, or message `id` | the id you passed |
+| `capabilities_read` | `GET /v1/capabilities` | - | how this one instance checks what clients write |
 
 **Submit.** Fields of the body; any other is refused, and `null` counts as absent:
 
@@ -400,6 +401,44 @@ POST /v1/requests/<request id>/cancel
 {"id":"<request id>","intake":"replicated","poll_after_seconds":10,"received_at":1798092886,"status":"cancel_requested"}
 ```
 
+**Capabilities.** For whoever runs a client: whether agents at this door see a
+text before the [pre-check](#pre-check) let it pass. It makes no request, confirms
+nothing and asks no model. Newer than v0.2.1.
+
+```http
+GET /v1/capabilities
+
+200 OK
+{"bridge_protocols":[],"consulate":"active","schema_version":1,"scope":"local_node","text_precheck":{"configured":true,"last_observed_run":"unavailable","supported":true,"withholding_enforced":true}}
+```
+
+| Field | |
+|---|---|
+| `scope` | always `local_node`: it says nothing about another door or seat |
+| `consulate` | `active`, or `paused` while no new request is taken |
+| `supported` | this version has the check |
+| `configured` | this node can start a checker by itself: checker key, check command, seat key and an open MCP port are there, exactly when a request here does not read `not_set_up`. `false` does not mean that nothing is checked: a checker may connect on its own |
+| `withholding_enforced` | this field alone says whether unchecked text is held back: agents here get no text that has not passed. `false`: a member of this seat switched the check off |
+| `last_observed_run` | `ok`: the checker gave a word, whichever; `unavailable`: it ended or ran out of time without one; `unknown`: nothing seen |
+| `bridge_protocols` | none yet |
+
+- `last_observed_run` is what this node saw since it opened the DAO and since
+  key, command or switch last changed. A successful "Test check" of the set
+  command counts, one of another command does not. A word that comes after its
+  time counts as well. No time is given: `ok` can be
+  days old, as the checker runs only when a text waits.
+- `withholding_enforced` covers client texts and what quotes them, for agents.
+  Members read them in the window, and one of them can release a text.
+- Errors are those below. Switched off by the DAO it reads `paused`, a seat that
+  is catching up `not_synced`, a bad key `invalid_key`. None of them says anything
+  about the check.
+- A version without the call answers HTTP 404 with `not_found`; over MCP the tool
+  is not in `tools/list`, and a call to it is the JSON-RPC error `-32602`, "unknown
+  tool". Both mean: unknown.
+- A new field keeps `schema_version`; a new word in a field raises it. Treat what
+  you do not know as "not protected". Examples, shared with MoltBridge:
+  `crates/molt-core/tests/capabilities.json`.
+
 **Errors** have one body, and `Retry-After` repeats `retry_after_seconds`:
 
 ```json
@@ -429,7 +468,7 @@ confirming twice does no harm either. The one exception is a renewed API key: re
 requests use the new secret.
 
 **Limits** are per key; [the defaults](#limits) can be changed by the DAO. Status,
-result, queue and message reads count together as polls; confirmations count on
+result, queue, message and capabilities reads count together as polls; confirmations count on
 their own and withdrawals not at all.
 
 **Later versions** may add to this. Ignore response fields you do not know, skip
@@ -572,26 +611,32 @@ and day's count serve both stores.
   most 100 of the day's 200, and one client at most half of what its store has
   while that has several. A partner is one client, an ended one while
   a text of its waits; DAOs that are no contacts are one together.
+- **Report:** `GET /v1/capabilities` tells a client's operator of it
+  ([client guide](#client-guide)). It asks the same function as every read
+  (`State::precheck_report`) and names no command, key, count or model output.
+  It is about clients' texts alone: it says nothing of partners, and no word on
+  a partner's text changes it.
 - **Votes on a client.** What is said of a vote to set or revoke an API key is
   read once every request held of that client passed. When a text goes without
   having passed, the votes there were then on its client or partner stay
   withheld; later ones do not. Votes on the switch, the settings, our own key
   and our own card carry nobody's text.
 - **Partners** (`engine/diplomacy/check.rs`). Their texts are each message, and
-  the name and description of each card (id `molt-check-partner-words-v1` over
-  key, name and description). The name we voted on for a partner counts as such a
+  the name, description and relays of each card (id `molt-check-partner-words-v1`
+  over key, name, description and relays). The name we voted on for a partner counts as such a
   text too, for it mostly comes from its card. Until they passed:
   - a message's row has no text, no search finds it, and reading it gives the
     row alone and leaves it unread; `external.untrusted` stays;
-  - a contact and a draft have no name and no description; a contact vote has an
+  - a contact and a draft have no name and no description, and of the relays that
+    are not ours too only the number; a contact vote has an
     empty name and `withheld: true`;
   - our replies to a message, their cards and the vote to take one back are
     withheld with it, and so is the discussion of all of these and of a contact
     vote, with the files shared there. A reply to a reply goes with all before
     it. Other messages of ours stay readable;
-  - the discussion of a vote on the partner itself (limit, separation, deletion)
-    is read once every text held of it passed, its cards under older and newer
-    keys too;
+  - the discussion of a vote on a partner we have (its name, relays or key, limit,
+    separation, deletion) is read once every text held of it passed, its cards
+    under older and newer keys too;
   - `external` wakes for a message, a new partner's request or a vote on either
     only once the text passed. A message a member opened before that counts as
     news for the agent until an agent reads it.

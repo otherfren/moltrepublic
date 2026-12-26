@@ -52,6 +52,8 @@ impl Default for Opening {
 struct Out {
     at: u64,
     digest: String,
+    /// The run that has it; none: a checker that connects by itself.
+    run: Option<u64>,
 }
 
 /// What this seat remembers of the check beside its verdicts.
@@ -63,6 +65,8 @@ pub(crate) struct Checks {
     opening: Opening,
     /// Each text that is out, whoever has it.
     served: BTreeMap<TextId, Out>,
+    /// The run of each text whose time is over: a late word is still its own.
+    late: BTreeMap<TextId, Option<u64>>,
     /// When a text that failed is due again.
     rest: BTreeMap<TextId, u64>,
     /// The client whose text went out last.
@@ -85,6 +89,7 @@ impl Checks {
     pub(crate) fn reset_workspace(&mut self) {
         self.opening = Opening::default();
         self.served.clear();
+        self.late.clear();
         self.rest.clear();
         self.last_key.clear();
         self.held_votes.clear();
@@ -160,9 +165,11 @@ impl State {
             return;
         }
         self.check.runner.cancel();
+        self.check.runner.forget_last();
         // a new command is tried at once
         self.check.runner.retry_now();
         self.check.served.clear();
+        self.check.late.clear();
         self.check.rest.clear();
         self.check_checker();
         self.check_switched();
@@ -418,10 +425,17 @@ impl State {
             return;
         }
         let waiting = self.check_waiting();
+        self.check.late.retain(|id, _| waiting.contains_key(id));
         let mut failed = 0_u32;
         for id in over {
-            self.check.served.remove(&id);
+            let out = self.check.served.remove(&id);
             if waiting.contains_key(&id) {
+                if let Some(o) = out {
+                    self.check.late.insert(id, o.run);
+                    if o.run.is_none() && id.0 == Book::Consulate {
+                        self.check.runner.note_unanswered();
+                    }
+                }
                 self.check_failed(id, now);
                 failed += 1;
             }
@@ -498,7 +512,8 @@ impl State {
                     break;
                 }
                 self.check.last_key = key;
-                self.check.served.insert(id, Out { at: now, digest: item.digest.clone() });
+                let run = self.check.runner.note_given(id.0);
+                self.check.served.insert(id, Out { at: now, digest: item.digest.clone(), run });
                 item.digest = self.check.handed_out(&item.digest);
                 return Ok(Reply::CheckItem { item: Some(Box::new(item)) });
             }
@@ -530,6 +545,7 @@ impl State {
     /// `to` is on the disk.
     pub(super) fn check_changed(&mut self, id: &TextId, to: &To) {
         self.check.served.remove(id);
+        self.check.late.remove(id);
         self.check.rest.remove(id);
         let (store, name) = (id.0.as_str(), hex::encode(id.1));
         match to {
@@ -567,6 +583,11 @@ impl State {
         let (hash, known) = self.digest_of(store, id)?;
         if self.check.handed_out(&known) != digest {
             return Err(MoltError::Check(OTHER_CONTENT));
+        }
+        let had = self.check.served.get(&hash).map(|o| o.run).or_else(|| self.check.late.get(&hash).copied());
+        // the report is about the clients' texts alone
+        if let Some(run) = had.filter(|_| store == Book::Consulate) {
+            self.check.runner.note_spoke(run);
         }
         if self.judged(&hash) {
             return Err(MoltError::Check(JUDGED));

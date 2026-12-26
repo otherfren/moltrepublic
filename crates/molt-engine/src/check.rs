@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
+use molt_core::consulate::client::TextPrecheck;
 use molt_core::consulate::{had_key, ConsulateOp, KeyRevoke, KeySet};
 use molt_core::diplomacy::had_dao_key;
 use molt_core::ext_store::Book;
@@ -134,6 +135,17 @@ impl State {
         Some(CheckState::NotChecked)
     }
 
+    /// What a client is told of the check. Whether texts are withheld is asked
+    /// of the gate every read goes through, with a request nobody has.
+    pub(crate) fn precheck_report(&self) -> TextPrecheck {
+        TextPrecheck {
+            supported: true,
+            configured: self.check_ready(),
+            withholding_enforced: self.check_of(&Hash::default()).is_some_and(|c| !c.passes()),
+            last_observed_run: self.check.runner.last(),
+        }
+    }
+
     /// Whether a text the agent may read stands behind `request`: only then
     /// it is woken.
     pub(crate) fn check_passed(&self, request: &str) -> bool {
@@ -208,7 +220,7 @@ impl State {
                 _ => None,
             },
             Surface::Diplomacy => match self.dip_talk(p) {
-                Talk::Peer { peer } => Some((id, Book::Diplomacy, client(&peer))),
+                Talk::Peer { peer, .. } => Some((id, Book::Diplomacy, client(&peer))),
                 _ => None,
             },
             _ => None,
@@ -279,9 +291,10 @@ impl State {
         message && root_of(&p.payload).is_some_and(|r| !self.check_passed(r))
     }
 
-    /// Whether agents may read what the Diplomacy vote `payload` is about.
+    /// Whether agents may read what the card of the Diplomacy vote `payload`
+    /// shows.
     pub(crate) fn partner_vote_passed(&self, payload: &serde_json::Value) -> bool {
-        !self.session.settings.consulate_check || !self.is_kept_from_agents(&self.talks_of_vote(payload))
+        !self.session.settings.consulate_check || self.dip_talk_passes(&self.dip_card_talk(payload))
     }
 
     /// [`State::withholds`] for what is said in `channel`.

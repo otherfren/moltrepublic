@@ -6836,6 +6836,10 @@ pub enum Command {
         /// Where to meet it; empty = every relay both DAOs use.
         #[serde(default)]
         relays: Vec<String>,
+        /// The `rev` of the contact the proposer saw, 0 = a draft. Refused if
+        /// it is another by now.
+        #[serde(default)]
+        rev: Option<u32>,
     },
     /// Propose what partners see.
     DiplomacyProfile {

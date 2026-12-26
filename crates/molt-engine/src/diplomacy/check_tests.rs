@@ -372,6 +372,68 @@ fn a_vote_on_a_partner_is_read_once_all_passed() {
     assert!(read_by_agents(&mut b, "of-the-limit"));
 }
 
+/// A vote on the name, relays or key of a partner we have is one on the
+/// partner: what is said there may quote whatever it wrote.
+#[test]
+fn a_new_name_of_a_partner_is_talked_of_like_the_partner() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b, id) = asked();
+    rename(&mut b, "Harbour");
+    b.pass(10);
+    let vote = newest(&mut b);
+    discuss(&mut b, 20, patch(vote), "of-the-name");
+    while let Some(i) = next(&mut b) {
+        judge(&mut b, &i, if i.id == id { CheckResult::Rejected } else { CheckResult::Ok });
+    }
+    assert!(!read_by_agents(&mut b, "of-the-name"), "its message did not pass");
+    assert!(body(ask(&mut b, Caller::Seat, proposals())).contains("Harbour"), "the card's own name did");
+    ask(&mut b, Caller::Seat, Command::CheckRelease { store: Book::Diplomacy, id, beside: None }).expect("released");
+    assert!(read_by_agents(&mut b, "of-the-name"));
+}
+
+/// The relays of a card that are not ours too are the partner's words.
+#[test]
+fn relays_of_a_card_are_read_once_it_passed() {
+    const THEIRS: &str = "wss://zebra-marker.example";
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let relays = [super::review_tests::RELAY.to_string(), THEIRS.to_string()];
+    a.d.all(|st| {
+        for seat in super::drive_tests::ABC {
+            st.chain.member_relays.insert(seat.to_string(), relays.to_vec());
+        }
+    });
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "a pier", "logo": false }));
+    a.pass(900);
+    set_up(&mut b);
+    let mut draft = b.import(&a.link());
+    draft.external.name = "Harbour".to_string();
+    let others = |b: &mut Dao, who| match ask(b, who, Command::DiplomacyContacts).expect("a book") {
+        Reply::DiplomacyContacts(v) => v.drafts.first().map(|d| d.others.clone()).or_else(|| Some(v.contacts[0].cards[0].others.clone())).expect("relays"),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(others(&mut b, Caller::Window).urls, [THEIRS]);
+    for who in AGENTS {
+        let o = others(&mut b, who);
+        assert_eq!((o.count, o.urls.len(), o.untrusted), (1, 0, false), "{who:?}");
+    }
+    let item = next(&mut b).expect("the card");
+    assert!(item.json.as_ref().is_some_and(|j| j.0.contains(THEIRS)), "the checker sees them");
+    judge(&mut b, &item, CheckResult::Ok);
+    let vote = b.propose(&draft);
+    for open in [true, false] {
+        for who in AGENTS {
+            let o = others(&mut b, who);
+            assert!(o.untrusted && o.urls == [THEIRS], "{who:?} {o:?}");
+        }
+        if open {
+            b.decide(vote.clone());
+        }
+    }
+}
+
 /// Words that never passed stay quoted, under whatever key the partner writes.
 #[test]
 fn a_new_key_of_a_partner_keeps_what_its_words_left() {
