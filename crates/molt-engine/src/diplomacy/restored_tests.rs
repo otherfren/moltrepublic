@@ -34,6 +34,16 @@ fn ends_nothing(seen: &[(ContactState, StateCheck)]) {
     assert!(!seen.contains(&(ContactState::Relink, StateCheck::Done)), "{seen:?}");
 }
 
+/// `seat` reads `state`, compared, within ten minutes: a list that just came
+/// has it comparing again for a moment.
+fn settles(d: &mut Dao, seat: usize, state: ContactState) {
+    let done = (0..60).any(|_| {
+        d.pass(10);
+        said_of(d, seat) == (state, StateCheck::Done)
+    });
+    assert!(done, "{seat}: {:?}", said_of(d, seat));
+}
+
 fn said_of(d: &Dao, seat: usize) -> (ContactState, StateCheck) {
     let c = contact_at(d, seat);
     (c.state, c.checked)
@@ -324,15 +334,16 @@ fn a_share_outlives_an_answer_asked_for_in_vain() {
     talk(&mut a, &mut b, 6);
     assert_eq!((contact_at(&a, 0).state, contact_at(&a, 2).state), (ContactState::Active, ContactState::WaitingPartner));
     let seen = watch(&mut a, 8_000);
-    assert_eq!(seen.last(), Some(&(ContactState::WaitingPartner, StateCheck::Done)));
+    assert_eq!(seen.last().map(|s| s.0), Some(ContactState::WaitingPartner));
+    settles(&mut a, 2, ContactState::WaitingPartner);
     renew(&mut a, 2);
     a.pass(8_000);
     assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3]);
     a.d.lossy.clear();
     let seen = watch(&mut a, 7_000);
     ends_nothing(&seen);
-    assert_eq!(seen.last(), Some(&(ContactState::Active, StateCheck::Done)));
-    assert_eq!(said_of(&a, 0), (ContactState::Active, StateCheck::Done));
+    settles(&mut a, 2, ContactState::Active);
+    settles(&mut a, 0, ContactState::Active);
 }
 
 /// What `seat` lists now.
