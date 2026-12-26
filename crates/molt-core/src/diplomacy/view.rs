@@ -588,6 +588,7 @@ mod tests {
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
             rev: 1, cards: Vec::new(), vote: None,
+            takes_files: false, logo: false,
             new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()), precheck: Checked::default(),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], others: OtherRelays { count: 1, urls: relays, untrusted: true }, vote: None, external, precheck: Checked::default() };
