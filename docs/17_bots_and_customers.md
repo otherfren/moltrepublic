@@ -227,8 +227,13 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
   repositories, made from `BridgeAnswer::body` and `BridgeRefusal::body`. The signature is in the body, no header is signed. `GET .../bots`
   names the budgets. `next` of a list is the `after` of the page that follows, `null` on the last. Counted: a look at one action and a receipt count under `checks_per_min`, the rest under the key's `polls_per_min`.
-- **Left for B4:** files (an event with one reads `file_missing`), poll budgets, a bridge key at `/v1/requests`, `capabilities`.
-  **For B5:** the pre-check of events, and what becomes of a text that goes without
+- **The listener** (`crates/molt-mcp/src/external/bridge.rs`) knows the paths and body sizes, the engine everything else. A bridge's key opens
+  these calls, `POST /v1/files` and `capabilities`, whose `bridge_protocols` names `molt-bridge-v1`; any other reads `forbidden`. While the DAO rests the calls are answered too, uploads are not.
+- **Files:** an upload names no bot, so it counts against the machine of the key's first bot, as the event that names it counts against the machine that
+  signed it. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
+  before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
+- **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since}`. It wakes nobody.
+- **For B5:** files in `bots_answer`, the pre-check of events, and what becomes of a text that goes without
   having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
 - **The door answers only** while this seat is up to date and compared its bots' store since it started or was away, with as many seats as
   the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
@@ -374,7 +379,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | B1 | BUILT 2026-12-25. Core: feature, operations, fold, checks, byte pins; random folds against a model |
 | B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
 | B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
-| B4 | external calls, shared examples in both repositories |
+| B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
 | B5 | member MCP and pre-check paths |
 | C1 | window |
 | C2 | bridge side in moltbridge; migration |
