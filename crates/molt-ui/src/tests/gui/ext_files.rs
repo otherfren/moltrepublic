@@ -384,6 +384,8 @@ mod drawn {
             seen(1, "first.png", "image/png", Some(CheckState::Rejected)),
             seen(2, "second.png", "image/png", Some(CheckState::NotCheckable)),
         ]);
+        ui.window().set_size(slint::PhysicalSize::new(1400, 2400));
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
         let x = ui.global::<ExtFiles>();
         let read = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let r = read.clone();
@@ -401,6 +403,19 @@ mod drawn {
             Some(Command::CheckRelease { store: Book::Consulate, id, beside: None }) => assert_eq!(id, sha(902)),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn what_is_typed_counts_against_the_same_limit() {
+        let (ui, _shown) = request(vec![]);
+        cpane::write(&ui, 1);
+        attach(&ui, &file(1, "a.png", 4_999_990));
+        let x = ui.global::<ExtFiles>();
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+        assert!(!x.get_over());
+        ui.global::<Consulate>().set_compose_text("twenty characters ok".into());
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+        assert!(x.get_over() && !x.get_ready());
     }
 
     /// The longest name, the smallest window, the largest font.
