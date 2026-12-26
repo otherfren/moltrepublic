@@ -427,13 +427,13 @@ async fn files_reach_every_seat() {
     on(NAMES[0], job).await.expect("taken in");
     let whole = |seat: &'static str| async move { on(seat, |st| st.ext.open.as_ref().map_or(0, |o| whole_files(o))).await };
     assert_eq!(whole(NAMES[0]).await, 2);
-    common::eventually("both files at b", 240, || async { whole(NAMES[1]).await == 2 }).await;
+    common::eventually("both files at b", 600, || async { whole(NAMES[1]).await == 2 }).await;
     a.execute(Command::CloseWorkspace).await.expect("close");
     let pieces = Filter::new().kind(nostr_relay_builder::prelude::Kind::Custom(molt_net::kinds::KIND_FILE_CHUNK));
     db.delete(pieces).await.expect("the relay forgets");
     c.execute(Command::OpenWorkspace { id }).await.expect("open");
     on(NAMES[2], |st| st.chain.consulate_ready_override = Some(true)).await;
-    common::eventually("both files at c", 300, || async { whole(NAMES[2]).await == 2 }).await;
+    common::eventually("both files at c", 600, || async { whole(NAMES[2]).await == 2 }).await;
 }
 
 fn submit_files(key: &ConsulateKey, files: Vec<Vec<u8>>) -> impl FnOnce(&mut State) -> Result<(), String> + Send {

@@ -20,7 +20,7 @@ fn bytes(n: usize, seed: u8) -> Vec<u8> {
 fn want(b: &[u8], name: &str) -> Wanted {
     let size = u64::try_from(b.len()).expect("fits");
     let f = ExtFile { name: ExtText(name.into()), mime: ExtText(String::new()), size, sha256: sha256_hex(b) };
-    Wanted { id: FileId::new("k", false, &f), key: KEY, name: String::new() }
+    Wanted { id: FileId::new("k", false, &f), key: KEY, name: String::new(), from: 0 }
 }
 
 /// Two at once, the oldest first; a file nobody delivers makes way for the
@@ -30,10 +30,10 @@ fn a_file_that_never_comes_does_not_hold_up_the_others() {
     let all: Vec<Wanted> = (1..=4u8).map(|i| want(&[i], "")).collect();
     let mut c = Carry::default();
     let start = |c: &mut Carry, clock: u64| {
-        let next = c.turn(&all, clock);
+        let next = c.turn(&all, &Way::default(), clock);
         let at: Vec<usize> = next.iter().map(|w| all.iter().position(|x| x == w).expect("known")).collect();
         for w in &next {
-            c.started(&w.id, None, Shared::default(), clock);
+            c.started(w, Way::default(), None, Shared::default(), clock);
         }
         at
     };
@@ -47,8 +47,33 @@ fn a_file_that_never_comes_does_not_hold_up_the_others() {
     assert_eq!(c.news(STALL_SECS + 1), [(all[1].id.clone(), 1, Some(End::Failed))]);
     assert_eq!(start(&mut c, STALL_SECS + 1), [3], "one never tried first");
     assert_eq!(start(&mut c, 3 * STALL_SECS), [0, 1], "then those tried longest ago");
-    assert!(c.turn(&[], 3 * STALL_SECS).is_empty());
+    assert!(c.turn(&[], &Way::default(), 3 * STALL_SECS).is_empty());
     assert!(c.running.is_empty(), "nobody wants them");
+}
+
+/// A fetch that stands still ends though no other file waits, and so does one
+/// whose series nobody sends any more or whose relays are others now: each
+/// begins anew.
+#[test]
+fn a_fetch_holds_on_to_nothing_that_is_gone() {
+    let one = want(&[1], "");
+    let other = Wanted { key: [8; 32], ..one.clone() };
+    let way = |r: &str| Way { relays: vec![r.into()], ..Way::default() };
+    let mut c = Carry::default();
+    let start = |c: &mut Carry, w: &Wanted, r: &str, clock: u64| {
+        let next = c.turn(std::slice::from_ref(w), &way(r), clock);
+        for w in &next {
+            c.started(w, way(r), None, Shared::default(), clock);
+        }
+        next.len()
+    };
+    assert_eq!(start(&mut c, &one, "x", 0), 1);
+    assert_eq!(start(&mut c, &one, "x", STALL_SECS - 1), 0);
+    assert_eq!(start(&mut c, &one, "x", STALL_SECS), 1, "it stood still");
+    assert_eq!(start(&mut c, &other, "x", STALL_SECS + 1), 1, "the record that named it first is gone");
+    assert_eq!(c.running[&one.id].series, other.series());
+    assert_eq!(start(&mut c, &other, "y", STALL_SECS + 2), 1, "another relay");
+    assert_eq!(start(&mut c, &other, "y", STALL_SECS + 3), 0);
 }
 
 /// The first of those who are there answers; one that misses the file itself
@@ -267,4 +292,64 @@ fn the_key_belongs_to_the_record() {
     assert_ne!(one.series(), two.series());
     let sealed = |w: &Wanted| outer_key(&ext_file_key(&w.key, &hash_of(&w.id.sha256)));
     assert_ne!(sealed(&one), sealed(&two));
+}
+
+/// `VmHWM` or `VmRSS` of this process, in bytes.
+fn memory(what: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("status");
+    let line = status.lines().find(|l| l.starts_with(what)).expect("a line");
+    let kb: u64 = line.split_whitespace().nth(1).expect("a number").parse().expect("a number");
+    kb * 1_024
+}
+
+/// The largest file from one seat's disk to the other's, at the sender's own
+/// way and a pace turned up. Run it alone and against a relay of another
+/// process (`cargo run -p molt-net --example dev_relay`, its address in
+/// `MOLT_DEV_RELAY`): it prints and bounds the memory both seats took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "minutes, and it measures the process"]
+async fn the_largest_file_takes_little_memory() {
+    use sha2::{Digest, Sha256};
+    const SIZE: usize = 50_000_000;
+    let local = common::relay().await;
+    let outside = std::env::var("MOLT_DEV_RELAY").ok();
+    let chan = channel(outside.as_deref().unwrap_or(&local.1));
+    let count = SIZE.div_ceil(PIECE_PAYLOAD_LEN);
+    let part = |i: usize| bytes(PIECE_PAYLOAD_LEN.min(SIZE - i * PIECE_PAYLOAD_LEN), u8::try_from(i % 256).expect("a byte"));
+    let mut hash = Sha256::new();
+    (0..count).for_each(|i| hash.update(part(i)));
+    let f = ExtFile {
+        name: ExtText("f".into()),
+        mime: ExtText(String::new()),
+        size: u64::try_from(SIZE).expect("fits"),
+        sha256: hex::encode(hash.finalize()),
+    };
+    let id = FileId::new("k", false, &f);
+    let (from, to) = (seat(), seat());
+    let at = |s: &Seat| Wanted { id: id.clone(), key: KEY, name: id.name(&s.book.blobs), from: 0 };
+    let (w, want) = (at(&from), at(&to));
+    let mut out = from.part(&w);
+    for i in 0..count {
+        out.put(u32::try_from(i).expect("fits"), &part(i)).expect("put");
+    }
+    out.finish().expect("whole");
+
+    let before = memory("VmRSS");
+    std::fs::write("/proc/self/clear_refs", "5").expect("a new peak");
+    let store = crate::net::FileStateStore::new(from._ws.clone());
+    let layout = Manifest::layout_for(Manifest::piece_count_for(id.size)).expect("a layout");
+    let job = w.job(Book::Consulate, molt_net::trickle::whole_series_ranges(layout));
+    molt_net::supervisor::StateStore::update(&store, |s| molt_net::trickle::enqueue_publish(s, job)).await;
+    let (_busy, idle) = tokio::sync::watch::channel(false);
+    let pace = molt_net::trickle::TrickleConfig { interval: Duration::from_millis(1), ..molt_net::trickle::TrickleConfig::new(1, u64::MAX) };
+    let began = Instant::now();
+    let sender = molt_net::trickle::spawn_trickle(chan.clone(), store, idle, pace);
+    tokio::time::timeout(Duration::from_secs(1_800), to.fetches(&want, &chan)).await.expect("in time").expect("whole");
+    let peak = memory("VmHWM").saturating_sub(before);
+    eprintln!("pieces={count} seconds={} peak_bytes={peak}", began.elapsed().as_secs());
+    sender.shutdown().await;
+    assert!(to.book.blobs.verify(&want.name, &id.sha256, id.size).expect("read"));
+    if outside.is_some() {
+        assert!(peak < 40 << 20, "{peak} bytes for both seats");
+    }
 }

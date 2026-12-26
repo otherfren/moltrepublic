@@ -198,6 +198,10 @@ impl StoreRecord for DipRecord {
         (!c.files.is_empty()).then_some(Attached { group: &c.peer, ours: true, salt: &c.salt, files: &c.files })
     }
 
+    fn made_at(&self) -> Option<u64> {
+        if let Self::Content(c) = self { Some(c.at) } else { None }
+    }
+
     fn account(&self, owner: &str) -> String {
         match self {
             Self::Content(c) => texts_of(&c.by),

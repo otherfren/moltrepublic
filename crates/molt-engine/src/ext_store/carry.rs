@@ -31,8 +31,13 @@ const FETCHES: usize = 2;
 const STALL_SECS: u64 = 600;
 /// After a failed fetch.
 const RETRY_SECS: u64 = 60;
-/// How far back the relays are read; older pieces are asked for.
-const LOOK_BACK_SECS: u64 = 24 * 60 * 60;
+/// The relays are read from the time the record was taken in, but for what
+/// two clocks may differ.
+const SLACK_SECS: u64 = 60 * 60;
+/// Bytes of pieces held in memory that contradict one on the disk.
+const SIDE_MAX: usize = 2 << 20;
+/// A fetch taken off lets go of its file a moment later.
+const RESUMES: u32 = 10;
 /// Without a new piece for so long a fetch asks, and again as often: the
 /// publisher sends one every 15 s or so.
 const ASK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 90 });
@@ -63,8 +68,18 @@ fn look<T>(s: &Shared, f: impl FnOnce(&mut Seen) -> T) -> T {
     f(&mut s.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// What a fetch reads from; it holds on to what it began with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Way {
+    relays: Vec<String>,
+    seed: [u8; 32],
+    scope: u64,
+}
+
 /// A running fetch; it ends when this is dropped.
 struct Fetch {
+    series: MessageId,
+    way: Way,
     task: Option<tokio::task::AbortHandle>,
     seen: Shared,
     held: u32,
@@ -116,30 +131,32 @@ impl Carry {
     }
 
     /// The fetches to start now: those never tried first, in the order given,
-    /// then the one whose turn is longest ago. One that stands still makes way.
-    fn turn(&mut self, wanted: &[Wanted], clock: u64) -> Vec<Wanted> {
-        let ids: BTreeSet<&FileId> = wanted.iter().map(|w| &w.id).collect();
-        self.running.retain(|id, _| ids.contains(id));
-        self.tried.retain(|id, _| ids.contains(id));
+    /// then the one whose turn is longest ago. One that stands still, or reads
+    /// what nobody sends any more, ends.
+    fn turn(&mut self, wanted: &[Wanted], way: &Way, clock: u64) -> Vec<Wanted> {
+        let ids: BTreeMap<&FileId, &Wanted> = wanted.iter().map(|w| (&w.id, w)).collect();
+        self.tried.retain(|id, _| ids.contains_key(id));
+        let tried = &mut self.tried;
+        self.running.retain(|id, f| {
+            let Some(w) = ids.get(id) else { return false };
+            if f.series != w.series() || f.way != *way {
+                tried.remove(id);
+                return false;
+            }
+            clock.saturating_sub(f.moved_at) < STALL_SECS
+        });
         let mut next: Vec<&Wanted> = wanted
             .iter()
             .filter(|w| !self.running.contains_key(&w.id) && self.tried.get(&w.id).map_or(true, |(at, _)| clock >= *at))
             .collect();
         next.sort_by_key(|w| self.tried.get(&w.id).map_or(0, |(_, turn)| *turn));
-        let mut free = FETCHES.saturating_sub(self.running.len());
-        while free < next.len().min(FETCHES) {
-            let still = |f: &Fetch| clock.saturating_sub(f.moved_at) >= STALL_SECS;
-            let Some(id) = self.running.iter().find(|(_, f)| still(f)).map(|(id, _)| id.clone()) else { break };
-            self.running.remove(&id);
-            free += 1;
-        }
-        next.into_iter().take(free).cloned().collect()
+        next.into_iter().take(FETCHES.saturating_sub(self.running.len())).cloned().collect()
     }
 
-    fn started(&mut self, id: &FileId, task: Option<tokio::task::AbortHandle>, seen: Shared, clock: u64) {
+    fn started(&mut self, w: &Wanted, way: Way, task: Option<tokio::task::AbortHandle>, seen: Shared, clock: u64) {
         self.turns += 1;
-        self.tried.insert(id.clone(), (clock.saturating_add(RETRY_SECS), self.turns));
-        self.running.insert(id.clone(), Fetch { task, seen, held: 0, moved_at: clock });
+        self.tried.insert(w.id.clone(), (clock.saturating_add(RETRY_SECS), self.turns));
+        self.running.insert(w.id.clone(), Fetch { series: w.series(), way, task, seen, held: 0, moved_at: clock });
     }
 
     /// Whether this seat answers `asker` now: the first in `line` at its first
@@ -226,7 +243,14 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let (store, name) = (blobs.clone(), want.name.clone());
     let (sha256, size) = (id.sha256.clone(), id.size);
     let opened = blocking(move || {
-        let mut part = store.resume(&name, &sha256, size)?;
+        let mut tries = 1;
+        let mut part = loop {
+            match store.resume(&name, &sha256, size) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && tries < RESUMES => tries += 1,
+                done => break done?,
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
         let held = part.held()?;
         Ok((part, held))
     });
@@ -254,7 +278,7 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
         true
     };
     let expect = SeriesExpect { count, size: id.size, root: None, content: Some(id.sha256.clone()) };
-    let opts = FetchOpts { quiet: FETCH_QUIET.min(ASK_EVERY), ceiling: None, on_quiet: Some(&mut on_quiet) };
+    let opts = FetchOpts { quiet: FETCH_QUIET.min(ASK_EVERY), ceiling: None, on_quiet: Some(&mut on_quiet), side_max: SIDE_MAX };
     let key = ext_file_key(&want.key, &hash_of(&id.sha256));
     let done = fetch_series_v2_with(&channel, &key, from, &expect, &mut sink, opts).await;
     let part = sink.part.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -302,15 +326,25 @@ impl State {
         let Some(book) = o.files.as_mut() else { return };
         for (id, held, end) in book.carry.news(clock) {
             o.changed = true;
-            o.touched.extend(book.landed(&id, held, end == Some(End::Whole)));
+            let whole = end == Some(End::Whole);
+            o.touched.extend(book.landed(&id, held, whole, clock));
+            if whole {
+                book.is_theirs(&id);
+            }
         }
         let wanted = book.wanted();
-        for want in book.carry.turn(&wanted, clock) {
+        if wanted.is_empty() && book.carry.running.is_empty() {
+            return;
+        }
+        let relays = self.dialable_group_relays();
+        let seed = self.nostr.as_ref().map(|n| n.rotation_seed).unwrap_or_default();
+        let way = Way { relays, seed, scope: self.net_scope };
+        for want in book.carry.turn(&wanted, &way, clock) {
             let (Some(ask), Some(channel)) = (self.cmd_tx.upgrade(), self.nostr_file_channel()) else { return };
             let seen = Shared::default();
-            let id = want.id.clone();
-            tracing::info!(size = id.size, "store_file=fetching");
-            let from = crate::now_secs().saturating_sub(LOOK_BACK_SECS);
+            let w = want.clone();
+            tracing::info!(size = want.id.size, "store_file=fetching");
+            let from = want.from.saturating_sub(SLACK_SECS);
             let job = Job { channel, blobs: book.blobs.clone(), want, from, scope: self.net_scope, ask };
             let theirs = seen.clone();
             let task = tokio::spawn(async move {
@@ -324,15 +358,16 @@ impl State {
                 };
                 look(&theirs, |s| s.end = Some(end));
             });
-            book.carry.started(&id, Some(task.abort_handle()), seen, clock);
+            book.carry.started(&w, way.clone(), Some(task.abort_handle()), seen, clock);
         }
     }
 
     /// Publishes the files of the record `rec`, whole here, to the other seats:
-    /// once, by the seat that took them in. The job outlives a restart.
-    pub(crate) fn ext_files_publish<B: Rules>(&self, o: &Open<B>, rec: &Hash) {
-        let Some(book) = o.files.as_ref() else { return };
-        for w in book.of_record(rec) {
+    /// once, by the seat that took them in, and no longer than the record is
+    /// here. The job outlives a restart.
+    pub(crate) fn ext_files_publish<B: Rules>(&self, o: &mut Open<B>, rec: &Hash) {
+        let Some(book) = o.files.as_mut() else { return };
+        for w in book.hand_out(rec) {
             if let Some(layout) = Manifest::layout_for(Manifest::piece_count_for(w.id.size)) {
                 self.spawn_enqueue_publish(w.job(B::BOOK, molt_net::trickle::whole_series_ranges(layout)));
             }

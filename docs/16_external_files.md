@@ -129,16 +129,23 @@ over the test relay, one seat late, one restarted.
   client that names a hash learns nothing. Not in backups or exports.
 - **Room** (`engine/ext_store/files.rs`). Both stores share it. An upload may fill nine tenths, so that the other seats have
   room for what one took in. A record gets room for all its files or for none; without room it is
-  kept, reads "no room" and is not reported as held. The disk is looked at every minute; a file
-  gone from it counts as missing and is fetched again.
-- **Uploads** wait an hour for their record, four at once per key or partner. A restart drops them.
+  kept, reads "no room" and is not reported as held. A file costs at least 4 KiB.
+- **On the disk.** Names and lengths are looked at every minute; every file is read whole after a start and then once
+  a day, 64 MB at a time. One that is gone, cut short or changed counts as missing and is fetched again; until it was
+  read after a start, its length alone vouches for it.
+- **Uploads** wait an hour for their record, four at once per key or partner. A restart drops them. Once an upload is
+  over its writer gets `TimedOut`, and its room is taken until the writer let go.
 - **Between seats** (`engine/ext_store/carry.rs`). The seat that took a record in queues one publish job per
-  file; the job outlives a restart. The others fetch two files per store at once, oldest record first. A fetch
-  without a new piece for 10 minutes makes way when another file waits. After 90 s
-  without a piece a seat asks; whole holders answer, the first by name at the first want, the
-  next at the second. Only the whole file with the right hash counts.
-- **Memory:** a fetch or publish holds one piece and the manifest (32 bytes per piece), whatever the file's size;
-  wrong manifests add at most 64 pieces per fetch.
+  file, and none for a file another record here already named: who misses it asks. The job outlives a restart and ends
+  with its record. The others fetch two files per store at once, oldest record first, from the time the record was
+  taken in. A fetch begins anew after 10 minutes without a piece, and when its record or the relays change; what is
+  on the disk stays. After 90 s without a piece of this file a seat asks; whole holders answer, the first by name at
+  the first want, the next at the second. Only the whole file with the right hash counts.
+- **Turns** (`net/trickle.rs`): the wiki or vault base a seat waits for; vault payloads and pieces somebody asked for;
+  whole files from outside; other whole series. Every fourth turn goes to the ones behind, so nothing starves.
+- **Memory:** a fetch or publish holds one piece and the manifest (32 bytes per piece), whatever the file's size. Hostile
+  members add at most 64 manifests (2.8 MB) and 2 MB of pieces per fetch. 50 MB from one seat to another in one
+  process: 28 MB more at the peak (2026-12-26).
 - **Names** from outside are not in a view while the check is on, except in the window.
 
 For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
@@ -150,7 +157,7 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | `ext_put(records)` | takes the record; refuses without the ability of every seat or a file it names |
 | `ext_file_read(store, root, record, sha256)` | reads a whole file; who may have it is the caller's to decide |
 | `ext_files_unready()` | the seats that cannot take files |
-| `ext_files_publish(store, record)` | hands on what became whole here another way |
+| `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
 | `FileBook::wanted()`, `landed(..)`, `ExtBlobs::resume(..)` | pieces that come over the mailbox |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |
 

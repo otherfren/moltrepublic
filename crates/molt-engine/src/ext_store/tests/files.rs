@@ -86,6 +86,7 @@ impl World {
 
     /// `name` gets every file it waits for out of `from` these.
     fn hand(&mut self, name: &str, from: &[&[u8]]) {
+        let now = self.st(name).ext_clock();
         for want in self.files(name).wanted() {
             let Some(b) = from.iter().find(|b| file("", b).sha256 == want.id.sha256) else { continue };
             let book = self.files(name);
@@ -94,7 +95,7 @@ impl World {
                 part.put(u32::try_from(i).expect("fits"), piece).expect("put");
             }
             part.finish().expect("whole");
-            let roots = book.landed(&want.id, 1, true);
+            let roots = book.landed(&want.id, 1, true, now);
             self.open(name).touched.extend(roots);
         }
     }
@@ -259,7 +260,7 @@ fn files_go_with_their_record() {
         assert!(w.open(n).shelf.root(&hash_of(&one)).is_none());
         assert!(w.open(n).shelf.root(&hash_of(&two)).is_some());
         assert_eq!(w.blobs(n), 1);
-        assert_eq!(w.files(n).taken_by("").0, 20);
+        assert_eq!(w.files(n).taken_by("").0, 4_096);
     }
 }
 
@@ -269,8 +270,8 @@ fn what_no_record_names_does_not_stay() {
     let mut w = World::with_files(&["a", "b", "c"]);
     w.upload("a", false, b"x").expect("room");
     let key = w.key.id().to_string();
-    let (_, _open) = w.st("a").ext_file_begin::<Consulate>(&key, false, 100).expect("room");
-    assert_eq!(w.files("a").taken_by(&key), (101, 101));
+    w.st("a").ext_file_begin::<Consulate>(&key, false, 100).expect("room");
+    assert_eq!(w.files("a").taken_by(&key), (8_192, 8_192));
     w.skip(STAGED_SECS - 60);
     assert_eq!(w.blobs("a"), 1);
     w.skip(120);
@@ -285,12 +286,12 @@ fn what_no_record_names_does_not_stay() {
 #[test]
 fn a_full_shelf_refuses_and_evicts_nothing() {
     let mut w = World::with_files(&["a", "b", "c"]);
-    w.st("a").session.settings.external_files_bytes = 4_000;
-    let x = bytes(500, 1);
+    w.st("a").session.settings.external_files_bytes = 400_000;
+    let x = bytes(50_000, 1);
     let id = w.submit_files("a", "one", &[("x", &x)]);
     // a tenth stays free here for what the others take in
-    assert_eq!(w.upload("a", false, &bytes(401, 2)), Err(NotPut::Full("files")));
-    w.upload("a", false, &bytes(400, 2)).expect("the rest of the quarter");
+    assert_eq!(w.upload("a", false, &bytes(40_001, 2)), Err(NotPut::Full("files")));
+    w.upload("a", false, &bytes(40_000, 2)).expect("the rest of the quarter");
     assert_eq!(w.upload("a", true, b"y"), Err(NotPut::Full("files")), "members pay from the same");
     w.skip(120);
     assert_eq!(w.views("a", &id)[0].state, FileState::Here);
@@ -304,8 +305,8 @@ fn a_full_shelf_refuses_and_evicts_nothing() {
 #[test]
 fn a_seat_without_room_says_so() {
     let mut w = World::with_files(&["a", "b", "c"]);
-    w.st("b").session.settings.external_files_bytes = 4_000;
-    let (x, y, z) = (bytes(600, 1), bytes(300, 2), bytes(200, 3));
+    w.st("b").session.settings.external_files_bytes = 40_000;
+    let (x, y, z) = (bytes(6_000, 1), bytes(3_000, 2), bytes(2_000, 3));
     let one = w.submit_files("a", "one", &[("x", &x)]);
     w.run(4);
     let two = w.submit_files("a", "two", &[("y", &y), ("z", &z)]);
@@ -316,7 +317,7 @@ fn a_seat_without_room_says_so() {
     assert_eq!(w.stored("a", &two, "b"), Some(false));
     assert_eq!(w.views("b", &two).iter().map(|f| f.state).collect::<Vec<_>>(), [FileState::NoRoom; 2], "all or none");
     assert_eq!(w.blobs("b"), 1);
-    w.st("b").session.settings.external_files_bytes = 8_000;
+    w.st("b").session.settings.external_files_bytes = 80_000;
     w.run(2);
     assert_eq!(w.views("b", &two)[0].state, FileState::UnderWay);
     w.hand("b", &[&y, &z]);
@@ -375,6 +376,8 @@ fn a_disk_that_fills_up_ends_the_upload_only() {
     drop(out);
     assert_eq!(w.st("a").ext_file_staged::<Consulate>(ticket, None).err(), Some(NotPut::Refused("no file")));
     blobs.__room(None);
+    drop(blobs);
+    w.run(1);
     assert_eq!((w.blobs("a"), w.files("a").taken_by(&key).0), (0, 0));
     w.submit_files("a", "one", &[("x", &b)]);
     assert_eq!(BOOK, Book::Consulate);
@@ -412,4 +415,159 @@ fn a_restore_onto_a_build_without_files_is_not_welcomed() {
         let refused = coord.session.notice == "restore-unwelcomed:dora";
         assert_eq!(refused, live && !capable, "{live} {capable} {}", coord.session.notice);
     }
+}
+
+impl World {
+    /// Where `name` keeps its only whole file.
+    fn whole_path(&self, name: &str) -> std::path::PathBuf {
+        let dir = self.seats[self.at(name)].dir.join("consulate/files");
+        let mut found = std::fs::read_dir(dir).expect("dir").flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "whole"));
+        let one = found.next().expect("a file");
+        assert!(found.next().is_none(), "only one");
+        one
+    }
+
+    /// The files `name` is to publish, by series.
+    fn jobs(&self, name: &str) -> Vec<(String, bool)> {
+        use molt_net::supervisor::StateStore;
+        let store = self.seats[self.at(name)].st.file_store().expect("a store");
+        let state = self._rt.block_on(async {
+            // what the actor handed over goes in first
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            store.update(|_| false).await;
+            store.load().await
+        });
+        let ours = state.file_jobs.publish.into_iter().filter(|j| j.ext.is_some());
+        ours.map(|j| (j.series, j.ranges.len() > 1)).collect()
+    }
+}
+
+/// A file cut short or changed on the disk counts as missing, whether it
+/// happened while the seat ran or before it started, and comes again.
+#[test]
+fn a_damaged_file_is_missed() {
+    use std::os::unix::fs::FileExt;
+    for (cut, away) in [(true, false), (true, true), (false, true)] {
+        let mut w = World::with_files(&["a", "b", "c"]);
+        let x = bytes(100_000, 1);
+        let id = w.submit_files("a", "one", &[("x", &x)]);
+        w.run(4);
+        w.hand("b", &[&x]);
+        w.run(4);
+        assert_eq!(w.stored("a", &id, "b"), Some(true));
+        let f = std::fs::OpenOptions::new().write(true).open(w.whole_path("b")).expect("open");
+        if cut {
+            f.set_len(90_000).expect("cut");
+        } else {
+            f.write_all_at(b"xx", 60_000).expect("write");
+        }
+        if away {
+            w.restart("b");
+        }
+        w.skip(61);
+        assert_eq!(w.stored("a", &id, "b"), Some(false), "{cut} {away}");
+        assert_eq!(w.files("b").wanted().len(), 1);
+        w.hand("b", &[&x]);
+        w.run(4);
+        assert_eq!(w.stored("a", &id, "b"), Some(true), "{cut} {away}");
+    }
+}
+
+/// A file goes out once, however many requests name it, and no longer than its
+/// request is there.
+#[test]
+fn a_file_is_published_once() {
+    // the job goes with the request, or at the next start if that was lost
+    for lost in [false, true] {
+        let mut w = World::with_files(&["a", "b", "c"]);
+        let (x, y) = (bytes(20, 1), bytes(30, 2));
+        let one = w.submit_files("a", "one", &[("x", &x), ("y", &y)]);
+        let first = w.jobs("a");
+        assert_eq!(first.iter().map(|(_, whole)| *whole).collect::<Vec<_>>(), [true, true], "both, whole");
+        w.submit_files("a", "two", &[("x", &x)]);
+        assert_eq!(w.jobs("a"), first, "x is on its way already");
+        w.run(4);
+        let no = discard(&w, &one);
+        w.commit(no);
+        w.finalize();
+        w.run(3);
+        let rt = w._rt.handle().clone();
+        let guard = (!lost).then(|| rt.enter());
+        w.skip(RETENTION + 60);
+        drop(guard);
+        assert!(w.open("a").shelf.root(&hash_of(&one)).is_none());
+        if lost {
+            assert_eq!(w.jobs("a"), first);
+            w.restart("a");
+            let _guard = rt.enter();
+            w.run(2);
+        }
+        assert_eq!(w.jobs("a"), [], "its series is nobody's now");
+    }
+}
+
+/// An upload that is over takes no more bytes, and its room is taken until its
+/// writer let go.
+#[test]
+fn an_upload_that_is_over_ends_its_writer() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    let key = w.key.id().to_string();
+    let (ticket, blobs) = w.st("a").ext_file_begin::<Consulate>(&key, false, 100_000).expect("room");
+    let mut out = blobs.stage(100_000).expect("stage");
+    drop(blobs);
+    out.push(&bytes(50_000, 1)).expect("push");
+    w.skip(STAGED_SECS + 60);
+    assert_eq!(w.files("a").taken_by(&key).0, 100_000, "somebody still writes it");
+    assert!(out.push(&bytes(1_000, 1)).is_err());
+    assert!(w.st("a").ext_file_staged::<Consulate>(ticket, None).is_err());
+    drop(out);
+    w.skip(60);
+    assert_eq!(w.files("a").taken_by(&key).0, 0);
+}
+
+/// The smallest file costs what it takes on the disk and in memory.
+#[test]
+fn a_small_file_pays_for_a_block() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    w.submit_files("a", "one", &[("x", b"x")]);
+    assert_eq!(w.files("a").taken_by("").0, 4_096);
+}
+
+/// The end of a request says nothing about files that never came.
+#[test]
+fn a_closed_request_is_replicated_only_with_its_files() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    let id = w.submit_files("a", "one", &[("x", b"x")]);
+    w.run(4);
+    let no = discard(&w, &id);
+    w.commit(no);
+    w.finalize();
+    w.run(4);
+    assert!(w.life("b", &id).expect("held").closed.is_some());
+    assert_eq!((w.stored("a", &id, "a"), w.stored("a", &id, "b")), (Some(true), Some(false)));
+}
+
+/// While a store is not open nobody knows whether records with files are here.
+#[test]
+fn a_store_that_is_not_open_may_hold_files() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    assert!(!w.st("a").restore_needs_files());
+    w.st("a").ext.open = None;
+    assert!(w.st("a").restore_needs_files());
+}
+
+/// What a look found before a file came in says nothing about it.
+#[test]
+fn a_file_that_comes_in_during_a_look_stays() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    let id = w.submit_files("a", "one", &[("x", b"x")]);
+    w.run(4);
+    let clock = w.st("b").ext_clock();
+    w.files("b").look(clock);
+    w.hand("b", &[b"x"]);
+    w.run(4);
+    assert_eq!(w.stored("a", &id, "b"), Some(true));
+    assert_eq!(w.files("b").wanted().len(), 0);
 }
