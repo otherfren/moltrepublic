@@ -456,7 +456,8 @@ mod tests {
         let full = json!({
             "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "relays": ["a"], "rev": 1, "desc": "a", "value": "off", "reason": "first", "confirm": true,
             "peer": "a", "text": "a", "json": "a", "reply_to": "a", "bytes": 5_000, "id": "a", "history": "keep", "folder": "inbox", "search": "a",
-            "oldest_first": true, "around": "a", "page": 0,
+            "oldest_first": true, "around": "a", "page": 0, "logo": true,
+            "files": [{ "name": "a", "mime": "a", "size": 1, "sha256": "a" }],
         });
         for t in tools() {
             let schema = (t.schema)();

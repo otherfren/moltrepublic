@@ -438,7 +438,9 @@ mod tests {
             ("withdraw", json!({ "proposal_id": 1, "note": mark })),
         ] {
             let l = line(tool, args.clone(), ack.clone());
-            assert!(!l.contains("zebra") && l.contains(crate::call_log::REDACTED), "{tool} {l}");
+            // a list reads as another word
+            let gone = [crate::call_log::REDACTED, "[omitted]"].iter().any(|w| l.contains(w));
+            assert!(!l.contains("zebra") && gone, "{tool} {l}");
         }
         let group = line("chat_send", json!({ "body": "a word to all" }), ack);
         assert!(group.contains("a word to all"), "{group}");
