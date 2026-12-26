@@ -591,5 +591,4 @@ impl Read for BlobReader {
 }
 
 #[cfg(test)]
-#[path = "ext_blobs_tests.rs"]
 mod tests;
