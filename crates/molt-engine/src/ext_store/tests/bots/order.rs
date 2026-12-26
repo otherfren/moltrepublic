@@ -18,17 +18,21 @@ use super::bridge::Bridge;
 use super::*;
 
 /// The next number of a play; the same for the same seed.
-struct Dice(u64);
+pub(super) struct Dice(u64);
 
 impl Dice {
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn of(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
+    pub(super) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         usize::try_from(self.0 >> 33).expect("small") % n
     }
 
-    fn one_in(&mut self, n: usize) -> bool {
+    pub(super) fn one_in(&mut self, n: usize) -> bool {
         self.below(n) == 0
     }
 }
@@ -124,7 +128,7 @@ impl Play {
         t.admit(2);
         t.run(1);
         let at = vec![t.w.b.blocks.len(); 3];
-        let dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let dice = Dice::of(seed);
         let mut p = Self {
             t, dice, moves, due: vec![Vec::new(); 3], at, round: 0, said: 0, events: vec![], replies: vec![], told: vec![], wins: 0,
             votes: vec![], invites: vec![], redeemed: vec![], leaves: BTreeMap::new(),
@@ -648,7 +652,8 @@ impl Play {
     /// The first thing two doors disagree on, or one gets wrong going by
     /// what its seat holds.
     fn doors(&mut self) -> Option<String> {
-        // long enough to compare after the last pause
+        // long enough to compare after the last pause, and with heads of now
+        self.t.meet();
         self.t.run(190);
         self.t.meet();
         let b = Bridge::of(&self.t);
@@ -680,7 +685,7 @@ impl Play {
             let short = |v: &Result<ActionView, BridgeRefusal>| match v {
                 Err(BridgeRefusal::NotFound) => "ended".to_string(),
                 Ok(v) if v.stop == Some(Stop::Ended) => "ended".to_string(),
-                Ok(v) => format!("{:?}", (v.state, v.stop.as_ref(), v.next, &v.parts, &v.results, v.contradicted)),
+                Ok(v) => format!("{:?}", (v.state, v.stop.as_ref(), v.next, &v.parts, &v.results, v.contradicted, &v.begun)),
                 Err(e) => format!("{e:?}"),
             };
             // two beginnings never end it where both came in time

@@ -2,8 +2,10 @@
 
 //! What comes in, from a peer or from this seat's own door.
 
+use std::collections::BTreeSet;
+
 use molt_core::consulate::bots::CustomerState;
-use molt_core::ext_store::bots::{step_of, BotRecord, ByMachine, EventRecord, ReplyText, Said};
+use molt_core::ext_store::bots::{report_name, step_of, BotRecord, ByMachine, EventRecord, ReplyText, Said};
 use molt_core::ext_store::{Closed, ClosedKind, Intake};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_verify;
@@ -11,7 +13,7 @@ use molt_storage::identity_verify;
 use super::super::consulate::seats_cost;
 use super::ground::{Facts, Fit};
 use super::{
-    account_of, contents, stopped, Bots, End, AHEAD_SECS, CLOSED, CONTENTS_MAX, DRAFTS_PER_SEAT, INTAKE_KIND,
+    account_of, contents, marks, stopped, Bots, End, AHEAD_SECS, CLOSED, CONTENTS_MAX, DRAFTS_PER_SEAT, INTAKE_KIND,
     REDEMPTIONS_MAX, REPLY_KIND, REPORTS_MAX,
 };
 use crate::ext_store::shelf::{Slot, StoreRecord};
@@ -125,7 +127,13 @@ impl State {
                     _ => here(&|h| matches!(h, BotRecord::Event(_))),
                 };
                 match rec {
-                    _ if fits => Self::bots_add(o, &f, rec, local),
+                    _ if fits => {
+                        let placed = Self::bots_add(o, &f, rec, local)?;
+                        if matches!(rec, BotRecord::Report(_) | BotRecord::Mark(_)) {
+                            self.bots_choose(o, &f, &id);
+                        }
+                        Ok(placed)
+                    }
                     BotRecord::Report(_) => Err(Verdict::No("no reply of this bot")),
                     _ => Err(Verdict::No("another root")),
                 }
@@ -180,13 +188,14 @@ impl State {
     }
 
     /// Adds a record to a root that is here. What the chain does not vouch
-    /// for now gives way.
+    /// for now gives way, but for a mark: a seat's newest one stays.
     fn bots_add(o: &mut Open<Bots>, f: &Facts, rec: &BotRecord, local: bool) -> Placed {
         let id = StoreRecord::root(rec);
         let slot = rec.slot();
         let root = o.shelf.root(&id).ok_or(Verdict::Wait)?;
         let old = root.at(&slot);
-        if old.is_some_and(|h| h.hash == o.shelf.name(rec) || (!h.inert && !rec.beats(&h.rec))) {
+        let stays = |inert: bool| !inert || matches!(rec, BotRecord::Mark(_));
+        if old.is_some_and(|h| h.hash == o.shelf.name(rec) || (stays(h.inert) && !rec.beats(&h.rec))) {
             o.touched.insert(id);
             return Ok(Verdict::Known);
         }
@@ -201,7 +210,8 @@ impl State {
     }
 
     /// Which few of many contents, of many redemptions, or of many reports on one step, stay
-    /// follows from their digests; the one the chain names comes first.
+    /// follows from their digests; the one the chain names comes first, and
+    /// what a mark names is none of the few.
     /// `Err`: not this one.
     fn bots_makes_way(o: &Open<Bots>, f: &Facts, rec: &BotRecord, id: &Hash, local: bool) -> Result<Option<Slot>, Verdict> {
         let (max, what) = match rec {
@@ -227,11 +237,19 @@ impl State {
             };
             (inert, !is_named, r.slot())
         };
-        let held: Vec<_> = o.shelf.root(id).into_iter().flat_map(|e| e.records()).filter(|h| same(&h.rec)).map(|h| rank(&h.rec, h.inert)).collect();
+        let all: Vec<_> = o.shelf.root(id).into_iter().flat_map(|e| e.records()).collect();
+        let recs: Vec<&BotRecord> = all.iter().map(|h| &h.rec).collect();
+        let names: BTreeSet<&String> = marks(&recs).flat_map(|m| &m.released).collect();
+        let vouched = |r: &BotRecord| matches!(r, BotRecord::Report(r) if names.contains(&report_name(r)));
+        let held: Vec<_> = all.into_iter().filter(|h| same(&h.rec)).collect();
         if held.len() < max {
             return Ok(None);
         }
-        match held.into_iter().max() {
+        let last = held.into_iter().filter(|h| !vouched(&h.rec)).map(|h| rank(&h.rec, h.inert)).max();
+        if vouched(rec) {
+            return Ok(last.map(|l| l.2));
+        }
+        match last {
             Some(last) if last > rank(rec, false) => Ok(Some(last.2)),
             _ if local => Err(Verdict::No(what)),
             _ => Err(Verdict::Known),

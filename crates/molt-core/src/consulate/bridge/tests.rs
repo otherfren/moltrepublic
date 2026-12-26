@@ -249,11 +249,15 @@ fn a_bad_record_is_refused() {
     let r = reports().remove(0);
     for step in [
         Step::Begun { parts: vec![] },
-        Step::Accepted { part: 1_024, reference: "1".into() },
+        Step::Begun { parts: vec!["77".repeat(32); 64] },
+        Step::Accepted { part: 63, reference: "1".into() },
         Step::Accepted { part: 0, reference: String::new() },
         Step::Refused { part: 0, reason: t(&"a".repeat(257)) },
     ] {
         assert!(Report { step, ..r.clone() }.check().is_err());
+    }
+    for step in [Step::Begun { parts: vec!["77".repeat(32); 63] }, Step::Accepted { part: 62, reference: "1".into() }] {
+        Report { step, ..r.clone() }.check().expect("as many as a mark names");
     }
 }
 

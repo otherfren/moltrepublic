@@ -86,6 +86,10 @@ pub(crate) trait Rules: Sized + 'static {
     /// Its doors open only once it was compared in this run: until then it
     /// asks the others for their lists.
     const COMPARES_FIRST: bool = false;
+    /// A peer may still have what brings back a root that ended so.
+    fn may_return(_: &Self::End) -> bool {
+        false
+    }
     type Rec: StoreRecord + PartialEq;
     /// Its own state of a root.
     type Life: RootLife;
@@ -223,6 +227,10 @@ pub(crate) struct Open<B: Rules = Consulate> {
     heard: BTreeSet<String>,
     /// It was compared in this run ([`State::ext_is_level`]).
     pub(crate) level: bool,
+    /// Roots that were asked for in vain as it was, and still differ.
+    pub(crate) unsure: BTreeSet<Hash>,
+    /// When enough of the others were here last, by the running clock.
+    met_at: u64,
     written_at: u64,
     write_failed: bool,
     /// An index smaller than this is waited for.
@@ -273,6 +281,8 @@ impl<B: Rules> Open<B> {
             again: AGAIN,
             heard: BTreeSet::new(),
             level: false,
+            unsure: BTreeSet::new(),
+            met_at: 0,
             written_at: 0,
             write_failed: false,
             wait_below: WAIT_BELOW,
@@ -385,8 +395,11 @@ fn asks(gen: u64) -> bool {
 
 /// What the shelf has of a root, for a comparison.
 fn mine<B: Rules>(shelf: &StoreOf<B>, refused: &BTreeMap<Hash, u64>, id: &Hash) -> Mine {
-    if shelf.tomb(id).is_some() || refused.contains_key(id) {
+    if refused.contains_key(id) {
         return Mine::Settled;
+    }
+    if let Some(t) = shelf.tomb(id) {
+        return if B::may_return(&t.kind) { Mine::Gone } else { Mine::Settled };
     }
     shelf.root(id).map_or(Mine::None, |e| Mine::Digest(e.digest()))
 }
@@ -619,9 +632,10 @@ impl State {
             o.waiting.list.retain(|w| clock.saturating_sub(w.at) < WAITING_SECS);
             o.refused.retain(|_, until| clock < *until);
             o.full.retain(|_, until| clock < *until);
-            if o.beat_at > 0 && now.saturating_sub(o.beat_at) > AWAY_SECS {
-                // who was away asks what it missed; the running clock may have
-                // stood still meanwhile
+            // who was away asks what it missed; the running clock may have
+            // stood still meanwhile
+            let away = o.beat_at > 0 && now.saturating_sub(o.beat_at) > AWAY_SECS;
+            if away || st.ext_cut_off(o, clock) {
                 (o.summary_due, o.again) = (clock, AGAIN);
                 o.heard.clear();
                 o.level = false;
@@ -635,6 +649,19 @@ impl State {
             st.ext_plan_summary(o, clock);
         });
         true
+    }
+
+    /// Whether too few of the others were here for a while to have told this
+    /// seat what it missed.
+    fn ext_cut_off<B: Rules>(&self, o: &mut Open<B>, clock: u64) -> bool {
+        let me = self.member();
+        let now = self.presence_now();
+        let here = self.roster().iter().filter(|m| **m != me && self.shows_head(m, now)).count();
+        if o.beat_at == 0 || here >= self.ext_level_need() {
+            o.met_at = clock;
+        }
+        let compared = o.level || !o.heard.is_empty();
+        B::COMPARES_FIRST && compared && clock.saturating_sub(o.met_at) > AWAY_SECS
     }
 
     /// Hears what became of this seat's questions, of the disk first.

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     content_digest, gen_ok, hex_ok, parts_ok, put_all, put_parts, put_u64, seat_ok, sha256_hex, tagged, ExtFile, ExtText,
-    Intake, Mark, MemberSecret, RECORD_MAX, RELEASED_MAX,
+    Intake, Mark, MemberSecret, RECORD_MAX,
 };
 use crate::consulate::bots::{Closes, CLOSES_MAX};
 use crate::consulate::bridge::{context_commitment, Contact, Event, Redemption, Report, Step};
@@ -556,50 +556,10 @@ pub fn majority(seats: usize) -> usize {
 /// Where in its list a mark names the result of `part`; the beginning is at 0.
 #[must_use]
 pub fn place_of(part: u32) -> usize {
-    1 + usize::try_from(part).unwrap_or(usize::MAX) % (RELEASED_MAX - 1)
+    usize::try_from(part).map_or(usize::MAX, |p| p.saturating_add(1))
 }
 
-/// The list of a seat's mark on a reply: the beginning and, part by part, the
-/// result it held first, each for good. The latest parts of a long reply
-/// stand in the places of its first. `begins`: it may name a beginning.
-#[must_use]
-pub fn vouched(old: &[String], reports: &[&ByMachine<Report>], begins: bool) -> Vec<String> {
-    let mut all: Vec<(u32, u64, String)> = Vec::new();
-    let mut first: Option<(u64, String)> = None;
-    for r in reports {
-        match r.said.step {
-            Step::Begun { .. } => {
-                let one = (r.said.at, report_name(r));
-                first = Some(first.map_or(one.clone(), |f| f.min(one)));
-            }
-            Step::Accepted { part, .. } | Step::Refused { part, .. } => all.push((part, r.said.at, report_name(r))),
-            _ => {}
-        }
-    }
-    all.sort_unstable();
-    let mut out = old.to_vec();
-    if out.is_empty() {
-        let Some((_, name)) = first.filter(|_| begins) else { return out };
-        out.push(name);
-    }
-    for part in 0..u32::MAX {
-        let place = place_of(part);
-        let known = out.get(place).map(|n| all.iter().find(|(_, _, name)| name == n).map(|(p, ..)| *p));
-        let is_named = match known {
-            None => false,
-            Some(Some(p)) => p >= part,
-            // its report went: in the first round it can only be this part's
-            Some(None) if place - 1 == usize::try_from(part).unwrap_or(usize::MAX) => true,
-            Some(None) => break,
-        };
-        if is_named {
-            continue;
-        }
-        let Some((_, _, name)) = all.iter().find(|(p, ..)| *p == part) else { break };
-        if place == out.len() { out.push(name.clone()) } else { out[place] = name.clone() }
-    }
-    out
-}
+const _: () = assert!(crate::consulate::bridge::PARTS_MAX < super::RELEASED_MAX);
 
 /// The step's number, as a report has it, and the part it names.
 #[must_use]

@@ -177,35 +177,37 @@ impl State {
 
     /// Where `r` stands. Everything but a refusal by vote follows from the
     /// chain and the clock. Asked for a generation that is not the next, it is
-    /// refused only where asking again can help.
-    pub(super) fn bots_admission(&self, o: &Open<Bots>, f: &Facts, r: &Redemption) -> Told<AdmissionState> {
+    /// refused only where asking again can help. Beside it, whether it is one to
+    /// keep: what waits for another block may ask for nothing after that.
+    pub(super) fn bots_admission(&self, o: &Open<Bots>, f: &Facts, r: &Redemption) -> Told<(AdmissionState, bool)> {
         use AdmissionState as A;
         let (_, customer) = self.bots_person(o, f, r).ok_or(BridgeRefusal::NotSynced)?;
         match self.bots_served(o, f, &customer) {
-            Served::Is(c) if c.state == CustomerState::Active => return Ok(A::Admitted { generation: c.gen }),
-            Served::Is(c) if c.state == CustomerState::Blocked => return Ok(A::Blocked),
-            Served::Waits if f.g.standing(&customer) => return Ok(A::Pending),
+            Served::Is(c) if c.state == CustomerState::Active => return Ok((A::Admitted { generation: c.gen }, false)),
+            Served::Is(c) if c.state == CustomerState::Blocked => return Ok((A::Blocked, false)),
+            Served::Waits if f.g.standing(&customer) => return Ok((A::Pending, false)),
             _ => {}
         }
         let Some(i) = f.g.invites.get(&r.invite) else {
             // the group forgets a used one last where a customer names it
             let used = f.g.customers.values().any(|(_, c)| c.invite.as_ref() == Some(&r.invite));
-            return Ok(if used { A::Used } else { A::WrongCode });
+            return Ok((if used { A::Used } else { A::WrongCode }, false));
         };
         if i.bot != r.bot || r.code_hash().as_ref() != Some(&i.code) {
-            return Ok(A::WrongCode);
+            return Ok((A::WrongCode, false));
         }
         let declined = || o.shelf.root(&hash_of(&redemption_root(&r.bot, &r.op))).is_some_and(|e| e.life.decided.is_some());
         let next = f.g.customers.get(&customer).map_or(1, |(_, c)| c.gen.saturating_add(1));
-        Ok(match &i.fate {
+        let state = match &i.fate {
             Fate::Closed(pid, _) if !self.bots_out(o, f, *pid) => A::Pending,
             Fate::Closed(_, Some(_)) => A::Used,
             Fate::Closed(_, None) => A::Ended,
             Fate::Open(i) if f.now >= i.until => A::Expired,
             Fate::Open(_) if r.gen != next => return Err(BridgeRefusal::WrongGen { gen: next }),
             Fate::Open(_) if declined() => A::Declined,
-            Fate::Open(_) => A::Pending,
-        })
+            Fate::Open(_) => return Ok((A::Pending, true)),
+        };
+        Ok((state, false))
     }
 
     fn admission_card(&self, c: &Value) -> Card {

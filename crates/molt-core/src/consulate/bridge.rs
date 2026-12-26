@@ -64,8 +64,9 @@ pub const OMITTED: [&str; 24] = [
 ];
 /// The most files of an event.
 pub const FILES_MAX: usize = 8;
-/// The most parts of a reply.
-pub const PARTS_MAX: usize = 1_024;
+/// The most parts of a reply: a seat's mark names the beginning and each
+/// part's result, 64 ids in all.
+pub const PARTS_MAX: usize = 63;
 
 pub(super) fn put_u32(out: &mut Vec<u8>, v: u32) {
     put_bytes(out, &v.to_le_bytes());
