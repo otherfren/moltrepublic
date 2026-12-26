@@ -796,7 +796,9 @@ impl Play {
         }
         all.extend(self.votes.iter().map(|(d, _)| BotRecord::Reply(d.clone())));
         all.sort_by_key(rank);
-        for r in all {
+        // what only counts once a mark names it is asked for again
+        let reports: Vec<BotRecord> = all.iter().filter(|r| matches!(r, BotRecord::Report(_))).cloned().collect();
+        for r in all.into_iter().chain(reports) {
             self.t.send("a", "c", &[r]);
         }
         self.sweep(2);
@@ -818,13 +820,27 @@ impl Play {
         let now = self.t.w.now;
         let seats: BTreeSet<String> = ABC.map(String::from).into();
         let present = self.present();
+        // a report nobody vouches for says nothing of a draft
+        let fitting = self.fitting(name);
         self.replies.clone().into_iter().filter_map(|d| {
             let e = self.t.open(name).shelf.root(&hash_of(&d.version)).filter(|e| e.life.aside.is_none())?;
-            let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
+            let recs = fitting.get(&hash_of(&d.version))?;
+            let recs: Vec<&BotRecord> = recs.iter().collect();
             let state = delivery_by(&recs, &seats, present.as_deref()).state(u64::MAX, now);
             // one nobody began is judged by when it came
             (state != DeliveryState::Waiting).then(|| (d.version, (state, e.life.closed.map(|c| c.kind))))
         }).collect()
+    }
+
+    /// The records of each reply that `name` judges it by.
+    fn fitting(&mut self, name: &str) -> BTreeMap<Hash, Vec<BotRecord>> {
+        let ids: Vec<Hash> = self.replies.iter().map(|d| hash_of(&d.version)).collect();
+        let all = self.t.st(name).with_ext::<Bots, _>(|st, o| {
+            let f = st.bots_facts(0, BTreeMap::new(), st.presence_now());
+            let of = |id: &Hash| o.shelf.root(id).map(|e| (*id, st.bots_fitting(&f, o, e).0.into_iter().cloned().collect()));
+            ids.iter().filter_map(of).collect()
+        });
+        all.expect("open")
     }
 
     /// What `name` makes of each root.
@@ -839,6 +855,7 @@ impl Play {
             let shown = Shown {
                 twice: told.begun_twice,
                 delivery: told.state(u64::MAX, now),
+                former: records.iter().any(|r| matches!(r, BotRecord::Report(r) if present.as_ref() != Some(&r.pk))),
                 closed: e.life.closed.map(|c| c.kind),
                 records: records
                     .iter()
@@ -864,7 +881,8 @@ impl Play {
                     let tomb = self.t.tomb(ABC[j], &name);
                     // what one dropped is at its end with the other
                     // and two beginnings never end it where both came in time
-                    let late = one.twice && matches!(tomb, Some(End::Reply { kind: ClosedKind::Sent, begun: true }));
+                    // nor does what a former machine told only one seat in time
+                    let late = (one.twice || one.former) && matches!(tomb, Some(End::Reply { kind: ClosedKind::Sent, begun: true }));
                     if late || matches!(tomb, Some(End::Reply { kind: ClosedKind::Dropped, .. })) || (tomb.is_some() && one.closed.is_some()) {
                         continue;
                     }
@@ -906,6 +924,8 @@ impl Play {
 struct Shown {
     twice: bool,
     delivery: DeliveryState,
+    /// A former machine told some of it.
+    former: bool,
     closed: Option<ClosedKind>,
     records: BTreeSet<String>,
 }

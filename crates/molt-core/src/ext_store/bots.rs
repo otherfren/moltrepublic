@@ -679,7 +679,8 @@ impl DeliveryState {
 pub struct Delivery {
     /// The digests of its parts, once begun.
     pub parts: Option<Vec<String>>,
-    /// The parts with a result.
+    /// The parts with a result. What a machine told that no longer runs the
+    /// bot is a doubt where no majority names it.
     pub results: BTreeMap<u32, PartResult>,
     /// Two reports contradict each other: shown, and settled as here.
     pub contradicted: bool,
@@ -690,6 +691,8 @@ pub struct Delivery {
     /// A majority of the seats names a beginning that is not among the
     /// reports.
     pub unseen: bool,
+    /// The present machine told a result, or a majority names one.
+    told: bool,
     ended: BTreeSet<u8>,
     /// The ends a machine told that no longer runs the bot, of a delivery it
     /// did not begin.
@@ -697,20 +700,28 @@ pub struct Delivery {
 }
 
 /// Puts the reports on one reply together. `accepted` wins over whatever else
-/// is said of a part, and a refusal over a doubt. `counts`: the beginning a
-/// majority of the seats names. `present`: the machine that runs the bot. The
-/// end another one tells counts where that beginning is its own.
+/// is said of a part, and a refusal over a doubt. `named`: what a majority of
+/// the seats names, by [`place_of`]. `present`: the machine that runs the bot.
+/// Of another one the beginning and the results count that are named, and the
+/// end where that beginning is its own.
 #[must_use]
-pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts: Option<&str>, present: Option<&str>) -> Delivery {
+pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, named: &[Option<&str>], present: Option<&str>) -> Delivery {
+    let counts = named.first().copied().flatten();
     let mut all: Vec<&ByMachine<Report>> = reports.collect();
     all.sort_by_cached_key(|r| (step_of(&r.said.step), r.said.at, report_content(&r.said), report_name(r)));
     let mut said: BTreeSet<String> = BTreeSet::new();
     let mut out = Delivery::default();
     let mut firm: BTreeSet<u32> = BTreeSet::new();
+    let mut unnamed: Vec<(u32, String)> = Vec::new();
     let mut begun = false;
     for whole in all {
         let ByMachine { said: r, pk, .. } = whole;
         let mut say = |part: u32, result: PartResult, is_firm: bool| {
+            let is_named = || named.get(place_of(part)).copied().flatten().is_some_and(|n| n == report_name(whole));
+            if present != Some(pk) && !is_named() {
+                return unnamed.push((part, report_content(r)));
+            }
+            out.told = true;
             // the best comes first; a doubt was settled, two results contradict
             let is_new = if is_firm { firm.insert(part) } else { true };
             // two machines may say the same
@@ -720,10 +731,12 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts
         match &r.step {
             Step::Begun { parts } => {
                 out.contradicted |= std::mem::replace(&mut begun, true);
-                if counts.map_or(out.begun.is_none(), |n| n == report_name(whole)) {
+                // without a majority it was no leave to send
+                let is_own = present == Some(pk);
+                out.begun_twice |= counts.is_none() && is_own && out.begun.is_some();
+                if counts.map_or(is_own && out.begun.is_none(), |n| n == report_name(whole)) {
                     (out.begun, out.parts) = (Some((pk.clone(), r.at)), Some(parts.clone()));
                 }
-                out.begun_twice = counts.is_none() && out.contradicted;
             }
             Step::Accepted { part, reference } => say(*part, PartResult::Accepted { reference: reference.clone() }, true),
             Step::Refused { part, reason } => say(*part, PartResult::Refused { reason: reason.clone() }, true),
@@ -739,6 +752,10 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts
                 }
             }
         }
+    }
+    for (part, content) in unnamed {
+        out.contradicted |= firm.contains(&part) && said.insert(content);
+        out.results.entry(part).or_insert(PartResult::Uncertain { reason: ExtText(String::new()) });
     }
     out.unseen = counts.is_some() && out.begun.is_none();
     out.contradicted |= out.ended.len() > 1 || out.unseen && begun;
@@ -756,7 +773,14 @@ impl Delivery {
     #[must_use]
     pub fn is_begun(&self) -> bool {
         // the report before `done` may still be on its way here
-        self.parts.is_some() || self.unseen || !self.results.is_empty() || self.ended.contains(&5)
+        self.parts.is_some() || self.unseen || self.told || self.ended.contains(&5)
+    }
+
+    /// A machine that no longer runs the bot told an end that settles nothing,
+    /// or a result of what never began: a person looks.
+    #[must_use]
+    pub fn is_said_only(&self) -> bool {
+        !self.is_begun() && !self.results.is_empty() || self.said_ended().is_some()
     }
 
     /// The end a machine told that no longer runs the bot, where nothing else
@@ -799,7 +823,7 @@ impl Delivery {
         if let Some((_, end)) = ends.into_iter().find(|(n, _)| self.ended.contains(n)) {
             return end;
         }
-        let in_doubt = self.said_ended().is_some();
+        let in_doubt = self.is_said_only();
         match self.is_begun() {
             true if in_doubt || self.begun_twice || self.firm() < self.results.len() => DeliveryState::Uncertain,
             true => DeliveryState::Begun,

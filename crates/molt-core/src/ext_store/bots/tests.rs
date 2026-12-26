@@ -286,8 +286,8 @@ fn refused(part: u32) -> Step {
 /// Where the steps lead, in whatever order they come.
 fn state(steps: &[Step], now: u64) -> (DeliveryState, bool) {
     let reports: Vec<_> = steps.iter().enumerate().map(|(i, s)| by_machine(report(10 + u64::try_from(i).expect("few"), s.clone()))).collect();
-    let one = delivery(reports.iter(), None, Some(&sender()));
-    assert_eq!(one, delivery(reports.iter().rev(), None, Some(&sender())));
+    let one = delivery(reports.iter(), &[], Some(&sender()));
+    assert_eq!(one, delivery(reports.iter().rev(), &[], Some(&sender())));
     (one.state(100, now), one.contradicted)
 }
 
@@ -318,7 +318,7 @@ fn a_part_nobody_declared_settles_nothing() {
     assert_eq!(state(&[begun(2), accepted(0, "1"), accepted(2, "3")], 1), (S::Begun, true));
     assert_eq!(state(&[begun(1), accepted(0, "1"), uncertain(1)], 1), (S::Done, true));
     let reports = [begun(2), accepted(0, "1"), uncertain(1), Step::Cancelled].map(|s| by_machine(report(1, s)));
-    let d = delivery(reports.iter(), None, Some(&sender()));
+    let d = delivery(reports.iter(), &[], Some(&sender()));
     assert!(matches!(d.results[&1], PartResult::Uncertain { .. }) && d.state(9, 1).is_ended());
 }
 
@@ -342,7 +342,7 @@ fn a_contradiction_is_shown_and_undoes_no_yes() {
     ] {
         assert_eq!(state(&steps, 1), (is, true));
         let reports: Vec<_> = steps.iter().map(|s| by_machine(report(1, s.clone()))).collect();
-        assert!(matches!(&delivery(reports.iter(), None, Some(&sender())).results[&0], PartResult::Accepted { reference } if reference == "1"));
+        assert!(matches!(&delivery(reports.iter(), &[], Some(&sender())).results[&0], PartResult::Accepted { reference } if reference == "1"));
     }
 }
 
@@ -351,10 +351,10 @@ fn a_contradiction_is_shown_and_undoes_no_yes() {
 fn a_beginning_counts_once_a_majority_names_it() {
     let (one, two) = (by_machine(report(1, begun(2))), by_machine(report(2, begun(2))));
     let all = [&one, &two];
-    let d = delivery(all.into_iter(), None, None);
+    let d = delivery(all.into_iter(), &[], Some(&sender()));
     assert!(d.begun_twice && d.contradicted && d.state(9, 1) == DeliveryState::Uncertain);
     for r in all {
-        let d = delivery(all.into_iter(), Some(&report_name(r)), None);
+        let d = delivery(all.into_iter(), &[Some(&report_name(r))], None);
         assert_eq!((d.begun.clone(), d.begun_twice, d.contradicted), (Some((r.pk.clone(), r.said.at)), false, true));
         assert_eq!(d.state(9, 1), DeliveryState::Begun);
     }
@@ -371,8 +371,8 @@ fn an_end_told_by_a_former_machine_is_looked_at() {
     let now = h("a2");
     let of = |all: &[ByMachine<Report>], counts: Option<&ByMachine<Report>>| {
         let name = counts.map(report_name);
-        let d = delivery(all.iter(), name.as_deref(), Some(&now));
-        assert_eq!(d, delivery(all.iter().rev(), name.as_deref(), Some(&now)));
+        let d = delivery(all.iter(), &[name.as_deref()], Some(&now));
+        assert_eq!(d, delivery(all.iter().rev(), &[name.as_deref()], Some(&now)));
         d
     };
     for (end, is) in [(Step::Cancelled, S::Cancelled), (Step::CustomerLeft, S::CustomerLeft), (Step::Done, S::Done)] {
@@ -382,7 +382,7 @@ fn an_end_told_by_a_former_machine_is_looked_at() {
         // its own beginning, once a majority names it
         let (its, other, third) = (by("a1", begun(2)), by("a2", begun(2)), by("a3", begun(2)));
         let d = of(&[old.clone(), its.clone()], None);
-        assert_eq!(d.state(9, 9), S::Uncertain, "{end:?}");
+        assert_eq!((&d.begun, d.is_begun(), d.state(9, 1), d.state(9, 9)), (&None, false, S::Uncertain, S::Expired), "{end:?}");
         let d = of(&[old.clone(), its.clone()], Some(&its));
         assert_eq!((d.said_ended(), d.state(9, 1)), (None, is), "{end:?}");
         let d = of(&[old.clone(), other.clone()], Some(&other));
@@ -395,6 +395,42 @@ fn an_end_told_by_a_former_machine_is_looked_at() {
     }
     let d = of(&[by("a1", Step::Expired)], None);
     assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Waiting), "the clock says that");
+}
+
+/// A result such a machine told is a doubt until a majority names it, whoever
+/// began; the present one's word on the part settles it.
+#[test]
+fn a_result_told_by_a_former_machine_is_a_doubt_until_it_is_named() {
+    use DeliveryState as S;
+    let by = |pk: &str, step| ByMachine { pk: h(pk), ..by_machine(report(1, step)) };
+    let now = h("a2");
+    let of = |all: &[&ByMachine<Report>], named: &[Option<&ByMachine<Report>>]| {
+        let names: Vec<Option<String>> = named.iter().map(|r| r.map(report_name)).collect();
+        let names: Vec<Option<&str>> = names.iter().map(Option::as_deref).collect();
+        let d = delivery(all.iter().copied(), &names, Some(&now));
+        assert_eq!(d, delivery(all.iter().rev().copied(), &names, Some(&now)));
+        d
+    };
+    let (old, yes) = (by("a1", begun(1)), by("a1", accepted(0, "1")));
+    let (new, no) = (by("a2", begun(1)), by("a2", refused(0)));
+    for (all, named, begun, is) in [
+        (vec![&yes], vec![], false, S::Uncertain),
+        (vec![&old, &yes], vec![], false, S::Uncertain),
+        (vec![&old, &yes], vec![Some(&old)], true, S::Uncertain),
+        (vec![&old, &yes], vec![Some(&old), Some(&yes)], true, S::Done),
+        (vec![&new, &yes], vec![Some(&new)], true, S::Uncertain),
+        (vec![&new, &yes], vec![Some(&new), Some(&yes)], true, S::Done),
+        (vec![&new, &yes, &no], vec![Some(&new)], true, S::Done),
+    ] {
+        let d = of(&all, &named);
+        assert_eq!((d.is_begun(), d.state(9, 1)), (begun, is), "{all:?} {named:?}");
+        assert_eq!(d.contradicted, all.contains(&&no), "{all:?} {named:?}");
+        assert_eq!(matches!(d.results[&0], PartResult::Uncertain { .. }), is != S::Done);
+    }
+    assert_eq!(of(&[&yes], &[]).state(9, 9), S::Expired, "nothing began");
+    // its beginning beside one of the present machine is no second one
+    let d = of(&[&old, &new], &[]);
+    assert_eq!((d.begun.map(|b| b.0), d.begun_twice, d.contradicted), (Some(now.clone()), false, true));
 }
 
 #[test]

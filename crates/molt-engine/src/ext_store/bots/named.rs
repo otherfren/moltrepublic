@@ -20,7 +20,7 @@ use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
 
 use super::ground::Facts;
-use super::{drafts, hash_of, marks, reports, Bots};
+use super::{drafts, hash_of, is_agreed, marks, reports, Bots};
 use crate::ext_store::Open;
 use crate::State;
 
@@ -181,7 +181,8 @@ impl State {
         let is_decided = || self.decided_until(f, &recs, &name, &self.bots_proofs(f, &recs, &name, &e.life)).is_some();
         let is_open = old.is_some() || all.shut(draft, &f.me).is_none();
         if is_open && !new.lost && o.met && !o.is_fetching(id) && is_decided() {
-            new.choose(reports(&recs));
+            // of another machine only what a majority vouches for already
+            new.choose(reports(&recs).filter(|r| f.g.runs(r) || is_agreed(&recs, &f.seats, r)));
         }
         new.over = new.begun.is_some() && e.life.closed.is_some_and(|c| c.kind == ClosedKind::Sent);
         if old == Some(&new) || old.is_none() && new.begun.is_none() && new.results.is_empty() {

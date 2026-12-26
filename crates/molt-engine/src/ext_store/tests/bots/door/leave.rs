@@ -100,10 +100,10 @@ fn whoever_told_the_result_before_may_have_sent_the_next() {
     let next = t.decided(1, "more", &[]);
     t.gate();
     assert_eq!(two.report(t.st("b"), &next, begun(1)), Err(No::NotYourBot));
-    three.report(t.st("a"), &id, no(2)).expect("not there");
-    three.deliver(&mut t, "a", &id, 3).expect("at its end");
+    three.report(t.st("a"), &id, accepted(1)).expect("the operator found it");
+    three.deliver(&mut t, "a", &id, 3).expect("the last part");
     three.deliver(&mut t, "a", &next, 1).expect("the next one");
-    assert_eq!(three.sent, [(next, 0)]);
+    assert_eq!(three.sent, [(id, 2), (next, 0)]);
 }
 
 /// A branch comes and goes, and an older mark of the seat's own turns up

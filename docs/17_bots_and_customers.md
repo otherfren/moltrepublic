@@ -279,14 +279,19 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   a `begun` with more is malformed. The longest text, 64 KiB, makes 16 full Telegram messages. An earlier machine reports only what it
   began or went on with, under whatever key.
 - **Which result holds follows from the contents,** in whatever order they come: `accepted` over everything, a refusal over a doubt.
+- **What a former machine tells counts only where a majority of the seats names it.** From the block that replaces it on a seat names no `begun` and no result
+  of its anew, except one a majority names already; what was named before stays. A `begun` without a majority was no leave to send: it is
+  left out, and the present machine begins. A result without one is a doubt on its part, never the end of the delivery; on a reply that did not begin the
+  whole reply reads `uncertain`. Without a place in the group (a draft nobody decided, a block that went) its report counts only if a majority names
+  that or its `begun`.
 - **A delivery another machine went on with:** the first part without a result reads `uncertain`, `next` is empty and no text is handed out, until the
-  present machine reports what its operator found or the earlier one's report comes. Who may have sent it follows from what comes before
+  present machine reports what its operator found. The earlier one's late report is kept and leaves the doubt. Who may have sent it follows from what comes before
   it, as a majority names it: the machine that told that, `begun` or the result of the part before. If it is the present one, nothing is in doubt.
 - **An end told by a former machine** (`done`, `cancelled`, `customer_left`) ends the reply only where the `begun` a majority names is its own; its `expired` never
   counts. Where that `begun` is the present machine's, it changes nothing. Else the reply is `uncertain`: `next` is null, nothing is sent, `begun` is refused. The
   members read `said_ended` with the end it told. The present machine's operator ends it, or `until` does if it never began.
-- **Known limit:** whoever has a former machine's key and one seat can bring in a `begun` or an end on a reply decided before the
-  machine was replaced and not begun yet: it stays in doubt until a person ends it or `until` passes. Events and contacts a former machine signs still come in
+- **Known limit:** whoever has a former machine's key and one seat can bring in a result or an end on a reply decided before the machine was
+  replaced: a part, or a reply not begun yet, is in doubt until a person settles it or `until` passes. Nothing is closed or sent by that. Events and contacts a former machine signs still come in
   through one seat's `intake`.
 - **A new machine leaves the context secret as it is:** whoever ran the bot before can still compute the ids of its customers.
 - **One machine is one writer,** and fixes the parts on its disk before `begun`. Of two `begun` for one reply the one a majority names counts, see below.
@@ -394,7 +399,7 @@ API-key clients: no change.
 
 | Sequence | Result |
 |---|---|
-| Bridge and door lost right after `begun` was stored there | No majority, so nothing left. The new machine begins |
+| Bridge and door lost right after `begun` was stored there | No majority, so nothing left. The new machine begins, also where that `begun` turns up |
 | ... after the majority, before or after the first part | A seat the new door hears has the `begun`: the part is in doubt, not sent |
 | The new door has not heard of it yet | The new `begun` gets no majority: a shared seat named the first |
 | Lost after part 1 of 3 was accepted, only the door knows | Part 2 never got leave. Part 1 is in doubt, the operator settles it, part 2 goes once |

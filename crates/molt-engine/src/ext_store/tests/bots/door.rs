@@ -1069,7 +1069,7 @@ fn seats_that_can_never_agree_are_no_wait() {
     let stop = |reports: &[&BotRecord], marks: &[BotRecord], n: usize| {
         let recs: Vec<&BotRecord> = reports.iter().copied().chain(marks).collect();
         let seats = ABC[..n].iter().map(ToString::to_string).collect();
-        seats_stop(&recs, &seats, &delivery_by(&recs, &seats, None))
+        seats_stop(&recs, &seats, &delivery_by(&recs, &seats, Some(&b.machine.1)), Some(&b.machine.1))
     };
     let split = [mark("a", &[&one]), mark("b", &["another"])];
     assert_eq!(stop(&[&first], &split, 3), Some(Stop::Seats { have: 1, need: 2 }), "the third may");
@@ -1167,6 +1167,7 @@ fn a_displaced_machines_word_is_no_duplicate() {
         let id = t.decided(1, "hello", &[]);
         t.gate();
         assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+        t.live(3);
         let without = t.w.st("a").chain.blocks.clone();
         let machine = derive_identity_key(&[2; 32], "machine");
         let bot = t.bot();
@@ -1439,24 +1440,24 @@ fn taken_over(by_the_operator: bool) {
     assert!(matches!(v.results.get(&0), Some(PartResult::Uncertain { .. })));
     assert_eq!(new.deliver(&mut t, "a", &id, 2), Err(No::Stopped { stop: Stop::Uncertain }));
     assert!(new.sent.is_empty());
-    if by_the_operator {
-        assert_eq!(new.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
-    } else {
+    if !by_the_operator {
         assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
-        // the old one went on after that, for all anybody knows
-        assert_eq!(view(&new, &mut t, &id).stop, Some(Stop::Uncertain));
-        assert_eq!(new.report(t.st("a"), &id, Step::Refused { part: 1, reason: x("not there") }), Ok(ReportResult::Stored));
+        t.live(3);
+        // no seat names what it tells now, so it got no leave for the next part
+        assert_eq!(t.vouches("b", "b", &id).len(), 1);
+        let v = view(&new, &mut t, &id);
+        assert_eq!((v.stop, v.next), (Some(Stop::Uncertain), None));
+        assert!(matches!(v.results.get(&0), Some(PartResult::Uncertain { .. })));
     }
+    assert_eq!(new.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
     assert_eq!(old.report(t.st("a"), &next, begun(1)), Err(No::NotYourBot));
     assert_eq!(old.events(t.st("a"), vec![old.event(1, 1, 1, "x")]), Err(No::NoBridge));
     new.deliver(&mut t, "a", &id, 2).expect("the rest");
     new.deliver(&mut t, "a", &next, 1).expect("the next");
-    let sent = if by_the_operator { vec![(id.clone(), 1), (next, 0)] } else { vec![(next, 0)] };
-    assert_eq!(new.sent, sent);
+    assert_eq!(new.sent, [(id.clone(), 1), (next, 0)]);
     // a late word of the old one is still heard
-    let late = if by_the_operator { ReportResult::Stored } else { ReportResult::Contradicts };
-    let step = if by_the_operator { accepted(0) } else { accepted(1) };
-    assert_eq!(old.report(t.st("a"), &id, step), Ok(late));
+    let late = if by_the_operator { ReportResult::Stored } else { ReportResult::Duplicate };
+    assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(late));
 }
 
 /// The time to begin it passed: every seat closes it, the bridge or not.

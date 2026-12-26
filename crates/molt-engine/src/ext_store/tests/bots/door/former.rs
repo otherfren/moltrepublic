@@ -37,12 +37,11 @@ fn of_a_later_reply_it_says_nothing() {
         heard(&mut t, &r);
         assert!(ABC.into_iter().all(|name| reports_at(&mut t, name, &after) == 0));
     }
-    // of the one before it somebody has to hear
+    // of the one before it is kept, and had no leave to begin
     let r = said(&old, &before, t.w.now, begun(1));
     heard(&mut t, &r);
     assert!(ABC.into_iter().all(|name| reports_at(&mut t, name, &before) == 1));
-    new.report(t.st("a"), &before, Step::Refused { part: 0, reason: x("not there") }).expect("somebody looked");
-    t.live(3);
+    new.deliver(&mut t, "a", &before, 1).expect("the present one begins");
     new.deliver(&mut t, "a", &after, 1).expect("sent");
 }
 
@@ -236,4 +235,139 @@ fn a_key_that_runs_no_bot_learns_nothing_of_a_machine() {
     let new = t.takes_over();
     assert_eq!(forged(&old, t.st("a")), Err(No::NotYourBot));
     assert_eq!(forged(&new, t.st("a")), Err(No::Machine));
+}
+
+/// What it tells through a peer of a reply that was decided and not begun is
+/// named by no seat and ends nothing. Its beginning had no leave: the present
+/// machine begins. A result or an end is looked at.
+#[test]
+fn its_word_on_what_nobody_began_ends_nothing() {
+    let ends = [None, Some(Step::Cancelled), Some(accepted(0)), Some(Step::Refused { part: 0, reason: x("no") })];
+    for told in ends {
+        let (mut t, old) = Town::served();
+        let (id, next) = (t.decided(1, "hello", &[]), t.decided(1, "more", &[]));
+        let mut new = t.takes_over();
+        t.gate();
+        heard(&mut t, &said(&old, &id, T0, begun(1)));
+        if let Some(step) = &told {
+            heard(&mut t, &said(&old, &id, T0, step.clone()));
+        }
+        t.live(62);
+        for name in ABC {
+            assert_eq!(t.closed(name, &id), None, "{name}: {told:?}");
+            assert!(ABC.into_iter().all(|by| t.vouches(name, by, &id).is_empty()), "{name}: {told:?}");
+            let v = b_view(&new, &mut t, name, &id);
+            let is = if told.is_some() { DeliveryState::Uncertain } else { DeliveryState::Waiting };
+            assert_eq!((v.state, &v.begun, &v.parts, v.results.len()), (is, &None, &None, 0), "{name}: {told:?}");
+        }
+        if told.is_some() {
+            assert_eq!(new.report(t.st("a"), &id, begun(1)), Err(No::Stopped { stop: Stop::Uncertain }));
+            assert_eq!(new.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored), "a person looked");
+        } else {
+            new.deliver(&mut t, "a", &id, 1).expect("it begins");
+        }
+        t.live(3);
+        new.deliver(&mut t, "b", &next, 1).expect("the later one");
+        assert_eq!(new.sent.len(), if told.is_some() { 1 } else { 2 });
+    }
+}
+
+/// A result it tells of what the present machine began is a doubt, never the
+/// end of the delivery; the present one's word settles it.
+#[test]
+fn its_result_in_a_delivery_of_the_present_one_is_a_doubt() {
+    let (mut t, old) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    let new = t.takes_over();
+    t.gate();
+    new.report(t.st("a"), &id, begun(2)).expect("begun");
+    t.live(3);
+    for part in 0..2 {
+        heard(&mut t, &said(&old, &id, T0, accepted(part)));
+    }
+    t.live(62);
+    for name in ABC {
+        assert_eq!(t.closed(name, &id), None, "{name}");
+        let v = b_view(&new, &mut t, name, &id);
+        assert_eq!((v.state, v.stop, v.next), (DeliveryState::Uncertain, Some(Stop::Uncertain), None), "{name}");
+        assert!(v.results.len() == 2 && v.results.values().all(|r| matches!(r, PartResult::Uncertain { .. })), "{name}");
+        assert_eq!(t.vouches(name, name, &id).len(), 1, "{name}: the beginning alone");
+    }
+    for part in 0..2 {
+        assert_eq!(new.report(t.st("a"), &id, Step::Refused { part, reason: x("not there") }), Ok(ReportResult::Contradicts));
+    }
+    t.live(3);
+    for name in ABC {
+        let v = b_view(&new, &mut t, name, &id);
+        assert_eq!((v.state, v.contradicted), (DeliveryState::Done, true), "{name}");
+        assert!(v.results.values().all(|r| matches!(r, PartResult::Refused { .. })), "{name}");
+    }
+}
+
+/// A draft nobody decided has no delivery: what it tells of one counts for
+/// nothing, and the customer's replies go out.
+#[test]
+fn of_a_draft_nobody_decided_it_says_nothing() {
+    let (mut t, old) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    let card = t.propose(1, "not yet", &[]);
+    let draft = t.w.st("b").proposals[&card].payload["version"].as_str().expect("a version").to_string();
+    let mut new = t.takes_over();
+    t.gate();
+    for step in [begun(1), accepted(0), Step::Cancelled] {
+        heard(&mut t, &said(&old, &draft, T0, step));
+    }
+    t.live(62);
+    for name in ABC {
+        assert_eq!(new.action(t.st(name), &draft), Err(No::NotFound), "{name}");
+        assert_eq!(b_view_of(&mut t, name, &draft), Some(DeliveryState::Waiting), "{name}");
+    }
+    new.deliver(&mut t, "a", &id, 1).expect("nothing is before it");
+}
+
+/// A reply it began with leave and a branch took away stands as it was: a
+/// person looks at the part it may have sent.
+#[test]
+fn what_it_began_with_leave_is_in_doubt_without_its_block_too() {
+    let (mut t, mut old) = Town::served();
+    let without = t.w.st("a").chain.blocks.clone();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    old.mood = Mood::Silent;
+    old.deliver(&mut t, "a", &id, 2).expect("one part out");
+    t.live(5);
+    t.displace(&without);
+    let new = t.takes_over();
+    t.live(62);
+    for name in ABC {
+        let v = b_view(&new, &mut t, name, &id);
+        assert_eq!((v.state, v.stop, v.next), (DeliveryState::Uncertain, Some(Stop::Displaced), None), "{name}");
+        assert_eq!(v.begun.map(|b| b.machine), Some(old.machine.1.clone()), "{name}");
+    }
+    // what it tells of that is heard
+    assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    assert_eq!(old.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
+    t.live(3);
+    assert!(ABC.into_iter().all(|name| t.closed(name, &id) == Some(ClosedKind::Sent)));
+}
+
+/// A seat that hears of its beginning after the change names it once a
+/// majority does: the rest may go on without one of those.
+#[test]
+fn what_a_majority_names_the_others_name_too() {
+    let (mut t, old) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.up("ab");
+    old.report(t.st("a"), &id, begun(2)).expect("begun");
+    t.live(3);
+    t.up("abc");
+    let mut new = t.takes_over();
+    (0..2).for_each(|_| t.gate());
+    let first = t.vouches("c", "a", &id);
+    assert_eq!((first.len(), t.vouches("c", "c", &id)), (1, first.clone()));
+    t.up("bc");
+    new.report(t.st("b"), &id, Step::Refused { part: 0, reason: x("not there") }).expect("somebody looked");
+    new.deliver(&mut t, "b", &id, 2).expect("the rest");
+    assert_eq!(new.sent, [(id, 1)]);
 }

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::consulate::bots::{self, BotState, CustomerState};
 use molt_core::consulate::bridge::Report;
 use molt_core::consulate::Mode;
-use molt_core::ext_store::bots::{delivery, majority, report_name, step_of, BotRecord, ByMachine, Delivery, EventRecord, ReplyText};
+use molt_core::ext_store::bots::{delivery, majority, place_of, report_name, step_of, BotRecord, ByMachine, Delivery, EventRecord, ReplyText};
 use molt_core::ext_store::{sha256_hex, Book, Closed, ClosedKind, Intake, Mark};
 use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
@@ -294,7 +294,7 @@ enum Kind {
 }
 
 /// The records of a root the chain vouches for now.
-type Fitting<'a> = Vec<&'a BotRecord>;
+pub(in crate::ext_store) type Fitting<'a> = Vec<&'a BotRecord>;
 
 fn kind_of(recs: &[&BotRecord]) -> Option<Kind> {
     let kind = recs.iter().find_map(|r| match r {
@@ -344,8 +344,19 @@ pub(in crate::ext_store) fn delivery_of(recs: &[&BotRecord], f: &Facts) -> Deliv
 
 /// The same where `present` runs the bot.
 pub(in crate::ext_store) fn delivery_by(recs: &[&BotRecord], seats: &BTreeSet<String>, present: Option<&str>) -> Delivery {
-    let counts = agreed(recs, seats, 0);
-    delivery(reports(recs), counts.map(String::as_str), present)
+    let most = marks(recs).map(|m| m.released.len()).max().unwrap_or_default();
+    let named: Vec<Option<&str>> = (0..most).map(|place| agreed(recs, seats, place).map(String::as_str)).collect();
+    delivery(reports(recs), &named, present)
+}
+
+/// Whether a majority of `seats` names `r`, a beginning or a result.
+fn is_agreed(recs: &[&BotRecord], seats: &BTreeSet<String>, r: &ByMachine<Report>) -> bool {
+    let place = match step_of(&r.said.step) {
+        (1, _) => 0,
+        (2 | 3, part) => place_of(part),
+        _ => return false,
+    };
+    agreed(recs, seats, place).is_some_and(|name| *name == report_name(r))
 }
 
 /// The name most of the marks of `seats` have at `place`, and how many.

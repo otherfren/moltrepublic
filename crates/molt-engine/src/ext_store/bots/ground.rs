@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerSet, CustomerState, InviteSet, Reply};
-use molt_core::consulate::bridge::{context_id, customer_id, Contact, Report};
+use molt_core::consulate::bridge::{context_id, customer_id, Contact, Report, Step};
 use molt_core::consulate::{self, ConsulateOp, Effect, Limits, Mode};
 use molt_core::ext_store::bots::{BotRecord, ByMachine, ReplyText, Said};
 use molt_core::ext_store::{Closed, ClosedKind};
@@ -15,7 +15,7 @@ use molt_core::{ChainChange, ProposalState, SupersededKind, Surface};
 use serde_json::Value;
 
 use super::super::consulate::vouchers;
-use super::{hash_of, marks, Bots, Entry, Fitting, Proof};
+use super::{hash_of, is_agreed, marks, reports, Bots, Entry, Fitting, Proof};
 use crate::chain::finality::AppliedAt;
 use crate::ext_store::shelf::{Slot, StoreRecord};
 use crate::ext_store::{Open, Rules};
@@ -136,6 +136,11 @@ impl Ground {
         (place > at).then_some((*left, *reply))
     }
 
+    /// A former machine told it of a reply that has no place in the group.
+    fn needs_a_name(&self, m: &ByMachine<Report>) -> bool {
+        !self.runs(m) && !self.places.contains_key(&m.said.action)
+    }
+
     /// Any key the bot ever had counts.
     fn hears<T: Said>(&self, m: &ByMachine<T>) -> bool {
         self.bots.get(m.said.bot()).is_some_and(|(_, b)| b.had_machine(&m.pk))
@@ -159,6 +164,8 @@ pub(super) struct Beside {
     pub(super) secret: Option<Secret>,
     /// Its root has a contact, which tells whose customer it is about.
     pub(super) contact: bool,
+    /// A majority names it, or the beginning its machine told.
+    pub(super) named: bool,
 }
 
 /// The chain, the roster and the clock as one judgement needs them.
@@ -380,11 +387,18 @@ impl State {
     /// What `rec` is held against, in the root `held`.
     pub(super) fn bots_beside(&self, f: &Facts, o: &Open<Bots>, rec: &BotRecord, held: Option<&Entry>) -> Beside {
         match rec {
-            BotRecord::Contact(c) => Beside { secret: self.bots_secret(o, &c.said.bot), contact: false },
+            BotRecord::Contact(c) => Beside { secret: self.bots_secret(o, &c.said.bot), ..Beside::default() },
             BotRecord::Note(_) => {
                 let mut all = held.into_iter().flat_map(|e| e.records()).map(|h| &h.rec);
                 let contact = |r: &BotRecord| matches!(r, BotRecord::Contact(_)) && self.bots_fit(f, r, &self.bots_beside(f, o, r, None)) == Fit::Yes;
-                Beside { secret: None, contact: all.any(contact) }
+                Beside { contact: all.any(contact), ..Beside::default() }
+            }
+            BotRecord::Report(r) if f.g.needs_a_name(r) => {
+                let all: Vec<&BotRecord> = held.into_iter().flat_map(|e| e.records()).map(|h| &h.rec).collect();
+                let begun = |x: &ByMachine<Report>| x.pk == r.pk && matches!(x.said.step, Step::Begun { .. });
+                let its = reports(&all).filter(|x| begun(x)).chain([r]);
+                let named = its.into_iter().any(|x| is_agreed(&all, &f.seats, x));
+                Beside { named, ..Beside::default() }
             }
             _ => Beside::default(),
         }
@@ -432,7 +446,7 @@ impl State {
             BotRecord::Report(r) => match g.came_after(r) {
                 Some((left, reply)) if self.bots_fixed(f, left) && self.bots_fixed(f, reply) => Fit::Never("machine left"),
                 Some(_) => Fit::Wait,
-                None => Fit::Yes,
+                None => yes(beside.named || !g.needs_a_name(r)),
             },
             BotRecord::List(l) if g.has_ended(&l.bot) => Fit::Never("bot ended"),
             BotRecord::List(l) => yes(g.bots.contains_key(&l.bot)),
@@ -442,7 +456,7 @@ impl State {
 
     /// The records of a root that count now, and the places of those that
     /// never will again.
-    pub(super) fn bots_fitting<'a>(&self, f: &Facts, o: &Open<Bots>, e: &'a Entry) -> (Fitting<'a>, Vec<Slot>) {
+    pub(in crate::ext_store) fn bots_fitting<'a>(&self, f: &Facts, o: &Open<Bots>, e: &'a Entry) -> (Fitting<'a>, Vec<Slot>) {
         let (mut fitting, mut never) = (Vec::new(), Vec::new());
         for h in e.records() {
             match self.bots_fit(f, &h.rec, &self.bots_beside(f, o, &h.rec, Some(e))) {

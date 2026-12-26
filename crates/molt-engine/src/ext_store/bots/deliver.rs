@@ -3,7 +3,7 @@
 //! The way of a decided reply to the customer, as the DAO sees it: what the
 //! bridge may send now, and what it reports.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bots::{BotState, Closes};
 use molt_core::consulate::bridge::{Report, Step};
@@ -74,13 +74,17 @@ fn awaited<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, d: &Deliv
 
 /// Why the next part waits: too few seats name what comes before it, the
 /// beginning or the result of the part before, or this one did not get it yet.
-pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery) -> Option<Stop> {
+/// Where some name what a former machine told and others the word of the
+/// `present` one, a person looks: whoever is away may have given leave.
+pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery, present: Option<&str>) -> Option<Stop> {
     let need = majority(seats.len());
     // `None`: enough name one. Those that named another never name this one
     let stop = |place: usize, never: Stop| {
         let have = most_named(recs, seats, place).map_or(0, |(n, _)| n);
         let lost = seats.len() + have < need + named(recs, seats, place).count();
-        (have < need).then_some(if lost { never } else { Stop::Seats { have, need } })
+        let names: BTreeSet<&String> = named(recs, seats, place).collect();
+        let split = names.len() > 1 && reports(recs).any(|r| present != Some(&r.pk) && names.contains(&report_name(r)));
+        (have < need).then_some(if lost || split { never } else { Stop::Seats { have, need } })
     };
     if d.is_begun() {
         if let Some(why) = stop(0, Stop::Contradicts) {
@@ -131,7 +135,8 @@ impl State {
         let proofs = self.bots_proofs(f, &recs, version, &e.life);
         let (pid, until) = self.decided_until(f, &recs, version, &proofs).unzip();
         let delivery = delivery_of(&recs, f);
-        let mut seats = seats_stop(&recs, &f.seats, &delivery);
+        let present = f.g.machine(&draft.bot);
+        let mut seats = seats_stop(&recs, &f.seats, &delivery, present);
         let awaited = awaited(&recs, &f.seats, &delivery);
         let is_held = |name: &String| e.records().any(|h| matches!(&h.rec, BotRecord::Report(r) if report_name(r) == *name));
         if let Some((begins, _)) = awaited.filter(|(_, name)| is_held(name)) {
@@ -144,7 +149,6 @@ impl State {
             let told = |r: &&'a BotRecord| if let BotRecord::Report(r) = *r { steps.contains(&step_of(&r.said.step).0).then_some(r.pk.as_str()) } else { None };
             recs.iter().filter_map(told).collect()
         };
-        let present = f.g.machine(&draft.bot);
         let doubt = missing_of(&delivery).filter(|_| !comes).filter(|part| {
             let may = senders(&recs, &f.seats, *part);
             // nobody can tell who had leave where the seats never agree on what comes before
@@ -288,8 +292,9 @@ impl State {
             return Err(BridgeRefusal::Busy);
         }
         let told = a.delivery.results.values().any(|r| matches!(r, PartResult::Uncertain { .. }));
-        let next = a.missing().filter(|_| !told && a.doubt.is_none() && !a.delivery.begun_twice && a.delivery.said_ended().is_none());
-        let mut results = a.delivery.results;
+        let next = a.missing().filter(|_| !told && a.doubt.is_none() && !a.delivery.begun_twice && !a.delivery.is_said_only());
+        // what never began has no parts
+        let mut results = if a.delivery.is_begun() { a.delivery.results } else { BTreeMap::new() };
         if let Some(part) = a.doubt {
             results.insert(part, PartResult::Uncertain { reason: ExtText(String::new()) });
         }
@@ -392,11 +397,12 @@ impl State {
             matches!(r.step, Step::Accepted { .. } | Step::Refused { .. }) && report_content(r) != report_content(&m.said)
         };
         // a doubt that gets its answer is no contradiction
-        let in_doubt = a.delivery.said_ended().is_some();
+        let in_doubt = a.delivery.is_said_only();
         let contradicts = reports(&recs).map(|r| &r.said).any(|r| match &m.said.step {
             Step::Accepted { part, .. } | Step::Refused { part, .. } => result(r) && step_of(&r.step).1 == *part,
             Step::Uncertain { part, .. } => result(r) && step_of(&r.step).1 == *part,
-            Step::Begun { .. } => step_of(&r.step).0 == step.0,
+            // one of another machine without a majority is none
+            Step::Begun { .. } => step_of(&r.step).0 == step.0 && (a.delivery.begun.is_some() || a.delivery.unseen),
             _ => step.0 > 4 && step_of(&r.step).0 > 4 && !in_doubt,
         });
         match self.ext_put::<Bots>(vec![BotRecord::Report(m)]) {
@@ -443,7 +449,7 @@ impl State {
         if a.delivery.state(u64::MAX, f.now).is_ended() || self.outrun(o, f, &d.version, &d.customer) {
             return Some(Stop::Ended);
         }
-        if a.delivery.said_ended().is_some() {
+        if a.delivery.is_said_only() {
             return Some(Stop::Uncertain);
         }
         // its own beginning would end one before it that has none yet
