@@ -2162,7 +2162,7 @@ export component AppWindow inherits Window {
     // every other thing the targets hang on
     property <string> aims: WikiState.shown-ws + "|" + root.selected-channel + (root.selected-thread-closed ? "+" : "")
         + "|" + root.selected-decision.id + "|" + Board.selected + "|" + Board.viewing + "|" + Purse.workspace
-        + "|" + Consulate.item.id + "|" + Consulate.mode + "|" + Consulate.cmp-one.id + "|" + Consulate.cmp-two.id
+        + "|" + Consulate.item.id + "|" + Consulate.mode + "|" + Consulate.cmp-one.id + "|" + Consulate.cmp-two.id + "|" + Consulate.secret-label
         + "|" + Diplomacy.item.id + "|" + Diplomacy.answers + "|" + Diplomacy.dead-end + "|" + Diplomacy.empty-label + "|" + Diplomacy.talk
         + "|" + (Diplomacy.history ? "+" : "") + Diplomacy.history-peer + "|" + (Diplomacy.key-running ? "+" : "") + "|" + Diplomacy.mode
         + "|" + Diplomacy.partner.id + (Diplomacy.partner.draft ? "+" : "") + "|" + Diplomacy.own-print + "|" + Diplomacy.old-print
