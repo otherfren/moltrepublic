@@ -12,8 +12,6 @@
 
 mod admit;
 mod deliver;
-// B5 brings the calls to this one
-#[cfg_attr(not(test), allow(dead_code))]
 mod desk;
 mod door;
 mod files;
@@ -22,6 +20,7 @@ mod judge;
 mod place;
 mod release;
 mod sign;
+mod view;
 mod waits;
 
 use std::collections::BTreeSet;

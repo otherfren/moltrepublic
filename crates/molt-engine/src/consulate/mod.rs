@@ -3,12 +3,14 @@
 //! The Consulate's own commands (`docs_archive/consulate/consulate.md`): each opens an
 //! ordinary card; what a block does is `chain/consulate.rs`.
 
+use molt_core::chain::CONSULATE_BOTS_FEATURE;
 use molt_core::consulate::{
     key_of, settings_of, ConsulateOp, ConsulateRefusal, Limits, Mode, ModeValue, Settings, VoidReason, BYTES_MAX, BYTES_MIN,
 };
 use molt_core::{MoltError, Reply, Surface};
 use serde_json::Value;
 
+pub(crate) mod bots;
 pub(crate) mod client;
 pub(crate) mod files;
 pub(crate) mod keys;
@@ -58,6 +60,14 @@ impl crate::State {
             return Ok(());
         }
         Err(MoltError::FeatureDisabled(Surface::Consulate.as_str()))
+    }
+
+    fn require_bots(&self) -> Result<(), MoltError> {
+        self.require_consulate()?;
+        if self.bots_enabled() {
+            return Ok(());
+        }
+        Err(MoltError::FeatureDisabled(CONSULATE_BOTS_FEATURE))
     }
 
     /// [`molt_core::Command::ConsulateSettings`].

@@ -422,7 +422,7 @@ pub struct CustomerRow {
 }
 
 /// Why nothing more of a reply may be sent now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
 pub enum Stop {
     /// Its block may still be displaced.

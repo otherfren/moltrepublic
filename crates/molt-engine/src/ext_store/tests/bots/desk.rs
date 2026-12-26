@@ -1,0 +1,248 @@
+//! The members' commands on bots and customers, as the window and a seat's
+//! key give them.
+
+use molt_core::consulate::bots::{invite_fate, InviteFate};
+use molt_core::consulate::desk::{Answers, BotsView, CustomerView, CustomersView};
+use molt_core::consulate::door::{AdmissionState as A, EventResult as E};
+use molt_core::consulate::VoidReason;
+use molt_core::ext_store::bots::DeliveryState;
+use molt_core::{Command, MoltError, Reply as Told};
+
+use super::*;
+use crate::check::Caller;
+
+type Got = Result<Told, MoltError>;
+
+impl Town {
+    fn ask(&mut self, name: &str, by: Caller, cmd: Command) -> Got {
+        self.meet();
+        self.w.st(name).ask(by, cmd)
+    }
+
+    /// Puts it up at a and lets c sign.
+    fn voted(&mut self, cmd: Command) {
+        let Ok(Told::Proposed { id, .. }) = self.ask("a", Caller::Seat, cmd) else { panic!("a card") };
+        self.live(2);
+        self.ask("c", Caller::Seat, Command::Approve { proposal: id, note: None }).expect("signs");
+        self.live(2);
+        self.w.finalize();
+        self.run(2);
+    }
+
+    fn bots(&mut self, name: &str) -> BotsView {
+        let Ok(Told::ConsulateBots(v)) = self.ask(name, Caller::Seat, Command::ConsulateBots) else { panic!("the bots") };
+        *v
+    }
+
+    fn customer(&mut self, by: Caller, n: u64) -> CustomerView {
+        let ask = Command::ConsulateCustomer { customer: person(n) };
+        let Ok(Told::ConsulateCustomer(v)) = self.ask("a", by, ask) else { panic!("a customer") };
+        *v
+    }
+
+    fn machine_of(&self) -> Machine {
+        Machine { key: self.w.key.id().to_string(), pk: self.machine.1.clone() }
+    }
+}
+
+fn no(got: &Got) -> Why {
+    match got {
+        Err(MoltError::Consulate(why)) => why.clone(),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn edit(bot: &str) -> (String, Option<String>, Option<BotState>, Option<Machine>) {
+    (bot.to_string(), None, None, None)
+}
+
+fn change((bot, name, state, machine): (String, Option<String>, Option<BotState>, Option<Machine>)) -> Command {
+    Command::ConsulateBotEdit { bot, name, state, machine }
+}
+
+/// A bot voted in works at once: every seat holds its secret, and its bridge
+/// is told of it. It is paused, renamed, given to another bridge and ended by
+/// votes.
+#[test]
+fn a_bot_is_set_up_by_one_vote() {
+    let (mut t, _) = Town::served();
+    let machine = Some(t.machine_of());
+    let made = Command::ConsulateBotCreate { provider: "telegram".into(), account: "2002".into(), name: " Two ".into(), machine };
+    t.voted(made.clone());
+    for name in ABC {
+        let v = t.bots(name);
+        let two = v.bots.iter().find(|b| b.account == "2002").expect("applied");
+        assert_eq!((two.name.as_str(), two.state, two.has_secret, two.rests), ("Two", BotState::On, true, false), "{name}");
+    }
+    let bot = t.bots("a").bots.into_iter().find(|b| b.account == "2002").expect("it").bot;
+    let key = t.w.key.id().to_string();
+    let told = t.st("b").bridge_bots(&key).expect("told").bots;
+    assert!(told.iter().find(|b| b.bot == bot).expect("both").secret.is_some());
+    assert_eq!(no(&t.ask("a", Caller::Seat, made)), Why::Void(VoidReason::AccountTaken));
+
+    assert_eq!(no(&t.ask("a", Caller::Seat, change(edit(&bot)))), Why::NoChange);
+    t.voted(change((bot.clone(), Some("Three".into()), Some(BotState::Paused), None)));
+    let other = Machine { pk: derive_identity_key(&[2; 32], "machine").1, ..t.machine_of() };
+    t.voted(change((bot.clone(), None, Some(BotState::On), Some(other.clone()))));
+    let now = t.bots("c").bots.into_iter().find(|b| b.bot == bot).expect("it");
+    assert_eq!((now.name.as_str(), now.state, now.machine), ("Three", BotState::On, Some(other)));
+    t.voted(change((bot.clone(), None, Some(BotState::Ended), None)));
+    assert_eq!(no(&t.ask("a", Caller::Seat, change(edit(&bot)))), Why::Void(VoidReason::BotEnded));
+}
+
+/// The code of an invitation is shown once, at the seat that proposed it,
+/// after the vote; it lets its customer in. One voted down is erased.
+#[test]
+fn an_invitation_shows_its_code_once() {
+    let (mut t, b) = Town::served();
+    let ask = || Command::ConsulateInviteCreate { bot: BOT.into(), valid_secs: None, second_vote: false, limits: CustomerLimits::default() };
+    let Ok(Told::Proposed { id, .. }) = t.ask("a", Caller::Seat, ask()) else { panic!("a card") };
+    let p = t.w.st("a").proposals[&id.0].payload.clone();
+    let invite = p["invite"].as_str().expect("its id").to_string();
+    let reveal = Command::ConsulateInviteReveal { invite: invite.clone() };
+    assert_eq!(no(&t.ask("a", Caller::Seat, reveal.clone())), Why::VoteOpen);
+    t.live(2);
+    t.ask("c", Caller::Seat, Command::Approve { proposal: id, note: None }).expect("signs");
+    t.live(2);
+    t.w.finalize();
+    t.run(2);
+    assert_eq!(no(&t.ask("b", Caller::Seat, reveal.clone())), Why::NoCode, "another seat has none");
+    assert!(t.bots("a").invites.iter().any(|i| i.invite == invite && i.to_reveal));
+    let Ok(Told::ConsulateInvite { bot, secret }) = t.ask("a", Caller::Seat, reveal.clone()) else { panic!("the code") };
+    assert_eq!((bot.as_str(), secret.0.len()), (BOT, 64));
+    assert_eq!(no(&t.ask("a", Caller::Seat, reveal)), Why::NoCode);
+    assert!(t.bots("a").invites.iter().any(|i| i.invite == invite && !i.to_reveal));
+
+    let r = Redemption { bot: BOT.into(), op: "0a".repeat(32), invite: invite.clone(), code: secret, context: x("7"), gen: 1 };
+    assert_eq!(b.redeem(t.st("b"), r.clone()), Ok(A::Pending));
+    t.live(5);
+    t.w.finalize();
+    t.run(2);
+    assert_eq!(b.redeem(t.st("b"), r), Ok(A::Admitted { generation: 1 }));
+
+    let Ok(Told::Proposed { id, .. }) = t.ask("a", Caller::Seat, ask()) else { panic!("a card") };
+    let invite = t.w.st("a").proposals[&id.0].payload["invite"].as_str().expect("its id").to_string();
+    t.ask("a", Caller::Seat, Command::Withdraw { proposal: id, note: None }).expect("taken back");
+    assert_eq!(no(&t.ask("a", Caller::Seat, Command::ConsulateInviteReveal { invite })), Why::NoCode);
+    t.invite_by(9, t.w.now + 1_000, false);
+    t.voted(Command::ConsulateInviteEnd { invite: invite_of(9) });
+    let group = &t.w.st("c").chain.consulate.group;
+    assert_eq!(invite_fate(group, &invite_of(9)), InviteFate::Ended);
+}
+
+/// Block, return and end are votes, a hold is one member's at once.
+#[test]
+fn a_customer_is_held_blocked_and_ended() {
+    let (mut t, _) = Town::served();
+    let set = |state| Command::ConsulateCustomerSet { customer: person(1), state: Some(state), limits: None };
+    let hold = |secs| Command::ConsulateHold { customer: person(1), secs };
+    t.ask("a", Caller::Seat, hold(600)).expect("held");
+    let until = t.customer(Caller::Seat, 1).row.held_until;
+    assert_eq!(until, Some(t.w.now + 600));
+    t.ask("a", Caller::Seat, hold(0)).expect("ended");
+    assert_eq!(t.customer(Caller::Seat, 1).row.held_until, None);
+
+    assert_eq!(no(&t.ask("a", Caller::Seat, set(CustomerState::Active))), Why::NoChange);
+    t.voted(set(CustomerState::Blocked));
+    assert_eq!((t.set(1).state, t.set(1).gen), (CustomerState::Blocked, 1));
+    t.voted(set(CustomerState::Active));
+    assert_eq!((t.set(1).state, t.set(1).gen), (CustomerState::Active, 2));
+    let limits = CustomerLimits { open: Some(9), ..CustomerLimits::default() };
+    t.voted(Command::ConsulateCustomerSet { customer: person(1), state: None, limits: Some(limits) });
+    assert_eq!(t.set(1).limits, limits);
+    t.voted(set(CustomerState::Ended));
+    assert_eq!(no(&t.ask("a", Caller::Seat, set(CustomerState::Active))), Why::Void(VoidReason::CustomerEnded));
+}
+
+/// A customer's message is read, answered by a vote and followed to its end;
+/// another is discarded. The chat itself is named to no member.
+#[test]
+fn a_customer_is_answered() {
+    let (mut t, mut b) = Town::served();
+    let at_ms = t.w.now * 1_000;
+    let c = Contact {
+        bot: BOT.into(),
+        customer: person(1),
+        context: x("1"),
+        at_ms,
+        reachable: true,
+        name: x("Ann Example"),
+        username: Some(x("ann_example")),
+    };
+    b.contact(t.st("a"), c).expect("kept");
+    let (one, two) = (b.event(1, 1, 1, "a question"), b.event(1, 1, 2, "never mind"));
+    assert_eq!(b.events(t.st("a"), vec![one.clone(), two.clone()]), Ok(vec![E::Stored, E::Stored]));
+    t.live(3);
+    t.w.st("a").session.settings.consulate_check = false;
+    let v = t.customer(Caller::Seat, 1);
+    let names = v.row.external.as_ref().expect("read");
+    assert_eq!((names.name.as_deref(), names.username.as_deref(), names.untrusted), (Some("Ann Example"), Some("ann_example"), true));
+    assert_eq!((v.row.open, v.row.reachable, v.row.withheld), (2, Some(true), false));
+    let texts: Vec<_> = v.events.iter().map(|e| e.contents[0].external.as_ref().and_then(|x| x.text.clone())).collect();
+    assert_eq!(texts, [Some("a question".to_string()), Some("never mind".to_string())]);
+    let json = serde_json::to_string(&v).expect("json");
+    assert!(!json.contains(&chat(1)) && !json.contains("\"context\""), "{json}");
+    assert!(!format!("{v:?}").contains("Ann"), "a log line names nobody");
+
+    let closes = vec![Answers { event: one.id(), digest: None }];
+    t.voted(Command::ConsulateReply { customer: person(1), closes, text: "an answer".into(), valid_secs: None });
+    t.voted(Command::ConsulateDiscard { request: two.id() });
+    let v = t.customer(Caller::Seat, 1);
+    assert_eq!((v.row.open, v.events.iter().any(|e| e.open)), (0, false));
+    let r = &v.replies[0];
+    assert_eq!((r.text.as_deref(), r.decided, r.state, r.stop), (Some("an answer"), true, DeliveryState::Waiting, None));
+    let id = r.reply.clone();
+    b.deliver(&mut t, "a", &id, 1).expect("sent");
+    assert_eq!(t.customer(Caller::Seat, 1).replies[0].state, DeliveryState::Done);
+}
+
+/// While the check is on, no key reads what a customer wrote, calls themselves
+/// or was answered; the window does.
+#[test]
+fn a_seats_key_reads_no_unchecked_text() {
+    let (mut t, b) = Town::served();
+    let c = Contact {
+        bot: BOT.into(),
+        customer: person(1),
+        context: x("1"),
+        at_ms: t.w.now * 1_000,
+        reachable: true,
+        name: x("SENTINEL"),
+        username: None,
+    };
+    b.contact(t.st("a"), c).expect("kept");
+    let one = b.event(1, 1, 1, "SENTINEL");
+    b.events(t.st("a"), vec![one.clone()]).expect("taken");
+    t.live(2);
+    let closes = vec![Answers { event: one.id(), digest: None }];
+    for closes in [closes, vec![]] {
+        t.voted(Command::ConsulateReply { customer: person(1), closes, text: "on SENTINEL".into(), valid_secs: None });
+    }
+    t.w.st("a").session.settings.consulate_check = true;
+    for by in [Caller::Seat, Caller::Internal] {
+        let v = t.customer(by, 1);
+        assert!(v.row.withheld && v.events[0].withheld && v.replies.iter().all(|r| r.withheld));
+        let Ok(Told::ConsulateCustomers(rows)) = t.ask("a", by, Command::ConsulateCustomers { bot: None, after: None }) else { panic!("rows") };
+        let rows: CustomersView = *rows;
+        let json = format!("{}{}", serde_json::to_string(&v).expect("json"), serde_json::to_string(&rows).expect("json"));
+        assert!(!json.contains("SENTINEL"), "{json}");
+    }
+    let json = serde_json::to_string(&t.customer(Caller::Window, 1)).expect("json");
+    assert_eq!(json.matches("SENTINEL").count(), 4, "{json}");
+}
+
+/// Without the feature the commands say so.
+#[test]
+fn a_dao_without_bots_refuses_the_commands() {
+    let mut w = World::new(&ABC);
+    for cmd in [
+        Command::ConsulateBots,
+        Command::ConsulateCustomers { bot: None, after: None },
+        Command::ConsulateBotCreate { provider: "telegram".into(), account: "1".into(), name: "a".into(), machine: None },
+        Command::ConsulateHold { customer: person(1), secs: 1 },
+        Command::ConsulateInviteReveal { invite: invite_of(1) },
+    ] {
+        let got = w.st("a").ask(Caller::Seat, cmd);
+        assert!(matches!(got, Err(MoltError::FeatureDisabled(CONSULATE_BOTS_FEATURE))), "{got:?}");
+    }
+}

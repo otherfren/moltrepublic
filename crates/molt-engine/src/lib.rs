@@ -3574,6 +3574,23 @@ impl State {
             Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
             Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),
             Command::ConsulateSend { key, about, text, json } => self.cmd_consulate_send(key, about, text, json),
+            Command::ConsulateBots => self.cmd_consulate_bots(),
+            Command::ConsulateBotCreate { provider, account, name, machine } => {
+                self.cmd_consulate_bot_create(&provider, &account, &name, machine)
+            }
+            Command::ConsulateBotEdit { bot, name, state, machine } => self.cmd_consulate_bot_edit(&bot, name, state, machine),
+            Command::ConsulateInviteCreate { bot, valid_secs, second_vote, limits } => {
+                self.cmd_consulate_invite_create(&bot, valid_secs, second_vote, limits)
+            }
+            Command::ConsulateInviteReveal { invite } => self.cmd_consulate_invite_reveal(&invite),
+            Command::ConsulateInviteEnd { invite } => self.cmd_consulate_invite_end(&invite),
+            Command::ConsulateCustomers { bot, after } => self.cmd_consulate_customers(bot.as_deref(), after.as_deref()),
+            Command::ConsulateCustomer { customer } => self.cmd_consulate_customer(&customer),
+            Command::ConsulateCustomerSet { customer, state, limits } => self.cmd_consulate_customer_set(&customer, state, limits),
+            Command::ConsulateHold { customer, secs } => self.cmd_consulate_hold(&customer, secs),
+            Command::ConsulateReply { customer, closes, text, valid_secs } => {
+                self.cmd_consulate_reply(&customer, &closes, &text, valid_secs)
+            }
             Command::ConsulateExternal(call) => self.cmd_consulate_external(&call),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
@@ -3917,6 +3934,13 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateAnswer { .. }
                 | Command::ConsulateDiscard { .. }
                 | Command::ConsulateSend { .. }
+                | Command::ConsulateBotCreate { .. }
+                | Command::ConsulateBotEdit { .. }
+                | Command::ConsulateInviteCreate { .. }
+                | Command::ConsulateInviteEnd { .. }
+                | Command::ConsulateCustomerSet { .. }
+                | Command::ConsulateHold { .. }
+                | Command::ConsulateReply { .. }
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

@@ -6843,6 +6843,106 @@ pub enum Command {
         #[serde(default)]
         json: Option<String>,
     },
+    /// The bots and the open invitations (`docs/17_bots_and_customers.md`).
+    ConsulateBots,
+    /// Propose a bot. Its context secret is drawn here and given to the
+    /// members with the card.
+    ConsulateBotCreate {
+        /// The messenger.
+        provider: String,
+        /// Its account there.
+        account: String,
+        /// What the members call it.
+        name: String,
+        /// The bridge that runs it; can follow later.
+        #[serde(default)]
+        machine: Option<consulate::bots::Machine>,
+    },
+    /// Propose another name, state or bridge for a bot; absent = unchanged.
+    ConsulateBotEdit {
+        /// The bot.
+        bot: String,
+        /// The new name.
+        #[serde(default)]
+        name: Option<String>,
+        /// The new state; `ended` is for good.
+        #[serde(default)]
+        state: Option<consulate::bots::BotState>,
+        /// The bridge that runs it from then on.
+        #[serde(default)]
+        machine: Option<consulate::bots::Machine>,
+    },
+    /// Propose an invitation; its code waits on this seat until the vote
+    /// passed ([`Command::ConsulateInviteReveal`]).
+    ConsulateInviteCreate {
+        /// The bot it is for.
+        bot: String,
+        /// How long it lets somebody in; absent = seven days.
+        #[serde(default)]
+        valid_secs: Option<u32>,
+        /// Whether the admission takes a vote of its own.
+        #[serde(default)]
+        second_vote: bool,
+        /// What the customer gets.
+        #[serde(default)]
+        limits: consulate::bots::CustomerLimits,
+    },
+    /// Show an invitation's code, once, on the seat that proposed it.
+    ConsulateInviteReveal {
+        /// The invitation.
+        invite: String,
+    },
+    /// Propose ending an open invitation.
+    ConsulateInviteEnd {
+        /// The invitation.
+        invite: String,
+    },
+    /// The customers of the bots, one page.
+    ConsulateCustomers {
+        /// Of one bot only.
+        #[serde(default)]
+        bot: Option<String>,
+        /// The last one of the page before.
+        #[serde(default)]
+        after: Option<String>,
+    },
+    /// One customer with their messages and the replies.
+    ConsulateCustomer {
+        /// The customer.
+        customer: String,
+    },
+    /// Propose another state or other limits for a customer; absent =
+    /// unchanged. Whoever ended comes back by an invitation alone.
+    ConsulateCustomerSet {
+        /// The customer.
+        customer: String,
+        /// The new state.
+        #[serde(default)]
+        state: Option<consulate::bots::CustomerState>,
+        /// The new limits, all of them.
+        #[serde(default)]
+        limits: Option<consulate::bots::CustomerLimits>,
+    },
+    /// Hold a customer at once, without a vote, three days at most.
+    ConsulateHold {
+        /// The customer.
+        customer: String,
+        /// For how long; 0 ends this seat's hold.
+        secs: u32,
+    },
+    /// Store a reply to a customer and propose it.
+    ConsulateReply {
+        /// The customer.
+        customer: String,
+        /// The messages it closes; none is a message of the DAO's own.
+        #[serde(default)]
+        closes: Vec<consulate::desk::Answers>,
+        /// The text.
+        text: String,
+        /// How long it may wait to be begun; absent = seven days.
+        #[serde(default)]
+        valid_secs: Option<u32>,
+    },
     /// A client's call. The external listener's only door, and never a
     /// member tool: a member could act as a client.
     ConsulateExternal(consulate::client::ExternalCall),
@@ -8588,6 +8688,19 @@ pub enum Reply {
     ConsulateList(Box<consulate::view::ListView>),
     /// One of them ([`Command::ConsulateRead`]).
     ConsulateItem(Box<consulate::view::ItemView>),
+    /// The bots and invitations ([`Command::ConsulateBots`]).
+    ConsulateBots(Box<consulate::desk::BotsView>),
+    /// Their customers ([`Command::ConsulateCustomers`]).
+    ConsulateCustomers(Box<consulate::desk::CustomersView>),
+    /// One of them ([`Command::ConsulateCustomer`]).
+    ConsulateCustomer(Box<consulate::desk::CustomerView>),
+    /// An invitation's code, erased here before this answer left.
+    ConsulateInvite {
+        /// The bot it is for.
+        bot: String,
+        /// The code the customer sends to the bot.
+        secret: consulate::KeyText,
+    },
     /// A text to check, nothing more once none is left
     /// ([`Command::CheckNext`]).
     CheckItem {

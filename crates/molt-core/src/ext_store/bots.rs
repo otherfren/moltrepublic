@@ -617,7 +617,7 @@ pub fn step_of(step: &Step) -> (u8, u32) {
 }
 
 /// What the messenger did with a part.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum PartResult {
     /// It took it, under this id.
@@ -638,7 +638,7 @@ pub enum PartResult {
 }
 
 /// Where a delivery stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryState {
     /// Not begun.

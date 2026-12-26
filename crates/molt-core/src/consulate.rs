@@ -11,6 +11,7 @@ use crate::ext_store::ClosedKind;
 pub mod bots;
 pub mod bridge;
 pub mod client;
+pub mod desk;
 pub mod door;
 pub mod export;
 pub mod view;
@@ -386,6 +387,9 @@ pub enum ConsulateRefusal {
     /// No unshown secret of that key on this seat.
     #[error("no secret here - renew the key")]
     NoSecret,
+    /// No unshown code of that invitation on this seat.
+    #[error("no code here - make a new invitation")]
+    NoCode,
     /// The sealed secrets can be neither read nor written.
     #[error("keys file unavailable")]
     KeysFile,

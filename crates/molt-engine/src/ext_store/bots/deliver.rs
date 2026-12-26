@@ -22,14 +22,14 @@ use crate::ext_store::{NotPut, Open};
 use crate::State;
 
 /// A reply with what is known of its delivery.
-struct Act<'a> {
-    draft: &'a ReplyText,
+pub(super) struct Act<'a> {
+    pub(super) draft: &'a ReplyText,
     /// The name of its record with the whole text.
-    hash: Hash,
-    delivery: Delivery,
-    state: DeliveryState,
+    pub(super) hash: Hash,
+    pub(super) delivery: Delivery,
+    pub(super) state: DeliveryState,
     /// Until when it may be begun; `None`: no block decides it.
-    until: Option<u64>,
+    pub(super) until: Option<u64>,
     /// Its block may be acted on.
     out: bool,
     /// The machines that told a `begun`.
@@ -38,7 +38,7 @@ struct Act<'a> {
     seats: Option<Stop>,
     /// The part another machine than the present one may have sent without
     /// anybody hearing of it.
-    doubt: Option<u32>,
+    pub(super) doubt: Option<u32>,
     /// An end outside its delivery: the end of its bot, or an `off` before it
     /// began.
     closed: bool,
@@ -82,7 +82,7 @@ pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<Str
 }
 
 impl State {
-    fn act<'a>(&self, o: &'a Open<Bots>, f: &Facts, version: &str) -> Option<Act<'a>> {
+    pub(super) fn act<'a>(&self, o: &'a Open<Bots>, f: &Facts, version: &str) -> Option<Act<'a>> {
         let e = o.shelf.root(&hash_of(version))?;
         let (recs, _) = self.bots_fitting(f, o, e);
         let draft = *recs.iter().find(|r| matches!(r, BotRecord::Reply(_)))?;
@@ -154,7 +154,7 @@ impl State {
     }
 
     /// Why nothing more of it may be sent now.
-    fn act_stops(&self, o: &Open<Bots>, f: &Facts, a: &Act) -> Option<Stop> {
+    pub(super) fn act_stops(&self, o: &Open<Bots>, f: &Facts, a: &Act) -> Option<Stop> {
         let d = a.draft;
         if a.is_ended() {
             return Some(Stop::Ended);

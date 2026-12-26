@@ -160,6 +160,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("answers with ids or an acknowledgement", &[
         "approve", "approve_branch", "backup_fetch", "backup_now", "board_mark", "board_task_chat", "cancel_download", "chat_send", "choose_branch",
         "clear_notice", "close_workspace", "confirm_seed_backup", "consulate_answer", "consulate_discard", "consulate_key_create", "consulate_key_edit",
+        "consulate_bot_create", "consulate_bot_edit", "consulate_customer_set", "consulate_hold", "consulate_invite_create", "consulate_invite_end", "consulate_reply",
         "consulate_key_renew", "consulate_key_revoke", "consulate_mode", "consulate_send", "consulate_settings", "create_cancel", "create_finish",
         "create_propose", "create_start", "decline", "decrypt_workspace", "delete_chat", "delete_workspace", "encrypt_workspace", "evidence_adopt",
         "evidence_dismiss", "evidence_offer", "join_cancel", "join_confirm_charter", "join_decline_charter", "join_finish", "join_start",
@@ -172,9 +173,12 @@ const OTHERS: &[(&str, &[&str])] = &[
         "wallet_init", "wallet_retry", "wiki_draft_save", "wiki_edit", "withdraw", "board_draft_save", "board_propose", "vault_grant", "vault_reseal", "vault_seal",
     ]),
     ("answers with this seat's own secret or a probe's result", &[
-        "consulate_key_reveal", "net_list_backups", "net_reset_tor", "net_test_s3", "net_test_tor", "reveal_seed",
+        "consulate_invite_reveal", "consulate_key_reveal", "net_list_backups", "net_reset_tor", "net_test_s3", "net_test_tor", "reveal_seed",
     ]),
     ("shows what members deposited, not what a client sent", &["board_draft_load", "board_preview", "board_view", "vault_read"]),
+    ("shows a bot's customers, and this DAO has no bot; `a_seats_key_reads_no_unchecked_text` in the engine asks them", &[
+        "consulate_bots", "consulate_customer", "consulate_customers",
+    ]),
     ("ships with the node", &["wake_skill", "wiki_models"]),
     ("shows a partner DAO's text, not a client's; not checked yet", &[
         "diplomacy_cancel", "diplomacy_contact_propose", "diplomacy_contacts", "diplomacy_key_init", "diplomacy_key_restart", "diplomacy_limit",

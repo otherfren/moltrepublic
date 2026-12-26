@@ -256,7 +256,7 @@ printf '{"mcpServers":{"moltrepublic":{"type":"http","url":"%s","headers":{"Auth
   "$MCP_URL" "$KEY" > "$MCP_CFG"
 unset KEY
 
-READ_TOOLS=(consulate_keys consulate_list consulate_read consulate_thread diplomacy_contacts diplomacy_list diplomacy_read read_actions wake_skill read_state read_members status list_proposals read_proposal
+READ_TOOLS=(consulate_bots consulate_customers consulate_customer consulate_keys consulate_list consulate_read consulate_thread diplomacy_contacts diplomacy_list diplomacy_read read_actions wake_skill read_state read_members status list_proposals read_proposal
             board_view board_task_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes wiki_read wiki_read_many wiki_models wiki_draft_load board_draft_load
             read_session read_chain read_mirror read_mcp_log read_uploads resolve_upload read_ui_state read_log
@@ -269,6 +269,8 @@ WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close threa
              consulate_key_create consulate_key_edit consulate_key_renew consulate_key_revoke
              consulate_key_reveal consulate_settings consulate_mode
              consulate_answer consulate_discard consulate_send check_release check_again
+             consulate_bot_create consulate_bot_edit consulate_invite_create consulate_invite_reveal
+             consulate_invite_end consulate_customer_set consulate_hold consulate_reply
              diplomacy_key_init diplomacy_profile diplomacy_mode diplomacy_link_create
              diplomacy_link_import diplomacy_contact_propose diplomacy_message diplomacy_cancel
              diplomacy_limit diplomacy_separate diplomacy_purge diplomacy_key_restart

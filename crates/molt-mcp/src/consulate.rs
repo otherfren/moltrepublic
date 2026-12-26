@@ -33,7 +33,7 @@ fn limits(what: &str, required: bool) -> Value {
 }
 
 /// An optional typed argument; a malformed one is refused at the call.
-fn opt<T>(args: &Value, name: &str, read: fn(Value) -> serde_json::Result<T>) -> Result<Option<T>, String> {
+pub(crate) fn opt<T>(args: &Value, name: &str, read: fn(Value) -> serde_json::Result<T>) -> Result<Option<T>, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         // serde's text can quote the value

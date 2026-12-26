@@ -344,6 +344,7 @@ impl Town {
 
 mod bridge;
 mod calls;
+mod desk;
 mod door;
 mod ends;
 mod examples;

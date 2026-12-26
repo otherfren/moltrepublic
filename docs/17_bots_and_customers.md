@@ -221,7 +221,7 @@ clients keep their share.
 | `GET /v1/bridge/actions`, `/{id}` | `bridge_actions(key, bot, after)`, `bridge_action(key, id)` |
 | `POST /v1/bridge/receipts` | `bridge_report(key, report)` |
 
-**For B5:** `bots_hold(customer, secs)` (`None` ends it), `bots_answer(customer, events, text, until)`, `bots_put_list(bot, file)`.
+**For the import (C2):** `bots_put_list(bot, file)`, without a command so far.
 The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
 
 - **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
@@ -229,11 +229,11 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   names the budgets. `next` of a list is the `after` of the page that follows, `null` on the last. Counted: a look at one action and a receipt count under `checks_per_min`, the rest under the key's `polls_per_min`.
 - **The listener** (`crates/molt-mcp/src/external/bridge.rs`) knows the paths and body sizes, the engine everything else. A bridge's key opens
   these calls, `POST /v1/files` and `capabilities`, whose `bridge_protocols` names `molt-bridge-v1`; any other reads `forbidden`. While the DAO rests the calls are answered too, uploads are not.
-- **Files:** an upload names no bot, so it counts against the machine of the key's first bot, as the event that names it counts against the machine that
-  signed it. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
+- **Files:** an upload names no bot, so it counts against its API key, and the event that names it takes it over for the machine that
+  signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
 - **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since}`. It wakes nobody.
-- **For B5:** files in `bots_answer`, the pre-check of events, and what becomes of a text that goes without
+- **Open in B5:** files in a reply, the pre-check of events, and what becomes of a text that goes without
   having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
 - **The door answers only** while this seat is up to date and compared its bots' store since it started or was away, with as many seats as
   the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
@@ -351,6 +351,30 @@ the co-equality test.
 
 Names, usernames and edits are outside text: withheld until the check passed.
 
+### As built (`engine/consulate/bots.rs`, `engine/ext_store/bots/{desk,view}.rs`, tools in `molt-mcp/src/bots.rs`)
+
+| Command | |
+|---|---|
+| `consulate_bots` | the bots, whether this seat holds the secret, the open invitations |
+| `consulate_bot_create {provider, account, name, machine?}` | vote; draws the context secret and gives it to the members with the card |
+| `consulate_bot_edit {bot, name?, state?, machine?}` | vote: rename, pause, end, another bridge |
+| `consulate_invite_create {bot, valid_secs?, second_vote?, limits?}` | vote; seven days if nothing is said |
+| `consulate_invite_reveal {invitation}` | the code, once, on the proposer's seat after the vote |
+| `consulate_invite_end {invitation}` | vote |
+| `consulate_customers {bot?, after?}`, `consulate_customer {customer}` | the list; one with messages, replies and delivery |
+| `consulate_customer_set {customer, state?, limits?}` | vote: block, back in, end, limits |
+| `consulate_hold {customer, secs}` | at once; 0 ends it |
+| `consulate_reply {customer, closes, text, valid_secs?}` | vote; seven days if nothing is said |
+| `consulate_discard {request}` | as for a request, with the event's id |
+
+- **A code is kept like an API key:** drawn and sealed in the keys file before its card goes out, erased when it was shown or the
+  card cannot pass any more. 64 hex digits, what a `t.me` link can carry; the member puts in the bot's username.
+- **A bot's secret** is written right after its card opened, as the store takes it only then. If that fails the card is withdrawn.
+  `has_secret` in `consulate_bots` shows a seat that has none.
+- **The chat id is shown to no member:** the views name customers by their id, name and username.
+- **While the check is on** a seat's key reads no name, message, reply or reason; the window reads all of it.
+- **Not built yet:** the note on a customer, the history of ended ones beyond their record, search.
+
 ## Migration of a bot that runs with an API key
 
 1. Back up the bridge. `molt-bridge switch --check` says whether build, store and DAO are ready; nothing is voted on before.
@@ -380,7 +404,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
 | B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
 | B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
-| B5 | member MCP and pre-check paths |
+| B5 | member MCP: commands BUILT 2026-12-26. Open: files in a reply, notes, pre-check paths |
 | C1 | window |
 | C2 | bridge side in moltbridge; migration |
 | C3 | real nodes with a simulated messenger; access review; Codex rounds |

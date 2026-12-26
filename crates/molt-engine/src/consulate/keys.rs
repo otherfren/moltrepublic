@@ -2,11 +2,13 @@
 
 //! The API keys: a secret is drawn and sealed here before its card goes out,
 //! shown once after the vote, erased when the card cannot pass any more;
-//! and which keys this seat serves now.
+//! and which keys this seat serves now. The code of an invitation to a bot is
+//! sealed the same way.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use molt_core::consulate::bots::{self, InviteSet};
 use molt_core::consulate::{
     redact_keys, settings_of, KeyLimits, KeyRevoke, KeySet, KeyText, KeyView, KeysView, OVERLAP_DEFAULT_SECS,
     OVERLAP_MAX_SECS, PAST_MAX,
@@ -29,11 +31,27 @@ const RETRY_SECS: u64 = 60;
 /// A secret not shown yet.
 #[derive(Clone, Serialize, Deserialize)]
 struct Sealed {
+    /// The key's id, or the invitation's.
     key: String,
+    /// What its card names of it: the public key, or the hash of the code.
     pk: String,
     /// When it was drawn.
     at: u64,
     secret: KeyText,
+    /// It is the code of an invitation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    invite: bool,
+}
+
+impl Sealed {
+    /// Whether the card `p` is the one it waits for.
+    fn is_of(&self, p: &Value) -> bool {
+        if !self.invite {
+            return key_set(p) == Some((&self.key, &self.pk));
+        }
+        let field = |f: &str| p.get(f).and_then(Value::as_str);
+        field("op") == Some("invite_set") && field("invite") == Some(&self.key) && field("code") == Some(&self.pk)
+    }
 }
 
 /// `consulate/keys.state`.
@@ -180,21 +198,33 @@ impl crate::State {
     /// Seals the secret, then opens the card: a card whose secret is on no
     /// disk would pass for nothing.
     fn propose_secret(&mut self, key: &ConsulateKey, set: KeySet) -> Result<Reply, MoltError> {
-        let pk = set.pk.clone();
-        let op = ConsulateOp::KeySet(set);
-        let card = payload(&op)?;
+        let sealed = Sealed {
+            key: key.id().to_string(),
+            pk: set.pk.clone(),
+            at: molt_storage::now_secs(),
+            secret: KeyText(key.to_text().to_string()),
+            invite: false,
+        };
+        self.propose_sealed(sealed, &ConsulateOp::KeySet(set))
+    }
+
+    /// The same for the code of an invitation.
+    pub(super) fn propose_invite(&mut self, code: KeyText, set: InviteSet) -> Result<Reply, MoltError> {
+        let (key, pk) = (set.invite.clone(), set.code.clone());
+        let sealed = Sealed { key, pk, at: molt_storage::now_secs(), secret: code, invite: true };
+        self.propose_sealed(sealed, &ConsulateOp::InviteSet(set))
+    }
+
+    fn propose_sealed(&mut self, sealed: Sealed, op: &ConsulateOp) -> Result<Reply, MoltError> {
+        let pk = sealed.pk.clone();
+        let card = payload(op)?;
         self.require_op(Surface::Consulate, &card)?;
         if let Some(r) = self.consulate_refusal(&card) {
             return Err(refused(r));
         }
         self.consulate_keys_ready()?;
         let mut file = self.consulate_keys.file.clone();
-        file.sealed.push(Sealed {
-            key: key.id().to_string(),
-            pk: pk.clone(),
-            at: molt_storage::now_secs(),
-            secret: KeyText(key.to_text().to_string()),
-        });
+        file.sealed.push(sealed);
         if !self.put_consulate_keys(file) {
             return Err(refused(ConsulateRefusal::KeysFile));
         }
@@ -234,18 +264,39 @@ impl crate::State {
     /// the answer leaves. No trace says whether it was fetched.
     pub(crate) fn cmd_consulate_key_reveal(&mut self, key: &str) -> Result<Reply, MoltError> {
         self.require_consulate()?;
+        let secret = self.unseal(key, false)?;
+        Ok(Reply::ConsulateKey { key: key.to_string(), secret })
+    }
+
+    /// [`molt_core::Command::ConsulateInviteReveal`], by the same rule.
+    pub(crate) fn cmd_consulate_invite_reveal(&mut self, invite: &str) -> Result<Reply, MoltError> {
+        self.require_bots()?;
+        let bot = bots::open_invites(&self.chain.consulate.group).into_iter().find(|i| i.invite == invite).map(|i| i.bot);
+        let secret = self.unseal(invite, true)?;
+        Ok(Reply::ConsulateInvite { bot: bot.unwrap_or_default(), secret })
+    }
+
+    /// Whether the code of `invite` can be shown here.
+    pub(crate) fn invite_to_reveal(&self, invite: &str) -> bool {
+        let of = |s: &&Sealed| s.invite && s.key == invite;
+        self.consulate_keys.file.sealed.iter().filter(of).any(|s| matches!(self.sealed_fate(s), Fate::Shows))
+    }
+
+    fn unseal(&mut self, id: &str, invite: bool) -> Result<KeyText, MoltError> {
         self.consulate_keys_ready()?;
         let sealed = &self.consulate_keys.file.sealed;
-        let Some(at) = sealed.iter().position(|s| s.key == key && matches!(self.sealed_fate(s), Fate::Shows)) else {
-            let waits = sealed.iter().any(|s| s.key == key && matches!(self.sealed_fate(s), Fate::Waits));
-            return Err(refused(if waits { ConsulateRefusal::VoteOpen } else { ConsulateRefusal::NoSecret }));
+        let is = |s: &Sealed| s.key == id && s.invite == invite;
+        let Some(at) = sealed.iter().position(|s| is(s) && matches!(self.sealed_fate(s), Fate::Shows)) else {
+            let waits = sealed.iter().any(|s| is(s) && matches!(self.sealed_fate(s), Fate::Waits));
+            let none = if invite { ConsulateRefusal::NoCode } else { ConsulateRefusal::NoSecret };
+            return Err(refused(if waits { ConsulateRefusal::VoteOpen } else { none }));
         };
         let mut file = self.consulate_keys.file.clone();
         let shown = file.sealed.remove(at);
         if !self.put_consulate_keys(file) {
             return Err(refused(ConsulateRefusal::KeysFile));
         }
-        Ok(Reply::ConsulateKey { key: shown.key, secret: shown.secret })
+        Ok(shown.secret)
     }
 
     /// [`molt_core::Command::ConsulateKeys`].
@@ -289,14 +340,20 @@ impl crate::State {
     // --- a sealed secret's end ----------------------------------------------
 
     fn sealed_fate(&self, s: &Sealed) -> Fate {
-        if key_of(&self.chain.consulate.group, &s.key).is_some_and(|k| k.pk == s.pk) {
+        let group = &self.chain.consulate.group;
+        let applied = if s.invite {
+            bots::open_invites(group).iter().any(|i| i.invite == s.key && i.code == s.pk)
+        } else {
+            key_of(group, &s.key).is_some_and(|k| k.pk == s.pk)
+        };
+        if applied {
             return Fate::Shows;
         }
         let me = self.member();
         // another seat can put the same public key on a card of its own
         let card = self.proposals.iter().find(|(id, p)| {
             p.surface == Surface::Consulate
-                && key_set(&p.payload) == Some((&s.key, &s.pk))
+                && s.is_of(&p.payload)
                 && self.minting_seat(**id).map_or(p.by == me, |by| by == me)
         });
         match card {

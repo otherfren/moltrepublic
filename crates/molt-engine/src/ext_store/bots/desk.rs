@@ -7,9 +7,9 @@ use molt_core::consulate::bots::{Closes, Reply as ReplyVote};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
 use molt_core::ext_store::bots::{
-    content_that_counts, customer_root, BotRecord, Hold, ListPart, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
+    content_that_counts, customer_root, BotRecord, BotSecret, Hold, ListPart, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
 };
-use molt_core::ext_store::ExtText;
+use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
 use molt_storage::identity_sign;
 use serde_json::Value;
@@ -37,11 +37,28 @@ fn not_kept(why: NotPut) -> MoltError {
 }
 
 impl State {
-    fn desk(&self) -> Result<&molt_storage::SigningKey, MoltError> {
+    pub(crate) fn desk(&self) -> Result<&molt_storage::SigningKey, MoltError> {
         if !self.bots_open().is_some_and(|o| o.shelf.meta.synced) {
             return Err(refused(ConsulateRefusal::StoreBehind));
         }
         self.identity_sk.as_ref().ok_or_else(|| MoltError::CannotSign("no signing key on this seat".into()))
+    }
+
+    /// A new bot's secret, for the members; its card is open.
+    pub(crate) fn bots_give_secret(&mut self, bot: &str, secret: &[u8; 32]) -> Result<(), MoltError> {
+        let sk = self.desk()?;
+        let secret = MemberSecret(hex::encode(secret));
+        let mut s = BotSecret { bot: bot.to_string(), secret, by: self.member(), at: self.presence_now(), sig: String::new() };
+        s.sig = identity_sign(sk, &s.signed_bytes(&self.republic_id()));
+        self.ext_put::<Bots>(vec![BotRecord::Secret(s)]).map_err(not_kept)
+    }
+
+    /// The key a discard of event `id` names; `None`: no event here.
+    pub(crate) fn bots_key_of_event(&self, id: &str) -> Option<String> {
+        let e = self.bots_open()?.shelf.root(&hash_of(id))?;
+        let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
+        let bot = &contents(&recs).next()?.event.said.bot;
+        consulate::bots::bot_of(&self.chain.consulate.group, bot)?.machine.map(|m| m.key)
     }
 
     /// This member holds a customer for `secs`, or ends their hold.
@@ -121,6 +138,8 @@ impl State {
 
     /// Gives the members the list `file` a bridge exported, so that they can
     /// compare the votes on it. Its digest.
+    // the import command is still to come (docs/17, C2)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn bots_put_list(&mut self, bot: &str, file: &[u8]) -> Result<String, MoltError> {
         let sk = self.desk()?.clone();
         let malformed = |why: String| refused(ConsulateRefusal::Malformed(why));

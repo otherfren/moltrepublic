@@ -40,5 +40,8 @@ tower-service = "0.3"
 # the vault tool test founds a real republic over an in-process relay
 tempfile.workspace = true
 nostr-relay-builder.workspace = true
+# a bridge that signs, in tests/consulate_bots.rs
+molt-storage.workspace = true
+hex.workspace = true
 # capture log lines in tests/log_throttle.rs
 tracing-subscriber.workspace = true

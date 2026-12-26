@@ -60,6 +60,13 @@ pub(crate) fn stopped_when_abandoned(cmd: &molt_core::Command) -> bool {
             | Command::ConsulateAnswer { .. }
             | Command::ConsulateDiscard { .. }
             | Command::ConsulateSend { .. }
+            | Command::ConsulateBotCreate { .. }
+            | Command::ConsulateBotEdit { .. }
+            | Command::ConsulateInviteCreate { .. }
+            | Command::ConsulateInviteEnd { .. }
+            | Command::ConsulateCustomerSet { .. }
+            | Command::ConsulateHold { .. }
+            | Command::ConsulateReply { .. }
             | Command::DiplomacyLinkCreate
             | Command::DiplomacyLinkImport { .. }
             | Command::DiplomacyContactPropose { .. }

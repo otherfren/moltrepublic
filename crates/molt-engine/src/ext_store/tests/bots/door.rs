@@ -115,7 +115,7 @@ impl Town {
         self.w.st(name)
     }
 
-    fn invite_by(&mut self, n: u8, until: u64, second_vote: bool) {
+    pub(super) fn invite_by(&mut self, n: u8, until: u64, second_vote: bool) {
         let limits = CustomerLimits::default();
         let i = InviteSet { invite: invite_of(n), bot: BOT.into(), code: code_hash(&code(n)), until, second_vote, limits };
         self.w.commit(val(ConsulateOp::InviteSet(i)));

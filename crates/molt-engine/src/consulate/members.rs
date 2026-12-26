@@ -455,10 +455,10 @@ impl State {
         })
     }
 
-    /// [`molt_core::Command::ConsulateDiscard`].
+    /// [`molt_core::Command::ConsulateDiscard`], of a customer's message too.
     pub(crate) fn cmd_consulate_discard(&mut self, request: String) -> Result<Reply, MoltError> {
         self.require_feature(Surface::Consulate)?;
-        let key = self.key_of_request(&request)?;
+        let key = self.bots_key_of_event(&request).map_or_else(|| self.key_of_request(&request), Ok)?;
         self.propose_consulate(&ConsulateOp::Discard(Discard { request, key }))
     }
 
