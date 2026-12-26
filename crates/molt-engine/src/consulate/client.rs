@@ -10,6 +10,8 @@ use molt_core::consulate::client::{
     JsonPart, QueueEntry, QueueKind, ReportScope, RequestResult, RequestStatus, Serving, CAPABILITIES_SCHEMA,
     POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
 };
+use molt_core::consulate::bots::bots_of_key;
+use molt_core::consulate::door::{BridgeAnswer, BridgeAsk, BridgeTold, BRIDGE_PROTOCOL, CHECKS_PER_MIN};
 use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
 use molt_core::ext_store::{
     canonical_json, content_digest, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtRecord, ExtText, Intake,
@@ -44,6 +46,8 @@ pub(crate) struct Calls {
     polls: BTreeMap<String, VecDeque<u64>>,
     submissions: BTreeMap<String, VecDeque<u64>>,
     confirms: BTreeMap<String, VecDeque<u64>>,
+    /// See [`CHECKS_PER_MIN`].
+    checks: BTreeMap<String, VecDeque<u64>>,
 }
 
 /// Counts a call at `at` on the running clock, or says when the next passes.
@@ -172,6 +176,14 @@ impl State {
                 key: caller.key.id().to_string(),
             });
         }
+        // a bridge brings and takes nothing but its customers' messages
+        let bridge = !bots_of_key(&self.chain.consulate.group, caller.key.id()).is_empty();
+        match ask {
+            ExternalAsk::Bridge(ask) => return self.external_bridge(&caller, ask).map(ExternalAnswer::Bridge),
+            ExternalAsk::Capabilities => {}
+            _ if bridge => return Err(Code::Forbidden.into()),
+            _ => {}
+        }
         match self.consulate_mode().value {
             ModeValue::Off => return Err(Code::Paused.into()),
             ModeValue::Paused if matches!(ask, ExternalAsk::Submit { .. }) => return Err(Code::Paused.into()),
@@ -193,7 +205,7 @@ impl State {
             _ => admit(&mut calls.polls, caller.key.id(), max, at)?,
         }
         let answer = match ask {
-            ExternalAsk::Check => Err(Code::BadRequest.into()),
+            ExternalAsk::Check | ExternalAsk::Bridge(_) => Err(Code::BadRequest.into()),
             ExternalAsk::Submit { idempotency_key, text, json, about } => {
                 self.external_submit(&caller, idempotency_key, (text.clone(), json.clone()), about.as_ref(), now)
             }
@@ -211,7 +223,7 @@ impl State {
                 scope: ReportScope::LocalNode,
                 consulate: if self.consulate_mode().value == ModeValue::Paused { Serving::Paused } else { Serving::Active },
                 text_precheck: self.precheck_report(),
-                bridge_protocols: Vec::new(),
+                bridge_protocols: if self.bots_enabled() { vec![BRIDGE_PROTOCOL.to_string()] } else { Vec::new() },
             })),
         }?;
         // a repeat may have met a record still on its way to the disk
@@ -220,6 +232,29 @@ impl State {
             return Err(Code::Busy.into());
         }
         Ok(answer)
+    }
+
+    /// A bridge's call. While the DAO rests it is answered too: each answer
+    /// says so itself.
+    fn external_bridge(&mut self, caller: &Caller, ask: &BridgeAsk) -> Door<BridgeTold> {
+        let (key, at) = (caller.key.id(), self.passed_secs());
+        let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
+        if ask.is_check() {
+            admit(&mut calls.checks, key, CHECKS_PER_MIN, at)?;
+        } else {
+            admit(&mut calls.polls, key, caller.limits.polls_per_min, at)?;
+        }
+        let told = match ask.clone() {
+            BridgeAsk::Bots => self.bridge_bots(key).map(BridgeAnswer::Bots),
+            BridgeAsk::Customers { bot, after } => self.bridge_customers(key, &bot, &after).map(BridgeAnswer::Customers),
+            BridgeAsk::Contact(m) => self.bridge_contact(key, *m).map(BridgeAnswer::Contact),
+            BridgeAsk::Redeem(m) => self.bridge_redeem(key, *m).map(BridgeAnswer::Admission),
+            BridgeAsk::Events { events } => self.bridge_events(key, events).map(BridgeAnswer::Events),
+            BridgeAsk::Actions { bot, after } => self.bridge_actions(key, &bot, after.as_deref()).map(BridgeAnswer::Actions),
+            BridgeAsk::Action { id } => self.bridge_action(key, &id).map(|a| BridgeAnswer::Action(Box::new(a))),
+            BridgeAsk::Report(m) => self.bridge_report(key, *m).map(BridgeAnswer::Report),
+        };
+        Ok(told.into())
     }
 
     /// Whether this instance may speak for the DAO: with itself, the seats

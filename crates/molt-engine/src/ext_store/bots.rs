@@ -11,12 +11,10 @@
 //! counts again once the block is back.
 
 mod admit;
-// B4 and B5 bring the calls to these three
-#[cfg_attr(not(test), allow(dead_code))]
 mod deliver;
+// B5 brings the calls to this one
 #[cfg_attr(not(test), allow(dead_code))]
 mod desk;
-#[cfg_attr(not(test), allow(dead_code))]
 mod door;
 mod ground;
 mod judge;

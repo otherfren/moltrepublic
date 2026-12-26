@@ -16,7 +16,7 @@ const GATE: u64 = 660;
 
 impl Town {
     /// A town whose bridge may call: the secret is in the store.
-    fn served() -> (Self, Bridge) {
+    pub(super) fn served() -> (Self, Bridge) {
         let mut t = Self::new();
         let s = t.secret("a", SECRET);
         t.put("a", vec![s]).expect("kept");

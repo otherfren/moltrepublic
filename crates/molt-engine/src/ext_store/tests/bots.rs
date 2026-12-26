@@ -343,6 +343,7 @@ impl Town {
 }
 
 mod bridge;
+mod calls;
 mod door;
 mod ends;
 mod order;

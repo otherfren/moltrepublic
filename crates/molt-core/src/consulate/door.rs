@@ -5,11 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::bots::{BotState, CustomerState};
-use crate::ext_store::bots::{DeliveryState, PartResult};
+use super::bridge::{Contact, Event, Redemption, Report};
+use super::client::JsonPart;
+use crate::ext_store::bots::{ByMachine, DeliveryState, PartResult};
 use crate::ext_store::{ExtFile, ExtText, MemberSecret};
 
 /// The calls and layouts of this build, as `capabilities.bridge_protocols`
@@ -30,6 +32,73 @@ pub const EVENTS_BODY_MAX: usize = 4 * 1024 * 1024;
 pub const BODY_MAX: usize = 256 * 1024;
 /// The longest a reply may wait to be begun, seconds.
 pub const REPLY_WAIT_MAX: u64 = 30 * 86_400;
+
+/// One call of a bridge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+pub enum BridgeAsk {
+    /// `GET /v1/bridge/bots`.
+    Bots,
+    /// `GET /v1/bridge/customers`.
+    Customers {
+        /// The bot.
+        bot: String,
+        /// The last one of the page before; empty for the first.
+        after: String,
+    },
+    /// `POST /v1/bridge/contacts`.
+    Contact(Box<ByMachine<Contact>>),
+    /// `POST /v1/bridge/redemptions`.
+    Redeem(Box<ByMachine<Redemption>>),
+    /// `POST /v1/bridge/events`.
+    Events {
+        /// In the order they came.
+        events: Vec<ByMachine<Event>>,
+    },
+    /// `GET /v1/bridge/actions`.
+    Actions {
+        /// The bot.
+        bot: String,
+        /// The last one of the page before.
+        after: Option<String>,
+    },
+    /// `GET /v1/bridge/actions/{id}`.
+    Action {
+        /// The reply.
+        id: String,
+    },
+    /// `POST /v1/bridge/receipts`.
+    Report(Box<ByMachine<Report>>),
+}
+
+impl BridgeAsk {
+    /// Whether it counts under [`CHECKS_PER_MIN`].
+    #[must_use]
+    pub fn is_check(&self) -> bool {
+        matches!(self, Self::Action { .. } | Self::Report(_))
+    }
+}
+
+/// The answer to a [`BridgeAsk`] as the listener sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeTold {
+    /// The HTTP status.
+    pub status: u16,
+    /// The `Retry-After` header, seconds.
+    pub retry_after: Option<u64>,
+    /// The body.
+    pub body: JsonPart,
+}
+
+impl From<Result<BridgeAnswer, BridgeRefusal>> for BridgeTold {
+    fn from(r: Result<BridgeAnswer, BridgeRefusal>) -> Self {
+        let (status, retry_after, body) = match r {
+            Ok(a) => (200, None, a.body()),
+            Err(e) => (e.http(), e.retry_after(), e.body()),
+        };
+        Self { status, retry_after, body: JsonPart(body.to_string()) }
+    }
+}
 
 /// Why a call has no result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

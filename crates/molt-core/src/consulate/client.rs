@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use super::door::{BridgeAsk, BridgeTold};
 use super::KeyText;
 use crate::ext_store::ExtText;
 
@@ -129,6 +130,8 @@ pub enum ExternalAsk {
     },
     /// What this instance does with a client's text.
     Capabilities,
+    /// A call of a bridge.
+    Bridge(BridgeAsk),
 }
 
 /// What a client is told of a request.
@@ -271,7 +274,8 @@ pub struct Capabilities {
     pub consulate: Serving,
     /// The check of client text.
     pub text_precheck: TextPrecheck,
-    /// The protocols for paired bridges: none yet.
+    /// The protocols for bridges ([`super::door::BRIDGE_PROTOCOL`]); empty:
+    /// this DAO takes none.
     pub bridge_protocols: Vec<String>,
 }
 
@@ -373,6 +377,8 @@ pub enum ExternalAnswer {
     },
     /// To [`ExternalAsk::Capabilities`].
     Capabilities(Capabilities),
+    /// To [`ExternalAsk::Bridge`], its refusals too.
+    Bridge(BridgeTold),
 }
 
 impl ExternalAnswer {
