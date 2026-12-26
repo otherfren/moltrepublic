@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
+use molt_core::consulate::bots::{BotSet, CustomerSet, InviteSet, Reply as ReplyVote};
 use molt_core::consulate::client::TextPrecheck;
 use molt_core::consulate::{had_key, ConsulateOp, KeyRevoke, KeySet};
 use molt_core::diplomacy::had_dao_key;
@@ -26,6 +27,7 @@ use crate::chain::finality::AppliedAt;
 use crate::consulate::root_of;
 use crate::consulate::thread::half_of;
 use crate::diplomacy::check::Talk;
+use crate::ext_store::bots::texts::{client, of_bot};
 use crate::ext_store::consulate::{messages, request_of};
 use crate::ext_store::shelf::hash_of;
 use crate::State;
@@ -79,6 +81,9 @@ enum About {
     Partner(Talk),
     /// The client with this API key, whatever it wrote.
     Client(String),
+    /// A customer of a bot, or all of a bot's, as [`crate::ext_store::bots::texts`]
+    /// names them.
+    Customers(String),
     /// It may be a request's; which one nobody here knows.
     Unknown,
 }
@@ -94,16 +99,10 @@ fn talks_of_card(payload: &serde_json::Value) -> About {
         Ok(ConsulateOp::KeySet(KeySet { key, .. }) | ConsulateOp::KeyRevoke(KeyRevoke { key })) => About::Client(key),
         Ok(ConsulateOp::Settings(_) | ConsulateOp::Mode(_)) => About::Nothing,
         Ok(ConsulateOp::Approach(_) | ConsulateOp::Answer(_) | ConsulateOp::Discard(_) | ConsulateOp::Message(_)) | Err(_) => on_text(),
-        // no customer's text is checked yet, and any of these may quote one
-        Ok(
-            ConsulateOp::BotSet(_)
-            | ConsulateOp::InviteSet(_)
-            | ConsulateOp::InviteEnd(_)
-            | ConsulateOp::CustomerSet(_)
-            | ConsulateOp::ImportSet(_)
-            | ConsulateOp::ImportAdmit(_)
-            | ConsulateOp::Reply(_),
-        ) => About::Unknown,
+        Ok(ConsulateOp::BotSet(BotSet { bot, .. }) | ConsulateOp::InviteSet(InviteSet { bot, .. })) => About::Customers(of_bot(&bot)),
+        Ok(ConsulateOp::CustomerSet(CustomerSet { customer, .. }) | ConsulateOp::Reply(ReplyVote { customer, .. })) => About::Customers(client(&customer)),
+        // the card names no bot, and an import's list is not checked
+        Ok(ConsulateOp::InviteEnd(_) | ConsulateOp::ImportSet(_) | ConsulateOp::ImportAdmit(_)) => About::Unknown,
     }
 }
 
@@ -126,11 +125,14 @@ impl Channels {
 }
 
 impl State {
-    /// How the client text behind request or message `id` stands. `None`:
+    /// How the client text behind request, message or event `id` stands. `None`:
     /// the check is off, or no client's text is behind it.
     pub(crate) fn check_of(&self, id: &Hash) -> Option<CheckState> {
         if !self.session.settings.consulate_check {
             return None;
+        }
+        if let Some(state) = self.customers_root_check(id) {
+            return Some(state);
         }
         let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
         let mut id = *id;
@@ -304,6 +306,7 @@ impl State {
             About::Unknown => true,
             About::Partner(talk) => !self.dip_talk_passes(talk),
             About::Client(key) => !self.client_passes(key),
+            About::Customers(owner) => !self.customers_pass(owner),
             About::Root(half) => {
                 let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
                 let root = shelf.and_then(|s| s.id_under(half));

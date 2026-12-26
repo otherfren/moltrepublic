@@ -225,17 +225,7 @@ impl State {
 
     /// How a partner's text stands, in a row.
     fn dip_text_checked(&self, id: Hash, open: bool, name_it: bool) -> Checked {
-        if !self.session.settings.consulate_check {
-            return Checked::default();
-        }
-        let of = (Book::Diplomacy, id);
-        let state = self.check_state(&of, open);
-        Checked {
-            check_stopped: open && self.check_gave_up(&of, state),
-            check_again: open && self.caller == Caller::Window && matches!(state, CheckState::Rejected | CheckState::Failed),
-            check_id: name_it.then(|| hex::encode(id)),
-            ..self.dip_standing(Some(state))
-        }
+        self.text_checked((Book::Diplomacy, id), open, name_it)
     }
 
     /// The same of message `root` of a contact.

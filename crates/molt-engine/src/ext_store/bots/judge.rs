@@ -207,6 +207,11 @@ impl State {
             }
             Kind::Redemption => (f.now >= life.since.saturating_add(REDEMPTION_SECS), End::Redemption),
         };
+        let waits = gone && !self.texts_may_go(e);
+        if waits {
+            o.touched.insert(*id);
+        }
+        let gone = gone && !waits;
         if gone {
             tracing::debug!(root = %&name[..8], ?end, begun, "bots_root=deleted");
             let tomb = Tomb {
@@ -242,7 +247,10 @@ impl State {
         never.iter().for_each(|slot| o.shelf.take_out(id, slot));
         let Some(e) = o.shelf.root(id) else { return };
         let since = e.life.aside.unwrap_or(f.now);
-        if e.records().next().is_none() || f.now >= since.saturating_add(f.retention) {
+        let over = e.records().next().is_none() || f.now >= since.saturating_add(f.retention);
+        if over && !self.texts_may_go(e) {
+            o.touched.insert(*id);
+        } else if over {
             o.shelf.discard(id);
             (o.changed, o.gone) = (true, true);
             return;

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What waits for the checker, and its word on it. The queue is every open
-//! text of both stores without a verdict.
+//! text of the stores without a verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use molt_core::check::{check_digest, check_status, CheckItem, CheckResult, CheckState, BEING_SAVED, JUDGED, NOT_WAITING};
+use molt_core::check::{check_digest, check_status, CheckItem, CheckResult, CheckState, Checked, BEING_SAVED, JUDGED, NOT_WAITING};
 use molt_core::consulate::is_revoked;
 use molt_core::ext_store::{Book, ExtRecord};
 use molt_core::wake::EXTERNAL_REASON;
@@ -14,10 +14,12 @@ use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 
 use super::kept::{Judged, Keeper, Text, To, Word, NOT_KEPT};
-use super::runner::{Runner, BUDGET_SHARE, DAILY_MAX, TRIES};
+use super::runner::{Runner, DAILY_MAX, TRIES};
 use super::{Caller, Open, TextId};
 use crate::diplomacy::check::is_partner;
 use crate::diplomacy::Diplomacy;
+use crate::ext_store::bots::texts::is_customer;
+use crate::ext_store::bots::Bots;
 use crate::ext_store::consulate::{request_of, Consulate};
 use crate::ext_store::shelf::hash_of;
 use crate::State;
@@ -33,6 +35,11 @@ const UNKNOWN: &str = "no such text here";
 const OTHER_CONTENT: &str = "the digest is not this content's";
 const NOT_TOGETHER: &str = "what was shown has changed, look again";
 const NOT_RELEASABLE: &str = "only a rejected or failed text is released or checked again";
+
+/// Which kind of client it is: an API key, a partner, a customer.
+fn store_of(client: &str) -> usize {
+    if is_partner(client) { 1 } else { usize::from(is_customer(client)) * 2 }
+}
 
 /// Names one opening of a workspace.
 struct Opening([u8; 40]);
@@ -196,7 +203,7 @@ impl State {
     /// The failures of another checker say nothing about this one.
     fn check_checker(&mut self) {
         let kept = &self.check.file.kept;
-        let tried = kept.texts.values().chain(kept.partner_texts.values()).any(|t| t.tried > 0);
+        let tried = kept.all().any(|t| t.tried > 0);
         if self.active.is_none() || !tried || kept.checker == self.checker_mark() {
             return;
         }
@@ -232,7 +239,8 @@ impl State {
     pub(super) fn stores_settled(&self) -> bool {
         let (consulate, diplomacy) = (self.consulate_enabled(), self.diplomacy_enabled());
         let dip = || self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced);
-        (consulate || diplomacy) && (!consulate || self.ext_caught_up().is_some()) && (!diplomacy || dip())
+        let bots = !self.bots_enabled() || self.bots_caught_up();
+        (consulate || diplomacy) && bots && (!consulate || self.ext_caught_up().is_some()) && (!diplomacy || dip())
     }
 
     /// How text `id` stands; `open`: it is still checked.
@@ -265,20 +273,39 @@ impl State {
         self.check.file.kept.text(id).map_or(0, |t| t.tried)
     }
 
-    /// The open texts of both stores.
+    /// How a text stands, in the row that carries it; `name_it`: the row's id
+    /// is not the text's.
+    pub(crate) fn text_checked(&self, of: TextId, open: bool, name_it: bool) -> Checked {
+        if !self.session.settings.consulate_check {
+            return Checked::default();
+        }
+        let state = self.check_state(&of, open);
+        Checked {
+            check: Some(state),
+            withheld: self.caller != Caller::Window && !state.passes(),
+            check_stopped: open && self.check_gave_up(&of, state),
+            check_again: open && self.caller == Caller::Window && matches!(state, CheckState::Rejected | CheckState::Failed),
+            check_id: name_it.then(|| hex::encode(of.1)),
+            ..Checked::default()
+        }
+    }
+
+    /// The open texts of the stores.
     fn open_texts(&self) -> BTreeMap<TextId, Open> {
         let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
         let client = |id: &Hash| shelf.and_then(|s| s.root(id)).map(|e| e.group.clone()).unwrap_or_default();
         let requests = self.ext_requests_open().into_iter().map(|r| (hash_of(&r.id), r.since));
         let requests = requests.map(|(id, since)| ((Book::Consulate, id), Open { since, client: client(&id), seen: false }));
-        requests.chain(self.dip_texts().into_iter().map(|(id, o)| ((Book::Diplomacy, id), o))).collect()
+        let partners = self.dip_texts().into_iter().map(|(id, o)| ((Book::Diplomacy, id), o));
+        let customers = self.customers_texts().into_iter().map(|(id, o)| ((Book::Bots, id), o));
+        requests.chain(partners).chain(customers).collect()
     }
 
     fn text_open(&self, id: &TextId) -> bool {
         match id.0 {
             Book::Consulate => self.ext_request_open(&hex::encode(id.1)),
             Book::Diplomacy => self.dip_texts().contains_key(&id.1),
-            Book::Bots => false,
+            Book::Bots => self.customers_texts().contains_key(&id.1),
         }
     }
 
@@ -330,8 +357,8 @@ impl State {
     }
 
     /// Whether a client still has some of the day. Beside others none gets more
-    /// than its share, nor one store more than half while the other has clients:
-    /// no partner takes the API keys' part, and the other way round.
+    /// than its share, and the stores that have clients share alike: no partner
+    /// and no customer takes the API keys' part, and the other way round.
     fn day_shares(&self, now: u64) -> impl Fn(&str) -> bool + '_ {
         let group = &self.chain.consulate.group;
         let keys = group.iter().filter_map(|(_, p)| match p.get("op")?.as_str()? {
@@ -339,15 +366,16 @@ impl State {
             _ => None,
         });
         let keys = if self.ext.open.is_some() { keys.collect::<BTreeSet<_>>().len() } else { 0 };
-        let clients = [keys, self.dip_check_clients()];
-        let max = if clients.iter().all(|n| *n > 0) { BUDGET_SHARE } else { DAILY_MAX };
+        let clients = [keys, self.dip_check_clients(), self.customers_check_clients()];
+        let stores = clients.iter().filter(|n| **n > 0).count().max(1);
+        let max = DAILY_MAX / u64::try_from(stores).unwrap_or(1);
         let shares = &self.wake.check_shares;
-        let used = [false, true].map(|partners| {
-            let of = shares.iter().filter(|(c, _)| is_partner(c) == partners);
+        let used = [0, 1, 2].map(|store| {
+            let of = shares.iter().filter(|(c, _)| store_of(c) == store);
             of.fold(0_u64, |n, (_, b)| n.saturating_add(b.used(now)))
         });
         move |client| {
-            let store = usize::from(is_partner(client));
+            let store = store_of(client);
             let own = shares.get(client).map_or(0, |b| b.used(now));
             used[store] < max && (clients[store] < 2 || own < max / 2)
         }
@@ -363,7 +391,11 @@ impl State {
 
     /// The stores that take nothing now: the last write failed.
     fn stores_failed(&self) -> Vec<Book> {
-        let of = [(Book::Consulate, self.ext_write_failed::<Consulate>()), (Book::Diplomacy, self.ext_write_failed::<Diplomacy>())];
+        let of = [
+            (Book::Consulate, self.ext_write_failed::<Consulate>()),
+            (Book::Diplomacy, self.ext_write_failed::<Diplomacy>()),
+            (Book::Bots, self.ext_write_failed::<Bots>()),
+        ];
         of.into_iter().filter(|(_, failed)| *failed).map(|(book, _)| book).collect()
     }
 
@@ -372,7 +404,7 @@ impl State {
         match book {
             Book::Consulate => self.ext_ready::<Consulate>(now) && self.ext_caught_up().is_some(),
             Book::Diplomacy => self.ext_ready::<Diplomacy>(now) && self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced),
-            Book::Bots => false,
+            Book::Bots => self.ext_ready::<Bots>(now) && self.bots_caught_up(),
         }
     }
 
@@ -420,6 +452,9 @@ impl State {
         }
         if !self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced) {
             stuck.push(Book::Diplomacy);
+        }
+        if !self.bots_caught_up() {
+            stuck.push(Book::Bots);
         }
         // no word can be taken: the time begins anew afterwards
         self.check.served.iter_mut().filter(|(id, _)| stuck.contains(&id.0)).for_each(|(_, out)| out.at = now);
@@ -475,8 +510,7 @@ impl State {
             return self.dip_check_item(&id.1);
         }
         if id.0 == Book::Bots {
-            // their way to the checker is not built
-            return None;
+            return self.customers_check_item(&id.1);
         }
         let o = self.ext.open.as_ref()?;
         let e = o.shelf.root(&id.1)?;
@@ -511,6 +545,7 @@ impl State {
         // a write that failed since the last beat
         self.ext_ready::<Consulate>(now);
         self.ext_ready::<Diplomacy>(now);
+        self.ext_ready::<Bots>(now);
         self.check_unanswered(now);
         let mut due = self.check_dues(now);
         for id in self.check_turns(&due) {
@@ -540,7 +575,7 @@ impl State {
     /// The digest of text `id`; of one that is out without a look at the disk.
     fn digest_of(&self, store: Book, id: &str) -> Result<(TextId, String), MoltError> {
         let text = (store, hash_of(id));
-        let held = store == Book::Diplomacy || self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&text.1).is_some());
+        let held = store != Book::Consulate || self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&text.1).is_some());
         let out = self.check.served.get(&text).filter(|_| held && hex::encode(text.1) == id);
         out.map_or_else(|| self.checked_text(store, id).map(|(text, item)| (text, item.digest)), |o| Ok((text, o.digest.clone())))
     }
@@ -700,6 +735,12 @@ impl State {
             let owed = kept.partner_texts.iter().filter(|(_, t)| t.owed).map(|(id, _)| hash_of(id));
             let due = owed.filter(|id| open.contains_key(id) && self.dip_passes(id) && waits(id));
             out.extend(due.map(|id| (Book::Diplomacy, id)));
+        }
+        if kept.customer_texts.values().any(|t| t.owed) {
+            // a name wakes nobody, and a message once all of it may be read
+            let open = self.bots_events_open().into_keys().filter(|id| self.check_passed(id));
+            let due = open.flat_map(|id| self.event_texts(&id)).map(|id| (Book::Bots, id));
+            out.extend(due.filter(|id| kept.text(id).is_some_and(|t| t.owed)));
         }
         out
     }

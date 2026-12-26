@@ -199,7 +199,7 @@ fn a_file_brought_again_does_not_stay_with_the_key() {
         assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
         t.run(2);
         let book = t.open("a").files.as_ref().expect("its files");
-        assert_eq!((book.taken_by(&key.id().to_string()).1, book.taken_by(&b.machine.1).1 > 0), (0, true), "message {m}");
+        assert_eq!((book.taken_by(key.id()).1, book.taken_by(&b.machine.1).1 > 0), (0, true), "message {m}");
         assert!(t.whole("a", &e.id()));
     }
     assert_eq!(t.on_disk("a"), 1);

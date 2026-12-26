@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What becomes of a text from outside that goes without having passed: a
-//! request, a partner's message, card or name. The votes there are then on its
+//! request, a partner's message, card or name, a customer's message or name. The votes there are then on its
 //! client or partner may quote it, and stay withheld. Whose each held text is
 //! stands on the disk before the text may go, so a stop in between loses
 //! nothing; and nothing is concluded while a store catches up.
@@ -79,6 +79,7 @@ impl State {
         match surface {
             Surface::Consulate => match talks_of_card(payload) {
                 About::Client(key) => Some((Book::Consulate, Owners::from([key]))),
+                About::Customers(owner) => Some((Book::Bots, Owners::from([owner]))),
                 _ => None,
             },
             Surface::Diplomacy => match self.dip_talk(payload) {
@@ -116,8 +117,11 @@ impl State {
         let its = kept.held.iter().filter(|(_, whose)| concerns(whose, of)).filter_map(|(n, _)| named(n));
         let mut its = its.filter(|id| id.0 == book && !self.text_passed(id)).map(|id| id.1);
         match book {
-            // no text of it is noted before the check reads its events
-            Book::Bots => its.next().is_some(),
+            Book::Bots => {
+                let Some(o) = self.ext_bots.open.as_ref() else { return its.next().is_some() };
+                let mut held = None;
+                its.any(|id| !held.get_or_insert_with(|| Self::customers_held(o)).texts.contains_key(&id))
+            }
             Book::Consulate => its.any(|id| self.ext.open.as_ref().map_or(true, |o| o.shelf.root(&id).is_none())),
             Book::Diplomacy => {
                 let Some(o) = self.dip.ext.open.as_ref() else { return its.next().is_some() };
@@ -144,7 +148,7 @@ impl State {
         let found = match book {
             Book::Consulate => self.ext.open.as_ref().map(|o| (Self::requests_held(o), self.ext_caught_up().is_some())),
             Book::Diplomacy => self.dip.ext.open.as_ref().map(|o| (self.dip_held(o), o.shelf.meta.synced)),
-            Book::Bots => None,
+            Book::Bots => self.ext_bots.open.as_ref().map(|o| (Self::customers_held(o), o.shelf.meta.synced)),
         };
         let Some((found, synced)) = found else { return };
         let kept = &self.check.file.kept;

@@ -502,10 +502,12 @@ impl State {
         self.wake.covers.clear();
         if reasons.iter().any(|r| r == EXTERNAL_REASON) {
             let told = list.iter().filter_map(|a| match a {
-                WakeAction::Request { request, .. } => Some((Book::Consulate, hash_of(request))),
+                WakeAction::Request { request, customer: None, .. } => Some((Book::Consulate, hash_of(request))),
                 a => self.dip_news_text(a).map(|id| (Book::Diplomacy, id)),
             });
-            self.wake.covers = told.chain(self.owed()).collect();
+            let messages = list.iter().filter_map(|a| if let WakeAction::Request { request, customer: Some(_), .. } = a { Some(request) } else { None });
+            let messages = messages.flat_map(|id| self.event_texts(id)).map(|id| (Book::Bots, id));
+            self.wake.covers = told.chain(messages).chain(self.owed()).collect();
         }
         let start = if by.is_empty() {
             format!("wake: {reason}")

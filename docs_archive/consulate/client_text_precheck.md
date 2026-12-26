@@ -1,6 +1,6 @@
 # Pre-check of client text
 
-Status: EXECUTED (S1-S8 2026-12-24, S9 2026-12-25). The specs are
+Status: EXECUTED (S1-S8 2026-12-24, S9 2026-12-25, customers of bots 2026-12-26). The specs are
 [Consulate](consulate.md), "Pre-check", [MCP security](../security/mcp-security.md),
 "The checker's key", and the [setup](precheck_setup.md).
 

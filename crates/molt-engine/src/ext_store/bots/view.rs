@@ -19,6 +19,7 @@ use crate::ext_store::shelf::RootLife;
 
 use super::ground::{Facts, Fate};
 use super::release::Served;
+use super::texts::client;
 use super::{contents, hash_of, kind_of, Bots, Entry, Kind};
 use crate::ext_store::Open;
 use crate::State;
@@ -92,7 +93,7 @@ impl State {
             let recs = self.bots_fitting(f, o, e).0;
             recs.into_iter().find_map(|r| if let BotRecord::Contact(c) = r { Some(&c.said) } else { None })
         });
-        let withheld = self.withholds(&root);
+        let checked = self.name_checked(&c.customer, contact);
         let (open, last) = load.get(&c.customer).copied().unwrap_or_default();
         CustomerItem {
             customer: c.customer.clone(),
@@ -105,13 +106,13 @@ impl State {
             reachable: contact.map(|c| c.reachable),
             open,
             last_at: (last > 0).then_some(last),
-            withheld,
-            external: contact.filter(|_| !withheld).map(|c| Outside {
+            external: contact.filter(|_| !checked.withheld).map(|c| Outside {
                 untrusted: true,
                 name: Some(c.name.0.clone()),
                 username: raw(c.username.clone()),
                 ..Outside::default()
             }),
+            checked,
         }
     }
 
@@ -158,19 +159,19 @@ impl State {
     }
 
     fn event_view(&self, o: &Open<Bots>, id: &str, e: &Entry) -> Option<EventView> {
-        let withheld = self.withholds(&hash_of(id));
         let mut out: Option<EventView> = None;
         for h in e.records().filter(|h| !h.inert) {
             let BotRecord::Event(cut) = &h.rec else { continue };
             let said = &cut.event.said;
-            let full = if withheld { None } else { self.bots_full(o, &h.hash) };
+            let checked = self.content_checked(e, &h.rec);
+            let full = if checked.withheld { None } else { self.bots_full(o, &h.hash) };
             let external = if let Some(BotRecord::Event(full)) = full {
                 let files = self.bots_files(o, e, &h.rec);
                 Some(Outside { untrusted: true, text: raw(full.event.said.text), files, ..Outside::default() })
             } else {
                 None
             };
-            let content = EventContent { digest: cut.digest.clone(), omitted: said.omitted.clone(), external };
+            let content = EventContent { digest: cut.digest.clone(), omitted: said.omitted.clone(), checked, external };
             let view = out.get_or_insert_with(|| EventView {
                 event: id.to_string(),
                 gen: said.gen,
@@ -179,7 +180,6 @@ impl State {
                 edits: said.edits.clone(),
                 open: e.life.counts(),
                 conflict: false,
-                withheld,
                 contents: Vec::new(),
             });
             view.contents.push(content);
@@ -191,12 +191,8 @@ impl State {
     fn reply_view(&self, o: &Open<Bots>, f: &Facts, e: &Entry, id: &str) -> Option<ReplyView> {
         let a = self.act(o, f, id)?;
         let r = a.draft;
-        // it may quote what it answers, or whom it greets
-        let withheld = if r.closes.is_empty() {
-            self.withholds(&hash_of(&customer_root(&r.customer)))
-        } else {
-            r.closes.iter().any(|c| self.withholds(&hash_of(&c.event)))
-        };
+        // it may quote anything of theirs, like the talk on its card
+        let withheld = !self.reads_file_names() && !self.customers_pass(&client(&r.customer));
         let card = self.proposals.iter().filter(|(_, p)| p.surface == Surface::Consulate && p.state == ProposalState::Proposed);
         let mut card = card.filter(|(_, p)| matches!(molt_core::consulate::check(&p.payload), Ok(ConsulateOp::Reply(x)) if x.version == id));
         let full = if withheld { None } else { self.bots_full(o, &a.hash) };
@@ -204,7 +200,8 @@ impl State {
         let files = if withheld { Vec::new() } else { self.bots_files(o, e, &BotRecord::Reply(r.clone())) };
         let (decided, begun) = (a.until.is_some(), a.delivery.is_begun());
         let mut results = a.delivery.results.clone();
-        for x in results.values_mut().filter(|_| withheld) {
+        // nothing checks the messenger's words
+        for x in results.values_mut().filter(|_| !self.reads_file_names()) {
             if let PartResult::Refused { reason } | PartResult::Uncertain { reason } = x {
                 reason.0.clear();
             }

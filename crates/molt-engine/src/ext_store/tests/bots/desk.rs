@@ -2,6 +2,7 @@
 //! key give them.
 
 use molt_core::consulate::bots::{invite_fate, InviteFate};
+use molt_core::check::CheckResult;
 use molt_core::consulate::desk::{Answers, BotsView, CustomerView, CustomersView};
 use molt_core::consulate::door::{AdmissionState as A, EventResult as E};
 use molt_core::consulate::VoidReason;
@@ -177,7 +178,7 @@ fn a_customer_is_answered() {
     let v = t.customer(Caller::Seat, 1);
     let names = v.row.external.as_ref().expect("read");
     assert_eq!((names.name.as_deref(), names.username.as_deref(), names.untrusted), (Some("Ann Example"), Some("ann_example"), true));
-    assert_eq!((v.row.open, v.row.reachable, v.row.withheld), (2, Some(true), false));
+    assert_eq!((v.row.open, v.row.reachable, v.row.checked.withheld), (2, Some(true), false));
     let texts: Vec<_> = v.events.iter().map(|e| e.contents[0].external.as_ref().and_then(|x| x.text.clone())).collect();
     assert_eq!(texts, [Some("a question".to_string()), Some("never mind".to_string())]);
     let json = serde_json::to_string(&v).expect("json");
@@ -236,7 +237,7 @@ fn a_seats_key_reads_no_unchecked_text() {
     t.w.st("a").session.settings.consulate_check = true;
     for by in [Caller::Seat, Caller::Internal] {
         let v = t.customer(by, 1);
-        assert!(v.row.withheld && v.events[0].withheld && v.replies.iter().all(|r| r.withheld));
+        assert!(v.row.checked.withheld && v.events[0].contents[0].checked.withheld && v.replies.iter().all(|r| r.withheld));
         let Ok(Told::ConsulateCustomers(rows)) = t.ask("a", by, Command::ConsulateCustomers { bot: None, after: None }) else { panic!("rows") };
         let rows: CustomersView = *rows;
         let json = format!("{}{}", serde_json::to_string(&v).expect("json"), serde_json::to_string(&rows).expect("json"));
@@ -244,6 +245,23 @@ fn a_seats_key_reads_no_unchecked_text() {
     }
     let json = serde_json::to_string(&t.customer(Caller::Window, 1)).expect("json");
     assert_eq!(json.matches("SENTINEL").count(), 4, "{json}");
+}
+
+/// A reply may quote anything of its customer: it is read, like the talk on
+/// its card, once all of theirs passed.
+#[test]
+fn a_reply_is_read_once_all_its_customer_wrote_passed() {
+    let (mut t, b) = Town::checked();
+    let first = t.wrote(&b, 1, "one");
+    assert_eq!(t.judge(CheckResult::Ok).len(), 1);
+    t.voted(Command::ConsulateReply { customer: person(1), closes: vec![Answers { event: first, digest: None }], text: "to one".into(), valid_secs: None });
+    let shown = |t: &mut Town| t.customer(Caller::Seat, 1).replies[0].text.clone();
+    assert_eq!(shown(&mut t).as_deref(), Some("to one"));
+    t.wrote(&b, 2, "two");
+    assert_eq!(shown(&mut t), None);
+    assert_eq!(t.customer(Caller::Window, 1).replies[0].text.as_deref(), Some("to one"));
+    t.judge(CheckResult::Ok);
+    assert_eq!(shown(&mut t).as_deref(), Some("to one"));
 }
 
 /// Without the feature the commands say so.

@@ -233,8 +233,8 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. The bytes stay where the upload put them: in this book a file's name on disk does not depend on who pays, each machine that names it pays for its own claim, and it goes with the last one. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
 - **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since}`. It wakes nobody.
-- **Open in B5:** files in a reply, the pre-check of events, and what becomes of a text that goes without
-  having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
+- **The pre-check** covers customers' messages and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
+- **Open in B5:** files in a reply, notes, search.
 - **The door answers only** while this seat is up to date and compared its bots' store since it started, was away, or had no fresh head of enough others for 30 s, with as many seats as
   the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
   (`BridgeRefusal`); one event of another bridge or with a wrong field refuses all of the call.
@@ -408,7 +408,8 @@ Names, usernames and edits are outside text: withheld until the check passed.
 - **A bot's secret** is written right after its card opened, as the store takes it only then. If that fails the card is withdrawn.
   `has_secret` in `consulate_bots` shows a seat that has none.
 - **The chat id is shown to no member:** the views name customers by their id, name and username.
-- **While the check is on** a seat's key reads no name, message, reply or reason; the window reads all of it.
+- **While the check is on** a seat's key reads a name or message once it passed, a reply once all held of its customer did, and never the
+  messenger's reason; the window reads all of it.
 - **`read_actions`** names a customer's message as a `request` with the event id and the `customer`.
   A reply's card is listed, and wakes, once its text and the messages it answers are here; until then the seat signs nothing
   (`content still on its way`).
@@ -445,7 +446,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 | B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
 | B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
 | B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
-| B5 | member MCP: commands BUILT 2026-12-26. Open: files in a reply, notes, pre-check paths |
+| B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. Open: files in a reply, notes, search |
 | C1 | window |
 | C2 | bridge side in moltbridge; migration |
 | C3 | real nodes with a simulated messenger; access review; Codex rounds |

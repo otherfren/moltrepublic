@@ -56,7 +56,7 @@ pub fn __slow_checks(ms: u64) {
 }
 
 /// The largest checks file.
-pub const CHECKS_CAP: u64 = 8 * 1024 * 1024;
+pub const CHECKS_CAP: u64 = 12 * 1024 * 1024;
 #[allow(clippy::as_conversions)] // usize -> u64 in const context is lossless
 const RECORD_CAP: u64 = (RECORD_MAX + FRAME_EXTRA) as u64;
 

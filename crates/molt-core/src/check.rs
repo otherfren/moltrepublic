@@ -105,6 +105,16 @@ pub fn partner_words_id(pk: &str, name: &str, desc: &str, relays: &[String]) -> 
     sha256_hex(&out)
 }
 
+/// Names what a customer of a bot calls itself: the same names keep their
+/// verdict when the bridge reports them again.
+#[must_use]
+pub fn customer_name_id(customer: &str, name: &ExtText, username: Option<&ExtText>) -> String {
+    let mut out = tagged("molt-check-customer-name-v1");
+    put_all(&mut out, &[customer, &name.0]);
+    username.iter().for_each(|u| put_all(&mut out, &[&u.0]));
+    sha256_hex(&out)
+}
+
 /// How a text stands with the check, beside the row that carries it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checked {
@@ -184,6 +194,17 @@ mod tests {
             want.extend_from_slice(f.as_bytes());
         }
         assert_eq!(check_digest_bytes(Book::Consulate, "ab", Some(&x("t")), None, Some(&x("k"))), want);
+    }
+
+    #[test]
+    fn the_name_of_a_customers_names_is_pinned() {
+        let mut want = Vec::new();
+        for f in ["molt-check-customer-name-v1", "ab", "n", "u"] {
+            want.extend_from_slice(&u32::try_from(f.len()).expect("short").to_le_bytes());
+            want.extend_from_slice(f.as_bytes());
+        }
+        assert_eq!(customer_name_id("ab", &x("n"), Some(&x("u"))), sha256_hex(&want));
+        assert_ne!(customer_name_id("ab", &x("nu"), None), customer_name_id("ab", &x("n"), Some(&x("u"))));
     }
 
     #[test]

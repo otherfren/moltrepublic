@@ -90,6 +90,9 @@ pub(crate) struct Kept {
     /// The partners', by message root or by the id of their words.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) partner_texts: BTreeMap<String, Text>,
+    /// The bots' customers', by [`crate::ext_store::bots::texts`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) customer_texts: BTreeMap<String, Text>,
     /// The texts held here that did not pass, and whose they are.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) held: BTreeMap<String, Owners>,
@@ -112,23 +115,29 @@ pub(crate) struct Kept {
 impl Kept {
     pub(crate) fn text(&self, id: &TextId) -> Option<&Text> {
         let of = match id.0 {
-            Book::Consulate | Book::Bots => &self.texts,
+            Book::Consulate => &self.texts,
             Book::Diplomacy => &self.partner_texts,
+            Book::Bots => &self.customer_texts,
         };
         of.get(&hex::encode(id.1))
     }
 
     pub(super) fn entry(&mut self, id: &TextId) -> &mut Text {
         let of = match id.0 {
-            Book::Consulate | Book::Bots => &mut self.texts,
+            Book::Consulate => &mut self.texts,
             Book::Diplomacy => &mut self.partner_texts,
+            Book::Bots => &mut self.customer_texts,
         };
         of.entry(hex::encode(id.1)).or_default()
     }
 
-    /// Every text of both stores.
+    /// Every text of the stores.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Text> {
+        self.texts.values().chain(self.partner_texts.values()).chain(self.customer_texts.values())
+    }
+
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Text> {
-        self.texts.values_mut().chain(self.partner_texts.values_mut())
+        self.texts.values_mut().chain(self.partner_texts.values_mut()).chain(self.customer_texts.values_mut())
     }
 }
 
@@ -316,6 +325,7 @@ impl State {
     /// Drops what was kept of texts that are gone.
     pub(super) fn check_prune(&mut self) {
         let behind = self.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced) || self.dip.ext.open.as_ref().is_some_and(|o| !o.shelf.meta.synced);
+        let behind = behind || self.bots_enabled() && !self.bots_caught_up();
         if behind {
             // it may lose some until it has caught up
             self.check.pruned = false;
@@ -331,10 +341,15 @@ impl State {
         if let Some(held) = self.dip_texts_held() {
             texts.extend(kept.partner_texts.keys().filter(|id| !held.contains(&hash_of(id))).cloned());
         }
-        if !(requests.is_empty() && texts.is_empty()) {
+        let mut names = Vec::new();
+        if let Some(held) = self.ext_bots.open.as_ref().map(|o| Self::customers_held(o).texts) {
+            names.extend(kept.customer_texts.keys().filter(|id| !held.contains_key(&hash_of(id))).cloned());
+        }
+        if !(requests.is_empty() && texts.is_empty() && names.is_empty()) {
             self.check.file.edit(|k| {
                 requests.iter().for_each(|id| drop(k.texts.remove(id)));
                 texts.iter().for_each(|id| drop(k.partner_texts.remove(id)));
+                names.iter().for_each(|id| drop(k.customer_texts.remove(id)));
             });
         }
     }
@@ -402,14 +417,16 @@ mod tests {
         for n in 0..texts {
             k.texts.insert(hex(n, 'a'), text(n));
             k.partner_texts.insert(hex(n, 'b'), text(n));
+            k.customer_texts.insert(hex(n, 'c'), text(n));
             k.held.insert(format!("c{}", hex(n, 'a')), Owners::from([hex(n, 'e')]));
             k.held.insert(format!("d{}", hex(n, 'b')), Owners::from([hex(n, 'e')]));
+            k.held.insert(format!("b{}", hex(n, 'c')), Owners::from([hex(n, 'e'), hex(n, 'f')]));
         }
         k.quoting.extend((0..quoting).map(|n| (u64::MAX - n, 1_800_000_000)));
         k
     }
 
-    /// Two full stores of rejected texts, and more votes than a DAO holds.
+    /// Three full stores of rejected texts, and more votes than a DAO holds.
     #[test]
     fn the_largest_file_keeps_every_verdict() {
         let mut k = full(ROOTS_MAX, 10_000);
@@ -417,7 +434,7 @@ mod tests {
         let plain = fit(&mut k, FILE_MAX).expect("a file");
         assert!(plain.len() <= FILE_MAX, "{}", plain.len());
         let back: Kept = serde_json::from_slice(&plain).expect("read");
-        assert_eq!((back.texts, back.partner_texts, back.quoting), (want.texts, want.partner_texts, want.quoting));
+        assert_eq!((back.texts, back.partner_texts, back.customer_texts, back.quoting), (want.texts, want.partner_texts, want.customer_texts, want.quoting));
         assert!(back.held.is_empty(), "nothing is deleted on its word");
     }
 

@@ -23,9 +23,6 @@ use crate::State;
 const RUN_SECS: u64 = 120;
 /// Texts handed to the checker a UTC day.
 pub(crate) const DAILY_MAX: u64 = 200;
-/// Of these at most so many of one store, while both have clients. And half of
-/// what a store may have for one client, where it has several.
-pub(crate) const BUDGET_SHARE: u64 = DAILY_MAX / 2;
 /// So many failures and a text waits for a member.
 pub(crate) const TRIES: u8 = 3;
 /// The keys that carry the counts among the fired wake keys.
@@ -262,6 +259,7 @@ impl State {
         self.check_history();
         self.note_held(Book::Consulate);
         self.note_held(Book::Diplomacy);
+        self.note_held(Book::Bots);
         self.check_prune();
         self.note_shares(now);
         self.prune_quoting(now);

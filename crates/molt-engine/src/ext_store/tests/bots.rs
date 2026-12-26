@@ -137,6 +137,8 @@ impl Town {
         let now = self.w.now;
         let mut out = Vec::new();
         for s in self.w.seats.iter_mut().filter(|s| s.up) {
+            // the note a deletion waits for
+            s.st.check_settle(true);
             s.st.ext_tick(now);
             s.st.bots_tick(now);
             s.st.ext_send(now);
@@ -344,6 +346,7 @@ impl Town {
 
 mod bridge;
 mod calls;
+mod check;
 mod custody;
 mod desk;
 mod door;

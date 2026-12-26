@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What an agent is shown of a customer's words before and after the check.
+
+use molt_core::check::{CheckItem, CheckResult, CheckState};
+use molt_core::consulate::desk::CustomerView;
+use molt_core::wake::WakeAction;
+use molt_core::{ChannelRef, Command, ProposalId, Reply as Told};
+
+use super::bridge::Bridge;
+use super::*;
+use crate::check::runner::DAILY_MAX;
+use crate::check::Caller;
+use crate::ext_store::tests::check::body;
+
+const MARK: &str = "zebra-marker";
+
+impl Town {
+    /// a has a checker and its agent is woken.
+    pub(super) fn checked() -> (Self, Bridge) {
+        let (mut t, b) = Town::served();
+        t.w.arm("a", &["external"]);
+        t.w.set_up("a");
+        t.w.st("a").session.settings.consulate_check = true;
+        t.live(2);
+        assert!(t.judge(CheckResult::Ok).is_empty() && t.w.wakes("a").is_empty());
+        (t, b)
+    }
+
+    /// The checker says `word` to all that waits at a.
+    pub(super) fn judge(&mut self, word: CheckResult) -> Vec<CheckItem> {
+        let mut all = Vec::new();
+        while let Some(i) = self.w.next("a") {
+            self.w.submit_word("a", &i, word).expect("taken");
+            all.push(i);
+        }
+        self.live(1);
+        all
+    }
+
+    fn calls_itself(&mut self, b: &Bridge, name: &str) {
+        let (at_ms, customer) = (self.w.now * 1_000, person(1));
+        let c = Contact { bot: BOT.into(), customer, context: x("1"), at_ms, reachable: true, name: x(name), username: Some(x("handle")) };
+        b.contact(self.st("a"), c).expect("kept");
+        self.live(1);
+    }
+
+    pub(super) fn wrote(&mut self, b: &Bridge, m: u32, text: &str) -> String {
+        let e = b.event(1, 1, m, text);
+        let id = e.id();
+        b.events(self.st("a"), vec![e]).expect("told");
+        self.live(2);
+        id
+    }
+
+    fn seen(&mut self, by: Caller) -> CustomerView {
+        let ask = Command::ConsulateCustomer { customer: person(1) };
+        let Ok(Told::ConsulateCustomer(v)) = self.w.st("a").ask(by, ask) else { panic!("a customer") };
+        *v
+    }
+
+    /// What the agent of a reads of customer 1, as text.
+    fn read(&mut self) -> String {
+        let ask = Command::ConsulateCustomer { customer: person(1) };
+        body(self.w.st("a").ask(Caller::Seat, ask))
+    }
+
+    fn listed(&mut self) -> Vec<String> {
+        let all = self.w.st("a").read_actions();
+        let messages = all.into_iter().filter_map(|a| if let WakeAction::Request { request, customer: Some(_), .. } = a { Some(request) } else { None });
+        messages.collect()
+    }
+}
+
+/// A message is listed, wakes and is read once it passed; the checker gets the
+/// text and nothing of who wrote it.
+#[test]
+fn a_message_reaches_an_agent_once_it_passed() {
+    let (mut t, b) = Town::checked();
+    let id = t.wrote(&b, 1, MARK);
+    assert!(t.listed().is_empty() && t.w.wakes("a").is_empty() && !t.read().contains(MARK));
+    let row = t.seen(Caller::Seat).events.remove(0).contents.remove(0);
+    assert_eq!((row.checked.check, row.checked.withheld), (Some(CheckState::Waiting), true));
+    assert!(!t.seen(Caller::Window).events[0].contents[0].checked.withheld, "the window reads it");
+    let got = t.judge(CheckResult::Ok);
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].store, &got[0].id, got[0].text.as_ref().map(|t| t.0.as_str())), (Book::Bots, &row.digest, Some(MARK)));
+    assert!(got[0].json.is_none());
+    assert_eq!((t.listed(), t.w.wakes("a")), (vec![id], vec!["external".to_string()]));
+    assert!(t.read().contains(MARK));
+}
+
+/// What was refused stays shut until a member lets it through, and wakes
+/// nobody.
+#[test]
+fn a_refused_message_waits_for_a_release() {
+    let (mut t, b) = Town::checked();
+    let id = t.wrote(&b, 1, MARK);
+    let item = t.judge(CheckResult::Rejected).remove(0);
+    assert!(t.listed().is_empty() && t.w.wakes("a").is_empty() && !t.read().contains(MARK));
+    assert_eq!(t.seen(Caller::Seat).events[0].contents[0].checked.check, Some(CheckState::Rejected));
+    let release = Command::CheckRelease { store: Book::Bots, id: item.id, beside: None };
+    t.w.st("a").ask(Caller::Seat, release).expect("let through");
+    t.live(1);
+    assert_eq!(t.listed(), [id]);
+    assert!(t.read().contains(MARK));
+}
+
+/// A second content under the same id takes a word of its own, and until then
+/// the message waits as a whole.
+#[test]
+fn another_content_is_checked_for_itself() {
+    let (mut t, b) = Town::checked();
+    let id = t.wrote(&b, 1, "hello");
+    t.judge(CheckResult::Ok);
+    assert_eq!(t.wrote(&b, 1, MARK), id);
+    assert!(t.listed().is_empty() && !t.read().contains(MARK));
+    let v = t.seen(Caller::Seat);
+    let shut: Vec<bool> = v.events[0].contents.iter().map(|c| c.checked.withheld).collect();
+    assert_eq!(shut.iter().filter(|s| **s).count(), 1, "{shut:?}");
+    assert_eq!(t.judge(CheckResult::Ok).len(), 1);
+    assert_eq!(t.listed(), [id]);
+}
+
+/// Names go through the check too, and again when they change; the same names
+/// keep their word.
+#[test]
+fn a_new_name_is_checked_again() {
+    let (mut t, b) = Town::checked();
+    t.calls_itself(&b, MARK);
+    let row = t.seen(Caller::Seat).row;
+    assert!(row.checked.withheld && row.external.is_none() && !t.read().contains("handle"));
+    let item = t.judge(CheckResult::Ok).remove(0);
+    assert_eq!(row.checked.check_id, Some(item.id));
+    assert!(item.json.is_some_and(|j| j.0.contains(MARK) && j.0.contains("handle")));
+    assert!(t.read().contains(MARK) && t.w.wakes("a").is_empty(), "a name wakes nobody");
+    t.calls_itself(&b, MARK);
+    assert!(t.judge(CheckResult::Ok).is_empty() && t.read().contains(MARK));
+    t.calls_itself(&b, "another");
+    assert!(!t.read().contains("another"));
+    assert_eq!(t.judge(CheckResult::Ok).len(), 1);
+    assert!(t.read().contains("another"));
+}
+
+/// The talk about a customer waits for all that customer wrote; the talk about
+/// their bot for all of its customers.
+#[test]
+fn talk_about_a_customer_goes_with_their_words() {
+    let (mut t, b) = Town::checked();
+    let set = CustomerSet { rev: 2, ..t.set(1) };
+    let cards = [val(ConsulateOp::CustomerSet(set)), val(ConsulateOp::BotSet(BotSet { rev: 2, ..t.bot() }))];
+    for (id, card) in (900..).zip(&cards) {
+        t.w.card("a", id, card);
+    }
+    let shut = |t: &mut Town| [900, 901].map(|id| t.w.st("a").channel_kept_from_agents(&ChannelRef::Patch { id: ProposalId(id) }));
+    assert_eq!(shut(&mut t), [false; 2], "nothing is held of them");
+    t.wrote(&b, 1, MARK);
+    assert_eq!(shut(&mut t), [true; 2]);
+    t.judge(CheckResult::Rejected);
+    assert_eq!(shut(&mut t), [true; 2]);
+    t.w.st("a").session.settings.consulate_check = false;
+    assert_eq!(shut(&mut t), [false; 2]);
+}
+
+/// The words of the check outlive a restart.
+#[test]
+fn a_word_outlives_a_restart() {
+    let (mut t, b) = Town::checked();
+    t.wrote(&b, 1, MARK);
+    t.judge(CheckResult::Ok);
+    t.w.reopen("a");
+    t.live(65);
+    assert!(t.read().contains(MARK) && t.judge(CheckResult::Ok).is_empty());
+}
+
+/// What was said of a customer stays shut after their words are gone, unless
+/// those passed.
+#[test]
+fn talk_stays_shut_after_the_words_went() {
+    for (word, shut) in [(CheckResult::Rejected, true), (CheckResult::Ok, false)] {
+        let (mut t, b) = Town::checked();
+        let set = CustomerSet { rev: 2, ..t.set(1) };
+        t.w.card("a", 900, &val(ConsulateOp::CustomerSet(set)));
+        let id = t.wrote(&b, 1, MARK);
+        t.judge(word);
+        let vote = discard(&t.w, &id);
+        t.w.commit(vote);
+        t.live(3);
+        t.skip(40 * DAY);
+        t.run(125);
+        assert!(t.life("a", &id).is_none(), "{word:?}: it is gone");
+        assert_eq!(t.w.st("a").channel_kept_from_agents(&ChannelRef::Patch { id: ProposalId(900) }), shut, "{word:?}");
+    }
+}
+
+/// The day's texts are shared: beside the API keys all customers together get
+/// their part and no more.
+#[test]
+fn customers_do_not_use_up_the_day() {
+    let (mut t, b) = Town::checked();
+    let now = t.w.now;
+    let theirs = crate::ext_store::bots::texts::client(&person(1));
+    t.wrote(&b, 1, MARK);
+    for _ in 1..DAILY_MAX / 2 {
+        assert!(t.w.st("a").check_spend(now, &theirs));
+    }
+    assert_eq!(t.judge(CheckResult::Ok).len(), 1, "the last of it");
+    t.wrote(&b, 2, MARK);
+    assert!(t.judge(CheckResult::Ok).is_empty());
+    assert!(t.w.st("a").wake.check_budget.used(now) < DAILY_MAX, "the rest is the others'");
+}

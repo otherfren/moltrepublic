@@ -21,6 +21,7 @@ mod named;
 mod place;
 mod release;
 mod sign;
+pub(crate) mod texts;
 mod view;
 mod waits;
 

@@ -8,8 +8,11 @@ use molt_core::Command;
 
 use super::check::{body, MARK, STRANGERS};
 use super::*;
-use crate::check::runner::{BUDGET_SHARE, DAILY_MAX, TRIES};
+use crate::check::runner::{DAILY_MAX, TRIES};
 use crate::Caller;
+
+/// What one of two kinds of client may have.
+const BUDGET_SHARE: u64 = DAILY_MAX / 2;
 
 const ABC: [&str; 3] = ["a", "b", "c"];
 const DAY: u64 = 86_400;

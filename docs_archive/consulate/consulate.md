@@ -620,10 +620,10 @@ clients.
 
 A model without tools judges a text from outside before an agent sees it
 (`engine/check.rs`, `engine/check/`, `engine/diplomacy/check.rs`,
-`mcp/check.rs`): a client's here, a partner DAO's in Diplomacy. On by default
+`mcp/check.rs`): a client's and a bot customer's here, a partner DAO's in Diplomacy. On by default
 (`[consulate] check`), also after an update. The reference checker program is
 `scripts/molt-check.py`: [setup](precheck_setup.md). One switch, key, command
-and day's count serve both stores.
+and day's count serve all three stores.
 
 - **Withheld** from every MCP key until it passed: text, JSON and idempotency
   key, the drafts and answers on it, messages that follow it up, and the
@@ -698,8 +698,8 @@ and day's count serve both stores.
   the 120 s of what is out begin anew afterwards.
 - **Fair use:** the API keys take turns. A text without a word three times stays
   `failed` until a member acts, or another key or command is set, also one set
-  while the workspace was closed. While both stores have clients each gets at
-  most 100 of the day's 200, and one client at most half of what its store has
+  while the workspace was closed. The stores that have clients get equal parts
+  of the day's 200 (two 100, three 66), and one client at most half of what its store has
   while that has several. A partner is one client, an ended one while
   a text of its waits; DAOs that are no contacts are one together.
 - **Report:** `GET /v1/capabilities` tells a client's operator of it
@@ -707,6 +707,17 @@ and day's count serve both stores.
   (`State::precheck_report`) and names no command, key, count or model output.
   It is about clients' texts alone: it says nothing of partners, and no word on
   a partner's text changes it.
+- **Customers of a bot** (store `bots`, `ext_store/bots/texts.rs`). A text is one
+  content of a message, known by its `digest`, or a customer's two names
+  together, known by their `check_id`: another content or another name takes a
+  word of its own. While any text held of a customer has not passed, the
+  replies to them, their cards and those cards' chats are withheld; on a vote on
+  a bot or its invitations any customer of that bot counts. Votes to end
+  an invitation or on an import are withheld while the check is on. File
+  names are not judged and stay withheld while it is on. What the
+  messenger said to a refused part is for the window only. An agent is
+  woken for a message once it passed. A text leaves the disk only after
+  `checks.state` noted that it was here.
 - **Votes on a client.** What is said of a vote to set or revoke an API key is
   read once every request held of that client passed. Votes on the switch, the
   settings, our own key and our own card carry nobody's text.

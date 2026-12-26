@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bots::{BotState, Closes, CustomerLimits, CustomerState, Machine};
 use super::door::Stop;
+use crate::check::Checked;
 use crate::ext_store::bots::{DeliveryState, PartResult};
 use crate::ext_store::FileView;
 use crate::MemberId;
@@ -126,9 +127,9 @@ pub struct CustomerItem {
     /// When their last message came here, unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_at: Option<u64>,
-    /// Text from outside is left out: it has not passed the check.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub withheld: bool,
+    /// How their names stand with the check.
+    #[serde(flatten)]
+    pub checked: Checked,
     /// Their names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Outside>,
@@ -154,6 +155,9 @@ pub struct EventContent {
     /// The kind of what the bridge could not take along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted: Option<String>,
+    /// How it stands with the check, which knows it by its digest.
+    #[serde(flatten)]
+    pub checked: Checked,
     /// The text and the files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Outside>,
@@ -177,9 +181,6 @@ pub struct EventView {
     pub open: bool,
     /// Two contents came under its id: a reply names the one that counts.
     pub conflict: bool,
-    /// Text from outside is left out: it has not passed the check.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub withheld: bool,
     /// One, or those that contradict each other.
     pub contents: Vec<EventContent>,
 }

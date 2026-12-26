@@ -379,6 +379,7 @@ impl State {
         if !self.ext_beat::<Bots>(now) {
             return;
         }
+        self.note_held(molt_core::ext_store::Book::Bots);
         let behind = self.chain_behind();
         let seen = self.with_ext::<Bots, _>(|_, o| {
             let news = if behind { BTreeSet::new() } else { std::mem::take(&mut o.news) };
