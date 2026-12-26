@@ -295,7 +295,7 @@ async fn no_key_reads_a_clients_text_before_the_checker_let_it_pass() {
 
     // what a client is told of the check, over both its ways in
     let told = || async {
-        // not for the seconds in which the other's word on a new block is missing
+        // after a new block a client is asked to come back
         eventually("a serves", || async { http(port, &client, "GET", "/v1/capabilities", "").await.0 == 200 }).await;
         let (status, rest) = http(port, &client, "GET", "/v1/capabilities", "").await;
         assert_eq!(status, 200, "{rest}");
