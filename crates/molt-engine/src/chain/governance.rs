@@ -664,6 +664,10 @@ impl State {
             tracing::warn!(id, reason = "base_pending", "cut not signed");
             return;
         }
+        if !self.own_signature_stands(id) && self.is_cut_too_large(&change) {
+            tracing::warn!(id, reason = super::checkpoint::CUT_TOO_LARGE, "cut not signed");
+            return;
+        }
         // the vault gate holds on every path that signs, not only `approve`
         if let ChainChange::Applied { surface: Surface::Vault, payload, .. } = &change {
             if let Err(e) = self.vault_approve_check(payload) {
@@ -2089,6 +2093,12 @@ impl State {
         folded: bool,
     ) -> Result<molt_core::CheckpointState, String> {
         Ok(self.own_cut_state(upto, self.cut_kind(folded))?.0)
+    }
+
+    /// A cut no seat could hand on to one that lacks it.
+    fn is_cut_too_large(&self, change: &ChainChange) -> bool {
+        let state = CutKind::of(change).and_then(|(upto, _, kind)| self.own_cut_state(upto, kind).ok());
+        state.is_some_and(|(state, _)| !Self::can_serve(&state))
     }
 
     /// The cut this holder proposes or verifies: a vault republic's is

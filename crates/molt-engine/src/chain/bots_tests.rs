@@ -432,6 +432,13 @@ fn a_cut_too_large_to_serve_is_not_made() {
     assert!(crate::State::served_blob_events(&state).is_empty(), "it could not be served");
     a.receive_checkpoint_proposal_from("b", 60, 1, &checkpoint_state_hash(&state), false);
     assert!(a.chain.proposal_changes.is_empty() && !a.own_signature_stands(60));
+    // known from before: no new voice for it, and no way out of one others may have chosen
+    let cut = ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&state) };
+    a.chain.proposal_changes.insert(60, cut.clone());
+    a.chain_sign_and_gossip_approval(60);
+    assert!(!a.own_signature_stands(60));
+    assert_eq!([false, true].map(|local| a.lock_gate(60, &cut, 2, local)), [Some("too large".to_string()), Some("too large".to_string())]);
+    assert_eq!(a.lock_forced_invalid(60, &cut, 2), None);
 }
 
 #[test]

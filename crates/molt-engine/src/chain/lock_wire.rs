@@ -1047,8 +1047,11 @@ impl State {
                     if upto.checked_add(1) != Some(height) {
                         return Some("stale cut".into());
                     }
-                    if self.own_cut_hash(upto, kind).ok().as_deref() != Some(hash) {
-                        return Some("cut mismatch".into());
+                    let ours = self.own_cut_state(upto, kind).ok().filter(|(_, ours)| ours.hash == hash);
+                    let Some((state, _)) = ours else { return Some("cut mismatch".into()) };
+                    // a forced value passes here: others may have chosen it
+                    if !Self::can_serve(&state) {
+                        return Some(super::checkpoint::CUT_TOO_LARGE.into());
                     }
                 }
             }
