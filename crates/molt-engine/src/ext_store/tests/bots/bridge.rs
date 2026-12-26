@@ -55,7 +55,7 @@ impl Bridge {
 
     pub(super) fn redemption(op: &str, invite: u8, with: u8, n: u64) -> Redemption {
         let code = KeyText(hex::encode(code(with)));
-        Redemption { bot: BOT.into(), op: op.repeat(32), invite: invite_of(invite), code, context: x(&n.to_string()) }
+        Redemption { bot: BOT.into(), op: op.repeat(32), invite: invite_of(invite), code, context: x(&n.to_string()), gen: 1 }
     }
 
     /// Sends reply `id` in `parts` parts as far as the DAO lets it: `begun`

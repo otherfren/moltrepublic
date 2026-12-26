@@ -93,7 +93,7 @@ fn all() -> Vec<BotRecord> {
         username: None,
     };
     let redemption =
-        Redemption { bot: BOT.into(), op: h("0f"), invite: "00000000000000d0".into(), code: crate::consulate::KeyText(h("cc")), context: x("42") };
+        Redemption { bot: BOT.into(), op: h("0f"), invite: "00000000000000d0".into(), code: crate::consulate::KeyText(h("cc")), context: x("42"), gen: 1 };
     let mark = Mark { request: h("dd"), by: "alice".into(), n: 1, stored: true, ack: false, closed: None, released: vec![], sig: sig() };
     vec![
         BotRecord::Secret(secret),

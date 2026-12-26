@@ -29,6 +29,7 @@ fn redemption() -> Redemption {
         invite: "00000000000000e1".into(),
         code: KeyText(hex::encode(CODE)),
         context: t(CHAT),
+        gen: 1,
     }
 }
 
@@ -110,8 +111,10 @@ fn made() -> Value {
     };
     let val = |v: Result<Value, serde_json::Error>| v.expect("json");
     let mut signed = Vec::new();
-    let r = redemption();
-    signed.push(entry("redemption", val(serde_json::to_value(&r)), r.signed_bytes(RID), json!({})));
+    // a chat the DAO does not know, and one whose third generation ended
+    for r in [redemption(), Redemption { gen: 4, ..redemption() }] {
+        signed.push(entry("redemption", val(serde_json::to_value(&r)), r.signed_bytes(RID), json!({})));
+    }
     for c in [contact(Some("zoe_example"), true), contact(None, false)] {
         signed.push(entry("contact", val(serde_json::to_value(&c)), c.signed_bytes(RID), json!({})));
     }
@@ -241,6 +244,7 @@ fn a_bad_record_is_refused() {
     }
     Contact { context: t("-100"), ..contact(None, true) }.check("telegram").expect("a sign may stand");
     assert!(contact(Some(""), true).check("telegram").is_err());
+    assert!(Redemption { gen: 0, ..redemption() }.check("telegram").is_err());
     assert!(Redemption { code: KeyText("22".into()), ..redemption() }.check("telegram").is_err());
     let r = reports().remove(0);
     for step in [

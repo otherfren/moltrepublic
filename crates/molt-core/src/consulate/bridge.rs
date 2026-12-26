@@ -12,7 +12,7 @@
 //! event digest = SHA-256(what the machine key signs on the event)
 //! code hash    = SHA-256(code)
 //!
-//! redemption = L("molt-bridge-redemption-v1") L(rid) L(bot) L(op) L(invite) L(code) L(context)
+//! redemption = L("molt-bridge-redemption-v1") L(rid) L(bot) L(op) L(invite) L(code) L(context) L(le32 gen)
 //! contact    = L("molt-bridge-contact-v1") L(rid) L(bot) L(customer) L(context) L(le64 at_ms) L(reachable)
 //!              L(name) L(username or "")
 //! event      = L("molt-bridge-event-v1") L(rid) L(bot) L(customer) L(context id) L(le32 gen) L(provider event)
@@ -137,6 +137,9 @@ pub struct Redemption {
     pub code: KeyText,
     /// The chat id as text.
     pub context: ExtText,
+    /// The generation it asks for: 1 for a chat the DAO does not know, else
+    /// one more than the last. It lets nobody in for another.
+    pub gen: u32,
 }
 
 /// What the messenger tells about a customer; the newest `at_ms` wins.
@@ -294,6 +297,9 @@ impl Redemption {
         hex_field("op", &self.op, 64)?;
         hex_field("invite", &self.invite, 16)?;
         hex_field("code", &self.code.0, 64)?;
+        if self.gen == 0 {
+            return Err("gen: from 1".to_string());
+        }
         check_context(provider, &self.context.0)
     }
 
@@ -302,6 +308,7 @@ impl Redemption {
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
         let mut out = tagged("molt-bridge-redemption-v1");
         put_all(&mut out, &[rid, &self.bot, &self.op, &self.invite, &self.code.0, &self.context.0]);
+        put_bytes(&mut out, &self.gen.to_le_bytes());
         out
     }
 

@@ -336,6 +336,7 @@ impl Town {
             invite: invite_of(invite),
             code: KeyText(hex::encode(code(with))),
             context: x(&invite.to_string()),
+            gen: 1,
         };
         BotRecord::Redemption(self.by(&self.machine, r))
     }
