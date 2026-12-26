@@ -505,6 +505,28 @@ fn open_events_are_bounded_per_customer() {
     assert_eq!(taken, [6, 6], "twice the limit of three");
 }
 
+/// Two intakes of one seat that came before their event: the same one stays,
+/// whichever came last.
+#[test]
+fn of_two_early_intakes_every_seat_keeps_the_same() {
+    let mut t = Town::new();
+    let e = t.event(1, 1, "one");
+    let id = e.event.said.id();
+    let first = t.intake(&id, "b");
+    t.run(5);
+    let second = t.intake(&id, "b");
+    assert_ne!(first, second);
+    for (name, early) in [("a", [first.clone(), second.clone()]), ("c", [second, first])] {
+        for i in early {
+            t.send("b", name, &[i]);
+        }
+        t.send("b", name, &[BotRecord::Event(e.clone())]);
+    }
+    let kept = ["a", "c"].map(|name| t.records(name, &id).into_iter().filter(|r| matches!(r, BotRecord::Intake(_))).collect::<Vec<_>>());
+    assert_eq!(kept[0].len(), 1);
+    assert_eq!(kept[0], kept[1]);
+}
+
 // --- replies ----------------------------------------------------------------------
 
 /// The events end with the block, the reply with its delivery, and both are
