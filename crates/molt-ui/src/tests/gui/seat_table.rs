@@ -188,6 +188,12 @@ fn a_size_capped_relay_says_so_in_the_pool() {
 const RESYNC: &str = "Fetch history again";
 const SKIP: &str = "Resume at next message";
 
+/// The dialog's button `label`; it stands after the pane's own.
+fn confirm_button(ui: &AppWindow, label: &str) -> Handle {
+    let button = |e: &Handle| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button);
+    Handle::find_by_accessible_label(ui, label).filter(button).last().expect("the confirm button")
+}
+
 /// Everything called `label` but the button itself: its text, a menu item.
 fn called(ui: &AppWindow, label: &str) -> Vec<Handle> {
     Handle::find_by_accessible_label(ui, label).filter(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)).collect()
@@ -256,11 +262,7 @@ fn a_confirmed_skip_gives_up_the_gap_of_that_seat() {
         1,
         "the one-line confirm states the price"
     );
-    let confirm = Handle::find_by_accessible_label(&ui, SKIP)
-        .filter(|e| e.size().width > 0.0)
-        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
-        .expect("the confirm button");
-    click(&ui, &confirm);
+    click(&ui, &confirm_button(&ui, SKIP));
     assert_eq!(*sent.borrow(), [("ed".to_string(), true)]);
     assert_eq!(ui.get_os_resync_member(), "", "the confirm closes");
 
@@ -268,11 +270,7 @@ fn a_confirmed_skip_gives_up_the_gap_of_that_seat() {
     let button = Handle::find_by_accessible_label(&ui, RESYNC).find(|e| e.size().width > 0.0).expect("the button");
     click(&ui, &button);
     assert_eq!(visible(&ui, "Re-fetch ed's retained history? Their live messages wait until it is through.").len(), 1);
-    let confirm = Handle::find_by_accessible_label(&ui, RESYNC)
-        .filter(|e| e.size().width > 0.0)
-        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
-        .expect("the confirm button");
-    click(&ui, &confirm);
+    click(&ui, &confirm_button(&ui, RESYNC));
     assert_eq!(sent.borrow().last(), Some(&("ed".to_string(), false)));
 }
 
@@ -406,11 +404,7 @@ fn a_confirmed_stop_waiting_gives_up_and_the_row_returns_to_normal() {
         1,
         "the one-line confirm states the price"
     );
-    let confirm = Handle::find_by_accessible_label(&ui, GIVE_UP)
-        .filter(|e| e.size().width > 0.0)
-        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
-        .expect("the confirm button");
-    click(&ui, &confirm);
+    click(&ui, &confirm_button(&ui, GIVE_UP));
     assert_eq!(*sent.borrow(), [("ed".to_string(), true)]);
     assert_eq!(ui.get_os_resync_member(), "", "the confirm closes");
 
@@ -448,11 +442,7 @@ fn the_effects_line_releases_after_one_confirm() {
         1,
         "the one-line confirm states the risk"
     );
-    let confirm = Handle::find_by_accessible_label(&ui, RELEASE)
-        .filter(|e| e.size().width > 0.0)
-        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
-        .expect("the confirm button");
-    click(&ui, &confirm);
+    click(&ui, &confirm_button(&ui, RELEASE));
     assert_eq!(*fired.borrow(), 1, "released once");
     assert!(!ui.get_org_release_open(), "the confirm closes");
 }
