@@ -3912,6 +3912,8 @@ pub(crate) mod tests {
             // (wiki_files_and_images.md §3.3): the GUI's picture, an agent
             // gets download_file into its exchange folder
             "read_upload_bytes",
+            // the preview; an agent has external_file_save
+            "read_external_file",
             // an image from outside, which the check does not read
             "read_partner_logo",
             // ui_publish is the WINDOW reporting what it renders — an

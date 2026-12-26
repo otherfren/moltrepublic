@@ -126,6 +126,36 @@ fn the_window_saves_what_waits() {
     assert_eq!(names, ["n (1).txt", "n.txt"], "in the folder, nothing replaced and nothing left over");
 }
 
+/// The window looks at a file under the rules of saving it, up to its cap.
+#[test]
+fn a_preview_is_bounded_and_open_to_nobody_else() {
+    let mut w = World::checking(&ABC);
+    let b = b"zebra-marker, a file".to_vec();
+    let id = w.submit_files("a", "one", &[("n.txt", &b)]);
+    w.run(3);
+    let sha = w.seen(Caller::Window, &id)[0].sha256.clone();
+    let look = |w: &mut World, caller, sha: &str, cap| {
+        let cmd = Command::ReadExternalFile { store: Book::Consulate, id: id.clone(), version: None, sha256: sha.into(), cap };
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let st = w.st("a");
+        (st.deferred_reply, st.caller) = (Some(tx), caller);
+        let r = st.handle(cmd);
+        st.caller = Caller::Internal;
+        match if st.deferred_reply.take().is_some() { r } else { rx.try_recv().expect("an answer") } {
+            Ok(Reply::UploadBytes { bytes }) => Some(bytes),
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => None,
+        }
+    };
+    let size = u64::try_from(b.len()).expect("fits");
+    assert_eq!(look(&mut w, Caller::Window, &sha, size), Some(b));
+    assert_eq!(look(&mut w, Caller::Window, &sha, size - 1), None, "over the cap");
+    assert_eq!(look(&mut w, Caller::Window, &"0".repeat(64), size), None, "no such file");
+    for caller in OTHERS {
+        assert_eq!(look(&mut w, caller, &sha, size), None, "{caller:?}");
+    }
+}
+
 #[test]
 fn a_file_of_a_rejected_text_is_not_handed_out() {
     let mut w = World::checking(&ABC);

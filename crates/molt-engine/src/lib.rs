@@ -63,7 +63,7 @@ mod proposals;
 mod recovery;
 mod ritual_member;
 mod relay_msg;
-pub use diplomacy::link_fingerprint;
+pub use diplomacy::{link_fingerprint, outside_image};
 pub use founding::HANDLE_CHARSET_REFUSAL;
 pub use relay_msg::known_headlines;
 pub use relay_msg::{known_log_shapes, LogShape};
@@ -3539,6 +3539,7 @@ impl State {
             Command::ConsulateSettings { limits, retention_secs } => self.cmd_consulate_settings(limits, retention_secs),
             Command::ConsulateMode { value } => self.cmd_consulate_mode(value),
             Command::DiplomacyContacts => self.cmd_diplomacy_contacts(),
+            Command::ReadExternalFile { store, id, version, sha256, cap } => self.cmd_read_external_file(store, &id, version.as_deref(), &sha256, cap),
             Command::ReadPartnerLogo { peer } => self.cmd_read_partner_logo(&peer),
             Command::DiplomacyLinkCreate => self.cmd_diplomacy_link_create(),
             Command::DiplomacyLinkImport { link } => self.cmd_diplomacy_link_import(&link),

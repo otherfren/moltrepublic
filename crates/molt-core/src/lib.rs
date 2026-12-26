@@ -6896,6 +6896,21 @@ pub enum Command {
         #[serde(default)]
         dest: Option<String>,
     },
+    /// The bytes of such a file (`Reply::UploadBytes`), for the preview.
+    /// Window-only INTERNAL like [`Command::ReadUploadBytes`]: an agent has
+    /// [`Command::ExternalFileSave`].
+    ReadExternalFile {
+        /// The store it sits in.
+        store: ext_store::Book,
+        /// The request or message.
+        id: String,
+        /// As in [`Command::ExternalFileSave`].
+        version: Option<String>,
+        /// Which of its files.
+        sha256: String,
+        /// Refuse anything larger before reading (bytes).
+        cap: u64,
+    },
     /// The bytes of [`Command::ExternalFileAdd`] are written.
     NetExternalFile {
         /// The store it was taken in for.
@@ -9079,7 +9094,7 @@ pub enum Reply {
         local: LocalCopy,
     },
     /// A file's verified bytes ([`Command::ReadUploadBytes`],
-    /// [`Command::ReadPartnerLogo`]).
+    /// [`Command::ReadExternalFile`], [`Command::ReadPartnerLogo`]).
     UploadBytes {
         /// The bytes; their sha256 equals the requested checksum.
         bytes: Vec<u8>,

@@ -41,6 +41,11 @@ neither dropping the check nor letting others speak for the member will do.
   and reopen between two reads passes unseen; the engine must count the
   openings.
 
+## Window test groups that need more memory (2026-12-26)
+
+A process with one live-preview window peaks at 1.3 GB; `gui::overlays`
+reached 4.8, `diplomacy` and `wallet` 3.7, the vault groups 2.5. Cause unknown.
+
 ## Signs the software renderer leaves blank (2026-12-26)
 
 It draws no colour font, so with `[ui] renderer = "software"` (or as the

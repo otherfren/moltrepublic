@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use molt_core::ext_store::{clean_file_name, files_bytes, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
+use molt_core::ext_store::{clean_file_name, files_bytes, sha256_hex, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
 use molt_core::check::file_text_id;
 use molt_core::MessageId;
 use molt_daokey::seal::MAX_PIECES;
@@ -245,6 +245,15 @@ impl BlobAt {
 
     pub(crate) fn open(&self) -> std::io::Result<BlobReader> {
         self.blobs.read(&self.name, &self.sha256, self.size)
+    }
+
+    /// All of `f`, checked again: who took it in is not relied on.
+    pub(crate) fn read_all(&self, f: &ExtFile) -> Option<Vec<u8>> {
+        let (mut file, mut out) = (self.open().ok()?, Vec::new());
+        for i in 0..molt_storage::ext_blobs::blob_pieces(f.size) {
+            out.extend(file.piece(i).ok()?);
+        }
+        (sha256_hex(&out) == f.sha256).then_some(out)
     }
 }
 

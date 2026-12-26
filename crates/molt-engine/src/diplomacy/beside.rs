@@ -323,33 +323,28 @@ impl Load {
     }
 }
 
-/// An image that may be shown: PNG, JPEG or WebP, within bounds, and it opens.
-pub(super) fn is_logo(bytes: &[u8]) -> bool {
+/// An image from outside, decoded within bounds: PNG, JPEG or WebP of at most
+/// `edge` pixels a side; nothing else, an SVG least of all.
+pub fn outside_image(bytes: &[u8], edge: u32) -> Option<image::DynamicImage> {
     use image::ImageFormat::{Jpeg, Png, WebP};
-    const EDGE_MAX: u32 = 2_048;
-    if bytes.is_empty() || u64::try_from(bytes.len()).map_or(true, |n| n > LOGO_MAX) {
-        return false;
-    }
-    let Ok(format) = image::guess_format(bytes) else { return false };
-    if !matches!(format, Png | Jpeg | WebP) {
-        return false;
-    }
+    let format = image::guess_format(bytes).ok().filter(|f| matches!(f, Png | Jpeg | WebP))?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
-    (limits.max_image_width, limits.max_image_height) = (Some(EDGE_MAX), Some(EDGE_MAX));
+    (limits.max_image_width, limits.max_image_height) = (Some(edge), Some(edge));
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
-    reader.decode().is_ok_and(|i| i.width() > 0 && i.height() > 0)
+    reader.decode().ok().filter(|i| i.width() > 0 && i.height() > 0)
 }
 
-/// The bytes of [`State::dip_logo_at`], checked again: who took it in is not
-/// relied on.
+/// An image that may be shown as a logo.
+pub(super) fn is_logo(bytes: &[u8]) -> bool {
+    const EDGE_MAX: u32 = 2_048;
+    u64::try_from(bytes.len()).is_ok_and(|n| n <= LOGO_MAX) && outside_image(bytes, EDGE_MAX).is_some()
+}
+
+/// The bytes of [`State::dip_logo_at`], checked again.
 pub(crate) fn read_logo(at: &BlobAt, f: &ExtFile) -> Option<Vec<u8>> {
-    let (mut file, mut out) = (at.open().ok()?, Vec::new());
-    for i in 0..molt_storage::ext_blobs::blob_pieces(f.size) {
-        out.extend(file.piece(i).ok()?);
-    }
-    (sha256(&out) == f.sha256 && is_logo(&out)).then_some(out)
+    at.read_all(f).filter(|b| is_logo(b))
 }
 
 /// A message with files as the partner's DAO sent it.

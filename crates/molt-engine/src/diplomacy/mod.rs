@@ -6,6 +6,7 @@
 //! contacts, and the post.
 
 mod beside;
+pub use beside::outside_image;
 pub(crate) use beside::PIECES_EVERY;
 mod book;
 pub(crate) mod check;
