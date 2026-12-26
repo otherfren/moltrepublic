@@ -110,7 +110,8 @@ fn a_store_writes_beside_the_beat() {
     w.open("a").wait_below = 0;
     let settle = |w: &mut World| {
         for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            // what the writer has is on the disk, or failed
+            State::ext_written(w.open("a"), true);
             w.run(1);
         }
     };
