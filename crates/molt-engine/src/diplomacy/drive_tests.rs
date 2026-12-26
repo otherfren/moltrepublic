@@ -134,9 +134,9 @@ impl Desk {
                     st.chain.peer_head_n.insert((*other).to_string(), st.chain.head_reports);
                 }
             }
-            st.dip.ext.fate = mute.contains(&i).then_some(|_| Fate::Refused);
             // the note a deletion waits for
             st.check_settle(true);
+            st.dip.ext.fate = mute.contains(&i).then_some(|_| Fate::Refused);
             st.dip_tick(now);
             st.dao_tick();
             st.ext_send(now);

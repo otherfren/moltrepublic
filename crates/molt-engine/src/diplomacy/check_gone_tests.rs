@@ -138,6 +138,37 @@ fn a_card_that_went_stays_quoted() {
     assert!(!read_by_agents(&mut b, "of-the-limit"));
 }
 
+/// A card another one took the place of counts until it is gone.
+#[test]
+fn a_card_that_waits_to_go_still_counts() {
+    use crate::check::kept::{Judged, Word};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    set_up(&mut b);
+    limit(&mut b, 20, 2_000, "of-the-limit");
+    // no note can be written, so nothing goes
+    let file = b.seat().active.as_ref().expect("open").dir.join("consulate").join("checks.state");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    b.seat().check.file.adopt(Ok(None));
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
+    talk(&mut a, &mut b, 3);
+    let pass = |b: &mut Dao, ids: Vec<molt_net::ext_frames::Hash>| {
+        for id in ids {
+            let judged = Judged { digest: String::new(), word: Word::Ok, at: 1 };
+            b.seat().check.file.edit_text(&(Book::Diplomacy, id), |t| t.judged = Some(judged));
+        }
+    };
+    let asked: Vec<_> = b.seat().dip_texts().into_keys().collect();
+    pass(&mut b, asked);
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+    let all: Vec<_> = b.seat().dip_texts_held().expect("caught up").into_iter().collect();
+    pass(&mut b, all);
+    assert!(read_by_agents(&mut b, "of-the-limit"));
+}
+
 /// The key was renewed before anything looked at the old card: the checker
 /// gets both, and then the votes on the partner are read.
 #[test]

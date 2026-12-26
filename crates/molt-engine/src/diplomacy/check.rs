@@ -164,7 +164,8 @@ impl State {
 
     /// Whether agents may read what the partner calls itself under `pk`.
     fn dip_key_passes(&self, o: &Open<Diplomacy>, pk: &str) -> bool {
-        card_of(o, pk).map_or(true, |c| self.dip_words_pass(&Words::of_card(pk, &c.card)))
+        // one that another took the place of counts until it is gone
+        o.shelf.index().cards_of(pk).filter_map(|id| signed_card(o, &id)).all(|c| self.dip_words_pass(&Words::of_card(pk, &c.card)))
     }
 
     /// The same of every key of the connection `peer`, if there is one.

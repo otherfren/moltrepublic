@@ -603,7 +603,11 @@ fn a_full_store_hits_only_who_filled_it() {
     assert!(newest(st) > before, "a new inbox key");
     let late = since + 9 * DAY;
     st.presence.clock_override = Some(late);
-    st.dip_tick(late);
+    // what goes is noted on the disk first
+    for beat in 0..2 {
+        st.dip_tick(late + beat);
+        st.check_settle(true);
+    }
     let left = st.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
     assert!(left <= 1, "{left} left after the retention");
 }
