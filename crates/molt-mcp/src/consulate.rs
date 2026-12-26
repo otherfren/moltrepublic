@@ -426,9 +426,7 @@ mod tests {
             ("consulate_list", json!({ "search": mark })),
             ("consulate_answer", json!({ "request": "a", "text": mark, "json": mark })),
             ("consulate_send", json!({ "key": "a", "text": mark, "json": mark })),
-            ("consulate_send", json!({ "key": "a", "files": [{ "name": mark }] })),
             ("external_file_add", json!({ "store": "consulate", "to": "a", "path": format!("/tmp/{mark}.pdf"), "name": mark })),
-            ("external_file_save", json!({ "store": "consulate", "id": "a", "sha256": "b", "dest": format!("/tmp/{mark}.pdf") })),
             ("chat_send", json!({ "body": mark, "channel": thread })),
             ("chat_send", json!({ "body": mark, "channel": { "kind": "patch", "id": 1 } })),
             ("share_file", json!({ "path": format!("/tmp/{mark}.pdf"), "channel": thread })),
@@ -438,9 +436,32 @@ mod tests {
             ("withdraw", json!({ "proposal_id": 1, "note": mark })),
         ] {
             let l = line(tool, args.clone(), ack.clone());
-            // a list reads as another word
-            let gone = [crate::call_log::REDACTED, "[omitted]"].iter().any(|w| l.contains(w));
-            assert!(!l.contains("zebra") && gone, "{tool} {l}");
+            assert!(!l.contains("zebra") && l.contains(crate::call_log::REDACTED), "{tool} {l}");
+        }
+        // what does not build loses every value: these do
+        let (id, sha) = ("a".repeat(64), "b".repeat(64));
+        let files = json!([{ "name": mark, "mime": "text/plain", "size": 1, "sha256": sha }]);
+        for (tool, args, field) in [
+            ("consulate_send", json!({ "key": "0123456789abcdef", "text": "a word", "files": files }), "files"),
+            ("consulate_answer", json!({ "request": id, "role": "answer", "text": "a word", "files": files }), "files"),
+            ("diplomacy_message", json!({ "peer": "a", "text": "a word", "files": files }), "files"),
+            ("external_file_add", json!({ "store": "consulate", "to": "0123456789abcdef", "path": format!("/tmp/{mark}.pdf"), "name": mark, "mime": mark }), "path"),
+            ("external_file_save", json!({ "store": "consulate", "id": id, "sha256": sha, "dest": format!("/tmp/{mark}.pdf") }), "dest"),
+        ] {
+            let def = crate::tools().into_iter().find(|t| t.name == tool).expect("a tool");
+            assert!((def.build)(&args).is_ok(), "{tool}: {:?}", (def.build)(&args).err());
+            let l = line(tool, args, ack.clone());
+            let e: Value = serde_json::from_str(&l).expect("json");
+            let kept: Value = serde_json::from_str(e["args"].as_str().expect("args")).expect("json");
+            assert_eq!(kept[field], crate::call_log::REDACTED, "{tool} {l}");
+            assert!(!l.contains("zebra"), "{tool} {l}");
+        }
+        for (tool, args) in [
+            ("consulate_send", json!({ "key": "a", "files": [{ "name": mark }] })),
+            ("external_file_save", json!({ "store": "consulate", "id": "a", "sha256": "b", "dest": format!("/tmp/{mark}.pdf") })),
+        ] {
+            let l = line(tool, args, ack.clone());
+            assert!(!l.contains("zebra") && l.contains("[omitted]"), "malformed: {tool} {l}");
         }
         let group = line("chat_send", json!({ "body": "a word to all" }), ack);
         assert!(group.contains("a word to all"), "{group}");

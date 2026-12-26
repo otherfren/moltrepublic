@@ -8,7 +8,7 @@ mod common;
 
 use common::{approve, consulate, door, download, eventually, http, size_limit, upload};
 use molt_core::ext_store::{Book, FileState, Role};
-use molt_core::{Command, Reply};
+use molt_core::{Command, ProposalState, Reply};
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -121,13 +121,34 @@ async fn a_request_takes_its_file_along() {
     let seat = a.for_caller(molt_engine::Caller::Seat);
     let (from, reply) = (tmp.path().join("reply.pdf"), bytes(120_000));
     std::fs::write(&from, &reply).expect("write");
-    let add = Command::ExternalFileAdd { store: Book::Consulate, to: key_id, path: from.to_string_lossy().into_owned(), name: None, mime: None };
-    let Reply::ExternalFile { file } = seat.execute(add).await.expect("taken in") else { panic!("no file") };
+    let add = |path: &std::path::Path| Command::ExternalFileAdd { store: Book::Consulate, to: key_id.clone(), path: path.to_string_lossy().into_owned(), name: None, mime: None };
+    std::fs::write(tmp.path().join("empty"), b"").expect("write");
+    for (name, why) in [("none", "not readable"), (".", "no plain file"), ("empty", "empty")] {
+        let got = seat.execute(add(&tmp.path().join(name))).await.expect_err(name).to_string();
+        assert!(got.contains(why), "{name}: {got}");
+    }
+    let Reply::ExternalFile { file } = seat.execute(add(&from)).await.expect("taken in") else { panic!("no file") };
     assert_eq!((file.name.0.as_str(), file.mime.0.as_str(), file.size), ("reply.pdf", "application/pdf", 120_000));
     let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: None, json: None, files: vec![file.clone()] };
+    b.execute(room(1)).await.expect("no room");
     seat.execute(answer).await.expect("put up");
-    // refused until b holds it
-    approve(&b, "answer").await;
+    // b has the answer but not its file: no vote on it
+    let draft = || async {
+        let Ok(Reply::ConsulateItem(v)) = b.execute(Command::ConsulateRead { id: id.clone() }).await else { return None };
+        v.versions.first().and_then(|v| v.files.first().map(|f| f.state))
+    };
+    eventually("the answer at b", || async { draft().await == Some(FileState::NoRoom) }).await;
+    let card = || async {
+        let Ok(Reply::Proposals { proposals, .. }) = b.execute(Command::LIST_ALL_PROPOSALS).await else { return None };
+        proposals.iter().find(|p| p.state == ProposalState::Proposed && p.payload["op"] == "answer").map(|p| p.id)
+    };
+    eventually("its card at b", || async { card().await.is_some() }).await;
+    let vote = Command::Approve { proposal: card().await.expect("a card"), note: None };
+    let refused = b.execute(vote.clone()).await.expect_err("a file is missing").to_string();
+    assert!(refused.contains("files still on their way"), "{refused}");
+    b.execute(room(2_000_000_000)).await.expect("room");
+    eventually("the file at b", || async { draft().await == Some(FileState::Here) }).await;
+    b.execute(vote).await.expect("now it can");
     let path = format!("/v1/requests/{id}/result");
     for at in [at_a, at_b] {
         eventually("the answer", || async { http(at, &key, "GET", &path, "").await.1["status"] == "answered" }).await;
