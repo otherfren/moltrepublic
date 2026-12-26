@@ -32,7 +32,7 @@ layout changes.
 | `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 32 with the present one, and the group when each was replaced. Another machine needs another API key. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
 | `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use per invitation id. A code hash still known is void in another |
 | `customer_set` | customer, bot, rev, gen, state `active`, `blocked`, `ended`, limits, invite that let them in last | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
-| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration to a new bot; 1,024 customers are 16 blocks. A part naming anybody the DAO knows, of whatever bot, is void |
+| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration to a new bot and for mail contacts; 1,024 customers are 16 blocks, but one vote: seats sign the parts by themselves. A part naming anybody the DAO knows, of whatever bot, is void |
 | `reply` | customer, gen, version, `closes` (0 to 32 events, each with its content digest), until (at most 30 days), `after` (deliveries it knows of) | Void if the generation is over or an event has its end, as far as the chain still knows it: the newest closings. A generation not begun is "not now", not "never". For a conflicting event the first valid reply decides which content counts |
 
 - **Context id** = `HMAC-SHA-256(context secret, provider ‖ account ‖ chat id)`, length-prefixed. The secret is 32 random
@@ -198,7 +198,7 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 | Call | |
 |---|---|
 | `GET /v1/bridge/bots` | the republic id, as everything the machine key signs contains it; the call budgets; its bots: state, account, machine key, context secret, hashes of open invitations |
-| `GET /v1/bridge/customers?bot=&after=` | `{"customers", "next"}`: released customers: id, context id, the chat id from the stored contact or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
+| `GET /v1/bridge/customers?bot=&after=` | `{"customers", "next"}`: released customers: id, context id, the chat id from the stored contact, else from a list that names them, or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
 | `POST /v1/bridge/contacts` | names, "left the bot", the bot's own username for invitation links |
 | `POST /v1/bridge/redemptions` | see Admission |
 | `POST /v1/bridge/events` | `{"events"}`, up to 32; `{"results"}`, one each in their order: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
@@ -242,7 +242,7 @@ clients keep their share.
 | `GET /v1/bridge/actions`, `/{id}` | `bridge_actions(key, bot, after)`, `bridge_action(key, id)` |
 | `POST /v1/bridge/receipts` | `bridge_report(key, report)` |
 
-**For the import (C2):** `bots_put_list(bot, file)`, without a command so far.
+**For the import (C2):** `bots_put_list(bot, file)`, without a command so far. A list of mail addresses has one: `consulate_customers_add`.
 The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
 
 - **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
@@ -318,7 +318,13 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **Once a later reply has begun, an earlier one of that customer never does:** it is expired by the records, whatever the clock says.
 - **A reply** is signed only while its `until` is ahead, by at most 30 days.
 - **An import's list** is a record of its own (`list`, in pieces of 64 KiB, signed by the member who gave it). Seats sign the import and each part only
-  against it. It goes a day after no import and no card names it.
+  against it. It goes a day after no import and no card names it: a displaced block may need it again. The list of an `email` bot stays also while it names a
+  customer who has not ended and of whom the bridge has not told, as nobody else could tell the address.
+- **An import is one vote.** It binds the list by its digest, so its parts hold nothing new: seats draft and sign them by themselves, one missing part at a time,
+  and no member is asked or woken for it. The seat that gave the list drafts at once, the others by turns, counted from when the part was due here.
+  Of two cards on the same part every seat signs the one with the lowest number. A part voted down is not drafted again.
+- **No seat signs an import** that names somebody the DAO has, ended ones included (its part would be void), or while another of the bot can still let
+  somebody in (`vote still open`): it would replace that one. One with nothing left that may come in holds up nobody; one whose list never came does so for a day.
 - **A new machine key** is not signed for a bot while a client works with it.
 - **The list for the members** (`read_actions`) has each customer's events in the messenger's order and the customers by turns.
 - **Cards** on a reply, an event or an admission close with what they are about, and open again when that end was displaced.
@@ -454,25 +460,32 @@ Names, usernames and edits are outside text: withheld until the check passed.
 A mail to a bot proves nobody. Never act on it alone: ask first by a voted reply, whose answer comes from the real address. In the first version
 email bots do not verify senders: every such text begins with the bridge's fixed line `Sender: not verified`.
 
+**Mail contacts.** Nobody checked that an address is right or that its owner wants mail, and no word of the program may suggest it: the vote on the full address
+is all there is. So the first mail to a new address holds nothing private; it says who writes, why, and where to object. After an objection a contact is
+`blocked`, not `ended`: an ended one is forgotten and no list brings them back while the chain knows them. An address is typed in plain letters (`a-z 0-9 . _ + - '`
+before the `@`, a domain in another script as `xn--..`), so nothing that looks alike hides in a card. A first line `Subject: ` of a voted text may be
+the subject; that is the bridge's work. `done` of an email bot means handed to the mail server, never delivered.
+
 **The window** (`molt-ui/src/{bots,customers}.rs`, `molt-ui-window/ui/{bots,customers}.slint`): two views of the Consulate, there once the
 feature is voted in. A test compares their commands with the MCP tools. The dialog for a bridge's API key suggests 5 MB for a message with its
 files; the default stays 64 KiB.
 
-### As built (`engine/consulate/bots.rs`, `engine/ext_store/bots/{desk,view}.rs`, tools in `molt-mcp/src/bots.rs`)
+### As built (`engine/consulate/bots.rs`, `engine/ext_store/bots/{desk,lists,view}.rs`, tools in `molt-mcp/src/bots.rs`)
 
 | Command | |
 |---|---|
-| `consulate_bots` | the bots, whether this seat holds the secret, the open invitations |
+| `consulate_bots` | the bots, whether this seat holds the secret, the open invitations, the lists put to the vote or being taken in, of an email bot with every address |
 | `consulate_bot_create {provider, account, name, machine?}` | vote; draws the context secret and gives it to the members with the card |
 | `consulate_bot_edit {bot, name?, state?, machine?}` | vote: rename, pause, end, another bridge |
 | `consulate_invite_create {bot, valid_secs?, second_vote?, limits?}` | vote; seven days if nothing is said |
+| `consulate_customers_add {bot, addresses}` | vote on 1 to 64 mail contacts of an `email` bot |
 | `consulate_invite_reveal {invitation}` | the code, once, on the proposer's seat after the vote |
 | `consulate_invite_end {invitation}` | vote |
 | `consulate_customers {bot?, after?, search?}`, `consulate_customer {customer}` | the list, with the number of all messages that wait; one, by their id or that of a message, with notes, messages, replies and delivery |
 | `consulate_note {customer, text}` | at once; empty removes this member's note |
 | `consulate_customer_set {customer, state?, limits?}` | vote: block, back in, end, limits |
 | `consulate_hold {customer, secs}` | at once; 0 ends it |
-| `consulate_reply {customer, closes, text?, files?, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft |
+| `consulate_reply {customer, closes, text?, files?, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft; so is one that closes nothing and repeats text and files of another to this customer that is open, decided or sent |
 | `consulate_discard {request}` | as for a request, with the event's id |
 | `consulate_thread {request}` | the same: the discussion of a message, by the event's id |
 
@@ -480,8 +493,8 @@ files; the default stays 64 KiB.
   card cannot pass any more. 64 hex digits, what a `t.me` link can carry; the member puts in the bot's username.
 - **A bot's secret** is written right after its card opened, as the store takes it only then. If that fails the card is withdrawn.
   `has_secret` in `consulate_bots` shows a seat that has none.
-- **The chat id is shown to no member:** the views name customers by their id, name, username and organisation. By email the bridge tells the address as
-  the username, so there members see it.
+- **The chat id is shown to no member:** the views name customers by their id, name, username and organisation. For a mail contact
+  the address is the person: `address` shows it, outside `external` and unchecked, as the members typed and voted it themselves.
 - **While the check is on** a seat's key reads a name or message once it passed, a reply once all held of its customer did, and never the
   messenger's reason; the window reads all of it.
 - **A customer's text that went without having passed** (a rejected name replaced, a rejected message at the end of its retention) keeps the notes and

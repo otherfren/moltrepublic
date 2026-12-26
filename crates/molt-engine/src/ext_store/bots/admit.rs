@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use molt_core::consulate::bots::{self, BotState, CustomerSet, CustomerState, Reply};
 use molt_core::consulate::bridge::{context_id, customer_id, Redemption};
 use molt_core::consulate::door::{AdmissionState, BridgeRefusal, REPLY_WAIT_MAX};
-use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal, ModeValue};
 use molt_core::ext_store::bots::{list_root, redemption_root, BotRecord, ByMachine};
 use molt_core::{ProposalRecord, ProposalState, Surface};
@@ -16,6 +15,7 @@ use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
 use super::ground::{Facts, Fate};
+use super::lists::Due;
 use super::release::Served;
 use super::{hash_of, Bots, Told};
 use crate::ext_store::Open;
@@ -113,16 +113,7 @@ impl State {
                 (!had && self.consulate_key_in_use(key)).then_some(ConsulateRefusal::KeyInUse)
             }
             ConsulateOp::InviteSet(i) => (f.now >= i.until).then_some(ConsulateRefusal::TooLate),
-            ConsulateOp::ImportSet(i) => store().and_then(|o| self.bots_listed(o, &f, &i.bot, &i.digest)).map_or_else(Some, |all| {
-                (all.len() != usize::try_from(i.count).unwrap_or(usize::MAX)).then_some(ConsulateRefusal::NotTheList)
-            }),
-            ConsulateOp::ImportAdmit(a) => {
-                let (set, _) = bots::open_import(&self.chain.consulate.group, &a.bot).filter(|(s, _)| s.import == a.import)?;
-                store().and_then(|o| self.bots_listed(o, &f, &a.bot, &set.digest)).map_or_else(Some, |all| {
-                    let part = usize::try_from(a.part).unwrap_or(usize::MAX);
-                    (all.chunks(bots::IMPORT_PART).nth(part) != Some(a.customers.as_slice())).then_some(ConsulateRefusal::NotTheList)
-                })
-            }
+            op @ (ConsulateOp::ImportSet(_) | ConsulateOp::ImportAdmit(_)) => self.bots_import_op_blocker(&f, &op),
             _ => None,
         }
     }
@@ -134,45 +125,6 @@ impl State {
         }
         let far = r.until > f.now.saturating_add(REPLY_WAIT_MAX);
         far.then(|| ConsulateRefusal::Malformed("until: at most 30 days ahead".to_string()))
-    }
-
-    /// The list with `digest`, put together from the pieces one member gave.
-    pub(super) fn bots_export(&self, o: &Open<Bots>, bot: &str, digest: &str) -> Option<Export> {
-        let e = o.shelf.root(&hash_of(&list_root(bot, digest)))?;
-        let pieces: Vec<_> = e.records().filter_map(|h| if let BotRecord::List(l) = &h.rec { Some((l, h.hash)) } else { None }).collect();
-        let mut seats: Vec<&str> = pieces.iter().map(|(l, _)| l.by.as_str()).collect();
-        seats.dedup();
-        seats.sort_unstable();
-        seats.dedup();
-        seats.into_iter().find_map(|by| {
-            let mut theirs: Vec<_> = pieces.iter().filter(|(l, _)| l.by == by).collect();
-            theirs.sort_by_key(|(l, _)| l.part);
-            let whole = theirs.iter().enumerate().all(|(n, (l, _))| {
-                usize::try_from(l.part) == Ok(n) && usize::try_from(l.parts) == Ok(theirs.len())
-            });
-            let mut json = String::new();
-            for (_, hash) in theirs.iter().filter(|_| whole) {
-                // the index has a cut one
-                let BotRecord::List(l) = self.bots_full(o, hash)? else { return None };
-                json.push_str(&l.json.0);
-            }
-            Export::read(json.as_bytes()).ok().filter(|x| x.digest == digest)
-        })
-    }
-
-    /// The customers of a list as the chain names them, in its order.
-    pub(super) fn bots_listed(&self, o: &Open<Bots>, f: &Facts, bot: &str, digest: &str) -> Result<Vec<bots::Imported>, ConsulateRefusal> {
-        let list = self.bots_export(o, bot, digest).ok_or(ConsulateRefusal::ContentAwaited)?;
-        let secret = self.bots_secret(o, bot).ok_or(ConsulateRefusal::ContentAwaited)?;
-        let (_, b) = f.g.bots.get(bot).ok_or(ConsulateRefusal::NothingAsks)?;
-        if list.provider != b.provider || list.account != b.account {
-            return Err(ConsulateRefusal::NotTheList);
-        }
-        let one = |c: &molt_core::consulate::export::Exported| bots::Imported {
-            customer: customer_id(bot, &context_id(&secret, &b.provider, &b.account, &c.context.0)),
-            state: c.state,
-        };
-        Ok(list.customers.iter().map(one).collect())
     }
 
     /// The lists an open import or an open card names, by their roots.
@@ -222,18 +174,28 @@ impl State {
     fn admission_card(&self, c: &Value) -> Card {
         let same = |p: &&ProposalRecord| p.surface == Surface::Consulate && p.payload == *c;
         let all = || self.proposals.iter().filter(|(_, p)| same(p));
-        if let Some((id, _)) = all().find(|(_, p)| p.state == ProposalState::Proposed) {
+        // of two drafts every seat signs the same
+        if let Some((id, _)) = all().filter(|(_, p)| p.state == ProposalState::Proposed).min_by_key(|(id, _)| **id) {
             return Card::Open(*id);
         }
         all().find(|(_, p)| p.state == ProposalState::Rejected && !p.superseded && !p.withdrawn).map_or(Card::None, |(id, _)| Card::Down(*id))
     }
 
+    /// Whether the card is one the seats sign by themselves.
+    pub(crate) fn asks_nobody(&self, p: &ProposalRecord) -> bool {
+        p.surface == Surface::Consulate && self.admits_by_itself(&p.payload)
+    }
+
     /// Whether seats sign the card by themselves: it asks nobody.
     pub(crate) fn admits_by_itself(&self, payload: &Value) -> bool {
-        if !self.bots_enabled() || payload.get("op").and_then(Value::as_str) != Some("customer_set") {
+        let op = payload.get("op").and_then(Value::as_str);
+        if !self.bots_enabled() || !matches!(op, Some("customer_set" | "import_admit")) {
             return false;
         }
         let f = self.bots_facts(0, Default::default(), self.presence_now());
+        if let Ok(ConsulateOp::ImportAdmit(a)) = consulate::check(payload) {
+            return self.part_asks_nobody(&f, &a);
+        }
         let Some(invite) = admission_of(&f, payload).and_then(|c| c.invite) else { return false };
         let is_open = matches!(f.g.invites.get(&invite).map(|i| &i.fate), Some(Fate::Open(i)) if !i.second_vote);
         is_open && !self.bots_open().is_some_and(|o| self.is_contested(o, &f, &invite))
@@ -241,8 +203,8 @@ impl State {
 
     /// How long this seat leaves drafting to others: the door drafts at once,
     /// the others in an order each redemption gives anew.
-    fn admission_turn(&self, id: &Hash) -> u64 {
-        if self.bots_door.took.contains(id) {
+    fn admission_turn(&self, id: &Hash, own: bool) -> u64 {
+        if own || self.bots_door.took.contains(id) {
             return 0;
         }
         let name = hex::encode(id);
@@ -259,20 +221,24 @@ impl State {
         if self.chain_behind() || self.furthest_peer_ahead().is_some() || self.identity_sk.is_none() {
             return;
         }
-        let mut due: Vec<(Hash, u64, CustomerSet, bool)> = Vec::new();
+        self.bots_watch_imports(now);
+        let (mut due, mut parts) = (Vec::new(), Vec::new());
         if let Some(o) = self.bots_open().filter(|o| o.met) {
             let f = self.bots_facts(0, Default::default(), now);
-            if !f.g.invites.values().any(|i| matches!(i.fate, Fate::Open(_))) {
-                return;
-            }
-            for (id, e, r) in self.redemptions(o, &f).filter(|(_, e, _)| e.life.decided.is_none()) {
+            parts = self.parts_due(o, &f);
+            let any = f.g.invites.values().any(|i| matches!(i.fate, Fate::Open(_)));
+            for (id, e, r) in self.redemptions(o, &f).filter(|(_, e, _)| any && e.life.decided.is_none()) {
                 let Ok(c) = self.admissible(o, &f, r) else { continue };
                 let second = matches!(f.g.invites.get(&r.invite).map(|i| &i.fate), Some(Fate::Open(i)) if i.second_vote) || self.is_contested(o, &f, &r.invite);
-                due.push((*id, e.life.since, c, second));
+                due.push((*id, e.life.since, ConsulateOp::CustomerSet(c), second, false));
             }
         }
-        for (id, since, c, second) in due {
-            let Ok(payload) = serde_json::to_value(ConsulateOp::CustomerSet(c)) else { continue };
+        for Due { list, part, own } in parts {
+            let since = self.part_since(&part, now);
+            due.push((list, since, ConsulateOp::ImportAdmit(part), false, own));
+        }
+        for (id, since, op, second, own) in due {
+            let Ok(payload) = serde_json::to_value(op) else { continue };
             match self.admission_card(&payload) {
                 Card::Open(_) if second => {}
                 Card::Open(card) => self.admission_sign(card),
@@ -280,7 +246,7 @@ impl State {
                     self.with_ext::<Bots, _>(|_, o| o.shelf.edit(&id, |life| life.decided = Some(card)));
                 }
                 // half of what a member may have open stays theirs
-                Card::None if now >= since.saturating_add(self.admission_turn(&id)) && self.own_open_cards().0 * 2 < self.own_open_cards().1 => {
+                Card::None if now >= since.saturating_add(self.admission_turn(&id, own)) && self.own_open_cards().0 * 2 < self.own_open_cards().1 => {
                     let put = if second { self.propose_unsigned(Surface::Consulate, payload) } else { self.propose_payload(Surface::Consulate, payload) };
                     match put {
                         Ok(_) => tracing::info!(second, "bots_admission=drafted"),

@@ -429,7 +429,7 @@ impl State {
         let mut out: Vec<WakeAction> = self
             .proposals
             .iter()
-            .filter(|(id, p)| self.waits_on(**id, p, &me) && !self.vote_withheld(p))
+            .filter(|(id, p)| self.waits_on(**id, p, &me) && !self.vote_withheld(p) && !self.asks_nobody(p))
             .map(|(id, p)| (id, p, is_external_vote(p.surface, &p.payload)))
             .filter(|(id, _, external)| self.lists_vote(**id, *external))
             .map(|(id, p, external)| WakeAction::Vote {

@@ -27,7 +27,7 @@ impl Town {
         Self::served_by(&ABC, 2)
     }
 
-    fn served_by(names: &[&str], m: u8) -> (Self, Bridge) {
+    pub(super) fn served_by(names: &[&str], m: u8) -> (Self, Bridge) {
         let mut t = Self::cold_of(names, m);
         t.run(5);
         let s = t.secret("a", SECRET);
@@ -53,7 +53,7 @@ impl Town {
     }
 
     /// Cards, votes and blocks reach every seat that is up.
-    fn talk(&mut self) {
+    pub(super) fn talk(&mut self) {
         // one seat shows no head to each: no block becomes final by itself
         let far = |n: &str| if n == "b" || n == "a" { "c" } else { "b" };
         let shown: Vec<_> = self.w.seats.iter().map(|s| s.st.chain.peer_on_branch.get(far(&s.name)).cloned()).collect();
@@ -96,7 +96,7 @@ impl Town {
     }
 
     /// Another branch wins over what came after `without`.
-    fn displace(&mut self, without: &[molt_core::ChainBlock]) {
+    pub(super) fn displace(&mut self, without: &[molt_core::ChainBlock]) {
         for s in &mut self.w.seats {
             s.st.adopt_chain(without.to_vec());
         }
@@ -1653,7 +1653,7 @@ fn a_key_in_use_runs_no_bot() {
     assert_eq!(t.blocker(vote), Some(Why::KeyInUse));
 }
 
-fn export(n: u64, long: usize) -> Export {
+pub(super) fn export(n: u64, long: usize) -> Export {
     let one = |i: u64| Exported {
         context: x(&(1_000 + i).to_string()),
         state: if i % 5 == 0 { ImportState::Blocked } else { ImportState::Active },
@@ -1710,6 +1710,9 @@ fn an_import_is_held_against_the_list() {
     assert!(t.life("a", &root).is_some());
     t.w.commit(part(0, &all[..64]));
     t.w.commit(part(1, &all[64..]));
+    t.run(62);
+    assert!(t.life("a", &root).is_some(), "a displaced block may need it again");
+    t.skip(DAY + 100);
     t.run(62);
     assert_eq!(t.tomb("a", &root), Some(End::List));
 }

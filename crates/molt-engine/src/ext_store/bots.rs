@@ -17,6 +17,8 @@ mod door;
 mod files;
 mod ground;
 mod judge;
+mod lists;
+pub(crate) use lists::Listed;
 mod named;
 mod place;
 mod release;

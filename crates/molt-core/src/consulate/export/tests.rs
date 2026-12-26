@@ -92,3 +92,24 @@ fn an_unknown_or_missing_field_is_refused() {
     left["customers"][0]["state"] = json!("ended");
     assert_eq!(read(&left).expect_err("state"), "line 1: not a customer export");
 }
+
+fn typed(all: &[&str]) -> Result<Export, String> {
+    let all: Vec<String> = all.iter().map(|a| (*a).to_string()).collect();
+    Export::of_addresses("noreply@example.org", &all, &[7; 32], 1_798_200_000)
+}
+
+/// A member's addresses make a list every seat reads like a bridge's.
+#[test]
+fn a_list_of_addresses_is_an_export() {
+    let list = typed(&["zoe@example.org", " Ann@Example.org ", "ann@example.org"]).expect("a list");
+    let who: Vec<&str> = list.customers.iter().map(|c| c.context.0.as_str()).collect();
+    assert_eq!(who, ["ann@example.org", "zoe@example.org"], "small, sorted, each once");
+    assert!(list.customers.iter().all(|c| c.reachable && c.name.0.is_empty() && c.username.is_none() && c.state == ImportState::Active));
+    assert_eq!(Export::read(&serde_json::to_vec(&list).expect("json")), Ok(list));
+    assert_eq!(typed(&["noreply@example.org"]).expect_err("itself"), "address 1: the bot's own");
+    assert_eq!(typed(&["a@b.org", "a b@c.org"]).expect_err("a blank"), "address 2: no plain mail address");
+    assert!(typed(&[]).is_err());
+    let many: Vec<String> = (0..65).map(|n| format!("a{n}@b.org")).collect();
+    assert!(typed(&many.iter().map(String::as_str).collect::<Vec<_>>()).is_err(), "one part at most");
+    assert_eq!(redone(|l| l.provider = "teams".into()).expect_err("another"), "provider: unknown");
+}

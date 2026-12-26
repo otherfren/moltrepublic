@@ -265,8 +265,8 @@ fn a_seats_key_reads_no_unchecked_text() {
     b.events(t.st("a"), vec![one.clone()]).expect("taken");
     t.live(2);
     let closes = vec![Answers { event: one.id(), digest: None }];
-    for closes in [closes, vec![]] {
-        t.voted(Command::ConsulateReply { customer: person(1), closes, text: Some("on SENTINEL".into()), files: vec![], valid_secs: None });
+    for (closes, text) in [(closes, "on SENTINEL"), (vec![], "of SENTINEL")] {
+        t.voted(Command::ConsulateReply { customer: person(1), closes, text: Some(text.into()), files: vec![], valid_secs: None });
     }
     t.w.st("a").session.settings.consulate_check = true;
     for by in [Caller::Seat, Caller::Internal] {

@@ -6975,6 +6975,14 @@ pub enum Command {
         #[serde(default)]
         limits: consulate::bots::CustomerLimits,
     },
+    /// Propose mail contacts of an `email` bot: 1 to 64 addresses in one vote,
+    /// after which the seats let them in by themselves.
+    ConsulateCustomersAdd {
+        /// The bot.
+        bot: String,
+        /// Their addresses.
+        addresses: Vec<String>,
+    },
     /// Show an invitation's code, once, on the seat that proposed it.
     ConsulateInviteReveal {
         /// The invitation.

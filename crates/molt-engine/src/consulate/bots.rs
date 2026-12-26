@@ -8,6 +8,7 @@ use molt_core::consulate::bots::{self, BotSet, BotState, CustomerLimits, Custome
 use molt_core::consulate::bridge::{code_hash, context_commitment};
 use molt_core::consulate::desk::{Answers, INVITE_DEFAULT_SECS, INVITE_MAX_SECS, REPLY_DEFAULT_SECS};
 use molt_core::consulate::door::REPLY_WAIT_MAX;
+use molt_core::consulate::export::Export;
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, KeyText, VoidReason};
 use molt_core::ext_store::ExtFile;
 use molt_core::{MoltError, Reply};
@@ -117,6 +118,17 @@ impl crate::State {
         self.propose_invite(KeyText(hex::encode(code.as_slice())), set)
     }
 
+    /// [`molt_core::Command::ConsulateCustomersAdd`].
+    pub(crate) fn cmd_consulate_customers_add(&mut self, bot: &str, addresses: &[String]) -> Result<Reply, MoltError> {
+        let bot = self.bot(bot)?;
+        let malformed = |why: String| refused(ConsulateRefusal::Malformed(why));
+        if bot.provider != "email" {
+            return Err(malformed("addresses: only for an email bot".to_string()));
+        }
+        let list = Export::of_addresses(&bot.account, addresses, &*random::<32>()?, self.presence_now()).map_err(malformed)?;
+        self.bots_add_contacts(&bot, hex::encode(random::<8>()?.as_slice()), &list)
+    }
+
     /// [`molt_core::Command::ConsulateInviteEnd`].
     pub(crate) fn cmd_consulate_invite_end(&mut self, invite: &str) -> Result<Reply, MoltError> {
         self.require_bots()?;
@@ -170,6 +182,11 @@ impl crate::State {
         let secs = u64::from(valid_secs.unwrap_or(REPLY_DEFAULT_SECS));
         if !(1..=REPLY_WAIT_MAX).contains(&secs) {
             return Err(refused(ConsulateRefusal::Malformed(format!("valid_secs: 1 to {REPLY_WAIT_MAX}"))));
+        }
+        if closes.is_empty() {
+            if let Some(why) = self.bots_said_before(customer, text.as_deref(), &files) {
+                return Err(refused(why));
+            }
         }
         let until = self.presence_now().saturating_add(secs);
         let events: Vec<_> = closes.iter().map(|c| (c.event.clone(), c.digest.clone())).collect();

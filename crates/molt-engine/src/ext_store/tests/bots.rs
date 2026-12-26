@@ -373,6 +373,7 @@ mod door;
 mod ends;
 mod examples;
 mod files;
+mod mail;
 mod member_files;
 mod order;
 

@@ -3,11 +3,12 @@
 //! The members' side of the bots' book: a hold, a reply put to the vote, a
 //! list to take over, and the cards that follow what became of an event.
 
-use molt_core::consulate::bots::{Closes, Reply as ReplyVote};
-use molt_core::consulate::export::Export;
+use molt_core::consulate::bots::{BotSet, Closes, ImportSet, Imported, Reply as ReplyVote};
+use molt_core::consulate::bridge::{context_id, customer_id};
+use molt_core::consulate::export::{Export, Exported};
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
 use molt_core::ext_store::bots::{
-    content_that_counts, customer_root, majority, BotRecord, BotSecret, Hold, ListPart, Note, ReplyText, HOLD_MAX_SECS,
+    content_that_counts, customer_root, majority, BotRecord, BotSecret, Hold, ListPart, Note, PartResult, ReplyText, HOLD_MAX_SECS,
     LIST_PART_BYTES,
 };
 use molt_core::ext_store::{ExtFile, ExtText, MemberSecret};
@@ -177,6 +178,33 @@ impl State {
         put
     }
 
+    /// Whether a reply of the same text and files is on its way to `customer`
+    /// or went out: with no message behind it nothing else tells that two
+    /// members had the same thought.
+    pub(crate) fn bots_said_before(&self, customer: &str, text: Option<&str>, files: &[ExtFile]) -> Option<ConsulateRefusal> {
+        let o = self.bots_open()?;
+        let f = &self.bots_facts(0, Default::default(), self.presence_now());
+        let sums = |files: &[ExtFile]| files.iter().map(|f| f.sha256.clone()).collect::<Vec<_>>();
+        let cards = self.reply_cards();
+        let mut found = None;
+        for (id, _) in o.shelf.roots().filter(|(_, e)| e.group == customer && e.life.aside.is_none()) {
+            let version = hex::encode(id);
+            let Some(a) = self.act(o, f, &version).filter(|a| sums(&a.draft.files) == sums(files)) else { continue };
+            let open = a.until.is_none() && cards.get(&version) == Some(&true);
+            let took = a.delivery.results.values().any(|r| !matches!(r, PartResult::Refused { .. }));
+            let went = a.delivery.is_begun() && (took || a.delivery.results.is_empty());
+            let same = || matches!(self.bots_full(o, &a.hash), Some(BotRecord::Reply(r)) if r.text.as_ref().map(|t| t.0.as_str()) == text);
+            if !(open || went || a.until.is_some() && !a.state.is_ended()) || !same() {
+                continue;
+            }
+            if open {
+                return Some(ConsulateRefusal::VoteOpen);
+            }
+            found = Some(ConsulateRefusal::NoChange);
+        }
+        found
+    }
+
     /// Nobody hears of a draft this seat itself would not sign.
     fn bots_put_draft(&mut self, r: ReplyText, op: &ConsulateOp) -> Result<Reply, MoltError> {
         let names = self.ext_take_own::<Bots>(vec![BotRecord::Reply(r)]).map_err(not_kept)?;
@@ -187,15 +215,44 @@ impl State {
         self.propose_consulate(op)
     }
 
+    /// Puts mail contacts to the vote. Their addresses go to the members alone,
+    /// the chain gets the digest.
+    pub(crate) fn bots_add_contacts(&mut self, b: &BotSet, import: String, list: &Export) -> Result<Reply, MoltError> {
+        self.desk()?;
+        self.open_cap_gate()?;
+        let count = u32::try_from(list.customers.len()).unwrap_or(u32::MAX);
+        let op = ConsulateOp::ImportSet(ImportSet { import, bot: b.bot.clone(), digest: list.digest.clone(), count });
+        if let Some(why) = self.consulate_voids(&op)? {
+            return Err(refused(why));
+        }
+        let o = self.bots_open().ok_or(refused(ConsulateRefusal::StoreBehind))?;
+        let f = self.bots_facts(0, Default::default(), self.presence_now());
+        let secret = self.bots_secret(o, &b.bot).ok_or(refused(ConsulateRefusal::ContentAwaited))?;
+        let one = |c: &Exported| Imported {
+            customer: customer_id(&b.bot, &context_id(&secret, &b.provider, &b.account, &c.context.0)),
+            state: c.state,
+        };
+        let customers: Vec<Imported> = list.customers.iter().map(one).collect();
+        if let Some(why) = self.bots_import_blocker(o, &f, &b.bot, &customers) {
+            return Err(refused(why));
+        }
+        self.bots_keep_list(&b.bot, list)?;
+        self.propose_consulate(&op)
+    }
+
     /// Gives the members the list `file` a bridge exported, so that they can
     /// compare the votes on it. Its digest.
-    // the import command is still to come (docs/17, C2)
-    #[cfg_attr(not(test), allow(dead_code))]
+    // a command for a bridge's file is still to come (docs/17, C2)
+    #[cfg(test)]
     pub(crate) fn bots_put_list(&mut self, bot: &str, file: &[u8]) -> Result<String, MoltError> {
+        let list = Export::read(file).map_err(|why| refused(ConsulateRefusal::Malformed(why)))?;
+        self.bots_keep_list(bot, &list)?;
+        Ok(list.digest)
+    }
+
+    fn bots_keep_list(&mut self, bot: &str, list: &Export) -> Result<(), MoltError> {
         let sk = self.desk()?.clone();
-        let malformed = |why: String| refused(ConsulateRefusal::Malformed(why));
-        let list = Export::read(file).map_err(malformed)?;
-        let json = serde_json::to_string(&list).map_err(|e| MoltError::Engine(e.to_string()))?;
+        let json = serde_json::to_string(list).map_err(|e| MoltError::Engine(e.to_string()))?;
         let mut pieces: Vec<String> = Vec::new();
         for c in json.chars() {
             match pieces.last_mut().filter(|p| p.len() + c.len_utf8() <= LIST_PART_BYTES) {
@@ -218,8 +275,7 @@ impl State {
             l.sig = identity_sign(&sk, &l.signed_bytes(&rid));
             BotRecord::List(l)
         });
-        self.ext_put::<Bots>(records.collect()).map_err(not_kept)?;
-        Ok(list.digest)
+        self.ext_put::<Bots>(records.collect()).map_err(not_kept)
     }
 
     /// Closes the open cards on what has its end, and opens them again when
@@ -250,6 +306,8 @@ impl State {
                     let asks = || p.state == ProposalState::Rejected && self.bots_op_blocker(&p.payload).is_none();
                     (i.is_some_and(|i| now >= i.until), asks())
                 }
+                // displaced, it is drafted anew
+                Ok(ConsulateOp::ImportAdmit(a)) => (self.part_is_over(&a), false),
                 _ => continue,
             };
             let over = over || self.consulate_moot(&p.payload).is_some();

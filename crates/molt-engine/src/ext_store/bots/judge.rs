@@ -202,8 +202,13 @@ impl State {
                 (life.closed.is_some_and(at), if kind == Kind::Bot { End::Bot } else { End::Customer })
             }
             Kind::List => {
-                let named = self.lists_named().contains(&name);
-                (!named && f.now >= life.since.saturating_add(CARDLESS_SECS), End::List)
+                let needed = self.lists_named().contains(&name) || self.list_is_needed(o, f, id, &e.group);
+                // a displaced block may need it again
+                life.closed = (!needed).then(|| life.closed.unwrap_or(Closed { kind: ClosedKind::Dropped, at: f.now }));
+                if !needed {
+                    life.decided = None;
+                }
+                (life.closed.is_some_and(|c| f.now >= c.at.saturating_add(CARDLESS_SECS)), End::List)
             }
             // as long as the store
             Kind::Memory => return,

@@ -25,6 +25,7 @@ pub(super) fn outside(text: Option<&str>) -> Outside {
 
 pub(super) fn customer(n: u64, name: &str) -> CustomerItem {
     CustomerItem {
+        address: None,
         customer: format!("{n:016x}"),
         bot: BOT.into(),
         gen: 1,
@@ -93,7 +94,7 @@ pub(super) fn bots(names: &[&str]) -> BotsView {
         has_secret: true,
         customers: 1,
     };
-    BotsView { synced: true, bots: names.iter().enumerate().map(bot).collect(), invites: Vec::new() }
+    BotsView { synced: true, bots: names.iter().enumerate().map(bot).collect(), invites: Vec::new(), imports: Vec::new() }
 }
 
 pub(super) fn landed(list: Vec<CustomerItem>, one: Option<CustomerView>) -> Views {
