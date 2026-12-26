@@ -9,7 +9,7 @@ use molt_core::{Command, MoltError, Reply};
 use slint::{ComponentHandle, Model};
 
 use crate::app::Ctx;
-use crate::bots::{BotsUi, Code, Row, Views, PROVIDERS};
+use crate::bots::{BotsUi, Code, Row, Views, OFFERED, PROVIDERS};
 use crate::consulate::number;
 use crate::dialog::Sent;
 use crate::i18n::error_toast;
@@ -73,6 +73,7 @@ fn to_row(old: Option<&BotRow>, r: Row) -> BotRow {
         phase: r.phase,
         bridge: r.bridge.into(),
         files: r.files.into(),
+        raise: r.raise.into(),
         lacks: r.lacks.into(),
         invites: patch_nested(old.map(|o| &o.invites), invites, PartialEq::eq),
     }
@@ -188,6 +189,8 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
         return;
     }
     g.set_form_provider(0);
+    let offered: Vec<_> = PROVIDERS.iter().take(OFFERED).map(|p| p.1.to_string()).collect();
+    sync_strings(&g.get_form_providers(), &offered, |m| g.set_form_providers(m));
     g.set_form_second(false);
     g.set_form_days(DAYS.into());
     for clear in [Bots::set_form_open, Bots::set_form_bytes, Bots::set_form_min, Bots::set_form_hour] {
@@ -324,6 +327,18 @@ fn new_key(ui: &AppWindow) {
     }
 }
 
+/// The limits of `key`, with room for files suggested.
+fn raise(ui: &AppWindow, key: &str) {
+    // the other pane may not have read the keys yet
+    let keys = with(|st| st.keys.clone());
+    super::consulate::with(|c| c.keys = keys);
+    super::consulate::open_form(ui, 2, key);
+    let g = ui.global::<Consulate>();
+    if g.get_form() == 2 && g.get_form_key() == key {
+        g.set_form_bytes(FILES_BYTES.into());
+    }
+}
+
 /// The callbacks that stay in the window.
 pub(crate) fn wire_local(ui: &AppWindow) {
     let g = ui.global::<Bots>();
@@ -339,6 +354,12 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     g.on_close_form(on(close_form));
     g.on_close_code(on(close_code));
     g.on_new_key(on(new_key));
+    let weak = ui.as_weak();
+    g.on_raise(move |key| {
+        if let Some(ui) = weak.upgrade() {
+            raise(&ui, &key);
+        }
+    });
     let weak = ui.as_weak();
     g.on_open_form(move |form, id| {
         if let Some(ui) = weak.upgrade() {

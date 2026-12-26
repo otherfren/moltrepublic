@@ -13,8 +13,14 @@ use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 
-/// The messengers the dialog offers, by their words and their names.
-pub(crate) const PROVIDERS: [(&str, &str); 3] = [("telegram", "Telegram"), ("teams", "Microsoft Teams"), ("email", "E-Mail")];
+/// The messengers by their words and their names.
+pub(crate) const PROVIDERS: [(&str, &str); 3] = [("telegram", "Telegram"), ("email", "E-Mail"), ("teams", "Microsoft Teams")];
+
+/// How many of them a released bridge runs: the dialog offers these.
+pub(crate) const OFFERED: usize = 1;
+
+/// A limit below this leaves hardly a file room.
+const FILES_ROOM: u32 = 1_000_000;
 
 /// A shown-once code, kept until the member closed its dialog.
 pub(crate) struct Code {
@@ -75,12 +81,14 @@ pub(crate) struct Row {
     pub(crate) bridge: String,
     /// How large a message with its files may be now.
     pub(crate) files: String,
+    /// The key whose limit leaves files no room.
+    pub(crate) raise: String,
     /// What this seat lacks.
     pub(crate) lacks: String,
     pub(crate) invites: Vec<Invite>,
 }
 
-/// A messenger's name; one the dialog does not offer is called by its word.
+/// A messenger's name, or its word.
 fn provider_name(word: &str) -> &str {
     PROVIDERS.iter().find(|p| p.0 == word).map_or(word, |p| p.1)
 }
@@ -160,8 +168,9 @@ impl BotsUi {
                 (Some(key), Some(m)) if !ended => format!("{key} · {}", short(&m.pk)),
                 _ => String::new(),
             };
-            let of_key = b.machine.as_ref().and_then(|m| self.key(&m.key)).map(|k| k.effective.bytes);
-            let bytes = of_key.or_else(|| self.keys.as_ref().map(|k| k.settings.limits.bytes));
+            let key = b.machine.as_ref().filter(|_| !ended).and_then(|m| self.key(&m.key));
+            let small = key.filter(|k| k.effective.bytes < FILES_ROOM);
+            let files = if small.is_some() { l.bo_files_small } else { l.bo_files };
             let customers = fill(l.bo_customers, &b.customers.to_string());
             Row {
                 id: b.bot.clone(),
@@ -171,7 +180,8 @@ impl BotsUi {
                 tone,
                 phase,
                 bridge,
-                files: bytes.filter(|_| !ended).map(|n| fill(l.bo_files, &size(n.into()))).unwrap_or_default(),
+                files: key.map(|k| fill(files, &size(k.effective.bytes.into()))).unwrap_or_default(),
+                raise: small.map(|k| k.key.clone()).unwrap_or_default(),
                 lacks: if b.has_secret || ended { String::new() } else { l.bo_no_secret.into() },
                 invites: v.invites.iter().filter(|i| i.bot == b.bot).map(|i| invite(&l, i)).collect(),
             }

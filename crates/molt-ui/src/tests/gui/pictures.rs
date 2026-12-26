@@ -363,9 +363,16 @@ fn customers(f: Frame, chosen: bool) -> Drawn {
 }
 
 fn bots_view(f: Frame) -> Drawn {
+    bots_with(f, 5_000_000)
+}
+
+fn bots_with(f: Frame, bytes: u32) -> Drawn {
     let (ui, shown) = with_bots(f, "bots");
     crate::actions::bots::wire_local(&ui);
     let mut v = super::super::bots::views();
+    for k in v.keys.iter_mut().flat_map(|k| &mut k.keys) {
+        k.effective.bytes = bytes;
+    }
     for i in v.bots.iter_mut().flat_map(|b| &mut b.invites) {
         i.until = T + 604_800;
     }
@@ -664,6 +671,7 @@ fn scenes() -> Vec<Scene> {
             drawn
         }),
         ("bots-list", bots_view),
+        ("bots-files-small", |f| bots_with(f, 65_536)),
         ("bots-dialog-new", |f| bots_dialog(f, 1)),
         ("bots-dialog-invite", |f| bots_dialog(f, 7)),
         ("bots-dialog-code", |f| {

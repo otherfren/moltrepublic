@@ -77,7 +77,16 @@ component BotCard inherits Rectangle {
         }
         Line { text: root.b.under; }
         if root.b.bridge != "": Line { text: Strings.bo-bridge + ": " + root.b.bridge; }
-        if root.b.files != "": Line { text: root.b.files; }
+        if root.b.files != "": Line { text: root.b.files; color: root.b.raise != "" ? Theme.warn : Theme.dim; }
+        if root.b.raise != "": HorizontalLayout {
+            alignment: start;
+            AppButton {
+                label: Strings.bo-raise + "…";
+                target: root.b.raise;
+                enabled: Bots.synced;
+                clicked => { Bots.raise(root.b.raise); }
+            }
+        }
         if root.b.lacks != "": Line { text: root.b.lacks; color: Theme.warn; }
         if root.b.invites.length > 0: Labeled {
             label: Strings.bo-invites;
@@ -89,8 +98,7 @@ component BotCard inherits Rectangle {
             Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
             Act { form: 3; name: Strings.bo-bridge; of: root.b.id; }
             AppButton {
-                label: Strings.cs-more;
-                primary: Bots.more == root.b.id;
+                label: Strings.cs-more + (Bots.more == root.b.id ? " ▾" : " ▸");
                 target: root.b.id;
                 clicked => { Bots.more = Bots.more == root.b.id ? "" : root.b.id; }
             }
@@ -186,17 +194,21 @@ export component BotDialogs inherits Rectangle {
         if Bots.form == 1 || Bots.form == 2: Field { label: Strings.bo-name; first: true; value <=> Bots.form-name; }
         if Bots.form == 1: Labeled {
             label: Strings.bo-messenger;
-            AppDropdown {
+            if Bots.form-providers.length == 1: Text {
+                text: Bots.form-providers[0];
+                color: Theme.text;
+                font-size: Theme.fs-body;
+            }
+            if Bots.form-providers.length > 1: AppDropdown {
                 height: 34px * Theme.ui-scale;
                 name: Strings.bo-messenger;
-                model: ["Telegram", "Microsoft Teams", "E-Mail"];
+                model: Bots.form-providers;
                 current-index <=> Bots.form-provider;
             }
         }
         if Bots.form == 1: Field {
             label: Strings.bo-account;
-            hint: Bots.form-provider == 0 ? "1234567890"
-                : Bots.form-provider == 1 ? Strings.bo-account-teams : "desk@example.org";
+            hint: Bots.form-provider == 0 ? "1234567890" : "desk@example.org";
             value <=> Bots.form-account;
         }
         if Bots.form == 1 || Bots.form == 3: Labeled {

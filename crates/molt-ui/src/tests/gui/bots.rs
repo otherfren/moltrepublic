@@ -42,7 +42,7 @@ fn a_dialog_is_the_command() {
     let edit = |name: Option<&str>, state, machine| C::ConsulateBotEdit { bot: BOT.into(), name: name.map(Into::into), state, machine };
     let limits = CustomerLimits { bytes: Some(5_000_000), ..CustomerLimits::default() };
     let want = [
-        (1, C::ConsulateBotCreate { provider: "email".into(), account: "desk@example.org".into(), name: "Post".into(), machine: machine.clone() }),
+        (1, C::ConsulateBotCreate { provider: "telegram".into(), account: "1234567890".into(), name: "Post".into(), machine: machine.clone() }),
         (2, edit(Some("Post"), None, None)),
         (3, edit(None, None, machine)),
         (4, edit(None, Some(BotState::Paused), None)),
@@ -58,8 +58,8 @@ fn a_dialog_is_the_command() {
             g.set_form_name("Post".into());
         }
         if form == 1 {
-            g.set_form_provider(2);
-            g.set_form_account(" desk@example.org".into());
+            assert_eq!(g.get_form_providers().iter().collect::<Vec<_>>(), ["Telegram"], "what a released bridge runs");
+            g.set_form_account(" 1234567890".into());
             g.set_form_key(1);
         }
         if matches!(form, 1 | 3) {
@@ -106,6 +106,10 @@ fn a_bridges_key_has_room_for_files() {
     ui.global::<Bots>().invoke_new_key();
     let c = ui.global::<crate::Consulate>();
     assert_eq!((c.get_form(), c.get_form_bytes().as_str(), c.get_form_desc().as_str()), (1, "5000000", "Bot bridge"));
+    c.invoke_close_form();
+    // the same for a key that has too little
+    ui.global::<Bots>().invoke_raise(KEY.into());
+    assert_eq!((c.get_form(), c.get_form_key().as_str(), c.get_form_bytes().as_str()), (2, KEY, "5000000"));
     c.invoke_close_form();
 }
 

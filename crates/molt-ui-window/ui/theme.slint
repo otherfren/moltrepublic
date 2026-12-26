@@ -2835,13 +2835,14 @@ export global Strings {
     in property <string> bo-no-secret;
     in property <string> bo-customers;
     in property <string> bo-files;
+    in property <string> bo-files-small;
+    in property <string> bo-raise;
     in property <string> bo-new;
     in property <string> bo-new-key;
     in property <string> bo-key-desc;
     in property <string> bo-name;
     in property <string> bo-messenger;
     in property <string> bo-account;
-    in property <string> bo-account-teams;
     in property <string> bo-key;
     in property <string> bo-later;
     in property <string> bo-no-key;
@@ -3549,6 +3550,7 @@ export struct BotRow {
     phase: int, // 0 on · 1 paused · 2 ended
     bridge: string,
     files: string,
+    raise: string, // the key whose limit leaves files no room
     lacks: string,
     invites: [BotInvite],
 }
@@ -3570,6 +3572,7 @@ export global Bots {
     in-out property <string> form-name;
     in-out property <string> form-account;
     in-out property <int> form-provider;
+    in-out property <[string]> form-providers;
     in-out property <[string]> form-keys;
     in-out property <int> form-key;
     in-out property <string> form-pk;
@@ -3594,6 +3597,7 @@ export global Bots {
     callback reveal(string);
     callback close-code();
     callback new-key();
+    callback raise(string); // the key whose limit is too low
 }
 
 export struct ConsulateRow {

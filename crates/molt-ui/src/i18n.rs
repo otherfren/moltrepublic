@@ -2646,13 +2646,14 @@ lexicon! {
     bo_no_secret: "The bot's secret has not reached this seat yet", "Das Geheimnis des Bots ist noch nicht bei diesem Sitz";
     bo_customers: "customers: {}", "Kunden: {}";
     bo_files: "A message with its files: up to {}", "Eine Nachricht mit Dateien: bis {}";
+    bo_files_small: "Files hardly fit: only {} per message", "Dateien passen kaum: nur {} je Nachricht";
+    bo_raise: "Raise the limit", "Grenze anheben";
     bo_new: "New bot", "Neuer Bot";
     bo_new_key: "API key for a bridge", "API-Schlüssel für eine Bridge";
     bo_key_desc: "Bot bridge", "Bot-Bridge";
     bo_name: "Name", "Name";
     bo_messenger: "Messenger", "Messenger";
     bo_account: "Account there, never a token", "Konto dort, nie ein Token";
-    bo_account_teams: "<tenant id>/<app id>", "<Mandanten-ID>/<App-ID>";
     bo_key: "API key of the bridge", "API-Schlüssel der Bridge";
     bo_later: "Later", "Später";
     bo_no_key: "There is no API key yet.", "Es gibt noch keinen API-Schlüssel.";

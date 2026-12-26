@@ -340,8 +340,7 @@ component Talk inherits VerticalLayout {
         }
         Act { form: 2; name: Strings.bc-note; }
         if Customers.phase != 2: AppButton {
-            label: Strings.cs-more;
-            primary: Customers.more;
+            label: Strings.cs-more + (Customers.more ? " ▾" : " ▸");
             target: Customers.item.id;
             clicked => { Customers.more = !Customers.more; }
         }

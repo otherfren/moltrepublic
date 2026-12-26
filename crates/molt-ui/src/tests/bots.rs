@@ -44,8 +44,14 @@ fn a_bot_says_what_it_can_take() {
     assert_eq!((rows[0].state.as_str(), rows[0].files.as_str(), rows[0].lacks.as_str()), ("Running", "A message with its files: up to 5.0 MB", ""));
     assert!(rows[0].bridge.starts_with("5e1f · Bot bridge · "), "{}", rows[0].bridge);
     assert_eq!((rows[0].invites.len(), rows[0].invites[0].to_reveal), (1, true));
-    assert_eq!((rows[1].state.as_str(), rows[1].files.as_str()), ("No bridge yet", "A message with its files: up to 65.5 kB"));
+    assert_eq!((rows[1].state.as_str(), rows[1].files.as_str()), ("No bridge yet", ""));
     assert!(!rows[1].lacks.is_empty() && rows[1].invites.is_empty());
+    assert_eq!(rows[0].raise, "");
+    if let Some(k) = st.keys.as_mut() {
+        k.keys[0].effective.bytes = 65_536;
+    }
+    let small = &st.rows()[0];
+    assert_eq!((small.files.as_str(), small.raise.as_str()), ("Files hardly fit: only 65.5 kB per message", KEY));
     if let Some(b) = st.bots.as_mut() {
         b.bots[1].state = BotState::Ended;
     }
