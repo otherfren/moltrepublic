@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The files of the customers' messages and of the replies. An upload names
-//! no bot yet, so what a bridge brings counts against its machine, as the
-//! event that names it does.
+//! no bot, so it counts against its API key; the event that names it takes it
+//! over for the machine that signed.
+
+use std::collections::BTreeSet;
 
 use molt_core::consulate::bots::{self, BotState};
-use molt_core::consulate::door::{BridgeRefusal, Stop};
-use molt_core::ext_store::bots::{BotRecord, EventRecord};
+use molt_core::consulate::door::{BridgeRefusal, EventResult, Stop};
+use molt_core::consulate::bridge::Event;
+use molt_core::ext_store::bots::{BotRecord, ByMachine, EventRecord};
 use molt_core::ext_store::{clean_file_name, ExtFile, ExtText};
 
+use super::door::{not_put, FULL_SECS};
 use super::{hash_of, Bots, Told};
 use crate::ext_store::files::{Attached, BlobAt};
+use crate::ext_store::NotPut;
 use crate::State;
 
 pub(super) fn event_files(e: &EventRecord) -> Option<Attached<'_>> {
@@ -32,13 +37,28 @@ pub(super) fn attached(rec: &BotRecord) -> Option<Attached<'_>> {
 }
 
 impl State {
-    /// Whose files `key` brings; `None`: it runs no bot.
-    pub(crate) fn bridge_brings_for(&self, key: &str) -> Option<String> {
-        bots::bots_of_key(&self.chain.consulate.group, key).into_iter().find_map(|b| b.machine).map(|m| m.pk)
+    /// Whether `key` runs a bot.
+    pub(crate) fn is_bridge(&self, key: &str) -> bool {
+        !bots::bots_of_key(&self.chain.consulate.group, key).is_empty()
+    }
+
+    /// Takes the files `e` names out of what `key` brought. One its machine
+    /// has no room for stays with the key, and the bridge comes again.
+    pub(super) fn bridge_takes_files(&mut self, key: &str, e: &ByMachine<Event>) -> Told<Option<EventResult>> {
+        let machines = bots::bots_of_key(&self.chain.consulate.group, key).into_iter().filter_map(|b| b.machine).map(|m| m.pk);
+        let more = machines.collect::<BTreeSet<_>>().len() > 1;
+        for f in &e.said.files {
+            match self.ext_file_hand_over::<Bots>(key, &e.pk, f, more) {
+                Ok(()) => {}
+                Err(NotPut::Full(_)) => return Ok(Some(EventResult::Limit { retry_after: FULL_SECS })),
+                Err(why) => return Err(not_put(&why)),
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn bots_take_files_of(&self, group: &str) -> bool {
-        let runs = |b: &bots::BotSet| b.bot == group || b.machine.as_ref().is_some_and(|m| m.pk == group);
+        let runs = |b: &bots::BotSet| b.bot == group || b.machine.as_ref().is_some_and(|m| m.pk == group || m.key == group);
         bots::bots(&self.chain.consulate.group).iter().any(|b| b.state != BotState::Ended && runs(b))
     }
 

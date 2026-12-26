@@ -712,9 +712,10 @@ impl State {
             return Err(Code::TooLarge.into());
         }
         self.end_uploads();
-        let (book, begun) = match self.bridge_brings_for(caller.key.id()) {
-            Some(machine) => (Book::Bots, self.ext_file_begin::<Bots>(&machine, false, size)),
-            None => (Book::Consulate, self.ext_file_begin::<Consulate>(caller.key.id(), false, size)),
+        let (book, begun) = if self.is_bridge(caller.key.id()) {
+            (Book::Bots, self.ext_file_begin::<Bots>(caller.key.id(), false, size))
+        } else {
+            (Book::Consulate, self.ext_file_begin::<Consulate>(caller.key.id(), false, size))
         };
         let (ticket, blobs) = begun.map_err(|why| ExternalError::from(match why {
             NotPut::FilesUnready => Code::FilesUnavailable,
@@ -736,7 +737,7 @@ impl State {
         if self.consulate_mode().value == ModeValue::Off {
             return Err(Code::Paused.into());
         }
-        let book = if self.bridge_brings_for(caller.key.id()).is_some() { Book::Bots } else { Book::Consulate };
+        let book = if self.is_bridge(caller.key.id()) { Book::Bots } else { Book::Consulate };
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
         if calls.uploads.get(&(book, ticket)).map_or(true, |(key, _)| key != caller.key.id()) {
             return Err(Code::NotFound.into());

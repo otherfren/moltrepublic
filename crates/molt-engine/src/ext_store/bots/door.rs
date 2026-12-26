@@ -27,7 +27,7 @@ use crate::ext_store::{NotPut, Open};
 use crate::State;
 
 /// When to try again while the store takes no more of a bot.
-const FULL_SECS: u64 = 60;
+pub(super) const FULL_SECS: u64 = 60;
 
 /// What the door remembers, in memory only.
 #[derive(Default)]
@@ -266,7 +266,17 @@ impl State {
         let mut stuck: BTreeSet<String> = BTreeSet::new();
         for e in events {
             let customer = e.said.customer.clone();
-            let result = if stuck.contains(&customer) { EventResult::AfterEarlier } else { self.bridge_event(e, &mut names)? };
+            let result = if stuck.contains(&customer) {
+                EventResult::AfterEarlier
+            } else {
+                match self.bridge_event(e.clone(), &mut names)? {
+                    EventResult::FileMissing => match self.bridge_takes_files(key, &e)? {
+                        None => self.bridge_event(e, &mut names)?,
+                        Some(no) => no,
+                    },
+                    told => told,
+                }
+            };
             if result.holds_later() {
                 stuck.insert(customer);
             }

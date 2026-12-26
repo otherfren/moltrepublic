@@ -122,6 +122,47 @@ fn a_file_counts_for_its_bridge() {
     assert_eq!(b.events(t.st("a"), vec![e]), Ok(vec![E::Stored]));
 }
 
+/// One key brings for all its bots, whichever machines run them: each message
+/// that names the file gets it.
+#[test]
+fn a_file_goes_to_whichever_machine_names_it() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let second = derive_identity_key(&[2; 32], "machine");
+    // its id sorts first or last: the order in the group is none to go by
+    for (bot, account) in [("00000000000000a0", "1002"), ("00000000000000c0", "1003")] {
+        let bot = BotSet { bot: bot.into(), rev: 1, account: account.into(), machine: Some(Machine { key: b.key.clone(), pk: second.1.clone() }), ..t.bot() };
+        t.w.commit(val(ConsulateOp::BotSet(bot)));
+    }
+    let moved = BotSet { rev: t.bot().rev + 1, name: "last".into(), ..t.bot() };
+    t.w.commit(val(ConsulateOp::BotSet(moved)));
+    t.w.finalize();
+    t.run(5);
+    let data = bytes(1_000, 1);
+    t.bring(&key, "a", &data).expect("brought");
+    let one = with(&b, 1, vec![file("x", &data)]);
+    assert_eq!(b.events(t.st("a"), vec![one.clone()]), Ok(vec![E::Stored]));
+    assert!(t.whole("a", &one.id()));
+
+    // the bot goes to the other machine: what was brought before still counts
+    let more = bytes(900, 2);
+    t.bring(&key, "a", &more).expect("brought");
+    let bot = t.bot();
+    let other = Machine { key: b.key.clone(), pk: second.1.clone() };
+    let moved = BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&other)), machine: Some(other), ..bot };
+    t.w.commit(val(ConsulateOp::BotSet(moved)));
+    t.w.finalize();
+    t.run(5);
+    let other = Bridge { machine: second, ..Bridge::of(&t) };
+    let two = with(&b, 2, vec![file("y", &more)]);
+    assert_eq!(other.events(t.st("a"), vec![two.clone()]), Ok(vec![E::Stored]));
+    assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
+    // it stayed with nobody else
+    t.skip(4_000);
+    assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
+}
+
 /// The files of a reply go out while its text does.
 #[test]
 fn a_replys_file_goes_out_with_it() {

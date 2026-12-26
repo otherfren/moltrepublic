@@ -439,6 +439,37 @@ impl FileBook {
         Ok(id)
     }
 
+    /// Gives group `to` the file that was brought for `from`, as a record of
+    /// `to` names it. `more`: another group may ask for it still. Nothing
+    /// happens where it is here already or never came.
+    fn hand_over(&mut self, from: &str, to: &str, file: &ExtFile, more: bool, room: Room, now: u64) -> Result<(), NotPut> {
+        let (old, new) = (FileId::new(from, false, file), FileId::new(to, false, file));
+        if self.is_here(&new) || !self.files.get(&old).is_some_and(|f| f.whole && f.staged.is_some_and(|until| now < until)) {
+            return Ok(());
+        }
+        let goes = !more && self.files.get(&old).is_some_and(|f| f.recs.is_empty());
+        let (all, by) = self.taken();
+        let own = by.get(&(false, to)).copied().unwrap_or_default();
+        // its room goes along
+        let all = if goes { all.saturating_sub(old.cost()) } else { all };
+        if !room.takes(all.saturating_add(new.cost()), own.saturating_add(new.cost())) {
+            return Err(NotPut::Full("files"));
+        }
+        let name = new.name(&self.blobs);
+        self.leaving.stays(&name);
+        if let Err(e) = self.blobs.name_too(&old.name(&self.blobs), &name) {
+            tracing::warn!(error = %e, "store_file=not_handed_over");
+            return Err(NotPut::Disk);
+        }
+        if let Some(f) = self.files.get_mut(&old).filter(|_| goes) {
+            f.staged = Some(now);
+        }
+        self.files.entry(new.clone()).or_insert_with(|| One::new(name, false)).came(now);
+        self.retry = true;
+        self.stage(&new, now);
+        Ok(())
+    }
+
     fn is_here(&self, id: &FileId) -> bool {
         self.files.get(id).is_some_and(|f| f.whole)
     }
@@ -972,6 +1003,16 @@ impl State {
     pub(crate) fn ext_file_kept<B: Rules>(&mut self, ticket: u64) -> Result<FileId, NotPut> {
         let clock = self.ext_clock();
         self.with_files::<B, _>(|book| book.kept(ticket, clock))
+    }
+
+    /// Gives `to` a file that was brought for `from`; see
+    /// [`FileBook::hand_over`].
+    ///
+    /// # Errors
+    /// `to` has no room for it, or the disk fails.
+    pub(crate) fn ext_file_hand_over<B: Rules>(&mut self, from: &str, to: &str, file: &ExtFile, more: bool) -> Result<(), NotPut> {
+        let (clock, room) = (self.ext_clock(), self.files_room(B::BOOK));
+        self.with_files::<B, _>(|book| book.hand_over(from, to, file, more, room, clock))
     }
 
     fn with_files<B: Rules, T>(&mut self, f: impl FnOnce(&mut FileBook) -> Result<T, NotPut>) -> Result<T, NotPut> {
