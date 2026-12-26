@@ -6,7 +6,7 @@
 use molt_core::check::{CheckResult, CheckState};
 use molt_core::consulate::desk::Answers;
 use molt_core::ext_store::bots::{DeliveryState, PartResult};
-use molt_core::ext_store::ExtFile;
+use molt_core::ext_store::{Book, ExtFile};
 use molt_core::{ChannelRef, Command, MoltError, ProposalId};
 
 use super::super::files::{bytes, file};
@@ -224,7 +224,7 @@ fn a_customers_file_in_a_reply_stays_shut_without_its_message() {
         let id = t.sends(&b, &key, 1, &f, &data);
         t.judge_one(CheckResult::Ok);
         if let Some(word) = &word {
-            t.judge_one(word.clone());
+            t.judge_one(*word);
         }
         let vote = discard(&t.w, &id);
         t.w.commit(vote);
@@ -285,7 +285,14 @@ fn note_lost(t: &mut Town) {
     t.live(3);
     t.w.check_beat("a");
     t.live(3);
-    assert!(!t.w.st("a").check.file.kept.lost_any);
+    let st = t.w.st("a");
+    assert!(!st.check.file.kept.lost_any);
+    // what may have been rejected is found once
+    st.check_settle(true);
+    for book in [Book::Consulate, Book::Diplomacy, Book::Bots] {
+        st.note_held(book);
+        assert!(!st.check.file.is_busy(), "saved again");
+    }
 }
 
 /// While the disk does not say whose a rejected file was, it stays.

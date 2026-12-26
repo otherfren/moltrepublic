@@ -266,7 +266,9 @@ impl State {
         }
         if !(doubted.is_empty() && sent_on.is_empty()) {
             self.check.file.edit(|k| {
-                sent_on.iter().for_each(|id| drop(k.entry(id)));
+                for id in &sent_on {
+                    k.entry(id);
+                }
                 doubted.iter().for_each(|id| k.entry(id).refused = true);
             });
             self.check_save();
