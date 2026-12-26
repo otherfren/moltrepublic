@@ -92,7 +92,7 @@ impl State {
 
     /// The same of a reply. It ends with its delivery: once begun, no block
     /// about its customer ends it, whenever this seat hears of the beginning.
-    pub(super) fn reply_why(&self, f: &Facts, recs: &[&BotRecord], name: &str, life: &Life, proofs: &[Proof]) -> Option<Why> {
+    pub(super) fn reply_why(&self, o: &Open<Bots>, f: &Facts, recs: &[&BotRecord], name: &str, life: &Life, proofs: &[Proof]) -> Option<Why> {
         let decided = self.standing_proof(f, recs, name, proofs, false);
         let d = delivery_of(recs);
         if d.state(decided.map_or(u64::MAX, |p| p.until), f.now).is_ended() {
@@ -105,6 +105,10 @@ impl State {
         }
         if d.is_begun() {
             return None;
+        }
+        // whatever the clock says: it would come after what followed it
+        if decided.is_some() && whose(recs).is_some_and(|(_, customer, _)| self.outrun(o, f, name, customer)) {
+            return Some(Why::own(ClosedKind::Sent, None));
         }
         if is_off(&f.g.mode, recs) {
             return Some(Why::own(ClosedKind::Off, None));
@@ -123,6 +127,17 @@ impl State {
                 f.word(recs, &kinds).map(Why::word).or(cardless.then_some(dropped))
             }
         }
+    }
+
+    /// Whether a later reply to `customer` has begun: this one never does.
+    pub(super) fn outrun(&self, o: &Open<Bots>, f: &Facts, version: &str, customer: &str) -> bool {
+        let Some(at) = f.g.order.get(version) else { return false };
+        let begun = |v: &str| {
+            let id = hash_of(v);
+            let gone = o.shelf.tomb(&id).is_some_and(|t| matches!(t.kind, End::Reply { begun: true, .. }));
+            gone || o.shelf.root(&id).is_some_and(|e| delivery_of(&self.bots_fitting(f, o, e).0).is_begun())
+        };
+        f.g.replies.iter().any(|(v, (_, r))| r.customer == customer && f.g.order.get(v).is_some_and(|n| n > at) && begun(v))
     }
 
     /// When the reply that closed an event came to its end, as far as this
@@ -170,7 +185,7 @@ impl State {
             Kind::Reply => {
                 life.proofs = self.bots_proofs(f, &recs, &name, &life);
                 begun = delivery_of(&recs).is_begun();
-                let why = self.reply_why(f, &recs, &name, &life, &life.proofs);
+                let why = self.reply_why(o, f, &recs, &name, &life, &life.proofs);
                 life.decided = self.standing_proof(f, &recs, &name, &life.proofs, false).map(|p| p.pid);
                 self.settle(&mut life, why, f, &recs);
                 let at = |c: Closed| why.is_some_and(|w| w.cardless) || f.now >= c.at.saturating_add(f.retention);

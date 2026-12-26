@@ -8,17 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::consulate::bots::{BotSet, BotState, CustomerSet, CustomerState};
 use molt_core::consulate::bridge::{context_id, Contact, Event, Redemption};
 use molt_core::consulate::door::{
-    AdmissionState, BotRow, BridgeRefusal, ContactResult, CustomerRow, EventResult, InviteRow, AHEAD_MS, EVENTS_MAX, PAGE_MAX,
+    AdmissionState, BotRow, BridgeBots, BridgeRefusal, ContactResult, CustomerRow, EventResult, InviteRow, AHEAD_MS, EVENTS_MAX, PAGE_MAX,
 };
 use molt_core::consulate::{self, ModeValue};
-use molt_core::ext_store::bots::{customer_root, held_until, redemption_root, BotRecord, ByMachine, EventRecord, Hold, Said};
+use molt_core::ext_store::bots::{customer_root, event_order, held_until, redemption_root, BotRecord, ByMachine, EventRecord, Hold, Said};
 use molt_core::ext_store::{Intake, MemberSecret};
 use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
 
 use super::ground::{Facts, Fate};
 use super::release::Served;
-use super::{contents, hash_of, intakes, kind_of, Bots, Kind};
+use super::{contents, hash_of, intakes, kind_of, Bots, Kind, Told};
 use crate::consulate::client::{wait_for, HOUR, MINUTE};
 use crate::ext_store::shelf::RootLife;
 use crate::ext_store::{NotPut, Open};
@@ -27,13 +27,20 @@ use crate::State;
 /// When to try again while the store takes no more of a bot.
 const FULL_SECS: u64 = 60;
 
-type Told<T> = Result<T, BridgeRefusal>;
-
 /// What the door remembers, in memory only.
 #[derive(Default)]
 pub(crate) struct Door {
     /// Redemptions that came in here: this seat drafts first.
     pub(super) took: BTreeSet<Hash>,
+}
+
+/// A message that waits for the members.
+pub(crate) struct OpenEvent {
+    /// When it came here.
+    pub(crate) since: u64,
+    pub(crate) customer: String,
+    /// Its place among the customer's, as the messenger has them.
+    pub(crate) said: (u64, Vec<u64>, String),
 }
 
 fn malformed(why: String) -> BridgeRefusal {
@@ -62,7 +69,7 @@ impl State {
 
     pub(super) fn bridge_ready(&mut self) -> Told<()> {
         let now = self.presence_now();
-        if !self.consulate_serves(now) || !self.bots_open().is_some_and(|o| o.shelf.meta.synced) {
+        if !self.consulate_serves(now) || !self.bots_open().is_some_and(|o| o.shelf.meta.synced && o.level) {
             return Err(BridgeRefusal::NotSynced);
         }
         if !self.ext_ready::<Bots>(now) {
@@ -105,14 +112,15 @@ impl State {
     // --- what a bridge reads ----------------------------------------------------
 
     /// `GET /v1/bridge/bots`.
-    pub(crate) fn bridge_bots(&mut self, key: &str) -> Told<Vec<BotRow>> {
+    pub(crate) fn bridge_bots(&mut self, key: &str) -> Told<BridgeBots> {
         let bots = self.bridge_opens(key)?;
         let (o, f) = self.bridge_facts()?;
         let invites = |bot: &str| {
             let open = f.g.invites.values().filter(|i| i.bot == bot).filter_map(|i| if let Fate::Open(i) = &i.fate { Some(i) } else { None });
             open.filter(|i| f.now < i.until).map(|i| InviteRow { invite: i.invite.clone(), code: i.code.clone(), until: i.until }).collect()
         };
-        Ok(bots
+        let republic = self.republic_id();
+        let bots = bots
             .into_iter()
             .map(|b| BotRow {
                 state: if Self::bots_rest(&f, &b.bot) { BotState::Paused } else { b.state },
@@ -123,7 +131,8 @@ impl State {
                 provider: b.provider,
                 account: b.account,
             })
-            .collect())
+            .collect();
+        Ok(BridgeBots { republic, bots })
     }
 
     /// `GET /v1/bridge/customers?after=`: the customers of `bot` by id, from
@@ -136,10 +145,15 @@ impl State {
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| c.bot == bot && id.as_str() > after);
         let row = |(id, _): (&String, _)| {
             let Served::Is(c) = self.bots_served(o, &f, id) else { return None };
+            let e = o.shelf.root(&hash_of(&customer_root(id)));
+            let contact = e.and_then(|e| {
+                e.records().filter(|h| !h.inert).find_map(|h| if let BotRecord::Contact(c) = &h.rec { Some(c.said.context.clone()) } else { None })
+            });
             Some(CustomerRow {
+                context: contact,
                 customer: id.clone(),
                 context_id: self.bots_context(o, &f, c),
-                gen: c.gen,
+                generation: c.gen,
                 state: c.state,
                 held_until: self.bots_held(o, &f, id),
             })
@@ -178,26 +192,28 @@ impl State {
         m.said.check(&bot.provider).map_err(malformed)?;
         let (o, f) = self.bridge_facts()?;
         let id = hash_of(&redemption_root(&m.said.bot, &m.said.op));
-        let held = o.shelf.root(&id).and_then(|e| e.records().find_map(|h| if let BotRecord::Redemption(r) = &h.rec { Some(&r.said) } else { None }));
-        if held.is_some_and(|r| *r != m.said) {
-            return Err(BridgeRefusal::Conflict);
-        }
-        let state = self.bots_admission(o, &f, &m.said).ok_or(BridgeRefusal::NotSynced)?;
-        let is_new = held.is_none();
-        if state != AdmissionState::Pending {
-            return Ok(state);
-        }
-        if is_new {
-            match self.ext_put::<Bots>(vec![BotRecord::Redemption(m)]) {
-                Ok(()) => drop(self.bots_door.took.insert(id)),
-                // older than its thirty days
-                Err(NotPut::Refused("deleted")) => return Ok(AdmissionState::Expired),
-                Err(why) => return Err(not_put(&why)),
+        let held = o.shelf.root(&id).map(|e| Self::redeemed(&self.bots_fitting(&f, o, e).0)).unwrap_or_default();
+        let same = held.iter().any(|r| r.said == m.said);
+        let other = held.iter().any(|r| r.said != m.said);
+        let known = held.iter().any(|r| r.said == m.said && r.pk == m.pk);
+        let state = self.bots_admission(o, &f, &m.said);
+        let reused = other && (!same || state == Ok(AdmissionState::Pending));
+        if state == Ok(AdmissionState::Pending) {
+            // a second content too: the members see both
+            if known {
+                self.ext_keep_own::<Bots>(Vec::new()).map_err(|e| not_put(&e))?;
+            } else {
+                match self.ext_put::<Bots>(vec![BotRecord::Redemption(m)]) {
+                    Ok(()) => drop(self.bots_door.took.insert(id)),
+                    // older than its thirty days
+                    Err(NotPut::Refused("deleted")) => return Ok(AdmissionState::Expired),
+                    // as many as are kept
+                    Err(NotPut::Refused("redemptions")) => {}
+                    Err(why) => return Err(not_put(&why)),
+                }
             }
-        } else {
-            self.ext_keep_own::<Bots>(Vec::new()).map_err(|e| not_put(&e))?;
         }
-        Ok(state)
+        if reused { Err(BridgeRefusal::OpReused) } else { state }
     }
 
     /// `POST /v1/bridge/contacts`.
@@ -212,8 +228,8 @@ impl State {
         if !f.g.standing(&m.said.customer) {
             return Err(BridgeRefusal::UnknownCustomer);
         }
-        let held = o.shelf.root(&hash_of(&customer_root(&m.said.customer)));
-        let held = held.and_then(|e| e.records().find_map(|h| if let BotRecord::Contact(c) = &h.rec { Some(&c.said) } else { None }));
+        let held = o.shelf.root(&hash_of(&customer_root(&m.said.customer))).map(|e| self.bots_fitting(&f, o, e).0).unwrap_or_default();
+        let held = held.into_iter().find_map(|r| if let BotRecord::Contact(c) = r { Some(&c.said) } else { None });
         let result = match held {
             Some(c) if *c == m.said => ContactResult::Stored,
             Some(c) if c.at_ms >= m.said.at_ms => ContactResult::Outdated { at_ms: c.at_ms },
@@ -261,7 +277,7 @@ impl State {
         let id = hash_of(&rec.event.said.id());
         let (o, f) = self.bridge_facts()?;
         let held = o.shelf.root(&id).filter(|e| e.life.aside.is_none());
-        let here: Vec<&BotRecord> = held.into_iter().flat_map(|e| e.records()).map(|h| &h.rec).collect();
+        let here = held.map(|e| self.bots_fitting(&f, o, e).0).unwrap_or_default();
         // before anything else: the answer to the first call may be lost
         if o.shelf.tomb(&id).is_some() || contents(&here).any(|c| c.digest == rec.digest) {
             return Ok(EventResult::Duplicate);
@@ -362,13 +378,18 @@ impl State {
         }
     }
 
-    /// The open events, by id with the time they came.
-    pub(crate) fn bots_events_open(&self) -> BTreeMap<String, u64> {
+    /// The open events by id.
+    pub(crate) fn bots_events_open(&self) -> BTreeMap<String, OpenEvent> {
         let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return BTreeMap::new() };
-        let is_event = |e: &super::Entry| {
-            let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
-            kind_of(&recs) == Some(Kind::Event)
+        let open = o.shelf.roots().filter(|(_, e)| e.life.counts());
+        let event = |e: &super::Entry| {
+            let recs: Vec<&BotRecord> = e.records().filter(|h| !h.inert).map(|h| &h.rec).collect();
+            // where two contents contradict each other, the earlier place
+            let first = contents(&recs).map(|c| &c.event.said).min_by(|a, b| event_order(a).cmp(&event_order(b)))?;
+            let (at, ids, name) = event_order(first);
+            let said = (at, ids, name.to_string());
+            (kind_of(&recs) == Some(Kind::Event)).then(|| OpenEvent { since: e.life.since, customer: first.customer.clone(), said })
         };
-        o.shelf.roots().filter(|(_, e)| e.life.counts() && is_event(e)).map(|(id, e)| (hex::encode(id), e.life.since)).collect()
+        open.filter_map(|(id, e)| Some((hex::encode(id), event(e)?))).collect()
     }
 }

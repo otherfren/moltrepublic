@@ -5,17 +5,17 @@
 
 use molt_core::consulate::bots::{self, BotState, CustomerSet, CustomerState, Reply};
 use molt_core::consulate::bridge::{context_id, customer_id, Redemption};
-use molt_core::consulate::door::{AdmissionState, REPLY_WAIT_MAX};
+use molt_core::consulate::door::{AdmissionState, BridgeRefusal, REPLY_WAIT_MAX};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal, ModeValue};
-use molt_core::ext_store::bots::{list_root, redemption_root, BotRecord};
+use molt_core::ext_store::bots::{list_root, redemption_root, BotRecord, ByMachine};
 use molt_core::{ProposalRecord, ProposalState, Surface};
 use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
-use super::ground::{Facts, Fate, Fit};
+use super::ground::{Facts, Fate};
 use super::release::Served;
-use super::{hash_of, Bots};
+use super::{hash_of, Bots, Told};
 use crate::ext_store::Open;
 use crate::State;
 
@@ -58,15 +58,23 @@ impl State {
             return Err(ConsulateRefusal::BotRests);
         }
         let (context, _) = self.bots_person(o, f, r).ok_or(ConsulateRefusal::ContentAwaited)?;
-        bots::admission(&self.chain.consulate.group, &r.invite, &context).map_err(ConsulateRefusal::Void)
+        let one = bots::admission(&self.chain.consulate.group, &r.invite, &context).map_err(ConsulateRefusal::Void)?;
+        // one left over from before an end brings nobody back
+        (one.gen == r.gen).then_some(one).ok_or(ConsulateRefusal::NothingAsks)
     }
 
+    /// What was redeemed: under each operation id one content, said by the
+    /// machine that runs the bot now.
     fn redemptions<'a>(&'a self, o: &'a Open<Bots>, f: &'a Facts) -> impl Iterator<Item = (&'a Hash, &'a super::Entry, &'a Redemption)> + 'a {
         o.shelf.roots().filter_map(move |(id, e)| {
-            let r = e.records().find_map(|h| if let BotRecord::Redemption(r) = &h.rec { Some((&h.rec, &r.said)) } else { None });
-            let (rec, r) = r?;
-            (self.bots_fit(f, rec, &Default::default()) == Fit::Yes).then_some((id, e, r))
+            let all = Self::redeemed(&self.bots_fitting(f, o, e).0);
+            let one = all.iter().find(|r| f.g.runs(r))?;
+            all.iter().all(|r| r.said == one.said).then_some((id, e, &one.said))
         })
+    }
+
+    pub(super) fn redeemed<'a>(recs: &[&'a BotRecord]) -> Vec<&'a ByMachine<Redemption>> {
+        recs.iter().filter_map(|r| if let BotRecord::Redemption(r) = r { Some(r) } else { None }).collect()
     }
 
     /// Why this seat does not sign one of the bots' operations, beside a reply
@@ -75,7 +83,7 @@ impl State {
         let f = self.bots_facts(0, Default::default(), self.presence_now());
         let store = || self.bots_open().filter(|o| o.shelf.meta.synced).ok_or(ConsulateRefusal::StoreBehind);
         if let Some(c) = admission_of(&f, payload) {
-            let o = match store() {
+            let o = match store().and_then(|o| o.level.then_some(o).ok_or(ConsulateRefusal::StoreBehind)) {
                 Ok(o) => o,
                 Err(why) => return Some(why),
             };
@@ -168,31 +176,34 @@ impl State {
     }
 
     /// Where `r` stands. Everything but a refusal by vote follows from the
-    /// chain and the clock.
-    pub(super) fn bots_admission(&self, o: &Open<Bots>, f: &Facts, r: &Redemption) -> Option<AdmissionState> {
+    /// chain and the clock. Asked for a generation that is not the next, it is
+    /// refused only where asking again can help.
+    pub(super) fn bots_admission(&self, o: &Open<Bots>, f: &Facts, r: &Redemption) -> Told<AdmissionState> {
         use AdmissionState as A;
-        let (_, customer) = self.bots_person(o, f, r)?;
+        let (_, customer) = self.bots_person(o, f, r).ok_or(BridgeRefusal::NotSynced)?;
         match self.bots_served(o, f, &customer) {
-            Served::Is(c) if c.state == CustomerState::Active => return Some(A::Admitted),
-            Served::Is(c) if c.state == CustomerState::Blocked => return Some(A::Blocked),
-            Served::Waits if f.g.standing(&customer) => return Some(A::Pending),
+            Served::Is(c) if c.state == CustomerState::Active => return Ok(A::Admitted),
+            Served::Is(c) if c.state == CustomerState::Blocked => return Ok(A::Blocked),
+            Served::Waits if f.g.standing(&customer) => return Ok(A::Pending),
             _ => {}
         }
         let Some(i) = f.g.invites.get(&r.invite) else {
             // the group forgets a used one last where a customer names it
             let used = f.g.customers.values().any(|(_, c)| c.invite.as_ref() == Some(&r.invite));
-            return Some(if used { A::Used } else { A::WrongCode });
+            return Ok(if used { A::Used } else { A::WrongCode });
         };
         if i.bot != r.bot || r.code_hash().as_ref() != Some(&i.code) {
-            return Some(A::WrongCode);
+            return Ok(A::WrongCode);
         }
         let declined = || o.shelf.root(&hash_of(&redemption_root(&r.bot, &r.op))).is_some_and(|e| e.life.decided.is_some());
-        Some(match &i.fate {
+        let next = f.g.customers.get(&customer).map_or(1, |(_, c)| c.gen.saturating_add(1));
+        Ok(match &i.fate {
             Fate::Closed(pid, _) if !self.bots_out(o, f, *pid) => A::Pending,
             Fate::Closed(_, Some(_)) => A::Used,
             Fate::Closed(_, None) => A::Ended,
-            Fate::Open(_) if declined() => A::Declined,
             Fate::Open(i) if f.now >= i.until => A::Expired,
+            Fate::Open(_) if r.gen != next => return Err(BridgeRefusal::WrongGen { gen: next }),
+            Fate::Open(_) if declined() => A::Declined,
             Fate::Open(_) => A::Pending,
         })
     }
@@ -237,7 +248,7 @@ impl State {
             return;
         }
         let mut due: Vec<(Hash, u64, CustomerSet, bool)> = Vec::new();
-        if let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) {
+        if let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced && o.level) {
             let f = self.bots_facts(0, Default::default(), now);
             if !f.g.invites.values().any(|i| matches!(i.fate, Fate::Open(_))) {
                 return;

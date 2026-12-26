@@ -45,6 +45,14 @@ pub enum BridgeRefusal {
     Conflict,
     /// Its time is too far ahead.
     Ahead,
+    /// The redemption asks for another generation than the next. Nothing is
+    /// stored, no invitation used up.
+    WrongGen {
+        /// The one to ask for.
+        gen: u32,
+    },
+    /// Two redemptions came under this operation id: neither lets anybody in.
+    OpReused,
     /// The DAO does not know the customer.
     UnknownCustomer,
     /// `begun` is not stored.
@@ -161,6 +169,15 @@ pub struct InviteRow {
     pub until: u64,
 }
 
+/// What a bridge runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BridgeBots {
+    /// The republic id: everything the machine key signs contains it.
+    pub republic: String,
+    /// Its bots.
+    pub bots: Vec<BotRow>,
+}
+
 /// A bot of the calling bridge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BotRow {
@@ -187,8 +204,11 @@ pub struct CustomerRow {
     pub customer: String,
     /// Their context id; `None`: nothing here tells it.
     pub context_id: Option<String>,
-    /// Their generation.
-    pub gen: u32,
+    /// The chat itself, from the stored contact; `None`: there is none. The
+    /// context id cannot be turned back, and a bridge may have lost its store.
+    pub context: Option<ExtText>,
+    /// Their generation; a redemption of somebody ended asks for one more.
+    pub generation: u32,
     /// Their state.
     pub state: CustomerState,
     /// Until when a member holds them, unix seconds.
@@ -214,8 +234,11 @@ pub enum Stop {
     GenerationOver,
     /// An earlier reply to this customer is not at its end.
     Earlier,
-    /// A part waits for the operator.
+    /// A part waits for the operator; so does the first one without a result
+    /// where another machine began.
     Uncertain,
+    /// Two different `begun` are stored: only a reported end settles it.
+    Contradicts,
     /// It is at its end.
     Ended,
 }
@@ -248,7 +271,8 @@ pub struct ActionView {
     pub until: Option<u64>,
     /// Why nothing may be sent; `None`: begin, or send `next`.
     pub stop: Option<Stop>,
-    /// The first part without a result, of one begun.
+    /// The first part without a result, of one begun; `None` where that part
+    /// is in doubt.
     pub next: Option<u32>,
     /// The digests of its parts, once begun.
     pub parts: Option<Vec<String>>,

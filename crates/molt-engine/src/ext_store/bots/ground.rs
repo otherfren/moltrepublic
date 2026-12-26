@@ -95,6 +95,15 @@ impl Ground {
         }
     }
 
+    /// Its bot's present machine said it.
+    pub(super) fn runs<T: Said>(&self, m: &ByMachine<T>) -> bool {
+        self.machine(m.said.bot()).is_some_and(|pk| pk == m.pk)
+    }
+
+    pub(super) fn machine(&self, bot: &str) -> Option<&str> {
+        self.bots.get(bot).and_then(|(_, b)| b.machine.as_ref()).map(|m| m.pk.as_str())
+    }
+
     /// Any key the bot ever had counts.
     fn hears<T: Said>(&self, m: &ByMachine<T>) -> bool {
         self.bots.get(m.said.bot()).is_some_and(|(_, b)| b.had_machine(&m.pk))

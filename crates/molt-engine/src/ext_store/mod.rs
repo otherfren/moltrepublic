@@ -83,6 +83,9 @@ pub(crate) trait Rules: Sized + 'static {
     const OPENS_OTHERS: bool = false;
     /// What never came in the catch-up is noted: this seat may have signed on it.
     const NOTES_MISSING: bool = false;
+    /// Its doors open only once it was compared in this run: until then it
+    /// asks the others for their lists.
+    const COMPARES_FIRST: bool = false;
     type Rec: StoreRecord + PartialEq;
     /// Its own state of a root.
     type Life: RootLife;
@@ -218,6 +221,8 @@ pub(crate) struct Open<B: Rules = Consulate> {
     /// has answered since.
     again: u8,
     heard: BTreeSet<String>,
+    /// It was compared in this run ([`State::ext_is_level`]).
+    pub(crate) level: bool,
     written_at: u64,
     write_failed: bool,
     /// An index smaller than this is waited for.
@@ -267,6 +272,7 @@ impl<B: Rules> Open<B> {
             beat_at: 0,
             again: AGAIN,
             heard: BTreeSet::new(),
+            level: false,
             written_at: 0,
             write_failed: false,
             wait_below: WAIT_BELOW,
@@ -291,6 +297,7 @@ impl<B: Rules> Open<B> {
     pub(crate) fn forget_heard(&mut self) {
         (self.summary_due, self.again) = (0, AGAIN);
         self.heard.clear();
+        self.level = false;
     }
 
     /// The disk took nothing: no question under way counts, and the one made
@@ -499,9 +506,22 @@ impl State {
         self.ext_compared_since(o, &BTreeMap::new())
     }
 
+    /// Whether the store was compared since the start, or since this seat was
+    /// away, with as many as let a door open. What comes later does not undo it.
+    fn ext_is_level<B: Rules>(&self, o: &Open<B>) -> bool {
+        o.level || self.ext_compared_with(o, &BTreeMap::new(), self.ext_level_need()) == Some(true)
+    }
+
+    fn ext_level_need(&self) -> usize {
+        self.roster().len().saturating_sub(self.threshold()).max(1)
+    }
+
     /// The same of lists newer than those in `since` alone.
     pub(crate) fn ext_compared_since<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>) -> Option<bool> {
-        let need = self.threshold().min(self.roster().len().saturating_sub(1));
+        self.ext_compared_with(o, since, self.threshold().min(self.roster().len().saturating_sub(1)))
+    }
+
+    fn ext_compared_with<B: Rules>(&self, o: &Open<B>, since: &BTreeMap<String, u64>, need: usize) -> Option<bool> {
         let (done, short) = o.sync.compared(o.heard.iter().filter(|m| o.sync.listed_since(m, since)), |id, from| o.full.contains_key(&(*id, from.to_string())));
         if !o.shelf.meta.synced || o.write_failed || done + short < need {
             return Some(false);
@@ -604,6 +624,7 @@ impl State {
                 // stood still meanwhile
                 (o.summary_due, o.again) = (clock, AGAIN);
                 o.heard.clear();
+                o.level = false;
             }
             o.beat_at = now;
             Self::ext_asked(o, clock);
@@ -811,7 +832,10 @@ impl State {
         }
         o.online = online;
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
-        if !o.shelf.meta.synced || (o.again > 0 && o.heard.len() < need) {
+        // what this seat has no room for no list helps
+        let level = || self.ext_compared_with(o, &BTreeMap::new(), self.ext_level_need()) != Some(false);
+        let shut = B::COMPARES_FIRST && !o.level && !level();
+        if !o.shelf.meta.synced || shut || (o.again > 0 && o.heard.len() < need) {
             o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS));
         }
     }
@@ -1008,7 +1032,8 @@ impl State {
         o.again = o.again.saturating_sub(1);
         // peers ignore a number that does not grow, also after a restart
         let gen = now.max(o.shelf.meta.gen.saturating_add(1));
-        o.shelf.meta.gen = if asks(gen) == o.shelf.meta.synced { gen.saturating_add(1) } else { gen };
+        let asking = !o.shelf.meta.synced || (B::COMPARES_FIRST && !o.level);
+        o.shelf.meta.gen = if asks(gen) == asking { gen } else { gen.saturating_add(1) };
         o.shelf.touch();
         let step = o.shelf.stamp();
         self.ext_write_soon(o, now);

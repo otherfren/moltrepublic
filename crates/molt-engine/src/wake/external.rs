@@ -4,7 +4,7 @@
 //! outside the republic wakes a seat only where its member asked for it,
 //! under an interval and a daily budget of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::wake::{is_external_vote, WakeAction, EXTERNAL_REASON};
 use molt_core::{ProposalState, Surface};
@@ -102,7 +102,8 @@ impl State {
         (reply || !events.is_empty()) && events.iter().all(|e| open.contains_key(e) && self.check_passed(e))
     }
 
-    /// The customers' messages that wait and may be read, with their times.
+    /// The customers' messages that wait and may be read, with their times:
+    /// each customer's in their order, the customers by turns.
     fn events_waiting(&self) -> Vec<(String, u64)> {
         let mut open = self.bots_events_open();
         for p in self.proposals.values().filter(|p| p.state == ProposalState::Proposed && p.surface == Surface::Consulate) {
@@ -110,7 +111,19 @@ impl State {
                 open.remove(&e);
             }
         }
-        open.into_iter().filter(|(id, _)| self.check_passed(id)).collect()
+        open.retain(|id, _| self.check_passed(id));
+        let mut theirs: BTreeMap<String, Vec<(String, crate::ext_store::bots::OpenEvent)>> = BTreeMap::new();
+        for (id, e) in open {
+            theirs.entry(e.customer.clone()).or_default().push((id, e));
+        }
+        let mut turns = Vec::new();
+        for (customer, mut all) in theirs {
+            all.sort_by(|a, b| a.1.said.cmp(&b.1.said));
+            let first = all.iter().map(|(_, e)| e.since).min();
+            turns.extend(all.into_iter().enumerate().map(|(turn, (id, e))| ((turn, first, customer.clone()), (id, e.since))));
+        }
+        turns.sort();
+        turns.into_iter().map(|(_, e)| e).collect()
     }
 
     /// [`Self::external_news`] for the bots' store.
@@ -121,7 +134,7 @@ impl State {
     }
 
     /// The `read_actions` entries for requests; none unless asked for.
-    pub(super) fn external_requests(&self) -> Vec<WakeAction> {
+    pub(crate) fn external_requests(&self) -> Vec<WakeAction> {
         if !self.wants_external() {
             return Vec::new();
         }
@@ -135,9 +148,7 @@ impl State {
         open.retain(|r| (r.cancel || !voted.contains(r.id.as_str())) && self.check_passed(&r.id));
         open.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         let mut out: Vec<WakeAction> = open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect();
-        let mut events = self.events_waiting();
-        events.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
-        out.extend(events.into_iter().take(PARTNER_ROWS).map(|(request, since)| WakeAction::Request { request, since }));
+        out.extend(self.events_waiting().into_iter().take(PARTNER_ROWS).map(|(request, since)| WakeAction::Request { request, since }));
         out.extend(self.partner_news().into_iter().take(PARTNER_ROWS).map(|(_, a)| a));
         out
     }

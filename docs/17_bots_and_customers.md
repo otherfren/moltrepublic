@@ -88,7 +88,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 | `bot_secret` | member | the context secret | as long as the bot, then one retention period |
 | `contact` | machine key | customer, context, name, username, reachable yes or no; newest wins | while `active` or `blocked`, then one retention period |
 | `note` | member | description of a customer | with the contact |
-| `redemption` | machine key | operation id, invite, code, context | 30 days |
+| `redemption` | machine key | operation id, invite, code, context, the generation it asks for | 30 days |
 | `event` | machine key | a message or edit; stands where a request stands: lists, votes, pre-check | as a request |
 | `report` | machine key | see Delivery | with the reply, whose period begins at its end |
 | `hold` | member | customer, rev, begin, end, state; "off" is final | as long as that rev |
@@ -114,6 +114,9 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
   (`tests/bots/order.rs`: random records, blocks, side branches and restarts, delivered to three seats differently).
 - **What the chain does not vouch for now** (a machine, customer, invitation or `off` of a branch that went) is put aside: unseen,
   not offered to peers, back with the block, gone after a retention period. What it never will vouch for goes at once.
+  **Its bound** is the one of everything else: it stays on the account it came in on, and one bot's account is at most half of
+  the store (12,000 roots, 512 MiB of records, 24 MiB of index). It needs a block that was once signed and applied here. What
+  no block ever vouched for is not stored but waits in memory: 64 records, 4 MiB, 5 minutes.
 - **Of a closing the seat keeps the evidence:** which proposal, and until when its reply may begin. It counts while its block
   stands or lies below the last cut, also when the chain's group has long dropped the reply.
 - **What a bridge brings in is charged to its bot**, by the rule that holds between seats: none has more than it leaves free.
@@ -145,13 +148,16 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 
 1. The bridge sends a redemption; the door stores, distributes and answers `pending`.
 2. A seat drafts the admission. **There is exactly one admissible operation**: everything in it follows from invite, redemption and
-   chain. Seats sign by themselves only that, if the invite is applied, unused, not ended and not past `until` on their
+   chain. **A redemption asks for one generation** (`gen`: 1 for a chat the DAO does not know, else the last plus 1), so one left over
+   from before an end brings nobody back. Seats sign by themselves only that, if the invite is applied, unused, not ended and not past `until` on their
    clock, the code and the machine key fit and the bot is on. With "second vote" members vote. m seats have to be online.
 3. The block counts as released by the rule for answers: final, or stood 10 minutes without an open fork. Until then the customer
    is in no list, its events are not taken and every redemption concerned reads `pending`.
 
 One list of states, for the first call and every repeat with the same operation id: `pending`, then `admitted`, `used`, `ended`,
-`expired`, `wrong_code`, `blocked`, `declined`. The bridge gets the hashes of open invitations and drops other codes
+`expired`, `wrong_code`, `blocked`, `declined`. A wrong `gen` is refused as `wrong_gen` with the number to use next: nothing is stored,
+no invitation used up, and it counts as a call, not as a wrong code. Two contents under one operation id read `op_reused`, let nobody in and
+are both kept for the members. The bridge gets the hashes of open invitations and drops other codes
 itself. Of a person whose code fits it keeps up to 10 messages or 64 KiB while `pending`: submitted on admission, deleted
 otherwise. It shows nothing to the customer.
 
@@ -170,8 +176,8 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 
 | Call | |
 |---|---|
-| `GET /v1/bridge/bots` | its bots: state, limits, poll budget, context secret, hashes of open invitations |
-| `GET /v1/bridge/customers?after=` | released customers: id, context id, gen, state, hold; pages, a full list after a gap |
+| `GET /v1/bridge/bots` | the republic id, as everything the machine key signs contains it; its bots: state, limits, poll budget, context secret, hashes of open invitations |
+| `GET /v1/bridge/customers?after=` | released customers: id, context id, the chat id from the stored contact or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
 | `POST /v1/bridge/contacts` | names, "left the bot", the bot's own username for invitation links |
 | `POST /v1/bridge/redemptions` | see Admission |
 | `POST /v1/bridge/events` | up to 32, a result each: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
@@ -221,24 +227,38 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **Left for B4:** files (an event with one reads `file_missing`), poll budgets, a bridge key at `/v1/requests`, `capabilities`.
   **For B5:** the pre-check of events, and what becomes of a text that goes without
   having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
-- **The door answers only** while this seat is up to date and its bots' store is synced. A call refused as a whole has a code
+- **The door answers only** while this seat is up to date and compared its bots' store since it started or was away, with as many seats as
+  the rule for `not_synced` asks for: what the disk says of being synced is not enough. Until then it asks for the others' lists once a minute, so with others online its doors open within minutes. The same for admissions, drafted or signed. A call refused as a whole has a code
   (`BridgeRefusal`); one event of another bridge or with a wrong field refuses all of the call.
 - **An event** is told first whether it is here already. Then: customer, generation, bot, hold, size, files, limits. After `limit`,
   `held`, `paused` or `file_missing` the later ones of that customer read `after_earlier`; after `too_large` they do not, as it never passes.
-- **The ten minutes** are counted per block of a reply and per block that began a customer's generation, saved with the store, and stand still
+- **The ten minutes** are counted per block of a reply, of a closed invitation and of one that began a customer's generation, saved with the store, and stand still
   while the release of answers does. What the DAO did to a customer after that, a block too, holds at once.
+- **The chat id** goes only to a key that runs the bot, in `bridge_customers`, and into no log: a bridge that lost its store could not
+  deliver otherwise, as a context id cannot be turned back.
 - **Admission:** the door that took the redemption drafts at once, every other seat a minute later than the one before it, in
   an order each redemption gives anew. No seat drafts while half of its open cards are used. With a second vote the draft carries no signature, not
   even its author's. A card voted down is not drafted again. An admission that asks nobody wakes nobody.
+- **An admission needs the word of the machine that runs the bot now.** The store keeps an earlier one's too; the present one repeats it.
+- **An invitation past its time may read open again** after a clock was set right. Nobody stores that it was past.
 - **A redemption is stored only while `pending`.** Whoever is a customer already reads `admitted` and uses up no invitation.
 - **Before each part the bridge asks for the action.** A block, hold, pause or a displaced reply stops it between two parts too; what
   was sent can always be reported.
-- **Reports:** every part before must have some result, for `done` a firm one. A second, different `begun` is refused. An earlier machine
+- **Reports:** every part before must have some result, for `done` a firm one. An earlier machine
   reports only what it began, under whatever key.
+- **Which result holds follows from the contents,** in whatever order they come: `accepted` over everything, a refusal over a doubt.
+- **A delivery another machine began:** the first part without a result reads `uncertain`, `next` is empty and no text is handed out, until the
+  present machine reports what its operator found or the earlier one's report comes. It is in doubt only if the earlier one's word on
+  every part before is here, as it went on only then.
+- **One machine is one writer,** and fixes the parts on its disk before `begun`. Two different `begun` for one reply are a fault: both stay, the
+  action reads `contradicts`, nothing more is handed out, and only a reported end settles it. The doors do not coordinate.
+- **What is a duplicate or a contradiction** is judged among the records the chain vouches for now.
+- **Once a later reply has begun, an earlier one of that customer never does:** it is expired by the records, whatever the clock says.
 - **A reply** is signed only while its `until` is ahead, by at most 30 days.
 - **An import's list** is a record of its own (`list`, in pieces of 64 KiB, signed by the member who gave it). Seats sign the import and each part only
   against it. It goes a day after no import and no card names it.
 - **A new machine key** is not signed for a bot while a client works with it.
+- **The list for the members** (`read_actions`) has each customer's events in the messenger's order and the customers by turns.
 - **Cards** on a reply, an event or an admission close with what they are about, and open again when that end was displaced.
 
 ## Members: window and MCP

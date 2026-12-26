@@ -83,7 +83,7 @@ impl State {
         let mut life = e.life.clone();
         life.since = f.now;
         let proofs = self.bots_proofs(&f, &recs, &r.version, &life);
-        if !is_active(&f, &r.customer, r.gen) || self.reply_why(&f, &recs, &r.version, &life, &proofs).is_some() {
+        if !is_active(&f, &r.customer, r.gen) || self.reply_why(o, &f, &recs, &r.version, &life, &proofs).is_some() {
             return Some(ConsulateRefusal::MessageClosed);
         }
         let on = |digest| On::Reply { customer: &r.customer, gen: r.gen, digest };
@@ -123,7 +123,7 @@ impl State {
         o.shelf.root(&id).is_some_and(|e| {
             let (recs, _) = self.bots_fitting(f, o, e);
             let proofs = self.bots_proofs(f, &recs, &r.version, &e.life);
-            self.reply_why(f, &recs, &r.version, &e.life, &proofs).is_some()
+            self.reply_why(o, f, &recs, &r.version, &e.life, &proofs).is_some()
         })
     }
 }

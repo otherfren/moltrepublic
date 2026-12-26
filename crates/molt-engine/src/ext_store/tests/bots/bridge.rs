@@ -103,7 +103,7 @@ impl Bridge {
     /// The customers it is told of, with their generation and state.
     pub(super) fn customers(&self, st: &mut State) -> Vec<(String, u32, Is)> {
         let all = st.bridge_customers(&self.key, BOT, "").expect("told");
-        all.into_iter().map(|c| (c.customer, c.gen, c.state)).collect()
+        all.into_iter().map(|c| (c.customer, c.generation, c.state)).collect()
     }
 
     pub(super) fn actions(&self, st: &mut State) -> Vec<ActionRow> {

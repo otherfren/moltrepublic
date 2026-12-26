@@ -27,12 +27,12 @@ mod sign;
 use molt_core::consulate::bots::{self, BotState, CustomerState};
 use molt_core::consulate::Mode;
 use molt_core::ext_store::bots::{delivery, report_content, step_of, BotRecord, Delivery, EventRecord, ReplyText};
-use molt_core::ext_store::{Book, Closed, ClosedKind, Intake, Mark};
+use molt_core::ext_store::{sha256_hex, Book, Closed, ClosedKind, Intake, Mark};
 use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::desk::events_of;
-pub(crate) use self::door::Door;
+pub(crate) use self::door::{Door, OpenEvent};
 pub(crate) use self::ground::Ground;
 pub(crate) use self::sign::On;
 use self::ground::Facts;
@@ -45,11 +45,16 @@ use crate::State;
 const CONTENTS_MAX: usize = 4;
 /// Reports kept that say another thing of the same step.
 const REPORTS_MAX: usize = 4;
+/// Redemptions kept under one operation id, by whichever machine.
+const REDEMPTIONS_MAX: usize = 4;
 /// Undecided replies one seat may have to one customer; twice as many are
 /// taken from a peer.
 const DRAFTS_PER_SEAT: usize = 8;
 /// A time further ahead than this is no clock's fault.
 const AHEAD_SECS: u64 = 86_400;
+
+/// What a bridge is told.
+type Told<T> = Result<T, molt_core::consulate::door::BridgeRefusal>;
 
 const CLOSED: &str = "closed";
 
@@ -96,7 +101,8 @@ impl StoreRecord for BotRecord {
             Self::Contact(_) => Slot(CONTACT_KIND, String::new()),
             Self::Note(n) => Slot(NOTE_KIND, n.by.clone()),
             Self::Hold(h) => Slot(HOLD_KIND, format!("{} {}", h.rev, h.by)),
-            Self::Redemption(_) => Slot(REDEMPTION_KIND, String::new()),
+            // two under one operation id stand beside each other
+            Self::Redemption(r) => Slot(REDEMPTION_KIND, format!("{} {}", sha256_hex(&r.said.signed_bytes("")), r.pk)),
             Self::Intake(i) => Slot(INTAKE_KIND, i.via.clone()),
             Self::Mark(m) => Slot(MARK_KIND, m.by.clone()),
             Self::List(l) => Slot(LIST_KIND, format!("{:02} {}", l.part, l.by)),
@@ -195,7 +201,7 @@ pub(crate) struct Life {
     /// One of each kind at most.
     proofs: Vec<Proof>,
     /// Since when the chain vouches for nothing in it.
-    aside: Option<u64>,
+    pub(crate) aside: Option<u64>,
 }
 
 #[cfg(test)]
@@ -321,6 +327,7 @@ impl Rules for Bots {
     const BOOK: Book = Book::Bots;
     /// A secret lets in contacts, a machine's words wait for its bot.
     const OPENS_OTHERS: bool = true;
+    const COMPARES_FIRST: bool = true;
     type Rec = BotRecord;
     type Life = Life;
     type End = End;
@@ -358,6 +365,7 @@ impl Rules for Bots {
 
     /// Who came back, or never went, is taken in again.
     fn swept(st: &State, o: &mut Open<Self>, now: u64) {
+        o.level = st.ext_is_level(o);
         st.bots_release_beat(o, now);
         if o.swept_at != now {
             return;

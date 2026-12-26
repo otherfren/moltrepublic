@@ -291,3 +291,48 @@ fn an_event_the_chain_forgot_gets_no_second_reply() {
     t.run(200);
     assert_eq!(t.closed("c", &id), Some(ClosedKind::Answer));
 }
+
+/// What the chain vouches for no more stays on the account that paid for it,
+/// so a branch that went takes no room from anybody else, and one retention
+/// period later it is gone.
+#[test]
+fn what_is_put_aside_is_still_paid_for() {
+    let mut t = Town::new();
+    let payer = format!("\0{BOT}");
+    let without = t.w.b.clone();
+    let before = ["a", "b"].map(|n| t.open(n).shelf.load_of(&payer).roots);
+    t.admit(2);
+    let ids: Vec<String> = (1..=3).map(|m| {
+        let e = t.event(2, m, "one");
+        t.take_in("a", &e)
+    }).collect();
+    t.run(5);
+    for s in &mut t.w.seats {
+        s.st.adopt_chain(without.blocks.clone());
+    }
+    t.w.b = without;
+    for _ in 0..3 {
+        t.w.commit(key_set(&ConsulateKey::draw().expect("random")));
+    }
+    t.run(62);
+    for (i, name) in ["a", "b"].into_iter().enumerate() {
+        assert!(ids.iter().all(|id| t.life(name, id).is_some_and(|l| l.aside.is_some())), "{name}");
+        assert_eq!(t.open(name).shelf.load_of(&payer).roots, before[i] + 3, "{name}");
+    }
+    let one = t.event(1, 1, "one");
+    let shelf = &mut t.open("a").shelf;
+    let mut more = |payer: &str, n: u64| {
+        let mut e = one.clone();
+        e.event.said.provider_event = format!("m:{payer:?}{n}");
+        shelf.open_paid(BotRecord::Event(e), payer, payer, 0, false).is_ok()
+    };
+    let taken = (0..ROOTS_MAX).take_while(|n| more(&payer, *n)).count();
+    assert!(more("c", 0), "a member has room");
+    let all = t.open("a").shelf.load_of(&payer).roots;
+    assert_eq!(all, before[0] + 3 + u64::try_from(taken).expect("fits"));
+    assert!(all <= ROOTS_MAX / 2, "{all}");
+    t.skip(RETENTION + 100);
+    t.run(62);
+    assert!(ids.iter().all(|id| t.life("b", id).is_none() && t.tomb("b", id).is_none()));
+    assert_eq!(t.open("b").shelf.load_of(&payer).roots, before[1]);
+}

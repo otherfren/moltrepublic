@@ -175,7 +175,8 @@ impl State {
                 }
                 Ok(ConsulateOp::CustomerSet(c)) => {
                     let i = consulate::bots::open_invites(group).into_iter().find(|i| Some(&i.invite) == c.invite.as_ref());
-                    (i.is_some_and(|i| now >= i.until), false)
+                    let asks = || p.state == ProposalState::Rejected && self.bots_op_blocker(&p.payload).is_none();
+                    (i.is_some_and(|i| now >= i.until), asks())
                 }
                 _ => continue,
             };

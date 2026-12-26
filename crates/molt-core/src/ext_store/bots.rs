@@ -609,6 +609,8 @@ pub struct Delivery {
     pub results: BTreeMap<u32, PartResult>,
     /// Two reports contradict each other: shown, and settled as here.
     pub contradicted: bool,
+    /// Two of them declare different parts.
+    pub begun_twice: bool,
     ended: BTreeSet<u8>,
 }
 
@@ -629,7 +631,8 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a Report>) -> Delivery {
         };
         match &r.step {
             Step::Begun { parts } => {
-                out.contradicted |= out.parts.is_some();
+                out.begun_twice |= out.parts.as_ref().is_some_and(|p| p != parts);
+                out.contradicted |= out.begun_twice;
                 out.parts.get_or_insert_with(|| parts.clone());
             }
             Step::Accepted { part, reference } => say(*part, PartResult::Accepted { reference: reference.clone() }, true),
@@ -661,7 +664,8 @@ impl Delivery {
     #[must_use]
     pub fn state(&self, until: u64, now: u64) -> DeliveryState {
         let firm = self.results.values().filter(|r| !matches!(r, PartResult::Uncertain { .. })).count();
-        if self.parts.as_ref().is_some_and(|p| p.len() == firm) {
+        // which parts there are nobody can tell where two were declared
+        if !self.begun_twice && self.parts.as_ref().is_some_and(|p| p.len() == firm) {
             return DeliveryState::Done;
         }
         // what the messenger took in part never expired
@@ -677,7 +681,7 @@ impl Delivery {
             return end;
         }
         match self.is_begun() {
-            true if firm < self.results.len() => DeliveryState::Uncertain,
+            true if self.begun_twice || firm < self.results.len() => DeliveryState::Uncertain,
             true => DeliveryState::Begun,
             false if now >= until => DeliveryState::Expired,
             false => DeliveryState::Waiting,

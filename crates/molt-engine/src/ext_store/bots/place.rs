@@ -12,7 +12,7 @@ use super::super::consulate::seats_cost;
 use super::ground::{Facts, Fit};
 use super::{
     account_of, contents, stopped, Bots, End, AHEAD_SECS, CLOSED, CONTENTS_MAX, DRAFTS_PER_SEAT, INTAKE_KIND,
-    REPLY_KIND, REPORTS_MAX,
+    REDEMPTIONS_MAX, REPLY_KIND, REPORTS_MAX,
 };
 use crate::ext_store::shelf::{Slot, StoreRecord};
 use crate::ext_store::{Open, Verdict};
@@ -200,17 +200,18 @@ impl State {
         Ok(Verdict::Took)
     }
 
-    /// Which few of many contents, or of many reports on one step, stay
+    /// Which few of many contents, of many redemptions, or of many reports on one step, stay
     /// follows from their digests; the one the chain names comes first.
     /// `Err`: not this one.
     fn bots_makes_way(o: &Open<Bots>, f: &Facts, rec: &BotRecord, id: &Hash, local: bool) -> Result<Option<Slot>, Verdict> {
         let (max, what) = match rec {
             BotRecord::Event(_) => (CONTENTS_MAX, "contents"),
             BotRecord::Report(_) => (REPORTS_MAX, "reports"),
+            BotRecord::Redemption(_) => (REDEMPTIONS_MAX, "redemptions"),
             _ => return Ok(None),
         };
         let same = |h: &BotRecord| match (h, rec) {
-            (BotRecord::Event(_), BotRecord::Event(_)) => true,
+            (BotRecord::Event(_), BotRecord::Event(_)) | (BotRecord::Redemption(_), BotRecord::Redemption(_)) => true,
             (BotRecord::Report(a), BotRecord::Report(b)) => step_of(&a.said.step) == step_of(&b.said.step),
             _ => false,
         };
@@ -218,7 +219,12 @@ impl State {
         let by = f.g.closings.get(&name).and_then(|(_, version)| f.g.replies.get(version.as_ref()?));
         let named = by.and_then(|(_, r)| r.closes.iter().find(|c| c.event == name)).map(|c| c.digest.as_str());
         let rank = |r: &BotRecord, inert: bool| {
-            let is_named = matches!(r, BotRecord::Event(e) if Some(e.digest.as_str()) == named);
+            let is_named = match r {
+                BotRecord::Event(e) => Some(e.digest.as_str()) == named,
+                // the present machine's word is the one that lets somebody in
+                BotRecord::Redemption(r) => f.g.runs(r),
+                _ => false,
+            };
             (inert, !is_named, r.slot())
         };
         let held: Vec<_> = o.shelf.root(id).into_iter().flat_map(|e| e.records()).filter(|h| same(&h.rec)).map(|h| rank(&h.rec, h.inert)).collect();
