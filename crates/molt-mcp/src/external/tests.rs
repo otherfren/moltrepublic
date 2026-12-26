@@ -7,6 +7,7 @@ use std::time::Instant;
 use molt_core::consulate::client::{
     ExternalStatus, IntakeState, JsonPart, QueueEntry, QueueKind, RequestResult, RequestStatus, POLL_AFTER_SECS,
 };
+use molt_core::consulate::door::BridgeTold;
 use molt_core::ext_store::ExtText;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::conns::{CONNECTIONS, CONNECTIONS_PER_KEY};
 use super::*;
 
+mod bridge;
 mod files;
 
 const SECRET: &str = "S3cretS3cretS3cretS3cretS3cretS3cretS3cretS3";
@@ -109,6 +111,7 @@ fn answered(ask: &ExternalAsk) -> ExternalAnswer {
         }
         ExternalAsk::Confirm { .. } => ExternalAnswer::Confirmed { id: ID.into() },
         ExternalAsk::FileBegin { .. } | ExternalAsk::FileEnd { .. } | ExternalAsk::FileKept { .. } | ExternalAsk::File { .. } => panic!("not by itself"),
+        ExternalAsk::Bridge(_) => ExternalAnswer::Bridge(BridgeTold { status: 409, retry_after: Some(42), body: JsonPart("{\"n\":1}".into()) }),
         ExternalAsk::Capabilities => serde_json::from_value(example("protection active")).map(ExternalAnswer::Capabilities).expect("an example"),
     }
 }

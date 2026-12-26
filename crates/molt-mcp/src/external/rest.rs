@@ -11,7 +11,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
-use super::{Miss, Route};
+use super::{bridge, Miss, Route};
 
 /// Where `path` leads.
 pub(super) fn route(method: &Method, path: &str) -> Result<Route, Miss> {
@@ -30,6 +30,10 @@ pub(super) fn route(method: &Method, path: &str) -> Result<Route, Miss> {
         ["", "v1", "answers", r, "files", sha] => ("GET", Route::Download(file(QueueKind::Answer, r, sha))),
         ["", "v1", "messages", r, "files", sha] => ("GET", Route::Download(file(QueueKind::Message, r, sha))),
         ["", "v1", "capabilities"] => ("GET", Route::Ask(ExternalAsk::Capabilities)),
+        ["", "v1", "bridge", rest @ ..] => {
+            let (allow, call) = bridge::route(rest).ok_or(Miss::Path)?;
+            (allow, Route::Bridge(call))
+        }
         _ => return Err(Miss::Path),
     };
     if method.as_str() == allow { Ok(route) } else { Err(Miss::Method(allow)) }

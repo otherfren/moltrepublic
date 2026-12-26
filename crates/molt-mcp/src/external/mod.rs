@@ -34,6 +34,7 @@ use tokio::time::Instant;
 use crate::log_throttle::LogThrottle;
 use conns::{Conn, Conns, Pace, Socket};
 
+mod bridge;
 mod conns;
 mod files;
 mod rest;
@@ -338,6 +339,7 @@ enum Route {
     /// An [`ExternalAsk::File`].
     Download(ExternalAsk),
     Mcp,
+    Bridge(bridge::Call),
 }
 
 /// What a connection needs.
@@ -436,13 +438,21 @@ impl Face {
             _ if long => self.file_slot(&id),
             _ => self.calls.take(&id, |_| CALLS_PER_KEY, usize::MAX).ok_or(Code::Busy.into()),
         }?;
-        if head.uri.query().is_some() {
+        if head.uri.query().is_some() && !matches!(route, Route::Bridge(_)) {
             return Err(ExternalError::malformed("no query here"));
         }
         let ask = match route {
             Route::Ask(ask) | Route::Download(ask) if body.is_end_stream() => ask,
             Route::Ask(_) | Route::Download(_) => return Err(ExternalError::malformed("no body here")),
-            Route::Submit => rest::submission(&self.read(&head, body, &id).await?)?,
+            Route::Submit => rest::submission(&self.read(&head, body, &id, BODY_MAX).await?)?,
+            Route::Bridge(call) => {
+                let body = match call.body_max() {
+                    Some(max) => self.read(&head, body, &id, max).await?,
+                    None if body.is_end_stream() => Bytes::new(),
+                    None => return Err(ExternalError::malformed("no body here")),
+                };
+                ExternalAsk::Bridge(call.ask(head.uri.query(), &body)?)
+            }
             Route::Upload => return files::take(self, &key, &head, body, conn, slot).await,
             Route::Mcp => {
                 let Some(mcp) = self.mcp.as_ref() else { return Err(Code::NotFound.into()) };
@@ -462,7 +472,7 @@ impl Face {
                     }
                     (bytes, Some(on))
                 } else {
-                    let bytes = self.read(&head, body, &id).await?;
+                    let bytes = self.read(&head, body, &id, BODY_MAX).await?;
                     let mut on = None;
                     if tools::moves_a_file(&bytes) {
                         on = Some(conn.carry(Pace::new(&self.times), spare, self.file_slot(&id)?));
@@ -475,6 +485,7 @@ impl Face {
             }
         };
         let answer = match self.given(&key, ask).await? {
+            Given::Answer(ExternalAnswer::Bridge(told)) => return Ok(bridge::reply(told)),
             Given::Answer(answer) => answer,
             Given::Download(from) => return Ok(files::give(&self.times, from, conn, slot)),
             Given::Upload(_) => return Err(Code::Busy.into()),
@@ -515,13 +526,13 @@ impl Face {
         (self.ask)(ExternalCall { key: key.clone(), ask, scope: Some(self.scope) }).await
     }
 
-    /// A whole JSON body of the key `id`, bounded in size and time.
-    async fn read(&self, head: &Parts, body: Incoming, id: &str) -> Result<Bytes, ExternalError> {
+    /// A whole JSON body of the key `id`, at most `max` bytes, bounded in time.
+    async fn read(&self, head: &Parts, body: Incoming, id: &str, max: usize) -> Result<Bytes, ExternalError> {
         json_only(head)?;
-        if body.size_hint().lower() > len64(BODY_MAX) {
+        if body.size_hint().lower() > len64(max) {
             return Err(Code::TooLarge.into());
         }
-        let all = tokio::time::timeout(self.times.body, Limited::new(body, BODY_MAX).collect());
+        let all = tokio::time::timeout(self.times.body, Limited::new(body, max).collect());
         tokio::pin!(all);
         let all = match tokio::time::timeout(self.times.quiet, all.as_mut()).await {
             Ok(all) => all,
@@ -590,7 +601,12 @@ fn from_here(head: &Parts, port: u16) -> bool {
 }
 
 fn reply(status: StatusCode, body: &Value) -> Response<Body> {
-    let mut r = Response::new(Full::new(Bytes::from(body.to_string())).boxed());
+    reply_bytes(status, Bytes::from(body.to_string()))
+}
+
+/// `body`: JSON.
+fn reply_bytes(status: StatusCode, body: Bytes) -> Response<Body> {
+    let mut r = Response::new(Full::new(body).boxed());
     *r.status_mut() = status;
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
