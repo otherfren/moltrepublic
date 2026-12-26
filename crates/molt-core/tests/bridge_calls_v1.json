@@ -1,0 +1,1340 @@
+{
+  "about": [
+    "Every call of a bridge: requests, good answers and refusals, version 1. All values are invented.",
+    "The same file, byte for byte, in both repositories; change both:",
+    "https://github.com/otherfren/moltrepublic crates/molt-core/tests/bridge_calls_v1.json",
+    "https://github.com/otherfren/moltbridge crates/molt-bridge/tests/bridge_calls_v1.json",
+    "The signature is in the body: `sig` by the machine key `pk` over the bytes of `said`, laid out as in bridge_vectors_v1.json. No header is signed.",
+    "Each entry of `requests` is one whole body. `query` is what the path carries after `?`; `after` may be left out.",
+    "Any call may answer with a word of `any_call`. A refused call has changed nothing, but `op_reused` keeps the second content for the members. A client takes a word it does not know by its status.",
+    "`retry_after` is the header Retry-After, in seconds; the body repeats it as `retry_after_seconds`.",
+    "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
+    "Files are not in here yet: POST /v1/files and GET /v1/bridge/actions/{id}/files/{sha256} follow docs/16_external_files.md."
+  ],
+  "any_call": [
+    "invalid_key",
+    "forbidden",
+    "rate_limited",
+    "too_large",
+    "bad_request",
+    "no_bridge",
+    "not_synced",
+    "busy"
+  ],
+  "calls": [
+    {
+      "answers": [
+        {
+          "body": {
+            "bots": [
+              {
+                "account": "110201543",
+                "bot": "00000000000000b1",
+                "invites": [
+                  {
+                    "code": "9f72ea0cf49536e3c66c787f705186df9a4378083753ae9536d65b3ad7fcddc4",
+                    "invite": "00000000000000e1",
+                    "until": 1798300000
+                  }
+                ],
+                "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+                "provider": "telegram",
+                "secret": "1111111111111111111111111111111111111111111111111111111111111111",
+                "state": "on"
+              },
+              {
+                "account": "110201544",
+                "bot": "00000000000000b2",
+                "invites": [],
+                "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+                "provider": "telegram",
+                "secret": null,
+                "state": "paused"
+              }
+            ],
+            "checks_per_min": 600,
+            "polls_per_min": 60,
+            "republic": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          },
+          "name": "two bots, the second one without its secret yet",
+          "status": 200
+        }
+      ],
+      "method": "GET",
+      "path": "/v1/bridge/bots",
+      "query": "",
+      "refusals": [],
+      "requests": []
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "customers": [
+              {
+                "context": "5000000001",
+                "context_id": "de1d9cea6ec393258105a66d65ce7fc0115a6a655e72fe48af9be2c4b1383048",
+                "customer": "cc21c8124e299356",
+                "generation": 1,
+                "held_until": 1798250000,
+                "state": "active"
+              },
+              {
+                "context": null,
+                "context_id": null,
+                "customer": "dd00000000000000",
+                "generation": 3,
+                "held_until": null,
+                "state": "ended"
+              },
+              {
+                "context": null,
+                "context_id": null,
+                "customer": "ee00000000000000",
+                "generation": 3,
+                "held_until": null,
+                "state": "blocked"
+              }
+            ],
+            "next": null
+          },
+          "name": "the last page",
+          "status": 200
+        },
+        {
+          "body": {
+            "customers": [
+              {
+                "context": null,
+                "context_id": null,
+                "customer": "dd00000000000000",
+                "generation": 3,
+                "held_until": null,
+                "state": "ended"
+              }
+            ],
+            "next": "dd00000000000000"
+          },
+          "name": "a full page, here its last row alone: `next` is the `after` of the page that follows",
+          "status": 200
+        }
+      ],
+      "method": "GET",
+      "path": "/v1/bridge/customers",
+      "query": "bot=00000000000000b1&after=cc21c8124e299355",
+      "refusals": [
+        "not_your_bot",
+        "malformed"
+      ],
+      "requests": []
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "result": "stored"
+          },
+          "name": "the newest",
+          "status": 200
+        },
+        {
+          "body": {
+            "at_ms": 1798200000123,
+            "result": "outdated"
+          },
+          "name": "one as new or newer is here",
+          "status": 200
+        }
+      ],
+      "method": "POST",
+      "path": "/v1/bridge/contacts",
+      "query": "",
+      "refusals": [
+        "not_your_bot",
+        "machine",
+        "malformed",
+        "ahead",
+        "unknown_customer"
+      ],
+      "requests": [
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "at_ms": 1798200000123,
+            "bot": "00000000000000b1",
+            "context": "5000000001",
+            "customer": "cc21c8124e299356",
+            "name": "Zoë Beispiel",
+            "reachable": true,
+            "username": "zoe_example"
+          },
+          "sig": "d0f468cc6b5c323a3433cd193ba9d67530a9cd53f79d2cca6712fa52b586bc7bfbead376a5cd8895ac642e58ef2c1da5db04d720f5b3b70d5c00acd09d79050c"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "at_ms": 1798200000123,
+            "bot": "00000000000000b1",
+            "context": "5000000001",
+            "customer": "cc21c8124e299356",
+            "name": "Zoë Beispiel",
+            "reachable": false,
+            "username": null
+          },
+          "sig": "d0b221e8353570cc2c0f40445a00eb9b813b567e1f90e8d6a8803255f6f4198dc7fad774630921c7226bc25abedd09b7508ba29e5233e38305c392f333efff0f"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "state": "pending"
+          },
+          "name": "ask again",
+          "status": 200
+        },
+        {
+          "body": {
+            "generation": 1,
+            "state": "admitted"
+          },
+          "name": "a customer, now in this generation",
+          "status": 200
+        },
+        {
+          "body": {
+            "state": "used"
+          },
+          "name": "the invitation let somebody else in",
+          "status": 200
+        },
+        {
+          "body": {
+            "state": "ended"
+          },
+          "name": "the members ended the invitation",
+          "status": 200
+        },
+        {
+          "body": {
+            "state": "expired"
+          },
+          "name": "its time is over",
+          "status": 200
+        },
+        {
+          "body": {
+            "state": "wrong_code"
+          },
+          "name": "no invitation has this code",
+          "status": 200
+        },
+        {
+          "body": {
+            "state": "blocked"
+          },
+          "name": "shut out",
+          "status": 200
+        },
+        {
+          "body": {
+            "state": "declined"
+          },
+          "name": "voted down",
+          "status": 200
+        }
+      ],
+      "method": "POST",
+      "path": "/v1/bridge/redemptions",
+      "query": "",
+      "refusals": [
+        "not_your_bot",
+        "machine",
+        "malformed",
+        "wrong_gen",
+        "op_reused"
+      ],
+      "requests": [
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "bot": "00000000000000b1",
+            "code": "2222222222222222222222222222222222222222222222222222222222222222",
+            "context": "5000000001",
+            "gen": 1,
+            "invite": "00000000000000e1",
+            "op": "4444444444444444444444444444444444444444444444444444444444444444"
+          },
+          "sig": "d3429f6306abddd2ebf58dd50abd8e68ad07819b8295bb17f6cc6395bb1d358936e175dd5e35abb67855b7a91db1cd93940c0d77dc7bbf63af2e60a2d236a409"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "bot": "00000000000000b1",
+            "code": "2222222222222222222222222222222222222222222222222222222222222222",
+            "context": "5000000001",
+            "gen": 4,
+            "invite": "00000000000000e1",
+            "op": "4444444444444444444444444444444444444444444444444444444444444444"
+          },
+          "sig": "2e5fba5dc8c97ab259d2e200b39cb96b39415166c0cca6c2cbf1a4ebcf38f26dcf2e17df089d9c507fe9a6e55b0f493a564effb075907f9fdce2ab78ca437309"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "results": [
+              {
+                "result": "stored"
+              },
+              {
+                "result": "duplicate"
+              },
+              {
+                "result": "conflict"
+              },
+              {
+                "result": "limit",
+                "retry_after": 42
+              },
+              {
+                "result": "too_large"
+              },
+              {
+                "result": "held",
+                "until": 1798250000
+              },
+              {
+                "result": "paused"
+              },
+              {
+                "result": "unknown_customer"
+              },
+              {
+                "result": "stale_generation"
+              },
+              {
+                "result": "file_missing"
+              },
+              {
+                "result": "after_earlier"
+              }
+            ]
+          },
+          "name": "every result there is, one for each event in its order",
+          "status": 200
+        }
+      ],
+      "method": "POST",
+      "path": "/v1/bridge/events",
+      "query": "",
+      "refusals": [
+        "not_your_bot",
+        "machine",
+        "malformed"
+      ],
+      "requests": [
+        {
+          "events": [
+            {
+              "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+              "said": {
+                "at": 1798200000,
+                "bot": "00000000000000b1",
+                "context_id": "de1d9cea6ec393258105a66d65ce7fc0115a6a655e72fe48af9be2c4b1383048",
+                "customer": "cc21c8124e299356",
+                "edits": null,
+                "files": [],
+                "gen": 1,
+                "omitted": null,
+                "provider_event": "m:17",
+                "reply_to": null,
+                "text": "Grüße"
+              },
+              "sig": "e0a22726a5038388eccb31125e18517b1f1f43df150df65e0022c2c5210580aa6f09c8787a25528475659b893d93c85505e811777100833b61788b17984da10b"
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+              "said": {
+                "at": 1798200000,
+                "bot": "00000000000000b1",
+                "context_id": "de1d9cea6ec393258105a66d65ce7fc0115a6a655e72fe48af9be2c4b1383048",
+                "customer": "cc21c8124e299356",
+                "edits": null,
+                "files": [],
+                "gen": 1,
+                "omitted": null,
+                "provider_event": "m:17",
+                "reply_to": null,
+                "text": "Grüße"
+              },
+              "sig": "e0a22726a5038388eccb31125e18517b1f1f43df150df65e0022c2c5210580aa6f09c8787a25528475659b893d93c85505e811777100833b61788b17984da10b"
+            },
+            {
+              "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+              "said": {
+                "at": 1798200060,
+                "bot": "00000000000000b1",
+                "context_id": "de1d9cea6ec393258105a66d65ce7fc0115a6a655e72fe48af9be2c4b1383048",
+                "customer": "cc21c8124e299356",
+                "edits": "9c450b29a2a1ba378081c426ec6fd1bf1e46a9fefd2eb10ede111e4f4f38d1cd",
+                "files": [
+                  {
+                    "mime": "application/pdf",
+                    "name": "a.pdf",
+                    "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                    "size": 70000
+                  }
+                ],
+                "gen": 2,
+                "omitted": "sticker",
+                "provider_event": "e:17:1798200060:900",
+                "reply_to": {
+                  "reference": "4711",
+                  "to": "message"
+                },
+                "text": null
+              },
+              "sig": "5181950dd4b42b774f3773ad353e2703abd6f70d9c4b8ed3dd74488b0cea8877c639696aa9059615ea5dc2a7a5a3c5b70f545f6e902f2300438cd20159f20d0d"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "actions": [
+              {
+                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "customer": "cc21c8124e299356",
+                "state": "begun"
+              },
+              {
+                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "customer": "cc21c8124e299356",
+                "state": "waiting"
+              },
+              {
+                "action": "5555555555555555555555555555555555555555555555555555555555555555",
+                "customer": "cc21c8124e299356",
+                "state": "uncertain"
+              }
+            ],
+            "next": null
+          },
+          "name": "the last page",
+          "status": 200
+        },
+        {
+          "body": {
+            "actions": [],
+            "next": null
+          },
+          "name": "nothing to do",
+          "status": 200
+        }
+      ],
+      "method": "GET",
+      "path": "/v1/bridge/actions",
+      "query": "bot=00000000000000b1&after=5454545454545454545454545454545454545454545454545454545454545454",
+      "refusals": [
+        "not_your_bot",
+        "malformed"
+      ],
+      "requests": []
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "waiting",
+            "stop": null,
+            "text": "Hello",
+            "until": 1798300000
+          },
+          "name": "not begun",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": 0,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {},
+            "state": "begun",
+            "stop": null,
+            "text": "Hello",
+            "until": 1798300000
+          },
+          "name": "begun",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": 1,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {
+              "0": {
+                "reference": "4711",
+                "result": "accepted"
+              }
+            },
+            "state": "begun",
+            "stop": null,
+            "text": "Hello",
+            "until": 1798300000
+          },
+          "name": "one part has its result",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": 1,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {
+              "0": {
+                "reference": "4711",
+                "result": "accepted"
+              }
+            },
+            "state": "begun",
+            "stop": {
+              "until": 1798250000,
+              "why": "held"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "held between two parts",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {
+              "0": {
+                "reference": "4711",
+                "result": "accepted"
+              },
+              "1": {
+                "reason": "",
+                "result": "uncertain"
+              }
+            },
+            "state": "uncertain",
+            "stop": {
+              "why": "uncertain"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "a part in doubt, also one an earlier machine may have sent",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": true,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {},
+            "state": "uncertain",
+            "stop": {
+              "why": "contradicts"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "two different `begun`",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": 1,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {
+              "0": {
+                "reference": "4711",
+                "result": "accepted"
+              }
+            },
+            "state": "begun",
+            "stop": {
+              "why": "displaced"
+            },
+            "text": null,
+            "until": null
+          },
+          "name": "displaced after it began",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {
+              "0": {
+                "reference": "4711",
+                "result": "accepted"
+              },
+              "1": {
+                "reason": "too long",
+                "result": "refused"
+              }
+            },
+            "state": "done",
+            "stop": {
+              "why": "ended"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "done",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "waiting",
+            "stop": {
+              "why": "earlier"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "an earlier reply first",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "waiting",
+            "stop": {
+              "why": "paused"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "the bot or the Consulate rests",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "waiting",
+            "stop": {
+              "why": "generation_over"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "the customer was blocked, ended or came back",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "waiting",
+            "stop": {
+              "why": "waits"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "begun, and its block is not released any more",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "expired",
+            "stop": {
+              "why": "ended"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "past its time",
+          "status": 200
+        }
+      ],
+      "method": "GET",
+      "path": "/v1/bridge/actions/5555555555555555555555555555555555555555555555555555555555555555",
+      "query": "",
+      "refusals": [
+        "not_found"
+      ],
+      "requests": []
+    },
+    {
+      "answers": [
+        {
+          "body": {
+            "result": "stored",
+            "stop": null
+          },
+          "name": "kept",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "stored",
+            "stop": {
+              "why": "generation_over"
+            }
+          },
+          "name": "kept, and nothing more may be sent: a `begun` in time by its own clock too",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "stored",
+            "stop": {
+              "until": 1798250000,
+              "why": "held"
+            }
+          },
+          "name": "kept, and held",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "stored",
+            "stop": {
+              "why": "ended"
+            }
+          },
+          "name": "kept, and it was the last one",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "duplicate",
+            "stop": null
+          },
+          "name": "the same is here, whatever its time",
+          "status": 200
+        },
+        {
+          "body": {
+            "result": "contradicts",
+            "stop": {
+              "why": "contradicts"
+            }
+          },
+          "name": "kept beside another it contradicts",
+          "status": 200
+        }
+      ],
+      "method": "POST",
+      "path": "/v1/bridge/receipts",
+      "query": "",
+      "refusals": [
+        "not_your_bot",
+        "machine",
+        "malformed",
+        "not_found",
+        "not_begun",
+        "part_before",
+        "stopped",
+        "conflict",
+        "ahead"
+      ],
+      "requests": [
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "parts": [
+                "7777777777777777777777777777777777777777777777777777777777777777",
+                "8888888888888888888888888888888888888888888888888888888888888888"
+              ],
+              "step": "begun"
+            }
+          },
+          "sig": "e36d9fb5dfdf7ac0c8fedf223541bb8b69bae0c6a0556ce4dd9910d752f3bc8c366fdc71b93698bd82550a6e595bb0485852c26310b37606b03f806fabcef903"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "part": 0,
+              "reference": "4711",
+              "step": "accepted"
+            }
+          },
+          "sig": "4e7a4cb86267a651d44a4b466f701984f7aa1802ca6d6a6042dbec48c40663480f2b4cdd0866ab43fbda941dba26e62974622187bc3eceea9403e99b2ba4ec02"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "part": 1,
+              "reason": "too long",
+              "step": "refused"
+            }
+          },
+          "sig": "3cca7f855831576757bb0a17c8847d5348c433f654606239901edb278f9353d736eebe47d04cbea968bc58cc5162117e3548dfa0760f8f88a76ec9aef2a95a0d"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "part": 1,
+              "reason": "",
+              "step": "uncertain"
+            }
+          },
+          "sig": "9c38b431d4fbc92fdb0f22b0d5992683a58c7c21367e5cb2fe91a8b82907a6031acfb9ac234d5a52b17ed1d4c05ee9fbfe07dd230e03cc57a49cab5ebff0030a"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "step": "done"
+            }
+          },
+          "sig": "de54eba327a6044c2f6bd69f836e74021770bd23248ffad44217ce807370f9d0f624b09c0efc9e611ef5b784729b188f82d0efafd59d5dfb1e0b6d96dcdd790b"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "step": "cancelled"
+            }
+          },
+          "sig": "465315fbb56dc0c0947f2b1f7cf2a23f998bb282dcb214b5509c8e52da430c6654a3b523d34624045a15dfe58b43e548004fa37aa449b376275ac9015f9f820a"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "step": "expired"
+            }
+          },
+          "sig": "bb14ad3373909ce9c04e59afa0f4578e50d9949e2eade93bad8467fcc851fc80ce13bb7703ff66771b6962e6deab96d9373f1242de851bfb8388317e07cb7f07"
+        },
+        {
+          "pk": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+          "said": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "at": 1798200100,
+            "bot": "00000000000000b1",
+            "step": {
+              "step": "customer_left"
+            }
+          },
+          "sig": "cf2264c89e521485acd5059e147dfddc74bfd8ec94ff4b9463b3bf3c9e96fc573c473ca5878a9c24a908b6acbbf9a69e3925439bf357ff5056f10572873f3f09"
+        }
+      ]
+    }
+  ],
+  "headers": {
+    "every_call": {
+      "Authorization": "Bearer <the bridge's API key>",
+      "Host": "127.0.0.1:4050"
+    },
+    "with_a_body": {
+      "Content-Type": "application/json"
+    }
+  },
+  "limits": {
+    "ahead_ms": 600000,
+    "events_a_call": 32,
+    "events_body_bytes": 4194304,
+    "other_body_bytes": 262144,
+    "rows_a_page": 100
+  },
+  "protocol": "molt-bridge-v1",
+  "refusals": [
+    {
+      "body": {
+        "error": "invalid_key",
+        "message": "invalid API key"
+      },
+      "retry_after": null,
+      "status": 401
+    },
+    {
+      "body": {
+        "error": "forbidden",
+        "message": "not allowed"
+      },
+      "retry_after": null,
+      "status": 403
+    },
+    {
+      "body": {
+        "error": "rate_limited",
+        "message": "too many calls",
+        "retry_after_seconds": 42
+      },
+      "retry_after": 42,
+      "status": 429
+    },
+    {
+      "body": {
+        "error": "too_large",
+        "message": "too large"
+      },
+      "retry_after": null,
+      "status": 413
+    },
+    {
+      "body": {
+        "error": "bad_request",
+        "message": "Content-Type: application/json"
+      },
+      "retry_after": null,
+      "status": 400
+    },
+    {
+      "body": {
+        "error": "no_bridge",
+        "message": "no bot names this key"
+      },
+      "retry_after": null,
+      "status": 403
+    },
+    {
+      "body": {
+        "error": "not_synced",
+        "message": "not synchronised",
+        "retry_after_seconds": 60
+      },
+      "retry_after": 60,
+      "status": 503
+    },
+    {
+      "body": {
+        "error": "busy",
+        "message": "busy",
+        "retry_after_seconds": 10
+      },
+      "retry_after": 10,
+      "status": 503
+    },
+    {
+      "body": {
+        "error": "not_your_bot",
+        "message": "not a bot of this key"
+      },
+      "retry_after": null,
+      "status": 403
+    },
+    {
+      "body": {
+        "error": "machine",
+        "message": "not signed by the bot's machine"
+      },
+      "retry_after": null,
+      "status": 403
+    },
+    {
+      "body": {
+        "error": "malformed",
+        "message": "events: 1 to 32"
+      },
+      "retry_after": null,
+      "status": 400
+    },
+    {
+      "body": {
+        "error": "not_found",
+        "message": "not found"
+      },
+      "retry_after": null,
+      "status": 404
+    },
+    {
+      "body": {
+        "error": "conflict",
+        "message": "other content under this id"
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "ahead",
+        "message": "time too far ahead"
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "wrong_gen",
+        "gen": 4,
+        "message": "another generation is next"
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "op_reused",
+        "message": "operation id used twice"
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "unknown_customer",
+        "message": "unknown customer"
+      },
+      "retry_after": null,
+      "status": 404
+    },
+    {
+      "body": {
+        "error": "not_begun",
+        "message": "not begun"
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "part_before",
+        "message": "an earlier part has no result",
+        "part": 0
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "waits"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "displaced"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "until": 1798250000,
+          "why": "held"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "paused"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "generation_over"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "earlier"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "uncertain"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "contradicts"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    },
+    {
+      "body": {
+        "error": "stopped",
+        "message": "may not be begun now",
+        "stop": {
+          "why": "ended"
+        }
+      },
+      "retry_after": null,
+      "status": 409
+    }
+  ],
+  "republic_id": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+}

@@ -3,14 +3,14 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 
 const FILE: &str = include_str!("../../../tests/bridge_vectors_v1.json");
-const RID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
-const BOT: &str = "00000000000000b1";
-const SECRET: [u8; 32] = [0x11; 32];
+pub(super) const RID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+pub(super) const BOT: &str = "00000000000000b1";
+pub(super) const SECRET: [u8; 32] = [0x11; 32];
 const CODE: [u8; 32] = [0x22; 32];
-const MACHINE: [u8; 32] = [0x33; 32];
+pub(super) const MACHINE: [u8; 32] = [0x33; 32];
 const CHAT: &str = "5000000001";
 
-fn t(s: &str) -> ExtText {
+pub(super) fn t(s: &str) -> ExtText {
     ExtText(s.to_string())
 }
 
@@ -22,7 +22,7 @@ fn customer() -> String {
     customer_id(BOT, &chat_id())
 }
 
-fn redemption() -> Redemption {
+pub(super) fn redemption() -> Redemption {
     Redemption {
         bot: BOT.into(),
         op: "44".repeat(32),
@@ -33,7 +33,7 @@ fn redemption() -> Redemption {
     }
 }
 
-fn contact(username: Option<&str>, reachable: bool) -> Contact {
+pub(super) fn contact(username: Option<&str>, reachable: bool) -> Contact {
     Contact {
         bot: BOT.into(),
         customer: customer(),
@@ -45,7 +45,7 @@ fn contact(username: Option<&str>, reachable: bool) -> Contact {
     }
 }
 
-fn message() -> Event {
+pub(super) fn message() -> Event {
     Event {
         bot: BOT.into(),
         customer: customer(),
@@ -61,7 +61,7 @@ fn message() -> Event {
     }
 }
 
-fn edit() -> Event {
+pub(super) fn edit() -> Event {
     let file = ExtFile { name: t("a.pdf"), mime: t("application/pdf"), size: 70_000, sha256: "66".repeat(32) };
     Event {
         gen: 2,
@@ -80,7 +80,7 @@ fn answered() -> Event {
     Event { provider_event: "m:18".into(), reply_to: Some(Target::Event { event: message().id() }), ..message() }
 }
 
-fn reports() -> Vec<Report> {
+pub(super) fn reports() -> Vec<Report> {
     let steps = [
         Step::Begun { parts: vec!["77".repeat(32), "88".repeat(32)] },
         Step::Accepted { part: 0, reference: "4711".into() },

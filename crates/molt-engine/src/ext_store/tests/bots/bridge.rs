@@ -3,7 +3,7 @@
 //! has to replace those.
 
 use molt_core::consulate::bots::CustomerState as Is;
-use molt_core::consulate::door::{ActionRow, ActionView, AdmissionState, BridgeRefusal, ContactResult, EventResult, ReportResult, Stop};
+use molt_core::consulate::door::{ActionRow, ActionView, AdmissionState, BridgeRefusal, ContactResult, EventResult, ReportResult, ReportTold, Stop};
 
 use super::*;
 
@@ -120,6 +120,10 @@ impl Bridge {
     }
 
     pub(super) fn report_of(&self, st: &mut State, id: &str, at: u64, step: Step) -> Told<ReportResult> {
+        self.report_told(st, id, at, step).map(|r| r.result)
+    }
+
+    pub(super) fn report_told(&self, st: &mut State, id: &str, at: u64, step: Step) -> Told<ReportTold> {
         st.bridge_report(&self.key, self.sign(Report { bot: BOT.into(), action: id.to_string(), at, step }))
     }
 }

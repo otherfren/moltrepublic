@@ -510,4 +510,6 @@ impl Report {
 }
 
 #[cfg(test)]
+mod calls_tests;
+#[cfg(test)]
 mod tests;

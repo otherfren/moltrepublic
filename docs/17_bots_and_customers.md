@@ -224,6 +224,9 @@ clients keep their share.
 **For B5:** `bots_hold(customer, secs)` (`None` ends it), `bots_answer(customer, events, text, until)`, `bots_put_list(bot, file)`.
 The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
 
+- **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
+  repositories, made from `BridgeAnswer::body` and `BridgeRefusal::body`. The signature is in the body, no header is signed. `GET .../bots`
+  names the budgets: a look at one action and a receipt count under `checks_per_min`, the rest under the key's `polls_per_min`.
 - **Left for B4:** files (an event with one reads `file_missing`), poll budgets, a bridge key at `/v1/requests`, `capabilities`.
   **For B5:** the pre-check of events, and what becomes of a text that goes without
   having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
@@ -253,8 +256,11 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **One machine is one writer,** and fixes the parts on its disk before `begun`. Two different `begun` for one reply are a fault: both stay, the
   action reads `contradicts`, nothing more is handed out, and only a reported end settles it. The doors do not coordinate.
 - **`until` limits the beginning alone, by the time in the report.** A `begun` from before `until` of a released reply is stored however late a
-  door hears of it, also after a block, hold or pause; one from after it reads `stopped: ended`, one more than 10 minutes ahead `ahead`. Results
+  door hears of it, also after a block, hold or pause; one from after it, or once a later reply has begun, reads `stopped: ended`, one more than 10 minutes ahead `ahead`. Results
   after a stored `begun` count whatever their time.
+- **A stop hinders sending, never the storing of what is told.** Every answer to a report names the `stop` of now beside its result, so a bridge
+  that stored `begun` and has not sent yet does not begin. One order stays: `begun` waits (`stopped: earlier`) while an earlier reply of the
+  customer is open here, as its beginning would end that one; the bridge tells of the earlier one first.
 - **What is a duplicate or a contradiction** is judged among the records the chain vouches for now.
 - **Once a later reply has begun, an earlier one of that customer never does:** it is expired by the records, whatever the clock says.
 - **A reply** is signed only while its `until` is ahead, by at most 30 days.

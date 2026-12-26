@@ -1,7 +1,7 @@
 //! A bridge at the doors of the DAO: admission, intake, delivery.
 
 use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported, InviteEnd};
-use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, Stop};
+use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, ReportTold, Stop};
 use molt_core::consulate::export::{Export, Exported, FORMAT};
 use molt_core::ext_store::bots::{DeliveryState, PartResult, LIST_PART_BYTES};
 use molt_core::{MoltError, Reply as Told, SupersededKind};
@@ -868,6 +868,44 @@ fn a_beginning_told_again_late_counts() {
     t.w.seats[0].up = true;
     t.live(190);
     assert_eq!(b.action(t.st("a"), &id).map(|v| v.state), Ok(DeliveryState::Done));
+}
+
+/// What the members decided since hinders sending, not what is told of a
+/// reply another door knows as begun.
+#[test]
+fn what_was_begun_counts_whatever_stops_it_now() {
+    for case in ["block", "hold", "pause"] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        (t.w.seats[1].up, t.w.seats[2].up) = (false, false);
+        let began = t.w.now;
+        assert_eq!(b.report_told(t.st("a"), &id, began, begun(2)), Ok(ReportTold { result: ReportResult::Stored, stop: None }));
+        t.live(1);
+        (t.w.seats[0].up, t.w.seats[1].up, t.w.seats[2].up) = (false, true, true);
+        match case {
+            "block" => t.change(1, CustomerState::Blocked),
+            "hold" => drop(t.w.st("b").bots_hold(&person(1), Some(1_000)).expect("held")),
+            _ => drop(t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, state: BotState::Paused, ..t.bot() })))),
+        }
+        t.live(3);
+        let stop = b.action(t.st("b"), &id).expect("an action").stop;
+        let fits = match case {
+            "block" => stop == Some(Stop::Ended),
+            "hold" => matches!(stop, Some(Stop::Held { .. })),
+            _ => stop == Some(Stop::Paused),
+        };
+        assert!(fits, "{case}: {stop:?}");
+        // the block ended what this door knew as not begun
+        let stop = if case == "block" { Some(Stop::GenerationOver) } else { stop };
+        let stored = |stop| Ok(ReportTold { result: ReportResult::Stored, stop });
+        assert_eq!(b.report_told(t.st("b"), &id, began, begun(2)), stored(stop), "{case}");
+        assert_eq!(b.report_told(t.st("b"), &id, began, accepted(0)), stored(stop), "{case}");
+        let v = b.action(t.st("b"), &id).expect("an action");
+        assert_eq!((v.next, v.stop, v.text), (Some(1), stop, None), "{case}");
+        assert_eq!(b.report_told(t.st("b"), &id, began, accepted(1)), stored(Some(Stop::Ended)), "{case}");
+        assert_eq!(b.action(t.st("b"), &id).map(|v| v.state), Ok(DeliveryState::Done), "{case}");
+    }
 }
 
 /// One after the other, and a doubt holds the later one.

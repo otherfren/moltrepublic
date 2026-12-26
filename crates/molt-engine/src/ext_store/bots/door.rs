@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::consulate::bots::{BotSet, BotState, CustomerSet, CustomerState};
 use molt_core::consulate::bridge::{context_id, Contact, Event, Redemption};
 use molt_core::consulate::door::{
-    AdmissionState, BotRow, BridgeBots, BridgeRefusal, ContactResult, CustomerRow, EventResult, InviteRow, AHEAD_MS, EVENTS_MAX, PAGE_MAX,
+    AdmissionState, BotRow, BridgeBots, BridgeRefusal, ContactResult, CustomerRow, EventResult, InviteRow, AHEAD_MS, CHECKS_PER_MIN, EVENTS_MAX, PAGE_MAX,
 };
 use molt_core::consulate::{self, ModeValue};
 use molt_core::ext_store::bots::{customer_root, event_order, held_until, redemption_root, BotRecord, ByMachine, EventRecord, Hold, Said};
@@ -120,6 +120,9 @@ impl State {
             open.filter(|i| f.now < i.until).map(|i| InviteRow { invite: i.invite.clone(), code: i.code.clone(), until: i.until }).collect()
         };
         let republic = self.republic_id();
+        let group = &self.chain.consulate.group;
+        let own = consulate::key_of(group, key).map(|k| k.limits).unwrap_or_default();
+        let polls_per_min = own.over(&consulate::settings_of(group).limits).polls_per_min;
         let bots = bots
             .into_iter()
             .map(|b| BotRow {
@@ -132,7 +135,7 @@ impl State {
                 account: b.account,
             })
             .collect();
-        Ok(BridgeBots { republic, bots })
+        Ok(BridgeBots { republic, polls_per_min, checks_per_min: CHECKS_PER_MIN, bots })
     }
 
     /// `GET /v1/bridge/customers?after=`: the customers of `bot` by id, from

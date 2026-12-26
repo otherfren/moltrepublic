@@ -5,7 +5,7 @@
 
 use molt_core::consulate::bots::BotState;
 use molt_core::consulate::bridge::{Report, Step};
-use molt_core::consulate::door::{ActionRow, ActionView, BridgeRefusal, ReportResult, Stop, AHEAD_MS, PAGE_MAX};
+use molt_core::consulate::door::{ActionRow, ActionView, BridgeRefusal, ReportResult, ReportTold, Stop, AHEAD_MS, PAGE_MAX};
 use molt_core::consulate::ModeValue;
 use molt_core::ext_store::ExtText;
 use molt_core::ext_store::bots::{next_out, report_content, step_of, BotRecord, ByMachine, Delivery, DeliveryState, PartResult, ReplyText};
@@ -107,10 +107,10 @@ impl State {
         theirs.chain(decided.into_iter().map(|(_, v)| v.clone())).collect()
     }
 
-    /// The reply to `customer` that is at its turn. One whose text did not
-    /// come yet holds the later ones too.
-    fn at_its_turn(&self, o: &Open<Bots>, f: &Facts, customer: &str) -> Option<String> {
-        next_out(self.replies_to(o, f, customer).into_iter().map(|v| {
+    /// The replies to `customer` in their order, and where each stands. One
+    /// whose text did not come yet holds the later ones too.
+    fn turns(&self, o: &Open<Bots>, f: &Facts, customer: &str) -> Vec<(String, DeliveryState)> {
+        let one = |v: String| {
             let state = match self.act(o, f, &v) {
                 Some(a) if a.is_ended() => DeliveryState::Done,
                 Some(a) => a.state,
@@ -119,7 +119,8 @@ impl State {
                 None => DeliveryState::Waiting,
             };
             (v, state)
-        }))
+        };
+        self.replies_to(o, f, customer).into_iter().map(one).collect()
     }
 
     /// Why nothing more of it may be sent now.
@@ -150,7 +151,7 @@ impl State {
         if !a.out {
             return Some(Stop::Waits);
         }
-        (self.at_its_turn(o, f, &d.customer).as_ref() != Some(&d.version)).then_some(Stop::Earlier)
+        (next_out(self.turns(o, f, &d.customer)).as_ref() != Some(&d.version)).then_some(Stop::Earlier)
     }
 
     /// `GET /v1/bridge/actions?bot=&after=`: what is not at its end, by
@@ -229,7 +230,15 @@ impl State {
 
     /// `POST /v1/bridge/receipts`. An earlier machine reports what it began,
     /// under whatever key.
-    pub(crate) fn bridge_report(&mut self, key: &str, m: ByMachine<Report>) -> Told<ReportResult> {
+    pub(crate) fn bridge_report(&mut self, key: &str, m: ByMachine<Report>) -> Told<ReportTold> {
+        let id = m.said.action.clone();
+        let result = self.bridge_reported(key, m)?;
+        let (o, f) = self.bridge_facts()?;
+        let stop = self.act(o, &f, &id).map_or(Some(Stop::Ended), |a| self.act_stops(o, &f, &a));
+        Ok(ReportTold { result, stop })
+    }
+
+    fn bridge_reported(&mut self, key: &str, m: ByMachine<Report>) -> Told<ReportResult> {
         let group = &self.chain.consulate.group;
         let runs = molt_core::consulate::bots::bots_of_key(group, key).iter().any(|b| b.bot == m.said.bot);
         self.bridge_ready()?;
@@ -285,10 +294,7 @@ impl State {
             // kept beside the first: nothing more is handed out
             Step::Begun { .. } if a.delivery.is_begun() => None,
             Step::Begun { .. } if said.at > f.now.saturating_add(AHEAD_MS / 1_000) => Some(BridgeRefusal::Ahead),
-            Step::Begun { .. } if a.until.is_some_and(|until| said.at >= until) => Some(BridgeRefusal::Stopped { stop: Stop::Ended }),
-            // begun in time and told to another door: what went out counts
-            Step::Begun { .. } if a.out && a.until.is_some_and(|until| f.now >= until) && !self.outrun(o, f, &a.draft.version, &a.draft.customer) => None,
-            Step::Begun { .. } => self.act_stops(o, f, a).map(|stop| BridgeRefusal::Stopped { stop }),
+            Step::Begun { .. } => self.begun_refused(o, f, a, said.at).map(|stop| BridgeRefusal::Stopped { stop }),
             Step::Accepted { part, .. } | Step::Refused { part, .. } | Step::Uncertain { part, .. } => {
                 let Some(parts) = &a.delivery.parts else { return Some(BridgeRefusal::NotBegun) };
                 if usize::try_from(*part).map_or(true, |p| p >= parts.len()) {
@@ -306,5 +312,18 @@ impl State {
             Step::Expired if a.delivery.is_begun() => Some(BridgeRefusal::Conflict),
             Step::Cancelled | Step::Expired | Step::CustomerLeft => None,
         }
+    }
+
+    /// Why a `begun` from `at` never was one. What was begun in time counts,
+    /// whatever would stop it now: another door may have heard of it first.
+    fn begun_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act, at: u64) -> Option<Stop> {
+        let d = a.draft;
+        let over = a.until.is_some_and(|until| at >= until) || a.delivery.state(u64::MAX, f.now).is_ended();
+        if over || self.outrun(o, f, &d.version, &d.customer) {
+            return Some(Stop::Ended);
+        }
+        // its own beginning would end one before it that has none yet
+        let turns = self.turns(o, f, &d.customer);
+        turns.iter().take_while(|(v, _)| *v != d.version).any(|(_, s)| !s.is_ended()).then_some(Stop::Earlier)
     }
 }

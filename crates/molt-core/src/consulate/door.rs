@@ -6,23 +6,34 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::bots::{BotState, CustomerState};
 use crate::ext_store::bots::{DeliveryState, PartResult};
 use crate::ext_store::{ExtFile, ExtText, MemberSecret};
 
+/// The calls and layouts of this build, as `capabilities.bridge_protocols`
+/// names them.
+pub const BRIDGE_PROTOCOL: &str = "molt-bridge-v1";
 /// Events in one call.
 pub const EVENTS_MAX: usize = 32;
 /// Rows on one page.
 pub const PAGE_MAX: usize = 100;
 /// How far ahead of the door's clock a contact or a beginning may be, milliseconds.
 pub const AHEAD_MS: u64 = 600_000;
+/// Looks at one reply and reports a minute, together and per key. Everything
+/// else counts under the key's own limit.
+pub const CHECKS_PER_MIN: u32 = 600;
+/// The largest body, bytes: of events, and of any other call.
+pub const EVENTS_BODY_MAX: usize = 4 * 1024 * 1024;
+/// See [`EVENTS_BODY_MAX`].
+pub const BODY_MAX: usize = 256 * 1024;
 /// The longest a reply may wait to be begun, seconds.
 pub const REPLY_WAIT_MAX: u64 = 30 * 86_400;
 
 /// Why a call has no result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "code", rename_all = "snake_case")]
+#[serde(tag = "error", rename_all = "snake_case")]
 pub enum BridgeRefusal {
     /// No bot names this key.
     NoBridge,
@@ -37,6 +48,7 @@ pub enum BridgeRefusal {
     /// A field is wrong.
     Malformed {
         /// Which, one line.
+        #[serde(rename = "message")]
         why: String,
     },
     /// Nothing under that id.
@@ -67,6 +79,106 @@ pub enum BridgeRefusal {
         /// Why.
         stop: Stop,
     },
+}
+
+impl BridgeRefusal {
+    /// The HTTP status.
+    #[must_use]
+    pub fn http(&self) -> u16 {
+        match self {
+            Self::Malformed { .. } => 400,
+            Self::NoBridge | Self::NotYourBot | Self::Machine => 403,
+            Self::NotFound | Self::UnknownCustomer => 404,
+            Self::NotSynced | Self::Busy => 503,
+            Self::Conflict
+            | Self::Ahead
+            | Self::WrongGen { .. }
+            | Self::OpReused
+            | Self::NotBegun
+            | Self::PartBefore { .. }
+            | Self::Stopped { .. } => 409,
+        }
+    }
+
+    /// Also the `Retry-After` header, seconds.
+    #[must_use]
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            Self::NotSynced => Some(60),
+            Self::Busy => Some(10),
+            _ => None,
+        }
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Self::NoBridge => "no bot names this key",
+            Self::NotSynced => "not synchronised",
+            Self::Busy => "busy",
+            Self::NotYourBot => "not a bot of this key",
+            Self::Machine => "not signed by the bot's machine",
+            Self::Malformed { why } => why,
+            Self::NotFound => "not found",
+            Self::Conflict => "other content under this id",
+            Self::Ahead => "time too far ahead",
+            Self::WrongGen { .. } => "another generation is next",
+            Self::OpReused => "operation id used twice",
+            Self::UnknownCustomer => "unknown customer",
+            Self::NotBegun => "not begun",
+            Self::PartBefore { .. } => "an earlier part has no result",
+            Self::Stopped { .. } => "may not be begun now",
+        }
+    }
+
+    /// The body: the word, one line, and what belongs to it.
+    #[must_use]
+    pub fn body(&self) -> Value {
+        let mut body = serde_json::to_value(self).unwrap_or_default();
+        body["message"] = json!(self.text());
+        if let Some(secs) = self.retry_after() {
+            body["retry_after_seconds"] = json!(secs);
+        }
+        body
+    }
+}
+
+/// What a call of a bridge is answered, status 200.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeAnswer {
+    /// `GET /v1/bridge/bots`.
+    Bots(BridgeBots),
+    /// `GET /v1/bridge/customers`.
+    Customers(Vec<CustomerRow>),
+    /// `POST /v1/bridge/contacts`.
+    Contact(ContactResult),
+    /// `POST /v1/bridge/redemptions`.
+    Admission(AdmissionState),
+    /// `POST /v1/bridge/events`, in their order.
+    Events(Vec<EventResult>),
+    /// `GET /v1/bridge/actions`.
+    Actions(Vec<ActionRow>),
+    /// `GET /v1/bridge/actions/{id}`.
+    Action(Box<ActionView>),
+    /// `POST /v1/bridge/receipts`.
+    Report(ReportTold),
+}
+
+impl BridgeAnswer {
+    /// The body. A full page names in `next` where the one after it goes on.
+    #[must_use]
+    pub fn body(&self) -> Value {
+        let next = |len: usize, last: Option<&String>| last.filter(|_| len >= PAGE_MAX).cloned();
+        match self {
+            Self::Bots(b) => json!(b),
+            Self::Customers(all) => json!({ "customers": all, "next": next(all.len(), all.last().map(|c| &c.customer)) }),
+            Self::Contact(r) => json!(r),
+            Self::Admission(r) => json!(r),
+            Self::Events(all) => json!({ "results": all }),
+            Self::Actions(all) => json!({ "actions": all, "next": next(all.len(), all.last().map(|a| &a.action)) }),
+            Self::Action(a) => json!(a),
+            Self::Report(r) => json!(r),
+        }
+    }
 }
 
 /// Where a redemption stands: one list for the first call and every repeat.
@@ -161,6 +273,16 @@ pub enum ReportResult {
     Contradicts,
 }
 
+/// The answer to a report. A stop hinders sending, never the storing of what
+/// is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReportTold {
+    /// What became of it.
+    pub result: ReportResult,
+    /// Why nothing more may be sent now, as in [`ActionView::stop`].
+    pub stop: Option<Stop>,
+}
+
 /// An open invitation, as a bridge tells codes apart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InviteRow {
@@ -177,6 +299,10 @@ pub struct InviteRow {
 pub struct BridgeBots {
     /// The republic id: everything the machine key signs contains it.
     pub republic: String,
+    /// Calls a minute under this key, but for those in `checks_per_min`.
+    pub polls_per_min: u32,
+    /// [`CHECKS_PER_MIN`].
+    pub checks_per_min: u32,
     /// Its bots.
     pub bots: Vec<BotRow>,
 }
