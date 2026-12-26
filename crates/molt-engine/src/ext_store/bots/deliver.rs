@@ -5,7 +5,7 @@
 
 use molt_core::consulate::bots::BotState;
 use molt_core::consulate::bridge::{Report, Step};
-use molt_core::consulate::door::{ActionRow, ActionView, BridgeRefusal, ReportResult, Stop, PAGE_MAX};
+use molt_core::consulate::door::{ActionRow, ActionView, BridgeRefusal, ReportResult, Stop, AHEAD_MS, PAGE_MAX};
 use molt_core::consulate::ModeValue;
 use molt_core::ext_store::ExtText;
 use molt_core::ext_store::bots::{next_out, report_content, step_of, BotRecord, ByMachine, Delivery, DeliveryState, PartResult, ReplyText};
@@ -255,7 +255,7 @@ impl State {
             self.ext_keep_own::<Bots>(Vec::new()).map_err(|e| not_put(&e))?;
             return Ok(ReportResult::Duplicate);
         }
-        if let Some(no) = self.report_refused(o, &f, &a, &m.said.step) {
+        if let Some(no) = self.report_refused(o, &f, &a, &m.said) {
             return Err(no);
         }
         let step = step_of(&m.said.step);
@@ -279,11 +279,15 @@ impl State {
     /// Why a report does not follow from what is stored. `begun` comes before
     /// anything, and each part after those before it: so one part at most is
     /// in doubt when a machine is lost.
-    fn report_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act, step: &Step) -> Option<BridgeRefusal> {
+    fn report_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act, said: &Report) -> Option<BridgeRefusal> {
         let before = |part: u32| a.missing().filter(|p| *p < part).map(|part| BridgeRefusal::PartBefore { part });
-        match step {
+        match &said.step {
             // kept beside the first: nothing more is handed out
             Step::Begun { .. } if a.delivery.is_begun() => None,
+            Step::Begun { .. } if said.at > f.now.saturating_add(AHEAD_MS / 1_000) => Some(BridgeRefusal::Ahead),
+            Step::Begun { .. } if a.until.is_some_and(|until| said.at >= until) => Some(BridgeRefusal::Stopped { stop: Stop::Ended }),
+            // begun in time and told to another door: what went out counts
+            Step::Begun { .. } if a.out && a.until.is_some_and(|until| f.now >= until) && !self.outrun(o, f, &a.draft.version, &a.draft.customer) => None,
             Step::Begun { .. } => self.act_stops(o, f, a).map(|stop| BridgeRefusal::Stopped { stop }),
             Step::Accepted { part, .. } | Step::Refused { part, .. } | Step::Uncertain { part, .. } => {
                 let Some(parts) = &a.delivery.parts else { return Some(BridgeRefusal::NotBegun) };

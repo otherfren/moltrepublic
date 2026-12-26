@@ -173,7 +173,7 @@ fn a_code_lets_one_person_in() {
     }
     t.gate();
     for name in ABC {
-        assert_eq!(b.redeem(t.st(name), r.clone()), Ok(A::Admitted), "{name}");
+        assert_eq!(b.redeem(t.st(name), r.clone()), Ok(A::Admitted { generation: 1 }), "{name}");
         assert_eq!(b.customers(t.st(name)).len(), 2, "{name}");
     }
     let rows = t.st("c").bridge_customers(&b.key, BOT, "").expect("told");
@@ -196,8 +196,8 @@ fn of_two_doors_one_lets_somebody_in() {
     t.gate();
     for name in ABC {
         let mut both = [b.redeem(t.st(name), one.clone()), b.redeem(t.st(name), two.clone())];
-        both.sort_by_key(|r| *r != Ok(A::Admitted));
-        assert_eq!(both, [Ok(A::Admitted), Ok(A::Used)], "{name}");
+        both.sort_by_key(|r| *r != Ok(A::Admitted { generation: 1 }));
+        assert_eq!(both, [Ok(A::Admitted { generation: 1 }), Ok(A::Used)], "{name}");
     }
     assert!(t.open_cards("a", "customer_set").is_empty(), "the loser's card is closed");
 }
@@ -208,7 +208,7 @@ fn of_two_doors_one_lets_somebody_in() {
 fn a_customer_uses_no_second_invitation() {
     let (mut t, b) = Town::served();
     t.invite_by(2, T0 + 5 * DAY, false);
-    assert_eq!(b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 1)), Ok(A::Admitted));
+    assert_eq!(b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 1)), Ok(A::Admitted { generation: 1 }));
     t.live(5);
     assert_eq!(b.redeem(t.st("b"), Bridge::redemption("0b", 2, 2, 2)), Ok(A::Pending));
     t.live(6);
@@ -836,6 +836,38 @@ fn a_reply_that_was_overtaken_stays_expired() {
     }
     b.mood = Mood::Takes;
     b.deliver(t.st("a"), &second, 2).expect("goes on");
+}
+
+/// A door that missed the beginning takes it by its own time, however late it
+/// is told; `until` limits nothing that comes after it.
+#[test]
+fn a_beginning_told_again_late_counts() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    (t.w.seats[1].up, t.w.seats[2].up) = (false, false);
+    let began = t.w.now;
+    assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+    t.live(1);
+    (t.w.seats[0].up, t.w.seats[1].up, t.w.seats[2].up) = (false, true, true);
+    t.w.now += 6 * DAY;
+    t.live(190);
+    let v = b.action(t.st("b"), &id).expect("an action");
+    let until = v.until.expect("decided");
+    assert_eq!((v.state, v.stop), (DeliveryState::Expired, Some(Stop::Ended)));
+    let ended = Err(No::Stopped { stop: Stop::Ended });
+    assert_eq!(b.report_of(t.st("b"), &id, until, begun(2)), ended);
+    let far = t.w.now + 700;
+    assert_eq!(b.report_of(t.st("b"), &id, far, begun(2)), Err(No::Ahead));
+    assert_eq!(b.report_of(t.st("b"), &id, began, begun(2)), Ok(ReportResult::Stored));
+    let v = b.action(t.st("b"), &id).expect("an action");
+    assert_eq!((v.state, v.next), (DeliveryState::Begun, Some(0)));
+    assert_eq!(b.report_of(t.st("b"), &id, began + 1, accepted(0)), Ok(ReportResult::Stored));
+    assert_eq!(b.report_of(t.st("b"), &id, until + 5, accepted(1)), Ok(ReportResult::Stored));
+    assert_eq!(b.action(t.st("b"), &id).map(|v| v.state), Ok(DeliveryState::Done));
+    t.w.seats[0].up = true;
+    t.live(190);
+    assert_eq!(b.action(t.st("a"), &id).map(|v| v.state), Ok(DeliveryState::Done));
 }
 
 /// One after the other, and a doubt holds the later one.

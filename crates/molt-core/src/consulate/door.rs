@@ -15,7 +15,7 @@ use crate::ext_store::{ExtFile, ExtText, MemberSecret};
 pub const EVENTS_MAX: usize = 32;
 /// Rows on one page.
 pub const PAGE_MAX: usize = 100;
-/// How far ahead of the door's clock a contact may be, milliseconds.
+/// How far ahead of the door's clock a contact or a beginning may be, milliseconds.
 pub const AHEAD_MS: u64 = 600_000;
 /// The longest a reply may wait to be begun, seconds.
 pub const REPLY_WAIT_MAX: u64 = 30 * 86_400;
@@ -71,12 +71,15 @@ pub enum BridgeRefusal {
 
 /// Where a redemption stands: one list for the first call and every repeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum AdmissionState {
     /// Ask again.
     Pending,
     /// They are a customer.
-    Admitted,
+    Admitted {
+        /// The one they are in now.
+        generation: u32,
+    },
     /// The invitation let somebody else in, or them once before.
     Used,
     /// The members ended the invitation.

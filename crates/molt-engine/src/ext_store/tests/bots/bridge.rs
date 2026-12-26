@@ -116,6 +116,10 @@ impl Bridge {
 
     pub(super) fn report(&self, st: &mut State, id: &str, step: Step) -> Told<ReportResult> {
         let at = st.presence_now();
+        self.report_of(st, id, at, step)
+    }
+
+    pub(super) fn report_of(&self, st: &mut State, id: &str, at: u64, step: Step) -> Told<ReportResult> {
         st.bridge_report(&self.key, self.sign(Report { bot: BOT.into(), action: id.to_string(), at, step }))
     }
 }

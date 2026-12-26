@@ -182,7 +182,7 @@ impl State {
         use AdmissionState as A;
         let (_, customer) = self.bots_person(o, f, r).ok_or(BridgeRefusal::NotSynced)?;
         match self.bots_served(o, f, &customer) {
-            Served::Is(c) if c.state == CustomerState::Active => return Ok(A::Admitted),
+            Served::Is(c) if c.state == CustomerState::Active => return Ok(A::Admitted { generation: c.gen }),
             Served::Is(c) if c.state == CustomerState::Blocked => return Ok(A::Blocked),
             Served::Waits if f.g.standing(&customer) => return Ok(A::Pending),
             _ => {}

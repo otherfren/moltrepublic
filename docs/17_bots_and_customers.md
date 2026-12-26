@@ -241,7 +241,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   even its author's. A card voted down is not drafted again. An admission that asks nobody wakes nobody.
 - **An admission needs the word of the machine that runs the bot now.** The store keeps an earlier one's too; the present one repeats it.
 - **An invitation past its time may read open again** after a clock was set right. Nobody stores that it was past.
-- **A redemption is stored only while `pending`.** Whoever is a customer already reads `admitted` and uses up no invitation.
+- **A redemption is stored only while `pending`.** Whoever is a customer already reads `admitted` with their `generation` and uses up no invitation.
 - **Before each part the bridge asks for the action.** A block, hold, pause or a displaced reply stops it between two parts too; what
   was sent can always be reported.
 - **Reports:** every part before must have some result, for `done` a firm one. An earlier machine
@@ -252,6 +252,9 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   every part before is here, as it went on only then.
 - **One machine is one writer,** and fixes the parts on its disk before `begun`. Two different `begun` for one reply are a fault: both stay, the
   action reads `contradicts`, nothing more is handed out, and only a reported end settles it. The doors do not coordinate.
+- **`until` limits the beginning alone, by the time in the report.** A `begun` from before `until` of a released reply is stored however late a
+  door hears of it, also after a block, hold or pause; one from after it reads `stopped: ended`, one more than 10 minutes ahead `ahead`. Results
+  after a stored `begun` count whatever their time.
 - **What is a duplicate or a contradiction** is judged among the records the chain vouches for now.
 - **Once a later reply has begun, an earlier one of that customer never does:** it is expired by the records, whatever the clock says.
 - **A reply** is signed only while its `until` is ahead, by at most 30 days.
