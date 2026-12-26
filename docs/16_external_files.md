@@ -118,7 +118,8 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   `<store>/later/`, with an index of its own; that build looks into no folder there. The next newer build joins the two by
   root and record before it sweeps or counts anything. Seats that stay lose nothing either way. Our own messages with files
   lie there too: v0.2.1 knows their file list, though not the key that the digest of such a message covers, and would sign a
-  statement that no partner accepts. It never sees them, so one that is not signed yet waits for the next upgrade.
+  statement that no partner accepts. It never sees them, so one that is not signed yet waits for the next upgrade,
+  and a seat on v0.2.1 does not list them.
 - **A seat on v0.2.1 among newer ones** is offered records it cannot read. It must not ask for ever nor hold the others
   up. While a seat does not read them, summaries name such roots for a day after they came, and later once a day, or
   when a seat that reads them catches up.

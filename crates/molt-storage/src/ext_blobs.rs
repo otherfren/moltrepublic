@@ -251,6 +251,19 @@ impl ExtBlobs {
     /// # Errors
     /// It is still there.
     pub fn remove(&self, name: &str) -> io::Result<()> {
+        self.remove_at(name, &[self.part(name), self.whole(name)])
+    }
+
+    /// The same for what is not whole: a whole one of that name may have come
+    /// another way.
+    ///
+    /// # Errors
+    /// It is still there.
+    pub fn remove_part(&self, name: &str) -> io::Result<()> {
+        self.remove_at(name, &[self.part(name)])
+    }
+
+    fn remove_at(&self, name: &str, paths: &[PathBuf]) -> io::Result<()> {
         if !is_secret_id(name) {
             return Err(bad("name"));
         }
@@ -258,8 +271,8 @@ impl ExtBlobs {
         if let Some(gone) = busy.get_mut(&self.part(name)) {
             *gone = Busy::Gone;
         }
-        for path in [self.part(name), self.whole(name)] {
-            match fs::remove_file(&path) {
+        for path in paths {
+            match fs::remove_file(path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                 _ => {}
             }
@@ -528,7 +541,7 @@ impl BlobPart {
     /// `InvalidData`: another content; or the disk fails, or it was removed.
     pub fn finish(mut self) -> io::Result<()> {
         if self.digest()? != self.head.sha {
-            self.blobs.remove(&self.name)?;
+            self.blobs.remove_part(&self.name)?;
             return Err(bad("another content"));
         }
         self.file.sync_all()?;

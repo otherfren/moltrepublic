@@ -127,6 +127,22 @@ fn another_content_is_not_kept() {
     assert!(blobs.list().expect("list").is_empty());
 }
 
+/// The right file came another way while pieces of a wrong one were gathered.
+#[test]
+fn a_wrong_file_does_not_take_the_whole_one_along() {
+    let s = start_writer(make().ws);
+    let blobs = s.ext_blobs(B);
+    let b = bytes(100);
+    let name = blobs.name("g", &sha(&b), 100);
+    let mut part = blobs.resume(&name, &sha(&b), 100).expect("begin");
+    fill(&mut part, &[7; 100], &[0]);
+    let mut up = blobs.stage(100).expect("stage");
+    up.push(&b).expect("push");
+    up.finish().expect("finish").keep("g").expect("keep");
+    assert!(is(&part.finish().expect_err("wrong hash"), ErrorKind::InvalidData));
+    assert_eq!(all(&mut blobs.read(&name, &sha(&b), 100).expect("still here")), b);
+}
+
 /// What was removed while it was written does not come back, and does not take
 /// the place of the next of its name.
 #[test]

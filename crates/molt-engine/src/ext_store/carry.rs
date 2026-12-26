@@ -387,7 +387,7 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
             drop(part);
             if stale.load(Ordering::SeqCst) {
                 look(&over, |s| s.here.clear());
-                blocking(move || blobs.remove(&want.name)).await.map_err(|e| e.to_string())?;
+                blocking(move || blobs.remove_part(&want.name)).await.map_err(|e| e.to_string())?;
             }
             Err(e.to_string())
         }
