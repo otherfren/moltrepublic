@@ -14,6 +14,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::conns::{CONNECTIONS, CONNECTIONS_PER_KEY};
 use super::*;
 
+mod files;
+
 const SECRET: &str = "S3cretS3cretS3cretS3cretS3cretS3cretS3cretS3";
 const ID: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
 
@@ -22,6 +24,11 @@ fn good() -> String {
 }
 
 /// Another client's.
+/// Any number of keys more.
+fn nth(n: usize) -> String {
+    format!("mrk_{n:016x}_{SECRET}")
+}
+
 fn other() -> String {
     format!("mrk_fedcba9876543210_{SECRET}")
 }
@@ -34,6 +41,7 @@ const QUICK: Times = Times {
     body: Duration::from_millis(600),
     life: Duration::from_secs(300),
     drain: Duration::from_secs(40),
+    slowest: 100_000,
     retry: Duration::from_millis(200),
 };
 
@@ -49,6 +57,7 @@ struct Seen {
     hold_checks: tokio::sync::Mutex<()>,
     /// The length of an answer's text, if not a short one.
     long: Mutex<usize>,
+    store: files::Store,
 }
 
 impl Seen {
@@ -87,6 +96,7 @@ fn answered(ask: &ExternalAsk) -> ExternalAnswer {
             answer_id: Some("v".into()),
             text: Some(ExtText("yes".into())),
             json: Some(JsonPart("{\"n\":1}".into())),
+            files: Vec::new(),
             replaces: vec![],
             available_until: Some(9),
         })),
@@ -95,9 +105,10 @@ fn answered(ask: &ExternalAsk) -> ExternalAnswer {
             poll_after_seconds: POLL_AFTER_SECS,
         },
         ExternalAsk::Message { .. } => {
-            ExternalAnswer::Message { id: ID.into(), about: None, text: Some(ExtText("news".into())), json: None, available_until: 9 }
+            ExternalAnswer::Message { id: ID.into(), about: None, text: Some(ExtText("news".into())), json: None, files: Vec::new(), available_until: 9 }
         }
         ExternalAsk::Confirm { .. } => ExternalAnswer::Confirmed { id: ID.into() },
+        ExternalAsk::FileBegin { .. } | ExternalAsk::FileEnd { .. } | ExternalAsk::FileKept { .. } | ExternalAsk::File { .. } => panic!("not by itself"),
         ExternalAsk::Capabilities => serde_json::from_value(example("protection active")).map(ExternalAnswer::Capabilities).expect("an example"),
     }
 }
@@ -119,13 +130,14 @@ fn fake() -> (Ask, Arc<Seen>) {
             if matches!(call.ask, ExternalAsk::Check) {
                 drop(at.hold_checks.lock().await);
             }
-            if call.key.0 != good() && call.key.0 != other() {
+            let known = call.key.0 == good() || call.key.0 == other() || (0..100).any(|n| call.key.0 == nth(n));
+            if !known {
                 return Err(Code::InvalidKey.into());
             }
             if matches!(call.ask, ExternalAsk::Check) {
                 *at.checks.lock().expect("lock") += 1;
                 let key = call.key.0[4..20].to_string();
-                return Ok(ExternalAnswer::Checked { max_bytes: 65_536, key });
+                return Ok(Given::Answer(ExternalAnswer::Checked { max_bytes: 65_536, key }));
             }
             drop(at.hold.lock().await);
             if let Some(e) = at.refuse.lock().expect("lock").clone() {
@@ -133,13 +145,16 @@ fn fake() -> (Ask, Arc<Seen>) {
             }
             at.asks.lock().expect("lock").push(call.ask.clone());
             let long = *at.long.lock().expect("lock");
-            Ok(match answered(&call.ask) {
+            if matches!(call.ask, ExternalAsk::FileBegin { .. } | ExternalAsk::File { .. }) {
+                return files::given(&at, &call.ask);
+            }
+            Ok(Given::Answer(match answered(&call.ask) {
                 ExternalAnswer::Result(mut r) if long > 0 => {
                     r.text = Some(ExtText("a".repeat(long)));
                     ExternalAnswer::Result(r)
                 }
                 short => short,
-            })
+            }))
         })
     });
     (ask, seen)
@@ -552,7 +567,8 @@ async fn no_member_tool_is_listed() {
     let names: Vec<&str> = g.body["result"]["tools"].as_array().expect("tools").iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         names,
-        ["request_submit", "request_cancel", "request_status", "request_result", "queue_list", "message_read", "queue_confirm", "capabilities_read"]
+        ["request_submit", "request_cancel", "request_status", "request_result", "queue_list", "message_read", "queue_confirm", "capabilities_read",
+         "file_upload", "file_download"]
     );
     let confirm = names.iter().position(|name| *name == "queue_confirm").expect("queue_confirm");
     let schema = &g.body["result"]["tools"][confirm]["inputSchema"];
@@ -864,6 +880,12 @@ async fn a_refusal_names_the_field() {
         ("queue_confirm", r#"{"id":7}"#, "id: must be a string"),
         ("message_read", r#"{"id":"a","ID":"MARK"}"#, "unknown field: ID"),
         ("queue_list", r#"{"page":1}"#, "unknown field: page"),
+        (submit, r#"{"idempotency_key":"a","files":{"MARK":1}}"#, "files: must be a list"),
+        (submit, r#"{"idempotency_key":"a","files":[{"name":"MARK"}]}"#, "files: each with name, mime, size and sha256"),
+        (submit, r#"{"idempotency_key":"a","files":[{"name":"a","mime":"b","size":1,"sha256":"c","MARK":2}]}"#, "files: each with name, mime, size and sha256"),
+        ("file_upload", "{}", "missing field: data"),
+        ("file_upload", r#"{"data":"MARK!"}"#, "data: not base64"),
+        ("file_download", r#"{"id":"a"}"#, "missing field: sha256"),
     ] {
         let mut told = Vec::new();
         if tool == submit {

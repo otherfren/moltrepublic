@@ -4,28 +4,31 @@
 //! whichever listener, and reads nothing but its own requests and messages.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Weak};
 
 use molt_core::consulate::client::{
-    Capabilities, ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, IntakeState,
+    Capabilities, ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, FilesTaken, IntakeState,
     JsonPart, QueueEntry, QueueKind, ReportScope, RequestResult, RequestStatus, Serving, CAPABILITIES_SCHEMA,
     POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
 };
 use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
 use molt_core::ext_store::{
-    canonical_json, content_digest, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtRecord, ExtText, Intake,
-    Request, Role, CONTENT_MAX, IDEM_MAX,
+    canonical_json, clean_file_name, content_digest, files_ok, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtFile,
+    ExtRecord, ExtText, Intake, Request, Role, CONTENT_MAX, FILES_BYTES_MAX, FILES_MAX, IDEM_MAX,
 };
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 use molt_storage::consulate_key::{check_key, ConsulateKey, KeyMatch};
 use molt_storage::identity_sign;
 
+use crate::consulate::files::Beside;
 use crate::ext_store::consulate::{
-    closed_by_off, confirmed, contents, has_cancel, holds_version, intakes, is_message, marks, messages, request_of,
-    retry_hash, Entry,
+    closed_by_off, confirmed, contents, has_cancel, holds_version, intakes, is_held, is_message, marks, messages, request_of,
+    retry_hash, Consulate, Entry,
 };
-use crate::ext_store::shelf::hash_of;
-use crate::ext_store::Open;
+use crate::ext_store::files::{whole_bytes, Placed};
+use crate::ext_store::shelf::{hash_of, StoreRecord};
+use crate::ext_store::{NotPut, Open};
 use crate::State;
 
 /// A head report older than this says nothing about now: two beacons, so
@@ -38,12 +41,15 @@ const HOUR: u64 = 3_600;
 
 type Door<T> = Result<T, ExternalError>;
 
-/// The calls of the last minute per API key, in memory.
+/// The calls of the last minute and the uploads under way per API key, in memory.
 #[derive(Default)]
 pub(crate) struct Calls {
     polls: BTreeMap<String, VecDeque<u64>>,
     submissions: BTreeMap<String, VecDeque<u64>>,
     confirms: BTreeMap<String, VecDeque<u64>>,
+    files: BTreeMap<String, VecDeque<u64>>,
+    /// By ticket: whose it is, and whether it still comes in.
+    uploads: BTreeMap<u64, (String, Weak<()>)>,
 }
 
 /// Counts a call at `at` on the running clock, or says when the next passes.
@@ -83,8 +89,16 @@ impl Caller {
     }
 }
 
-/// Text and JSON as they are stored; an empty text and a `null` are none.
+/// Text and JSON as they are stored, one of them at least.
 pub(crate) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> Result<(Option<ExtText>, Option<ExtText>), Parts> {
+    match parts_beside(text, json, max)? {
+        (None, None) => Err(Parts::Malformed("text or json is required".to_string())),
+        some => Ok(some),
+    }
+}
+
+/// [`parts`] beside files, where both may be missing; an empty text and a `null` are none.
+pub(crate) fn parts_beside(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> Result<(Option<ExtText>, Option<ExtText>), Parts> {
     let len = |p: Option<&ExtText>| p.map_or(0, |p| p.0.len());
     let max = usize::try_from(max.min(CONTENT_MAX)).unwrap_or(usize::MAX);
     let text = text.filter(|t| !t.0.is_empty());
@@ -94,9 +108,6 @@ pub(crate) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> R
     }
     let json = json.map(|j| canonical_json(&j.0)).transpose().map_err(|e| Parts::Malformed(format!("json: {e}")))?;
     let json = json.filter(|j| j != "null").map(ExtText);
-    if text.is_none() && json.is_none() {
-        return Err(Parts::Malformed("text or json is required".to_string()));
-    }
     if len(text.as_ref()) + len(json.as_ref()) > max {
         return Err(Parts::TooLarge);
     }
@@ -145,6 +156,18 @@ fn taken_in(e: &Entry) -> impl Iterator<Item = u64> + '_ {
 }
 
 impl State {
+    /// Gives back the room of uploads that broke off.
+    pub(crate) fn end_uploads(&mut self) {
+        let Some(o) = self.ext.open.as_mut() else { return };
+        let gone: Vec<u64> = o.calls.uploads.iter().filter(|(_, (_, alive))| alive.strong_count() == 0).map(|(t, _)| *t).collect();
+        for ticket in gone {
+            if let Some(o) = self.ext.open.as_mut() {
+                o.calls.uploads.remove(&ticket);
+            }
+            let _ = self.ext_file_staged::<Consulate>(ticket, None);
+        }
+    }
+
     /// [`molt_core::Command::ConsulateExternal`].
     pub(crate) fn cmd_consulate_external(&mut self, call: &ExternalCall) -> Result<Reply, MoltError> {
         Ok(Reply::ConsulateExternal { result: Box::new(self.external(call)) })
@@ -158,6 +181,11 @@ impl State {
         let now = self.presence_now();
         // first: a stranger learns nothing of how this instance stands
         let caller = self.caller(call)?;
+        match call.ask {
+            ExternalAsk::FileEnd { ticket } => return self.external_file_end(&caller, ticket, false),
+            ExternalAsk::FileKept { ticket } => return self.external_file_end(&caller, ticket, true),
+            _ => {}
+        }
         if !self.consulate_serves(now) {
             let mut e = ExternalError::from(Code::NotSynced);
             if self.seats_meet(now, 1) {
@@ -174,12 +202,13 @@ impl State {
         }
         match self.consulate_mode().value {
             ModeValue::Off => return Err(Code::Paused.into()),
-            ModeValue::Paused if matches!(ask, ExternalAsk::Submit { .. }) => return Err(Code::Paused.into()),
+            ModeValue::Paused if matches!(ask, ExternalAsk::Submit { .. } | ExternalAsk::FileBegin { .. }) => return Err(Code::Paused.into()),
             _ => {}
         }
         if !self.ext_ready_for_client(now) {
             return Err(Code::Busy.into());
         }
+        let again = self.beside.as_ref().is_some_and(|b| b.is_again());
         let (max, at) = (caller.limits.polls_per_min, self.passed_secs());
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
         match ask {
@@ -190,13 +219,17 @@ impl State {
                 admit(&mut calls.submissions, caller.key.id(), max.max(caller.limits.per_min), at)?;
             }
             ExternalAsk::Confirm { .. } => admit(&mut calls.confirms, caller.key.id(), max, at)?,
+            ExternalAsk::File { .. } if again => {}
+            ExternalAsk::FileBegin { .. } | ExternalAsk::File { .. } => admit(&mut calls.files, caller.key.id(), max, at)?,
             _ => admit(&mut calls.polls, caller.key.id(), max, at)?,
         }
         let answer = match ask {
-            ExternalAsk::Check => Err(Code::BadRequest.into()),
-            ExternalAsk::Submit { idempotency_key, text, json, about } => {
-                self.external_submit(&caller, idempotency_key, (text.clone(), json.clone()), about.as_ref(), now)
+            ExternalAsk::Check | ExternalAsk::FileEnd { .. } | ExternalAsk::FileKept { .. } => Err(Code::BadRequest.into()),
+            ExternalAsk::Submit { idempotency_key, text, json, about, files } => {
+                self.external_submit(&caller, idempotency_key, (text.clone(), json.clone(), files), about.as_ref(), now)
             }
+            ExternalAsk::FileBegin { size } => self.external_file_begin(&caller, *size),
+            ExternalAsk::File { id, of, sha256 } => self.external_file(&caller, id, *of, sha256, again),
             ExternalAsk::Cancel { id } => self.external_cancel(&caller, id, now),
             ExternalAsk::Status { id } => {
                 let status = self.external_status(&caller, id)?;
@@ -212,6 +245,11 @@ impl State {
                 consulate: if self.consulate_mode().value == ModeValue::Paused { Serving::Paused } else { Serving::Active },
                 text_precheck: self.precheck_report(),
                 bridge_protocols: Vec::new(),
+                files: Some(FilesTaken {
+                    accepted: self.ext_files_unready().is_none(),
+                    max_bytes: u64::from(caller.limits.bytes).min(FILES_BYTES_MAX),
+                    max_files: FILES_MAX,
+                }),
             })),
         }?;
         // a repeat may have met a record still on its way to the disk
@@ -287,6 +325,8 @@ impl State {
         self.ext_put_local(records).map_err(|why| match why {
             ConsulateRefusal::AboutUnknown => Code::NotFound.into(),
             ConsulateRefusal::StoreBehind => Code::NotSynced.into(),
+            ConsulateRefusal::FileMissing => Code::FileMissing.into(),
+            ConsulateRefusal::FilesUnready(_) => Code::FilesUnavailable.into(),
             why => {
                 tracing::warn!(reason = %why, "consulate_call=not_stored");
                 Code::Busy.into()
@@ -304,7 +344,7 @@ impl State {
         &mut self,
         caller: &Caller,
         idem: &ExtText,
-        (text, json): (Option<ExtText>, Option<ExtText>),
+        (text, json, files): (Option<ExtText>, Option<ExtText>, &[ExtFile]),
         about: Option<&ExtText>,
         now: u64,
     ) -> Door<ExternalAnswer> {
@@ -315,12 +355,17 @@ impl State {
         let named = about;
         let about = about.map(|a| id_of(a).map(hex::encode).ok_or(Code::NotFound)).transpose()?;
         // over the key's own size only once it is known to be new
-        let parts = parts(text, json, CONTENT_MAX);
+        let parts = if files.is_empty() { parts(text, json, CONTENT_MAX) } else { parts_beside(text, json, CONTENT_MAX) };
         let (text, json) = parts.map_err(|e| match e {
             Parts::TooLarge => Code::TooLarge.into(),
             Parts::Malformed(why) => ExternalError::malformed(&why),
         })?;
-        let digest = content_digest(text.as_ref(), json.as_ref(), &[]);
+        let whole = whole_bytes(text.as_ref(), json.as_ref(), files);
+        if whole > FILES_BYTES_MAX {
+            return Err(Code::TooLarge.into());
+        }
+        files_ok(files, 0).map_err(|why| ExternalError::malformed(&why))?;
+        let digest = content_digest(text.as_ref(), json.as_ref(), files);
         let o = self.opened()?;
         let same: Vec<(&Hash, &Entry, &Request)> = o
             .shelf
@@ -352,9 +397,7 @@ impl State {
             let (_, e) = self.own(o, caller, parent, true)?;
             Self::to_confirm(e).ok_or_else(|| Self::not_here(o, parent))?;
         }
-        if text.as_ref().map_or(0, |t| t.0.len()) + json.as_ref().map_or(0, |j| j.0.len())
-            > usize::try_from(caller.limits.bytes).unwrap_or(usize::MAX)
-        {
+        if whole > u64::from(caller.limits.bytes) {
             return Err(Code::TooLarge.into());
         }
         let own = || o.shelf.roots().map(|(_, e)| e).filter(|e| caller.owns(e) && !is_message(e));
@@ -379,7 +422,7 @@ impl State {
             salt,
             text,
             json,
-            files: Vec::new(),
+            files: files.to_vec(),
         };
         let mut intake =
             Intake { request: id.clone(), via: self.member(), at: now, epoch: self.consulate_mode().rev, sig: String::new() };
@@ -412,12 +455,14 @@ impl State {
         }
         let roster = self.roster();
         let me = self.member();
-        let elsewhere = marks(e).any(|m| m.stored && m.by != me && roster.contains(&m.by));
+        // only a seat with all of it, its files included, counts
+        let others = marks(e).filter(|m| m.stored && m.by != me && roster.contains(&m.by)).map(|m| &m.by);
+        let holders = others.collect::<BTreeSet<_>>().len() + usize::from(is_held(o, e));
         let received = taken_in(e).min();
         Ok(RequestStatus {
             id: hex::encode(id),
             status,
-            intake: Some(if elsewhere { IntakeState::Replicated } else { IntakeState::Stored }),
+            intake: Some(if holders > 1 { IntakeState::Replicated } else { IntakeState::Stored }),
             received_at: received,
             poll_after_seconds: match status {
                 ExternalStatus::Open => Some(POLL_AFTER_SECS),
@@ -461,6 +506,12 @@ impl State {
         Ok(ExternalAnswer::Request { status, created: false })
     }
 
+    /// The files of a record as the client is told of them.
+    fn told_files(e: &Entry, rec: &ExtRecord) -> Vec<ExtFile> {
+        let named = |f: &ExtFile| ExtFile { name: ExtText(clean_file_name(&f.name.0)), ..f.clone() };
+        rec.attached(&e.group).map(|a| a.files.iter().map(named).collect()).unwrap_or_default()
+    }
+
     /// The bytes of the content record `slot` picks.
     fn stored_parts(&self, o: &Open, e: &Entry, pick: impl Fn(&ExtRecord) -> bool) -> Door<(Option<ExtText>, Option<ExtText>)> {
         let hash = e.records().find(|h| pick(&h.rec)).map(|h| h.hash).ok_or(Code::Busy)?;
@@ -476,14 +527,16 @@ impl State {
     fn external_result(&self, caller: &Caller, id: &ExtText) -> Door<RequestResult> {
         let status = self.external_status(caller, id)?;
         let mut out =
-            RequestResult { status, answer_id: None, text: None, json: None, replaces: Vec::new(), available_until: None };
+            RequestResult { status, answer_id: None, text: None, json: None, files: Vec::new(), replaces: Vec::new(), available_until: None };
         if out.status.status != ExternalStatus::Answered || out.status.expired {
             return Ok(out);
         }
         let o = self.opened()?;
         let (_, e) = self.own(o, caller, id, false)?;
         let version = e.life.version.clone().ok_or(Code::NotSynced)?;
-        let (text, json) = self.stored_parts(o, e, |r| matches!(r, ExtRecord::Content(c) if c.version == version))?;
+        let is_it = |r: &ExtRecord| matches!(r, ExtRecord::Content(c) if c.version == version);
+        let (text, json) = self.stored_parts(o, e, is_it)?;
+        out.files = e.records().find(|h| is_it(&h.rec)).map(|h| Self::told_files(e, &h.rec)).unwrap_or_default();
         let roster = self.roster();
         // one seat alone could name a draft
         let mut said: BTreeMap<&String, usize> = BTreeMap::new();
@@ -555,12 +608,14 @@ impl State {
             about: messages(e).next().and_then(|m| m.about.clone()),
             text,
             json: json.map(|j| JsonPart(j.0)),
+            files: e.records().find(|h| matches!(h.rec, ExtRecord::Message(_))).map(|h| Self::told_files(e, &h.rec)).unwrap_or_default(),
             available_until: self.kept_until(e).unwrap_or_default(),
         })
     }
 
-    fn external_confirm(&mut self, caller: &Caller, id: &ExtText, now: u64) -> Door<ExternalAnswer> {
-        let o = self.opened()?;
+    /// What the client may have now by `id`, an answer's or a message's: its
+    /// root and [`Self::to_confirm`].
+    fn released<'a>(o: &'a Open, caller: &Caller, id: &ExtText) -> Door<(Hash, &'a Entry, String)> {
         // the answer by its own id: another may have taken its place since
         let token = id_of(id).ok_or(Code::NotFound)?;
         let direct = o.shelf.root(&token).filter(|e| caller.owns(e) && is_message(e)).map(|e| (token, e));
@@ -571,6 +626,11 @@ impl State {
         };
         let (root, entry) = direct.or_else(answer).ok_or_else(|| Self::not_here(o, id))?;
         let version = Self::to_confirm(entry).ok_or_else(|| Self::not_here(o, id))?;
+        Ok((root, entry, version))
+    }
+
+    fn external_confirm(&mut self, caller: &Caller, id: &ExtText, now: u64) -> Door<ExternalAnswer> {
+        let (root, entry, version) = Self::released(self.opened()?, caller, id)?;
         if confirmed(entry, &version).is_none() {
             let target = hex::encode(root);
             let rid = self.republic_id();
@@ -590,6 +650,108 @@ impl State {
         Ok(ExternalAnswer::Confirmed { id: id.0.clone() })
     }
 
+    // --- files ---------------------------------------------------------------
+
+    fn external_file_begin(&mut self, caller: &Caller, size: u64) -> Door<ExternalAnswer> {
+        if size == 0 {
+            return Err(ExternalError::malformed("file: empty"));
+        }
+        if size > u64::from(caller.limits.bytes).min(FILES_BYTES_MAX) {
+            return Err(Code::TooLarge.into());
+        }
+        self.end_uploads();
+        let begun = self.ext_file_begin::<Consulate>(caller.key.id(), false, size);
+        let (ticket, blobs) = begun.map_err(|why| ExternalError::from(match why {
+            NotPut::FilesUnready => Code::FilesUnavailable,
+            NotPut::Full("files") => Code::NoRoom,
+            NotPut::NotOpen => Code::NotSynced,
+            _ => Code::Busy,
+        }))?;
+        let alive = Arc::new(());
+        let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
+        calls.uploads.insert(ticket, (caller.key.id().to_string(), Arc::downgrade(&alive)));
+        // without a way for the bytes its room is free again at once
+        self.beside.as_ref().ok_or(Code::Busy)?.put(Beside::Room(blobs, alive));
+        Ok(ExternalAnswer::Room { ticket })
+    }
+
+    /// Needs no word of the others: what is staged reaches nobody until a
+    /// request names it.
+    fn external_file_end(&mut self, caller: &Caller, ticket: u64, kept: bool) -> Door<ExternalAnswer> {
+        if self.consulate_mode().value == ModeValue::Off {
+            return Err(Code::Paused.into());
+        }
+        let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
+        if calls.uploads.get(&ticket).map_or(true, |(key, _)| key != caller.key.id()) {
+            return Err(Code::NotFound.into());
+        }
+        if kept {
+            return self.external_file_kept(ticket);
+        }
+        let Some(Beside::Whole(blob)) = self.beside.as_ref().and_then(|b| b.take()) else { return Err(Code::Busy.into()) };
+        let placed = self.ext_file_place::<Consulate>(ticket, &blob);
+        let beside = self.beside.as_ref().ok_or(Code::Busy)?;
+        match placed {
+            Ok(Placed::At(scope)) => {
+                beside.put(Beside::Place(blob, scope));
+                Ok(ExternalAnswer::Room { ticket })
+            }
+            Ok(Placed::Here(id)) => {
+                // removing it is no work for the actor
+                beside.put(Beside::Whole(blob));
+                self.upload_over(ticket);
+                Ok(ExternalAnswer::Staged { sha256: id.sha256, size: id.size })
+            }
+            Err(why) => {
+                beside.put(Beside::Whole(blob));
+                Err(Self::not_stored(&why))
+            }
+        }
+    }
+
+    fn external_file_kept(&mut self, ticket: u64) -> Door<ExternalAnswer> {
+        let id = self.ext_file_kept::<Consulate>(ticket).map_err(|why| Self::not_stored(&why))?;
+        self.upload_over(ticket);
+        Ok(ExternalAnswer::Staged { sha256: id.sha256, size: id.size })
+    }
+
+    fn upload_over(&mut self, ticket: u64) {
+        if let Some(o) = self.ext.open.as_mut() {
+            o.calls.uploads.remove(&ticket);
+        }
+    }
+
+    fn not_stored(why: &NotPut) -> ExternalError {
+        if matches!(why, NotPut::Full("files")) {
+            return Code::NoRoom.into();
+        }
+        tracing::warn!(reason = ?why, "consulate_file=not_stored");
+        Code::Busy.into()
+    }
+
+    fn external_file(&self, caller: &Caller, id: &ExtText, of: Option<QueueKind>, sha256: &ExtText, again: bool) -> Door<ExternalAnswer> {
+        let o = self.opened()?;
+        let (root, e, version) = Self::released(o, caller, id)?;
+        let kind = if is_message(e) { QueueKind::Message } else { QueueKind::Answer };
+        if of.is_some_and(|of| of != kind) {
+            return Err(Code::NotFound.into());
+        }
+        let rec = e.records().find(|h| match &h.rec {
+            ExtRecord::Content(c) => c.version == version,
+            ExtRecord::Message(_) => true,
+            _ => false,
+        });
+        let rec = rec.ok_or(Code::NotFound)?;
+        let file = Self::told_files(e, &rec.rec).into_iter().find(|f| f.sha256 == sha256.0).ok_or(Code::NotFound)?;
+        if again {
+            return Ok(ExternalAnswer::File(file));
+        }
+        // it was whole here when it was released: the seat fetches it again
+        let at = self.ext_file_at(o, &root, &rec.hash, &file.sha256).ok_or(Code::NotSynced)?;
+        self.beside.as_ref().ok_or(Code::Busy)?.put(Beside::Bytes(at));
+        Ok(ExternalAnswer::File(file))
+    }
+
     /// What this seat tells the client of `id` now, for the members.
     pub(super) fn client_sees(&self, o: &Open, id: &Hash, e: &Entry) -> Option<ExternalAnswer> {
         let status = self.held_status(o, id, e).ok()?;
@@ -600,6 +762,7 @@ impl State {
             answer_id: content.map(|(_, c)| c.version.clone()),
             text: None,
             json: None,
+            files: Vec::new(),
             replaces: Vec::new(),
             available_until: version.and_then(|_| self.kept_until(e)),
         })))

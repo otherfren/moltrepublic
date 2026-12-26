@@ -417,6 +417,10 @@ impl Rules for Consulate {
         &mut st.ext
     }
 
+    fn takes_from(st: &State, group: &str) -> bool {
+        st.consulate_accepts(group, molt_storage::now_secs()).is_some()
+    }
+
     fn facts(st: &State, o: &mut Open, now: u64) -> Facts {
         st.ext_facts(o, now)
     }

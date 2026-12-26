@@ -109,6 +109,10 @@ pub(crate) trait Rules: Sized + 'static {
     fn chain_waits(st: &State, _: &Open<Self>) -> bool {
         st.chain_behind()
     }
+    /// Whether what `group` brought may wait for its record.
+    fn takes_from(_: &State, _group: &str) -> bool {
+        true
+    }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
         false
@@ -576,6 +580,7 @@ impl State {
     pub(crate) fn ext_tick(&mut self, now: u64) {
         #[cfg(test)]
         relay_tests::run_jobs(self);
+        self.end_uploads();
         if !self.ext_beat::<Consulate>(now) {
             return;
         }

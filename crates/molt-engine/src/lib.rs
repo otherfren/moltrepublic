@@ -119,6 +119,7 @@ use std::path::PathBuf;
 
 pub use check::Caller;
 pub use configstore::ConfigStoreHandle;
+pub use consulate::files::{Download, Given, Upload};
 #[doc(hidden)]
 pub use chain::{block_identities, verify_chain, ChainHead};
 #[doc(hidden)]
@@ -217,6 +218,7 @@ pub(crate) struct Envelope {
     pub(crate) by: Option<Admission>,
     /// The only workspace it may run in.
     pub(crate) workspace: Option<WorkspaceId>,
+    pub(crate) beside: Option<consulate::files::Slot>,
 }
 
 /// The key a client showed, and the workspace open then: asked again when its
@@ -240,7 +242,7 @@ pub const KEY_REVOKED: &str = "unauthorized: key revoked";
 impl Envelope {
     /// One of the engine's own.
     pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
-        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None }
+        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, beside: None }
     }
 
     /// The rest of a command that went off the actor, for the workspace it was
@@ -391,9 +393,13 @@ impl WalletHandle {
 
     /// Execute one command and await its reply.
     pub async fn execute(&self, cmd: Command) -> Result<Reply, MoltError> {
+        self.send(cmd, None).await
+    }
+
+    pub(crate) async fn send(&self, cmd: Command, beside: Option<consulate::files::Slot>) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone() })
+            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), beside })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -1042,6 +1048,7 @@ fn spawn_actor(
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
             state.caller = env.caller;
+            state.beside = env.beside;
             let res = if !state.still_admits(env.caller, env.by.as_ref()) {
                 Err(MoltError::Engine(KEY_REVOKED.to_string()))
             } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) {
@@ -1051,6 +1058,7 @@ fn spawn_actor(
             };
             state.note_check_settings();
             state.caller = Caller::Internal;
+            state.beside = None;
             state.note_active_workspace();
             state.publish_mcp_keys();
             state.publish_door();
@@ -2265,6 +2273,8 @@ pub(crate) struct State {
     /// MCP endpoints that listen now.
     pub(crate) mcp_ports: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) door: tokio::sync::watch::Sender<Door>,
+    /// The bytes of the call that runs now.
+    pub(crate) beside: Option<consulate::files::Slot>,
     /// The open republic and the log stamp of its opening: what a shared
     /// support dump may take from the log.
     pub(crate) active_since: (molt_core::WorkspaceId, String),
@@ -2646,6 +2656,7 @@ impl State {
             mcp_keys: SharedMcpKeys::default(),
             mcp_ports: std::sync::Arc::default(),
             door: tokio::sync::watch::Sender::new(Door::default()),
+            beside: None,
             vault_grants: vault::grant::GrantRuntime::default(),
             group_net: None,
             wire_sizes: proposals::WireSizes::default(),

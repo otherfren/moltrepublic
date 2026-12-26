@@ -85,7 +85,7 @@ impl World {
     }
 
     /// `name` gets every file it waits for out of `from` these.
-    fn hand(&mut self, name: &str, from: &[&[u8]]) {
+    pub(super) fn hand(&mut self, name: &str, from: &[&[u8]]) {
         let now = self.st(name).ext_clock();
         for want in self.files(name).wanted() {
             let Some(b) = from.iter().find(|b| file("", b).sha256 == want.id.sha256) else { continue };
@@ -104,7 +104,7 @@ impl World {
         self.mark(name, id, by).map(|m| m.stored)
     }
 
-    fn views(&mut self, name: &str, id: &str) -> Vec<FileView> {
+    pub(super) fn views(&mut self, name: &str, id: &str) -> Vec<FileView> {
         match self.st(name).handle(Command::ConsulateRead { id: id.to_string() }).expect("read") {
             Reply::ConsulateItem(v) => v.row.external.expect("a request").files,
             other => panic!("{other:?}"),
@@ -292,7 +292,8 @@ fn a_full_shelf_refuses_and_evicts_nothing() {
     // a tenth stays free here for what the others take in
     assert_eq!(w.upload("a", false, &bytes(40_001, 2)), Err(NotPut::Full("files")));
     w.upload("a", false, &bytes(40_000, 2)).expect("the rest of the quarter");
-    assert_eq!(w.upload("a", true, b"y"), Err(NotPut::Full("files")), "members pay from the same");
+    w.upload("a", true, &bytes(80_000, 3)).expect("what members attach has its own");
+    assert_eq!(w.upload("a", true, &bytes(20_001, 4)), Err(NotPut::Full("files")));
     w.skip(120);
     assert_eq!(w.views("a", &id)[0].state, FileState::Here);
     w.st("a").session.settings.external_files_bytes = 100;
@@ -589,4 +590,19 @@ fn a_file_that_comes_in_during_a_look_stays() {
     w.run(4);
     assert_eq!(w.stored("a", &id, "b"), Some(true));
     assert_eq!(w.files("b").wanted().len(), 0);
+}
+
+/// Files go off the actor: one that is accepted under the same name before its
+/// turn stays.
+#[test]
+fn a_file_wanted_again_is_not_removed() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    w.submit_files("a", "one", &[("x", b"x"), ("y", b"y")]);
+    let blobs = w.files("a").blobs.clone();
+    let names: Vec<String> = blobs.list().expect("list").into_keys().collect();
+    let leaving = crate::ext_store::files::Leaving::default();
+    leaving.names().extend(names.clone());
+    leaving.stays(&names[1]);
+    leaving.remove(&blobs);
+    assert_eq!(blobs.list().expect("list").into_keys().collect::<Vec<_>>(), names[1..]);
 }

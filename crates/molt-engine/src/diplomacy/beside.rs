@@ -233,7 +233,7 @@ impl State {
         let e = o.shelf.root(&root)?;
         let l = logo(e)?;
         let rec = e.records().find(|h| matches!(h.rec, DipRecord::Logo(_)))?.hash;
-        let mut file = self.ext_file_read(o, &root, &rec, &l.file.sha256)?;
+        let mut file = self.ext_file_at(o, &root, &rec, &l.file.sha256)?.open().ok()?;
         let mut out = Vec::new();
         for i in 0..molt_storage::ext_blobs::blob_pieces(l.file.size) {
             out.extend(file.piece(i).ok()?);

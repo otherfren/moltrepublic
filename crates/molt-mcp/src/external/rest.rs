@@ -5,8 +5,8 @@
 use std::fmt;
 
 use http::Method;
-use molt_core::consulate::client::{ExternalAsk, ExternalError};
-use molt_core::ext_store::ExtText;
+use molt_core::consulate::client::{ExternalAsk, ExternalError, QueueKind};
+use molt_core::ext_store::{ExtFile, ExtText};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
@@ -17,6 +17,7 @@ use super::{Miss, Route};
 pub(super) fn route(method: &Method, path: &str) -> Result<Route, Miss> {
     let parts: Vec<&str> = path.split('/').collect();
     let id = |t: &str| ExtText(t.to_string());
+    let file = |of, r: &str, sha: &str| ExternalAsk::File { id: id(r), of: Some(of), sha256: id(sha) };
     let (allow, route) = match parts.as_slice() {
         ["", "v1", "requests"] => ("POST", Route::Submit),
         ["", "v1", "requests", r, "cancel"] => ("POST", Route::Ask(ExternalAsk::Cancel { id: id(r) })),
@@ -25,6 +26,9 @@ pub(super) fn route(method: &Method, path: &str) -> Result<Route, Miss> {
         ["", "v1", "queue"] => ("GET", Route::Ask(ExternalAsk::Queue)),
         ["", "v1", "queue", r, "confirm"] => ("POST", Route::Ask(ExternalAsk::Confirm { id: id(r) })),
         ["", "v1", "messages", r] => ("GET", Route::Ask(ExternalAsk::Message { id: id(r) })),
+        ["", "v1", "files"] => ("POST", Route::Upload),
+        ["", "v1", "answers", r, "files", sha] => ("GET", Route::Download(file(QueueKind::Answer, r, sha))),
+        ["", "v1", "messages", r, "files", sha] => ("GET", Route::Download(file(QueueKind::Message, r, sha))),
         ["", "v1", "capabilities"] => ("GET", Route::Ask(ExternalAsk::Capabilities)),
         _ => return Err(Miss::Path),
     };
@@ -44,17 +48,26 @@ struct Submission<'a> {
     json: Option<&'a RawValue>,
     #[serde(default)]
     about: Option<ExtText>,
+    #[serde(default)]
+    files: Option<Vec<ExtFile>>,
 }
 
 /// Reads a submission.
 pub(super) fn submission(bytes: &[u8]) -> Result<ExternalAsk, ExternalError> {
-    let fields = [("idempotency_key", Takes::Text), ("text", Takes::MaybeText), ("json", Takes::Any), ("about", Takes::MaybeText)];
+    let fields = [
+        ("idempotency_key", Takes::Text),
+        ("text", Takes::MaybeText),
+        ("json", Takes::Any),
+        ("about", Takes::MaybeText),
+        ("files", Takes::Files),
+    ];
     let s: Submission = read(bytes, &fields)?;
     Ok(ExternalAsk::Submit {
         idempotency_key: s.idempotency_key,
         text: s.text,
         json: s.json.map(|j| ExtText(j.get().to_string())),
         about: s.about,
+        files: s.files.unwrap_or_default(),
     })
 }
 
@@ -64,6 +77,7 @@ pub(super) enum Takes {
     Text,
     MaybeText,
     Any,
+    Files,
 }
 
 type Fields = [(&'static str, Takes)];
@@ -94,6 +108,13 @@ fn why(bytes: &[u8], fields: &Fields, e: &serde_json::Error) -> String {
         };
         if given.iter().take(i).any(|(before, _)| before == name) {
             return format!("field given twice: {known}");
+        }
+        if *takes == Takes::Files {
+            if serde_json::from_str::<Option<Vec<ExtFile>>>(value).is_ok() {
+                continue;
+            }
+            let list = value.starts_with('[');
+            return format!("{known}: {}", if list { "each with name, mime, size and sha256" } else { "must be a list" });
         }
         let fits = value.starts_with('"') || *takes == Takes::Any || (*takes == Takes::MaybeText && *value == "null");
         if !fits {

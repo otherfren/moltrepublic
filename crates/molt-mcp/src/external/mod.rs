@@ -3,7 +3,7 @@
 //! The external listener (`docs_archive/consulate/consulate.md`): REST and MCP for clients
 //! that are no members, on localhost and a port of its own. Nothing here
 //! reaches a member tool; the one command it sends is
-//! [`Command::ConsulateExternal`].
+//! [`molt_core::Command::ConsulateExternal`].
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -24,17 +24,18 @@ use molt_core::consulate::client::{
     door_addr, Door, ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError,
 };
 use molt_core::consulate::KeyText;
-use molt_core::{Command, Reply};
-use molt_engine::WalletHandle;
+use molt_engine::{Given, WalletHandle};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::log_throttle::LogThrottle;
-use conns::{Conn, Conns, Socket};
+use conns::{Conn, Conns, Pace, Socket};
 
 mod conns;
+mod files;
 mod rest;
 #[cfg(test)]
 mod tests;
@@ -45,11 +46,20 @@ const CALLS_PER_KEY: usize = 4;
 const HEADERS_MAX: usize = 16 * 1024;
 /// A body on the wire: 64 KiB of content, escaped.
 const BODY_MAX: usize = 512 * 1024;
+/// The same at the MCP door, where a small file comes as base64.
+const MCP_BODY_MAX: usize = BODY_MAX + tools::FILE_MAX.div_ceil(3) * 4;
+/// Bodies of calls that keep this side waiting: with the files they leave a
+/// quarter of the connections to calls that come whole.
+const SLOW_BODIES: usize = 8;
+const SLOW_BODIES_PER_KEY: usize = 2;
+/// Files and slow bodies of a key together: one of its connections stays for a
+/// short call.
+const LONG_PER_KEY: usize = conns::CONNECTIONS_PER_KEY - 1;
 /// A header value longer than this holds no key.
 const KEY_MAX: usize = 256;
 
 type Body = BoxBody<Bytes, Infallible>;
-type Answered = Result<ExternalAnswer, ExternalError>;
+type Answered = Result<Given, ExternalError>;
 /// The engine as a client reaches it.
 type Ask = Arc<dyn Fn(ExternalCall) -> Pin<Box<dyn Future<Output = Answered> + Send>> + Send + Sync>;
 
@@ -66,6 +76,8 @@ struct Times {
     life: Duration,
     /// What its last answer then gets.
     drain: Duration,
+    /// A file moves at least so many bytes a second, `body` aside.
+    slowest: u64,
     /// A port that did not open is tried again after this.
     retry: Duration,
 }
@@ -77,6 +89,7 @@ const TIMES: Times = Times {
     body: Duration::from_secs(30),
     life: Duration::from_secs(300),
     drain: Duration::from_secs(40),
+    slowest: 32 * 1024,
     retry: Duration::from_secs(5),
 };
 
@@ -90,12 +103,7 @@ pub async fn serve_external(handle: WalletHandle) {
 fn engine(handle: WalletHandle) -> Ask {
     Arc::new(move |call| {
         let handle = handle.clone();
-        Box::pin(async move {
-            match handle.execute(Command::ConsulateExternal(call)).await {
-                Ok(Reply::ConsulateExternal { result }) => *result,
-                _ => Err(Code::Busy.into()),
-            }
-        })
+        Box::pin(async move { handle.consulate_call(call).await })
     })
 }
 
@@ -251,6 +259,9 @@ impl Acceptor {
             scope,
             ask,
             calls: Arc::default(),
+            files: Arc::default(),
+            long: Arc::default(),
+            slow: Arc::default(),
             throttle: Arc::new(LogThrottle::default()),
             times,
         };
@@ -282,24 +293,28 @@ impl Acceptor {
     }
 }
 
-/// Calls under way, per key id.
+/// Calls or files under way, per key id.
 #[derive(Default)]
 struct Calls(Mutex<HashMap<String, usize>>);
 
 struct Slot {
     calls: Arc<Calls>,
     key: String,
+    /// Its place among [`LONG_PER_KEY`].
+    _long: Option<Box<Slot>>,
 }
 
 impl Calls {
-    fn take(self: &Arc<Self>, key: &str) -> Option<Slot> {
+    /// `None`: all keys together have `most` of them, or `key` as many as `each`
+    /// gives it beside so many.
+    fn take(self: &Arc<Self>, key: &str, each: impl Fn(usize) -> usize, most: usize) -> Option<Slot> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let n = all.entry(key.to_string()).or_default();
-        if *n >= CALLS_PER_KEY {
+        let taken = all.values().sum();
+        if taken >= most || all.get(key).is_some_and(|n| *n >= each(taken)) {
             return None;
         }
-        *n += 1;
-        Some(Slot { calls: self.clone(), key: key.to_string() })
+        *all.entry(key.to_string()).or_default() += 1;
+        Some(Slot { calls: self.clone(), key: key.to_string(), _long: None })
     }
 }
 
@@ -319,6 +334,9 @@ impl Drop for Slot {
 enum Route {
     Submit,
     Ask(ExternalAsk),
+    Upload,
+    /// An [`ExternalAsk::File`].
+    Download(ExternalAsk),
     Mcp,
 }
 
@@ -331,6 +349,10 @@ struct Face {
     scope: u64,
     ask: Ask,
     calls: Arc<Calls>,
+    files: Arc<Calls>,
+    /// See [`SLOW_BODIES`].
+    slow: Arc<Calls>,
+    long: Arc<Calls>,
     throttle: Arc<LogThrottle>,
     times: Times,
 }
@@ -351,15 +373,27 @@ impl Face {
         tokio::select! {
             _ = conn.as_mut() => return,
             () = place.strange() => return,
+            () = place.overdue() => return,
             () = tokio::time::sleep(times.life) => {}
         }
         conn.as_mut().graceful_shutdown();
-        let _ = tokio::time::timeout(times.drain, conn).await;
+        loop {
+            tokio::select! {
+                _ = conn.as_mut() => return,
+                () = place.overdue() => return,
+                () = tokio::time::sleep(times.drain) => {}
+            }
+            // a file has its own time
+            if !place.carries() {
+                return;
+            }
+        }
     }
 
     async fn answer(&self, req: Request<Incoming>, conn: &Conn) -> Response<Body> {
         let mut r = self.admit(req, conn).await.unwrap_or_else(|e| refusal(&e));
-        if !conn.answered() {
+        // one that brought or took a file takes no more requests
+        if !conn.answered() || conn.carries() {
             r.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
         }
         r
@@ -395,23 +429,70 @@ impl Face {
         if !conn.good(&id) {
             return Err(Code::Busy.into());
         }
-        let _slot = self.calls.take(&id).ok_or(Code::Busy)?;
+        // no other call is as long as a file over MCP may be
+        let long = matches!(route, Route::Mcp) && body.size_hint().lower() > len64(BODY_MAX);
+        let slot = match route {
+            Route::Upload | Route::Download(_) => self.file_slot(&id),
+            _ if long => self.file_slot(&id),
+            _ => self.calls.take(&id, |_| CALLS_PER_KEY, usize::MAX).ok_or(Code::Busy.into()),
+        }?;
         if head.uri.query().is_some() {
             return Err(ExternalError::malformed("no query here"));
         }
         let ask = match route {
-            Route::Ask(ask) if body.is_end_stream() => ask,
-            Route::Ask(_) => return Err(ExternalError::malformed("no body here")),
-            Route::Submit => rest::submission(&self.read(&head, body).await?)?,
+            Route::Ask(ask) | Route::Download(ask) if body.is_end_stream() => ask,
+            Route::Ask(_) | Route::Download(_) => return Err(ExternalError::malformed("no body here")),
+            Route::Submit => rest::submission(&self.read(&head, body, &id).await?)?,
+            Route::Upload => return files::take(self, &key, &head, body, conn, slot).await,
             Route::Mcp => {
-                let bytes = self.read(&head, body).await?;
                 let Some(mcp) = self.mcp.as_ref() else { return Err(Code::NotFound.into()) };
-                return Ok(tools::answer(mcp, head, bytes, key).await);
+                let time = files::at_most(&self.times, len64(tools::FILE_MAX));
+                // the refusal of a slow one still has to leave
+                let spare = time + self.times.body;
+                let (bytes, on) = if long {
+                    json_only(&head)?;
+                    if body.size_hint().lower() > len64(MCP_BODY_MAX) {
+                        return Err(Code::TooLarge.into());
+                    }
+                    let pace = Pace::new(&self.times);
+                    let on = conn.carry(pace, spare, slot);
+                    let bytes = files::read(body, MCP_BODY_MAX, pace).await?;
+                    if !tools::moves_a_file(&bytes) {
+                        return Err(Code::TooLarge.into());
+                    }
+                    (bytes, Some(on))
+                } else {
+                    let bytes = self.read(&head, body, &id).await?;
+                    let mut on = None;
+                    if tools::moves_a_file(&bytes) {
+                        on = Some(conn.carry(Pace::new(&self.times), spare, self.file_slot(&id)?));
+                        drop(slot);
+                    }
+                    (bytes, on)
+                };
+                let until = on.is_some().then(|| Instant::now() + time);
+                return Ok(tools::answer(mcp, head, bytes, key, until).await);
             }
         };
-        let answer = self.call(&key, ask).await?;
+        let answer = match self.given(&key, ask).await? {
+            Given::Answer(answer) => answer,
+            Given::Download(from) => return Ok(files::give(&self.times, from, conn, slot)),
+            Given::Upload(_) => return Err(Code::Busy.into()),
+        };
         let created = matches!(answer, ExternalAnswer::Request { created: true, .. });
         Ok(reply(if created { StatusCode::CREATED } else { StatusCode::OK }, &answer.body()))
+    }
+
+    fn file_slot(&self, key: &str) -> Result<Slot, ExternalError> {
+        let each = |taken| if taken >= files::FILES_MANY { files::FILES_THEN } else { files::FILES_PER_KEY };
+        self.long_slot(&self.files, key, each, files::FILES_AT_ONCE)
+    }
+
+    fn long_slot(&self, of: &Arc<Calls>, key: &str, each: impl Fn(usize) -> usize, most: usize) -> Result<Slot, ExternalError> {
+        let long = self.long.take(key, |_| LONG_PER_KEY, usize::MAX).ok_or(Code::Busy)?;
+        let mut slot = of.take(key, each, most).ok_or(Code::Busy)?;
+        slot._long = Some(Box::new(long));
+        Ok(slot)
     }
 
     fn route(&self, head: &Parts) -> Result<Route, Miss> {
@@ -422,20 +503,34 @@ impl Face {
         if self.rest { rest::route(&head.method, path) } else { Err(Miss::Path) }
     }
 
-    async fn call(&self, key: &KeyText, ask: ExternalAsk) -> Answered {
+    /// A call without bytes beside it.
+    async fn call(&self, key: &KeyText, ask: ExternalAsk) -> Result<ExternalAnswer, ExternalError> {
+        match self.given(key, ask).await? {
+            Given::Answer(answer) => Ok(answer),
+            _ => Err(Code::Busy.into()),
+        }
+    }
+
+    async fn given(&self, key: &KeyText, ask: ExternalAsk) -> Answered {
         (self.ask)(ExternalCall { key: key.clone(), ask, scope: Some(self.scope) }).await
     }
 
-    /// A whole JSON body, bounded in size and time.
-    async fn read(&self, head: &Parts, body: Incoming) -> Result<Bytes, ExternalError> {
-        let kind = head.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        if !kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json") {
-            return Err(ExternalError::malformed("Content-Type: application/json"));
-        }
-        if body.size_hint().lower() > u64::try_from(BODY_MAX).unwrap_or(u64::MAX) {
+    /// A whole JSON body of the key `id`, bounded in size and time.
+    async fn read(&self, head: &Parts, body: Incoming, id: &str) -> Result<Bytes, ExternalError> {
+        json_only(head)?;
+        if body.size_hint().lower() > len64(BODY_MAX) {
             return Err(Code::TooLarge.into());
         }
-        match tokio::time::timeout(self.times.body, Limited::new(body, BODY_MAX).collect()).await {
+        let all = tokio::time::timeout(self.times.body, Limited::new(body, BODY_MAX).collect());
+        tokio::pin!(all);
+        let all = match tokio::time::timeout(self.times.quiet, all.as_mut()).await {
+            Ok(all) => all,
+            Err(_) => {
+                let _slot = self.long_slot(&self.slow, id, |_| SLOW_BODIES_PER_KEY, SLOW_BODIES)?;
+                all.await
+            }
+        };
+        match all {
             Ok(Ok(all)) => Ok(all.to_bytes()),
             Ok(Err(e)) if e.is::<LengthLimitError>() => Err(Code::TooLarge.into()),
             _ => Err(ExternalError::malformed("incomplete body")),
@@ -448,6 +543,16 @@ impl Face {
             tracing::warn!(count = d.count, window_s = d.window_s, "consulate_refused={what}");
         }
     }
+}
+
+fn json_only(head: &Parts) -> Result<(), ExternalError> {
+    let kind = head.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let json = kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json");
+    if json { Ok(()) } else { Err(ExternalError::malformed("Content-Type: application/json")) }
+}
+
+fn len64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 enum Miss {

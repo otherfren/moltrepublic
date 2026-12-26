@@ -21,7 +21,7 @@ fn x(t: &str) -> ExtText {
 }
 
 fn submission(idem: &str, text: &str) -> ExternalAsk {
-    ExternalAsk::Submit { idempotency_key: x(idem), text: Some(x(text)), json: None, about: None }
+    ExternalAsk::Submit { idempotency_key: x(idem), text: Some(x(text)), json: None, about: None, files: Vec::new() }
 }
 
 fn refusal(r: Result<Reply, molt_core::MoltError>) -> String {
@@ -54,6 +54,8 @@ impl World {
     }
 
     fn call_as(&mut self, key: &ConsulateKey, name: &str, ask: ExternalAsk) -> Door {
+        let rt = self._rt.handle().clone();
+        let _guard = rt.enter();
         let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask, scope: None };
         match self.st(name).cmd_consulate_external(&call).expect("a reply") {
             Reply::ConsulateExternal { result } => *result,
@@ -271,7 +273,7 @@ fn unknown_and_foreign_read_alike() {
             ExternalAsk::Cancel { id: id() },
             ExternalAsk::Message { id: id() },
             ExternalAsk::Confirm { id: id() },
-            ExternalAsk::Submit { idempotency_key: x("n"), text: Some(x("t")), json: None, about: Some(id()) },
+            ExternalAsk::Submit { idempotency_key: x("n"), text: Some(x("t")), json: None, about: Some(id()), files: Vec::new() },
         ]
     };
     let unknown: Vec<Door> = asks(&gone).into_iter().map(|a| w.call_as(&other, "a", a)).collect();
@@ -400,6 +402,7 @@ fn a_malformed_request_is_refused() {
         text: text.map(x),
         json: json.map(x),
         about: None,
+        files: Vec::new(),
     };
     for bad in [
         ask("", Some("t"), None),
@@ -1131,7 +1134,7 @@ fn a_reply_names_its_message() {
     w.commit(send(&w, &note));
     w.heads(&ABC);
     w.run(1);
-    let reply = |about: &str| ExternalAsk::Submit { idempotency_key: x("re"), text: Some(x("t")), json: None, about: Some(x(about)) };
+    let reply = |about: &str| ExternalAsk::Submit { idempotency_key: x("re"), text: Some(x("t")), json: None, about: Some(x(about)), files: Vec::new() };
     let (s, created) = w.request_call("b", reply(&note));
     assert!(created);
     assert_eq!(code(w.call("b", submission("re", "t"))), Code::Conflict, "the reference is part of it");
@@ -1401,6 +1404,7 @@ fn a_json_null_is_nothing_sent() {
         text: text.map(x),
         json: Some(x(" null ")),
         about: None,
+        files: Vec::new(),
     };
     let refused = w.call("a", ask(None)).expect_err("nothing sent");
     assert_eq!((refused.code, refused.message.as_str()), (Code::BadRequest, "text or json is required"));
@@ -1432,11 +1436,12 @@ fn a_client_can_only_reply_to_a_released_message() {
         text: Some(x("reply")),
         json: None,
         about: Some(x(&note)),
+        files: Vec::new(),
     };
     let other = ConsulateKey::draw().expect("random");
     w.commit(key_set(&other));
     w.heads(&ABC);
-    let to = |id: &str| ExternalAsk::Submit { idempotency_key: x("re"), text: Some(x("reply")), json: None, about: Some(x(id)) };
+    let to = |id: &str| ExternalAsk::Submit { idempotency_key: x("re"), text: Some(x("reply")), json: None, about: Some(x(id)), files: Vec::new() };
     let draft = w.call("a", reply());
     assert_eq!(code(draft.clone()), Code::NotFound);
     assert_eq!(draft, w.call("a", to(&"77".repeat(32))));
@@ -1456,7 +1461,7 @@ fn a_client_can_only_reply_to_a_released_message() {
     assert!(w.life("a", &note).is_none(), "the message is deleted");
     let (again, new) = w.request_call("a", reply());
     assert_eq!((again.id, new), (first.id, false), "a repeat keeps its answer");
-    assert_eq!(code(w.call("a", ExternalAsk::Submit { idempotency_key: x("re2"), text: Some(x("reply")), json: None, about: Some(x(&note)) })), Code::NotFound);
+    assert_eq!(code(w.call("a", ExternalAsk::Submit { idempotency_key: x("re2"), text: Some(x("reply")), json: None, about: Some(x(&note)), files: Vec::new() })), Code::NotFound);
 }
 
 /// What a client is told is done is on the disk, also when the record came
@@ -1554,3 +1559,4 @@ fn an_answer_is_not_read_from_a_displaced_head_between_beats() {
 }
 
 mod bounds;
+mod door_files;
