@@ -118,6 +118,11 @@ pub(crate) trait Rules: Sized + 'static {
     fn hands_on(_: &State, _: &Open<Self>, _root: &Hash) -> Option<u64> {
         Some(0)
     }
+    /// The roots a seat on v0.2.1 drops as long as it lacks these, which it
+    /// cannot read.
+    fn dropped_without(_: &State, _: &Open<Self>, _later: &BTreeSet<Hash>) -> Vec<Hash> {
+        Vec::new()
+    }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
         false
@@ -1071,10 +1076,11 @@ impl State {
     /// The roots summaries leave out while a seat cannot read them, or it asks
     /// for them for ever: those the others had a day to hear of.
     fn ext_left_out<B: Rules>(&self, o: &Open<B>) -> BTreeSet<Hash> {
-        let old = o.shelf.later_before(self.presence_now().saturating_sub(LATER_SECS));
+        let mut old = o.shelf.later_before(self.presence_now().saturating_sub(LATER_SECS));
         if old.is_empty() || self.ext_files_unready().is_none() {
             return BTreeSet::new();
         }
+        old.extend(B::dropped_without(self, o, &old));
         old
     }
 

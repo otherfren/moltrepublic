@@ -91,6 +91,10 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     fn is_later(&self) -> bool {
         false
     }
+    /// The root without which v0.2.1 drops this one.
+    fn rests_on(_: &Self::Index, _root: &Hash) -> Option<Hash> {
+        None
+    }
     /// Where its room comes from when `payer` pays.
     fn room(&self, _payer: &str) -> Room {
         Room::All
@@ -249,14 +253,20 @@ pub(crate) struct Step {
     put: Files,
     gone: BTreeSet<Hash>,
     meta: Vec<u8>,
-    roots: Vec<Arc<SavedPart>>,
+    /// With whether it lies in the later part.
+    roots: Vec<(Arc<SavedPart>, bool)>,
     tombs: Arc<Vec<u8>>,
 }
 
 impl Step {
+    /// One that lies in the later part for another's sake lies in both.
+    fn of(&self, later: bool) -> impl Iterator<Item = &SavedPart> {
+        self.roots.iter().filter(move |(r, in_later)| if later { *in_later } else { !r.later }).map(|(r, _)| &**r)
+    }
+
     fn list(&self, later: bool) -> Vec<u8> {
         let mut out = vec![b'['];
-        for (i, r) in self.roots.iter().filter(|r| r.later == later).enumerate() {
+        for (i, r) in self.of(later).enumerate() {
             if i > 0 {
                 out.push(b',');
             }
@@ -267,7 +277,7 @@ impl Step {
     }
 
     fn files(&self, later: bool) -> BTreeSet<String> {
-        self.roots.iter().filter(|r| r.later == later).flat_map(|r| &r.files).map(hex::encode).collect()
+        self.of(later).flat_map(|r| &r.files).map(hex::encode).collect()
     }
 
     /// The change of the files.
@@ -280,7 +290,7 @@ impl Step {
         body.extend_from_slice(b",\"tombs\":");
         body.extend_from_slice(&self.tombs);
         body.push(b'}');
-        let later = if self.roots.iter().any(|r| r.later) {
+        let later = if self.roots.iter().any(|(_, later)| *later) {
             let body = [format!("{{\"v\":{BODY_V},\"roots\":").as_bytes(), &self.list(true), b"}"].concat();
             ExtIndex { records: self.files(true), body }
         } else {
@@ -539,7 +549,7 @@ where
                 continue;
             }
             // v0.2.1 may have begun one anew that lies in the later part
-            s.dirty |= s.roots.contains_key(&id);
+            s.dirty |= s.roots.get(&id).is_some_and(RootEntry::is_later);
             if !s.roots.contains_key(&id) {
                 let base = Load { roots: 1, disk: 0, index: root.reserve };
                 s.pay(&root.owner, &root.group, base);
@@ -1040,7 +1050,13 @@ where
                 let later = r.is_later();
                 r.saved = Some(Arc::new(SavedPart { json: json(&root)?, later, files }));
             }
-            roots.extend(r.saved.clone());
+        }
+        for (id, r) in &self.roots {
+            let Some(part) = r.saved.clone() else { continue };
+            // v0.2.1 needs to see it, and may drop it
+            let on = || R::rests_on(&self.index, id).and_then(|on| self.roots.get(&on)?.saved.as_ref());
+            let later = part.later || part.files.is_empty() && on().is_some_and(|p| p.later);
+            roots.push((part, later));
         }
         let tombs = match self.saved_tombs.clone() {
             Some(t) => t,

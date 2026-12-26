@@ -72,7 +72,7 @@ its unique id. It never sees the republic's id, members, threshold or charter.
 ### 1.8 Logo and external description
 
 Name and description for partners are decided by consensus. The charter text
-stays internal. A profile with `logo` shows the DAO's image (PNG, JPEG or WebP, 200 KB); the window does not show a partner's yet.
+stays internal. A profile with `logo` shows the DAO's image (PNG, JPEG or WebP, 200 KB) once no seat is on v0.2.1 any more; the window does not show a partner's yet.
 
 ### 1.9 One-sided termination
 
@@ -443,7 +443,7 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 
 | Tool | Effect |
 |---|---|
-| `diplomacy_contacts` | contacts with the last message and the unread ones of each, drafts, key, shares, switch, limits, what this seat waits for |
+| `diplomacy_contacts` | contacts with the last message and the unread ones of each, drafts, key, shares, switch, limits, what this seat waits for, the seats that keep the logo off the card |
 | `diplomacy_link_create`, `diplomacy_link_import` | invitation links |
 | `diplomacy_contact_propose` | new contact; a contact's new key, name or relays. Without `relays` it names all common ones, so a new name alone passes the contact's own |
 | `diplomacy_list`, `diplomacy_read` | inbox, outbox, history; one message |

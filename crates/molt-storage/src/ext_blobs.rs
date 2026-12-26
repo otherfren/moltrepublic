@@ -259,7 +259,7 @@ impl ExtBlobs {
     ///
     /// # Errors
     /// It is still there.
-    pub fn remove_part(&self, name: &str) -> io::Result<()> {
+    fn remove_part(&self, name: &str) -> io::Result<()> {
         self.remove_at(name, &[self.part(name)])
     }
 
@@ -533,6 +533,14 @@ impl BlobPart {
             hash.update(Zeroizing::new(self.read(i)?).as_slice());
         }
         Ok(hash.finalize().into())
+    }
+
+    /// Removes it. Nobody can begin it anew before it is gone.
+    ///
+    /// # Errors
+    /// It is still there.
+    pub fn discard(self) -> io::Result<()> {
+        self.blobs.remove_part(&self.name)
     }
 
     /// Makes it whole and durable; what does not match its hash is removed.

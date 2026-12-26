@@ -103,7 +103,7 @@ impl FileId {
         Self { group: group.to_string(), ours, sha256: f.sha256.clone(), size: f.size }
     }
 
-    fn scope(group: &str, ours: bool) -> String {
+    pub(super) fn scope(group: &str, ours: bool) -> String {
         format!("{}{group}", if ours { "ours " } else { "theirs " })
     }
 
@@ -527,6 +527,7 @@ impl FileBook {
     /// the seats tell it.
     fn note(&mut self, root: Hash, now: BTreeMap<Hash, Named>, since: u64, wall: u64) {
         let before = self.by_root.remove(&root).unwrap_or_default();
+        let stay: BTreeSet<&FileId> = now.values().flat_map(|n| &n.files).collect();
         for rec in before.iter().filter(|r| !now.contains_key(*r)) {
             let ended = &mut self.ended;
             self.series.retain(|series, (r, _)| {
@@ -539,7 +540,7 @@ impl FileBook {
                 if let Some(f) = self.files.get_mut(&id) {
                     f.recs.remove(rec);
                     // with their records the others let go of it
-                    f.handed &= !f.recs.is_empty();
+                    f.handed &= !f.recs.is_empty() || stay.contains(&id);
                 }
             }
             self.retry = true;
@@ -901,8 +902,8 @@ impl FileBook {
     }
 
     #[cfg(test)]
-    pub(crate) fn __went(&self) -> usize {
-        self.carry.went
+    pub(crate) fn __went(&self) -> &[u64] {
+        &self.carry.went
     }
 
     #[cfg(test)]

@@ -31,6 +31,18 @@ pub(super) fn declare(a: &mut Dao, yes: bool) {
     });
 }
 
+/// Seat `hears` hears of each of the others whether it reads such records.
+fn declare_to(a: &mut Dao, hears: usize, able: &[&str]) {
+    let now = a.d.now;
+    let names: Vec<String> = a.seat().roster();
+    let st = &mut a.d.seats[hears].0;
+    let me = st.member();
+    for (n, at) in names.iter().filter(|n| **n != me).zip(1..) {
+        let caps: Vec<String> = able.contains(&n.as_str()).then(|| EXT_FILES_CAP.to_string()).into_iter().collect();
+        st.cmd_net_mirror_decl(n, true, 0, now + at, caps, 0, "").expect("heard");
+    }
+}
+
 fn can(a: &Dao, seat: usize, p: &Ghost, card: u32, at: u64, names: &[&str]) -> DipRecord {
     let st = &a.d.seats[seat].0;
     let names = names.iter().map(|n| (*n).to_string()).collect();
@@ -236,6 +248,190 @@ fn an_older_build_never_sees_our_message_with_files() {
     assert_eq!(super::message_tests::rows_of(&a, 0, Folder::Outbox).remove(0).state, MessageState::Delivered);
 }
 
+/// Whether each list the first seat sends names `root`.
+fn named(a: &mut Dao, root: &[u8; 32], hours: u64) -> Vec<bool> {
+    a.d.all(|st| drop(st.dip.ext.sent.replace(Vec::new())));
+    let mut n = Vec::new();
+    for _ in 0..hours * 4 {
+        a.d.now += 900;
+        let now = a.d.now;
+        let other = a.d.seats[1].0.member();
+        let st = a.seat();
+        crate::chain::membership_tests::heard(st, &other, now, now);
+        st.dip_tick(now);
+        (0..8).for_each(|_| st.ext_send(now));
+        for f in st.dip.ext.sent.replace(Vec::new()).unwrap_or_default() {
+            if let Ok(molt_net::ext_frames::ExtFrame::Summary(page)) = molt_net::ext_frames::ExtFrame::from_frame(&f) {
+                n.push(page.rows.iter().any(|(id, _)| id == root));
+            }
+        }
+    }
+    n
+}
+
+/// One of `a` with files that the partner has: its card, and the roots of the
+/// statement and the receipt.
+fn delivered(a: &mut Dao, b: &mut Dao) -> (Value, [[u8; 32]; 2]) {
+    let (card, roots) = sent(a);
+    b.hear(a);
+    b.hear_aside(a);
+    lend(b, &some_files());
+    b.pass(200);
+    a.hear(b);
+    let id = card["id"].as_str().expect("id").to_string();
+    assert_eq!(super::message_tests::state(a, &id), molt_core::diplomacy::MessageState::Delivered);
+    (card, roots)
+}
+
+fn sent(a: &mut Dao) -> (Value, [[u8; 32]; 2]) {
+    let card = put_up(a, &some_files());
+    a.decide(card.clone());
+    a.pass(120);
+    let id = card["id"].as_str().expect("id");
+    let ix = a.seat().dip.ext.open.as_ref().expect("open").shelf.index();
+    let root = *ix.own_message(id).expect("signed");
+    let receipt = hash_of(&ix.own(&root).expect("signed").digest);
+    (card, [root, receipt])
+}
+
+/// The part of seat `i`'s store that v0.2.1 reads.
+fn main_part(a: &Dao, i: usize) -> (molt_storage::ext_files::ExtIndex, Value) {
+    let handle = &a.d.seats[i].0.active.as_ref().expect("open").handle;
+    let index = handle.load_ext_blocking(Book::Diplomacy).expect("read").index.expect("written");
+    let body = serde_json::from_slice(&index.body).expect("json");
+    (index, body)
+}
+
+fn at_root<'a>(body: &'a Value, root: &[u8; 32]) -> Option<&'a Value> {
+    body["roots"].as_array().expect("roots").iter().find(|r| r["id"] == json!(hex::encode(root)))
+}
+
+/// Seat `i` was on v0.2.1, which left its part of the store like this.
+fn left_by_v021(a: &mut Dao, i: usize, index: molt_storage::ext_files::ExtIndex, body: &Value) {
+    let st = &mut a.d.seats[i].0;
+    st.dip.ext.open = None;
+    let index = molt_storage::ext_files::ExtIndex { body: serde_json::to_vec(body).expect("json"), records: index.records };
+    st.active.as_ref().expect("open").handle.__apply_ext_as_v021(Book::Diplomacy, index).expect("written");
+}
+
+/// So many newer decisions that the chain names the ones before no more.
+fn forget_messages(a: &mut Dao, card: &Value) {
+    for i in 0..molt_core::diplomacy::MESSAGES_KEPT {
+        let mut c = card.clone();
+        c["id"] = json!(format!("{i:064x}"));
+        a.apply(c);
+    }
+    a.d.all(crate::wallet_run::tests::finalize);
+    let id = card["id"].as_str().expect("id");
+    assert!(a.seat().dip_group().message(id).is_none(), "forgotten");
+}
+
+/// v0.2.1 deletes a statement whose message neither the chain names nor its
+/// store holds, and the receipt with it.
+#[test]
+fn a_delivered_message_outlives_a_time_on_the_older_build() {
+    use molt_core::diplomacy::{Folder, MessageState};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let (card, roots) = delivered(&mut a, &mut b);
+    let id = card["id"].as_str().expect("id").to_string();
+    a.pass(30);
+    let parts: Vec<_> = (0..3).map(|i| main_part(&a, i)).collect();
+    for (_, body) in &parts {
+        assert!(at_root(body, &hash_of(&id)).is_none());
+        // else that build counts it among those the partner lacks
+        assert!(roots.iter().all(|r| at_root(body, r).is_some()));
+    }
+    a.d.all(|st| st.dip.ext.open = None);
+    forget_messages(&mut a, &card);
+    for (i, (index, mut body)) in parts.into_iter().enumerate() {
+        body["roots"].as_array_mut().expect("roots").retain(|r| roots.iter().all(|id| r["id"] != json!(hex::encode(id))));
+        left_by_v021(&mut a, i, index, &body);
+    }
+    a.pass(60);
+    let shown = |a: &Dao, i: usize| super::message_tests::rows_of(a, i, Folder::Outbox).into_iter().find(|r| r.id == id).map(|r| r.state);
+    assert_eq!((0..3).map(|i| shown(&a, i)).collect::<Vec<_>>(), vec![Some(MessageState::Delivered); 3]);
+    a.pass_by(3 * 86_400, 3_600, 2);
+    assert_eq!((0..3).map(|i| shown(&a, i)).collect::<Vec<_>>(), vec![Some(MessageState::Delivered); 3]);
+    assert_eq!(files_whole(&a), [2, 2, 2]);
+}
+
+/// The partner's receipt came while the seat was on v0.2.1.
+#[test]
+fn a_receipt_the_older_build_took_counts() {
+    use molt_core::diplomacy::MessageState;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let (card, [_, receipt]) = sent(&mut a);
+    a.pass(30);
+    let (index, mut body) = main_part(&a, 0);
+    a.d.seats[0].0.dip.ext.open = None;
+    a.d.away = vec![0];
+    b.hear(&mut a);
+    b.hear_aside(&mut a);
+    lend(&mut b, &some_files());
+    b.pass(200);
+    for p in std::mem::take(&mut b.out) {
+        let st = &mut a.d.seats[1].0;
+        let Some(mailbox) = st.dip_mailbox_of(&p.nonce) else { continue };
+        for e in &p.envelopes {
+            st.cmd_net_dip_mail(&mailbox, &molt_core::vault::SecretBytes(e.to_vec()), None).expect("stored");
+        }
+    }
+    a.pass(60);
+    let (_, theirs) = main_part(&a, 1);
+    let with = at_root(&theirs, &receipt).expect("taken").clone();
+    body["roots"].as_array_mut().expect("roots").push(with);
+    left_by_v021(&mut a, 0, index, &body);
+    a.d.away = vec![1, 2];
+    a.pass(30);
+    assert_eq!(super::message_tests::state(&a, card["id"].as_str().expect("id")), MessageState::Delivered);
+}
+
+/// A seat may get the statement and the receipt before the content.
+#[test]
+fn the_copies_follow_the_content_in_whatever_order_it_comes() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let (card, roots) = delivered(&mut a, &mut b);
+    let content = hash_of(card["id"].as_str().expect("id"));
+    let copied = |a: &Dao| {
+        let l = a.d.seats[2].0.active.as_ref().expect("open").handle.load_ext_blocking(Book::Diplomacy).expect("read");
+        let later: Vec<Value> = l.later.iter().map(|i| serde_json::from_slice(&i.body).expect("json")).collect();
+        let main = main_part(a, 2).1;
+        assert!(roots.iter().all(|r| at_root(&main, r).is_some()));
+        [content, roots[0], roots[1]].map(|r| later.iter().any(|body| at_root(body, &r).is_some()))
+    };
+    assert_eq!(copied(&a), [true; 3]);
+    a.d.away = vec![0, 1];
+    a.d.seats[2].0.dip.ext.open.as_mut().expect("open").shelf.discard(&content);
+    a.pass(30);
+    assert_eq!(copied(&a), [false; 3]);
+    a.d.away.clear();
+    a.pass(900);
+    assert_eq!(copied(&a), [true; 3]);
+}
+
+/// A seat on v0.2.1 would drop the statement and be offered it again.
+#[test]
+fn the_statement_of_a_forgotten_message_is_not_offered_to_an_older_seat() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let (card, roots) = delivered(&mut a, &mut b);
+    declare(&mut a, false);
+    assert!(roots.iter().all(|r| named(&mut a, r, 30).iter().all(|n| *n)), "the chain names it");
+    forget_messages(&mut a, &card);
+    for root in &roots {
+        let n = named(&mut a, root, 48);
+        let full = n.iter().filter(|n| **n).count();
+        assert!(n.len() > 100 && full <= 3, "{full} of {}", n.len());
+    }
+}
+
 /// A seat that never reads them asks for all a list names.
 #[test]
 fn old_records_are_named_once_a_day_while_a_seat_cannot_read_them() {
@@ -248,28 +444,9 @@ fn old_records_are_named_once_a_day_while_a_seat_cannot_read_them() {
     a.seat().ext_put::<Diplomacy>(vec![rec]).expect("taken");
     a.pass(60);
     let root = hash_of(&beside_root(&p.peer));
-    let named = |a: &mut Dao, hours: u64| {
-        a.d.all(|st| drop(st.dip.ext.sent.replace(Vec::new())));
-        let mut n = Vec::new();
-        for _ in 0..hours * 4 {
-            a.d.now += 900;
-            let now = a.d.now;
-            let other = a.d.seats[1].0.member();
-            let st = a.seat();
-            crate::chain::membership_tests::heard(st, &other, now, now);
-            st.dip_tick(now);
-            (0..8).for_each(|_| st.ext_send(now));
-            for f in st.dip.ext.sent.replace(Vec::new()).unwrap_or_default() {
-                if let Ok(molt_net::ext_frames::ExtFrame::Summary(page)) = molt_net::ext_frames::ExtFrame::from_frame(&f) {
-                    n.push(page.rows.iter().any(|(id, _)| *id == root));
-                }
-            }
-        }
-        n
-    };
-    assert!(named(&mut a, 30).iter().all(|n| *n), "every seat reads them");
+    assert!(named(&mut a, &root, 30).iter().all(|n| *n), "every seat reads them");
     declare(&mut a, false);
-    let n = named(&mut a, 48);
+    let n = named(&mut a, &root, 48);
     let full = n.iter().filter(|n| **n).count();
     assert!(n.len() > 100 && (1..=3).contains(&full), "{full} of {}", n.len());
 }
@@ -463,9 +640,22 @@ fn picture(edge: u32, format: image::ImageFormat) -> Vec<u8> {
     crate::image_fit::tests::noisy(edge, edge, format)
 }
 
+/// The DAO decides on this image.
+fn vote_image(a: &mut Dao, bytes: &[u8]) {
+    use base64::Engine as _;
+    let id = a.next();
+    let change = molt_core::ChainChange::Applied {
+        proposal_id: id, surface: molt_core::Surface::Organization,
+        payload: json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+    };
+    let signers = a.d.signers();
+    let block = a.d.b.commit(change, &signers);
+    a.d.all(|st| st.receive_block(block.clone()));
+    a.d.all(crate::wallet_run::tests::finalize);
+}
+
 #[test]
 fn a_logo_goes_with_the_card_and_comes_in_checked() {
-    use base64::Engine as _;
     use super::beside::is_logo;
     let rt = runtime();
     let _guard = rt.enter();
@@ -487,15 +677,7 @@ fn a_logo_goes_with_the_card_and_comes_in_checked() {
 
     let (mut a, mut b) = with_files();
     let show = |a: &mut Dao, bytes: &[u8]| {
-        let id = a.next();
-        let change = molt_core::ChainChange::Applied {
-            proposal_id: id, surface: molt_core::Surface::Organization,
-            payload: json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
-        };
-        let signers = a.d.signers();
-        let block = a.d.b.commit(change, &signers);
-        a.d.all(|st| st.receive_block(block.clone()));
-        a.d.all(crate::wallet_run::tests::finalize);
+        vote_image(a, bytes);
         a.pass(600);
     };
     show(&mut a, &wide);
@@ -1027,6 +1209,8 @@ fn a_seat_with_the_logo_renews_it() {
         a.pass(300);
         assert_eq!((0..3).map(|i| logo_card(&a, i, &p)).collect::<Vec<_>>(), vec![Some(c3.digest()); 3], "{holder}");
         assert_eq!(shown(&a.d.seats[holder].0, &p.peer).as_ref(), Some(&good));
+        let went = |i: usize| a.d.seats[i].0.dip.ext.open.as_ref().and_then(|o| o.files.as_ref()).map_or(0, |f| f.__went().len());
+        assert_eq!((0..3).map(went).sum::<usize>(), 1, "the image goes out once");
         assert_eq!(judge(a.seat(), &l2), Verdict::Wait, "that card is over");
     }
 }
@@ -1101,4 +1285,198 @@ fn the_image_of_the_present_card_goes_first() {
     let st = a.seat();
     let free = (0..8).take_while(|_| st.ext_file_begin::<Diplomacy>(&p.peer, false, 100).is_ok()).count();
     assert_eq!(free, 4, "no place is left taken");
+}
+
+const FOUR: [&str; 4] = ["a", "b", "c", "d"];
+
+/// Four seats, two of them sign, and a profile that shows the logo; the
+/// seats `old` are on v0.2.1.
+fn four(old: &[usize]) -> Dao {
+    let mut a = Dao::of(super::drive_tests::Desk::of(&FOUR, 2, &[molt_core::diplomacy::DIPLOMACY_FEATURE]), "Ada");
+    update(&mut a, old);
+    vote_image(&mut a, &picture(64, image::ImageFormat::Png));
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "", "logo": true }));
+    a
+}
+
+/// All seats but `old` are on this build, and every seat knows.
+fn update(a: &mut Dao, old: &[usize]) {
+    let able: Vec<&str> = (0..4).filter(|i| !old.contains(i)).map(|i| FOUR[i]).collect();
+    for i in 0..4 {
+        a.d.seats[i].0.dip.post.beside.v021 = old.contains(&i);
+        declare_to(a, i, &able);
+    }
+}
+
+/// The logos on the cards signed in these hours, the oldest first.
+fn cards_of(a: &mut Dao, hours: u64) -> Vec<Option<String>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut look = |a: &Dao, new: bool| {
+        for (st, _) in &a.d.seats {
+            let o = st.dip.ext.open.as_ref().expect("open");
+            for c in st.dip_own_cards(o) {
+                all.entry((c.card.rev, c.digest.clone())).or_insert((new, c.card.logo.clone()));
+            }
+        }
+    };
+    look(a, false);
+    for _ in 0..hours * 6 {
+        a.pass_by(600, 200, 3);
+        look(a, true);
+    }
+    all.into_values().filter(|(new, _)| *new).map(|(_, l)| l).collect()
+}
+
+fn on_card(a: &Dao) -> Vec<Option<String>> {
+    let of = |st: &State| st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), a.d.now).expect("a card").card.logo;
+    a.d.seats.iter().map(|(st, _)| of(st)).collect()
+}
+
+/// v0.2.1 names no logo: while a seat is on it no card of ours does, or its
+/// seats and ours would each have their own card signed in turn.
+#[test]
+fn a_card_shows_the_logo_once_every_seat_can() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let sha = Some(sha256_hex(&picture(64, image::ImageFormat::Png)));
+    let mut a = four(&[2, 3]);
+    let signed = cards_of(&mut a, 6);
+    assert!(signed.len() <= 1 && signed.iter().all(Option::is_none), "{signed:?}");
+    assert_eq!(a.view().logo_waits.as_deref(), Some("c, d"));
+    assert!(!a.seat().dip_logo_unfit(), "nothing is wrong with it");
+    update(&mut a, &[3]);
+    assert_eq!(cards_of(&mut a, 3), []);
+    update(&mut a, &[]);
+    assert_eq!(cards_of(&mut a, 6), [sha.clone()]);
+    assert_eq!(on_card(&a), vec![sha.clone(); 4]);
+    assert_eq!(a.view().logo_waits, None);
+    // two go back: those that stay sign no other card for the logo's sake
+    update(&mut a, &[2, 3]);
+    let signed = cards_of(&mut a, 12);
+    assert!(signed.len() <= 1, "{signed:?}");
+}
+
+/// Some seats hear of the last update hours before the others.
+#[test]
+fn seats_that_heard_different_things_sign_one_card() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let sha = Some(sha256_hex(&picture(64, image::ImageFormat::Png)));
+    for knows in [vec![0], vec![0, 1], vec![1, 2, 3]] {
+        let mut a = four(&[3]);
+        cards_of(&mut a, 1);
+        a.d.seats[3].0.dip.post.beside.v021 = false;
+        for i in &knows {
+            declare_to(&mut a, *i, &FOUR);
+        }
+        let mut signed = cards_of(&mut a, 4);
+        update(&mut a, &[]);
+        signed.extend(cards_of(&mut a, 4));
+        assert_eq!(signed, std::slice::from_ref(&sha), "{knows:?}");
+        assert_eq!(on_card(&a), vec![sha.clone(); 4], "{knows:?}");
+        // one seat forgot what it heard, as after a restore
+        declare_to(&mut a, 0, &FOUR[..3]);
+        assert_eq!(cards_of(&mut a, 4), [], "{knows:?}");
+    }
+}
+
+/// The vote that takes the logo off holds with a seat on v0.2.1 too.
+#[test]
+fn a_logo_voted_off_leaves_the_card_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = four(&[]);
+    cards_of(&mut a, 2);
+    assert!(on_card(&a).iter().all(Option::is_some));
+    update(&mut a, &[3]);
+    a.decide(json!({ "op": "profile", "rev": 3, "name": "Ada", "desc": "", "logo": false }));
+    assert_eq!(cards_of(&mut a, 6), [None]);
+    assert_eq!(on_card(&a), vec![None; 4]);
+    update(&mut a, &[]);
+    assert_eq!(cards_of(&mut a, 3), []);
+}
+
+/// The disk works on an image while others come: also at its last step.
+#[test]
+fn an_image_that_is_being_kept_is_not_displaced() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    declare(&mut a, true);
+    let (one, two) = (picture(64, image::ImageFormat::Png), picture(48, image::ImageFormat::Png));
+    let c2 = card_with(&p, 2, &sha256_hex(&one), a.d.now + 300 * 86_400);
+    p.mail(a.seat(), &c2, None);
+    a.pass(30);
+    let (say, blob, scope) = being_kept(a.seat(), &p.peer, &one);
+    mail_logo(a.seat(), &p, &two);
+    a.pass(60);
+    assert_eq!((shown(a.seat(), &p.peer), logo_card(&a, 0, &p)), (None, None), "it is not kept yet");
+    blob.keep(&scope).expect("kept");
+    say.send(Ok(())).expect("it waits");
+    a.pass(30);
+    assert_eq!(shown(a.seat(), &p.peer), Some(one));
+}
+
+/// An image of `peer` on its last step to the disk.
+fn being_kept(st: &mut State, peer: &str, image: &[u8]) -> (tokio::sync::oneshot::Sender<std::io::Result<()>>, molt_storage::ext_blobs::StagedBlob, String) {
+    let size = u64::try_from(image.len()).expect("fits");
+    let (ticket, blobs) = st.ext_file_begin::<Diplomacy>(peer, false, size).expect("room");
+    let mut w = blobs.stage(size).expect("stage");
+    w.push(image).expect("push");
+    let blob = w.finish().expect("whole");
+    let Ok(crate::ext_store::files::Placed::At(scope)) = st.ext_file_place::<Diplomacy>(ticket, &blob) else { panic!("not here before") };
+    (st.dip.post.beside.keeping(peer, ticket, image), blob, scope)
+}
+
+/// The partner sends it again only with its next turn, days later.
+#[test]
+fn an_image_the_disk_failed_on_is_tried_again() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let good = picture(64, image::ImageFormat::Png);
+    let size = u64::try_from(good.len()).expect("fits");
+    let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+    for case in ["staging", "keeping", "record", "never", "wrong"] {
+        let mut a = Dao::new("Ada");
+        let p = Ghost::new(&mut a, 1, "P");
+        declare(&mut a, true);
+        let c2 = card_with(&p, 2, &sha256_hex(&good), a.d.now + 300 * 86_400);
+        p.mail(a.seat(), &c2, None);
+        a.pass(30);
+        match case {
+            "staging" | "wrong" => {
+                let (ticket, _) = a.seat().ext_file_begin::<Diplomacy>(&p.peer, false, size).expect("room");
+                let say = a.seat().dip.post.beside.staging(&p.peer, ticket, &good);
+                let e = if case == "wrong" { std::io::ErrorKind::InvalidData.into() } else { full() };
+                assert!(say.send(Err(e)).is_ok());
+            }
+            "keeping" => {
+                let (say, _, _) = being_kept(a.seat(), &p.peer, &good);
+                say.send(Err(full())).expect("it waits");
+            }
+            "record" => {
+                let (say, blob, scope) = being_kept(a.seat(), &p.peer, &good);
+                blob.keep(&scope).expect("kept");
+                declare(&mut a, false);
+                say.send(Ok(())).expect("it waits");
+            }
+            _ => {
+                let blobs = a.seat().ext_file_begin::<Diplomacy>(&p.peer, false, 1).expect("room").1;
+                blobs.__room(Some(0));
+                mail_logo(a.seat(), &p, &good);
+            }
+        }
+        a.pass(20);
+        assert_eq!(shown(a.seat(), &p.peer), None, "{case}: not at once");
+        declare(&mut a, true);
+        if case == "never" {
+            a.pass_by(86_400, 600, 2);
+            let blobs = a.seat().ext_file_begin::<Diplomacy>(&p.peer, false, 1).expect("room").1;
+            blobs.__room(None);
+        }
+        a.pass_by(6 * 3_600, 300, 3);
+        let there = !["never", "wrong"].contains(&case);
+        assert_eq!(shown(a.seat(), &p.peer).is_some(), there, "{case}");
+    }
 }

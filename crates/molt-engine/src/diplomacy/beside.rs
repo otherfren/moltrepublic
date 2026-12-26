@@ -30,7 +30,7 @@ use super::group::Party;
 use super::post::{order, Attempting, Parcel};
 use crate::ext_store::files::{off_actor, BlobAt, FileId, Placed};
 use crate::ext_store::shelf::hash_of;
-use crate::ext_store::Open;
+use crate::ext_store::{NotPut, Open};
 use crate::State;
 
 /// Between two enclosures of pieces, 300 KB each: an eighth of what a partner
@@ -89,6 +89,20 @@ struct Image {
     bytes: std::sync::Arc<Vec<u8>>,
     sha256: String,
     step: Step,
+    /// The disk or the store failed on it so often.
+    failed: usize,
+    /// It rests until then, on the running clock.
+    after: u64,
+}
+
+/// How long an image rests after each failure; the partner sends it again only
+/// with its next turn.
+const LOGO_RESTS: [u64; 4] = [60, 300, 1_800, 7_200];
+
+impl Image {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self { sha256: sha256(&bytes), bytes: std::sync::Arc::new(bytes), step: Step::Waits, failed: 0, after: 0 }
+    }
 }
 
 /// What the disk does with it, under its ticket.
@@ -124,6 +138,9 @@ pub(super) struct Beside {
     /// How often files had to wait for others.
     #[cfg(test)]
     pub(super) waited: usize,
+    /// This seat signs cards as v0.2.1 does.
+    #[cfg(test)]
+    pub(super) v021: bool,
     /// The rest that is under way.
     small: Vec<(String, Attempting)>,
     /// Our logo as last looked at: its proposal, and its hash if it may be shown.
@@ -152,7 +169,15 @@ impl Beside {
     /// The disk still works on an image of `peer`, under `ticket`.
     pub(super) fn staging(&mut self, peer: &str, ticket: u64, bytes: &[u8]) -> oneshot::Sender<std::io::Result<StagedBlob>> {
         let (say, hear) = oneshot::channel();
-        let image = Image { bytes: std::sync::Arc::new(bytes.to_vec()), sha256: sha256(bytes), step: Step::Staging(ticket, hear) };
+        let image = Image { step: Step::Staging(ticket, hear), ..Image::new(bytes.to_vec()) };
+        self.images.insert(peer.to_string(), image);
+        say
+    }
+
+    /// The same at the last step.
+    pub(super) fn keeping(&mut self, peer: &str, ticket: u64, bytes: &[u8]) -> oneshot::Sender<std::io::Result<()>> {
+        let (say, hear) = oneshot::channel();
+        let image = Image { step: Step::Keeping(ticket, hear), ..Image::new(bytes.to_vec()) };
         self.images.insert(peer.to_string(), image);
         say
     }
@@ -362,6 +387,24 @@ impl State {
             *seen = Some((id, hash));
         }
         seen.as_ref().and_then(|(_, hash)| hash.clone())
+    }
+
+    /// The logo a card names now. v0.2.1 names none: with a seat on it all agree
+    /// on a card without. `out`, the one on the signed card, stays while the
+    /// profile shows it.
+    pub(super) fn dip_card_logo(&self, out: Option<&str>) -> Option<String> {
+        #[cfg(test)]
+        if self.dip.post.beside.v021 {
+            return None;
+        }
+        self.dip_logo_hash().filter(|l| out == Some(l.as_str()) || self.ext_files_unready().is_none())
+    }
+
+    /// The seats whose build keeps the profile's logo off the card.
+    pub(super) fn dip_logo_waits(&self, o: &Open<Diplomacy>, now: u64) -> Option<String> {
+        let logo = self.dip_logo_hash()?;
+        let shown = self.dip_own_card(o, now).is_some_and(|c| c.card.logo.as_ref() == Some(&logo));
+        self.ext_files_unready().filter(|_| !shown)
     }
 
     /// The profile is to show the logo, and no card can: it is over 200 KB, or
@@ -762,8 +805,7 @@ impl State {
     }
 
     fn dip_note_logo(&mut self, c: &Contact, bytes: Vec<u8>) {
-        let image = Image { sha256: sha256(&bytes), bytes: std::sync::Arc::new(bytes), step: Step::Waits };
-        self.dip_sort_logo(&c.peer, image);
+        self.dip_sort_logo(&c.peer, Image::new(bytes));
     }
 
     /// The image the newest card names goes to the disk, another one waits for a
@@ -796,10 +838,14 @@ impl State {
             let card = self.dip.ext.open.as_ref().and_then(|o| self.dip_beside(o, peer).ok()).map(|(_, card)| card);
             let card = card.filter(|c| c.card.logo.as_deref() == Some(i.sha256.as_str()));
             let size = u64::try_from(i.bytes.len()).unwrap_or(u64::MAX);
-            i.step = match i.step {
+            i.step = match std::mem::replace(&mut i.step, Step::Waits) {
                 Step::Waits => {
                     if card.is_none() {
                         self.dip.post.beside.early.entry(peer.to_string()).or_insert(i);
+                        return;
+                    }
+                    if self.dip_running() < i.after {
+                        self.dip.post.beside.images.insert(peer.to_string(), i);
                         return;
                     }
                     let Ok((ticket, blobs)) = self.ext_file_begin::<Diplomacy>(peer, false, size) else {
@@ -824,11 +870,11 @@ impl State {
                         return;
                     }
                     Ok(Ok(blob)) => match self.ext_file_place::<Diplomacy>(ticket, &blob) {
-                        Ok(Placed::Here(_)) => return self.dip_logo_came(peer, card, i.sha256, size),
+                        Ok(Placed::Here(_)) => return self.dip_logo_came(peer, card, i, size),
                         Ok(Placed::At(scope)) => Step::Keeping(ticket, off_actor(move || blob.keep(&scope).map(drop))),
-                        Err(_) => return,
+                        Err(why) => return self.dip_logo_rests(peer, i, &why),
                     },
-                    _ => return drop(self.ext_file_staged::<Diplomacy>(ticket, None)),
+                    failed => return self.dip_logo_failed(peer, i, ticket, failed.ok().and_then(Result::err)),
                 },
                 Step::Keeping(ticket, mut hear) => match hear.try_recv() {
                     Err(oneshot::error::TryRecvError::Empty) => {
@@ -836,40 +882,68 @@ impl State {
                         self.dip.post.beside.images.insert(peer.to_string(), i);
                         return;
                     }
-                    Ok(Ok(())) => {
-                        if self.ext_file_kept::<Diplomacy>(ticket).is_ok() {
-                            self.dip_logo_came(peer, card, i.sha256, size);
-                        }
-                        return;
-                    }
-                    _ => return drop(self.ext_file_staged::<Diplomacy>(ticket, None)),
+                    Ok(Ok(())) => match self.ext_file_kept::<Diplomacy>(ticket) {
+                        Ok(_) => return self.dip_logo_came(peer, card, i, size),
+                        Err(why) => return self.dip_logo_rests(peer, i, &why),
+                    },
+                    failed => return self.dip_logo_failed(peer, i, ticket, failed.ok().and_then(Result::err)),
                 },
             };
             self.dip.post.beside.images.insert(peer.to_string(), i);
         }
     }
 
-    fn dip_logo_came(&mut self, peer: &str, card: Option<Signed>, sha256: String, size: u64) {
-        let Some(card) = card else { return };
-        let file = ExtFile { name: ExtText(LOGO_NAME.into()), mime: ExtText(LOGO_MIME.into()), size, sha256 };
+    /// The disk did not take it. `None`: whoever wrote it is gone.
+    fn dip_logo_failed(&mut self, peer: &str, i: Image, ticket: u64, why: Option<std::io::Error>) {
+        drop(self.ext_file_staged::<Diplomacy>(ticket, None));
+        match why {
+            // no logo, and none the next time
+            Some(e) if e.kind() == std::io::ErrorKind::InvalidData => {}
+            Some(e) => self.dip_logo_rests(peer, i, &e),
+            None => self.dip_logo_rests(peer, i, &"stopped"),
+        }
+    }
+
+    fn dip_logo_rests(&mut self, peer: &str, mut i: Image, why: &dyn std::fmt::Display) {
+        let Some(secs) = LOGO_RESTS.get(i.failed) else {
+            tracing::warn!(%peer, error = %why, "diplomacy_logo=given_up");
+            return;
+        };
+        tracing::debug!(%peer, error = %why, secs, "diplomacy_logo=rests");
+        (i.step, i.failed, i.after) = (Step::Waits, i.failed + 1, self.dip_running().saturating_add(*secs));
+        self.dip.post.beside.images.insert(peer.to_string(), i);
+    }
+
+    fn dip_logo_came(&mut self, peer: &str, card: Option<Signed>, i: Image, size: u64) {
+        let Some(card) = card else {
+            self.dip.post.beside.early.entry(peer.to_string()).or_insert(i);
+            return;
+        };
+        let file = ExtFile { name: ExtText(LOGO_NAME.into()), mime: ExtText(LOGO_MIME.into()), size, sha256: i.sha256.clone() };
         // another seat's record of it is here, and the others may lack the image too
         let e = self.dip.ext.open.as_ref().and_then(|o| o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(peer))));
         let held = e.filter(|e| logo(e).is_some_and(|l| l.card == card.digest && l.file == file));
         let rec = held.and_then(|e| e.records().find(|h| matches!(h.rec, DipRecord::Logo(_)))).map(|h| h.hash);
         match rec {
             Some(rec) => drop(self.with_ext::<Diplomacy, _>(|st, o| st.ext_files_publish(o, &rec))),
-            None => self.dip_put_logo(peer, card.digest, file),
+            None => {
+                if let Err(why) = self.dip_put_logo(peer, card.digest, file) {
+                    self.dip_logo_rests(peer, i, &why);
+                }
+            }
         }
     }
 
-    fn dip_put_logo(&mut self, peer: &str, card: String, file: ExtFile) {
-        let Some(sk) = self.identity_sk.as_ref() else { return };
+    fn dip_put_logo(&mut self, peer: &str, card: String, file: ExtFile) -> Result<(), NotPut> {
+        let sk = self.identity_sk.as_ref().ok_or(NotPut::NotOpen)?;
         let mut r = PartnerLogo { peer: peer.to_string(), card, file, via: self.member(), sig: String::new() };
         r.sig = identity_sign(sk, &r.signed_bytes(&self.republic_id()));
-        match self.ext_put::<Diplomacy>(vec![DipRecord::Logo(r)]) {
+        let put = self.ext_put::<Diplomacy>(vec![DipRecord::Logo(r)]);
+        match &put {
             Ok(()) => tracing::info!(%peer, "diplomacy_logo=stored"),
             Err(why) => tracing::debug!(%peer, %why, "diplomacy_logo=refused"),
         }
+        put
     }
 
     /// A partner's next card names the image that is here: who has it says so, and
@@ -889,7 +963,8 @@ impl State {
             out.push((c.peer.clone(), card.digest, l.file.clone()));
         }
         for (peer, card, file) in out {
-            self.dip_put_logo(&peer, card, file);
+            // the next beat tries again
+            let _ = self.dip_put_logo(&peer, card, file);
         }
     }
 

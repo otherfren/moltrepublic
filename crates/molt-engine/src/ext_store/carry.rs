@@ -121,9 +121,9 @@ pub(super) struct Carry {
     /// Records whose files came by the mailbox and may have to go out from here,
     /// since when.
     owed: BTreeMap<Hash, u64>,
-    /// Whole files that went out unasked.
+    /// The sizes of the files that went out unasked.
     #[cfg(test)]
-    pub(super) went: usize,
+    pub(super) went: Vec<u64>,
 }
 
 impl Carry {
@@ -160,9 +160,16 @@ impl Carry {
     /// Ends the fetch of `id`: it comes another way.
     pub(super) fn leave(&mut self, id: &FileId) {
         let Some(f) = self.running.remove(id) else { return };
-        if let Some(here) = look(&f.seen, |s| s.looked.then(|| std::mem::take(&mut s.here))) {
-            self.known.insert(id.clone(), here);
+        match look(&f.seen, |s| (s.looked.then(|| std::mem::take(&mut s.here)), s.end)) {
+            (Some(here), _) => drop(self.known.insert(id.clone(), here)),
+            (None, Some(End::Failed)) => self.unknown(id),
+            _ => {}
         }
+    }
+
+    /// What was known of the pieces of `id` holds no more.
+    pub(super) fn unknown(&mut self, id: &FileId) {
+        self.known.remove(id);
     }
 
     /// Forgets the pieces of files that are not `missing`.
@@ -318,11 +325,14 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Se
     tokio::task::spawn_blocking(f).await.map_err(std::io::Error::other)?
 }
 
-/// One that fails here is gone from the disk.
+/// One of another content is gone from the disk; after any other fault the next
+/// look tells what is there.
 async fn finish(part: BlobPart, seen: &Shared) -> Result<(), String> {
     let done = blocking(move || part.finish()).await;
-    if done.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidData) {
-        look(seen, |s| s.here.clear());
+    match &done {
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => look(seen, |s| s.here.clear()),
+        Err(_) => look(seen, |s| s.looked = false),
+        Ok(()) => {}
     }
     done.map_err(|e| e.to_string())
 }
@@ -330,12 +340,12 @@ async fn finish(part: BlobPart, seen: &Shared) -> Result<(), String> {
 async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let Job { channel, blobs, want, from, scope, ask } = job;
     let (id, series) = (want.id.clone(), want.series());
-    let (store, name) = (blobs.clone(), want.name.clone());
+    let name = want.name.clone();
     let (sha256, size) = (id.sha256.clone(), id.size);
     let opened = blocking(move || {
         let mut tries = 1;
         let mut part = loop {
-            match store.resume(&name, &sha256, size) {
+            match blobs.resume(&name, &sha256, size) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && tries < RESUMES => tries += 1,
                 done => break done?,
             }
@@ -384,10 +394,9 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
         Ok(_) => finish(part, &over).await,
         Err(_) if enough.load(Ordering::SeqCst) => finish(part, &over).await,
         Err(e) => {
-            drop(part);
             if stale.load(Ordering::SeqCst) {
                 look(&over, |s| s.here.clear());
-                blocking(move || blobs.remove_part(&want.name)).await.map_err(|e| e.to_string())?;
+                blocking(move || part.discard()).await.map_err(|e| e.to_string())?;
             }
             Err(e.to_string())
         }
@@ -477,7 +486,7 @@ impl State {
             if let Some(layout) = Manifest::layout_for(Manifest::piece_count_for(w.id.size)) {
                 #[cfg(test)]
                 {
-                    book.carry.went += 1;
+                    book.carry.went.push(w.id.size);
                 }
                 self.spawn_enqueue_publish(w.job(B::BOOK, molt_net::trickle::whole_series_ranges(layout)));
             }

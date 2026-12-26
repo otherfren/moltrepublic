@@ -37,6 +37,8 @@ struct Seen {
     here: BTreeSet<u32>,
     /// The disk was read: `here` is all there is.
     looked: bool,
+    /// The disk failed at the last step: what was known holds no more.
+    lost: bool,
     /// It is whole, or was another file.
     end: Option<bool>,
 }
@@ -134,7 +136,8 @@ fn land(part: &Mutex<Option<BlobPart>>, seen: &Mutex<Seen>, blobs: &ExtBlobs, w:
         if let Some(all) = part.take() {
             let done = all.finish();
             if done.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::InvalidData) {
-                // the disk: all of it is there, the next one to look finishes it
+                // the disk: the next one to look finds out what is there
+                look(seen, |s| (s.looked, s.lost) = (false, true));
                 return done;
             }
             look(seen, |s| s.end = Some(done.is_ok()));
@@ -182,7 +185,10 @@ impl FileBook {
     pub(super) fn mail_news(&mut self, clock: u64) -> (bool, BTreeSet<Hash>, BTreeSet<Hash>) {
         let mut news = Vec::new();
         for (id, l) in &mut self.mail.files {
-            let (held, end) = look(&l.seen, |s| (s.here.len(), s.end));
+            let (held, end, lost) = look(&l.seen, |s| (s.here.len(), s.end, std::mem::take(&mut s.lost)));
+            if lost {
+                self.carry.unknown(id);
+            }
             let moved = held != l.held;
             if moved {
                 (l.held, l.moved_at) = (held, clock);

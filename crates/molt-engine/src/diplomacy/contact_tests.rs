@@ -1169,11 +1169,8 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     a[0].execute(Command::DiplomacyProfile { name: "Ada".into(), desc: String::new(), logo: Some(true) }).await.expect("put up");
     common::approve_op(&a[1], "profile").await;
 
-    let went = |s: &'static str| on(s, |st| st.dip.ext.open.as_ref().and_then(|o| o.files.as_ref()).map_or(0, |f| f.__went()));
-    let mut before = 0;
-    for s in &BEN {
-        before += went(s).await;
-    }
+    let went = |s: &'static str| on(s, |st| st.dip.ext.open.as_ref().and_then(|o| o.files.as_ref()).map_or_else(Vec::new, |f| f.__went().to_vec()));
+    let logo_size = u64::try_from(good.len()).expect("fits");
     // the first takes over a minute; more follow until one seat has two to send
     let of = |seed: u8, n: usize| -> Vec<u8> { (0..n).map(|i| i.to_le_bytes()[usize::from(i % 3 == 0)] ^ seed).collect() };
     let mut sent = 0usize;
@@ -1214,11 +1211,12 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
         all
     })
     .await;
-    let mut after = 0;
+    let mut out = Vec::new();
     for s in &BEN {
-        after += went(s).await;
+        out.extend(went(s).await);
     }
-    assert!(after - before >= sent, "each went out to the own seats unasked: {before} {after} {sent}");
+    let logos = out.iter().filter(|n| **n == logo_size).count();
+    assert!(logos >= 1 && out.len() - logos >= sent, "each went out to the own seats unasked: {out:?} {sent}");
     common::eventually("all receipts", 300, || async {
         let rows = on(ADA[2], |st| match st.cmd_diplomacy_list(&super::message_tests::listing(molt_core::diplomacy::Folder::Outbox)) {
             Ok(Reply::DiplomacyList(v)) => v.rows,

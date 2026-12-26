@@ -228,6 +228,11 @@ impl StoreRecord for DipRecord {
         }
     }
 
+    fn rests_on(index: &Index, root: &Hash) -> Option<Hash> {
+        let acknowledged = || index.own(index.own_said(&hex::encode(root))?);
+        if let Said::Message { id, .. } = index.own(root).or_else(acknowledged)?.said.said() { Some(hash_of(id)) } else { None }
+    }
+
     fn made_at(&self) -> Option<u64> {
         if let Self::Content(c) = self { Some(c.at) } else { None }
     }
@@ -456,6 +461,13 @@ impl Rules for Diplomacy {
 
     fn hands_on(st: &State, o: &Open<Self>, root: &Hash) -> Option<u64> {
         st.dip_hands_on(o, root)
+    }
+
+    fn dropped_without(st: &State, o: &Open<Self>, later: &BTreeSet<Hash>) -> Vec<Hash> {
+        let (g, ix) = (st.dip_group(), o.shelf.index());
+        let forgotten = later.iter().filter_map(|id| content(o.shelf.root(id)?)).filter(|c| g.message(&c.id).is_none());
+        let said = forgotten.filter_map(|c| ix.own_message(&c.id));
+        said.flat_map(|id| [Some(*id), ix.own(id).map(|t| hash_of(&t.digest))]).flatten().collect()
     }
 
     fn place(st: &State, o: &mut Open<Self>, rec: &DipRecord, now: u64, local: bool) -> Verdict {
