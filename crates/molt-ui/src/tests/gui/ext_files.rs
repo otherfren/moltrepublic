@@ -305,6 +305,17 @@ fn a_late_preview_lands_nowhere() {
 }
 
 #[test]
+fn a_question_about_a_file_closes_with_its_republic() {
+    let (ui, _shown) = request(vec![seen(1, "a.png", "image/png", Some(CheckState::Rejected))]);
+    let x = ui.global::<ExtFiles>();
+    x.set_ask(2);
+    xf::enter_workspace(&ui, "w");
+    assert_eq!(x.get_ask(), 2, "the same one");
+    xf::enter_workspace(&ui, "other");
+    assert_eq!(x.get_ask(), 0);
+}
+
+#[test]
 fn a_file_is_saved_beside_what_is_there() {
     let (ui, _shown) = request(vec![seen(1, "../../x\u{202E}/a.png", "image/png", Some(CheckState::Ok))]);
     let row = ui.global::<Consulate>().get_files().row_data(0).expect("a file");

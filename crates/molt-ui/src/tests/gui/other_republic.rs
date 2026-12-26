@@ -260,7 +260,7 @@ fn every_dialog_is_closed_or_named_as_the_nodes_own() {
         "confirm-quit-open", "confirm-leave-open", "confirm-leave-join-open", "confirm-abort-ritual-open", "confirm-delete-open",
         "tor-reset-confirm-open", "backup-modal-open", "bk-restore-open", "ws-dir-modal-open", "decrypt-modal-open",
         "relay-clearnet-modal-open", "skill-open", "wiki-model-modal-open", "cfg-s3-pt-url", "wizard-log-open", "purse-stage",
-        "Consulate.", "Diplomacy.", "vt-seal-open", "vt-grant-open", "modal-level",
+        "Consulate.", "Diplomacy.", "ExtFiles.", "vt-seal-open", "vt-grant-open", "modal-level",
     ];
     let mut seen = 0;
     for line in open.split("||") {
