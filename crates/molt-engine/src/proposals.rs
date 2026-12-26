@@ -1098,6 +1098,11 @@ impl State {
                 if let Some(why) = self.consulate_not_ready() {
                     return Err(MoltError::BadPayload(why));
                 }
+                // a local gate like the ones above: the chain takes either order
+                let offer = self.vault_enable() == molt_core::vault::VaultEnable::Offer;
+                if offer && !proposed.contains(crate::vault::VAULT) {
+                    return Err(MoltError::BadPayload("needs the Vault".into()));
+                }
             }
             if proposed.contains(molt_core::diplomacy::DIPLOMACY_FEATURE) && !self.diplomacy_enabled() {
                 if let Some(why) = self.diplomacy_not_ready() {
@@ -5659,6 +5664,10 @@ impl State {
                 f
             },
             vault_enable: self.vault_enable(),
+            vault_rotation_wait: match self.is_vault_republic() && !self.vault_rotation_enabled() {
+                true => self.vault_rotation_not_ready().unwrap_or_default(),
+                false => String::new(),
+            },
             consulate_mode: self.consulate_enabled().then(|| self.consulate_mode().value),
             diplomacy_mode: self.diplomacy_enabled().then(|| self.diplomacy_mode().value),
             // the honest downscale target a frontend fits a picture to

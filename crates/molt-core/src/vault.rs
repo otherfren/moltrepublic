@@ -19,8 +19,8 @@ pub const VAULT_NAME_MAX: usize = 64;
 pub const VAULT_KIND_MAX: usize = 24;
 
 /// A deposit's plaintext. `Debug` prints only its length: the text must
-/// never reach a log (plan 1.3.17).
-#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// never reach a log (plan 1.3.17); wiped on drop.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct SecretText(pub String);
 
@@ -1070,6 +1070,8 @@ mod tests {
 
     #[test]
     fn secret_text_debug_never_prints_the_text() {
+        fn wiped<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        wiped(&SecretText::default());
         let text = SecretText("hunter2-password".to_string());
         let shown = format!("{text:?}");
         assert!(!shown.contains("hunter2"), "{shown}");

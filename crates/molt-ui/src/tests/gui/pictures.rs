@@ -19,8 +19,8 @@
 //! The data goes through the panes' real view models. What only an engine or
 //! a session fills (the title bar's sync state, chat, wiki) stays empty.
 //!
-//! Slint's software renderer draws outlines only, so every Twemoji icon is a
-//! blank of the right size. Layout, text and colours are the window's.
+//! Slint's software renderer draws no colour font: an emoji in a text or on a
+//! button is a blank of the right size. The navigation icons are images.
 
 use std::path::{Path, PathBuf};
 
@@ -493,6 +493,21 @@ fn into_pane(ui: &AppWindow) {
 
 type Scene = (&'static str, fn(Frame) -> Drawn);
 
+/// The feature table under Organization, or in its dialog.
+fn features(f: Frame, vault: i32, dialog: bool) -> Drawn {
+    let (ui, shown) = window(f, "organization", "status", bare(), &[], |b| {
+        b.org_stats.consulate_mode = None;
+        b.org_stats.diplomacy_mode = Some(ModeValue::On);
+        b.org_stats.features = ["memory", "block-v2"].map(String::from).into();
+    });
+    ui.set_org_vault_enable(vault);
+    ui.set_org_rotation_available(vault == 0);
+    ui.set_org_feat_votes(crate::FeatureVotes { quests: true, ..Default::default() });
+    ui.set_org_features_modal_open(dialog);
+    settle();
+    (ui, shown)
+}
+
 fn scenes() -> Vec<Scene> {
     vec![
         ("consulate-empty", |f| Con { rows: Vec::new(), at: None, keys: false, ..Con::on(f) }.draw(f)),
@@ -547,6 +562,33 @@ fn scenes() -> Vec<Scene> {
         ("consulate-blocked-unsynced", |f| Con { synced: false, ..Con::on(f) }.draw(f)),
         ("consulate-keys", |f| Con { at: None, view: "keys", ..Con::on(f) }.draw(f)),
         ("consulate-keys-empty", |f| Con { rows: Vec::new(), at: None, keys: false, view: "keys", ..Con::on(f) }.draw(f)),
+        ("consulate-keys-details", |f| {
+            let drawn = Con { at: None, view: "keys", ..Con::on(f) }.draw(f);
+            cpane::with(|st| {
+                let entry = |id: &str, by: &str, open: bool| crate::consulate::keys::Entry {
+                    id: id.into(), name: format!("API key Example shop · {}", &SHOP[..12]), kind: "key".into(), by: by.into(), at: (!open).then_some(T), open, mine: false,
+                };
+                st.key_facts.vault_on = true;
+                st.key_facts.entries = vec![entry("s1", "alice", false), entry("s2", "bob", true)];
+            });
+            drawn.0.global::<Consulate>().invoke_pick_key(SHOP.into());
+            settle();
+            drawn
+        }),
+        ("consulate-dialog-secret", |f| {
+            let drawn = Con { at: None, view: "keys", ..Con::on(f) }.draw(f);
+            let workspace = cpane::with(|st| {
+                st.key_facts.vault_on = true;
+                st.workspace.clone()
+            });
+            let secret = molt_core::consulate::KeyText("invented-example-key".into());
+            cpane::show_secret(&drawn.0, &workspace, (SHOP, 1), Ok(molt_core::Reply::ConsulateKey { key: SHOP.into(), secret }));
+            settle();
+            drawn
+        }),
+        ("features-organization", |f| features(f, 1, false)),
+        ("features-dialog", |f| features(f, 1, true)),
+        ("features-dialog-update", |f| features(f, 0, true)),
         ("consulate-dialog-answer", |f| {
             let drawn = Con::on(f).draw(f);
             drawn.0.global::<Consulate>().invoke_write(1);

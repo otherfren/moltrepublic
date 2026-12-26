@@ -1489,8 +1489,6 @@ export global Strings {
     in property <string> feat-vault-rotation;
     in property <string> feat-vault-recovery;
     in property <string> feat-wallet;
-    in property <string> feat-mock;
-    in property <string> feat-wip;
     in property <string> feat-vault-bounds;
     in property <string> feat-vault-low;
     in property <string> feat-vault-high;
@@ -2033,6 +2031,17 @@ export global Strings {
     in property <string> feat-st-active;
     in property <string> feat-st-wip;
     in property <string> feat-st-off;
+    in property <string> feat-st-vote;
+    in property <string> feat-st-no;
+    in property <string> feat-st-update;
+    in property <string> feat-st-needs-vault;
+    in property <string> feat-to-vote;
+    in property <string> feat-later;
+    in property <string> feat-with-vault;
+    in property <string> feat-without-vault;
+    in property <string> feat-vault-addable;
+    in property <string> feat-d-rotation;
+    in property <string> feat-d-diplomacy;
     in property <string> feat-d-always;
     in property <string> feat-d-memory;
     in property <string> feat-d-quests;
@@ -2649,6 +2658,27 @@ export global Strings {
     in property <string> cs-limits;
     in property <string> cs-keep-hours;
     in property <string> cs-bad-number;
+    in property <string> cs-keys-of;
+    in property <string> cs-keys-full;
+    in property <string> cs-vault-entry;
+    in property <string> cs-vault-open;
+    in property <string> cs-vault-old;
+    in property <string> cs-col-name;
+    in property <string> cs-col-short;
+    in property <string> cs-col-open;
+    in property <string> cs-col-limits;
+    in property <string> cs-col-changed;
+    in property <string> cs-key-waits;
+    in property <string> cs-key-stopped;
+    in property <string> cs-key-overlap;
+    in property <string> cs-vault-put;
+    in property <string> cs-vault-note;
+    in property <string> cs-vault-named;
+    in property <string> cs-vault-proposed;
+    in property <string> cs-vault-inside;
+    in property <string> cs-vault-failed;
+    in property <string> cs-secret-old;
+    in property <string> cs-sort;
     in property <string> cs-no-keys;
     in property <string> cs-revoked-n;
     in property <string> cs-pause;
@@ -3297,6 +3327,16 @@ export struct ConsulateLine {
     tone: int, // 0 the same · 1 added · 2 gone · 3 a gap
 }
 
+// The features an open vote would turn on.
+export struct FeatureVotes {
+    memory: bool,
+    quests: bool,
+    vault: bool,
+    rotation: bool,
+    consulate: bool,
+    diplomacy: bool,
+}
+
 export struct ConsulateKeyRow {
     id: string,
     short: string,
@@ -3307,8 +3347,17 @@ export struct ConsulateKeyRow {
     limits: string,
     own: bool,
     note: string, // how long it holds
+    state: string,
+    changed: string, // "" = not known
     stopped: bool,
     to-reveal: bool,
+}
+
+// A vault entry named after the open key.
+export struct ConsulateKeyEntry {
+    id: string,
+    text: string,
+    old: bool,
 }
 
 export global Consulate {
@@ -3437,7 +3486,21 @@ export global Consulate {
 
     // ---- the API keys ----
     in-out property <[ConsulateKeyRow]> keys;
-    in-out property <string> key-marked; // the card a request led to
+    in-out property <string> key-marked; // the row a request led to
+    in-out property <string> key-open; // whose details are open
+    in-out property <[ConsulateKeyEntry]> key-entries; // of that key
+    in-out property <string> key-search;
+    in-out property <int> key-state; // 0 all · 1 to show · 2 stopping · 3 renewed · 4 valid
+    in-out property <string> key-sort: "name";
+    out property <[string]> key-sorts: ["name", "short", "state", "open", "changed"];
+    in-out property <int> key-sort-at; // its place there
+    in-out property <bool> key-descending;
+    in-out property <int> key-page: 1;
+    in-out property <int> key-pages: 1;
+    in-out property <string> key-range;
+    in-out property <int> key-total;
+    in-out property <string> key-room; // x of 32
+    in-out property <string> key-full; // why there can be no new one
     in-out property <length> keys-y;
     in-out property <string> revoked;
     in-out property <string> dao-limits;
@@ -3456,6 +3519,9 @@ export global Consulate {
     // shown once; empty as soon as its dialog closes
     in-out property <string> secret;
     in-out property <string> secret-label; // whose it is
+    in-out property <string> secret-vault; // its name in the Vault, "" = no Vault
+    in-out property <bool> secret-replaces;
+    in-out property <int> secret-put; // 0 no · 1 on its way · 2 in a vote · 3 inside · 4 outdated · 5 no deposit
 
     callback refresh();
     callback asked(); // the filter, the search or the order changed
@@ -3476,6 +3542,12 @@ export global Consulate {
     callback to-desk(int);
     callback to-task(int);
     callback requests-of(string);
+    callback asked-keys(); // the key table's search, filter or order changed
+    callback sort-keys(string);
+    callback turn-keys(int);
+    callback pick-key(string);
+    callback vault-entry(string /* secret-id */);
+    callback put-secret();
     callback jump-back();
     callback key-of-item();
     callback discuss();

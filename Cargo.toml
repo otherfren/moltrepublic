@@ -280,6 +280,19 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# A live-preview window test compiles app.slint anew: these do that work.
+[profile.dev.package.i-slint-compiler]
+opt-level = 3
+
+[profile.dev.package.slint-interpreter]
+opt-level = 3
+
+[profile.dev.package.i-slint-core]
+opt-level = 3
+
+[profile.dev.package.rowan]
+opt-level = 3
+
 [profile.release]
 overflow-checks = true       # mirror monero-oxide security posture
 panic           = "abort"    # no stack unwinding that could surface secrets

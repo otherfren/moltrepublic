@@ -323,7 +323,7 @@ fn a_late_release_answer_leaves_the_next_question_open() {
 
 fn give_out(ui: &AppWindow, workspace: &str, key: &str, secret: &str) {
     let reply = Reply::ConsulateKey { key: key.to_string(), secret: KeyText(secret.into()) };
-    pane::show_secret(ui, workspace, key, Ok(reply));
+    pane::show_secret(ui, workspace, (key, 1), Ok(reply));
 }
 
 /// The secret of one key comes while another is about to be revoked.
@@ -334,7 +334,7 @@ fn a_late_secret_does_not_rename_what_is_revoked() {
     let mut two = keys();
     two.keys.push(KeyView { key: "cd".repeat(16), desc: "press".to_string(), ..two.keys[0].clone() });
     land(&ui, Views { list: Some(page(0, 0)), keys: Some(two.clone()), ..Views::default() });
-    assert_eq!(pane::revealing(KEY).as_deref(), Some("w"));
+    assert_eq!(pane::revealing(KEY), Some(("w".to_string(), 1)));
     assert!(pane::revealing(&two.keys[1].key).is_none(), "one at a time");
     g.invoke_open_form(4, two.keys[1].key.as_str().into());
     let named = g.get_form_name();
@@ -913,20 +913,6 @@ mod on_screen {
         k
     }
 
-    /// Neither the name nor the state is cut where one row is too short for both.
-    #[test]
-    fn a_keys_state_goes_below_a_long_name() {
-        let (ui, _shown) = screen("keys", 0);
-        ui.window().set_size(slint::PhysicalSize::new(990, 600));
-        let mut k = two_keys();
-        k.keys[1].desc = "Regional union of community kitchens and market stalls".into();
-        land(&ui, Views { list: Some(page(0, 0)), keys: Some(k.clone()), ..Views::default() });
-        let y = |l: &str| Handle::find_by_accessible_label(&ui, l).next().unwrap_or_else(|| panic!("{l}")).absolute_position().y;
-        let rows: Vec<_> = ui.global::<Consulate>().get_keys().iter().collect();
-        assert!((y(&rows[0].note) - y(&rows[0].name)).abs() < 10.0, "room for both");
-        assert!(y(&rows[1].note) > y(&rows[1].name) + 10.0, "a line of its own");
-    }
-
     #[test]
     fn a_key_leads_to_its_requests_and_back() {
         let (ui, _shown) = screen("requests", 0);
@@ -946,10 +932,11 @@ mod on_screen {
         ui.set_selected_view("keys".into());
         settle();
         assert!(!any(&ui, |l| l.contains("invented")), "no secret on the way");
+        g.invoke_pick_key(two_keys().keys[1].key.as_str().into());
+        settle();
         let second = Handle::find_by_accessible_label(&ui, "Show requests")
-            .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
-            .nth(1)
-            .expect("the second card");
+            .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+            .expect("the open key");
         super::super::click(&ui, &second);
         settle();
         let q = pane::with(|st| st.query.clone());
@@ -967,27 +954,412 @@ mod on_screen {
     }
 
     #[test]
-    fn a_request_leads_to_the_card_of_its_key() {
+    fn a_request_leads_to_its_key_in_the_table() {
         let (ui, _shown) = screen("requests", 0);
         let g = ui.global::<Consulate>();
         let weak = ui.as_weak();
         ui.on_select_view(move |_, view| weak.upgrade().expect("window").set_selected_view(view));
         let mut many = keys();
         let first = many.keys.remove(0);
-        many.keys = (0..12).map(|n| KeyView { key: format!("{n:032x}"), ..first.clone() }).collect();
+        many.keys = (0..60).map(|n| KeyView { key: format!("{n:032x}"), ..first.clone() }).collect();
         many.keys.push(first);
         g.invoke_select(id(1).into());
         land(&ui, Views { keys: Some(many), ..with_item(page(0, 0), item_row(1, ItemState::Vote, Tile::Discussion)) });
         click(&ui, "ab12 · shop");
         settle();
         assert_eq!(ui.get_selected_view().as_str(), "keys");
-        let card = Handle::find_by_element_type_name(&ui, "KeyCard").last().expect("card");
-        let y = card.absolute_position().y;
-        assert!(y > 0.0 && y + card.size().height <= 1000.0, "in view: {y}");
+        assert_eq!((g.get_key_open().as_str(), g.get_key_page()), (KEY, 3), "on the page it stands on");
+        let row = Handle::find_by_element_type_name(&ui, "KeyRow").last().expect("row");
+        let y = row.absolute_position().y;
+        assert!(y > 0.0 && y + row.size().height <= 1000.0, "in view: {y}");
+        assert!(shown(&ui, "Show requests"), "its details are open");
+        // a filter that would hide it goes
+        g.set_key_search("nothing".into());
+        g.invoke_asked_keys();
+        settle();
+        assert!(shown(&ui, "No matches"));
+        g.invoke_key_of_item();
+        settle();
+        assert_eq!((g.get_key_search().as_str(), g.get_key_open().as_str()), ("", KEY));
         // a key revoked meanwhile has no card
         ui.set_selected_view("requests".into());
         land(&ui, Views { keys: Some(two_keys()), ..with_item(page(0, 0), ItemRow { key: "ff".repeat(16), ..item_row(1, ItemState::Revoked, Tile::Ended) }) });
         assert!(!g.get_key_here());
+    }
+
+    fn many(n: usize) -> KeysView {
+        let mut k = keys();
+        let one = KeyView { to_reveal: false, ..k.keys[0].clone() };
+        k.keys = (0..n).map(|i| KeyView { key: format!("{i:04x}{}", "0".repeat(28)), desc: format!("client {i:04}"), open: (i % 7) as u32, ..one.clone() }).collect();
+        k
+    }
+
+    fn with_keys(k: KeysView) -> Views {
+        Views { list: Some(page(0, 0)), keys: Some(k), ..Views::default() }
+    }
+
+    fn names(ui: &AppWindow) -> Vec<String> {
+        ui.global::<Consulate>().get_keys().iter().map(|k| k.name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_thousand_keys_are_sorted_searched_and_paged() {
+        let (ui, _shown) = screen("keys", 0);
+        let g = ui.global::<Consulate>();
+        let mut all = many(1000);
+        all.keys[700].to_reveal = true;
+        all.keys[3].stopped = true;
+        let started = std::time::Instant::now();
+        land(&ui, with_keys(all.clone()));
+        assert!(started.elapsed().as_secs() < 5);
+        assert_eq!((g.get_keys().row_count(), g.get_key_pages(), g.get_key_range().as_str()), (25, 40, "1-25 / 1000"));
+        assert_eq!(names(&ui)[..2], ["client 0700", "client 0000"], "the waiting secret first");
+        assert!(shown(&ui, "Show key"));
+        g.invoke_turn_keys(1);
+        g.invoke_pick_key(all.keys[30].key.as_str().into());
+        settle();
+        let before = g.get_keys();
+        assert_eq!(names(&ui)[0], "client 0024");
+        // a refresh changes nothing of it, and patches the row in place
+        all.keys[30].open = 1;
+        g.set_keys_y(-40.0);
+        land(&ui, with_keys(all.clone()));
+        assert!(before == g.get_keys(), "the same model");
+        assert_eq!((g.get_key_page(), g.get_key_open().as_str(), g.get_keys_y()), (2, all.keys[30].key.as_str(), -40.0));
+        g.invoke_sort_keys("open".into());
+        assert_eq!((g.get_key_page(), g.get_key_descending()), (1, false));
+        g.invoke_sort_keys("open".into());
+        assert!(g.get_key_descending());
+        assert_eq!(names(&ui)[..2], ["client 0700", "client 0006"]);
+        g.set_key_state(2);
+        g.invoke_asked_keys();
+        assert_eq!(names(&ui), ["client 0003"]);
+        g.set_key_state(0);
+        g.set_key_search(" CLIENT 099".into());
+        g.invoke_asked_keys();
+        assert_eq!((g.get_keys().row_count(), g.get_key_pages()), (10, 1));
+        g.set_key_search("3e70".into());
+        g.invoke_asked_keys();
+        assert_eq!(names(&ui), ["client 0999"], "by a part of its id");
+        // another republic starts over, this one comes back as it was
+        pane::apply(&ui, &bundle(0, "w9"));
+        assert_eq!((g.get_key_search().as_str(), g.get_keys().row_count()), ("", 0));
+        pane::apply(&ui, &bundle(0, "w"));
+        land(&ui, with_keys(all));
+        assert_eq!((g.get_key_search().as_str(), names(&ui).len()), ("3e70", 1));
+    }
+
+    #[test]
+    fn the_foot_stays_and_a_full_dao_says_why() {
+        let (ui, _shown) = screen("keys", 0);
+        let new_key = || {
+            Handle::find_by_accessible_label(&ui, "New key…")
+                .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+                .and_then(|e| e.accessible_enabled())
+        };
+        land(&ui, with_keys(many(31)));
+        assert!(any(&ui, |l| l.starts_with("31 of 32 keys")));
+        assert_eq!(new_key(), Some(true));
+        land(&ui, with_keys(many(32)));
+        assert!(any(&ui, |l| l == "All 32 keys are in use - revoke one first"));
+        assert_eq!(new_key(), Some(false));
+        let foot = || Handle::find_by_element_type_name(&ui, "KeysFoot").next().expect("foot").absolute_position().y;
+        let y = foot();
+        ui.global::<Consulate>().set_keys_y(-300.0);
+        settle();
+        assert_eq!(foot(), y);
+        assert!(shown(&ui, "Propose pause") && shown(&ui, "Limits…") && shown(&ui, "Switch off…"));
+    }
+
+    /// Both languages, a large font, three themes, a narrow window: nothing
+    /// sticks out and the header stands over its column.
+    #[test]
+    fn the_key_table_fits() {
+        let (ui, _shown) = screen("keys", 0);
+        let mut k = many(12);
+        k.keys[0].to_reveal = true;
+        k.keys[1].desc = format!("{}\nwhat it is for", "Regional union of community kitchens ".repeat(4));
+        k.keys[1].stopped = true;
+        ui.global::<Consulate>().invoke_pick_key(k.keys[1].key.as_str().into());
+        for (width, font, lang, theme) in [(1440, 14.0, 0, 0), (1440, 21.0, 1, 1), (990, 14.0, 1, 2), (990, 21.0, 1, 0)] {
+            ui.window().set_size(slint::PhysicalSize::new(width, 1400));
+            crate::i18n::apply_strings(&ui, lang);
+            ui.global::<crate::Theme>().set_fs_app(font);
+            ui.global::<crate::Theme>().set_theme_index(theme);
+            pane::apply(&ui, &bundle(lang, "w"));
+            land(&ui, with_keys(k.clone()));
+            settle();
+            let pane = Handle::find_by_element_type_name(&ui, "KeysPane").next().expect("pane");
+            let right = pane.absolute_position().x + pane.size().width + 0.5;
+            let mut low = f32::MIN;
+            for row in Handle::find_by_element_type_name(&ui, "KeyRow") {
+                let y = row.absolute_position().y;
+                assert!(y >= low - 0.5, "{width} {font}: {y} under {low}");
+                low = y + row.size().height;
+                for e in row.query_descendants().match_predicate(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text)).find_all() {
+                    let (at, size) = (e.absolute_position(), e.size());
+                    assert!(at.x + size.width <= right, "{width} {font}: {:?}", e.accessible_label());
+                    assert!(at.y >= y - 0.5 && at.y + size.height <= low + 0.5, "{width} {font}: {:?}", e.accessible_label());
+                }
+            }
+            let short = if lang == 0 { "Short" } else { "Kurz" };
+            let x = |l: &str| Handle::find_by_accessible_label(&ui, l).next().unwrap_or_else(|| panic!("{l}")).absolute_position().x;
+            assert!((x(short) - x("0002")).abs() < 1.0, "{width} {font}: {} {}", x(short), x("0002"));
+        }
+    }
+
+    #[test]
+    fn the_state_filter_stands_above_its_column() {
+        let (ui, _shown) = screen("keys", 0);
+        land(&ui, with_keys(many(3)));
+        let header = Handle::find_by_element_type_name(&ui, "KeyHeader").find(|h| shown_in(h, "Status")).expect("header");
+        let filter = Handle::find_by_element_type_name(&ui, "AppDropdown").next().expect("filter");
+        let (h, f) = (header.absolute_position(), filter.absolute_position());
+        assert!((h.x - f.x).abs() < 1.0 && (header.size().width - filter.size().width).abs() < 1.0, "{} {}", h.x, f.x);
+        assert!(f.y < h.y);
+    }
+
+    fn shown_in(e: &Handle, label: &str) -> bool {
+        let label = label.to_string();
+        e.query_descendants().match_predicate(move |d| d.accessible_label().is_some_and(|l| l == label.as_str())).find_first().is_some()
+    }
+
+    /// The lowest window with a large font still shows three keys whole, the
+    /// first with a secret to show.
+    #[test]
+    fn a_low_window_shows_three_keys() {
+        for lang in [0, 1] {
+            let (ui, _shown) = screen("keys", lang);
+            ui.window().set_size(slint::PhysicalSize::new(990, 600));
+            ui.global::<crate::Theme>().set_fs_app(21.0);
+            let mut k = many(6);
+            k.keys[0].to_reveal = true;
+            land(&ui, with_keys(k));
+            settle();
+            let pane = Handle::find_by_element_type_name(&ui, "KeysPane").next().expect("pane");
+            let foot = Handle::find_by_element_type_name(&ui, "KeysSwitch").next().expect("foot").absolute_position().y;
+            assert!(foot < pane.absolute_position().y + pane.size().height);
+            let whole = Handle::find_by_element_type_name(&ui, "KeyRow").filter(|r| r.absolute_position().y + r.size().height <= foot).count();
+            assert!(whole >= 3, "{lang}: {whole}");
+            assert!(any(&ui, |l| l.contains("32")), "the count stays in view");
+            // the last key's actions can be reached and used
+            let g = ui.global::<Consulate>();
+            let last = g.get_keys().iter().last().expect("row").id;
+            pane::with(|st| st.key_open.clear());
+            g.invoke_pick_key(last.clone());
+            settle();
+            let revoke = if lang == 0 { "Revoke…" } else { "Sperren…" };
+            let button = || Handle::find_by_accessible_label(&ui, revoke).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button));
+            let whole = |b: &Handle| b.absolute_position().y + b.size().height <= foot;
+            for _ in 0..40 {
+                if button().is_some_and(|b| whole(&b)) {
+                    break;
+                }
+                g.set_keys_y(g.get_keys_y() - 30.0);
+                settle();
+            }
+            super::super::click(&ui, &button().expect("in view"));
+            settle();
+            assert_eq!((g.get_form(), g.get_form_key()), (4, last));
+        }
+    }
+
+    /// A narrow window has no header for every column; its list has them all.
+    #[test]
+    fn a_narrow_window_sorts_by_every_column() {
+        let (ui, _shown) = screen("keys", 0);
+        let g = ui.global::<Consulate>();
+        let list = |ui: &AppWindow| Handle::find_by_element_type_name(ui, "KeySort").next();
+        let mut k = many(3);
+        k.keys[1].stopped = true;
+        land(&ui, with_keys(k));
+        assert!(list(&ui).is_none(), "the header has them");
+        ui.window().set_size(slint::PhysicalSize::new(990, 600));
+        settle();
+        let value = || list(&ui).and_then(|l| l.accessible_value()).unwrap_or_default().to_string();
+        assert_eq!(value(), "Name ▲");
+        let pick = |down: usize| {
+            super::super::click(&ui, &list(&ui).expect("list"));
+            settle();
+            for _ in 0..down {
+                super::super::press(&ui, slint::platform::Key::DownArrow);
+            }
+            super::super::press(&ui, slint::platform::Key::Return);
+            settle();
+        };
+        pick(2);
+        assert_eq!((g.get_key_sort().as_str(), value().as_str(), names(&ui)[0].as_str()), ("state", "Status ▲", "client 0001"));
+        pick(0);
+        assert_eq!((value().as_str(), names(&ui)[2].as_str()), ("Status ▼", "client 0001"));
+        g.invoke_sort_keys("open".into());
+        settle();
+        assert_eq!(value(), "Open requests ▲");
+    }
+
+    #[test]
+    fn an_empty_key_table_is_as_high_as_its_word() {
+        let (ui, _shown) = screen("keys", 0);
+        let mut none = keys();
+        none.keys.clear();
+        land(&ui, with_keys(none));
+        let empty = Handle::find_by_element_type_name(&ui, "KeysEmpty").next().expect("empty");
+        assert!(empty.size().height > 20.0 && empty.size().height < 80.0, "{}", empty.size().height);
+        let foot = Handle::find_by_element_type_name(&ui, "KeysFoot").next().expect("foot");
+        assert!(foot.absolute_position().y - empty.absolute_position().y < 120.0, "right below");
+        assert!(foot.size().height < 110.0, "{}", foot.size().height);
+    }
+
+    fn vaulted(entries: Vec<crate::consulate::keys::Entry>) -> SurfacesBundle {
+        let mut b = bundle(0, "w");
+        (b.key_facts.vault_on, b.key_facts.entries) = (true, entries);
+        b
+    }
+
+    /// The engine as one deposit sees it: its keys, its answers, what it got.
+    struct Engine {
+        keys: KeysView,
+        /// The proposal it makes of a deposit; `None` refuses.
+        seal: Option<u64>,
+        got: RefCell<Vec<Command>>,
+    }
+
+    impl Engine {
+        fn carry_out(&self, ui: &AppWindow, d: &mut pane::Deposit) {
+            let answer = |cmd: Command| {
+                let res = match &cmd {
+                    Command::ConsulateKeys => Ok(Reply::ConsulateKeys(Box::new(self.keys.clone()))),
+                    _ => self.seal.map(proposed).ok_or(molt_core::MoltError::Engine("no".into())),
+                };
+                self.got.borrow_mut().push(cmd);
+                std::future::ready(res)
+            };
+            let res = rt().block_on(d.run(answer));
+            d.done(ui, res);
+            settle();
+        }
+    }
+
+    fn proposed(id: u64) -> Reply {
+        Reply::Proposed { id: molt_core::ProposalId(id), warnings: Vec::new(), channel: Default::default(), repaired: Vec::new(), minted: Vec::new() }
+    }
+
+    /// The window with the secret of the shop's key on screen, and what its
+    /// button sends off.
+    fn with_secret() -> (AppWindow, Shown, Rc<RefCell<Vec<pane::Deposit>>>) {
+        let (ui, shown) = screen("keys", 0);
+        land(&ui, with_keys(keys()));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let to = sent.clone();
+        pane::wire_deposit(&ui, move |d| to.borrow_mut().push(d));
+        give_out(&ui, "w", KEY, "invented");
+        settle();
+        (ui, shown, sent)
+    }
+
+    fn renewed() -> KeysView {
+        let mut k = keys();
+        (k.keys[0].rev, k.keys[0].gen) = (2, 2);
+        k
+    }
+
+    #[test]
+    fn a_new_secret_goes_into_the_vault_by_its_button_alone() {
+        let (ui, _shown, sent) = with_secret();
+        let g = ui.global::<Consulate>();
+        let put = "Put into the Vault";
+        assert!(!shown(&ui, put) && shown(&ui, "Copy"), "no vault, no button");
+        g.invoke_put_secret();
+        assert!(sent.borrow().is_empty());
+        pane::apply(&ui, &vaulted(Vec::new()));
+        settle();
+        assert!(shown(&ui, "Name in the Vault: API key shop · ab12ab12ab12"));
+        assert!(shown(&ui, "A vote of its own. Whoever reads it can act as this client."));
+        click(&ui, put);
+        g.invoke_put_secret();
+        assert_eq!(sent.borrow().len(), 1, "once");
+        let mut d = sent.borrow_mut().remove(0);
+        assert_eq!(d.workspace, "w");
+        let refuses = Engine { keys: keys(), seal: None, got: RefCell::default() };
+        refuses.carry_out(&ui, &mut d);
+        assert!(!ui.get_toast_text().is_empty());
+        click(&ui, put);
+        let mut d = sent.borrow_mut().remove(0);
+        let takes = Engine { keys: keys(), seal: Some(7), got: RefCell::default() };
+        takes.carry_out(&ui, &mut d);
+        let got = takes.got.borrow();
+        let [Command::ConsulateKeys, Command::VaultSeal { name, kind, text }] = &got[..] else { panic!("{got:?}") };
+        assert_eq!((name.as_str(), kind.as_str(), text.0.as_str()), ("API key shop · ab12ab12ab12", "key", "invented"));
+        assert!(!format!("{got:?}").contains("invented"), "no log names it");
+        assert!(shown(&ui, "Up for a vote in the Vault") && !shown(&ui, put));
+        // the vote ends
+        let mut b = vaulted(Vec::new());
+        b.key_facts.votes.insert(7, false);
+        pane::apply(&ui, &b);
+        settle();
+        assert!(shown(&ui, "The vote ended without a deposit") && !shown(&ui, "Up for a vote in the Vault"));
+        click(&ui, put);
+        let mut d = sent.borrow_mut().remove(0);
+        Engine { keys: keys(), seal: Some(8), got: RefCell::default() }.carry_out(&ui, &mut d);
+        assert!(shown(&ui, "Up for a vote in the Vault"));
+        b.key_facts.votes.insert(8, true);
+        pane::apply(&ui, &b);
+        settle();
+        assert!(shown(&ui, "In the Vault") && !shown(&ui, put));
+        g.invoke_close_secret();
+        assert_eq!((g.get_secret().as_str(), g.get_secret_vault().as_str(), ui.get_vt_seal_text().as_str()), ("", "", ""));
+    }
+
+    /// Renewed or revoked while the secret stands on screen.
+    #[test]
+    fn an_outdated_secret_does_not_go_into_the_vault() {
+        let mut gone = keys();
+        gone.revoked = vec![gone.keys.remove(0).key];
+        let old = "Out of date - the key was renewed or revoked";
+        for after in [renewed(), gone] {
+            let (ui, _shown, sent) = with_secret();
+            pane::apply(&ui, &vaulted(Vec::new()));
+            settle();
+            // the window knows
+            land(&ui, with_keys(after.clone()));
+            assert!(!shown(&ui, "Put into the Vault") && shown(&ui, old) && shown(&ui, "Copy"));
+            ui.global::<Consulate>().invoke_put_secret();
+            assert!(sent.borrow().is_empty());
+            // only the engine knows yet
+            land(&ui, with_keys(keys()));
+            click(&ui, "Put into the Vault");
+            let mut d = sent.borrow_mut().remove(0);
+            let e = Engine { keys: after, seal: Some(7), got: RefCell::default() };
+            e.carry_out(&ui, &mut d);
+            assert!(matches!(e.got.borrow()[..], [Command::ConsulateKeys]), "{:?}", e.got.borrow());
+            assert!(!shown(&ui, "Put into the Vault") && shown(&ui, old));
+        }
+    }
+
+    #[test]
+    fn an_open_key_names_the_vault_entries_of_its_name() {
+        use crate::consulate::keys::Entry;
+        let (ui, _shown) = screen("keys", 0);
+        let g = ui.global::<Consulate>();
+        let entry = |id: &str, by: &str, name: &str, open| Entry { id: id.into(), name: name.into(), kind: "key".into(), by: by.into(), at: None, open, mine: false };
+        pane::apply(&ui, &vaulted(vec![
+            entry("s1", "alice", "API key shop · ab12ab12ab12", false),
+            entry("s2", "bob", "API key shop · ab12ab12ab12", true),
+            entry("s3", "bob", "other", false),
+        ]));
+        land(&ui, with_keys(keys()));
+        assert!(!any(&ui, |l| l.contains("Vault entry")), "only in the details");
+        g.invoke_pick_key(KEY.into());
+        settle();
+        let lines: Vec<_> = g.get_key_entries().iter().map(|e| (e.id.to_string(), e.text.to_string())).collect();
+        assert_eq!(lines, [
+            ("s2".to_string(), "Vault entry with this name: by bob, vote open".to_string()),
+            ("s1".to_string(), "Vault entry with this name: by alice".to_string()),
+        ]);
+        let went = Rc::new(RefCell::new(String::new()));
+        let to = went.clone();
+        ui.on_select_view(move |s, v| *to.borrow_mut() = format!("{s} {v}"));
+        g.invoke_vault_entry("s1".into());
+        assert_eq!((went.borrow().as_str(), ui.get_vault_focus().as_str()), ("vault secrets", "s1"));
     }
 
     #[test]
@@ -1267,12 +1639,15 @@ mod on_screen {
         assert_eq!(pane::with(|st| st.version.clone()).as_deref(), Some("v1"));
         ui.set_selected_view("keys".into());
         land(&ui, Views { keys: Some(keys()), ..only_list(page(0, 0)) });
+        g.invoke_pick_key(KEY.into());
+        settle();
         tab_to(&ui, AccessibleRole::Button, "Revoke…");
         let opened = Rc::new(RefCell::new(Vec::new()));
         let o = opened.clone();
         g.on_open_form(move |form, key| o.borrow_mut().push((form, key.to_string())));
         let mut other = keys();
         other.keys[0].key = "cd".repeat(16);
+        pane::with(|st| st.key_open = other.keys[0].key.clone());
         land(&ui, Views { keys: Some(other), ..only_list(page(0, 0)) });
         super::super::press(&ui, Key::Return);
         assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());

@@ -199,6 +199,8 @@ pub(crate) struct SurfacesBundle {
     pub(crate) talk: Option<TalkFeed>,
     /// The vault's read model (`None` = no vault surface in this charter).
     pub(crate) vault: Option<molt_core::vault::VaultView>,
+    /// What the decided cards and the vault tell about the API keys.
+    pub(crate) key_facts: crate::consulate::keys::Facts,
     /// The purse's read model, read whether or not the nav lists the
     /// surface (the set-up offer lives outside it); `None` = nothing open.
     pub(crate) wallet: Option<molt_core::wallet::WalletView>,
@@ -257,6 +259,10 @@ pub(crate) struct OrgStats {
     /// Whether a vote can switch the vault on (engine
     /// `StatusView.vault_enable`).
     pub(crate) vault_enable: molt_core::vault::VaultEnable,
+    /// Engine `StatusView.vault_rotation_wait`.
+    pub(crate) rotation_wait: String,
+    /// The features an open vote would turn on.
+    pub(crate) feature_votes: Vec<String>,
     /// The Consulate's switch; `None` = not enabled.
     pub(crate) consulate_mode: Option<molt_core::consulate::ModeValue>,
     /// Diplomacy's switch; `None` = not enabled.
@@ -618,6 +624,20 @@ pub(crate) fn builds_note(lang: i32, mixed: bool, since: u64, wait: &str) -> Str
     } else {
         format!("{} - {seat} holds back block format v2", lex.os_builds_mixed)
     }
+}
+
+/// The keys the open `set_features` votes add to `on`.
+pub(crate) fn feature_votes(open: &[molt_core::ProposalView], on: &[String]) -> Vec<String> {
+    let text = |p: &molt_core::ProposalView, k: &str| p.payload.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    let mut keys: Vec<String> = open
+        .iter()
+        .filter(|p| p.state == molt_core::ProposalState::Proposed && text(p, "op") == "set_features")
+        .flat_map(|p| text(p, "value").split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .filter(|k| !on.contains(k))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// A `set_features` vote that turns on `block-v2`.
@@ -1430,6 +1450,8 @@ pub(crate) async fn gather_surfaces(
                     .collect(),
                 features: s.features,
                 vault_enable: s.vault_enable,
+                rotation_wait: s.vault_rotation_wait,
+                feature_votes: Vec::new(),
                 consulate_mode: s.consulate_mode,
                 diplomacy_mode: s.diplomacy_mode,
                 diplomacy_waiting: crate::diplomacy::waiting(&s.effects_waiting),
@@ -1591,6 +1613,9 @@ pub(crate) async fn gather_surfaces(
         {
             snaps.push((sf, snap));
         }
+    }
+    if let Some((_, org)) = snaps.iter().find(|(sf, _)| *sf == Surface::Organization) {
+        org_stats.feature_votes = feature_votes(&org.pending, &org_stats.features);
     }
     // a Consulate or Diplomacy switched off has no pane: the vote that
     // switches it on stands beside the feature list
@@ -1931,7 +1956,15 @@ pub(crate) async fn gather_surfaces(
         .iter()
         .find(|s| s.key == "chat")
         .is_some_and(|s| s.log.iter().all(|l| l.system));
+    let decided = |sf: Surface| snaps.iter().find(|(s, _)| *s == sf).map_or(&[][..], |(_, s)| s.accepted.as_slice());
+    let key_facts = crate::consulate::keys::Facts::of(
+        decided(Surface::Consulate),
+        vault.as_ref(),
+        decided(Surface::Vault),
+        snaps.iter().find(|(s, _)| *s == Surface::Vault).map_or(&[][..], |(_, s)| s.declined.as_slice()),
+    );
     let bundle = SurfacesBundle {
+        key_facts,
         lang,
         chain_rows,
         member,

@@ -10581,6 +10581,11 @@ pub struct StatusView {
     /// (vault spec §3).
     #[serde(default)]
     pub vault_enable: crate::vault::VaultEnable,
+    /// Why the vote for `vault-rotation` cannot be put up yet; empty where it
+    /// can, is on, or the vault is off. For the window: over MCP the refusal
+    /// of the proposal says it.
+    #[serde(skip)]
+    pub vault_rotation_wait: String,
     /// The Consulate's switch; absent while the charter has not enabled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consulate_mode: Option<consulate::ModeValue>,
