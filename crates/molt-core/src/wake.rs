@@ -118,6 +118,10 @@ pub enum WakeAction {
         need: usize,
         /// When its delivery began (unix seconds).
         since: u64,
+        /// Why this very seat is not among them, where that is not a matter of
+        /// waiting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why_here: Option<WhyHere>,
     },
     /// Something of a partner DAO.
     Partner {

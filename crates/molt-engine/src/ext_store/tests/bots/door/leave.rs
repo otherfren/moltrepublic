@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use molt_core::ext_store::bots::Memory;
-use molt_core::wake::WhyHere;
+use molt_core::wake::{WakeAction, WhyHere};
 use molt_core::ChainBlock;
 use molt_net::ext_frames::ExtFrame;
 
@@ -1109,6 +1109,24 @@ fn a_full_list_drops_nothing() {
     assert!(t.vouches("c", "c", &two).is_empty());
     assert!(t.list("c").has(&one) && !t.list("c").has(&two));
     assert_eq!((t.st("c").bots_why_here(&one), t.st("c").bots_why_here(&two)), (None, Some(WhyHere::Full)));
+}
+
+/// The member of a seat that names nothing reads why; another's does not.
+#[test]
+fn a_member_reads_why_their_own_seat_is_missing() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.list("c").fill();
+    t.up("ac");
+    assert_eq!(b.report(t.st("a"), &id, begun(1)), Ok(ReportResult::Stored));
+    t.live(5);
+    for (name, why) in [("a", None), ("c", Some(WhyHere::Full))] {
+        t.w.arm(name, &["external"]);
+        let all = t.st(name).read_actions();
+        let waits = all.iter().find_map(|w| if let WakeAction::WaitingForSeats { have, why_here, .. } = w { Some((*have, *why_here)) } else { None });
+        assert_eq!(waits, Some((1, why)), "{name}");
+    }
 }
 
 /// What a seat chose stays before its mark is made, too.

@@ -4,6 +4,7 @@
 
 use molt_core::consulate::door::Stop;
 use molt_core::ext_store::bots::BotRecord;
+use molt_core::wake::WhyHere;
 
 use super::{delivery_of, drafts, reports};
 use crate::State;
@@ -16,6 +17,7 @@ pub(crate) struct Waits {
     pub(crate) since: u64,
     pub(crate) have: usize,
     pub(crate) need: usize,
+    pub(crate) why_here: Option<WhyHere>,
 }
 
 impl State {
@@ -30,7 +32,7 @@ impl State {
             let d = delivery_of(&recs, &f.seats);
             let since = d.begun.as_ref().map(|b| b.1).or_else(|| reports(&recs).map(|r| r.said.at).min()).unwrap_or(e.life.since);
             match self.act(o, &f, &version)?.seats? {
-                Stop::Seats { have, need } => Some(Waits { version, since, have, need }),
+                Stop::Seats { have, need } => Some(Waits { why_here: self.bots_why_here(&version), version, since, have, need }),
                 _ => None,
             }
         };

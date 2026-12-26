@@ -211,7 +211,6 @@ impl State {
 
     /// Why this seat names nothing of reply `version`, where something keeps
     /// it from that.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn bots_why_here(&self, version: &str) -> Option<WhyHere> {
         let o = self.bots_open()?;
         let e = o.shelf.root(&hash_of(version))?;

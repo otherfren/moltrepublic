@@ -171,7 +171,7 @@ impl State {
             return Vec::new();
         }
         let waits = self.bots_waiting_for_seats().into_iter().take(PARTNER_ROWS);
-        waits.map(|w| WakeAction::WaitingForSeats { reply: w.version, have: w.have, need: w.need, since: w.since }).collect()
+        waits.map(|w| WakeAction::WaitingForSeats { reply: w.version, have: w.have, need: w.need, since: w.since, why_here: w.why_here }).collect()
     }
 
     /// The store has something new of a partner: wake if it waits for this

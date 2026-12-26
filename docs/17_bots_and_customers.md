@@ -233,7 +233,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **Files:** an upload names no bot, so it counts against its API key, and the event that names it takes it over for the machine that
   signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. The bytes stay where the upload put them: in this book a file's name on disk does not depend on who pays, each machine that names it pays for its own claim, and it goes with the last one. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
-- **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since}`. It wakes nobody.
+- **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since, why_here?}`. It wakes nobody.
 - **The pre-check** covers customers' messages and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
 - **Open in B5:** files in a reply.
 - **The door answers only** while this seat is up to date and compared its bots' store since it started, was away, or had no fresh head of enough others for 30 s, with as many seats as
@@ -328,7 +328,7 @@ ignore the list, and no such build runs bots.
   that says less, or tells an end, would take the place of a later one of its own.
 - **Writing, voting, admitting customers and what the members see as open** need no more than either of the two: caught up once, or compared in this run. An
   admission needs the comparison in every case. Only the door for a bridge asks for both.
-- **Why a seat names nothing** (`bots_why_here`): `memory_lost` (it may have named something before), `full`.
+- **Why a seat names nothing** (`bots_why_here`, for its member as `why_here` in `read_actions`): `memory_lost` (it may have named something before), `full`.
 - **The list has room** for 3 MB, some thousand replies. When it is full it drops nothing: replies not in it are named by this seat no more (the log says
   `bots_choices=full`), and those in it go on. Its own mark a seat always hears.
 - A seat's newest mark replaces the one before, so a reply keeps one per seat; an older one replaces none, set aside or not.
