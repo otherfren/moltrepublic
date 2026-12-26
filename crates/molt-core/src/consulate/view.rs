@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::client::ExternalAnswer;
 use super::Mode;
 use crate::check::CheckState;
-use crate::ext_store::{Closed, Role};
+use crate::ext_store::{Closed, FileView, Role};
 use crate::MemberId;
 
 /// The most rows of one page.
@@ -148,6 +148,9 @@ pub struct External {
     /// The JSON part as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<String>,
+    /// Its files; their names are text from outside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileView>,
 }
 
 impl fmt::Debug for External {
@@ -193,6 +196,9 @@ pub struct ItemRow {
     /// What it refers to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// The files of a message; a request's stand under `external`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileView>,
     /// The seat that wrote the message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<MemberId>,
@@ -294,6 +300,9 @@ pub struct VersionView {
     /// The JSON part as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<String>,
+    /// Its files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileView>,
     /// It is the decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decided: bool,

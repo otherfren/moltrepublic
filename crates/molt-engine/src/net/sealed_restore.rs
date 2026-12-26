@@ -406,6 +406,7 @@ impl State {
             || (self.consulate_enabled() && !has(molt_core::chain::CONSULATE_CAP))
             || (self.diplomacy_enabled() && !has(molt_core::diplomacy::DIPLOMACY_CAP))
             || (self.restore_needs_marks(&member) && !has(molt_core::board_marks::TASK_MARKS_CAP))
+            || (self.restore_needs_files() && !has(molt_core::ext_store::EXT_FILES_CAP))
         {
             Some(crate::chain::older_device(&member))
         } else {

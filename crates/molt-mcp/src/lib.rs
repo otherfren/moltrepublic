@@ -19,6 +19,9 @@
 //! runs the identical protocol over a socket so an agent can attach while a GUI
 //! is also running (UI mode).
 
+// the settings schema is one long `json!`
+#![recursion_limit = "256"]
+
 use std::net::IpAddr;
 
 use molt_core::{
@@ -1487,6 +1490,10 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
             .get("mirror_daily_bytes")
             .and_then(Value::as_u64)
             .unwrap_or(d.mirror_daily_bytes),
+        external_files_bytes: args
+            .get("external_files_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(d.external_files_bytes),
         mcp_port: port("mcp_port")?,
         mcp_allow: text("mcp_allow")?,
         // the write-only secrets: the engine keeps the stored ones
@@ -2922,7 +2929,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "read_receipts": { "type": "boolean", "description": "send/show per-message chat read receipts (local privacy switch)" },
                     "file_cap_bytes": { "type": ["integer", "null"], "description": "per-file byte cap for sharing: null = no cap, 0 = sharing off, n = a cap" },
                     "mirror_publish_interval_secs": { "type": "integer", "description": "optional; seconds between two piece publishes of the file trickle (default 15, at least 1)" },
-                    "mirror_daily_bytes": { "type": "integer", "description": "optional; piece bytes the file trickle may publish per UTC day (default 536870912)" }
+                    "mirror_daily_bytes": { "type": "integer", "description": "optional; piece bytes the file trickle may publish per UTC day (default 536870912)" },
+                    "external_files_bytes": { "type": "integer", "description": "optional; bytes kept of files from outside (default 2147483648); a sender gets at most a quarter" }
                 },
                 "required": [
                     "headless", "workspace_dir", "download_dir", "mcp_port", "mcp_allow",
@@ -3003,6 +3011,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "file_cap_bytes": { "type": ["integer", "null"], "description": "per-file byte cap for sharing; null = no cap, 0 = sharing off" },
                     "mirror_publish_interval_secs": { "type": "integer", "description": "seconds between two piece publishes of the file trickle (at least 1)" },
                     "mirror_daily_bytes": { "type": "integer", "description": "piece bytes the file trickle may publish per UTC day" },
+                    "external_files_bytes": { "type": "integer", "description": "bytes kept of files from outside; a sender gets at most a quarter" },
                     "sound_message": { "type": "string", "enum": ["none", "bell", "chime", "pop"] },
                     "sound_vote": { "type": "string", "enum": ["none", "bell", "chime", "pop"] },
                     "sound_poke": { "type": "string", "enum": ["none", "bell", "chime", "pop"] },

@@ -630,6 +630,13 @@ impl supervisor::StateStore for FileStateStore {
         self.handle.load_vault_base_piece(index).await
     }
 
+    /// One piece of a file of the stores for content from outside.
+    async fn ext_piece(&self, of: &molt_core::ExtSource, size: u64, index: u32) -> Option<Vec<u8>> {
+        let (blobs, of) = (self.handle.ext_blobs(of.book), of.clone());
+        let read = move || blobs.read(&of.file, &of.sha256, size)?.piece(index);
+        tokio::task::spawn_blocking(read).await.ok()?.ok()
+    }
+
     async fn load(&self) -> molt_core::TransportState {
         self.handle.load_transport_state().await
     }

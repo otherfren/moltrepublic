@@ -249,7 +249,7 @@ async fn trickle_loop<S: StateStore>(
     let mut manifests: HashMap<String, Manifest> = HashMap::new();
     let mut idle = false;
     let mut backoff = 0u32;
-    let mut last: Option<String> = None;
+    let mut order = Order::default();
     let mut turn = Turn::default();
     loop {
         let mut delay = cfg.interval.saturating_mul(1u32 << backoff.min(6));
@@ -268,7 +268,7 @@ async fn trickle_loop<S: StateStore>(
             idle = true;
             continue;
         }
-        match tick(&chan, &store, &busy, &cfg, &mut manifests, &mut last, &status, &mut turn).await {
+        match tick(&chan, &store, &busy, &cfg, &mut manifests, &mut order, &status, &mut turn).await {
             Ok(()) => {
                 idle = false;
                 backoff = 0;
@@ -295,29 +295,59 @@ struct Turn {
     logged: HashMap<String, String>,
 }
 
-/// Which unfinished job the tick serves: a wanted base or vault range
-/// first, then any other range job (someone waits for exactly those
-/// pieces), then whole-series jobs; within a group the one after `last` -
-/// round-robin, so one large series never starves the rest.
-fn pick_job(jobs: &[PublishJob], last: Option<&str>) -> Option<PublishJob> {
-    let open: Vec<&PublishJob> = jobs
-        .iter()
-        .filter(|j| u64::from(j.next) < job_total(&j.ranges))
-        .collect();
-    let group: Vec<&PublishJob> = if open.iter().any(|j| priority(j)) {
-        open.iter().copied().filter(|j| priority(j)).collect()
-    } else if open.iter().any(|j| !is_whole(j)) {
-        open.iter().copied().filter(|j| !is_whole(j)).collect()
+/// How many turns out of so many go to the classes behind the first one with
+/// work: one, and of those again one to the classes behind the next.
+const LATER_EVERY: u32 = 4;
+
+/// Who goes first: what a seat waits for to do anything at all; vault payloads
+/// and the pieces somebody asked for; whole files of records from outside; the
+/// other whole series.
+fn class_of(job: &PublishJob) -> usize {
+    if priority(job) {
+        0
+    } else if job.vault.is_some() || !is_whole(job) {
+        1
+    } else if job.ext.is_some() {
+        2
     } else {
-        open
-    };
-    if group.is_empty() {
-        return None;
+        3
     }
-    let after = last
-        .and_then(|l| group.iter().position(|j| j.series == l))
-        .map_or(0, |p| (p + 1) % group.len());
-    group.get(after).map(|j| (*j).clone())
+}
+
+/// Whose turn it is.
+#[derive(Default)]
+struct Order {
+    turn: u32,
+    /// The series each class published last.
+    last: [Option<String>; 4],
+}
+
+impl Order {
+    /// The unfinished job this tick serves; in a class each in turn. `first`:
+    /// only the first class can go out now.
+    fn pick(&mut self, jobs: &[PublishJob], first: bool) -> Option<PublishJob> {
+        let mut classes: [Vec<&PublishJob>; 4] = Default::default();
+        for j in jobs.iter().filter(|j| u64::from(j.next) < job_total(&j.ranges)) {
+            classes[class_of(j)].push(j);
+        }
+        let mut open = classes.iter().enumerate().filter(|(_, c)| !c.is_empty()).peekable();
+        let mut turn = self.turn;
+        let (class, group) = loop {
+            let c = open.next()?;
+            if open.peek().is_none() || turn % LATER_EVERY != LATER_EVERY - 1 || (first && c.0 == 0) {
+                break c;
+            }
+            turn /= LATER_EVERY;
+        };
+        if !(first && class == 0) {
+            self.turn = self.turn.wrapping_add(1);
+        }
+        let last = self.last[class].as_ref();
+        let after = last.and_then(|l| group.iter().position(|j| j.series == *l)).map_or(0, |p| (p + 1) % group.len());
+        let job = (*group.get(after)?).clone();
+        self.last[class] = Some(job.series.clone());
+        Some(job)
+    }
 }
 
 /// One tick: publish the next piece of the job the round-robin names, or
@@ -329,16 +359,15 @@ async fn tick<S: StateStore>(
     busy: &watch::Receiver<bool>,
     cfg: &TrickleConfig,
     manifests: &mut HashMap<String, Manifest>,
-    last: &mut Option<String>,
+    order: &mut Order,
     status: &TrickleStatus,
     turn: &mut Turn,
 ) -> Result<(), Hold> {
     let state = store.load().await;
     note_status(status, &state.file_jobs.publish);
-    let Some(job) = pick_job(&state.file_jobs.publish, last.as_deref()) else {
+    let Some(job) = order.pick(&state.file_jobs.publish, *busy.borrow()) else {
         return Err(Hold::Idle);
     };
-    *last = Some(job.series.clone());
     let first = priority(&job);
     // a first-offer round has the outbox, but a waiting seat gets its turn
     let share = first && turn.gated + 1 >= PRIORITY_SHARE_EVERY;
@@ -346,7 +375,8 @@ async fn tick<S: StateStore>(
     if first {
         note_turn(turn, &job, &out, &state, busy, cfg);
     } else {
-        turn.fast = false;
+        // another's turn slows down nobody who waits
+        turn.fast &= out.is_ok() && state.file_jobs.publish.iter().any(priority);
     }
     if let Ok(mut map) = status.lock() {
         if let Some(v) = map.get_mut(&job.series) {
@@ -527,6 +557,9 @@ async fn tick_job<S: StateStore>(
         };
         return publish_held_piece(chan, store, &job, manifests, day, source).await;
     }
+    if let Some(of) = &job.ext {
+        return publish_held_piece(chan, store, &job, manifests, day, HeldSource::File { of, size: job.size }).await;
+    }
     // K6: this holder's own folded wiki base. Every piece is decrypted
     // from the sealed file for exactly this publish - the knowledge base
     // never exists in plaintext on disk, the way a shared file does.
@@ -611,6 +644,8 @@ enum HeldSource<'a> {
     Vault { file: &'a str, hash: &'a str },
     /// The folded vault base and its commitment.
     VaultBase { hash: &'a str },
+    /// A file of a record from outside.
+    File { of: &'a molt_core::ExtSource, size: u64 },
 }
 
 impl HeldSource<'_> {
@@ -619,6 +654,7 @@ impl HeldSource<'_> {
             HeldSource::WikiBase => store.wiki_base_piece(index).await,
             HeldSource::Vault { file, .. } => store.vault_piece(file, index).await,
             HeldSource::VaultBase { .. } => store.vault_base_piece(index).await,
+            HeldSource::File { of, size } => store.ext_piece(of, *size, index).await,
         }
     }
 }
@@ -627,6 +663,7 @@ impl HeldSource<'_> {
 /// The manifest is built once from the holder's own sealed copy and cached
 /// like any other series'; a source that is not here yet HOLDS the job
 /// rather than dropping it, because the very next cut or fetch may bring it.
+/// A file goes with its record: its job goes too, and who still wants it asks.
 async fn publish_held_piece<S: StateStore>(
     chan: &GroupChannel,
     store: &S,
@@ -644,6 +681,10 @@ async fn publish_held_piece<S: StateStore>(
             let mut whole = sha2::Sha256::new();
             for i in 0..job.count {
                 let Some(piece) = source.piece(store, i).await else {
+                    if matches!(source, HeldSource::File { .. }) {
+                        drop_job(store, series, "the file is gone".into()).await;
+                        return Err(Hold::Failed);
+                    }
                     tracing::debug!(series = %series, gate = "not held", "file trickle: waiting");
                     return Err(Hold::Gated);
                 };
@@ -662,9 +703,14 @@ async fn publish_held_piece<S: StateStore>(
             }
             // a vault payload's hash is known here, so a damaged copy is
             // never published under it
-            if let HeldSource::Vault { hash, .. } | HeldSource::VaultBase { hash } = source {
+            let named = match source {
+                HeldSource::WikiBase => None,
+                HeldSource::Vault { hash, .. } | HeldSource::VaultBase { hash } => Some(hash),
+                HeldSource::File { of, .. } => Some(of.sha256.as_str()),
+            };
+            if let Some(hash) = named {
                 if hex::encode(whole.finalize()) != hash {
-                    drop_job(store, series, "the vault payload does not match its hash".into()).await;
+                    drop_job(store, series, "the held source does not match its hash".into()).await;
                     return Err(Hold::Failed);
                 }
             }
@@ -683,6 +729,11 @@ async fn publish_held_piece<S: StateStore>(
         Ok(Some(meta)) => meta,
         Ok(None) => {
             let Some(slice) = source.piece(store, index).await else {
+                if matches!(source, HeldSource::File { .. }) {
+                    manifests.remove(&series);
+                    drop_job(store, series, "the file is gone".into()).await;
+                    return Err(Hold::Failed);
+                }
                 return Err(Hold::Gated);
             };
             match frame_piece(index, manifest.count, &slice) {
@@ -819,6 +870,7 @@ mod tests {
             stored: false,
             wiki_base: false,
             vault: None,
+            ext: None,
             expires_at: None,
         };
         let whole = whole_series_ranges(Manifest::layout_for(3).expect("layout"));
@@ -833,6 +885,78 @@ mod tests {
         let base = PublishJob { wiki_base: true, ..job("d", vec![(0, 0)]) };
         let ranged = vec![job("b", vec![(1, 1)]), base];
         assert_eq!(pick_job(&ranged, Some("d")).map(|j| j.series), Some("d".into()), "the base first");
+        // a file from outside goes ahead of whole mirrors, behind the base and
+        // what somebody asked for
+        let ext = |j: PublishJob| PublishJob {
+            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new() }),
+            ..j
+        };
+        let first = ext(PublishJob { ranges: whole_series_ranges(Manifest::layout_for(3).expect("layout")), ..job("e", vec![]) });
+        let mirrors = vec![job("b", vec![(1, 1)]), first.clone()];
+        assert_eq!(pick_job(&mirrors, Some("e")).map(|j| j.series), Some("b".into()));
+        let wholes = vec![jobs[0].clone(), first.clone()];
+        assert_eq!(pick_job(&wholes, Some("e")).map(|j| j.series), Some("e".into()));
+        let wanted = vec![first.clone(), ext(job("f", vec![(1, 1)]))];
+        assert_eq!(pick_job(&wanted, Some("f")).map(|j| j.series), Some("f".into()), "a wanted piece first");
+        assert_eq!(pick_job(&[ranged[1].clone(), first], None).map(|j| j.series), Some("d".into()));
+    }
+
+    /// The first pick after `last`.
+    fn pick_job(jobs: &[PublishJob], last: Option<&str>) -> Option<PublishJob> {
+        let last = [(); 4].map(|()| last.map(String::from));
+        Order { turn: 0, last }.pick(jobs, false)
+    }
+
+    /// So many turns of these jobs, none of which ends.
+    fn turns(jobs: &[PublishJob], n: usize) -> HashMap<String, usize> {
+        let (mut out, mut order) = (HashMap::new(), Order::default());
+        for _ in 0..n {
+            let job = order.pick(jobs, false).expect("a job");
+            *out.entry(job.series).or_default() += 1;
+        }
+        out
+    }
+
+    /// A vault payload and wanted pieces go ahead of whole files from outside,
+    /// and every job gets on.
+    #[test]
+    fn no_job_starves_and_nobody_waits_behind_files_from_outside() {
+        let whole = || whole_series_ranges(Manifest::layout_for(3).expect("layout"));
+        let job = |series: &str, ranges: Vec<(u32, u32)>| PublishJob {
+            series: series.into(),
+            key: vec![0; 32],
+            path: String::new(),
+            count: 3,
+            size: 3,
+            root: String::new(),
+            ranges,
+            next: 0,
+            started_at: 0,
+            stored: false,
+            wiki_base: false,
+            vault: None,
+            ext: None,
+            expires_at: None,
+        };
+        let ext = |j: PublishJob| PublishJob {
+            ext: Some(molt_core::ExtSource { book: molt_core::ext_store::Book::Consulate, file: String::new(), sha256: String::new() }),
+            ..j
+        };
+        let vault = PublishJob { vault: Some("h".into()), ..job("vault", whole()) };
+        let base = PublishJob { wiki_base: true, ..job("base", vec![(0, 0)]) };
+        let jobs = [ext(job("e1", whole())), ext(job("e2", whole())), job("mirror", whole()), vault, job("wanted", vec![(1, 1)])];
+        let got = turns(&jobs, 256);
+        for name in ["e1", "e2", "mirror"] {
+            assert!(got.get(name).is_some_and(|n| *n > 0), "{name} starves: {got:?}");
+            assert!(got[name] < got["vault"] && got[name] < got["wanted"], "{name} goes first: {got:?}");
+        }
+        assert!(got["vault"] + got["wanted"] >= 190, "{got:?}");
+        let got = turns(&[ext(job("e", vec![(1, 1)])), base, job("mirror", whole())], 256);
+        assert!(got["base"] >= 190 && got.len() == 3, "{got:?}");
+        // beside a first-offer round only the first class goes out
+        let mut order = Order { turn: LATER_EVERY - 1, last: Default::default() };
+        let base = PublishJob { wiki_base: true, ..job("base", vec![(0, 0)]) };
+        assert_eq!(order.pick(&[job("mirror", whole()), base], true).map(|j| j.series), Some("base".into()));
     }
 
     /// The range walk: positions map onto indices in range order.

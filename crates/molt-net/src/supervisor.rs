@@ -640,6 +640,12 @@ pub trait StateStore: Send + Sync + Clone + 'static {
         let _ = (file, index);
         async { None }
     }
+    /// One plaintext piece of a file of a record from outside. `None` where it
+    /// is not whole here - every store but the engine's keeps none.
+    fn ext_piece(&self, of: &molt_core::ExtSource, size: u64, index: u32) -> impl std::future::Future<Output = Option<Vec<u8>>> + Send {
+        let _ = (of, size, index);
+        async { None }
+    }
     /// Load the persisted state (defaults when absent).
     fn load(&self) -> impl std::future::Future<Output = TransportState> + Send;
     /// Persist a snapshot (atomic rewrite; implementations may queue).

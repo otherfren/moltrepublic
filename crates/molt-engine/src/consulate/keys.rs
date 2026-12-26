@@ -11,7 +11,7 @@ use molt_core::consulate::{
     redact_keys, settings_of, KeyLimits, KeyRevoke, KeySet, KeyText, KeyView, KeysView, OVERLAP_DEFAULT_SECS,
     OVERLAP_MAX_SECS, PAST_MAX,
 };
-use molt_core::ext_store::{Book, CONTENT_MAX};
+use molt_core::ext_store::Book;
 use molt_core::ProposalState;
 use molt_storage::consulate_key::{is_key_id, AcceptedKeys, ConsulateKey};
 use molt_storage::StorageError;
@@ -252,8 +252,7 @@ impl crate::State {
     pub(crate) fn cmd_consulate_keys(&mut self) -> Result<Reply, MoltError> {
         self.require_consulate()?;
         let group = &self.chain.consulate.group;
-        let mut settings = settings_of(group);
-        settings.limits.bytes = settings.limits.bytes.min(CONTENT_MAX);
+        let settings = settings_of(group);
         let now = molt_storage::now_secs();
         let ids = |op: &str| -> Vec<String> {
             let of = |f: &str, p: &Value| p.get(f).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -273,7 +272,7 @@ impl crate::State {
                 desc: k.desc,
                 rev: k.rev,
                 gen: k.gen,
-                limits: KeyLimits { bytes: k.limits.bytes.map(|b| b.min(CONTENT_MAX)), ..k.limits },
+                limits: k.limits,
             })
             .collect();
         let revoked = ids("key_revoke");

@@ -50,6 +50,7 @@ pub mod branch;
 pub mod consulate_key;
 mod dao_key;
 pub mod export;
+pub mod ext_blobs;
 pub mod ext_files;
 pub mod import;
 mod segkeys;
@@ -4231,6 +4232,7 @@ pub struct StorageHandle {
     transport_gate: Arc<tokio::sync::Mutex<()>>,
     /// For [`StorageHandle::keyed_mark`] alone.
     mark_key: Arc<Zeroizing<[u8; 32]>>,
+    blobs: Arc<ext_blobs::BlobRoot>,
 }
 
 /// Test seam: hold the writer, then end it as a SIGKILL would - whatever
@@ -5016,6 +5018,7 @@ fn ack_progress(
 /// Move an opened workspace onto its own writer thread and return the handle.
 pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let mark_key = Arc::new(ws.mark_key());
+    let blobs = Arc::new(ws.blob_root());
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
@@ -5626,7 +5629,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, log_unreadable, wakes_unwritten, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key }
+    StorageHandle { tx, failed, log_unreadable, wakes_unwritten, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
 }
 
 // ---------------------------------------------------------------------------
@@ -7674,7 +7677,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log_unreadable: Arc::default(), wakes_unwritten: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log_unreadable: Arc::default(), wakes_unwritten: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default(), blobs: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 

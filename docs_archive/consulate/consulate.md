@@ -108,7 +108,7 @@ own. Messages between DAOs are
   *(revised 2026-12-22)*
 - **Request size** (text, JSON, files) is set per key. The DAO changes the
   defaults by consensus: **5 open requests per key**, **5 MB per request**.
-  Until files exist the most, and the default, is 64 KiB.
+  The default is 64 KiB, the most 50 MB; text and JSON stay within 64 KiB.
 - **Rate limits** are configured by consensus: a DAO default, overridable per key.
 - **Retention:** one DAO-wide period for closed requests and results, default
   **3 days** from answer, discard or withdrawal. Open requests are unaffected.
@@ -155,7 +155,7 @@ Requests therefore need a third class of state, shared with Diplomacy.
 | Key records, limits, retention period, pause | block |
 | Answer or discard decision | block: request id, salted content hash |
 | Request, answer content, withdrawal | consulate store (deletable, own catch-up) |
-| Files (later) | file plane, holding mandatory |
+| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; no way in or out yet ([plan](../../docs/16_external_files.md)) |
 | Discussion | chat, expiry tied to the request |
 | Usage counters | local |
 
@@ -226,7 +226,7 @@ The DAO may combine the votes.
 | Setting | DAO default |
 |---|---:|
 | Open requests per key | 5 |
-| Request size | 64 KiB (5 MB once files exist) |
+| Request size | 64 KiB |
 | New requests per 60 seconds | 5 |
 | New requests per 60 minutes | 20 |
 | Status and result polls per 60 seconds | 60 |

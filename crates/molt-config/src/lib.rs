@@ -320,6 +320,10 @@ pub struct FilesConfig {
     /// Piece bytes the trickle sender may publish per UTC day.
     #[serde(default = "default_mirror_daily_bytes")]
     pub mirror_daily_bytes: u64,
+    /// Bytes this seat keeps of the files that came with requests and messages
+    /// from outside; a sender gets at most a quarter.
+    #[serde(default = "default_external_files_bytes")]
+    pub external_files_bytes: u64,
 }
 
 /// The trickle sender's default pace. Mirrors `molt_core::SessionSettings`.
@@ -332,11 +336,17 @@ pub fn default_mirror_daily_bytes() -> u64 {
     512 * 1024 * 1024
 }
 
+/// The default room for files from outside (2 GiB).
+pub fn default_external_files_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+
 impl Default for FilesConfig {
     fn default() -> Self {
         FilesConfig {
             mirror_publish_interval_secs: default_mirror_publish_interval_secs(),
             mirror_daily_bytes: default_mirror_daily_bytes(),
+            external_files_bytes: default_external_files_bytes(),
         }
     }
 }
@@ -869,6 +879,8 @@ pub struct Settings {
     pub mirror_publish_interval_secs: u64,
     /// Piece bytes the trickle sender may publish per UTC day.
     pub mirror_daily_bytes: u64,
+    /// Mirrors [`FilesConfig::external_files_bytes`].
+    pub external_files_bytes: u64,
     /// Alert sound for an incoming chat message.
     pub sound_message: String,
     /// Alert sound for a new incoming vote.
@@ -1004,6 +1016,7 @@ impl Default for Settings {
             file_cap_bytes: None,
             mirror_publish_interval_secs: default_mirror_publish_interval_secs(),
             mirror_daily_bytes: default_mirror_daily_bytes(),
+            external_files_bytes: default_external_files_bytes(),
             sound_message: default_sound(),
             sound_vote: default_sound(),
             sound_poke: default_sound(),
@@ -1092,6 +1105,7 @@ impl From<&Config> for Settings {
             file_cap_bytes: c.storage.file_cap_bytes,
             mirror_publish_interval_secs: c.files.mirror_publish_interval_secs,
             mirror_daily_bytes: c.files.mirror_daily_bytes,
+            external_files_bytes: c.files.external_files_bytes,
             sound_message: c.storage.sound_message.clone(),
             sound_vote: c.storage.sound_vote.clone(),
             sound_poke: c.storage.sound_poke.clone(),
@@ -1242,6 +1256,9 @@ read_receipts = {read_receipts}
 # the piece bytes it may publish per UTC day.
 mirror_publish_interval_secs = {mirror_publish_interval_secs}
 mirror_daily_bytes = {mirror_daily_bytes}
+# Bytes kept of the files that came with requests and messages from outside;
+# a sender gets at most a quarter.
+{external_files_line}
 
 [mcp]
 # MCP server TCP port (UI + headless). Not served while token is empty.
@@ -1365,6 +1382,10 @@ renderer = {renderer}
         read_receipts = settings.read_receipts,
         mirror_publish_interval_secs = settings.mirror_publish_interval_secs,
         mirror_daily_bytes = settings.mirror_daily_bytes,
+        external_files_line = match settings.external_files_bytes {
+            n if n == default_external_files_bytes() => format!("# external_files_bytes = {n}"),
+            n => format!("external_files_bytes = {n}"),
+        },
         mcp_port = settings.mcp_port,
         mcp_allow = toml_str(&settings.mcp_allow),
         mcp_token = toml_str(&settings.mcp_token),
@@ -1525,6 +1546,9 @@ pub fn salvage(text: &str) -> Settings {
         }
         if let Some(v) = files.get("mirror_daily_bytes").and_then(toml::Value::as_integer) {
             s.mirror_daily_bytes = u64::try_from(v).unwrap_or(0);
+        }
+        if let Some(v) = int_at::<u64>(files, "external_files_bytes") {
+            s.external_files_bytes = v;
         }
     }
     if let Some(storage) = value.get("storage") {
@@ -1942,6 +1966,7 @@ pub fn apply(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
     let files = table_at(doc.as_table_mut(), &["files"]);
     set_u64_off_default(files, "mirror_publish_interval_secs", settings.mirror_publish_interval_secs, default_mirror_publish_interval_secs());
     set_u64_off_default(files, "mirror_daily_bytes", settings.mirror_daily_bytes, default_mirror_daily_bytes());
+    set_u64_off_default(files, "external_files_bytes", settings.external_files_bytes, default_external_files_bytes());
     if files.is_empty() {
         doc.as_table_mut().remove("files");
     }
@@ -2262,7 +2287,7 @@ mod tests {
         "transport.nostr.publish_timeout_secs", "transport.nostr.relay.url", "transport.nostr.relay.confirmed",
         "mcp.port", "mcp.allow", "mcp.token", "mcp.read_token",
         "ui.lang", "ui.theme", "ui.font_app", "ui.font_nav", "ui.font_editor", "ui.renderer",
-        "files.mirror_publish_interval_secs", "files.mirror_daily_bytes",
+        "files.mirror_publish_interval_secs", "files.mirror_daily_bytes", "files.external_files_bytes",
         "wallet.daemon_url", "wallet.daemon_confirmed", "wallet.daemon_login", "wallet.network",
     ];
 
@@ -2838,6 +2863,7 @@ mod tests {
             file_cap_bytes: Some(8 * 1024 * 1024),
             mirror_publish_interval_secs: 20,
             mirror_daily_bytes: 1024,
+            external_files_bytes: 4096,
             mcp_port: 5151,
             mcp_allow: "127.0.0.1, 192.168.1.10".to_string(),
             mcp_token: "deadbeefcafef00d".to_string(),

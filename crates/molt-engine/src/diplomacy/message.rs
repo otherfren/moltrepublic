@@ -11,15 +11,15 @@ use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
     OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
 };
-use molt_core::ext_store::{DipContent, DipRecord, ExtText, CONTENT_MAX};
+use molt_core::ext_store::{DipContent, DipRecord, ExtText, FileView, CONTENT_MAX};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
 use super::check::blank;
-use super::book::{arrived, content, content_hash, inbound, inbound_hash, Diplomacy};
-use super::contact::{is_delivered, not_put, refused, Gate};
+use super::book::{arrived, content, content_hash, inbound, inbound_hash, is_held, Diplomacy, Entry};
+use super::contact::{is_delivered, refused, Gate};
 use super::group::{Decided, Party};
 use super::waits::wait;
 use crate::consulate::client::{parts, Parts};
@@ -62,14 +62,18 @@ fn found(r: &MessageView, needle: &str) -> bool {
 }
 
 impl State {
-    /// A seat approves only a text it can read.
+    /// A seat approves only a text it can read, with every file it names.
     pub(crate) fn dip_text_missing(&self, payload: &Value) -> Option<DiplomacyRefusal> {
         let Ok(DiplomacyOp::Message(m)) = serde_json::from_value(payload.clone()) else { return None };
         let e = self.dip.ext.open.as_ref().and_then(|o| o.shelf.root(&hash_of(&m.id)));
         let fits = e.and_then(|e| Some((content(e)?, e.life.cd.as_deref()?))).is_some_and(|(c, cd)| {
             c.peer == m.peer && c.reply_to == m.reply_to && c.derived_version_of(&self.republic_id(), cd) == m.version
         });
-        (!fits).then_some(DiplomacyRefusal::NoContent)
+        if !fits {
+            return Some(DiplomacyRefusal::NoContent);
+        }
+        let here = self.dip.ext.open.as_ref().zip(e).is_some_and(|(o, e)| is_held(o, e));
+        (!here).then_some(DiplomacyRefusal::FilesAwaited)
     }
 
     /// [`molt_core::Command::DiplomacyMessage`].
@@ -130,7 +134,7 @@ impl State {
         let rid = self.republic_id();
         c.sig = identity_sign(self.identity_sk.as_ref().ok_or(refused(DiplomacyRefusal::StoreBehind))?, &c.signed_bytes(&rid));
         let message = Message { id: c.id.clone(), peer, reply_to, version: c.derived_version(&rid), epoch: self.diplomacy_mode().off_rev };
-        self.ext_put::<Diplomacy>(vec![DipRecord::Content(c)]).map_err(|e| not_put(e, DiplomacyRefusal::Full))?;
+        self.ext_put::<Diplomacy>(vec![DipRecord::Content(c)]).map_err(|e| self.not_put(e, DiplomacyRefusal::Full))?;
         self.dip_propose(DiplomacyOp::Message(message))
     }
 
@@ -234,9 +238,15 @@ impl State {
             waits: Vec::new(),
             text: None,
             json: None,
+            files: Vec::new(),
             external,
             precheck,
         })
+    }
+
+    fn dip_files(&self, o: &Open<Diplomacy>, e: &Entry, withheld: bool) -> Vec<FileView> {
+        let named = |ours| !withheld && (ours || self.reads_file_names());
+        e.records().flat_map(|h| o.file_views(e, &h.rec, named)).collect()
     }
 
     /// The text of `root` is the one voted on, and no other vote names it.
@@ -290,6 +300,7 @@ impl State {
             waits,
             text,
             json,
+            files: self.dip_files(o, o.shelf.root(root)?, precheck.withheld || !self.dip_shows(o, root, open)),
             external: None,
             precheck,
         })

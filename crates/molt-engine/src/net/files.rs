@@ -553,6 +553,30 @@ impl State {
         });
     }
 
+    /// Takes the jobs for `series` back: nobody is to have them any more.
+    pub(crate) fn spawn_end_publish(&self, series: Vec<MessageId>) {
+        let series: std::collections::BTreeSet<String> = series.iter().map(MessageId::to_string).collect();
+        self.spawn_retain_publish(move |j| !series.contains(&j.series));
+    }
+
+    /// The same for all files of `book` that travel as none of `series`.
+    pub(crate) fn spawn_keep_publish(&self, book: molt_core::ext_store::Book, series: Vec<MessageId>) {
+        let series: std::collections::BTreeSet<String> = series.iter().map(MessageId::to_string).collect();
+        self.spawn_retain_publish(move |j| j.ext.as_ref().map_or(true, |e| e.book != book) || series.contains(&j.series));
+    }
+
+    fn spawn_retain_publish(&self, keep: impl Fn(&molt_core::PublishJob) -> bool + Send + 'static) {
+        let (Some(store), Ok(on)) = (self.file_store(), tokio::runtime::Handle::try_current()) else { return };
+        on.spawn(async move {
+            let end = move |s: &mut molt_core::TransportState| {
+                let before = s.file_jobs.publish.len();
+                s.file_jobs.publish.retain(|j| keep(j));
+                before != s.file_jobs.publish.len()
+            };
+            store.update(end).await;
+        });
+    }
+
     /// The store the file jobs persist through (the workspace's
     /// `transport.state`).
     pub(crate) fn file_store(&self) -> Option<crate::net::FileStateStore> {
@@ -612,6 +636,7 @@ impl State {
             stored,
             wiki_base: false,
             vault: None,
+            ext: None,
             expires_at: self.share_relay_deadline(id),
         };
         tokio::spawn(async move {
@@ -662,6 +687,10 @@ impl State {
         }
         if !self.want_heard(from, id, true) {
             tracing::debug!(%from, %id, "piece_want=rested");
+            return Ok(Reply::Ack);
+        }
+        // every seat holds the files of records from outside as well
+        if self.serve_ext_files(from, id, &ranges) {
             return Ok(Reply::Ack);
         }
         if self.serve_vault_base_pieces(from, id, &ranges) {

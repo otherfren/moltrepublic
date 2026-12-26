@@ -55,6 +55,8 @@ mod drive_tests;
 #[cfg(test)]
 mod keyrun_tests;
 #[cfg(test)]
+mod files_tests;
+#[cfg(test)]
 mod line_tests;
 #[cfg(test)]
 mod message_tests;

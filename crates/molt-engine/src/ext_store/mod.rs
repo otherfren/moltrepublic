@@ -8,6 +8,8 @@
 //! the Consulate, and the driver below runs any book that states its [`Rules`].
 
 pub(crate) mod consulate;
+mod carry;
+pub(crate) mod files;
 pub(crate) mod outbox;
 pub(crate) mod shelf;
 pub(crate) mod sync;
@@ -29,6 +31,7 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 
 use self::consulate::{refusal, Consulate, Life};
+use self::files::FileBook;
 use self::outbox::{Outbox, OUTBOX_MAX};
 use self::shelf::{RootLife, Shelf, StoreRecord};
 use self::sync::{Mine, Sync, SUMMARY_MIN_SECS, SUMMARY_SECS};
@@ -185,6 +188,8 @@ impl<R: PartialEq> Waiting<R> {
 pub(crate) struct Open<B: Rules = Consulate> {
     pub(crate) shelf: StoreOf<B>,
     pub(crate) sync: Sync,
+    /// The files of its records.
+    pub(crate) files: Option<FileBook>,
     frames: Assembler,
     pub(crate) waiting: Waiting<B::Rec>,
     /// Roots to judge on the next beat.
@@ -247,6 +252,7 @@ impl<B: Rules> Open<B> {
         Self {
             shelf,
             sync: Sync::default(),
+            files: None,
             frames: Assembler::new(rid),
             waiting: Waiting { list: Vec::new() },
             touched: BTreeSet::new(),
@@ -457,6 +463,10 @@ pub(crate) enum NotPut {
     Refused(&'static str),
     Full(&'static str),
     Incomplete,
+    /// A seat's build does not read records with files.
+    FilesUnready,
+    /// A file it names did not come in before.
+    FileMissing,
     Disk,
     NotOpen,
 }
@@ -466,6 +476,8 @@ impl std::fmt::Display for NotPut {
         f.write_str(match self {
             Self::Refused(why) | Self::Full(why) => why,
             Self::Incomplete => "incomplete",
+            Self::FilesUnready => "a seat takes no files yet",
+            Self::FileMissing => "file not uploaded",
             Self::Disk => "disk",
             Self::NotOpen => "store not open",
         })
@@ -543,7 +555,9 @@ impl State {
         };
         match shelf {
             Ok(shelf) => {
-                B::runtime_mut(self).open = Some(Box::new(Open::new(&rid, shelf)));
+                let files = FileBook::new(active.handle.ext_blobs(B::BOOK));
+                let open = Open { files: Some(files), ..Open::new(&rid, shelf) };
+                B::runtime_mut(self).open = Some(Box::new(open));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "ext_store=unavailable");
@@ -605,8 +619,12 @@ impl State {
             }
             o.beat_at = now;
             Self::ext_asked(o, clock);
+            st.ext_files_carry(o, clock);
+            st.ext_files_beat(o, clock);
             st.ext_sweep(o, now);
             B::swept(st, o, now);
+            // what went took its files along
+            st.ext_files_sync(o, clock);
             st.ext_settle(o, clock);
             st.ext_write_if_due(o, now);
             st.ext_plan_summary(o, clock);
@@ -1178,7 +1196,9 @@ impl State {
     pub(crate) fn ext_put<B: Rules>(&mut self, records: Vec<B::Rec>) -> Result<(), NotPut> {
         let now = self.presence_now();
         let from = self.member();
+        let clock = self.ext_clock();
         self.with_ext::<B, _>(|st, o| {
+            st.ext_files_came(o, &records)?;
             let names: Vec<Hash> = records.iter().map(|r| o.shelf.name(r)).collect();
             for rec in records {
                 let w = Waits { from: from.clone(), at: now, root: rec.root(), len: rec.write().len(), rec };
@@ -1194,10 +1214,12 @@ impl State {
             if names.iter().any(|h| !o.shelf.holds(h)) {
                 return Err(NotPut::Incomplete);
             }
+            st.ext_files_sync(o, clock);
             if !st.ext_write(o, now) {
                 return Err(NotPut::Disk);
             }
             for hash in names {
+                st.ext_files_publish(o, &hash);
                 o.broadcast(hash);
             }
             Ok(())
@@ -1213,6 +1235,8 @@ impl State {
             NotPut::Incomplete => ConsulateRefusal::Malformed("incomplete".to_string()),
             NotPut::Disk => ConsulateRefusal::NotWritten,
             NotPut::NotOpen => ConsulateRefusal::StoreBehind,
+            NotPut::FilesUnready => ConsulateRefusal::FilesUnready(self.ext_files_unready().unwrap_or_default()),
+            NotPut::FileMissing => ConsulateRefusal::FileMissing,
         })
     }
 }

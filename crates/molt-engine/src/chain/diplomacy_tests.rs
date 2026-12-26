@@ -287,7 +287,7 @@ fn a_restore_without_the_capability_is_refused() {
     recover_request(&mut a, &b, caps.clone());
     assert_eq!(a.session.notice, "recover-refused:c:c's device runs an older build");
     a.session.notice.clear();
-    caps.push(DIPLOMACY_CAP.to_string());
+    caps.extend([DIPLOMACY_CAP, molt_core::ext_store::EXT_FILES_CAP].map(String::from));
     recover_request(&mut a, &b, caps.clone());
     assert!(!a.session.notice.starts_with("recover-refused"), "{}", a.session.notice);
 

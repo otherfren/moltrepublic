@@ -516,7 +516,8 @@ failed fetch, and withdrawing consent aborts the running fetch (the
 stored pieces stay); the quota counts the SEALED bytes on disk (58 720
 per piece, the manifest pieces included); a folder change moves the
 series folders one by one before the worker re-plans; the trickle serves
-range jobs before whole-series jobs and whole jobs in turn; a peer's ask
+range jobs before whole-series jobs (every fourth turn goes to the ones
+behind) and whole jobs in turn; a peer's ask
 never writes the series cache; the cap's Limit applies at the piece door
 too; `publish_control` reports a dropped frame, so a partly sent status
 generation is re-sent. Status frames go out when the list changed (at

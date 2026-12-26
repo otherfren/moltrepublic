@@ -482,6 +482,10 @@ pub struct SessionSettings {
     /// Piece bytes the trickle sender may publish per UTC day; node-local.
     #[serde(default = "default_mirror_daily_bytes")]
     pub mirror_daily_bytes: u64,
+    /// Bytes this seat keeps of the files that came with requests and messages
+    /// from outside; a sender gets at most a quarter. Node-local.
+    #[serde(default = "default_external_files_bytes")]
+    pub external_files_bytes: u64,
     /// Alert sound for an incoming chat message:
     /// `"none" | "bell" | "chime" | "pop"`.
     #[serde(default = "default_sound")]
@@ -631,6 +635,11 @@ fn default_mirror_daily_bytes() -> u64 {
     512 * 1024 * 1024
 }
 
+/// The default room for files from outside: 2 GiB.
+fn default_external_files_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+
 fn default_sound() -> String {
     "none".to_string()
 }
@@ -740,6 +749,7 @@ impl Default for SessionSettings {
             file_cap_bytes: None,
             mirror_publish_interval_secs: default_mirror_publish_interval_secs(),
             mirror_daily_bytes: default_mirror_daily_bytes(),
+            external_files_bytes: default_external_files_bytes(),
             sound_message: default_sound(),
             sound_vote: default_sound(),
             sound_poke: default_sound(),
@@ -2815,11 +2825,25 @@ pub struct PublishJob {
     /// `wiki_base`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<String>,
+    /// The source is a file of a record from outside. Additive like `vault`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<ExtSource>,
     /// NIP-40: the unix deadline the pieces ask the relays to drop them at,
     /// a TEMPORARY share's own deadline. `None` for anything that must
     /// stay fetchable (`docs_archive/chat/chat_threads_lifecycle.md` §8.1). Additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+}
+
+/// Which file of the stores for content from outside a [`PublishJob`] reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtSource {
+    /// Its store.
+    pub book: ext_store::Book,
+    /// Its name on this seat's disk.
+    pub file: String,
+    /// SHA-256 of its bytes, 64 hex.
+    pub sha256: String,
 }
 
 /// Whether bit `index` of a little-endian bitmap is set.

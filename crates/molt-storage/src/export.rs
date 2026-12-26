@@ -1287,6 +1287,8 @@ mod tests {
         };
         ws.apply_ext(Book::Consulate, &change).expect("apply");
         ws.write_ext_keys(Book::Consulate, b"k").expect("keys");
+        std::fs::create_dir_all(dir.join("consulate/files")).expect("dir");
+        std::fs::write(dir.join("consulate/files").join(format!("{hash}.whole")), b"one").expect("file");
         drop(ws);
         let mut blob = Vec::new();
         let outcome = export_dir(&root, &dir, &ExportKey::passphrase(PASS), &mut blob).expect("export");

@@ -35,6 +35,7 @@ pub(super) fn item_row(n: u32, state: ItemState, tile: Tile) -> ItemRow {
         approvals: None,
         my_vote_missing: false,
         about: None,
+        files: vec![],
         by: None,
         preview: None,
         check: None,
@@ -47,6 +48,7 @@ pub(super) fn item_row(n: u32, state: ItemState, tile: Tile) -> ItemRow {
             idempotency_key: None,
             text: Some(format!("text {n}")),
             json: None,
+            files: vec![],
         }),
     }
 }
@@ -59,6 +61,7 @@ pub(super) fn version(v: &str, role: Role, text: Option<&str>) -> VersionView {
         at: 1_700_000_100,
         text: text.map(str::to_string),
         json: None,
+        files: vec![],
         decided: false,
         fetched: false,
     }
