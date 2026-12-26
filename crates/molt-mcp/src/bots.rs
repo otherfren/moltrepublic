@@ -70,7 +70,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_bot_create",
             command: "consulate_bot_create",
             scope: Scope::Seat,
-            description: "Propose a messenger bot. Provider and account never change afterwards. A bridge that runs it needs an API key of its own (consulate_key_create) without open requests, and names its machine key; both can follow later (consulate_bot_edit).",
+            description: "Propose a messenger bot. Provider and account never change afterwards. A bridge that runs it needs an API key of its own (consulate_key_create) without open requests, and names its machine key; both can follow later (consulate_bot_edit). `waiting for the other members' data` for a minute or so after the vote that turned the bots on: the seats compare first, nothing is wrong.",
             schema: || json!({
                 "type": "object",
                 "properties": {

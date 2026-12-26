@@ -339,7 +339,7 @@ fn a_reply_ahead_of_its_generation_waits() {
     a.receive_block(put(&mut b, customer(&CustomerSet { rev: 2, state: CustomerState::Blocked, ..c.clone() })));
     a.receive_block(put(&mut b, customer(&CustomerSet { rev: 3, gen: 2, ..c })));
     // the chain has no objection left; this seat has no store to go by
-    assert_eq!(a.sign_blocker(50).as_deref(), Some("consulate: store not caught up"));
+    assert_eq!(a.sign_blocker(50).as_deref(), Some("consulate: waiting for the other members' data"));
 }
 
 // --- size ---------------------------------------------------------------------------

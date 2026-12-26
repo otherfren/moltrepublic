@@ -394,7 +394,7 @@ pub enum ConsulateRefusal {
     #[error("keys file unavailable")]
     KeysFile,
     /// This seat does not hold yet what the others hold.
-    #[error("store not caught up")]
+    #[error("waiting for the other members' data")]
     StoreBehind,
     /// No such request here, or another key's.
     #[error("request not held")]

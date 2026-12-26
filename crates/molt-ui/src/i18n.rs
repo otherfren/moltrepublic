@@ -87,7 +87,7 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
         C::NoSecret => "kein Geheimnis hier - Schlüssel erneuern".into(),
         C::NoCode => "kein Code hier - neue Einladung anlegen".into(),
         C::KeysFile => "Schlüsseldatei nicht verfügbar".into(),
-        C::StoreBehind => "Speicher holt noch auf".into(),
+        C::StoreBehind => "wartet noch auf die Daten der anderen Mitglieder".into(),
         C::RequestUnknown => "Anfrage nicht hier".into(),
         C::MessageUnknown => "Nachricht nicht hier".into(),
         C::Withdrawing => "Rückzug angefragt".into(),

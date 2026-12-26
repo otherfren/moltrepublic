@@ -531,7 +531,7 @@ fn mode_votes_pass_while_off() {
     assert!(a.feature_on(Surface::Consulate));
     a.propose_payload(Surface::Consulate, key(2, 1, "two")).expect("paused: a key");
     let behind = a.propose_payload(Surface::Consulate, vote("answer", 7, 1)).expect_err("no store here");
-    assert_eq!(behind.to_string(), "consulate: store not caught up", "paused is not what stops it");
+    assert_eq!(behind.to_string(), "consulate: waiting for the other members' data", "paused is not what stops it");
     a.cmd_select_surface(Surface::Consulate).expect("shown");
 
     let off = b.commit(change(4, mode(2, "off", 2)), &BOTH);

@@ -412,7 +412,7 @@ impl Rules for Bots {
 
     /// An event that waits for the members.
     fn is_news(o: &Open<Self>, rec: &BotRecord) -> bool {
-        rec.is_a_clients() && o.shelf.root(&StoreRecord::root(rec)).is_none()
+        (rec.is_a_clients() || matches!(rec, BotRecord::Reply(_))) && o.shelf.root(&StoreRecord::root(rec)).is_none()
     }
 
     /// Who came back, or never went, is taken in again.

@@ -1602,6 +1602,30 @@ fn a_message_wakes_who_asked_for_it() {
     assert!(t.w.wakes("c").is_empty());
 }
 
+/// A card that came before its text is listed, and wakes, once the text is
+/// here; until then no vote is signed.
+#[test]
+fn a_card_waits_for_its_text() {
+    let (mut t, _) = Town::served();
+    t.live(5);
+    t.w.arm("c", &["external"]);
+    assert!(t.w.wakes("c").is_empty());
+    let until = t.w.now + 5 * DAY;
+    let put = t.w.st("b").bots_answer(&person(1), &[], "hello", until).expect("put up");
+    let Told::Proposed { id, .. } = put else { panic!("a card") };
+    t.talk();
+    let listed = |t: &mut Town| {
+        let all = t.w.st("c").read_actions();
+        all.iter().any(|a| matches!(a, molt_core::wake::WakeAction::Vote { proposal, .. } if *proposal == id.0))
+    };
+    assert_eq!(t.w.st("c").sign_blocker(id.0).as_deref(), Some("consulate: content still on its way"));
+    assert!(!listed(&mut t) && t.w.wakes("c").is_empty());
+    t.live(5);
+    assert_eq!(t.w.st("c").sign_blocker(id.0), None);
+    assert!(listed(&mut t));
+    assert_eq!(t.w.wakes("c"), ["external"]);
+}
+
 /// Each customer's messages in the messenger's order, the customers by turns.
 #[test]
 fn no_customer_fills_the_list() {

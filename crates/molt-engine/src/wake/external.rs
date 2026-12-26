@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use molt_core::consulate::ConsulateRefusal;
 use molt_core::wake::{is_external_vote, WakeAction, EXTERNAL_REASON};
 use molt_core::{ProposalState, Surface};
 use molt_net::ext_frames::Hash;
@@ -92,14 +93,16 @@ impl State {
     }
 
     /// Whether a vote on a bot's customer may be shown: each message behind it
-    /// is open and passed the check.
+    /// is open and passed the check, and what it decides on is here.
     fn bots_vote_waits(&self, surface: Surface, payload: &Value) -> bool {
         if surface != Surface::Consulate || !self.bots_enabled() {
             return false;
         }
         let (events, open) = (crate::ext_store::bots::events_of(payload), self.bots_events_open());
         let reply = payload.get("op").and_then(Value::as_str) == Some("reply");
-        (reply || !events.is_empty()) && events.iter().all(|e| open.contains_key(e) && self.check_passed(e))
+        (reply || !events.is_empty())
+            && events.iter().all(|e| open.contains_key(e) && self.check_passed(e))
+            && self.ext_sign_blocker(payload) != Some(ConsulateRefusal::ContentAwaited)
     }
 
     /// The customers' messages that wait and may be read, with their times:
@@ -128,7 +131,14 @@ impl State {
 
     /// [`Self::external_news`] for the bots' store.
     pub(crate) fn external_events(&mut self, news: &BTreeSet<Hash>) {
-        if self.events_waiting().iter().any(|(id, ..)| news.contains(&crate::ext_store::shelf::hash_of(id))) {
+        let came = |id: &str| news.contains(&crate::ext_store::shelf::hash_of(id));
+        // a card may have come before what it decides on
+        let about = |payload: &Value| {
+            crate::ext_store::bots::events_of(payload).iter().any(|e| came(e))
+                || payload.get("op").and_then(Value::as_str) == Some("reply") && payload.get("version").and_then(Value::as_str).is_some_and(came)
+        };
+        let mut cards = self.proposals.iter().filter(|(_, p)| p.surface == Surface::Consulate);
+        if self.events_waiting().iter().any(|(id, ..)| came(id)) || cards.any(|(id, p)| about(&p.payload) && self.external_vote_waits(*id)) {
             self.wake_trigger(EXTERNAL_REASON, "");
         }
     }
