@@ -134,6 +134,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::UnknownDraft => "unbekannter Entwurf".into(),
         D::NameNeeded => "dem Partner einen Namen geben".into(),
         D::Fingerprint => "nicht die Nummer des Partner-Schlüssels".into(),
+        D::Changed => "der Kontakt hat sich inzwischen geändert".into(),
         D::NoCommonRelay => "kein gemeinsames Relay".into(),
         D::NoChange => "keine Änderung".into(),
         D::NotActive => "der Partner hat noch nicht zugestimmt".into(),
@@ -295,6 +296,7 @@ fn check_refusal_de(t: &str) -> &str {
         "only a rejected or failed text is released or checked again" => {
             "nur ein abgelehnter oder fehlgeschlagener Text lässt sich freigeben oder erneut prüfen"
         }
+        "what was shown has changed, look again" => "das Gezeigte hat sich geändert, bitte noch einmal ansehen",
         "this text waits for no check" => "dieser Text wartet auf keine Prüfung",
         t => t,
     }
@@ -1771,7 +1773,7 @@ lexicon! {
     wake_test_last: "Last test", "Letzter Test";
     field_check: "Check of texts from outside", "Vorprüfung von Texten von außen";
     check_hint: "Agents see nothing of a text from outside until the check says OK. The checker is a separate program with its own key and no tools, never the agent itself. It is a filter, no guarantee.", "Agenten sehen von einem Text von außen nichts, bis die Prüfung OK sagt. Der Prüfer ist ein eigenes Programm mit eigenem Schlüssel und ohne Werkzeuge, nie der Agent selbst. Er ist ein Filter, keine Garantie.";
-    check_covers: "Covers requests, partners' messages, names and descriptions, their discussion and the files shared there. Not covered: quotes elsewhere.", "Erfasst Anfragen, Nachrichten, Namen und Beschreibungen von Partnern, ihre Diskussion und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle.";
+    check_covers: "Covers requests, partners' messages, names and descriptions, the discussion of votes on them, on a partner or on an API key, and the files shared there. Not covered: quotes elsewhere.", "Erfasst Anfragen, Nachrichten, Namen und Beschreibungen von Partnern, die Diskussion der Abstimmungen über sie, über einen Partner oder einen API-Schlüssel und dort geteilte Dateien. Nicht erfasst: Zitate an anderer Stelle.";
     check_on: "Check texts from outside before agents see them", "Texte von außen prüfen, bevor Agenten sie sehen";
     field_check_command: "Check command", "Prüfbefehl";
     check_test_btn: "Test check", "Prüfung testen";
@@ -2733,6 +2735,24 @@ lexicon! {
     dp_fp_wrong: "Matches no number of this partner", "Stimmt mit keiner Nummer dieses Partners überein";
     dp_changed: "Changed meanwhile - nothing proposed", "Inzwischen geändert - nichts vorgeschlagen";
     dp_look_again: "Changed meanwhile - check it again", "Inzwischen geändert - neu prüfen";
+    dp_name_propose: "Propose name", "Namen vorschlagen";
+    dp_name_body: "Only our members see this name. Proposing it starts a vote.", "Diesen Namen sehen nur unsere Mitglieder. Der Vorschlag startet eine Abstimmung.";
+    dp_name_rule: "1 to 64 bytes, no invisible characters", "1 bis 64 Bytes, keine unsichtbaren Zeichen";
+    dp_relays_propose: "Propose relays", "Relays vorschlagen";
+    dp_relays_body: "Relays for messages with this partner. Proposing them starts a vote.", "Relays für Nachrichten mit diesem Partner. Der Vorschlag startet eine Abstimmung.";
+    dp_relays_pick: "Relays - choose 1 to 4", "Relays - 1 bis 4 wählen";
+    dp_relay_now: "In use now", "Jetzt genutzt";
+    dp_relay_ours: "Declared by at least two of our seats", "Von mindestens zwei unserer Sitze angegeben";
+    dp_relay_few: "Declared by fewer than two of our seats", "Von weniger als zwei unserer Sitze angegeben";
+    dp_relay_gone: "No longer on the partner's card", "Nicht mehr auf der Karte des Partners";
+    dp_relay_none: "Choose at least one relay", "Mindestens ein Relay wählen";
+    dp_relay_stuck: "A relay in use can no longer be voted on - propose relays first", "Ein genutztes Relay ist nicht mehr wählbar - zuerst Relays vorschlagen";
+    dp_same: "Nothing changed yet", "Noch nichts geändert";
+    dp_no_card: "The partner's card is not here yet", "Die Karte des Partners ist noch nicht hier";
+    dp_vote_open: "A vote on this partner is open - only the first one accepted counts", "Zu diesem Partner läuft eine Abstimmung - nur die zuerst angenommene zählt";
+    dp_open_votes: "Open proposals", "Vorschläge öffnen";
+    dp_n_relay_new: "Relay added: {}", "Relay hinzugefügt: {}";
+    dp_n_relay_gone: "Relay removed: {}", "Relay entfernt: {}";
     dp_sg_vote: "Vote", "Abstimmung";
     dp_sg_final: "Final", "Endgültig";
     dp_sg_signed: "Signed", "Unterzeichnet";

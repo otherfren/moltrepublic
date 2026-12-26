@@ -506,6 +506,9 @@ pub enum DiplomacyRefusal {
     /// It is so already.
     #[error("no change")]
     NoChange,
+    /// The contact is no longer the one the proposer saw.
+    #[error("the contact changed meanwhile")]
+    Changed,
     /// The partner has not decided yet.
     #[error("the partner has not confirmed yet")]
     NotActive,
@@ -575,6 +578,12 @@ fn from_one(name: &str, v: u32) -> Result<(), String> {
         return Err(format!("{name}: from 1"));
     }
     Ok(())
+}
+
+/// Whether the members can call a partner so.
+#[must_use]
+pub fn is_name(name: &str) -> bool {
+    name_ok(name).is_ok()
 }
 
 fn name_ok(name: &str) -> Result<(), String> {

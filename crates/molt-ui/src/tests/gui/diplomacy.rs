@@ -198,7 +198,8 @@ fn a_refusal_keeps_what_was_typed() {
     g.set_form_name("Tower".into());
     g.set_form_print("123".into());
     match pane::form_command(&g) {
-        Ok(Command::DiplomacyContactPropose { draft, fingerprint, name, relays }) => {
+        Ok(Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev }) => {
+            assert_eq!(rev, Some(0));
             assert_eq!((draft.as_str(), fingerprint.as_str(), name.as_deref()), ("d1", "123", Some("Tower")));
             assert_eq!(relays, ["wss://relay.example"]);
         }
@@ -439,6 +440,26 @@ mod on_screen {
                     assert!(shown(&ui, &want), "{want}");
                 }
             }
+        }
+    }
+
+    /// A name up for a vote has its own check, on the card.
+    #[test]
+    fn a_proposed_name_is_released_on_its_vote() {
+        for (state, open) in [(CheckState::Rejected, true), (CheckState::Ok, false)] {
+            let (ui, _shown) = screen("proposals", 0);
+            let mut p = vote(7, contact_op(PEER, 2, 2, "Harbour Two"));
+            p.precheck = Checked { check_again: open, ..checked(state, &hex(79)) };
+            let f = Facts { names: vec![p.precheck.clone()], open: vec![p.payload.clone()], ..known() };
+            crate::mirror::apply_surfaces(&ui, &voting(0, f, vec![p]));
+            ui.set_selected_surface("diplomacy".into());
+            ui.set_selected_view("proposals".into());
+            settle();
+            assert!(shown(&ui, "Approve"));
+            assert_eq!((shown(&ui, "Release for my agent"), shown(&ui, "Check again")), (open, open));
+            let g = ui.global::<Diplomacy>();
+            g.invoke_open_form(17, hex(79).into());
+            assert_eq!(g.get_form(), if open { 17 } else { 0 });
         }
     }
 
@@ -824,7 +845,7 @@ mod on_screen {
         pane::apply(&ui, &bundle(0, "w", with(&[one, two])));
         settle();
         assert_eq!((g.get_form(), g.get_form_print().as_str(), g.get_form_name().as_str()), (2, "", "Tower"));
-        assert!(shown(&ui, "Changed meanwhile - check it again") && shown(&ui, &format!("{one}\n{two}")));
+        assert!(shown(&ui, "Changed meanwhile - check it again") && shown(&ui, one) && shown(&ui, two));
         g.set_form_print(fingerprint(&hex(3)).into());
         settle();
         let sent = proposed(&ui, PROPOSE, with(&[one, two]));
@@ -2160,6 +2181,7 @@ let word = g.get_item().state;
         let with = |keys: &[u32]| {
             let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
             c.new_fingerprints = keys.iter().map(|k| fingerprint(&hex(*k))).collect();
+            c.cards = c.new_fingerprints.iter().map(|f| CardRelays { fingerprint: f.clone(), ..c.cards[0].clone() }).collect();
             facts(vec![c], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), profile()])
         };
         let (ui, _shown) = screen_with("contacts", 0, with(&[3]));
@@ -2347,6 +2369,8 @@ let word = g.get_item().state;
             (11, "", "Start over"),
             (12, "", "Diplomacy: switch off"),
             (13, PEER, "Propose message"),
+            (15, PEER, "Propose name - Harbour"),
+            (16, PEER, "Propose relays - Harbour"),
         ] {
             g.invoke_open_form(form, about.into());
             settle();
@@ -2363,12 +2387,364 @@ let word = g.get_item().state;
         assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacySeparate { history: History::Delete, .. })));
     }
 
+    const ONE: &str = "wss://one.example";
+    const TWO: &str = "wss://two.example";
+    const FEW: &str = "wss://few.example";
+    const GONE: &str = "wss://gone.example";
+
+    /// A partner met at `used`; two of our seats reach `common`, not `few`.
+    fn partner(used: &[&str], common: &[&str], few: &[&str]) -> ContactView {
+        let own = |r: &[&str]| r.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+        let mut c = contact(PEER, "Harbour", ContactState::Active);
+        c.relays = own(used);
+        c.cards[0].common = own(common);
+        c.cards[0].others = OtherRelays { count: few.len(), urls: own(few), untrusted: true };
+        c
+    }
+
+    fn with_partner(c: ContactView) -> Facts {
+        facts(vec![c], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), profile()])
+    }
+
+    /// The dialog on what `f` says, in the same window: each one costs.
+    fn reopened(ui: &AppWindow, f: Facts, form: i32) {
+        let g = ui.global::<Diplomacy>();
+        g.invoke_close_form();
+        pane::apply(ui, &bundle(0, "w", f));
+        g.invoke_open_form(form, PEER.into());
+        settle();
+    }
+
+    fn tick(ui: &AppWindow, relay: &str) -> Handle {
+        Handle::find_by_accessible_label(ui, relay)
+            .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Checkbox))
+            .unwrap_or_else(|| panic!("{relay} is no choice"))
+    }
+
+    fn ticked(ui: &AppWindow, relay: &str) -> Option<bool> {
+        tick(ui, relay).accessible_checked()
+    }
+
+    fn proposal(sent: &[Command]) -> (Option<&str>, Vec<&str>) {
+        match sent {
+            [Command::DiplomacyContacts, Command::DiplomacyContactPropose { draft, fingerprint: key, name, relays, rev }] => {
+                assert_eq!(*rev, Some(1), "the one shown");
+                assert_eq!((draft.as_str(), key.as_str()), (PEER, fingerprint(&hex(2)).as_str()));
+                (name.as_deref(), relays.iter().map(String::as_str).collect())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_name_goes_to_the_vote_and_the_relays_stay() {
+        let now = || with_partner(partner(&[ONE], &[ONE, TWO], &[]));
+        let (ui, _shown) = screen_with("contacts", 0, now());
+        let g = ui.global::<Diplomacy>();
+        ui.window().set_size(slint::PhysicalSize::new(1400, 1500));
+        press(&ui, true, "Harbour");
+        press(&ui, false, "Propose name…");
+        assert_eq!((g.get_form(), g.get_form_name().as_str()), (15, "Harbour"));
+        assert!(shown(&ui, "Only our members see this name. Proposing it starts a vote.") && shown(&ui, "Nothing changed yet"));
+        assert!(proposed(&ui, PROPOSE, now()).is_empty(), "the same name");
+        type_text(&ui, "Old ");
+        assert!(!shown(&ui, "Nothing changed yet"));
+        assert_eq!(proposal(&proposed(&ui, PROPOSE, now())), (Some("Old Harbour"), vec![ONE]));
+        assert_eq!(g.get_form(), 0);
+        for bad in ["\u{200b}".to_string(), "x".repeat(60)] {
+            reopened(&ui, now(), 15);
+            type_text(&ui, &bad);
+            assert!(shown(&ui, "1 to 64 bytes, no invisible characters"), "{bad:?}");
+            assert!(proposed(&ui, PROPOSE, now()).is_empty(), "{bad:?}");
+        }
+        reopened(&ui, now(), 15);
+        g.set_form_name("   ".into());
+        g.invoke_form_edited();
+        settle();
+        assert!(shown(&ui, "1 to 64 bytes, no invisible characters"), "blanks are no name");
+        assert!(proposed(&ui, PROPOSE, now()).is_empty());
+    }
+
+    #[test]
+    fn relays_are_chosen_and_the_rest_say_why_not() {
+        let now = || with_partner(partner(&[ONE, GONE], &[ONE, TWO], &[FEW]));
+        let (ui, _shown) = screen_with("contacts", 0, now());
+        let g = ui.global::<Diplomacy>();
+        ui.window().set_size(slint::PhysicalSize::new(1400, 1500));
+        press(&ui, true, "Harbour");
+        assert!(shown(&ui, "A relay in use can no longer be voted on - propose relays first"));
+        press(&ui, false, "Propose name…");
+        assert_eq!(g.get_form(), 0, "the name alone would name a relay that is gone");
+        press(&ui, false, "Propose relays…");
+        assert_eq!(g.get_form(), 16);
+        for (relay, note, on) in [
+            (ONE, "In use now · Declared by at least two of our seats", true),
+            (TWO, "Declared by at least two of our seats", false),
+            (FEW, "Declared by fewer than two of our seats", false),
+            (GONE, "In use now · No longer on the partner's card", false),
+        ] {
+            assert_eq!(ticked(&ui, relay), Some(on), "{relay}");
+            assert!(shown(&ui, note), "{note}");
+        }
+        press(&ui, false, FEW);
+        press(&ui, false, GONE);
+        assert_eq!((ticked(&ui, FEW), ticked(&ui, GONE)), (Some(false), Some(false)));
+        press(&ui, false, ONE);
+        assert!(shown(&ui, "Choose at least one relay"));
+        assert!(proposed(&ui, PROPOSE, now()).is_empty(), "none would stand for all");
+        press(&ui, false, TWO);
+        assert_eq!(proposal(&proposed(&ui, PROPOSE, now())), (None, vec![TWO]));
+    }
+
+    #[test]
+    fn relays_in_use_alone_are_no_change() {
+        let now = || with_partner(partner(&[TWO, ONE], &[ONE, TWO], &[]));
+        let (ui, _shown) = screen_with("contacts", 0, now());
+        ui.global::<Diplomacy>().invoke_open_form(16, PEER.into());
+        settle();
+        assert!(shown(&ui, "Nothing changed yet"));
+        assert!(proposed(&ui, PROPOSE, now()).is_empty());
+        press(&ui, false, ONE);
+        assert_eq!(proposal(&proposed(&ui, PROPOSE, now())), (None, vec![TWO]));
+        // the next one starts from what is in use
+        reopened(&ui, now(), 16);
+        assert_eq!((ticked(&ui, ONE), ticked(&ui, TWO)), (Some(true), Some(true)));
+    }
+
+    /// Two numbers, two cards: the relays are those of the key compared.
+    #[test]
+    fn a_new_key_is_proposed_with_the_relays_of_its_card() {
+        let card = |k: u32, r: &str| CardRelays { fingerprint: fingerprint(&hex(k)), common: vec![r.into()], others: OtherRelays::default() };
+        let now = |cards: Vec<CardRelays>| {
+            let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
+            c.new_fingerprints = [3, 4].map(|k| fingerprint(&hex(k))).to_vec();
+            c.cards = cards;
+            with_partner(c)
+        };
+        let both = || now(vec![card(3, ONE), card(4, TWO)]);
+        let (ui, _shown) = screen_with("contacts", 0, both());
+        let g = ui.global::<Diplomacy>();
+        g.invoke_open_form(15, PEER.into());
+        assert_eq!(g.get_form(), 0, "a vote on the name would take a new key along");
+        g.invoke_open_form(3, PEER.into());
+        settle();
+        assert!(!shown(&ui, ONE) && !shown(&ui, TWO));
+        type_text(&ui, &fingerprint(&hex(4)));
+        assert_eq!(ticked(&ui, TWO), Some(true));
+        assert!(!shown(&ui, ONE));
+        let sent = proposed(&ui, PROPOSE, both());
+        assert!(matches!(sent.last(), Some(Command::DiplomacyContactPropose { relays, name: None, .. }) if *relays == [TWO]), "{sent:?}");
+        // announced, but its card is still on the way
+        reopened(&ui, now(vec![card(3, ONE)]), 3);
+        type_text(&ui, &fingerprint(&hex(4)));
+        assert!(shown(&ui, "The partner's card is not here yet") && !shown(&ui, ONE));
+        assert!(proposed(&ui, PROPOSE, now(vec![card(3, ONE)])).is_empty());
+    }
+
+    #[test]
+    fn what_the_engine_refuses_is_blocked_with_its_reason() {
+        let base = || with_partner(partner(&[ONE], &[ONE, TWO], &[]));
+        let book = |change: fn(&mut ContactsView)| {
+            let mut f = base();
+            change(f.book.as_mut().expect("book"));
+            f
+        };
+        let mut paused = book(|b| b.mode = ModeValue::Paused);
+        paused.mode = Some(ModeValue::Paused);
+        let (ui, _shown) = screen_with("contacts", 0, base());
+        let g = ui.global::<Diplomacy>();
+        ui.window().set_size(slint::PhysicalSize::new(1400, 1500));
+        press(&ui, true, "Harbour");
+        for (f, why, name) in [
+            (paused, "Paused - nothing is sent", false),
+            (book(|b| b.synced = false), "Still catching up - entries can be missing", false),
+            (book(|b| b.contacts[0].cards.clear()), "The partner's card is not here yet", false),
+            (book(|b| b.contacts[0].state = ContactState::Separated), "Ended by us", false),
+            (book(|b| b.contacts[0].cards[0].common.clear()), "", false),
+            (book(|b| b.contacts[0].state = ContactState::EndedByPartner), "", true),
+        ] {
+            pane::apply(&ui, &bundle(0, "w", f.clone()));
+            settle();
+            assert!(why.is_empty() || shown(&ui, why), "{why}: {}", g.get_name_why());
+            for form in [15, 16] {
+                g.invoke_open_form(form, PEER.into());
+                assert_eq!(g.get_form(), if name { form } else { 0 }, "{why}");
+                g.invoke_close_form();
+            }
+            // it comes about under the open dialog
+            reopened(&ui, base(), 15);
+            type_text(&ui, "Old ");
+            pane::apply(&ui, &bundle(0, "w", f));
+            settle();
+            assert_eq!(pane::confirm(&ui).is_some(), name && g.get_form() == 15 && g.get_form_block().is_empty(), "{why}");
+            pane::with(|st| st.dialogs.close());
+            g.invoke_close_form();
+        }
+    }
+
+    /// Two votes on one contact are no fault, but only one of them can win.
+    #[test]
+    fn an_open_vote_is_named_and_leads_there() {
+        let voted = |n: Option<u64>| {
+            let mut c = partner(&[ONE], &[ONE, TWO], &[]);
+            c.vote = n;
+            with_partner(c)
+        };
+        let told = "A vote on this partner is open - only the first one accepted counts";
+        let (ui, _shown) = screen_with("contacts", 0, voted(None));
+        let g = ui.global::<Diplomacy>();
+        ui.window().set_size(slint::PhysicalSize::new(1400, 1500));
+        press(&ui, true, "Harbour");
+        assert!(!shown(&ui, told));
+        press(&ui, false, "Propose name…");
+        type_text(&ui, "Old ");
+        // the engine knows of it first
+        assert!(matches!(proposed(&ui, PROPOSE, voted(Some(7))).as_slice(), [Command::DiplomacyContacts]));
+        // the window does: what was typed stays, and it can still be proposed
+        g.invoke_open_form(15, PEER.into());
+        settle();
+        type_text(&ui, "Old ");
+        pane::apply(&ui, &bundle(0, "w", voted(Some(7))));
+        settle();
+        assert_eq!((g.get_form(), g.get_form_name().as_str(), g.get_form_note().as_str()), (15, "Old Harbour", ""));
+        assert!(shown(&ui, told));
+        assert_eq!(proposal(&proposed(&ui, PROPOSE, voted(Some(7)))).0, Some("Old Harbour"));
+        g.invoke_open_form(16, PEER.into());
+        settle();
+        assert!(!shown(&ui, "To the vote"), "it opens all of them");
+        press(&ui, false, "Open proposals");
+        assert_eq!((g.get_form(), ui.get_selected_view().as_str()), (0, "proposals"));
+        // a draft's too
+        let d = DraftView { vote: Some(8), ..draft("d1", "Lighthouse") };
+        pane::apply(&ui, &bundle(0, "w", facts(vec![], vec![d], vec![profile()])));
+        g.invoke_open_form(2, "d1".into());
+        settle();
+        assert!(shown(&ui, told));
+        type_text(&ui, "  ");
+        g.set_form_print(fingerprint(&hex(3)).into());
+        settle();
+        assert!(shown(&ui, "1 to 64 bytes, no invisible characters") && pane::confirm(&ui).is_none());
+    }
+
+    #[test]
+    fn a_name_or_relay_is_proposed_only_on_what_the_dialog_showed() {
+        let was = || partner(&[ONE], &[ONE, TWO], &[FEW]);
+        let mut renamed = was();
+        renamed.name = "Mill".into();
+        let mut ended = was();
+        ended.state = ContactState::EndedByPartner;
+        let mut keyed = was();
+        keyed.fingerprint = fingerprint(&hex(5));
+        let mut voted = was();
+        voted.rev = 2;
+        // what the title or the field still says would become a vote back
+        let changed = [
+            (renamed, false), (partner(&[TWO], &[ONE, TWO], &[FEW]), false), (keyed, false), (voted, false), (ended, false),
+            (partner(&[ONE], &[ONE, TWO, FEW], &[]), true),
+        ];
+        let (ui, _shown) = screen_with("contacts", 0, with_partner(was()));
+        let g = ui.global::<Diplomacy>();
+        for form in [15, 16] {
+            let open = || {
+                reopened(&ui, with_partner(was()), form);
+                if form == 15 { type_text(&ui, "Old ") } else { press(&ui, false, TWO) }
+            };
+            for (now, stays) in changed.clone() {
+                open();
+                assert!(matches!(proposed(&ui, PROPOSE, with_partner(now.clone())).as_slice(), [Command::DiplomacyContacts]), "{form} {now:?}");
+                open();
+                pane::apply(&ui, &bundle(0, "w", with_partner(now)));
+                settle();
+                assert_eq!(g.get_form(), if stays { form } else { 0 });
+                assert_eq!(shown(&ui, "Changed meanwhile - check it again"), stays);
+                assert!(stays || pane::confirm(&ui).is_none());
+            }
+            // whether the connection still works is no matter here
+            let mut checked = was();
+            checked.checked = StateCheck::Running;
+            open();
+            assert_eq!(proposed(&ui, PROPOSE, with_partner(checked)).len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_republic_switch_closes_the_choice_and_keeps_nothing_of_it() {
+        let (ui, _shown) = screen_with("contacts", 0, with_partner(partner(&[ONE], &[ONE, TWO], &[])));
+        let g = ui.global::<Diplomacy>();
+        for form in [15, 16] {
+            reopened(&ui, with_partner(partner(&[ONE], &[ONE, TWO], &[])), form);
+            g.invoke_pick_relay(TWO.into());
+            pane::apply(&ui, &bundle(0, "w9", with_partner(partner(&[ONE], &[ONE, TWO], &[]))));
+            settle();
+            assert_eq!((g.get_form(), g.get_form_name().as_str(), g.get_form_relays().row_count()), (0, "", 0));
+            assert!(pane::confirm(&ui).is_none());
+            g.invoke_open_form(16, PEER.into());
+            settle();
+            assert_eq!((ticked(&ui, ONE), ticked(&ui, TWO)), (Some(true), Some(false)));
+        }
+    }
+
+    #[test]
+    fn relays_are_chosen_by_keyboard() {
+        use super::super::keyboard::{tab_to, ringed};
+        use i_slint_backend_testing::AccessibleRole;
+        let (ui, _shown) = screen_with("contacts", 0, with_partner(partner(&[ONE], &[ONE, TWO], &[FEW])));
+        ui.global::<Diplomacy>().invoke_open_form(16, PEER.into());
+        settle();
+        tab_to(&ui, AccessibleRole::Checkbox, TWO);
+        super::super::press(&ui, slint::platform::Key::Space);
+        settle();
+        assert_eq!(ticked(&ui, TWO), Some(true));
+        assert!(ringed(&ui, AccessibleRole::Checkbox, TWO), "the focus stays");
+        super::super::press(&ui, slint::platform::Key::Tab);
+        settle();
+        assert!(!ringed(&ui, AccessibleRole::Checkbox, FEW), "what cannot be chosen is no stop");
+    }
+
+    /// Four relays of the longest addresses: Tab brings each on screen, and
+    /// the buttons stay.
+    #[test]
+    fn a_long_choice_fits_the_smallest_window() {
+        use super::super::keyboard::tab_to;
+        use i_slint_backend_testing::AccessibleRole;
+        let urls: Vec<String> = (0..4).map(|n| format!("wss://{n}{}.example", "w".repeat(113))).collect();
+        let all: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let mut c = partner(&all[..1], &all[..3], &all[3..]);
+        c.vote = Some(7);
+        let (ui, _shown) = screen_with("contacts", 1, with_partner(c));
+        ui.global::<crate::Theme>().set_fs_app(21.0);
+        ui.window().set_size(slint::PhysicalSize::new(990, 600));
+        settle();
+        press(&ui, true, "Harbour");
+        for l in ["Namen vorschlagen…", "Relays vorschlagen…"] {
+            tab_to(&ui, AccessibleRole::Button, l);
+            settle();
+            let e = Handle::find_by_accessible_label(&ui, l).last().expect("a button");
+            let (p, s) = (e.absolute_position(), e.size());
+            assert!(p.x + s.width <= 990.0 && p.y >= 0.0 && p.y + s.height <= 600.0, "{l} at {p:?}");
+        }
+        ui.global::<Diplomacy>().invoke_open_form(16, PEER.into());
+        settle();
+        let body = Handle::find_by_element_id(&ui, "ConfirmModal::cm-view").next().expect("a dialog");
+        let (top, room) = (body.absolute_position().y, body.size().height);
+        for url in &all[..3] {
+            tab_to(&ui, AccessibleRole::Checkbox, url);
+            settle();
+            let e = tick(&ui, url);
+            let (p, s) = (e.absolute_position(), e.size());
+            assert!(p.x + s.width <= 990.0, "ends at {}", p.x + s.width);
+            assert!(p.y < top + room && p.y + s.height > top, "{} high at {}, on screen {top} + {room}", s.height, p.y);
+        }
+        let b = Handle::find_by_accessible_label(&ui, "Der DAO vorschlagen").last().expect("the button");
+        assert!(b.absolute_position().y + b.size().height <= 600.0);
+    }
+
     #[test]
     fn german_is_complete() {
         let english = [
             "Inbox", "Propose message", "Newest first", "All partners", "Date", "Message", "Received", "Propose reply", "History",
             "Unread", "Partners", "Our DAO", "Create link - works once", "Import link", "Active", "Number of its key", "Size limit",
-            "End connection", "DAO key", "Renew key", "Key stolen", "Edit profile", "Pause", "Switch off", "Address book",
+            "End connection", "Propose name…", "Propose relays…", "DAO key", "Renew key", "Key stolen", "Edit profile", "Pause", "Switch off", "Address book",
         ];
         let (ui, _shown) = screen("inbox", 1);
         ui.global::<Diplomacy>().invoke_select(hex(1).into());
@@ -2553,18 +2929,21 @@ fn a_message_says_what_agents_see_of_it() {
 #[test]
 fn a_partners_text_is_released_by_a_dialog() {
     let mut f = known();
-    f.book.as_mut().expect("a book").contacts[0].precheck = checked(CheckState::Rejected, &hex(77));
+    f.book.as_mut().expect("a book").contacts[0].precheck = Checked { check_beside: Some(hex(78)), ..checked(CheckState::Rejected, &hex(77)) };
     let (ui, _shown) = screen_with("contacts", 0, f.clone());
     let g = ui.global::<Diplomacy>();
-    g.invoke_open_form(15, hex(77).into());
+    g.invoke_open_form(17, hex(77).into());
     assert_eq!(g.get_form(), 0, "of no text on screen");
     g.invoke_pick(PEER.into());
     settle();
     assert!(g.get_partner().check.may_release && g.get_partner().check.may_check_again);
-    g.invoke_open_form(15, hex(77).into());
-    assert_eq!(g.get_form(), 15);
+    g.invoke_open_form(17, hex(77).into());
+    assert_eq!(g.get_form(), 0, "two stand there");
+    let both = g.get_partner().check.id;
+    g.invoke_open_form(17, both);
+    assert_eq!(g.get_form(), 17);
     let sent = pane::form_command(&g);
-    assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id }) if *id == hex(77)), "{sent:?}");
+    assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id, beside: Some(ref b) }) if (id, b) == (&hex(77), &hex(78))), "{sent:?}");
     f.book.as_mut().expect("a book").contacts[0].precheck = checked(CheckState::Released, &hex(77));
     pane::apply(&ui, &bundle(0, "w", f));
     settle();

@@ -4,11 +4,13 @@
 //! the wake's rest and budget. It gets nothing but its own command line; the
 //! texts it reads with its key.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use molt_core::check::{check_digest, CheckItem, CheckResult};
+use molt_core::consulate::client::LastRun;
 use molt_core::consulate::had_key;
 use molt_core::diplomacy::had_dao_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
@@ -40,6 +42,14 @@ const TEST_SECS: u64 = 60;
 
 /// The run under way.
 struct Run {
+    /// It runs the command that is set, not another a member tries.
+    own: bool,
+    /// Tells it from the others.
+    seq: u64,
+    /// It got a client's text.
+    given: bool,
+    /// It said a word on one of its own, whatever became of it.
+    spoke: bool,
     /// It asked for one.
     asked: bool,
     /// It said a word on one.
@@ -76,6 +86,10 @@ pub(crate) struct Runner {
     job: Arc<Job>,
     /// None once the workspace it began for was left.
     run: Option<Run>,
+    /// The runs so far.
+    seq: u64,
+    /// The last sign of the checker that is set.
+    last: LastRun,
     /// The command a member wants tried next.
     test: Option<String>,
     tested_at: Option<u64>,
@@ -96,7 +110,38 @@ impl Runner {
     pub(super) fn reset_workspace(&mut self) {
         self.cancel();
         self.test = None;
+        self.last = LastRun::Unknown;
         self.retry_now();
+    }
+
+    pub(crate) fn last(&self) -> LastRun {
+        self.last
+    }
+
+    /// Another checker, or the same under another switch: nothing is known.
+    pub(super) fn forget_last(&mut self) {
+        self.last = LastRun::Unknown;
+    }
+
+    /// A text went out: to which run, whose end will tell; none to a checker
+    /// that connects by itself.
+    pub(super) fn note_given(&mut self, store: Book) -> Option<u64> {
+        let r = self.run.as_mut()?;
+        r.given |= store == Book::Consulate;
+        Some(r.seq)
+    }
+
+    /// A word on a text that `run` was given.
+    pub(super) fn note_spoke(&mut self, run: Option<u64>) {
+        self.last = LastRun::Ok;
+        if let Some(r) = self.run.as_mut().filter(|r| Some(r.seq) == run) {
+            r.spoke = true;
+        }
+    }
+
+    /// One that connects by itself let its time run out.
+    pub(super) fn note_unanswered(&mut self) {
+        self.last = LastRun::Unavailable;
     }
 
     /// Ends the run under way, which then says nothing about any text.
@@ -123,7 +168,7 @@ impl Runner {
         self.mute > 0
     }
 
-    pub(super) fn is_test(&self) -> bool {
+    pub(crate) fn is_test(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.test.is_some())
     }
 
@@ -138,8 +183,12 @@ impl Runner {
     }
 
     pub(super) fn note_sample(&mut self, word: CheckResult) {
-        if let Some(t) = self.run.as_mut().and_then(|r| r.test.as_mut()) {
-            t.word = Some(word);
+        let Some(r) = self.run.as_mut() else { return };
+        let Some(t) = r.test.as_mut() else { return };
+        t.word = Some(word);
+        r.spoke = true;
+        if r.own {
+            self.last = LastRun::Ok;
         }
     }
 
@@ -214,6 +263,7 @@ impl State {
         self.retry_count();
         self.check_history();
         self.note_partner_words();
+        self.note_gone_texts();
         self.check_prune();
         self.note_shares(now);
         self.check_switched();
@@ -251,19 +301,52 @@ impl State {
     /// Notes what each partner's card says, before the store forgets the last
     /// one: what never passed may be quoted by then.
     fn note_partner_words(&mut self) {
+        let mut cards = self.dip.ext.open.as_mut().map(|o| std::mem::take(&mut o.cards_before)).unwrap_or_default();
+        cards.extend(self.dip_card_words());
         let kept = &self.check.file.kept;
-        let moved = |(pk, id): &(String, molt_net::ext_frames::Hash)| kept.partners.get(pk).map_or(true, |p| p.words != hex::encode(id));
-        let moved: Vec<_> = self.dip_card_words().into_iter().filter(moved).collect();
-        if moved.is_empty() {
+        let passed = |words: &str| kept.partner_texts.get(words).and_then(|t| t.judged.as_ref()).is_some_and(|j| j.word != Word::Rejected);
+        let mut new: BTreeMap<String, Partner> = BTreeMap::new();
+        for (pk, id) in cards {
+            let (words, had) = (hex::encode(id), new.get(&pk).or_else(|| kept.partners.get(&pk)));
+            if had.map_or(true, |p| p.words != words) {
+                let replaced = had.is_some_and(|p| p.replaced || !passed(&p.words));
+                new.insert(pk, Partner { words, replaced });
+            }
+        }
+        // a new key takes over what may be quoted of the one before
+        let held: BTreeSet<String> = self.dip_card_words().into_iter().map(|(pk, _)| pk).collect();
+        for (pk, others) in self.dip_partner_keys() {
+            let of = |pk: &String| new.get(pk).or_else(|| kept.partners.get(pk));
+            let quoted = |k: &String| of(k).is_some_and(|p| p.replaced || !held.contains(k) && !passed(&p.words));
+            let mine = of(&pk).cloned().unwrap_or_default();
+            if !mine.replaced && others.iter().any(quoted) {
+                new.insert(pk, Partner { replaced: true, ..mine });
+            }
+        }
+        if !new.is_empty() {
+            self.check.file.edit(|k| k.partners.extend(new));
+        }
+    }
+
+    /// Notes the votes that may quote a text which went without having passed.
+    fn note_gone_texts(&mut self) {
+        let requests = self.ext.open.as_mut().map(|o| std::mem::take(&mut o.texts_gone)).unwrap_or_default();
+        let messages = self.dip.ext.open.as_mut().map(|o| std::mem::take(&mut o.texts_gone)).unwrap_or_default();
+        let all = requests.into_iter().map(|t| (Book::Consulate, t)).chain(messages.into_iter().map(|t| (Book::Diplomacy, t)));
+        let judged = |id: &super::TextId| self.check.file.kept.text(id).and_then(|t| t.judged.as_ref()).is_some_and(|j| j.word != Word::Rejected);
+        let lost: Vec<(Book, Option<String>)> = all.filter(|(book, (_, id))| !judged(&(*book, *id))).map(|(book, (of, _))| (book, of)).collect();
+        if lost.is_empty() {
             return;
         }
-        let passed = |words: &str| kept.partner_texts.get(words).and_then(|t| t.judged.as_ref()).is_some_and(|j| j.word != Word::Rejected);
-        let new = moved.into_iter().map(|(pk, id)| {
-            let replaced = kept.partners.get(&pk).is_some_and(|p| p.replaced || !passed(&p.words));
-            (pk, Partner { words: hex::encode(id), replaced })
-        });
-        let new: Vec<_> = new.collect();
-        self.check.file.edit(|k| k.partners.extend(new));
+        let mut votes: BTreeSet<u64> = BTreeSet::new();
+        for (id, book, client) in self.votes_on_clients() {
+            if lost.iter().any(|(b, of)| *b == book && of.as_ref().map_or(true, |c| *c == client)) {
+                votes.insert(id);
+            }
+        }
+        if !votes.is_subset(&self.check.file.kept.quoting) {
+            self.check.file.edit(|k| k.quoting.extend(votes));
+        }
     }
 
     /// Notes the fork a branch choice on the chain names.
@@ -285,6 +368,10 @@ impl State {
 
     fn check_ended(&mut self, outcome: &str, now: u64) {
         let Some(run) = self.check.runner.run.take() else { return };
+        // one that asked and got nothing shows nothing of the model
+        if run.own && !run.spoke && (run.given || !run.asked || run.test.is_some()) {
+            self.check.runner.last = LastRun::Unavailable;
+        }
         let exit = outcome.strip_prefix("exit ").unwrap_or(outcome);
         if let Some(test) = run.test {
             self.session.check_test = match test.word {
@@ -334,12 +421,14 @@ impl State {
             tracing::info!(waiting, "check=spawned");
             self.session.settings.consulate_check_command.trim().to_string()
         };
+        let own = cmd == self.session.settings.consulate_check_command.trim();
         let r = &mut self.check.runner;
+        r.seq += 1;
         #[cfg(test)]
         {
             r.runs += 1;
         }
-        r.run = Some(Run { asked: false, judged: false, test: testing.then(Sample::new) });
+        r.run = Some(Run { own, seq: r.seq, given: false, spoke: false, asked: false, judged: false, test: testing.then(Sample::new) });
         r.running.store(true, Ordering::SeqCst);
         r.job = Arc::default();
         let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());

@@ -3,7 +3,7 @@
 //! What this seat's check remembers, in a file of its own beside the store.
 //! A word counts once it is on the disk; the actor does not wait for that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use molt_core::check::BEING_SAVED;
@@ -98,6 +98,10 @@ pub(crate) struct Kept {
     pub(crate) partner_texts: BTreeMap<String, Text>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) partners: BTreeMap<String, Partner>,
+    /// The votes on a client or partner that were there when a text of its
+    /// went without having passed: they may quote it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) quoting: BTreeSet<u64>,
     /// By share id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shares: Origins,
@@ -229,16 +233,17 @@ impl Keeper {
 }
 
 impl State {
-    /// Hands `to` to the writer; the caller hears once it is on the disk.
-    pub(super) fn check_change(&mut self, id: TextId, to: To) -> Result<Reply, MoltError> {
-        if self.check.file.is_changing(&id) {
+    /// Hands `changes` to the writer, as one; the caller hears once they are on
+    /// the disk, and nobody hears of them before.
+    pub(super) fn check_change(&mut self, changes: Vec<(TextId, To)>) -> Result<Reply, MoltError> {
+        if changes.iter().any(|(id, _)| self.check.file.is_changing(id)) {
             return Err(MoltError::Check(BEING_SAVED));
         }
         if self.active.is_none() {
             return Err(MoltError::Check(NOT_KEPT));
         }
-        let reply = self.deferred_reply.take();
-        self.check.file.waiting.push(Change { id, to, reply });
+        let mut reply = self.deferred_reply.take();
+        self.check.file.waiting.extend(changes.into_iter().map(|(id, to)| Change { id, to, reply: reply.take() }));
         self.check_save();
         Ok(Reply::Ack)
     }

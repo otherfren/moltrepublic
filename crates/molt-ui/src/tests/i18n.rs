@@ -335,6 +335,7 @@ fn diplomacy_refusals_render_in_german() {
         D::OwnLink,
         D::UnknownDraft,
         D::Fingerprint,
+        D::Changed,
         D::NoCommonRelay,
         D::NoChange,
         D::NotActive,

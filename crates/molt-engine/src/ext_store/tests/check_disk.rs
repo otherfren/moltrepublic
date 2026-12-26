@@ -37,7 +37,7 @@ impl World {
         Command::CheckSubmit { store: i.store, id: i.id.clone(), digest: i.digest.clone(), result }
     }
 
-    fn one(&mut self) -> (String, CheckItem) {
+    pub(super) fn one(&mut self) -> (String, CheckItem) {
         self.set_up("a");
         let id = self.marked("a", 1);
         self.run(3);

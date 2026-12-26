@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use base64::Engine as _;
 use molt_core::diplomacy::{
-    agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
+    agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, CardRelays, Contact,
     ContactState, ContactView, ContactsView, DiplomacyOp, DiplomacyRefusal, DraftView, History, KeyInit, KeyReason, Limit, LimitTerms, Message,
-    Mode, ModeValue, Outside, Profile, Said, StateCheck, Statement, TalkView, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
+    Mode, ModeValue, OtherRelays, Outside, Profile, Said, StateCheck, Statement, TalkView, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
 use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, MemberSecret, Side};
 use molt_core::{ChainChange, MoltError, Reply, Surface};
@@ -143,7 +143,7 @@ pub(super) fn rev_of(s: &Statement) -> u32 {
     }
 }
 
-fn signed_card(o: &Open<Diplomacy>, root: &Hash) -> Option<Signed> {
+pub(super) fn signed_card(o: &Open<Diplomacy>, root: &Hash) -> Option<Signed> {
     let (t, e) = (o.shelf.index().told(root)?, o.shelf.root(root)?);
     let Said::Card(card) = t.said.said() else { return None };
     let (stmt, sig) = own(e).map(|d| (&d.stmt, &d.sig)).or_else(|| inbound(e).map(|i| (&i.stmt, &i.sig)))?;
@@ -1112,6 +1112,27 @@ impl State {
         card.relays.iter().filter(|r| self.dip_reached(r)).cloned().collect()
     }
 
+    fn dip_others(&self, pk: &str, card: &Card) -> OtherRelays {
+        let urls: Vec<String> = card.relays.iter().filter(|r| !self.dip_reached(r)).cloned().collect();
+        let count = urls.len();
+        let urls = if self.dip_relays_shown(pk, card) { urls } else { Vec::new() };
+        OtherRelays { count, untrusted: !urls.is_empty(), urls }
+    }
+
+    fn dip_card_relays(&self, o: &Open<Diplomacy>, pk: &str) -> Option<CardRelays> {
+        let card = card_of(o, pk)?.card;
+        Some(CardRelays { fingerprint: fingerprint(pk), common: self.dip_common(&card), others: self.dip_others(pk, &card) })
+    }
+
+    /// The first open vote on a contact with this field that can still take
+    /// effect.
+    fn dip_vote_on(&self, field: &str, value: &str) -> Option<u64> {
+        let is = |p: &serde_json::Value, field: &str, value: &str| p.get(field).and_then(serde_json::Value::as_str) == Some(value);
+        let open = self.proposals.iter().filter(|(_, p)| p.surface == Surface::Diplomacy && p.state == molt_core::ProposalState::Proposed);
+        let ours = open.filter(|(_, p)| is(&p.payload, "op", "contact") && is(&p.payload, field, value));
+        ours.filter(|(_, p)| self.diplomacy_moot(&p.payload).is_none()).map(|(id, _)| *id).min()
+    }
+
     fn dip_draft(&self, o: &Open<Diplomacy>, pk: &str, c: &Signed) -> DraftView {
         let precheck = self.dip_card_checked(pk, &c.card);
         DraftView {
@@ -1120,6 +1141,8 @@ impl State {
             fingerprint: fingerprint(pk),
             our_fingerprint: self.dip_addressed(o, pk),
             common: self.dip_common(&c.card),
+            others: self.dip_others(pk, &c.card),
+            vote: self.dip_vote_on("pk", pk),
             external: outside(&c.card, precheck.withheld),
             precheck,
         }
@@ -1163,6 +1186,9 @@ impl State {
                     ContactState::WaitingPartner
                 };
                 let live = !matches!(state, ContactState::Separated | ContactState::EndedByPartner);
+                let votable = if new.is_empty() { std::slice::from_ref(&c.pk) } else { new.as_slice() };
+                let cards = o.filter(|_| state != ContactState::Separated).map(|o| votable.iter().filter_map(|pk| self.dip_card_relays(o, pk)).collect()).unwrap_or_default();
+                let vote = self.dip_vote_on("peer", &c.peer);
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| live && *b != limit);
                 let card = o.and_then(|o| self.dip_card_of(o, &c, now));
                 let [of_card, of_name] = self.dip_contact_checked(&c, live, card.as_ref().map(|s| (s.pk.as_str(), &s.card)));
@@ -1182,6 +1208,9 @@ impl State {
                 name: if of_name.withheld { String::new() } else { c.name },
                 precheck: worse(of_card, of_name),
                 relays: c.relays,
+                rev: c.rev,
+                cards,
+                vote,
             }})
             .collect();
         let made = o.filter(|_| !self.dao_given_up()).into_iter().flat_map(|o| o.shelf.index().links.iter().filter_map(|id| invite(o.shelf.root(id)?)).filter(|i| !self.dip_link_dead(o, i)));
@@ -1189,7 +1218,7 @@ impl State {
         let (links, old_fingerprint) = (made.len(), made.iter().filter_map(|i| i.key.as_ref()).find_map(|k| self.dip_older(k)));
         let card = o.is_some_and(|o| self.dip_own_card(o, now).is_some());
         let mode = self.diplomacy_mode().value;
-        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), old_fingerprint, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), waits: self.dip_waits(), key_shares: self.dao_key_shares(), card, links, drafts, contacts })))
+        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), old_fingerprint, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), waits: self.dip_waits(), key_shares: self.dao_key_shares(), synced: o.is_some_and(|o| o.shelf.meta.synced), card, links, drafts, contacts })))
     }
 
     fn dip_invite(&self, token: MemberSecret, card: Option<String>, now: u64) -> Result<Invite, MoltError> {
@@ -1259,10 +1288,14 @@ impl State {
         typed: &str,
         name: Option<String>,
         relays: Vec<String>,
+        rev: Option<u32>,
     ) -> Result<Reply, MoltError> {
         self.dip_ready_key()?;
         let o = self.dip_store()?;
         let old = self.dip_contacts().into_iter().map(|(_, c)| c).find(|c| c.peer == draft);
+        if rev.is_some_and(|r| r != old.as_ref().map_or(0, |c| c.rev)) {
+            return Err(refused(DiplomacyRefusal::Changed));
+        }
         let missing = || refused(DiplomacyRefusal::UnknownDraft);
         let wrong = || refused(DiplomacyRefusal::Fingerprint);
         let (pk, card) = match &old {
@@ -1287,8 +1320,10 @@ impl State {
             return Err(refused(DiplomacyRefusal::NoCommonRelay));
         }
         let name = name.or_else(|| old.as_ref().map(|c| c.name.clone())).ok_or(refused(DiplomacyRefusal::NameNeeded))?;
+        // their order means nothing
+        let set = |r: &[String]| r.iter().cloned().collect::<BTreeSet<_>>();
         let op = match old {
-            Some(c) if c.relays == relays && c.name == name && c.pk == pk => return Err(refused(DiplomacyRefusal::NoChange)),
+            Some(c) if set(&c.relays) == set(&relays) && c.name == name && c.pk == pk => return Err(refused(DiplomacyRefusal::NoChange)),
             Some(c) => Contact { rev: next(c.rev)?, pk, name, relays, ..c },
             None => {
                 let dry = || MoltError::Engine("no random numbers".into());

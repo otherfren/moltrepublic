@@ -8,7 +8,7 @@ use std::future::Future;
 
 use molt_core::check::{CheckState, Checked};
 use molt_core::diplomacy::{
-    self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, ContactState,
+    self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, CardRelays, Contact, ContactState,
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
     MessageView, MessagesView, ModeValue, OutsideText, StateCheck, PAGE_ROWS, WaitReason, WaitView,
 };
@@ -23,13 +23,13 @@ use crate::dialog::Dialogs;
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
-use crate::{DiplomacyCheck, DiplomacyContactRow, DiplomacyPrint, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk};
+use crate::{DiplomacyCheck, DiplomacyContactRow, DiplomacyPrint, DiplomacyRelay, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk};
 
 /// How long a message may be under way before its row says since when.
 const PATIENCE_SECS: u64 = 86_400;
 
 /// A Diplomacy vote's own part of a card.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CardPart {
     /// This seat's own computation.
     pub(crate) fingerprint: String,
@@ -43,6 +43,8 @@ pub(crate) struct CardPart {
     pub(crate) hidden: bool,
     /// So do the partner's words.
     pub(crate) outside_hidden: bool,
+    /// Of the name up for the vote.
+    pub(crate) check: crate::DiplomacyCheck,
 }
 
 /// What a message's card shows beside its payload.
@@ -114,6 +116,8 @@ pub(crate) struct Facts {
     pub(crate) said: BTreeMap<u64, Said>,
     /// The operations up for a vote.
     pub(crate) open: Vec<Value>,
+    /// How the names among them stand with the check.
+    pub(crate) names: Vec<Checked>,
     /// Decided, not final yet: the titles.
     pub(crate) settling: Vec<String>,
 }
@@ -236,13 +240,7 @@ pub(crate) fn op_notes(lang: i32, v: &Value, group: &[(u64, Value)]) -> (String,
             ModeValue::Paused => plain_note(l.dp_paused),
             ModeValue::Off => warning(l.dp_off_body),
         },
-        Ok(DiplomacyOp::Contact(c)) => {
-            let relays = plain(&format!("{}: {}", l.dp_relays, c.relays.join(", ")));
-            match contact_of(group, &c.peer) {
-                Some(was) if was.pk != c.pk => (format!("{}\n{relays}", l.dp_n_new_key), true),
-                _ => (relays, false),
-            }
-        }
+        Ok(DiplomacyOp::Contact(c)) => contact_notes(&l, &c, contact_of(group, &c.peer).as_ref()),
         Ok(DiplomacyOp::Limit(x)) => (format!("{} · {}", size(x.bytes), fill(l.dp_limit_now, &size(x.was))), false),
         Ok(DiplomacyOp::Separate(s)) => {
             let copy = if s.history == History::Keep { l.dp_keep } else { l.dp_delete };
@@ -251,6 +249,24 @@ pub(crate) fn op_notes(lang: i32, v: &Value, group: &[(u64, Value)]) -> (String,
         Ok(DiplomacyOp::Purge(_)) => warning(l.dp_delete_body),
         _ => plain_note(""),
     }
+}
+
+/// What a vote on a contact makes of the one before; all of it for a new key.
+fn contact_notes(l: &Lexicon, c: &Contact, was: Option<&Contact>) -> (String, bool) {
+    let all = format!("{}: {}", l.dp_relays, c.relays.join(", "));
+    let Some(was) = was else { return (plain(&all), false) };
+    let new_key = was.pk != c.pk;
+    let mut out: Vec<String> = new_key.then(|| l.dp_n_new_key.to_string()).into_iter().collect();
+    if was.name != c.name {
+        out.push(format!("{}: {} → {}", l.dp_profile_name, plain(&was.name), plain(&c.name)));
+    }
+    let only = |a: &Contact, b: &Contact| a.relays.iter().filter(|r| !b.relays.contains(r)).cloned().collect::<Vec<_>>();
+    out.extend(only(c, was).iter().map(|r| fill(l.dp_n_relay_new, &plain(r))));
+    out.extend(only(was, c).iter().map(|r| fill(l.dp_n_relay_gone, &plain(r))));
+    if new_key || out.is_empty() {
+        out.push(plain(&all));
+    }
+    (out.join("\n"), new_key)
 }
 
 /// Completes the card of an open Diplomacy vote. Without the text there is
@@ -265,6 +281,7 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
     let mut missing = "";
     match op {
         DiplomacyOp::Contact(c) => {
+            row.dip.check = check_of_words(&l, &p.precheck);
             row.dip.fingerprint = dip::fingerprint(&c.pk);
             match claims(&l, f, &row.dip.fingerprint) {
                 Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
@@ -325,7 +342,7 @@ pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &S
         said.insert(p.id.0, Said::of(&v, answered.as_ref()));
     }
     let settling = settling(lang, &org.diplomacy_waiting, &group);
-    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
+    Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), names: snap.pending.iter().map(|p| p.precheck.clone()).collect(), settling }
 }
 
 /// The titles of the decisions that are not final.
@@ -496,6 +513,7 @@ pub(crate) fn is_dead(c: &ContactView) -> bool {
 /// What a dialog on a partner or a draft was opened on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Basis {
+    form: i32,
     pub(crate) about: String,
     /// `None`: a draft.
     pub(crate) state: Option<ContactState>,
@@ -503,21 +521,91 @@ pub(crate) struct Basis {
     pub(crate) fingerprint: String,
     pub(crate) new: Vec<String>,
     pub(crate) relays: Vec<String>,
+    /// Only where the dialog puts a contact up.
+    put_up: Option<PutUp>,
+}
+
+/// What a dialog that puts a contact up shows of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PutUp {
+    /// 0 for a draft.
+    rev: u32,
+    name: String,
+    cards: Vec<CardRelays>,
+    vote: Option<u64>,
+}
+
+pub(crate) const NEW_CONTACT: i32 = 2;
+pub(crate) const NEW_KEY: i32 = 3;
+pub(crate) const RENAME: i32 = 15;
+pub(crate) const RELAYS: i32 = 16;
+
+/// The dialogs whose vote is one on a contact.
+pub(crate) fn puts_up(form: i32) -> bool {
+    matches!(form, NEW_CONTACT | NEW_KEY | RENAME | RELAYS)
 }
 
 impl Basis {
-    pub(crate) fn of(book: &ContactsView, about: &str) -> Option<Basis> {
+    pub(crate) fn of(book: &ContactsView, about: &str, form: i32) -> Option<Basis> {
+        let shown = |p: PutUp| Some(p).filter(|_| puts_up(form));
         if let Some(d) = book.drafts.iter().find(|d| d.draft == about) {
             let (about, fingerprint, relays) = (d.draft.clone(), d.fingerprint.clone(), d.common.clone());
-            return Some(Basis { about, state: None, checked: StateCheck::Done, fingerprint, new: Vec::new(), relays });
+            let card = CardRelays { fingerprint: fingerprint.clone(), common: relays.clone(), others: d.others.clone() };
+            let put_up = shown(PutUp { rev: 0, name: String::new(), cards: vec![card], vote: d.vote });
+            return Some(Basis { form, about, state: None, checked: StateCheck::Done, fingerprint, new: Vec::new(), relays, put_up });
         }
         let c = book.contacts.iter().find(|c| c.peer == about)?;
         let (about, fingerprint, relays) = (c.peer.clone(), c.fingerprint.clone(), c.relays.clone());
-        Some(Basis { about, state: Some(c.state), checked: c.checked, fingerprint, new: c.new_fingerprints.clone(), relays })
+        // neither dialog says anything of the check
+        let checked = if matches!(form, RENAME | RELAYS) { StateCheck::Done } else { c.checked };
+        let put_up = shown(PutUp { rev: c.rev, name: c.name.clone(), cards: c.cards.clone(), vote: c.vote });
+        Some(Basis { form, about, state: Some(c.state), checked, fingerprint, new: c.new_fingerprints.clone(), relays, put_up })
     }
 
     pub(crate) fn stands(&self, book: &ContactsView) -> bool {
-        Basis::of(book, &self.about).as_ref() == Some(self)
+        self.now(book).as_ref() == Some(self)
+    }
+
+    /// The same as `book` has it.
+    pub(crate) fn now(&self, book: &ContactsView) -> Option<Basis> {
+        Basis::of(book, &self.about, self.form)
+    }
+
+    /// Nothing but the open vote differs: the dialog names that by itself.
+    pub(crate) fn same_but_vote(&self, other: &Basis) -> bool {
+        let bare = |b: &Basis| {
+            let mut b = b.clone();
+            if let Some(p) = &mut b.put_up {
+                p.vote = None;
+            }
+            b
+        };
+        bare(self) == bare(other)
+    }
+
+    /// Which contact its vote is to change.
+    pub(crate) fn rev(&self) -> Option<u32> {
+        self.put_up.as_ref().map(|p| p.rev)
+    }
+
+    /// The contact is still the one voted on last: title and fields hold.
+    pub(crate) fn same_contact(&self, other: &Basis) -> bool {
+        let of = |b: &Basis| (b.put_up.as_ref().map(|p| (p.rev, p.name.clone())), b.state, b.fingerprint.clone());
+        // a draft's are those it could get
+        of(self) == of(other) && (self.state.is_none() || self.relays == other.relays)
+    }
+
+    pub(crate) fn voted(&self) -> bool {
+        self.put_up.as_ref().is_some_and(|p| p.vote.is_some())
+    }
+
+    /// The card a vote with this number takes; of several keys the one whose
+    /// number was typed.
+    fn card(&self, typed: &str) -> Option<&CardRelays> {
+        let cards = &self.put_up.as_ref()?.cards;
+        let only = || cards.first().filter(|_| cards.len() == 1 && self.new.len() <= 1);
+        let named = || cards.iter().find(|c| dip::same_fingerprint(typed, &c.fingerprint));
+        if self.form == NEW_KEY { named().or_else(only) } else { only() }
     }
 }
 
@@ -586,12 +674,18 @@ fn hides_any(m: &MessageView) -> bool {
 fn check_of(l: &Lexicon, c: &Checked, id: &str, outgoing: bool) -> DiplomacyCheck {
     let asks = !outgoing && matches!(c.check, Some(CheckState::Rejected | CheckState::Failed));
     DiplomacyCheck {
-        id: c.check_id.as_deref().unwrap_or(id).into(),
+        id: [c.check_id.as_deref().unwrap_or(id)].into_iter().chain(c.check_beside.as_deref()).collect::<Vec<_>>().join(" ").into(),
         line: check_text(l, c.check, c.check_stopped, !outgoing).into(),
         unseen: c.check.is_some_and(|c| !c.passes()),
         may_release: asks,
         may_check_again: asks && c.check_again,
     }
+}
+
+/// The text a member's word is about, and the one beside it.
+pub(crate) fn meant(id: &str) -> (String, Option<String>) {
+    let mut ids = id.split(' ').map(str::to_string);
+    (ids.next().unwrap_or_default(), ids.next())
 }
 
 /// The same of a partner's name and description; nothing is said of them with
@@ -660,6 +754,11 @@ pub(crate) struct Chosen {
     pub(crate) dead: bool,
     pub(crate) can_anew: bool,
     pub(crate) can_purge: bool,
+    /// Why its name, and its relays, cannot be put to the vote ("" = they can).
+    pub(crate) name_why: &'static str,
+    pub(crate) relays_why: &'static str,
+    /// A vote on it is open.
+    pub(crate) voted: bool,
 }
 
 /// The DAO key on screen.
@@ -813,6 +912,8 @@ pub(crate) struct DiplomacyUi {
     /// What the open dialog is about: a partner, a draft or a message.
     pub(crate) about: String,
     pub(crate) basis: Option<Basis>,
+    /// The relays the member switched on or off in it.
+    pub(crate) relay_picks: BTreeMap<String, bool>,
     /// The partners the writing dialog offers.
     pub(crate) write_to: Vec<String>,
     /// Whose draft the writing dialog holds.
@@ -1038,7 +1139,8 @@ impl DiplomacyUi {
     pub(crate) fn undecided(&self, id: &str) -> bool {
         let l = self.lex();
         let item = self.spot().and_then(|s| s.item.as_ref()).map(|m| check_of(&l, &m.precheck, &m.id, m.external.is_none()));
-        let shown = item.into_iter().chain(self.chosen().map(|c| c.row.check));
+        let voted = self.facts.names.iter().map(|c| check_of_words(&l, c));
+        let shown = item.into_iter().chain(self.chosen().map(|c| c.row.check)).chain(voted);
         shown.into_iter().any(|c| c.may_release && c.id == id)
     }
 
@@ -1243,6 +1345,7 @@ impl DiplomacyUi {
                 relays: plain(&d.common.join("\n")),
                 no_relay: d.common.is_empty(),
                 can_verify: self.is_on() && !d.common.is_empty(),
+                voted: d.vote.is_some(),
                 ..Chosen::default()
             });
         }
@@ -1288,7 +1391,98 @@ impl DiplomacyUi {
             dead: is_dead(c),
             can_anew: c.state == ContactState::Separated && self.is_on() && self.setup().is_empty(),
             can_purge: c.state == ContactState::Separated && kept && !purged,
+            name_why: self.edit_why(c, RENAME),
+            relays_why: self.edit_why(c, RELAYS),
+            voted: c.vote.is_some(),
         })
+    }
+
+    /// Why no contact at all can be put to the vote now ("" = it can).
+    fn vote_why(&self) -> &'static str {
+        let l = self.lex();
+        match &self.facts.book {
+            None => if self.book_failed { l.cm_failed } else { l.cm_loading },
+            Some(_) if !self.is_on() => l.dp_paused,
+            Some(b) if b.key.is_none() => l.dp_need_key,
+            Some(b) if !b.synced => l.cm_behind,
+            Some(_) => "",
+        }
+    }
+
+    /// Why the engine would refuse another name, or other relays, for `c`
+    /// ("" = it would not).
+    fn edit_why(&self, c: &ContactView, form: i32) -> &'static str {
+        let l = self.lex();
+        let card = c.cards.iter().find(|k| k.fingerprint == c.fingerprint);
+        match card {
+            _ if !self.vote_why().is_empty() => self.vote_why(),
+            _ if c.state == ContactState::Separated => l.dp_c_separated,
+            // any vote on it would take that key along
+            _ if !c.new_fingerprints.is_empty() => l.dp_c_verify,
+            None => l.dp_no_card,
+            Some(k) if form == RELAYS => if k.common.is_empty() { l.dp_no_relay } else { "" },
+            Some(k) => if c.relays.iter().all(|r| k.common.contains(r)) { "" } else { l.dp_relay_stuck },
+        }
+    }
+
+    /// Whether the dialog that changes `about` can be opened.
+    pub(crate) fn can_edit(&self, about: &str, form: i32) -> bool {
+        self.contact(about).is_some_and(|c| self.edit_why(c, form).is_empty())
+    }
+
+    /// The relays of the open dialog, each with what speaks for or against it.
+    pub(crate) fn relay_rows(&self, typed: &str) -> Vec<DiplomacyRelay> {
+        let l = self.lex();
+        let Some((b, card)) = self.basis.as_ref().filter(|b| b.form != RENAME).and_then(|b| Some((b, b.card(typed)?))) else { return Vec::new() };
+        let edits = b.form == RELAYS;
+        let used = |r: &String| b.state.is_some() && b.relays.contains(r);
+        let row = |r: &String, can: bool, why: &str| DiplomacyRelay {
+            url: plain(r).into(),
+            note: if used(r) { format!("{} · {why}", l.dp_relay_now) } else { why.to_string() }.into(),
+            // a new contact or key starts with all of them
+            on: can && self.relay_picks.get(r).copied().unwrap_or(!edits || used(r)),
+            can,
+        };
+        let gone = b.relays.iter().filter(|r| edits && !card.common.contains(r) && !card.others.urls.contains(r));
+        let common = card.common.iter().map(|r| row(r, true, l.dp_relay_ours));
+        common.chain(card.others.urls.iter().map(|r| row(r, false, l.dp_relay_few))).chain(gone.map(|r| row(r, false, l.dp_relay_gone))).collect()
+    }
+
+    /// The ones its vote names.
+    pub(crate) fn relays_on(&self, typed: &str) -> Vec<String> {
+        self.relay_rows(typed).iter().filter(|r| r.on).map(|r| r.url.to_string()).collect()
+    }
+
+    pub(crate) fn pick_relay(&mut self, url: &str, typed: &str) {
+        if let Some(r) = self.relay_rows(typed).iter().find(|r| r.can && r.url == url) {
+            self.relay_picks.insert(url.to_string(), !r.on);
+        }
+    }
+
+    /// Why the open dialog's vote on a contact cannot be proposed as it stands
+    /// ("" = it can, or a field is empty).
+    pub(crate) fn form_block(&self, typed_name: &str, typed: &str) -> &'static str {
+        let (l, name) = (self.lex(), typed_name.trim());
+        let Some(b) = self.basis.as_ref().filter(|b| b.put_up.is_some()) else { return "" };
+        let edit = self.contact(&b.about).filter(|_| matches!(b.form, RENAME | RELAYS));
+        let why = edit.map_or_else(|| self.vote_why(), |c| self.edit_why(c, b.form));
+        if !why.is_empty() {
+            return why;
+        }
+        if matches!(b.form, NEW_CONTACT | RENAME) && !typed_name.is_empty() && !dip::is_name(name) {
+            return l.dp_name_rule;
+        }
+        if b.form == RENAME {
+            return if b.put_up.as_ref().is_some_and(|p| p.name == name) { l.dp_same } else { "" };
+        }
+        let on = self.relays_on(typed);
+        match b.card(typed) {
+            None if self.fit(typed).1 => l.dp_no_card,
+            None => "",
+            Some(_) if on.is_empty() => l.dp_relay_none,
+            Some(_) if b.form == RELAYS && on.len() == b.relays.len() && on.iter().all(|r| b.relays.contains(r)) => l.dp_same,
+            Some(_) => "",
+        }
     }
 
     /// What is still missing before a partner can be met ("" = nothing).

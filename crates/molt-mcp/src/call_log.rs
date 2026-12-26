@@ -73,6 +73,8 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("diplomacy_contacts", "json"),
     ("diplomacy_contacts", "name"),
     ("diplomacy_contacts", "mime"),
+    ("diplomacy_contacts", "urls"),
+    ("diplomacy_draft", "urls"),
     ("diplomacy_draft", "external"),
     ("diplomacy_list", "external"),
     ("diplomacy_list", "text"),

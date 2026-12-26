@@ -8,12 +8,12 @@ use std::future::Future;
 use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
 use molt_core::ext_store::{Book, ExtText, MemberSecret};
 use molt_core::{Command, MoltError, Reply};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model as _};
 
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
 use crate::dialog::Sent;
-use crate::diplomacy::{can_end, is_dead, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX, TALK};
+use crate::diplomacy::{can_end, is_dead, meant, puts_up, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, NEW_CONTACT, OUTBOX, RELAYS, RENAME, TALK};
 use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
@@ -111,7 +111,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
 
 /// The dialog that asks whether to release a text; reached by hand alone, like
 /// the Consulate's.
-const RELEASE: i32 = 15;
+const RELEASE: i32 = 17;
 
 /// What the open dialog rests on changed: a comparison starts over with what is
 /// there now, an end is not proposed.
@@ -123,32 +123,34 @@ fn recheck(ui: &AppWindow) {
         return outdated(ui, true);
     }
     // what is under way was checked on its way out
-    if !matches!(form, 2 | 3 | 5) || with(|st| st.dialogs.busy()) {
+    if !(form == 5 || puts_up(form)) || with(|st| st.dialogs.busy()) {
         return;
     }
     let Some((was, now)) = with(|st| {
         let was = st.basis.clone()?;
-        let now = Basis::of(st.facts.book.as_ref()?, &was.about);
+        let now = was.now(st.facts.book.as_ref()?);
         Some((was, now))
     }) else {
         return;
     };
     if now.as_ref() != Some(&was) {
-        let Some(now) = now.filter(|now| form != 5 && now.state == was.state) else { return outdated(ui, true) };
-        let numbers = (&now.fingerprint, &now.new) != (&was.fingerprint, &was.new);
-        g.set_form_print("".into());
-        g.set_form_note(with(|st| if numbers { st.lex().dp_fp_changed } else { st.lex().dp_look_again }).into());
+        let Some(now) = now.filter(|now| form != 5 && now.same_contact(&was)) else { return outdated(ui, true) };
+        if !now.same_but_vote(&was) {
+            let numbers = (&now.fingerprint, &now.new) != (&was.fingerprint, &was.new);
+            g.set_form_print("".into());
+            g.set_form_note(with(|st| if numbers && !matches!(form, RENAME | RELAYS) { st.lex().dp_fp_changed } else { st.lex().dp_look_again }).into());
+        }
         with(|st| st.basis = Some(now));
-        show_relays(g);
     }
     print_typed(g);
 }
 
-/// The relays a contact is proposed with. For a new number the engine takes
-/// what its card has: the address book holds only those voted on before.
-fn show_relays(g: &Diplomacy<'_>) {
-    let draft = with(|st| st.basis.as_ref().filter(|b| b.state.is_none()).map(|b| b.relays.join("\n")));
-    g.set_form_relays(crate::consulate::plain(&draft.unwrap_or_default()).into());
+/// What the open dialog on a contact offers, and what stands in its way.
+fn show_choice(g: &Diplomacy<'_>, st: &DiplomacyUi) {
+    let (name, typed) = (g.get_form_name(), g.get_form_print());
+    sync_rows(&g.get_form_relays(), st.relay_rows(&typed), |m| g.set_form_relays(m));
+    g.set_form_block(st.form_block(&name, &typed).into());
+    g.set_form_voted(st.basis.as_ref().is_some_and(Basis::voted));
 }
 
 fn print_typed(g: &Diplomacy<'_>) {
@@ -156,6 +158,7 @@ fn print_typed(g: &Diplomacy<'_>) {
     let (line, fits) = with(|st| st.fit(&typed));
     g.set_form_fit(line.into());
     g.set_form_fits(fits);
+    with(|st| show_choice(g, st));
 }
 
 /// A milestone's action.
@@ -163,7 +166,14 @@ fn step(ui: &AppWindow, act: &str) {
     let g = ui.global::<Diplomacy>();
     let view = |v: &str| ui.invoke_select_view("diplomacy".into(), v.into());
     match act.split_once(':').unwrap_or((act, "")) {
-        ("vote", _) => view("proposals"),
+        ("vote", _) => {
+            // from a dialog too
+            if g.get_form() != 0 {
+                put_by(&g);
+                close_form(&g);
+            }
+            view("proposals");
+        }
         ("dao", _) => {
             g.set_tab(1);
             view("contacts");
@@ -265,6 +275,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let n = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         g.set_mode(mode_index(st.facts.mode));
         form_whys(&g, st);
+        show_choice(&g, st);
         g.set_synced(st.synced());
         g.set_key_loss(st.facts.loss(st.lang, (st.seats.m, st.seats.all.len())).into());
         let talking = st.at() == Some(TALK);
@@ -366,6 +377,9 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_dead(c.dead);
         g.set_can_anew(c.can_anew);
         g.set_can_purge(c.can_purge);
+        g.set_name_why(c.name_why.into());
+        g.set_relays_why(c.relays_why.into());
+        g.set_voted(c.voted);
 
         st.own_key();
         let link = st.talks.links.first();
@@ -730,7 +744,6 @@ fn close_form(g: &Diplomacy<'_>) {
         Diplomacy::set_form_print,
         Diplomacy::set_form_fit,
         Diplomacy::set_form_note,
-        Diplomacy::set_form_relays,
         Diplomacy::set_form_text,
         Diplomacy::set_form_json,
         Diplomacy::set_form_number,
@@ -745,9 +758,11 @@ fn close_form(g: &Diplomacy<'_>) {
     with(|st| {
         st.about.clear();
         st.basis = None;
+        st.relay_picks.clear();
         st.draft_of = None;
         st.dialogs.close();
         st.consumed = None;
+        show_choice(g, st);
     });
     g.set_busy(with(|st| st.dialogs.busy()));
 }
@@ -832,6 +847,16 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
                 }
                 st.draft_of = Some(of);
             }
+            RENAME | RELAYS => {
+                if !st.can_edit(about, form) {
+                    return false;
+                }
+                let (title, body) = if form == RENAME { (l.dp_name_propose, l.dp_name_body) } else { (l.dp_relays_propose, l.dp_relays_body) };
+                set(&format!("{title} - {name}"), body);
+                if let Some(c) = st.contact(about).filter(|_| form == RENAME) {
+                    g.set_form_name(c.name.as_str().into());
+                }
+            }
             14 => set(l.dp_take_back, st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default().as_str()),
             RELEASE => {
                 if !st.undecided(about) {
@@ -842,14 +867,14 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             _ => return false,
         }
         st.about = about.to_string();
-        st.basis = st.facts.book.as_ref().and_then(|b| Basis::of(b, about));
+        st.basis = st.facts.book.as_ref().and_then(|b| Basis::of(b, about, form));
         g.set_form_answered(st.answers_again());
         true
     });
     if ready {
         with(|st| st.dialogs.open());
         g.set_busy(false);
-        show_relays(&g);
+        with(|st| show_choice(&g, st));
         g.set_form(form);
     }
 }
@@ -861,18 +886,19 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
         let about = st.about.clone();
         Ok(match g.get_form() {
             1 => Command::DiplomacyLinkImport { link: MemberSecret(g.get_form_text().trim().to_string()) },
-            2 => Command::DiplomacyContactPropose {
-                draft: about,
-                fingerprint: g.get_form_print().to_string(),
-                name: Some(g.get_form_name().trim().to_string()),
-                relays: st.basis.as_ref().map(|b| b.relays.clone()).unwrap_or_default(),
-            },
-            3 => Command::DiplomacyContactPropose {
-                draft: about,
-                fingerprint: g.get_form_print().to_string(),
-                name: None,
-                relays: Vec::new(),
-            },
+            form if puts_up(form) => {
+                let b = st.basis.as_ref().ok_or(())?;
+                let typed = g.get_form_print().to_string();
+                Command::DiplomacyContactPropose {
+                    draft: about,
+                    // these two change no key: it is the one voted on before
+                    fingerprint: if matches!(form, RENAME | RELAYS) { b.fingerprint.clone() } else { typed.clone() },
+                    name: matches!(form, NEW_CONTACT | RENAME).then(|| g.get_form_name().trim().to_string()),
+                    // none would stand for all of them
+                    relays: if form == RENAME { b.relays.clone() } else { st.relays_on(&typed) },
+                    rev: b.rev(),
+                }
+            }
             4 => {
                 let kb = number(&g.get_form_number())?.ok_or(())?;
                 let bytes = kb.checked_mul(1_000).filter(|b| LIMIT_BYTES.contains(b)).ok_or(())?;
@@ -895,7 +921,10 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
             }
             14 => Command::DiplomacyCancel { id: about },
-            RELEASE => Command::CheckRelease { store: Book::Diplomacy, id: about },
+            RELEASE => {
+                let (id, beside) = meant(&about);
+                Command::CheckRelease { store: Book::Diplomacy, id, beside }
+            }
             _ => return Err(()),
         })
     })
@@ -925,6 +954,9 @@ pub(crate) struct Sending {
 /// The dialog was confirmed; `None` = a field is wrong, or one is under way.
 pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
     let g = ui.global::<Diplomacy>();
+    if with(|st| !st.form_block(&g.get_form_name(), &g.get_form_print()).is_empty()) {
+        return None;
+    }
     match form_command(&g) {
         Ok(cmd) => sending(&g, cmd),
         Err(()) => {
@@ -936,7 +968,8 @@ pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
 
 fn fields(g: &Diplomacy<'_>) -> Vec<String> {
     let texts = [g.get_form_text(), g.get_form_json(), g.get_form_name(), g.get_form_print(), g.get_form_number()];
-    texts.iter().map(|t| t.to_string()).chain([g.get_form_pick().to_string()]).collect()
+    let relays = g.get_form_relays().iter().filter(|r| r.on).map(|r| r.url.to_string()).collect::<Vec<_>>().join(" ");
+    texts.iter().map(|t| t.to_string()).chain([g.get_form_pick().to_string(), relays]).collect()
 }
 
 fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
@@ -1067,6 +1100,15 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     g.on_close_form(move || f(()));
     let f = on(ui, |ui, ()| print_typed(&ui.global::<Diplomacy>()));
     g.on_print_typed(move || f(()));
+    let f = on(ui, |ui, ()| with(|st| show_choice(&ui.global::<Diplomacy>(), st)));
+    g.on_form_edited(move || f(()));
+    g.on_pick_relay(on(ui, |ui, url: slint::SharedString| {
+        let g = &ui.global::<Diplomacy>();
+        with(|st| {
+            st.pick_relay(&url, &g.get_form_print());
+            show_choice(g, st);
+        });
+    }));
     g.on_step(on(ui, |ui, act: slint::SharedString| step(ui, &act)));
     let f = on(ui, |ui, ()| recipient(&ui.global::<Diplomacy>()));
     g.on_recipient_picked(move || f(()));
@@ -1125,7 +1167,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_check_again(move |id| {
         let Some(ui) = cx.weak.upgrade().filter(|_| with(|st| st.undecided(&id))) else { return };
-        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id: id.to_string() }) {
+        let (id, beside) = meant(&id);
+        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id, beside }) {
             send(&cx, s);
         }
     });

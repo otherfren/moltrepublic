@@ -6772,6 +6772,9 @@ pub enum Command {
         store: ext_store::Book,
         /// Its id there.
         id: String,
+        /// The row's [`check::Checked::check_beside`], to name both at once.
+        #[serde(default)]
+        beside: Option<String>,
     },
     /// The writer finished with the checks file.
     NetCheckKept,
@@ -6781,6 +6784,9 @@ pub enum Command {
         store: ext_store::Book,
         /// Its id there.
         id: String,
+        /// The row's [`check::Checked::check_beside`], to name both at once.
+        #[serde(default)]
+        beside: Option<String>,
     },
     /// Run the checker once on a text of the node's own; the outcome lands in
     /// `session.check_test`.
@@ -6854,6 +6860,10 @@ pub enum Command {
         /// Where to meet it; empty = every relay both DAOs use.
         #[serde(default)]
         relays: Vec<String>,
+        /// The `rev` of the contact the proposer saw, 0 = a draft. Refused if
+        /// it is another by now.
+        #[serde(default)]
+        rev: Option<u32>,
     },
     /// Propose what partners see.
     DiplomacyProfile {
@@ -9233,6 +9243,10 @@ pub struct ProposalView {
     /// holds whole (0 for every other card). Display only.
     #[serde(default, skip_serializing_if = "u32_is_zero")]
     pub sole_files: u32,
+    /// An open vote on a partner DAO: how the name it proposes stands with
+    /// the pre-check.
+    #[serde(flatten)]
+    pub precheck: check::Checked,
 }
 
 /// One chat channel as the engine enumerates it for the read contract

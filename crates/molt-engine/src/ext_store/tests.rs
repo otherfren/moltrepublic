@@ -28,6 +28,7 @@ use crate::chain::membership_tests::heard;
 use crate::chain::test_support::{wire, Builder};
 
 mod asked;
+mod capabilities;
 mod check;
 mod check_disk;
 mod check_fair;

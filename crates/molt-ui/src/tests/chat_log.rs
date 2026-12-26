@@ -209,6 +209,7 @@ fn system_lines_interleave_by_time_and_tolerate_unknown_proposals() {
         hold_overridden: false,
         hold_heard_secs: None,
         hold_locked: false,
+        precheck: Default::default(),
         sole_files: 0,
     };
     let first_seen = HashMap::from([(4u64, 150u64)]);

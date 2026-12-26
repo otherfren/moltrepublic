@@ -3517,8 +3517,8 @@ impl State {
             Command::DiplomacyContacts => self.cmd_diplomacy_contacts(),
             Command::DiplomacyLinkCreate => self.cmd_diplomacy_link_create(),
             Command::DiplomacyLinkImport { link } => self.cmd_diplomacy_link_import(&link),
-            Command::DiplomacyContactPropose { draft, fingerprint, name, relays } => {
-                self.cmd_diplomacy_contact_propose(&draft, &fingerprint, name, relays)
+            Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev } => {
+                self.cmd_diplomacy_contact_propose(&draft, &fingerprint, name, relays, rev)
             }
             Command::DiplomacyProfile { name, desc } => self.cmd_diplomacy_profile(name, desc),
             Command::DiplomacyMode { value } => self.cmd_diplomacy_mode(value),
@@ -3541,12 +3541,12 @@ impl State {
             Command::ConsulateRead { id } => self.cmd_consulate_read(&id),
             Command::CheckNext => self.cmd_check_next(),
             Command::CheckSubmit { store, id, digest, result } => self.cmd_check_submit(store, &id, &digest, result),
-            Command::CheckRelease { store, id } => self.cmd_check_release(store, &id),
+            Command::CheckRelease { store, id, beside } => self.cmd_check_release(store, &id, beside.as_deref()),
             Command::NetCheckKept => {
                 self.check_settle(false);
                 Ok(Reply::Ack)
             }
-            Command::CheckAgain { store, id } => self.cmd_check_again(store, &id),
+            Command::CheckAgain { store, id, beside } => self.cmd_check_again(store, &id, beside.as_deref()),
             Command::TestCheck { command } => self.cmd_test_check(command),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
             Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
