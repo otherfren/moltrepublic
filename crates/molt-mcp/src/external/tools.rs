@@ -26,6 +26,7 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use super::{files, rest, Ask, Body, MCP_BODY_MAX};
 
@@ -61,6 +62,10 @@ struct Key(KeyText);
 #[derive(Clone)]
 struct Raw(Arc<str>);
 
+/// A file goes with this call, until then.
+#[derive(Clone, Copy)]
+struct Until(Instant);
+
 #[derive(Deserialize)]
 struct Envelope<'a> {
     #[serde(borrow)]
@@ -71,10 +76,21 @@ struct Envelope<'a> {
 struct Params<'a> {
     #[serde(borrow)]
     arguments: Option<&'a RawValue>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Whether the call is to bring or to take a file.
+pub(super) fn moves_a_file(bytes: &[u8]) -> bool {
+    let name = serde_json::from_slice::<Envelope>(bytes).ok().and_then(|e| e.params?.name);
+    matches!(name.as_deref(), Some("file_upload" | "file_download"))
 }
 
 /// Answers one request whose key is good and whose body is here.
-pub(super) async fn answer(service: &Service, mut head: Parts, bytes: Bytes, key: KeyText) -> Response<Body> {
+pub(super) async fn answer(service: &Service, mut head: Parts, bytes: Bytes, key: KeyText, file: Option<Instant>) -> Response<Body> {
+    if let Some(at) = file {
+        head.extensions.insert(Until(at));
+    }
     head.extensions.insert(Key(key));
     let raw = serde_json::from_slice::<Envelope>(&bytes).ok().and_then(|e| e.params?.arguments).map(RawValue::get);
     let bytes = match raw {
@@ -210,6 +226,15 @@ fn tools() -> Value {
 }
 
 impl Client {
+    /// [`Self::body`]; nothing of a file moves without its place and time.
+    async fn in_time(&self, call: ExternalCall, args: &str, until: Option<Until>) -> Result<Value, ExternalError> {
+        match until {
+            Some(Until(at)) => tokio::time::timeout_at(at, self.body(call, args)).await.map_err(|_| Code::Busy)?,
+            None if matches!(call.ask, ExternalAsk::FileBegin { .. } | ExternalAsk::File { .. }) => Err(Code::Busy.into()),
+            None => self.body(call, args).await,
+        }
+    }
+
     /// The body of the answer, a file's bytes in it or taken from `args`.
     async fn body(&self, call: ExternalCall, args: &str) -> Result<Value, ExternalError> {
         match (self.ask)(call).await? {
@@ -262,7 +287,10 @@ impl ServerHandler for Client {
             None => return Err(McpError::invalid_params("unknown tool", None)),
         };
         let result = match ask {
-            Ok(ask) => self.body(ExternalCall { key, ask, scope: Some(self.scope) }, args).await,
+            Ok(ask) => {
+                let until = head.and_then(|p| p.extensions.get::<Until>()).copied();
+                self.in_time(ExternalCall { key, ask, scope: Some(self.scope) }, args, until).await
+            }
             Err(e) => Err(e),
         };
         Ok(match result {

@@ -17,10 +17,12 @@ use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use super::{len64, Slot, Times};
+
 /// Open connections.
 pub(super) const CONNECTIONS: usize = 32;
 /// Of one key.
-pub(super) const CONNECTIONS_PER_KEY: usize = 8;
+pub(super) const CONNECTIONS_PER_KEY: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -43,8 +45,47 @@ struct Entry {
     quiet: Option<Instant>,
     /// `None` until its task runs.
     task: Option<AbortHandle>,
-    /// A file is on its way, and has to be over by then.
-    carries: Option<Instant>,
+    carries: Option<Load>,
+}
+
+/// How far a file has come. One that stands still, or is behind the slowest it
+/// may be on the whole, is over.
+#[derive(Clone, Copy)]
+pub(super) struct Pace {
+    since: Instant,
+    last: Instant,
+    moved: u64,
+    /// So long it may stand still.
+    body: Duration,
+    /// Bytes a second.
+    slowest: u64,
+}
+
+impl Pace {
+    pub(super) fn new(times: &Times) -> Self {
+        let now = Instant::now();
+        Self { since: now, last: now, moved: 0, body: times.body, slowest: times.slowest.max(1) }
+    }
+
+    pub(super) fn moved(&mut self, bytes: usize) {
+        self.moved = self.moved.saturating_add(len64(bytes));
+        self.last = Instant::now();
+    }
+
+    pub(super) fn until(&self) -> Instant {
+        let earned = Duration::from_millis(self.moved.saturating_mul(1_000) / self.slowest);
+        self.last.min(self.since + earned) + self.body
+    }
+}
+
+/// A file on its way.
+struct Load {
+    pace: Pace,
+    /// What an answer after the file gets beside.
+    spare: Duration,
+    /// Its body is done; the socket may still hold its end.
+    over: bool,
+    _slot: Slot,
 }
 
 /// By age.
@@ -55,6 +96,17 @@ struct All {
 }
 
 impl All {
+    /// The same, of a key that has more than one: of the one with the most first.
+    fn close_one_of_many(&mut self) -> bool {
+        let mut keys: BTreeMap<&str, usize> = BTreeMap::new();
+        for key in self.open.values().filter_map(|e| e.key.as_deref()) {
+            *keys.entry(key).or_default() += 1;
+        }
+        let mut many: Vec<(usize, String)> = keys.into_iter().filter(|(_, n)| *n > 1).map(|(k, n)| (n, k.to_string())).collect();
+        many.sort_unstable();
+        many.into_iter().rev().any(|(_, key)| self.close_oldest(|_, e| e.key.as_deref() == Some(&key)))
+    }
+
     /// Closes the oldest one that `fits` and has no answer under way.
     fn close_oldest(&mut self, fits: impl Fn(&u64, &Entry) -> bool) -> bool {
         let found = self.open.iter().find(|(id, e)| e.phase == Phase::Idle && e.task.is_some() && fits(id, e));
@@ -89,7 +141,8 @@ impl Conns {
     }
 
     /// Waits for a place, at most until a stranger had its time to ask.
-    /// `false`: every place is taken and no stranger is idle.
+    /// Without one, a key with several gives one that is idle. `false`: every
+    /// place is taken.
     pub(super) async fn room(&self) -> bool {
         loop {
             let next = {
@@ -99,7 +152,11 @@ impl Conns {
                     return true;
                 }
                 let idle = all.open.values().filter(|e| e.phase == Phase::Idle && self.strange(e));
-                idle.map(|e| e.quiet.unwrap_or_else(Instant::now) + self.quiet).min()
+                let next = idle.map(|e| e.quiet.unwrap_or_else(Instant::now) + self.quiet).min();
+                if next.is_none() && all.close_one_of_many() {
+                    return true;
+                }
+                next
             };
             let Some(at) = next else { return false };
             let _ = tokio::time::timeout_at(at, self.freed.notified()).await;
@@ -177,11 +234,12 @@ impl Conn {
     }
 
     /// All that was written is out.
-    fn flushed(&self) {
+    pub(super) fn flushed(&self) {
         let done = self.with(|e| {
             // between two pieces of a file nothing waits either
-            let done = e.phase == Phase::Answered && e.carries.is_none();
+            let done = e.phase == Phase::Answered && e.carries.as_ref().map_or(true, |l| l.over);
             if done {
+                e.carries = None;
                 e.phase = Phase::Idle;
                 if std::mem::take(&mut e.good) {
                     e.since = Instant::now();
@@ -191,15 +249,26 @@ impl Conn {
         });
         if done == Some(true) {
             self.0.moved.notify_one();
+            self.0.carried.notify_one();
         }
     }
 
-    /// A file goes through it until `at` at most, or until the result is
-    /// dropped.
-    pub(super) fn carry(&self, at: Instant) -> Carrying {
-        self.with(|e| e.carries = Some(at));
+    /// A file goes through it, for as long as it keeps `pace` and `spare` more:
+    /// it keeps `slot` until the result is dropped and all that was written is out.
+    pub(super) fn carry(&self, pace: Pace, spare: Duration, slot: Slot) -> Carrying {
+        self.with(|e| e.carries = Some(Load { pace, spare, over: false, _slot: slot }));
         self.0.carried.notify_one();
         Carrying(self.clone())
+    }
+
+    /// So much went through the socket, `out` or in.
+    fn moved(&self, bytes: usize, out: bool) {
+        self.with(|e| {
+            let counts = out == (e.phase == Phase::Answered);
+            if let Some(l) = e.carries.as_mut().filter(|_| counts && bytes > 0) {
+                l.pace.moved(bytes);
+            }
+        });
     }
 
     pub(super) fn carries(&self) -> bool {
@@ -209,7 +278,7 @@ impl Conn {
     /// Returns once its file took too long.
     pub(super) async fn overdue(&self) {
         loop {
-            match self.with(|e| e.carries).flatten() {
+            match self.with(|e| e.carries.as_ref().map(|l| l.pace.until() + l.spare)).flatten() {
                 None => self.0.carried.notified().await,
                 Some(at) if at <= Instant::now() => return,
                 Some(at) => {
@@ -245,8 +314,11 @@ pub(super) struct Carrying(Conn);
 
 impl Drop for Carrying {
     fn drop(&mut self) {
-        self.0.with(|e| e.carries = None);
-        self.0 .0.carried.notify_one();
+        self.0.with(|e| {
+            if let Some(l) = e.carries.as_mut() {
+                l.over = true;
+            }
+        });
     }
 }
 
@@ -258,7 +330,9 @@ pub(super) struct Socket {
 
 impl AsyncRead for Socket {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<IoResult<()>> {
+        let before = buf.filled().len();
         let read = Pin::new(&mut self.tcp).poll_read(cx, buf);
+        self.conn.moved(buf.filled().len().saturating_sub(before), false);
         if read.is_pending() {
             self.conn.nothing_yet();
         }
@@ -268,11 +342,15 @@ impl AsyncRead for Socket {
 
 impl AsyncWrite for Socket {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<IoResult<usize>> {
-        Pin::new(&mut self.tcp).poll_write(cx, buf)
+        let wrote = ready!(Pin::new(&mut self.tcp).poll_write(cx, buf))?;
+        self.conn.moved(wrote, true);
+        Poll::Ready(Ok(wrote))
     }
 
     fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<IoResult<usize>> {
-        Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs)
+        let wrote = ready!(Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs))?;
+        self.conn.moved(wrote, true);
+        Poll::Ready(Ok(wrote))
     }
 
     fn is_write_vectored(&self) -> bool {

@@ -108,8 +108,14 @@ pub enum ExternalAsk {
         /// Its bytes.
         size: u64,
     },
-    /// The file of an [`ExternalAnswer::Room`] is here.
+    /// All bytes for an [`ExternalAnswer::Room`] are here. Another `Room`: the
+    /// file is to take its place, off the engine.
     FileEnd {
+        /// Which one.
+        ticket: u64,
+    },
+    /// It is in its place.
+    FileKept {
         /// Which one.
         ticket: u64,
     },

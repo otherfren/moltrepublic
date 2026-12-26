@@ -98,14 +98,28 @@ async fn a_request_takes_its_file_along() {
     assert_eq!(http(at_b, &key, "POST", "/v1/requests", &body).await.1["error"], "file_missing", "it is at the other door");
     let (status, taken) = http(at_a, &key, "POST", "/v1/requests", &body).await;
     assert_eq!(status, 201, "{taken}");
+    assert_eq!(taken["intake"], "stored");
     let id = taken["id"].as_str().expect("an id").to_string();
-    eventually("the file at b", || async {
+    let here = || async {
         let Ok(Reply::ConsulateItem(v)) = b.execute(Command::ConsulateRead { id: id.clone() }).await else { return false };
         v.row.external.is_some_and(|e| e.files.first().is_some_and(|f| f.state == molt_core::ext_store::FileState::Here))
+    };
+    eventually("the file at b", || async {
+        // the request comes first: without its file b does not count
+        let (status, again) = http(at_b, &key, "POST", "/v1/requests", &body).await;
+        let here = here().await;
+        if status == 200 {
+            assert_eq!(again["id"].as_str(), Some(id.as_str()));
+            assert!(here || again["intake"] == "stored", "{again}");
+        } else {
+            assert_eq!(again["error"], "file_missing");
+        }
+        here
     })
     .await;
-    let (status, again) = http(at_b, &key, "POST", "/v1/requests", &body).await;
-    assert_eq!((status, again["id"].as_str()), (200, Some(id.as_str())));
+    for at in [at_a, at_b] {
+        eventually("two hold it", || async { http(at, &key, "POST", "/v1/requests", &body).await.1["intake"] == "replicated" }).await;
+    }
 }
 
 /// Of this process, client included, KiB.
@@ -131,6 +145,8 @@ async fn what_a_large_upload_costs() {
         std::fs::write("/proc/self/clear_refs", "5").expect("reset the peak");
         let (before, since) = (memory("VmRSS:"), std::time::Instant::now());
         assert_eq!(upload(at, &key, &file).await.0, 201);
-        println!("before {before} KiB, peak {} KiB, {:?}", memory("VmHWM:"), since.elapsed());
+        let peak = memory("VmHWM:");
+        println!("before {before} KiB, peak {peak} KiB, {:?}", since.elapsed());
+        assert!(peak < before + 8 * 1_024, "the file does not lie in memory");
     }
 }

@@ -155,7 +155,7 @@ Requests therefore need a third class of state, shared with Diplomacy.
 | Key records, limits, retention period, pause | block |
 | Answer or discard decision | block: request id, salted content hash |
 | Request, answer content, withdrawal | consulate store (deletable, own catch-up) |
-| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; no way in or out yet ([plan](../../docs/16_external_files.md)) |
+| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members cannot yet ([plan](../../docs/16_external_files.md)) |
 | Discussion | chat, expiry tied to the request |
 | Usage counters | local |
 
@@ -266,8 +266,13 @@ tool catalogue with their own connection pool.
     the key again. A broken upload leaves nothing.
   - A client gets the files of the answer or message released now. A draft's, a
     displaced answer's, a request's own and another key's all read `not_found`.
-  - A file may take 30 s and a second per 32 KiB; then its connection is closed.
-    Four per key and 16 in all move at once, counted apart from calls.
+  - A transfer is closed when nothing moved for 30 s, or when it is behind 32 KiB a
+    second after its first 30 s, in both directions. Four per key and 16 in all move
+    at once, counted apart from calls, over REST and MCP together; from the ninth on
+    a key gets two at most. A file keeps its place until its last byte left.
+  - Other bodies that keep the door waiting for more than 50 ms: two per key, eight in
+    all. So a quarter of the connections always stays for short calls.
+  - Every 4 MB of a download the key and the answer are looked at again.
   - The room and what the seats do with a file: [files](../../docs/16_external_files.md).
 - The member port is not reused: it operates the machine
   ([ADR-0007](../adr/0007-agent-operates-the-machine.md)), and its
@@ -330,7 +335,7 @@ Content-Type: application/json
 ```
 
 `201` is a new request, `200` one that was already there. `intake` turns from
-`stored` (at this door) to `replicated` (at another seat too).
+`stored` to `replicated`: two seats hold all of it, its files included.
 
 <a id="files"></a>**Files.** Newer than v0.2.1. `files` in [Capabilities](#capabilities) says
 whether this door takes them and up to which size. Upload each file first, as raw
@@ -347,7 +352,9 @@ Content-Length: 48213
 {"sha256":"<sha256>","size":48213}
 ```
 
-Then name it in the request, within the hour and **at the same door**:
+An empty file is refused. Each upload is kept for an hour. Of files no request
+names yet a key can leave 64 MB, or one file, and all keys together 512 MB. Then name it in the
+request, within the hour and **at the same door**:
 
 ```http
 POST /v1/requests
@@ -355,10 +362,13 @@ POST /v1/requests
 {"idempotency_key":"order-18","text":"Can you print this?","files":[{"name":"plan.pdf","mime":"application/pdf","size":48213,"sha256":"<sha256>"}]}
 ```
 
-- `name` (at most 255 bytes) and `mime` are yours to choose, `size` and `sha256`
-  those of the upload. All four are part of the content: a repeat gives the same.
-- `file_missing`: the hour is over, the door was restarted, or the file went to
-  another door or came under another key. Upload it again, then send the same request.
+- `name` (1 to 255 bytes) and `mime` (1 to 127 printable ASCII characters) are
+  yours to choose, `size` and `sha256` those of the upload. All four are part of
+  the content: a repeat gives the same.
+- A file this door already holds for the same key, from an upload or an earlier
+  request, need not be uploaded again.
+- `file_missing`: this door does not hold the file for this key: the hour is over,
+  the door was restarted, or the file went to another door. Upload it again, then send the same request.
 - A repeat of a request that was taken needs no upload, at any door.
 - A result and a message list their files the same way under `files`; without
   files the field is absent. Each is read by its hash, for as long as the answer or
@@ -377,7 +387,7 @@ Content-Disposition: attachment; filename="offer.pdf"; filename*=UTF-8''offer.pd
 
 - Over MCP a file is base64 in `data` and at most 1 MiB. `file_upload` takes
   `data`; `file_download` takes `id` and `sha256` and gives `name`, `mime`,
-  `size`, `sha256` and `data`.
+  `size`, `sha256` and `data`. A call over 512 KiB needs a `Content-Length`.
 - Files are outside content on your side too: open none unchecked.
 
 **Wait.** Members decide together, so it can take hours or days. Ask again after
@@ -521,10 +531,10 @@ GET /v1/capabilities
 | 429 | `rate_limited` | wait `Retry-After` |
 | 429 | `limit_open` | too many open requests: wait for one to end, or withdraw one |
 | 503 | `not_synced` | wait `Retry-After` (5 or 60 s), or go to another door |
-| 503 | `paused` | the DAO takes no new requests; try again after `Retry-After` (an hour). While it is only paused, everything but submitting works; switched off, every call reads `paused` |
+| 503 | `paused` | the DAO takes no new requests and no files; try again after `Retry-After` (an hour). While it is only paused, everything but submitting and uploading works; switched off, every call reads `paused` |
 | 503 | `busy` | wait `Retry-After` (10 s); no more than four calls and four files of a key at once |
 | 503 | `files_unavailable` | not every seat takes files yet; send the request without them or try again after `Retry-After` (an hour) |
-| 507 | `no_room` | the room for files is used up; try again after `Retry-After` (an hour) |
+| 507 | `no_room` | the room for files is used up, or you left too many no request names; name them, or try again after `Retry-After` (an hour) |
 
 **Retry.** No reply, or a 503? Send the same body with the same
 `idempotency_key`, at any door: it gives the same request, never a second one.
@@ -564,11 +574,13 @@ Accept: application/json, text/event-stream
   above. What is checked before the tool runs is an HTTP error with that body
   instead, such as `invalid_key`, `not_synced` or `busy`: handle both.
 
-**Connections.** Eight per key; one more closes the oldest idle one, so be ready
+**Connections.** Six per key; one more closes the oldest idle one, so be ready
 to connect again. One without a good key for ten seconds ends, and any ends after
-five minutes, or once its file is through. A file has 30 seconds and one more for
-each 32 KiB. There are 32 in all; with every place taken, one without a good key
-gives way.
+five minutes, or once its file is through. A file ends when nothing moved for 30
+seconds, or when it falls behind 32 KiB a second after the first 30. Of one key two
+bodies may be slow to come, and four files under way, two while many others are.
+There are 32 connections in all; with every place taken, one without a good key
+gives way, then an idle one of a key with several.
 
 **Keep the key safe.** While the node is not running, or its listener is closed,
 the port is free and any local user can take it and see the key. A machine shared

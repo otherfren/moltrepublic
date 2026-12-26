@@ -24,6 +24,11 @@ fn good() -> String {
 }
 
 /// Another client's.
+/// Any number of keys more.
+fn nth(n: usize) -> String {
+    format!("mrk_{n:016x}_{SECRET}")
+}
+
 fn other() -> String {
     format!("mrk_fedcba9876543210_{SECRET}")
 }
@@ -103,7 +108,7 @@ fn answered(ask: &ExternalAsk) -> ExternalAnswer {
             ExternalAnswer::Message { id: ID.into(), about: None, text: Some(ExtText("news".into())), json: None, files: Vec::new(), available_until: 9 }
         }
         ExternalAsk::Confirm { .. } => ExternalAnswer::Confirmed { id: ID.into() },
-        ExternalAsk::FileBegin { .. } | ExternalAsk::FileEnd { .. } | ExternalAsk::File { .. } => panic!("not by itself"),
+        ExternalAsk::FileBegin { .. } | ExternalAsk::FileEnd { .. } | ExternalAsk::FileKept { .. } | ExternalAsk::File { .. } => panic!("not by itself"),
         ExternalAsk::Capabilities => serde_json::from_value(example("protection active")).map(ExternalAnswer::Capabilities).expect("an example"),
     }
 }
@@ -125,7 +130,8 @@ fn fake() -> (Ask, Arc<Seen>) {
             if matches!(call.ask, ExternalAsk::Check) {
                 drop(at.hold_checks.lock().await);
             }
-            if call.key.0 != good() && call.key.0 != other() {
+            let known = call.key.0 == good() || call.key.0 == other() || (0..100).any(|n| call.key.0 == nth(n));
+            if !known {
                 return Err(Code::InvalidKey.into());
             }
             if matches!(call.ask, ExternalAsk::Check) {

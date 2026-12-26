@@ -29,9 +29,10 @@ use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::log_throttle::LogThrottle;
-use conns::{Conn, Conns, Socket};
+use conns::{Conn, Conns, Pace, Socket};
 
 mod conns;
 mod files;
@@ -47,6 +48,10 @@ const HEADERS_MAX: usize = 16 * 1024;
 const BODY_MAX: usize = 512 * 1024;
 /// The same at the MCP door, where a small file comes as base64.
 const MCP_BODY_MAX: usize = BODY_MAX + tools::FILE_MAX.div_ceil(3) * 4;
+/// Bodies of calls that keep this side waiting: with the files they leave a
+/// quarter of the connections to calls that come whole.
+const SLOW_BODIES: usize = 8;
+const SLOW_BODIES_PER_KEY: usize = 2;
 /// A header value longer than this holds no key.
 const KEY_MAX: usize = 256;
 
@@ -252,6 +257,7 @@ impl Acceptor {
             ask,
             calls: Arc::default(),
             files: Arc::default(),
+            slow: Arc::default(),
             throttle: Arc::new(LogThrottle::default()),
             times,
         };
@@ -293,10 +299,12 @@ struct Slot {
 }
 
 impl Calls {
-    /// `None`: `key` has `each` of them, or all keys together `most`.
-    fn take(self: &Arc<Self>, key: &str, each: usize, most: usize) -> Option<Slot> {
+    /// `None`: all keys together have `most` of them, or `key` as many as `each`
+    /// gives it beside so many.
+    fn take(self: &Arc<Self>, key: &str, each: impl Fn(usize) -> usize, most: usize) -> Option<Slot> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if all.get(key).is_some_and(|n| *n >= each) || all.values().sum::<usize>() >= most {
+        let taken = all.values().sum();
+        if taken >= most || all.get(key).is_some_and(|n| *n >= each(taken)) {
             return None;
         }
         *all.entry(key.to_string()).or_default() += 1;
@@ -336,6 +344,8 @@ struct Face {
     ask: Ask,
     calls: Arc<Calls>,
     files: Arc<Calls>,
+    /// See [`SLOW_BODIES`].
+    slow: Arc<Calls>,
     throttle: Arc<LogThrottle>,
     times: Times,
 }
@@ -375,7 +385,8 @@ impl Face {
 
     async fn answer(&self, req: Request<Incoming>, conn: &Conn) -> Response<Body> {
         let mut r = self.admit(req, conn).await.unwrap_or_else(|e| refusal(&e));
-        if !conn.answered() {
+        // one that brought or took a file takes no more requests
+        if !conn.answered() || conn.carries() {
             r.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
         }
         r
@@ -411,23 +422,49 @@ impl Face {
         if !conn.good(&id) {
             return Err(Code::Busy.into());
         }
+        // no other call is as long as a file over MCP may be
+        let long = matches!(route, Route::Mcp) && body.size_hint().lower() > len64(BODY_MAX);
         let slot = match route {
-            Route::Upload | Route::Download(_) => self.files.take(&id, files::FILES_PER_KEY, files::FILES_AT_ONCE),
-            _ => self.calls.take(&id, CALLS_PER_KEY, usize::MAX),
-        };
-        let slot = slot.ok_or(Code::Busy)?;
+            Route::Upload | Route::Download(_) => self.file_slot(&id),
+            _ if long => self.file_slot(&id),
+            _ => self.calls.take(&id, |_| CALLS_PER_KEY, usize::MAX).ok_or(Code::Busy.into()),
+        }?;
         if head.uri.query().is_some() {
             return Err(ExternalError::malformed("no query here"));
         }
         let ask = match route {
             Route::Ask(ask) | Route::Download(ask) if body.is_end_stream() => ask,
             Route::Ask(_) | Route::Download(_) => return Err(ExternalError::malformed("no body here")),
-            Route::Submit => rest::submission(&self.read(&head, body, BODY_MAX).await?)?,
-            Route::Upload => return files::take(self, &key, &head, body, conn).await,
+            Route::Submit => rest::submission(&self.read(&head, body, &id).await?)?,
+            Route::Upload => return files::take(self, &key, &head, body, conn, slot).await,
             Route::Mcp => {
-                let bytes = self.read(&head, body, MCP_BODY_MAX).await?;
                 let Some(mcp) = self.mcp.as_ref() else { return Err(Code::NotFound.into()) };
-                return Ok(tools::answer(mcp, head, bytes, key).await);
+                let time = files::at_most(&self.times, len64(tools::FILE_MAX));
+                // the refusal of a slow one still has to leave
+                let spare = time + self.times.body;
+                let (bytes, on) = if long {
+                    json_only(&head)?;
+                    if body.size_hint().lower() > len64(MCP_BODY_MAX) {
+                        return Err(Code::TooLarge.into());
+                    }
+                    let pace = Pace::new(&self.times);
+                    let on = conn.carry(pace, spare, slot);
+                    let bytes = files::read(body, MCP_BODY_MAX, pace).await?;
+                    if !tools::moves_a_file(&bytes) {
+                        return Err(Code::TooLarge.into());
+                    }
+                    (bytes, Some(on))
+                } else {
+                    let bytes = self.read(&head, body, &id).await?;
+                    let mut on = None;
+                    if tools::moves_a_file(&bytes) {
+                        on = Some(conn.carry(Pace::new(&self.times), spare, self.file_slot(&id)?));
+                        drop(slot);
+                    }
+                    (bytes, on)
+                };
+                let until = on.is_some().then(|| Instant::now() + time);
+                return Ok(tools::answer(mcp, head, bytes, key, until).await);
             }
         };
         let answer = match self.given(&key, ask).await? {
@@ -437,6 +474,11 @@ impl Face {
         };
         let created = matches!(answer, ExternalAnswer::Request { created: true, .. });
         Ok(reply(if created { StatusCode::CREATED } else { StatusCode::OK }, &answer.body()))
+    }
+
+    fn file_slot(&self, key: &str) -> Result<Slot, ExternalError> {
+        let each = |taken| if taken >= files::FILES_MANY { files::FILES_THEN } else { files::FILES_PER_KEY };
+        self.files.take(key, each, files::FILES_AT_ONCE).ok_or(Code::Busy.into())
     }
 
     fn route(&self, head: &Parts) -> Result<Route, Miss> {
@@ -459,16 +501,22 @@ impl Face {
         (self.ask)(ExternalCall { key: key.clone(), ask, scope: Some(self.scope) }).await
     }
 
-    /// A whole JSON body, bounded in size and time.
-    async fn read(&self, head: &Parts, body: Incoming, most: usize) -> Result<Bytes, ExternalError> {
-        let kind = head.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        if !kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json") {
-            return Err(ExternalError::malformed("Content-Type: application/json"));
-        }
-        if body.size_hint().lower() > u64::try_from(most).unwrap_or(u64::MAX) {
+    /// A whole JSON body of the key `id`, bounded in size and time.
+    async fn read(&self, head: &Parts, body: Incoming, id: &str) -> Result<Bytes, ExternalError> {
+        json_only(head)?;
+        if body.size_hint().lower() > len64(BODY_MAX) {
             return Err(Code::TooLarge.into());
         }
-        match tokio::time::timeout(self.times.body, Limited::new(body, most).collect()).await {
+        let all = tokio::time::timeout(self.times.body, Limited::new(body, BODY_MAX).collect());
+        tokio::pin!(all);
+        let all = match tokio::time::timeout(self.times.quiet, all.as_mut()).await {
+            Ok(all) => all,
+            Err(_) => {
+                let _slot = self.slow.take(id, |_| SLOW_BODIES_PER_KEY, SLOW_BODIES).ok_or(Code::Busy)?;
+                all.await
+            }
+        };
+        match all {
             Ok(Ok(all)) => Ok(all.to_bytes()),
             Ok(Err(e)) if e.is::<LengthLimitError>() => Err(Code::TooLarge.into()),
             _ => Err(ExternalError::malformed("incomplete body")),
@@ -481,6 +529,16 @@ impl Face {
             tracing::warn!(count = d.count, window_s = d.window_s, "consulate_refused={what}");
         }
     }
+}
+
+fn json_only(head: &Parts) -> Result<(), ExternalError> {
+    let kind = head.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let json = kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json");
+    if json { Ok(()) } else { Err(ExternalError::malformed("Content-Type: application/json")) }
+}
+
+fn len64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 enum Miss {

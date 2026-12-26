@@ -23,10 +23,10 @@ use molt_storage::identity_sign;
 
 use crate::consulate::files::Beside;
 use crate::ext_store::consulate::{
-    closed_by_off, confirmed, contents, has_cancel, holds_version, intakes, is_message, marks, messages, request_of,
+    closed_by_off, confirmed, contents, has_cancel, holds_version, intakes, is_held, is_message, marks, messages, request_of,
     retry_hash, Consulate, Entry,
 };
-use crate::ext_store::files::whole_bytes;
+use crate::ext_store::files::{whole_bytes, Placed};
 use crate::ext_store::shelf::{hash_of, StoreRecord};
 use crate::ext_store::{NotPut, Open};
 use crate::State;
@@ -181,8 +181,10 @@ impl State {
         let now = self.presence_now();
         // first: a stranger learns nothing of how this instance stands
         let caller = self.caller(call)?;
-        if let ExternalAsk::FileEnd { ticket } = call.ask {
-            return self.external_file_end(&caller, ticket);
+        match call.ask {
+            ExternalAsk::FileEnd { ticket } => return self.external_file_end(&caller, ticket, false),
+            ExternalAsk::FileKept { ticket } => return self.external_file_end(&caller, ticket, true),
+            _ => {}
         }
         if !self.consulate_serves(now) {
             let mut e = ExternalError::from(Code::NotSynced);
@@ -206,6 +208,7 @@ impl State {
         if !self.ext_ready_for_client(now) {
             return Err(Code::Busy.into());
         }
+        let again = self.beside.as_ref().is_some_and(|b| b.is_again());
         let (max, at) = (caller.limits.polls_per_min, self.passed_secs());
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
         match ask {
@@ -216,16 +219,17 @@ impl State {
                 admit(&mut calls.submissions, caller.key.id(), max.max(caller.limits.per_min), at)?;
             }
             ExternalAsk::Confirm { .. } => admit(&mut calls.confirms, caller.key.id(), max, at)?,
+            ExternalAsk::File { .. } if again => {}
             ExternalAsk::FileBegin { .. } | ExternalAsk::File { .. } => admit(&mut calls.files, caller.key.id(), max, at)?,
             _ => admit(&mut calls.polls, caller.key.id(), max, at)?,
         }
         let answer = match ask {
-            ExternalAsk::Check | ExternalAsk::FileEnd { .. } => Err(Code::BadRequest.into()),
+            ExternalAsk::Check | ExternalAsk::FileEnd { .. } | ExternalAsk::FileKept { .. } => Err(Code::BadRequest.into()),
             ExternalAsk::Submit { idempotency_key, text, json, about, files } => {
                 self.external_submit(&caller, idempotency_key, (text.clone(), json.clone(), files), about.as_ref(), now)
             }
             ExternalAsk::FileBegin { size } => self.external_file_begin(&caller, *size),
-            ExternalAsk::File { id, of, sha256 } => self.external_file(&caller, id, *of, sha256),
+            ExternalAsk::File { id, of, sha256 } => self.external_file(&caller, id, *of, sha256, again),
             ExternalAsk::Cancel { id } => self.external_cancel(&caller, id, now),
             ExternalAsk::Status { id } => {
                 let status = self.external_status(&caller, id)?;
@@ -451,12 +455,14 @@ impl State {
         }
         let roster = self.roster();
         let me = self.member();
-        let elsewhere = marks(e).any(|m| m.stored && m.by != me && roster.contains(&m.by));
+        // only a seat with all of it, its files included, counts
+        let others = marks(e).filter(|m| m.stored && m.by != me && roster.contains(&m.by)).map(|m| &m.by);
+        let holders = others.collect::<BTreeSet<_>>().len() + usize::from(is_held(o, e));
         let received = taken_in(e).min();
         Ok(RequestStatus {
             id: hex::encode(id),
             status,
-            intake: Some(if elsewhere { IntakeState::Replicated } else { IntakeState::Stored }),
+            intake: Some(if holders > 1 { IntakeState::Replicated } else { IntakeState::Stored }),
             received_at: received,
             poll_after_seconds: match status {
                 ExternalStatus::Open => Some(POLL_AFTER_SECS),
@@ -671,7 +677,7 @@ impl State {
 
     /// Needs no word of the others: what is staged reaches nobody until a
     /// request names it.
-    fn external_file_end(&mut self, caller: &Caller, ticket: u64) -> Door<ExternalAnswer> {
+    fn external_file_end(&mut self, caller: &Caller, ticket: u64, kept: bool) -> Door<ExternalAnswer> {
         if self.consulate_mode().value == ModeValue::Off {
             return Err(Code::Paused.into());
         }
@@ -679,16 +685,48 @@ impl State {
         if calls.uploads.get(&ticket).map_or(true, |(key, _)| key != caller.key.id()) {
             return Err(Code::NotFound.into());
         }
+        if kept {
+            return self.external_file_kept(ticket);
+        }
         let Some(Beside::Whole(blob)) = self.beside.as_ref().and_then(|b| b.take()) else { return Err(Code::Busy.into()) };
-        calls.uploads.remove(&ticket);
-        let id = self.ext_file_staged::<Consulate>(ticket, Some(blob)).map_err(|why| {
-            tracing::warn!(reason = ?why, "consulate_file=not_stored");
-            Code::Busy
-        })?;
+        let placed = self.ext_file_place::<Consulate>(ticket, &blob);
+        let beside = self.beside.as_ref().ok_or(Code::Busy)?;
+        match placed {
+            Ok(Placed::At(scope)) => {
+                beside.put(Beside::Place(blob, scope));
+                Ok(ExternalAnswer::Room { ticket })
+            }
+            Ok(Placed::Here(id)) => {
+                // removing it is no work for the actor
+                beside.put(Beside::Whole(blob));
+                self.upload_over(ticket);
+                Ok(ExternalAnswer::Staged { sha256: id.sha256, size: id.size })
+            }
+            Err(why) => {
+                beside.put(Beside::Whole(blob));
+                Err(Self::not_stored(&why))
+            }
+        }
+    }
+
+    fn external_file_kept(&mut self, ticket: u64) -> Door<ExternalAnswer> {
+        let id = self.ext_file_kept::<Consulate>(ticket).map_err(|why| Self::not_stored(&why))?;
+        self.upload_over(ticket);
         Ok(ExternalAnswer::Staged { sha256: id.sha256, size: id.size })
     }
 
-    fn external_file(&self, caller: &Caller, id: &ExtText, of: Option<QueueKind>, sha256: &ExtText) -> Door<ExternalAnswer> {
+    fn upload_over(&mut self, ticket: u64) {
+        if let Some(o) = self.ext.open.as_mut() {
+            o.calls.uploads.remove(&ticket);
+        }
+    }
+
+    fn not_stored(why: &NotPut) -> ExternalError {
+        tracing::warn!(reason = ?why, "consulate_file=not_stored");
+        Code::Busy.into()
+    }
+
+    fn external_file(&self, caller: &Caller, id: &ExtText, of: Option<QueueKind>, sha256: &ExtText, again: bool) -> Door<ExternalAnswer> {
         let o = self.opened()?;
         let (root, e, version) = Self::released(o, caller, id)?;
         let kind = if is_message(e) { QueueKind::Message } else { QueueKind::Answer };
@@ -702,9 +740,12 @@ impl State {
         });
         let rec = rec.ok_or(Code::NotFound)?;
         let file = Self::told_files(e, &rec.rec).into_iter().find(|f| f.sha256 == sha256.0).ok_or(Code::NotFound)?;
+        if again {
+            return Ok(ExternalAnswer::File(file));
+        }
         // it was whole here when it was released: the seat fetches it again
-        let bytes = self.ext_file_read(o, &root, &rec.hash, &file.sha256).ok_or(Code::NotSynced)?;
-        self.beside.as_ref().ok_or(Code::Busy)?.put(Beside::Bytes(bytes));
+        let at = self.ext_file_at(o, &root, &rec.hash, &file.sha256).ok_or(Code::NotSynced)?;
+        self.beside.as_ref().ok_or(Code::Busy)?.put(Beside::Bytes(at));
         Ok(ExternalAnswer::File(file))
     }
 

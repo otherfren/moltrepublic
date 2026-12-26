@@ -85,7 +85,7 @@ impl World {
     }
 
     /// `name` gets every file it waits for out of `from` these.
-    fn hand(&mut self, name: &str, from: &[&[u8]]) {
+    pub(super) fn hand(&mut self, name: &str, from: &[&[u8]]) {
         let now = self.st(name).ext_clock();
         for want in self.files(name).wanted() {
             let Some(b) = from.iter().find(|b| file("", b).sha256 == want.id.sha256) else { continue };
@@ -292,7 +292,8 @@ fn a_full_shelf_refuses_and_evicts_nothing() {
     // a tenth stays free here for what the others take in
     assert_eq!(w.upload("a", false, &bytes(40_001, 2)), Err(NotPut::Full("files")));
     w.upload("a", false, &bytes(40_000, 2)).expect("the rest of the quarter");
-    assert_eq!(w.upload("a", true, b"y"), Err(NotPut::Full("files")), "members pay from the same");
+    w.upload("a", true, &bytes(80_000, 3)).expect("what members attach has its own");
+    assert_eq!(w.upload("a", true, &bytes(20_001, 4)), Err(NotPut::Full("files")));
     w.skip(120);
     assert_eq!(w.views("a", &id)[0].state, FileState::Here);
     w.st("a").session.settings.external_files_bytes = 100;

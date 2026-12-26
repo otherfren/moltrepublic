@@ -3,21 +3,27 @@
 //! A client's files. A call and its answer go through the engine like any
 //! other; the bytes go beside it, between the listener and the disk.
 
+use std::future::Future;
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use molt_core::consulate::client::{ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError};
 use molt_core::ext_store::ExtFile;
 use molt_core::{Command, Reply};
-use molt_storage::ext_blobs::{blob_pieces, BlobReader, ExtBlobs, StagedBlob};
+use molt_storage::ext_blobs::{blob_pieces, ExtBlobs, StagedBlob};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::ext_store::files::BlobAt;
 use crate::WalletHandle;
 
 type Answered = Result<ExternalAnswer, ExternalError>;
 
 /// Pieces between the listener and the disk.
 const AHEAD: usize = 2;
+
+/// Pieces of a download, some 4 MB, after which the key and the answer are
+/// looked at again.
+const LOOK_AGAIN: u32 = 95;
 
 /// What a client's call gives.
 pub enum Given {
@@ -50,7 +56,11 @@ pub(crate) enum Beside {
     /// Where to write; the room is given back once the `Arc` is gone.
     Room(ExtBlobs, Arc<()>),
     Whole(StagedBlob),
-    Bytes(BlobReader),
+    /// To keep under this scope.
+    Place(StagedBlob, String),
+    Bytes(BlobAt),
+    /// A download is under way: whether it may go on.
+    Again,
 }
 
 /// One call's; empty again once the other side took it.
@@ -60,6 +70,16 @@ pub(crate) struct Slot(Arc<Mutex<Option<Beside>>>);
 impl Slot {
     pub(crate) fn put(&self, b: Beside) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(b);
+    }
+
+    /// Whether the call only asks if a download may go on.
+    pub(crate) fn is_again(&self) -> bool {
+        let mut b = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is = matches!(*b, Some(Beside::Again));
+        if is {
+            *b = None;
+        }
+        is
     }
 
     pub(crate) fn take(&self) -> Option<Beside> {
@@ -77,10 +97,26 @@ impl WalletHandle {
         let answer = self.beside(call.clone(), &slot).await?;
         match (answer, slot.take()) {
             (ExternalAnswer::Room { ticket }, Some(Beside::Room(blobs, alive))) => Ok(Given::Upload(self.receive(call, ticket, blobs, alive))),
-            (ExternalAnswer::File(file), Some(Beside::Bytes(from))) => send(file, from).await.map(Given::Download),
+            (ExternalAnswer::File(file), Some(Beside::Bytes(from))) => {
+                let handle = self.clone();
+                let still = move || {
+                    let (handle, call) = (handle.clone(), call.clone());
+                    async move { handle.goes_on(call).await }
+                };
+                send(file, from, still).await.map(Given::Download)
+            },
             (ExternalAnswer::Room { .. } | ExternalAnswer::File(_), _) => Err(Code::Busy.into()),
             (answer, _) => Ok(Given::Answer(answer)),
         }
+    }
+
+    /// Whether the key and what it reads still stand. A seat that cannot tell
+    /// now does not break it off.
+    async fn goes_on(&self, call: ExternalCall) -> bool {
+        let slot = Slot::default();
+        slot.put(Beside::Again);
+        let ended = |e: &ExternalError| matches!(e.code, Code::InvalidKey | Code::NotFound | Code::Paused);
+        self.beside(call, &slot).await.map_or_else(|e| !ended(&e), |_| true)
     }
 
     async fn beside(&self, call: ExternalCall, slot: &Slot) -> Answered {
@@ -108,7 +144,13 @@ impl WalletHandle {
                     let slot = Slot::default();
                     slot.put(Beside::Whole(blob));
                     // the key may be revoked by now
-                    handle.beside(ExternalCall { ask: ExternalAsk::FileEnd { ticket }, ..call }, &slot).await
+                    let answer = handle.beside(ExternalCall { ask: ExternalAsk::FileEnd { ticket }, ..call.clone() }, &slot).await;
+                    match keep(answer, slot).await {
+                        Ok(ExternalAnswer::Room { ticket }) => {
+                            handle.beside(ExternalCall { ask: ExternalAsk::FileKept { ticket }, ..call }, &Slot::default()).await
+                        }
+                        answer => answer,
+                    }
                 }
                 Ok(Err(e)) if e.kind() == ErrorKind::InvalidData => Err(ExternalError::malformed("incomplete body")),
                 failed => {
@@ -125,17 +167,54 @@ impl WalletHandle {
     }
 }
 
+/// Moves the file where the engine said, or removes one it did not take.
+async fn keep(answer: Answered, slot: Slot) -> Answered {
+    let kept = tokio::task::spawn_blocking(move || match slot.take() {
+        Some(Beside::Place(blob, scope)) => blob.keep(&scope).map(drop),
+        _ => Ok(()),
+    });
+    match kept.await {
+        Ok(Ok(())) => answer,
+        failed => {
+            if let Ok(Err(e)) = failed {
+                tracing::warn!(error = %e, "consulate_file=not_kept");
+            }
+            Err(Code::Busy.into())
+        }
+    }
+}
+
 /// The first piece is read before the client is told that there is a file.
-async fn send(file: ExtFile, mut from: BlobReader) -> Result<Download, ExternalError> {
-    let first = tokio::task::spawn_blocking(move || from.piece(0).map(|p| (p, from))).await;
-    let Ok(Ok((first, mut from))) = first else { return Err(Code::NotSynced.into()) };
+pub(crate) async fn send<F>(file: ExtFile, at: BlobAt, still: impl Fn() -> F + Send + 'static) -> Result<Download, ExternalError>
+where
+    F: Future<Output = bool> + Send,
+{
+    let open = move || {
+        let mut from = at.open()?;
+        from.piece(0).map(|p| (p, from))
+    };
+    let (first, mut from) = match tokio::task::spawn_blocking(open).await {
+        Ok(Ok(first)) => first,
+        failed => {
+            if let Ok(Err(e)) = failed {
+                tracing::warn!(error = %e, "consulate_file=unreadable");
+            }
+            // the seat fetches it again
+            return Err(Code::NotSynced.into());
+        }
+    };
     let (to, pieces) = mpsc::channel(AHEAD);
     let count = blob_pieces(file.size);
+    let rt = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let mut next = Some(first);
         for i in 1..=count {
             let Some(piece) = next.take() else { return };
             if to.blocking_send(piece).is_err() {
+                return;
+            }
+            if i < count && i % LOOK_AGAIN == 0 && !rt.block_on(still()) {
+                tracing::info!("consulate_file=ended");
                 return;
             }
             // a damaged one is logged where it is read

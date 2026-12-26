@@ -21,6 +21,8 @@ pub(super) struct Store {
     broken: Mutex<usize>,
     /// What a download gives, by which name, and what is missing at its end.
     out: Mutex<(Vec<u8>, String, usize)>,
+    /// Downloads wait here while it is locked.
+    hold: tokio::sync::Mutex<()>,
 }
 
 fn size_of(b: &[u8]) -> u64 {
@@ -53,7 +55,9 @@ pub(super) fn given(at: &Arc<Seen>, ask: &ExternalAsk) -> Answered {
             let (bytes, name, cut) = at.store.out.lock().expect("lock").clone();
             let file = ExtFile { name: ExtText(name), mime: ExtText("text/html".into()), size: size_of(&bytes), sha256: SHA.into() };
             let (to, pieces) = mpsc::channel(2);
+            let at = at.clone();
             tokio::spawn(async move {
+                drop(at.store.hold.lock().await);
                 for piece in bytes[..bytes.len() - cut].chunks(44_000) {
                     if to.send(piece.to_vec()).await.is_err() {
                         return;
@@ -190,10 +194,11 @@ async fn a_long_transfer_outlives_its_connection() {
     assert!(n > 20_000_000 && since.elapsed() > 2 * short.life, "{n} {:?}", since.elapsed());
 }
 
-/// One that does not read its file loses the connection.
+/// One that does not read its file loses the connection, long before its life
+/// is over.
 #[tokio::test]
 async fn a_reader_that_stops_is_cut_off() {
-    let fast = Times { life: Duration::from_millis(300), drain: Duration::from_millis(300), slowest: 20_000_000, ..QUICK };
+    let fast = Times { slowest: 20_000_000, ..QUICK };
     let (at, seen) = up_with(both(), fast).await;
     *seen.store.out.lock().expect("lock") = (some(40_000_000), "a".into(), 0);
     let s = open_with(at, request("GET", &file_path(0), "", "").as_bytes()).await;
@@ -321,4 +326,226 @@ async fn small_files_go_over_mcp() {
     *seen.store.out.lock().expect("lock") = (some(100), "a.txt".into(), 1);
     let r = tool_call(at, "file_download", &args).await;
     assert_eq!((&r["isError"], &told(&r)["error"]), (&json!(true), &json!("not_synced")));
+}
+
+/// A call to a file tool; `args` as they go out.
+fn tool_ask(name: &str, args: &Value, extra: &str) -> String {
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    request("POST", "/mcp", extra, &call.to_string())
+}
+
+/// Until the engine was asked for `n` things.
+async fn asked(seen: &Seen, n: usize) {
+    let since = Instant::now();
+    while seen.asks.lock().expect("lock").len() < n {
+        assert!(since.elapsed() < Duration::from_secs(10), "{n}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn busy(all: &[u8]) -> bool {
+    let g = got(&String::from_utf8_lossy(all));
+    g.status == 503 && g.body["error"] == "busy"
+}
+
+/// Both doors count into the same places, and a file takes none of a call's.
+#[tokio::test]
+async fn files_over_mcp_are_counted_with_the_others() {
+    let (at, seen) = up().await;
+    *seen.store.out.lock().expect("lock") = (some(100), "a".into(), 0);
+    let held = seen.store.hold.lock().await;
+    let down = tool_ask("file_download", &json!({ "id": ID, "sha256": SHA }), "");
+    let (mut mcp, mut rest) = (Vec::new(), Vec::new());
+    for n in 1..=2 {
+        mcp.push(open_with(at, down.as_bytes()).await);
+        rest.push(open_with(at, &post(&length(100))).await);
+        asked(&seen, 2 * n).await;
+    }
+    assert!(busy(&rest_of(open_with(at, down.as_bytes()).await).await), "a fifth over MCP");
+    assert!(busy(&rest_of(open_with(at, &post(&length(100))).await).await), "a fifth over REST");
+    drop(rest);
+    broken(&seen, 2).await;
+    for n in 5..=6 {
+        mcp.push(open_with(at, down.as_bytes()).await);
+        asked(&seen, n).await;
+    }
+    // four of a key's files leave it all of its calls
+    assert_eq!(send(at, "GET", "/v1/queue", "").await.status, 200);
+    assert_eq!(tool_call(at, "queue_list", &json!({})).await["isError"], false);
+    drop(held);
+    for s in mcp {
+        assert_eq!(got(&String::from_utf8_lossy(&rest_of(s).await)).status, 200);
+    }
+    assert_eq!(tool_call(at, "file_download", &json!({ "id": ID, "sha256": SHA })).await["isError"], false, "free again");
+}
+
+/// One whose length tells that it brings a file is one from its first byte.
+#[tokio::test]
+async fn a_slow_upload_over_mcp_takes_no_calls_place() {
+    let (at, seen) = up().await;
+    let whole = tool_ask("file_upload", &json!({ "data": STANDARD.encode(some(800_000)) }), "");
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(open_with(at, &whole.as_bytes()[..500_000]).await);
+    }
+    while *seen.checks.lock().expect("lock") < 4 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(send(at, "GET", "/v1/queue", "").await.status, 200);
+    assert!(busy(&rest_of(open_with(at, &post(&length(100))).await).await));
+    let mut last = open.pop().expect("one");
+    last.write_all(&whole.as_bytes()[500_000..]).await.expect("sent");
+    assert_eq!(got(&String::from_utf8_lossy(&rest_of(last).await)).status, 200);
+    // no other call is as long
+    let args = json!({ "idempotency_key": "one", "text": "a".repeat(600_000) });
+    let g = got(&raw(at, tool_ask("request_submit", &args, "").as_bytes(), false).await);
+    assert_eq!(g.status, 413);
+}
+
+/// All keys together have sixteen, whichever way; from the ninth on a key has
+/// two at most.
+#[tokio::test]
+async fn all_files_together_are_counted() {
+    let (at, seen) = up().await;
+    let held = seen.store.hold.lock().await;
+    let ask = |n: usize, key: usize| {
+        let down = json!({ "id": ID, "sha256": SHA });
+        let ask = if n % 2 == 0 { String::from_utf8(post(&length(100))).expect("ascii") } else { tool_ask("file_download", &down, "") };
+        ask.replace(&good(), &nth(key))
+    };
+    let mut open = Vec::new();
+    for (n, key) in [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5].into_iter().enumerate() {
+        if n == 10 {
+            for n in 0..2 {
+                assert!(busy(&rest_of(open_with(at, ask(n, 2).as_bytes()).await).await), "a third while many are under way");
+            }
+        }
+        open.push(open_with(at, ask(n, key).as_bytes()).await);
+        asked(&seen, n + 1).await;
+    }
+    for n in 0..2 {
+        assert!(busy(&rest_of(open_with(at, ask(n, 9).as_bytes()).await).await), "a seventeenth");
+    }
+    assert_eq!(send(at, "GET", "/v1/queue", "").await.status, 200);
+    drop((open, held));
+}
+
+fn queue_of(key: usize) -> String {
+    request("GET", "/v1/queue", "", "").replace(&good(), &nth(key))
+}
+
+/// Whatever others have under way or left unsaid, a key gets its short calls
+/// through.
+#[tokio::test]
+async fn there_is_always_a_place_for_a_short_call() {
+    let (at, _seen) = up().await;
+    let slow = request("POST", "/v1/requests", "", "{}").replace("Content-Length: 2", "Content-Length: 100");
+    let up = String::from_utf8(post(&length(100))).expect("ascii");
+    let mut open = Vec::new();
+    for key in 0..8 {
+        for ask in [&up, &up, &up, &up, &slow, &slow, &slow, &slow] {
+            open.push(open_with(at, ask.replace(&good(), &nth(key)).as_bytes()).await);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    for key in 8..28 {
+        let all = tokio::time::timeout(Duration::from_secs(3), raw(at, queue_of(key).as_bytes(), false)).await.expect("in time");
+        assert_eq!(got(&all).status, 200, "{key}");
+    }
+}
+
+/// Connections left open by many keys make room as well.
+#[tokio::test]
+async fn idle_clients_make_room_for_another() {
+    let (at, _seen) = up().await;
+    let mut open = Vec::new();
+    for key in 0..8 {
+        open.extend(kept(at, &nth(key), 6).await);
+    }
+    assert_eq!(got(&raw(at, queue_of(50).as_bytes(), false).await).status, 200);
+}
+
+/// What was quick once has no credit for standing still.
+#[tokio::test]
+async fn a_transfer_that_does_not_move_is_closed() {
+    let (at, seen) = up_with(both(), QUICK).await;
+    let since = Instant::now();
+    let mut s = open_with(at, &post(&length(5_000_000))).await;
+    s.write_all(&some(50_000)).await.expect("sent");
+    // never silent for long, and yet behind
+    while s.write_all(b"a").await.is_ok() {
+        assert!(since.elapsed() < Duration::from_secs(5), "kept open");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    broken(&seen, 1).await;
+    *seen.store.out.lock().expect("lock") = (some(30_000_000), "a".into(), 0);
+    let s = open_with(at, request("GET", &file_path(0), "", "").as_bytes()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut out = Vec::new();
+    let mut s = s;
+    let _ = s.read_to_end(&mut out).await;
+    assert!(out.len() < 30_000_000, "nobody read it");
+}
+
+/// A file over MCP has its time as well: the client is told, and the place is
+/// free again.
+#[tokio::test]
+async fn a_file_over_mcp_has_its_time() {
+    let (at, seen) = up_with(both(), Times { slowest: 100_000_000, ..QUICK }).await;
+    *seen.store.out.lock().expect("lock") = (some(100), "a".into(), 0);
+    let held = seen.store.hold.lock().await;
+    let since = Instant::now();
+    let args = json!({ "id": ID, "sha256": SHA });
+    let r = tool_call(at, "file_download", &args).await;
+    assert!(r["isError"] == true && r["content"][0]["text"].as_str().is_some_and(|t| t.contains("busy")), "{r}");
+    assert!(since.elapsed() < Duration::from_secs(8));
+    drop(held);
+    assert_eq!(tool_call(at, "file_download", &args).await["isError"], false);
+}
+
+/// Whatever the client asks for: after a file the connection ends.
+#[tokio::test]
+async fn a_file_ends_its_connection() {
+    let (at, seen) = up().await;
+    *seen.store.out.lock().expect("lock") = (some(100), "a".into(), 0);
+    let up = String::from_utf8([post(&length(100)), some(100).iter().map(|b| b % 64 + 32).collect()].concat()).expect("ascii");
+    for ask in [
+        up,
+        request("GET", &file_path(0), "", ""),
+        tool_ask("file_download", &json!({ "id": ID, "sha256": SHA }), ""),
+        tool_ask("file_upload", &json!({ "data": "YWJj" }), ""),
+    ] {
+        let open = ask.replace("Connection: close\r\n", "");
+        let since = Instant::now();
+        let all = rest_of(open_with(at, open.as_bytes()).await).await;
+        let head = String::from_utf8_lossy(&all).to_ascii_lowercase();
+        assert!(head.contains("connection: close"), "{head}");
+        assert!(since.elapsed() < Duration::from_secs(5));
+    }
+}
+
+/// The last piece may still wait for the socket: place and time end with what
+/// was written, not with the body.
+#[tokio::test]
+async fn a_file_keeps_its_place_until_it_is_out() {
+    let conns = Conns::new(Duration::from_secs(10), Duration::from_millis(50));
+    let files: Arc<Calls> = Arc::default();
+    let mut held = None;
+    conns.open(|c| {
+        held = Some(c);
+        tokio::spawn(async {}).abort_handle()
+    });
+    let c = held.expect("a connection");
+    c.asked();
+    assert!(c.good("k"));
+    let pace = super::conns::Pace::new(&Times { body: Duration::from_millis(200), ..QUICK });
+    let on = c.carry(pace, Duration::ZERO, files.take("k", |_| 1, 1).expect("a place"));
+    c.answered();
+    c.flushed();
+    assert!(c.carries(), "between two pieces");
+    drop(on);
+    assert!(c.carries() && files.take("k", |_| 1, 1).is_none(), "its end is not out");
+    c.overdue().await;
+    c.flushed();
+    assert!(!c.carries() && files.take("k", |_| 1, 1).is_some());
 }
