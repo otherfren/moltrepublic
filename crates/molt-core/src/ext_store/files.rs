@@ -115,6 +115,10 @@ pub struct FileView {
     pub state: FileState,
     /// Bytes of it that are here.
     pub held: u64,
+    /// About how long it still takes, by the pace of the seats; only while
+    /// pieces come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secs_left: Option<u64>,
 }
 
 impl std::fmt::Debug for FileView {

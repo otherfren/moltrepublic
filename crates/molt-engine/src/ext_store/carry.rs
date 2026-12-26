@@ -30,7 +30,7 @@ use crate::{Envelope, State};
 /// Files of one store fetched at once.
 const FETCHES: usize = 2;
 /// A fetch without a new piece for so long makes way for another file.
-const STALL_SECS: u64 = 600;
+pub(super) const STALL_SECS: u64 = 600;
 /// After a failed fetch.
 const RETRY_SECS: u64 = 60;
 /// The relays are read from the time the record was taken in, but for what
@@ -319,7 +319,7 @@ struct Job {
 }
 
 /// How long a seat takes over each piece it hands on.
-const PIECE_SECS: u64 = 15;
+pub(super) const PIECE_SECS: u64 = 15;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(std::io::Error::other)?

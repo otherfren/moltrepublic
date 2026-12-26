@@ -1204,6 +1204,8 @@ impl State {
                 limit: live.then_some(limit),
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
+                takes_files: live && o.is_some_and(|o| self.dip_takes_files(o, &c, now)),
+                logo: self.dip_logo_at(&c.peer).is_some(),
                 external: card.map(|s| outside(&s.card, of_card.withheld)),
                 peer: c.peer,
                 name: if of_name.withheld { String::new() } else { c.name },
@@ -1219,7 +1221,7 @@ impl State {
         let (links, old_fingerprint) = (made.len(), made.iter().filter_map(|i| i.key.as_ref()).find_map(|k| self.dip_older(k)));
         let card = o.is_some_and(|o| self.dip_own_card(o, now).is_some());
         let mode = self.diplomacy_mode().value;
-        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), old_fingerprint, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), waits: self.dip_waits(), key_shares: self.dao_key_shares(), synced: o.is_some_and(|o| o.shelf.meta.synced), logo_waits: o.and_then(|o| self.dip_logo_waits(o, now)), card, links, drafts, contacts })))
+        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), old_fingerprint, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), waits: self.dip_waits(), key_shares: self.dao_key_shares(), synced: o.is_some_and(|o| o.shelf.meta.synced), logo: self.dip_shows_logo(), logo_unfit: self.dip_logo_unfit(), logo_waits: o.and_then(|o| self.dip_logo_waits(o, now)), card, links, drafts, contacts })))
     }
 
     fn dip_invite(&self, token: MemberSecret, card: Option<String>, now: u64) -> Result<Invite, MoltError> {

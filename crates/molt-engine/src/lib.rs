@@ -3526,6 +3526,7 @@ impl State {
             Command::ConsulateSettings { limits, retention_secs } => self.cmd_consulate_settings(limits, retention_secs),
             Command::ConsulateMode { value } => self.cmd_consulate_mode(value),
             Command::DiplomacyContacts => self.cmd_diplomacy_contacts(),
+            Command::ReadPartnerLogo { peer } => self.cmd_read_partner_logo(&peer),
             Command::DiplomacyLinkCreate => self.cmd_diplomacy_link_create(),
             Command::DiplomacyLinkImport { link } => self.cmd_diplomacy_link_import(&link),
             Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev } => {

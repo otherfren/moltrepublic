@@ -35,7 +35,7 @@ use crate::State;
 
 /// Between two enclosures of pieces, 300 KB each: an eighth of what a partner
 /// reads.
-const PIECES_EVERY: Duration = Duration::from_secs(8);
+pub(crate) const PIECES_EVERY: Duration = Duration::from_secs(8);
 /// After a relay took nothing, and how often in a row.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 const TRIES: u32 = 5;
@@ -344,7 +344,6 @@ pub(super) fn is_logo(bytes: &[u8]) -> bool {
 
 /// The bytes of [`State::dip_logo_at`], checked again: who took it in is not
 /// relied on.
-#[cfg_attr(not(test), allow(dead_code))] // shown by F6
 pub(crate) fn read_logo(at: &BlobAt, f: &ExtFile) -> Option<Vec<u8>> {
     let (mut file, mut out) = (at.open().ok()?, Vec::new());
     for i in 0..molt_storage::ext_blobs::blob_pieces(f.size) {
@@ -376,7 +375,9 @@ impl State {
     /// The hash of the logo our next card names: the profile shows it, its
     /// block is final, and it may be shown.
     pub(super) fn dip_logo_hash(&self) -> Option<String> {
-        profile_of(&self.chain.diplomacy.group).filter(|p| p.logo)?;
+        if !self.dip_shows_logo() {
+            return None;
+        }
         let (id, v) = self.dip_image()?;
         if !self.dao_settled(id) {
             return None;
@@ -409,14 +410,12 @@ impl State {
 
     /// The profile is to show the logo, and no card can: it is over 200 KB, or
     /// no PNG, JPEG or WebP.
-    #[cfg_attr(not(test), allow(dead_code))] // shown by F6
     pub(crate) fn dip_logo_unfit(&self) -> bool {
-        self.dip_image().is_some_and(|(id, _)| self.dao_settled(id)) && self.dip_logo_hash().is_none()
+        self.dip_shows_logo() && self.dip_image().is_some_and(|(id, _)| self.dao_settled(id)) && self.dip_logo_hash().is_none()
     }
 
     /// The partner's logo, if its newest card names it; [`read_logo`] reads it
     /// off the actor.
-    #[cfg_attr(not(test), allow(dead_code))] // shown by F6
     pub(crate) fn dip_logo_at(&self, peer: &str) -> Option<(BlobAt, ExtFile)> {
         let o = self.dip.ext.open.as_ref()?;
         let root = hash_of(&molt_core::ext_store::beside_root(peer));
@@ -428,6 +427,26 @@ impl State {
         }
         let rec = e.records().find(|h| matches!(h.rec, DipRecord::Logo(_)))?.hash;
         Some((self.ext_file_at(o, &root, &rec, &l.file.sha256)?, l.file.clone()))
+    }
+
+    /// [`molt_core::Command::ReadPartnerLogo`].
+    pub(crate) fn cmd_read_partner_logo(&mut self, peer: &str) -> Result<Reply, MoltError> {
+        self.dip_require()?;
+        let bad = |why: &str| MoltError::BadPayload(format!("logo: {why}"));
+        let (at, file) = self.dip_logo_at(peer).ok_or_else(|| bad("not here"))?;
+        let Some(reply) = self.deferred_reply.take() else {
+            return Err(MoltError::Engine("no reply channel".to_string()));
+        };
+        drop(crate::ext_store::files::off_actor(move || {
+            let bytes = read_logo(&at, &file).map(|bytes| Reply::UploadBytes { bytes });
+            drop(reply.send(bytes.ok_or_else(|| bad("not readable"))));
+        }));
+        Ok(Reply::Ack)
+    }
+
+    /// The profile is to show partners our logo.
+    pub(super) fn dip_shows_logo(&self) -> bool {
+        profile_of(&self.chain.diplomacy.group).is_some_and(|p| p.logo)
     }
 
     /// Whether this partner said lately that its builds take files.

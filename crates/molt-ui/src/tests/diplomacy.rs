@@ -66,6 +66,8 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         new_fingerprints: Vec::new(),
         knows_old_key: false,
         our_fingerprint: None,
+        takes_files: false,
+        logo: false,
         limit: Some(LIMIT_DEFAULT),
         limit_ours: None,
         limit_theirs: None,
@@ -93,7 +95,7 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, logo_waits: None, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, logo: false, logo_unfit: false, logo_waits: None, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.

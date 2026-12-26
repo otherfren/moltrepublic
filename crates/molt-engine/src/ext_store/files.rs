@@ -9,16 +9,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::ext_store::{clean_file_name, files_bytes, Book, ExtFile, ExtText, FileState, FileView, EXT_FILES_CAP};
 use molt_core::MessageId;
+use molt_daokey::seal::MAX_PIECES;
 use molt_net::ext_frames::Hash;
-use molt_net::file_plane::ext_files_key;
+use molt_net::file_plane::{ext_files_key, Manifest};
 use molt_storage::ext_blobs::{blob_disk_len, BlobFound, BlobReader, ExtBlobs, Lease, StagedBlob, BLOB_PIECE};
 use tokio::sync::oneshot;
 
-use super::carry::Carry;
+use super::carry::{Carry, PIECE_SECS, STALL_SECS};
 use super::landing::Mail;
 use super::shelf::{hash_of, len64, RootEntry, StoreRecord, RootLife as _};
 use super::{Consulate, NotPut, Open, Rules};
-use crate::diplomacy::Diplomacy;
+use crate::diplomacy::{Diplomacy, PIECES_EVERY};
 use crate::{Caller, State};
 
 /// How long a file that came in waits for the record that names it.
@@ -126,6 +127,8 @@ struct One {
     whole: bool,
     /// Pieces of it that are here.
     held: u32,
+    /// When a piece of it last came.
+    moved: Option<u64>,
     /// It became whole after the look that is under way began.
     fresh: bool,
     /// The other seats had it from here, or have it themselves.
@@ -136,7 +139,7 @@ struct One {
 
 impl One {
     fn new(name: String, whole: bool) -> Self {
-        Self { name, recs: BTreeSet::new(), staged: None, whole, held: 0, fresh: false, handed: whole, checked: None }
+        Self { name, recs: BTreeSet::new(), staged: None, whole, held: 0, moved: None, fresh: false, handed: whole, checked: None }
     }
 
     /// All of it was just written and matched its hash.
@@ -275,6 +278,8 @@ pub(crate) struct FileBook {
     /// The disk as last looked at.
     found: Found,
     looked_at: Option<u64>,
+    /// The clock at the last beat.
+    clock: u64,
     looking: Option<oneshot::Receiver<std::io::Result<Found>>>,
     /// The files read now, and what came of each; `None`: the disk failed.
     checking: Option<(Vec<FileId>, oneshot::Receiver<Checked>)>,
@@ -314,6 +319,7 @@ impl FileBook {
             leaving: Leaving::default(),
             found: BTreeMap::new(),
             looked_at: None,
+            clock: 0,
             looking: None,
             checking: None,
             orphans: Vec::new(),
@@ -763,6 +769,9 @@ impl FileBook {
     /// it is `whole`.
     pub(crate) fn landed(&mut self, id: &FileId, held: u32, whole: bool, now: u64) -> BTreeSet<Hash> {
         let Some(f) = self.files.get_mut(id) else { return BTreeSet::new() };
+        if held > f.held {
+            f.moved = Some(now);
+        }
         f.held = held;
         if !whole || f.whole {
             return BTreeSet::new();
@@ -864,10 +873,24 @@ impl FileBook {
         self.files.get(id).is_some_and(|f| f.recs.iter().any(|r| self.recs.get(r).is_some_and(|r| r.ahead)))
     }
 
+    /// About how long `id` still takes, and nothing of it while no piece comes.
+    fn secs_left(&self, id: &FileId) -> Option<u64> {
+        let f = self.files.get(id).filter(|f| !f.whole && self.is_paid(f))?;
+        let left = u64::from(Manifest::piece_count_for(id.size).saturating_sub(f.held));
+        let mailed = left.div_ceil(len64(MAX_PIECES)).saturating_mul(PIECES_EVERY.as_secs());
+        Some(if self.is_mailed(id) { mailed } else { left.saturating_mul(PIECE_SECS) })
+    }
+
     /// How `a`'s files stand here; `named`: with their names and types.
     fn views(&self, a: &Attached<'_>, named: bool) -> Vec<FileView> {
-        let view = |f: &ExtFile| {
-            let here = self.files.get(&FileId::new(a.group, a.ours, f));
+        let ids: Vec<FileId> = a.files.iter().map(|f| FileId::new(a.group, a.ours, f)).collect();
+        let last = ids.iter().filter_map(|id| self.files.get(id)?.moved).max();
+        let comes = last.is_some_and(|at| self.clock.saturating_sub(at) < STALL_SECS);
+        // one after the other
+        let mut line = 0u64;
+        let mut view = |f: &ExtFile| {
+            let id = FileId::new(a.group, a.ours, f);
+            let here = self.files.get(&id);
             let state = match here {
                 Some(x) if x.whole => FileState::Here,
                 Some(x) if self.is_paid(x) => FileState::UnderWay,
@@ -885,9 +908,13 @@ impl FileBook {
                 sha256: f.sha256.clone(),
                 state,
                 held,
+                secs_left: self.secs_left(&id).map(|s| {
+                    line = line.saturating_add(s);
+                    line
+                }).filter(|_| comes),
             }
         };
-        a.files.iter().map(view).collect()
+        a.files.iter().map(&mut view).collect()
     }
 
     /// The record under `root` came before its one file `w`.
@@ -997,6 +1024,7 @@ impl State {
     /// The same, and now and then a look at the disk.
     pub(super) fn ext_files_beat<B: Rules>(&self, o: &mut Open<B>, clock: u64) {
         let Some(book) = o.files.as_mut() else { return };
+        book.clock = clock;
         let first = book.looked_at.is_none();
         if first {
             book.look_first(clock);

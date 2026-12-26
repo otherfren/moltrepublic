@@ -6847,6 +6847,13 @@ pub enum Command {
     // --- Diplomacy (docs_archive/diplomacy/diplomacy.md) ---
     /// The partners, the drafts and the DAO key as this seat sees them.
     DiplomacyContacts,
+    /// The partner's logo, checked again (`Reply::UploadBytes`). Window-only
+    /// INTERNAL like [`Command::ReadUploadBytes`]: the check does not read
+    /// images, an agent reads [`diplomacy::ContactView::logo`].
+    ReadPartnerLogo {
+        /// The connection.
+        peer: String,
+    },
     /// Make an invitation link; it works once.
     DiplomacyLinkCreate,
     /// Take a partner's link in as a draft. Dials nothing.
@@ -9003,7 +9010,8 @@ pub enum Reply {
         /// Whether, and how, the bytes are on this device.
         local: LocalCopy,
     },
-    /// A referenced file's verified bytes ([`Command::ReadUploadBytes`]).
+    /// A file's verified bytes ([`Command::ReadUploadBytes`],
+    /// [`Command::ReadPartnerLogo`]).
     UploadBytes {
         /// The bytes; their sha256 equals the requested checksum.
         bytes: Vec<u8>,

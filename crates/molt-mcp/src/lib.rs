@@ -3895,7 +3895,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 116] = [
+        const INTERNAL: [&str; 117] = [
             // the check's own file reached the disk
             "net_check_kept",
             // a client's call, the external listener's door: with it a
@@ -3908,6 +3908,8 @@ pub(crate) mod tests {
             // (wiki_files_and_images.md §3.3): the GUI's picture, an agent
             // gets download_file into its exchange folder
             "read_upload_bytes",
+            // an image from outside, which the check does not read
+            "read_partner_logo",
             // ui_publish is the WINDOW reporting what it renders — an
             // agent must not be able to forge what the GUI claims to show
             // (gui_over_mcp.md); reads go through read_ui_state.

@@ -676,6 +676,7 @@ fn a_logo_goes_with_the_card_and_comes_in_checked() {
     }
 
     let (mut a, mut b) = with_files();
+    assert!(b.view().contacts[0].takes_files);
     let show = |a: &mut Dao, bytes: &[u8]| {
         vote_image(a, bytes);
         a.pass(600);
@@ -688,19 +689,39 @@ fn a_logo_goes_with_the_card_and_comes_in_checked() {
             put["logo"].clone()
         })
     };
+    let logo = |a: &mut Dao| {
+        let v = a.view();
+        (v.logo, v.logo_unfit)
+    };
+    assert_eq!(logo(&mut a), (false, false), "nobody asked for it");
     assert_eq!(say(&mut a, "", Some(true)).expect("put up"), json!(true));
     assert_eq!(say(&mut a, "bakes", None).expect("put up"), json!(true), "left as it is");
     assert!(say(&mut a, "bakes", Some(true)).is_err(), "no change");
     a.pass(600);
     assert_eq!(a.seat().dip_logo_hash(), None);
-    assert!(a.seat().dip_logo_unfit());
+    assert_eq!(logo(&mut a), (true, true));
     show(&mut a, &good);
     assert_eq!(a.seat().dip_logo_hash(), Some(sha256_hex(&good)));
+    assert_eq!(logo(&mut a), (true, false));
+    assert!(!b.view().contacts[0].logo);
     b.hear(&mut a);
     b.hear_aside(&mut a);
     let peer = super::message_tests::peer(&mut b);
     let held: Vec<_> = b.d.seats.iter().filter_map(|(st, _)| shown(st, &peer)).collect();
     assert!(!held.is_empty() && held.iter().all(|l| *l == good), "{} seats", held.len());
+    for (st, _) in &mut b.d.seats {
+        let here = shown(st, &peer).is_some();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        st.deferred_reply = Some(tx);
+        let read = st.handle(molt_core::Command::ReadPartnerLogo { peer: peer.clone() }).and_then(|_| rx.try_recv().expect("an answer"));
+        st.deferred_reply = None;
+        assert_eq!(read.is_ok(), here);
+        if let Ok(r) = read {
+            assert!(matches!(r, molt_core::Reply::UploadBytes { bytes } if bytes == good));
+        }
+        let molt_core::Reply::DiplomacyContacts(v) = st.cmd_diplomacy_contacts().expect("view") else { panic!("contacts") };
+        assert_eq!(v.contacts[0].logo, here);
+    }
 }
 
 /// More than a partner's share is kept as a message and never as files.
