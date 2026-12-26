@@ -5,8 +5,7 @@
 
 ## Open
 
-- Files. They need the file plane, with holding mandatory: over REST a multipart
-  upload and a separate download, over MCP base64 in the call.
+- Files of the members' side: [files](16_external_files.md), F5 and F6.
 - Later: answer proofs a client can check.
 
 ## Open technical questions

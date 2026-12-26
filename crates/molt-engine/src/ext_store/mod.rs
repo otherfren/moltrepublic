@@ -570,6 +570,7 @@ impl State {
     pub(crate) fn ext_tick(&mut self, now: u64) {
         #[cfg(test)]
         relay_tests::run_jobs(self);
+        self.end_uploads();
         if !self.ext_beat::<Consulate>(now) {
             return;
         }

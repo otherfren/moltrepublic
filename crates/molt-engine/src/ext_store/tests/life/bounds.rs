@@ -214,7 +214,7 @@ fn another_body_under_a_used_name_conflicts_for_good() {
     let (again, created) = w.request_call("a", submission("one", "text"));
     assert_eq!((again.id, again.expired, created), (id, true, false));
     assert_eq!(code(w.call("a", submission("one", "another"))), Code::Conflict);
-    let about = ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("text")), json: None, about: Some(x(&note)) };
+    let about = ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("text")), json: None, about: Some(x(&note)), files: Vec::new() };
     assert_eq!(code(w.call("a", about)), Code::Conflict);
 }
 
@@ -302,7 +302,7 @@ fn a_clock_set_back_does_not_stop_the_polls() {
 fn no_text_shows_in_debug() {
     let mut w = World::serving(&ABC);
     let json = json!({ "k": "SENTINEL" }).to_string();
-    let ask = ExternalAsk::Submit { idempotency_key: x("SENTINEL"), text: Some(x("SENTINEL")), json: Some(x(&json)), about: None };
+    let ask = ExternalAsk::Submit { idempotency_key: x("SENTINEL"), text: Some(x("SENTINEL")), json: Some(x(&json)), about: None, files: Vec::new() };
     let id = w.request_call("a", ask).0.id;
     let key = w.key.id().to_string();
     let note = w.st("a").cmd_consulate_send(key, None, Some("SENTINEL".into()), None);

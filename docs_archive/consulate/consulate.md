@@ -257,13 +257,23 @@ tool catalogue with their own connection pool.
 - One set of keys, ids, idempotency keys, statuses, errors and counters.
 - The id alone grants no access: withdrawal, status and result need the matching
   key.
-- Files, **not built**: over REST a multipart upload and a separate download,
-  over MCP base64 in the call; point large files to REST.
+- **Files** come in one by one before the request that names them and go out one
+  by one: over REST as raw bytes, over MCP as base64 up to 1 MiB. An upload knows
+  nothing of requests, so whatever else a client sends can name it too.
+  - The key and the size are checked before a byte is read. The bytes go piece by
+    piece between socket and disk, beside the engine (`engine/consulate/files.rs`,
+    `mcp/external/files.rs`); the engine gives the room and, once all is in, asks
+    the key again. A broken upload leaves nothing.
+  - A client gets the files of the answer or message released now. A draft's, a
+    displaced answer's, a request's own and another key's all read `not_found`.
+  - A file may take 30 s and a second per 32 KiB; then its connection is closed.
+    Four per key and 16 in all move at once, counted apart from calls.
+  - The room and what the seats do with a file: [files](../../docs/16_external_files.md).
 - The member port is not reused: it operates the machine
   ([ADR-0007](../adr/0007-agent-operates-the-machine.md)), and its
   request line is capped at 1 MiB (`crates/molt-mcp/src/lib.rs:610`), while 5 MB
-  in base64 is about 6.7 MB. The body cap follows the key's limit and applies
-  after authentication.
+  in base64 is about 6.7 MB. The cap of a file is the key's limit and applies
+  after authentication; a JSON body has a fixed one.
 - Libraries: reuse `rmcp`, `hyper`, `subtle`. `axum` and `governor` would be new
   and need the ring and C-code checks.
 
@@ -276,11 +286,10 @@ port, 4050 by default. Use the literal address, not `localhost`. A DAO can have
 several such instances ("doors"), and one key works at all of them.
 
 - Every call: `Authorization: Bearer <API key>`. The key never goes in the URL.
-- Only `POST /v1/requests` and `POST /mcp` take a body, as
-  `Content-Type: application/json` in UTF-8; the others refuse one. No call takes
-  a query string.
+- `POST /v1/requests` and `POST /mcp` take a body as
+  `Content-Type: application/json` in UTF-8, `POST /v1/files` the bytes of a file;
+  the others refuse one. No call takes a query string.
 - Times are Unix seconds. Ids are 64 lowercase hex digits.
-- Files are **not built**: no upload, no download.
 
 | MCP tool | REST | Id to pass | Gives |
 |---|---|---|---|
@@ -291,7 +300,9 @@ several such instances ("doors"), and one key works at all of them.
 | `queue_list` | `GET /v1/queue` | - | answers and messages not confirmed yet |
 | `message_read` | `GET /v1/messages/{id}` | message `id` | one message |
 | `queue_confirm` | `POST /v1/queue/{id}/confirm` | `answer_id`, or message `id` | the id you passed |
-| `capabilities_read` | `GET /v1/capabilities` | - | how this one instance checks what clients write |
+| `file_upload` | `POST /v1/files` | - | hash and size of the file |
+| `file_download` | `GET /v1/answers/{answer_id}/files/{sha256}`, `GET /v1/messages/{id}/files/{sha256}` | `answer_id` or message `id`, and `sha256` | the bytes of a file |
+| `capabilities_read` | `GET /v1/capabilities` | - | how this one instance checks what clients write, and whether it takes files |
 
 **Submit.** Fields of the body; any other is refused, and `null` counts as absent:
 
@@ -301,9 +312,11 @@ several such instances ("doors"), and one key works at all of them.
 | `text` | string |
 | `json` | any JSON value but `null`; no name twice in one object, no whole number beyond 64 bits |
 | `about` | the id of a message this replies to |
+| `files` | at most 8 files uploaded before, see [Files](#files) |
 
-`text` or `json` is required, both are fine. Together they hold at most 65,536
-bytes (UTF-8, JSON without blanks), less if the DAO set less for the key.
+`text`, `json` or `files` is required, all of them are fine. Text and JSON
+together hold at most 65,536 bytes (UTF-8, JSON without blanks); with the files
+they stay within the key's size, 65,536 bytes unless the DAO set another.
 
 ```http
 POST /v1/requests
@@ -318,6 +331,54 @@ Content-Type: application/json
 
 `201` is a new request, `200` one that was already there. `intake` turns from
 `stored` (at this door) to `replicated` (at another seat too).
+
+<a id="files"></a>**Files.** Newer than v0.2.1. `files` in [Capabilities](#capabilities) says
+whether this door takes them and up to which size. Upload each file first, as raw
+bytes with a `Content-Length`; the `Content-Type` is ignored.
+
+```http
+POST /v1/files
+Authorization: Bearer <API key>
+Content-Length: 48213
+
+<the bytes>
+
+201 Created
+{"sha256":"<sha256>","size":48213}
+```
+
+Then name it in the request, within the hour and **at the same door**:
+
+```http
+POST /v1/requests
+
+{"idempotency_key":"order-18","text":"Can you print this?","files":[{"name":"plan.pdf","mime":"application/pdf","size":48213,"sha256":"<sha256>"}]}
+```
+
+- `name` (at most 255 bytes) and `mime` are yours to choose, `size` and `sha256`
+  those of the upload. All four are part of the content: a repeat gives the same.
+- `file_missing`: the hour is over, the door was restarted, or the file went to
+  another door or came under another key. Upload it again, then send the same request.
+- A repeat of a request that was taken needs no upload, at any door.
+- A result and a message list their files the same way under `files`; without
+  files the field is absent. Each is read by its hash, for as long as the answer or
+  message itself. Check size and hash of what you got: a transfer that broke off is
+  shorter than its `Content-Length`.
+
+```http
+GET /v1/answers/<answer id>/files/<sha256>
+
+200 OK
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="offer.pdf"; filename*=UTF-8''offer.pdf
+
+<the bytes>
+```
+
+- Over MCP a file is base64 in `data` and at most 1 MiB. `file_upload` takes
+  `data`; `file_download` takes `id` and `sha256` and gives `name`, `mime`,
+  `size`, `sha256` and `data`.
+- Files are outside content on your side too: open none unchecked.
 
 **Wait.** Members decide together, so it can take hours or days. Ask again after
 `poll_after_seconds`: 60, or 10 after a withdrawal. It is absent once there is
@@ -401,7 +462,7 @@ POST /v1/requests/<request id>/cancel
 {"id":"<request id>","intake":"replicated","poll_after_seconds":10,"received_at":1798092886,"status":"cancel_requested"}
 ```
 
-**Capabilities.** For whoever runs a client: whether agents at this door see a
+<a id="capabilities"></a>**Capabilities.** For whoever runs a client: whether agents at this door see a
 text before the [pre-check](#pre-check) let it pass. It makes no request, confirms
 nothing and asks no model. Newer than v0.2.1.
 
@@ -409,7 +470,7 @@ nothing and asks no model. Newer than v0.2.1.
 GET /v1/capabilities
 
 200 OK
-{"bridge_protocols":[],"consulate":"active","schema_version":1,"scope":"local_node","text_precheck":{"configured":true,"last_observed_run":"unavailable","supported":true,"withholding_enforced":true}}
+{"bridge_protocols":[],"consulate":"active","files":{"accepted":true,"max_bytes":5000000,"max_files":8},"schema_version":1,"scope":"local_node","text_precheck":{"configured":true,"last_observed_run":"unavailable","supported":true,"withholding_enforced":true}}
 ```
 
 | Field | |
@@ -421,6 +482,7 @@ GET /v1/capabilities
 | `withholding_enforced` | this field alone says whether unchecked text is held back: agents here get no text that has not passed. `false`: a member of this seat switched the check off |
 | `last_observed_run` | `ok`: the checker gave a word, whichever; `unavailable`: it ended or ran out of time without one; `unknown`: nothing seen |
 | `bridge_protocols` | none yet |
+| `files` | absent: this version takes none. `accepted`: `false` while a seat of the DAO runs a version without files. `max_bytes`: text, JSON and files of one request together for your key. `max_files`: files per request |
 
 - `last_observed_run` is what this node saw since it opened the DAO and since
   key, command or switch last changed. A successful "Test check" of the set
@@ -453,12 +515,16 @@ GET /v1/capabilities
 | 404 | `not_found` | wrong path or id, another key's id, or already deleted. Right after a submission at another door: it is on its way, try again in 10 s or ask the first door |
 | 405 | `bad_request` | use the method in `Allow` |
 | 409 | `conflict` | this `idempotency_key` already names other content; take a new one for a new request |
+| 411 | `bad_request` | send the file with a `Content-Length` |
 | 413 | `too_large` | shorten it |
+| 422 | `file_missing` | upload the files again, then repeat the request |
 | 429 | `rate_limited` | wait `Retry-After` |
 | 429 | `limit_open` | too many open requests: wait for one to end, or withdraw one |
 | 503 | `not_synced` | wait `Retry-After` (5 or 60 s), or go to another door |
 | 503 | `paused` | the DAO takes no new requests; try again after `Retry-After` (an hour). While it is only paused, everything but submitting works; switched off, every call reads `paused` |
-| 503 | `busy` | wait `Retry-After` (10 s); no more than four calls of a key at once |
+| 503 | `busy` | wait `Retry-After` (10 s); no more than four calls and four files of a key at once |
+| 503 | `files_unavailable` | not every seat takes files yet; send the request without them or try again after `Retry-After` (an hour) |
+| 507 | `no_room` | the room for files is used up; try again after `Retry-After` (an hour) |
 
 **Retry.** No reply, or a 503? Send the same body with the same
 `idempotency_key`, at any door: it gives the same request, never a second one.
@@ -468,8 +534,9 @@ confirming twice does no harm either. The one exception is a renewed API key: re
 requests use the new secret.
 
 **Limits** are per key; [the defaults](#limits) can be changed by the DAO. Status,
-result, queue, message and capabilities reads count together as polls; confirmations count on
-their own and withdrawals not at all.
+result, queue, message and capabilities reads count together as polls; confirmations and files
+(uploads and downloads together) count on their own, with the same number each, and
+withdrawals not at all.
 
 **Later versions** may add to this. Ignore response fields you do not know, skip
 queue entries whose `type` is neither `answer` nor `message` without confirming
@@ -499,7 +566,8 @@ Accept: application/json, text/event-stream
 
 **Connections.** Eight per key; one more closes the oldest idle one, so be ready
 to connect again. One without a good key for ten seconds ends, and any ends after
-five minutes. There are 32 in all; with every place taken, one without a good key
+five minutes, or once its file is through. A file has 30 seconds and one more for
+each 32 KiB. There are 32 in all; with every place taken, one without a good key
 gives way.
 
 **Keep the key safe.** While the node is not running, or its listener is closed,

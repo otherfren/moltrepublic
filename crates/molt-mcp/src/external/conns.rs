@@ -43,6 +43,8 @@ struct Entry {
     quiet: Option<Instant>,
     /// `None` until its task runs.
     task: Option<AbortHandle>,
+    /// A file is on its way, and has to be over by then.
+    carries: Option<Instant>,
 }
 
 /// By age.
@@ -109,9 +111,9 @@ impl Conns {
         let mut all = self.all();
         let id = all.next;
         all.next += 1;
-        all.open.insert(id, Entry { key: None, since: Instant::now(), good: false, phase: Phase::Idle, quiet: None, task: None });
+        all.open.insert(id, Entry { key: None, since: Instant::now(), good: false, phase: Phase::Idle, quiet: None, task: None, carries: None });
         drop(all);
-        let task = start(Conn(Arc::new(Place { all: self.clone(), id, moved: Notify::new() })));
+        let task = start(Conn(Arc::new(Place { all: self.clone(), id, moved: Notify::new(), carried: Notify::new() })));
         if let Some(e) = self.all().open.get_mut(&id) {
             e.task = Some(task);
         }
@@ -122,6 +124,7 @@ struct Place {
     all: Arc<Conns>,
     id: u64,
     moved: Notify,
+    carried: Notify,
 }
 
 impl Drop for Place {
@@ -176,7 +179,8 @@ impl Conn {
     /// All that was written is out.
     fn flushed(&self) {
         let done = self.with(|e| {
-            let done = e.phase == Phase::Answered;
+            // between two pieces of a file nothing waits either
+            let done = e.phase == Phase::Answered && e.carries.is_none();
             if done {
                 e.phase = Phase::Idle;
                 if std::mem::take(&mut e.good) {
@@ -187,6 +191,31 @@ impl Conn {
         });
         if done == Some(true) {
             self.0.moved.notify_one();
+        }
+    }
+
+    /// A file goes through it until `at` at most, or until the result is
+    /// dropped.
+    pub(super) fn carry(&self, at: Instant) -> Carrying {
+        self.with(|e| e.carries = Some(at));
+        self.0.carried.notify_one();
+        Carrying(self.clone())
+    }
+
+    pub(super) fn carries(&self) -> bool {
+        self.with(|e| e.carries.is_some()).unwrap_or(false)
+    }
+
+    /// Returns once its file took too long.
+    pub(super) async fn overdue(&self) {
+        loop {
+            match self.with(|e| e.carries).flatten() {
+                None => self.0.carried.notified().await,
+                Some(at) if at <= Instant::now() => return,
+                Some(at) => {
+                    let _ = tokio::time::timeout_at(at, self.0.carried.notified()).await;
+                }
+            }
         }
     }
 
@@ -208,6 +237,16 @@ impl Conn {
                 }
             }
         }
+    }
+}
+
+/// See [`Conn::carry`].
+pub(super) struct Carrying(Conn);
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        self.0.with(|e| e.carries = None);
+        self.0 .0.carried.notify_one();
     }
 }
 

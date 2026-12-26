@@ -22,8 +22,11 @@ fn example(name: &str) -> Value {
 }
 
 impl World {
+    /// The report but for `files`, which the shared examples do not have.
     fn report(&mut self) -> Value {
-        self.call("a", ExternalAsk::Capabilities).expect("a report").body()
+        let mut body = self.call("a", ExternalAsk::Capabilities).expect("a report").body();
+        assert!(body.as_object_mut().expect("an object").remove("files").is_some());
+        body
     }
 
     fn last_run(&mut self) -> Value {

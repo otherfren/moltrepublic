@@ -698,6 +698,7 @@ fn client_bodies_are_pinned() {
         answer_id: None,
         text: None,
         json: None,
+        files: Vec::new(),
         replaces: vec![],
         available_until: None,
     };
@@ -707,6 +708,7 @@ fn client_bodies_are_pinned() {
         answer_id: Some("v".to_string()),
         text: Some(crate::ext_store::ExtText("t".to_string())),
         json: Some(JsonPart("{\"n\":18446744073709551615}".to_string())),
+        files: Vec::new(),
         replaces: vec!["w".to_string()],
         available_until: Some(9),
     };

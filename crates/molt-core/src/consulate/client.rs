@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::KeyText;
-use crate::ext_store::ExtText;
+use crate::ext_store::{ExtFile, ExtText};
 
 /// Ask again after this, seconds.
 pub const POLL_AFTER_SECS: u64 = 60;
@@ -99,6 +99,29 @@ pub enum ExternalAsk {
         /// The message it answers.
         #[serde(default)]
         about: Option<ExtText>,
+        /// The files that go with it, each brought before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ExtFile>,
+    },
+    /// Room for a file; its bytes go beside this door, off the engine.
+    FileBegin {
+        /// Its bytes.
+        size: u64,
+    },
+    /// The file of an [`ExternalAnswer::Room`] is here.
+    FileEnd {
+        /// Which one.
+        ticket: u64,
+    },
+    /// A file of what is released now.
+    File {
+        /// The `answer_id`, or the message's id.
+        id: ExtText,
+        /// Which of the two it is; `None`: either.
+        #[serde(default)]
+        of: Option<QueueKind>,
+        /// SHA-256 of its bytes.
+        sha256: ExtText,
     },
     /// Withdraw a request.
     Cancel {
@@ -219,6 +242,9 @@ pub struct RequestResult {
     /// The JSON part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<JsonPart>,
+    /// Its files, by cleaned names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ExtFile>,
     /// Answers released before that no longer hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
@@ -273,6 +299,20 @@ pub struct Capabilities {
     pub text_precheck: TextPrecheck,
     /// The protocols for paired bridges: none yet.
     pub bridge_protocols: Vec<String>,
+    /// Files; a build before them says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesTaken>,
+}
+
+/// Whether this instance takes files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesTaken {
+    /// Every seat's build reads them.
+    pub accepted: bool,
+    /// Text, JSON and files of one request together for this key, bytes.
+    pub max_bytes: u64,
+    /// Of one request.
+    pub max_files: usize,
 }
 
 /// What a report speaks for.
@@ -356,6 +396,9 @@ pub enum ExternalAnswer {
         /// The JSON part.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<JsonPart>,
+        /// Its files, by cleaned names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ExtFile>,
         /// Deleted after this, unix seconds.
         available_until: u64,
     },
@@ -365,6 +408,20 @@ pub enum ExternalAnswer {
         max_bytes: u32,
         /// The key id.
         key: String,
+    },
+    /// To [`ExternalAsk::FileBegin`]; not for the client.
+    Room {
+        /// What [`ExternalAsk::FileEnd`] names.
+        ticket: u64,
+    },
+    /// To [`ExternalAsk::File`]; the bytes come beside it.
+    File(ExtFile),
+    /// To [`ExternalAsk::FileEnd`].
+    Staged {
+        /// SHA-256 of what came in.
+        sha256: String,
+        /// Its bytes.
+        size: u64,
     },
     /// To [`ExternalAsk::Confirm`].
     Confirmed {
@@ -409,6 +466,12 @@ pub enum ExternalCode {
     Paused,
     /// Try again shortly.
     Busy,
+    /// A request names a file that did not come in under its key, or too long ago.
+    FileMissing,
+    /// No room for a file.
+    NoRoom,
+    /// Not every seat's build reads files.
+    FilesUnavailable,
 }
 
 impl ExternalCode {
@@ -422,8 +485,10 @@ impl ExternalCode {
             Self::NotFound => 404,
             Self::Conflict => 409,
             Self::TooLarge => 413,
+            Self::FileMissing => 422,
             Self::LimitOpen | Self::RateLimited => 429,
-            Self::NotSynced | Self::Paused | Self::Busy => 503,
+            Self::NotSynced | Self::Paused | Self::Busy | Self::FilesUnavailable => 503,
+            Self::NoRoom => 507,
         }
     }
 
@@ -440,6 +505,9 @@ impl ExternalCode {
             Self::NotSynced => ("not synchronised", Some(60)),
             Self::Paused => ("paused", Some(3_600)),
             Self::Busy => ("busy", Some(10)),
+            Self::FileMissing => ("file not uploaded", None),
+            Self::NoRoom => ("no room for files", Some(3_600)),
+            Self::FilesUnavailable => ("files are not taken yet", Some(3_600)),
         }
     }
 }

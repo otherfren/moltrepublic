@@ -501,7 +501,6 @@ impl State {
     ///
     /// # Errors
     /// A seat's build cannot take files, or there is no room.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the doors (F3, F5)
     pub(crate) fn ext_file_begin<B: Rules>(&mut self, group: &str, ours: bool, size: u64) -> Result<(u64, ExtBlobs), NotPut> {
         if self.ext_files_unready().is_some() {
             return Err(NotPut::FilesUnready);
@@ -520,7 +519,6 @@ impl State {
     ///
     /// # Errors
     /// The ticket is over, or the disk fails.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the doors (F3, F5)
     pub(crate) fn ext_file_staged<B: Rules>(&mut self, ticket: u64, blob: Option<StagedBlob>) -> Result<FileId, NotPut> {
         let clock = self.ext_clock();
         let staged = self.with_ext::<B, _>(|_, o| {
@@ -532,7 +530,6 @@ impl State {
 
     /// The bytes of file `sha256` of record `rec` under `root`, once it is whole
     /// here. Who may have them is the caller's to decide.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the doors (F3, F5)
     pub(crate) fn ext_file_read<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobReader> {
         let e = o.shelf.root(root)?;
         let a = e.records().find(|h| h.hash == *rec)?.rec.attached(&e.group)?;

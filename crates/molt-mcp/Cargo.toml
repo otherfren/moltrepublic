@@ -32,6 +32,8 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
+# files in MCP calls
+base64.workspace = true
 tower-service = "0.3"
 
 [dev-dependencies]

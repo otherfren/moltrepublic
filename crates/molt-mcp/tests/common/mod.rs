@@ -152,3 +152,31 @@ pub async fn open_consulate(a: &WalletHandle, b: &WalletHandle) -> (String, Stri
     let key = key.expect("shown once");
     (key, key_id)
 }
+
+/// `bytes` over the raw route; what it answers.
+pub async fn upload(port: u16, key: &str, bytes: &[u8]) -> (u16, Value) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
+    let head = format!(
+        "POST /v1/files HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n",
+        bytes.len()
+    );
+    s.write_all(head.as_bytes()).await.expect("write");
+    for piece in bytes.chunks(64 * 1024) {
+        s.write_all(piece).await.expect("write");
+    }
+    let mut all = String::new();
+    s.read_to_string(&mut all).await.expect("read");
+    let (head, body) = all.split_once("\r\n\r\n").expect("a reply");
+    let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("a status");
+    (status, serde_json::from_str(body).expect("json"))
+}
+
+/// Requests of up to `bytes`, by vote.
+pub async fn size_limit(a: &WalletHandle, b: &WalletHandle, bytes: u32) {
+    let limits = molt_core::consulate::Limits { bytes, ..molt_core::consulate::Limits::default() };
+    eventually("the settings", || async {
+        a.execute(Command::ConsulateSettings { limits: Some(limits), retention_secs: None }).await.is_ok()
+    })
+    .await;
+    approve(b, "settings").await;
+}
