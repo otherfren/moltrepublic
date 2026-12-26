@@ -1113,8 +1113,14 @@ impl State {
     ) -> Vec<FileView> {
         let Some((a, book)) = rec.attached(&e.group).zip(o.files.as_ref()) else { return Vec::new() };
         let mut views = book.views(&a, !withheld);
-        if !a.ours && self.session.settings.consulate_check {
-            for (v, f) in views.iter_mut().zip(a.files) {
+        if withheld {
+            views.iter_mut().for_each(|v| v.sha256.clear());
+        }
+        if self.session.settings.consulate_check {
+            for (v, f) in views.iter_mut().zip(a.files).filter(|(_, f)| !a.ours || self.is_also_from_outside(B::BOOK, f)) {
+                // a member's is checked as long as the one from outside is
+                let same = |x: &Outside| x.file.sha256 == f.sha256 && self.text_open(&(B::BOOK, x.text));
+                let open = open || a.ours && self.outside_files(B::BOOK).iter().any(same);
                 v.check = Some(self.file_state(B::BOOK, f, open));
                 v.check_id = Some(file_text_id(B::BOOK, &f.sha256));
             }

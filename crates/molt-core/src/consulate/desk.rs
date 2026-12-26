@@ -225,6 +225,10 @@ pub struct ReplyView {
     /// The text is left out: it may quote one that has not passed the check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withheld: bool,
+    /// It is older than a text of the customer that went without having passed,
+    /// and may quote it: the id [`crate::Command::CheckRelease`] takes for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
     /// The text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -254,6 +258,10 @@ pub struct NoteView {
     /// The text is left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withheld: bool,
+    /// It is older than a text of the customer that went without having passed,
+    /// and may quote it: the id [`crate::Command::CheckRelease`] takes for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
 }
 
 impl fmt::Debug for NoteView {

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ext_store::{clean_file_name, put_all, sha256_hex, tagged, Book, ExtFile, ExtText};
+use crate::ext_store::{clean_file_name, mime_of, put_all, sha256_hex, tagged, Book, ExtFile, ExtText};
 
 /// What a checker says of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,13 +115,25 @@ pub fn text_with_files(text: Option<ExtText>, files: &[ExtFile]) -> Option<ExtTe
     Some(ExtText(all))
 }
 
-/// Whether the checker can read a file of this kind. That it is text shows
-/// only when it is read.
+/// Whether the checker can read a file of this kind, by the type its sender
+/// names and by its name. That it is text shows only when it is read.
 #[must_use]
 pub fn is_checkable(f: &ExtFile) -> bool {
     let mime = f.mime.0.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    let text = matches!(mime.as_str(), "text/plain" | "text/markdown" | "text/csv" | "application/json" | "text/html");
-    text && f.size <= CHECKED_FILE_MAX
+    let text = |mime: &str| matches!(mime, "text/plain" | "text/markdown" | "text/csv" | "application/json" | "text/html");
+    text(&mime) && mime_of(&clean_file_name(&f.name.0)).map_or(true, text) && f.size <= CHECKED_FILE_MAX
+}
+
+/// How files begin that a program opens as something else than text, although
+/// all their bytes may be characters.
+const NO_TEXT: [&str; 5] = ["PK\u{3}\u{4}", "PK\u{5}\u{6}", "GIF8", "{\\rtf", "%!PS"];
+
+/// Whether the content of a file is what the checker reads as text: nothing in
+/// it says that it is another format. A PDF may have some bytes before its own.
+#[must_use]
+pub fn is_text(content: &str) -> bool {
+    let pdf = content.as_bytes().windows(5).take(1_024).any(|w| w == b"%PDF-");
+    !pdf && !content.contains('\0') && !NO_TEXT.iter().any(|x| content.starts_with(x))
 }
 
 /// Names the content of a file from outside to the check: a verdict on it is
@@ -276,6 +288,25 @@ mod tests {
         for mime in ["application/pdf", "image/svg+xml", "text/javascript", "text/plainer", ""] {
             assert!(!f(mime, 1), "{mime}");
         }
+    }
+
+    #[test]
+    fn the_name_of_a_file_says_what_it_is_too() {
+        let f = |name: &str| is_checkable(&ExtFile { name: x(name), mime: x("text/plain"), size: 1, sha256: "a".repeat(64) });
+        assert!(["a.txt", "a.MD", "a", "a.pdf.txt", "a.other"].into_iter().all(f));
+        assert!(!["a.pdf", "a.PDF", "a.svg", "a.docx", "a.txt.zip", "a.pdf\u{202e}"].into_iter().any(f));
+    }
+
+    #[test]
+    fn content_of_another_format_is_no_text() {
+        for text in ["", "hello", "P", "a PK\u{3}\u{4}", "\u{feff}one"] {
+            assert!(is_text(text), "{text:?}");
+        }
+        for other in ["%PDF-1.7", "\n\n %PDF-1.7", "PK\u{3}\u{4}x", "GIF89a", "{\\rtf1 a}", "a\0b"] {
+            assert!(!is_text(other), "{other:?}");
+        }
+        let late = |n: usize| " ".repeat(n) + "%PDF-1.7";
+        assert!(!is_text(&late(1_023)) && is_text(&late(1_024)));
     }
 
     #[test]

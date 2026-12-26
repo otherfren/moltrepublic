@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use molt_core::consulate::ConsulateRefusal;
 use molt_core::diplomacy::DiplomacyRefusal;
-use molt_core::ext_store::{clean_file_name, files_ok, Book, ExtFile, ExtText, FILES_BYTES_MAX};
+use molt_core::ext_store::{clean_file_name, files_ok, mime_of, Book, ExtFile, ExtText, FILES_BYTES_MAX};
 use molt_core::{Command, MoltError, Reply, Surface};
 use molt_net::ext_frames::Hash;
 use molt_storage::ext_blobs::{ExtBlobs, StagedBlob, BLOB_PIECE};
@@ -28,29 +28,6 @@ const NO_FILE: &str = "no such file";
 
 fn bad(why: impl Into<String>) -> MoltError {
     MoltError::BadPayload(why.into())
-}
-
-/// The media type of a file of this name.
-fn mime_of(name: &str) -> &'static str {
-    let end = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    match end.as_str() {
-        "txt" | "log" => "text/plain",
-        "md" => "text/markdown",
-        "csv" => "text/csv",
-        "json" => "application/json",
-        "html" | "htm" => "text/html",
-        "pdf" => "application/pdf",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "zip" => "application/zip",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "odt" => "application/vnd.oasis.opendocument.text",
-        _ => "application/octet-stream",
-    }
 }
 
 /// The plain file at `path`, open, and its size.
@@ -156,7 +133,7 @@ impl State {
         let path = molt_storage::expand_tilde(&self.host_path(path)?);
         let own = || path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = clean_file_name(&name.unwrap_or_else(own));
-        let mime = mime.unwrap_or_else(|| mime_of(&name).to_string());
+        let mime = mime.unwrap_or_else(|| mime_of(&name).unwrap_or("application/octet-stream").to_string());
         // size and hash once it was read
         let file = ExtFile { name: ExtText(name), mime: ExtText(mime), size: 1, sha256: "0".repeat(64) };
         files_ok(std::slice::from_ref(&file), 0).map_err(bad)?;
@@ -265,11 +242,16 @@ impl State {
             Some((h.hash, a.ours, a.files.iter().find(|f| f.sha256 == sha256)?))
         });
         let (rec, ours, f) = named.ok_or_else(|| bad(NO_FILE))?;
-        if !ours {
+        if !ours || self.is_also_from_outside(B::BOOK, f) {
             self.file_passes(B::BOOK, f)?;
         }
         let at = self.ext_file_at(o, root, &rec, sha256).ok_or_else(|| bad("file: not here yet"))?;
         Ok((f.clone(), at))
+    }
+
+    /// Whether somebody outside sent the bytes of `f` into the same book.
+    pub(super) fn is_also_from_outside(&self, store: Book, f: &ExtFile) -> bool {
+        self.outside_files(store).iter().any(|x| x.file.sha256 == f.sha256)
     }
 
     /// Whether the running command's caller may have the bytes of `f`, a file

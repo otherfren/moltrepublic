@@ -362,13 +362,14 @@ impl State {
         let group = &self.chain.consulate.group;
         let runs = molt_core::consulate::bots::bots_of_key(group, key).iter().any(|b| b.bot == m.said.bot);
         self.bridge_ready()?;
+        // the same for a bot nobody knows
+        m.said.check().map_err(|why| BridgeRefusal::Malformed { why })?;
         let (o, f) = self.bridge_facts()?;
         let (_, bot) = f.g.bots.get(&m.said.bot).filter(|(_, b)| b.state != BotState::Ended).ok_or(BridgeRefusal::NotYourBot)?;
         let present = runs && bot.machine.as_ref().is_some_and(|x| x.pk == m.pk);
         if !identity_verify(&m.pk, &m.said.signed_bytes(&self.republic_id()), &m.sig) {
             return Err(if runs { BridgeRefusal::Machine } else { BridgeRefusal::NotYourBot });
         }
-        m.said.check().map_err(|why| BridgeRefusal::Malformed { why })?;
         let a = self.act(o, &f, &m.said.action).filter(|a| a.draft.bot == m.said.bot && (a.out || a.delivery.is_begun()));
         let begins = matches!(m.said.step, Step::Begun { .. });
         let had = |a: &Act| if begins { a.began.contains(m.pk.as_str()) } else { a.told.contains(m.pk.as_str()) };

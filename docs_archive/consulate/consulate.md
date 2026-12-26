@@ -684,13 +684,19 @@ and day's count serve all three stores.
   types stand at the end of the text the checker gets and pass with it. The
   content is judged after that, as a text of its own of the same client: plain,
   Markdown, CSV, JSON and HTML files of up to 256 KiB. Anything else, and what
-  turns out not to be UTF-8, reads `not_checkable`. A verdict or release holds
+  turns out not to be UTF-8, reads `not_checkable`, whatever type its sender
+  names: also one whose name ends like another kind (`.pdf`, `.docx`, `.svg`),
+  and one whose content begins like a PDF, ZIP, GIF, RTF or PostScript file or
+  has a zero byte. A verdict or release holds
   for these bytes in this store, whoever sends them. `check` and `check_id` stand
   at each file; `external_file_save` hands a file to an agent once its text and
   the file itself passed or were released, to the window always. A file that
   passes or is released wakes the agent again, and makes a partner's message it
   has read news once more. A file whose request or contact ended before it was
-  checked reads `not_checked` and can be released. Our own files need no check.
+  checked reads `not_checked` and can be released. Our own files need no check,
+  except one with the same bytes as a file from outside in the same store: it
+  needs the word on that one. Where a text is withheld its files are listed
+  without name, type and hash.
 - **A rejected file** closes to agents what members wrote about its request or
   message, like a rejected text: the discussion, the votes' notes, drafts,
   replies and follow-ups, and what is said of its client or partner as such. The

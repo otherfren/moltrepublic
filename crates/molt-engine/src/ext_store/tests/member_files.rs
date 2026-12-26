@@ -134,7 +134,7 @@ fn the_window_saves_what_waits() {
 fn a_file_of_a_rejected_text_is_not_handed_out() {
     let mut w = World::checking(&ABC);
     let tmp = tempfile::tempdir().expect("tmp");
-    let id = w.submit_files("a", "one", &[("n.pdf", b"x")]);
+    let id = w.submit_files("a", "one", &[("n.txt", b"x")]);
     w.run(3);
     w.judge(CheckResult::Rejected);
     assert_eq!(w.next("a"), None);
@@ -151,10 +151,18 @@ fn what_the_checker_cannot_read_a_member_releases() {
     let mut w = World::checking(&ABC);
     let tmp = tempfile::tempdir().expect("tmp");
     let large = vec![b'a'; usize::try_from(CHECKED_FILE_MAX).expect("fits") + 1];
-    let cases: [(&str, &[u8]); 3] = [("application/pdf", b"a"), ("text/plain", &large), ("text/plain", &[0xff, 0xfe, 0x00])];
-    for (n, (mime, b)) in cases.into_iter().enumerate() {
+    let cases: [(&str, &str, &[u8]); 6] = [
+        ("n", "application/pdf", b"a"),
+        ("n", "text/plain", &large),
+        ("n", "text/plain", &[0xff, 0xfe, 0x00]),
+        // whatever its sender calls it
+        ("n.PDF", "text/plain", b"b"),
+        ("n.txt", "text/plain", b"\n%PDF-1.4 one"),
+        ("n.txt", "text/plain", b"PK\x03\x04 one"),
+    ];
+    for (n, (name, mime, b)) in cases.into_iter().enumerate() {
         w.upload("a", false, b).expect("room");
-        let mut f = file("n", b);
+        let mut f = file(name, b);
         f.mime = ExtText(mime.into());
         let r = w.request_with(&format!("n{n}"), vec![f]);
         let id = w.put_in("a", r).expect("taken in");
@@ -305,6 +313,38 @@ fn a_rejected_file_that_went_stays_quoted() {
     assert!(!shown(&mut w));
     w.st("a").check_tick();
     assert!(!shown(&mut w));
+}
+
+/// A client's own file in an answer needs the word on that file too, and a
+/// version that is withheld names no file.
+#[test]
+fn a_clients_file_in_an_answer_needs_its_own_word() {
+    let mut w = World::checking(&ABC);
+    let tmp = tempfile::tempdir().expect("tmp");
+    let id = w.submit_files("a", "one", &[("n.txt", b"x")]);
+    w.run(3);
+    let rt = w._rt.handle().clone();
+    let _guard = rt.enter();
+    w.upload("a", true, b"x").expect("room");
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: None, json: None, files: vec![file("n.txt", b"x")] };
+    w.st("a").ask(Caller::Seat, answer).expect("put up");
+    let read = |w: &mut World, by: Caller| match w.st("a").ask(by, Command::ConsulateRead { id: id.clone() }).expect("read") {
+        Reply::ConsulateItem(mut v) => v.versions.remove(0),
+        other => panic!("{other:?}"),
+    };
+    let sha = file("", b"x").sha256;
+    let v = read(&mut w, Caller::Seat);
+    assert!(v.withheld && v.files[0].sha256.is_empty() && w.seen(Caller::Seat, &id)[0].sha256.is_empty());
+    assert_eq!(read(&mut w, Caller::Window).files[0].sha256, sha);
+    w.judge(CheckResult::Ok);
+    let v = read(&mut w, Caller::Seat);
+    assert_eq!((v.withheld, &v.files[0].sha256, v.files[0].check), (false, &sha, Some(CheckState::Waiting)));
+    let at = tmp.path().join("out");
+    let save = |w: &mut World, by: Caller| w.save(by, &id, Some(&v.version), &sha, &at);
+    assert_eq!(save(&mut w, Caller::Seat).expect_err("unchecked").to_string(), BOTH_WAYS);
+    assert_eq!(save(&mut w, Caller::Window).expect("the member's"), b"x");
+    w.judge(CheckResult::Ok);
+    assert_eq!(save(&mut w, Caller::Seat).expect("open"), b"x");
 }
 
 #[test]

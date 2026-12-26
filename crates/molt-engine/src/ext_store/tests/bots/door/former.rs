@@ -220,6 +220,20 @@ fn only_a_members_mark_keeps_a_report() {
     assert!(t.records("c", &id).contains(&of_now));
 }
 
+/// A malformed report reads the same whether the bot it names is known or not.
+#[test]
+fn a_malformed_report_tells_nothing_of_a_bot() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    let mut told = |bot: &str| {
+        let m = b.sign(Report { bot: bot.into(), action: id.clone(), at: T0, step: begun(PARTS_MAX + 1) });
+        t.st("a").bridge_report("0123456789abcdef", m).expect_err("malformed")
+    };
+    let known = told(BOT);
+    assert!(matches!(known, No::Malformed { .. }), "{known:?}");
+    assert_eq!(told("00000000000000aa"), known);
+}
+
 /// A wrong signature tells no more to who runs nothing here.
 #[test]
 fn a_key_that_runs_no_bot_learns_nothing_of_a_machine() {

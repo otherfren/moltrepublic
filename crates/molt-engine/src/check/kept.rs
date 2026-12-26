@@ -117,6 +117,10 @@ pub(crate) struct Kept {
     /// went without having passed, and when that was: they may quote it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) quoting: BTreeMap<u64, u64>,
+    /// The bots' customers of whom a text went without having passed, and up to
+    /// when a note or a reply may quote it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) customers_lost: BTreeMap<String, u64>,
     /// The file before could not be read or is missing: any vote there was may
     /// be one of these.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -379,7 +383,9 @@ impl State {
         let mut names = Vec::new();
         if let Some(held) = self.ext_bots.open.as_ref().map(|o| self.customers_held(o).texts) {
             let files = files(Book::Bots);
-            names.extend(kept.customer_texts.keys().filter(|id| !held.contains_key(&hash_of(id)) && !files.contains(&hash_of(id))).cloned());
+            let quotes = self.customers_quotes();
+            let here = |id: &[u8; 32]| held.contains_key(id) || files.contains(id) || quotes.contains_key(id);
+            names.extend(kept.customer_texts.keys().filter(|id| !here(&hash_of(id))).cloned());
         }
         if !(requests.is_empty() && texts.is_empty() && names.is_empty()) {
             self.check.file.edit(|k| {

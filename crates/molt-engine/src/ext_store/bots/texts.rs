@@ -18,7 +18,7 @@ use super::{hash_of, Bots, End, Entry};
 use crate::check::held::{HeldTexts, Owners};
 use crate::check::Open as OpenText;
 use crate::consulate::thread::Hold;
-use crate::ext_store::shelf::RootLife;
+use crate::ext_store::shelf::{Held, RootLife};
 use crate::ext_store::Open;
 use crate::State;
 
@@ -195,6 +195,31 @@ impl State {
         let Some(o) = self.bots_open().filter(|o| o.is_current()) else { return false };
         let passes = |id: &Hash| self.check_state(&(Book::Bots, *id), false).passes();
         self.customers_held(o).texts.iter().filter(|(_, of)| of.contains(owner)).all(|(id, _)| passes(id))
+    }
+
+    /// What the members wrote of customers, notes and replies: whose it is and
+    /// when it was written.
+    pub(crate) fn customers_quotes(&self) -> BTreeMap<Hash, (String, u64)> {
+        let roots = self.bots_open().into_iter().flat_map(|o| o.shelf.roots());
+        let quote = |(root, h): (&Hash, &Held<BotRecord>)| match &h.rec {
+            BotRecord::Note(n) => Some((h.hash, (client(&n.customer), n.at))),
+            BotRecord::Reply(r) => Some((*root, (client(&r.customer), r.at))),
+            _ => None,
+        };
+        roots.flat_map(|(root, e)| e.records().map(move |h| (root, h))).filter_map(quote).collect()
+    }
+
+    /// Whether a member has to let note or reply `id` through.
+    pub(crate) fn quote_asks(&self, id: &Hash) -> bool {
+        let quote = self.customers_quotes().remove(id);
+        quote.is_some_and(|(owner, at)| at < self.quotes_before(&owner) && !self.quote_released(id))
+    }
+
+    /// The customers a loss of their texts is still remembered of.
+    pub(crate) fn customers_known(&self) -> BTreeSet<String> {
+        let g = self.bots_ground();
+        let quoted = self.customers_quotes().into_values().map(|(owner, _)| owner);
+        g.customers.keys().map(|c| client(c)).chain(quoted).collect()
     }
 
     /// How one content of a message stands, in its row.

@@ -90,7 +90,7 @@ impl State {
         let names = |rec: &BotRecord| attached(rec).is_some_and(|a| a.files.iter().any(|f| f.sha256 == sha256));
         let reads = |rec: &BotRecord| match rec {
             BotRecord::Event(_) => !self.content_checked(e, rec).withheld,
-            BotRecord::Reply(r) => self.reads_reply(&r.customer),
+            BotRecord::Reply(r) => !self.quote_shut(&self.quotes_of(&r.customer), r.at, &root).0,
             _ => false,
         };
         let held = || e.records().filter(|h| !h.inert && names(&h.rec));

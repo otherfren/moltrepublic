@@ -36,6 +36,12 @@ impl Town {
         id
     }
 
+    fn judge_one(&mut self, word: CheckResult) {
+        let item = self.w.next("a").expect("one waits");
+        self.w.submit_word("a", &item, word).expect("taken");
+        self.live(1);
+    }
+
     fn file_check(&mut self, caller: Caller) -> Option<(Option<String>, Option<CheckState>)> {
         let v = self.seen(caller);
         let f = v.events[0].contents[0].external.as_ref()?.files.first()?.clone();
@@ -175,6 +181,56 @@ fn a_file_that_was_not_sent_says_why() {
         assert_eq!((r.state, r.parts, r.files.len()), (DeliveryState::Done, Some(2), 1));
         assert_eq!(r.results[&1], PartResult::Refused { reason: why() });
     }
+}
+
+/// A reply with a customer's own file: its bytes need the word on that file.
+#[test]
+fn a_customers_file_in_a_reply_needs_its_own_word() {
+    let (mut t, b, key) = Town::filed(Town::checked());
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = b"zebra-marker".to_vec();
+    let f = file("n.txt", &data);
+    t.sends(&b, &key, 1, &f, &data);
+    t.judge_one(CheckResult::Ok);
+    t.staged(&data);
+    t.voted(Command::ConsulateReply { customer: person(1), closes: Vec::<Answers>::new(), text: Some("yours".into()), files: vec![f.clone()], valid_secs: None });
+    let reply = |t: &mut Town| t.customer(Caller::Seat, 1).replies.remove(0);
+    let r = reply(&mut t);
+    assert_eq!((r.text.as_deref(), r.files[0].check), (Some("yours"), Some(CheckState::Waiting)));
+    assert_eq!(t.save(Caller::Seat, &r.reply, &f.sha256).expect_err("unchecked").to_string(), SHUT);
+    assert_eq!(t.save(Caller::Window, &r.reply, &f.sha256).expect("the member's"), data);
+    t.judge_one(CheckResult::Ok);
+    t.w.st("a").check.pruned = false;
+    t.w.check_beat("a");
+    assert_eq!(t.save(Caller::Seat, &r.reply, &f.sha256).expect("open"), data, "its word is kept");
+    // the bytes passed, the words beside them did not
+    let again = t.sends(&b, &key, 2, &f, &data);
+    for id in [&again, &r.reply] {
+        assert_eq!(t.save(Caller::Seat, id, &f.sha256).expect_err("its text waits").to_string(), SHUT);
+    }
+}
+
+/// While the disk does not say whose a rejected file was, it stays.
+#[test]
+fn a_rejected_file_goes_only_once_the_check_noted_it() {
+    let (mut t, b, key) = Town::filed(Town::checked());
+    let data = b"zebra-marker".to_vec();
+    let id = t.sends(&b, &key, 1, &file("n.txt", &data), &data);
+    t.judge_one(CheckResult::Ok);
+    t.judge_one(CheckResult::Rejected);
+    let vote = discard(&t.w, &id);
+    t.w.commit(vote);
+    t.live(3);
+    t.w.st("a").check_forget_notes();
+    t.w.no_writes("a", true);
+    t.skip(40 * DAY);
+    t.run(125);
+    assert!(t.life("a", &id).is_some());
+    t.w.no_writes("a", false);
+    t.w.check_beat("a");
+    t.run(125);
+    assert!(t.life("a", &id).is_none());
 }
 
 /// Only a customer who may be written to gets files.

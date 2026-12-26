@@ -44,6 +44,15 @@ fn notes<'a>(o: &'a Open<Bots>, customer: &str) -> impl Iterator<Item = (&'a Has
     held.filter_map(|h| if let BotRecord::Note(n) = &h.rec { Some((&h.hash, n)) } else { None }).filter(|(_, n)| !n.text.0.is_empty())
 }
 
+/// What this caller reads of what the members wrote of one customer: it may
+/// quote anything of theirs.
+pub(super) struct Quotes {
+    /// Every text of theirs that is here passed, or need not.
+    passes: bool,
+    /// What was written before may quote one that went.
+    before: u64,
+}
+
 /// How many messages of a customer wait, and when the last one came here.
 type Load = BTreeMap<String, (u32, u64)>;
 
@@ -146,21 +155,34 @@ impl State {
         let has = |t: &str| t.to_lowercase().contains(needle);
         // the index holds the beginning of a long one
         let long = |hash, n: &Note| n.text.0.ends_with('…') && matches!(self.bots_full(o, hash), Some(BotRecord::Note(n)) if has(&n.text.0));
-        it.any(has) || self.reads_reply(&r.customer) && notes(o, &r.customer).any(|(hash, n)| has(&n.text.0) || long(hash, n))
+        if it.any(has) {
+            return true;
+        }
+        let quotes = self.quotes_of(&r.customer);
+        let read = |hash, n: &Note| !self.quote_shut(&quotes, n.at, hash).0;
+        notes(o, &r.customer).any(|(hash, n)| read(hash, n) && (has(&n.text.0) || long(hash, n)))
     }
 
-    /// What a member wrote to or of a customer may quote anything of theirs.
-    pub(super) fn reads_reply(&self, customer: &str) -> bool {
-        self.reads_unchecked() || self.customers_pass(&client(customer))
+    pub(super) fn quotes_of(&self, customer: &str) -> Quotes {
+        let owner = client(customer);
+        Quotes { passes: self.reads_unchecked() || self.customers_pass(&owner), before: self.quotes_before(&owner) }
+    }
+
+    /// Whether the note or reply `id` of time `at` is withheld, and its name
+    /// where a member has to let it through.
+    pub(super) fn quote_shut(&self, q: &Quotes, at: u64, id: &Hash) -> (bool, Option<String>) {
+        let asks = at < q.before && !self.quote_released(id);
+        (!q.passes || asks && !self.reads_unchecked(), asks.then(|| hex::encode(id)))
     }
 
     fn notes_view(&self, o: &Open<Bots>, customer: &str) -> Vec<NoteView> {
-        let withheld = !self.reads_reply(customer);
+        let quotes = self.quotes_of(customer);
         let mut all: Vec<NoteView> = notes(o, customer)
             .map(|(hash, n)| {
+                let (withheld, check_id) = self.quote_shut(&quotes, n.at, hash);
                 let full = if withheld { None } else { self.bots_full(o, hash) };
                 let text = if let Some(BotRecord::Note(n)) = full { Some(n.text.0) } else { None };
-                NoteView { by: n.by.clone(), at: n.at, text, withheld }
+                NoteView { by: n.by.clone(), at: n.at, text, withheld, check_id }
             })
             .collect();
         all.sort_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)));
@@ -225,7 +247,7 @@ impl State {
     fn reply_view(&self, o: &Open<Bots>, f: &Facts, e: &Entry, id: &str) -> Option<ReplyView> {
         let a = self.act(o, f, id)?;
         let r = a.draft;
-        let withheld = !self.reads_reply(&r.customer);
+        let (withheld, check_id) = self.quote_shut(&self.quotes_of(&r.customer), r.at, &hash_of(id));
         let card = self.proposals.iter().filter(|(_, p)| p.surface == Surface::Consulate && p.state == ProposalState::Proposed);
         let mut card = card.filter(|(_, p)| matches!(molt_core::consulate::check(&p.payload), Ok(ConsulateOp::Reply(x)) if x.version == id));
         let full = if withheld { None } else { self.bots_full(o, &a.hash) };
@@ -257,6 +279,7 @@ impl State {
             contradicted: a.delivery.contradicted,
             said_ended: a.delivery.said_ended().filter(|_| a.state == DeliveryState::Uncertain),
             withheld,
+            check_id,
             text,
             files,
         })

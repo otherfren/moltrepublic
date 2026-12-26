@@ -295,6 +295,96 @@ fn talk_about_a_message_waits_for_each_content() {
     }
 }
 
+/// What was written of a customer before a text of theirs went without having
+/// passed may quote it: it stays shut, each for itself, until a member lets it
+/// through. What is written later is open.
+#[test]
+fn quotes_of_a_text_that_went_stay_shut() {
+    for is_name in [true, false] {
+        let (mut t, b) = Town::checked();
+        let id = if is_name {
+            t.calls_itself(&b, MARK);
+            None
+        } else {
+            Some(t.wrote(&b, 1, MARK))
+        };
+        t.judge(CheckResult::Rejected);
+        let note = |t: &mut Town, by: &str, text: &str| t.ask(by, Caller::Seat, Command::ConsulateNote { customer: person(1), text: text.into() }).expect("kept");
+        note(&mut t, "b", &format!("note {MARK}"));
+        t.decided(1, &format!("reply {MARK}"), &[]);
+        let read = |t: &mut Town, by: Caller| {
+            let v = t.seen(by);
+            (v.notes.into_iter().map(|n| (n.text, n.check_id)).collect::<Vec<_>>(), v.replies.into_iter().map(|r| (r.text, r.check_id)).collect::<Vec<_>>())
+        };
+        let shut = |t: &mut Town, what: &str| {
+            let (notes, replies) = read(t, Caller::Seat);
+            assert_eq!((notes[0].0.as_ref(), replies[0].0.as_ref()), (None, None), "{what}, name: {is_name}");
+            (notes[0].1.clone(), replies[0].1.clone())
+        };
+        assert_eq!(shut(&mut t, "it is here"), (None, None), "a release of the text itself");
+        if let Some(id) = &id {
+            let vote = discard(&t.w, id);
+            t.w.commit(vote);
+            t.live(3);
+            t.skip(31 * DAY);
+            t.run(125);
+            assert!(t.life("a", id).is_none(), "it is gone");
+        } else {
+            t.calls_itself(&b, "harmless");
+            assert_eq!(t.judge(CheckResult::Ok).len(), 1);
+        }
+        shut(&mut t, "it went");
+        t.run(65);
+        t.w.reopen("a");
+        t.live(65);
+        let (its, reply) = shut(&mut t, "after a restart");
+        let find = |t: &mut Town| t.ask("a", Caller::Seat, Command::ConsulateCustomers { bot: None, after: None, search: "note zebra".into() });
+        assert!(matches!(find(&mut t), Ok(Told::ConsulateCustomers(v)) if v.rows.is_empty()), "nor is it found by that");
+        assert!(read(&mut t, Caller::Window).0[0].0.is_some(), "the member reads it");
+        assert_eq!(read(&mut t, Caller::Window).0[0].1, its, "and can let it through");
+
+        note(&mut t, "c", "later");
+        t.live(2);
+        let later = |t: &mut Town| read(t, Caller::Seat).0.into_iter().filter(|(text, id)| text.as_deref() == Some("later") && id.is_none()).count();
+        assert_eq!(later(&mut t), 1, "it quotes none of it");
+        let (its, reply) = (its.expect("its name"), reply.expect("its name"));
+        let release = |t: &mut Town, by: Caller, id: &str| t.w.st("a").ask(by, Command::CheckRelease { store: Book::Bots, id: id.into(), beside: None });
+        assert!(release(&mut t, Caller::Read, &its).is_err() && release(&mut t, Caller::Seat, &"0".repeat(64)).is_err());
+        release(&mut t, Caller::Seat, &its).expect("let through");
+        t.live(1);
+        let (notes, replies) = read(&mut t, Caller::Seat);
+        assert!(notes.iter().any(|(text, id)| text.as_ref().is_some_and(|x| x.contains(MARK)) && id.is_none()));
+        assert!(replies[0].0.is_none(), "one at a time");
+        assert!(release(&mut t, Caller::Seat, &its).is_err(), "nothing is left to release");
+        release(&mut t, Caller::Window, &reply).expect("let through");
+        t.live(1);
+        t.run(65);
+        t.w.reopen("a");
+        t.live(65);
+        let (notes, replies) = read(&mut t, Caller::Seat);
+        assert!(notes.iter().all(|(text, id)| text.is_some() && id.is_none()) && replies[0].0.is_some(), "that is kept");
+    }
+}
+
+/// Without its file nobody knows what went: all there was stays shut.
+#[test]
+fn a_missing_file_shuts_the_quotes_there_were() {
+    let (mut t, _) = Town::checked();
+    let note = |t: &mut Town, by: &str, text: &str| t.ask(by, Caller::Seat, Command::ConsulateNote { customer: person(1), text: text.into() }).expect("kept");
+    note(&mut t, "b", MARK);
+    t.live(2);
+    assert!(t.read().contains(MARK));
+    t.w.st("a").check_adopt(Ok(None));
+    assert!(t.w.st("a").check.file.kept.lost_any && !t.read().contains(MARK));
+    t.live(3);
+    t.w.check_beat("a");
+    t.live(3);
+    assert!(!t.w.st("a").check.file.kept.lost_any && !t.read().contains(MARK));
+    note(&mut t, "c", "later");
+    t.live(2);
+    assert!(t.read().contains("later") && !t.read().contains(MARK));
+}
+
 /// While the disk does not say whose a text was, it stays.
 #[test]
 fn a_text_goes_only_once_the_check_noted_it() {

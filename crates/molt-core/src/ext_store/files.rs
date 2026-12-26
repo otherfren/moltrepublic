@@ -99,6 +99,30 @@ pub enum FileState {
     NoRoom,
 }
 
+/// The media type of a file of this name, by its ending.
+#[must_use]
+pub fn mime_of(name: &str) -> Option<&'static str> {
+    let end = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
+    Some(match end.as_str() {
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "zip" => "application/zip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        _ => return None,
+    })
+}
+
 /// A file of a request, an answer or a message as the views show it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileView {
@@ -110,14 +134,15 @@ pub struct FileView {
     pub mime: Option<ExtText>,
     /// Its size, bytes.
     pub size: u64,
-    /// SHA-256 of its bytes, 64 hex.
+    /// SHA-256 of its bytes, 64 hex; empty where the name is withheld.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha256: String,
     /// How it stands here.
     pub state: FileState,
     /// Bytes of it that are here.
     pub held: u64,
     /// How its content stands with the check; absent with the check off, and
-    /// for a member's file.
+    /// for a member's file nobody outside sent too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckState>,
     /// Names it to [`crate::Command::CheckRelease`]; there with `check`.

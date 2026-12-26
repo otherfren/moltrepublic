@@ -17,6 +17,7 @@ use super::kept::Word;
 use super::{talks_of_card, About, TextId};
 use crate::diplomacy::check::{client, Talk};
 use crate::diplomacy::Diplomacy;
+use crate::ext_store::bots::texts::is_customer;
 use crate::ext_store::consulate::{request_of, Consulate};
 use crate::ext_store::shelf::RootEntry;
 use crate::ext_store::{Open, Rules};
@@ -126,6 +127,41 @@ impl State {
         kept.lost_any || self.text_went(book, &of)
     }
 
+    /// What a member wrote of customer `owner` before this time may quote a
+    /// text that went without having passed.
+    pub(crate) fn quotes_before(&self, owner: &str) -> u64 {
+        let kept = &self.check.file.kept;
+        if !self.session.settings.consulate_check {
+            return 0;
+        }
+        if kept.lost_any || self.text_went(Book::Bots, &Owners::from([owner.to_string()])) {
+            return u64::MAX;
+        }
+        kept.customers_lost.get(owner).map_or(0, |at| at.saturating_add(1))
+    }
+
+    /// A member let note or reply `id` through.
+    pub(crate) fn quote_released(&self, id: &Hash) -> bool {
+        self.text_passed(&(Book::Bots, *id))
+    }
+
+    /// Whom of the customers `lost` is about, or all: up to now, and up to the
+    /// latest a member wrote of them, whatever their clock said.
+    fn customers_losing(&self, lost: &[Owners], all: bool, now: u64) -> BTreeMap<String, u64> {
+        let mut out = self.check.file.kept.customers_lost.clone();
+        let theirs = |c: &String| lost.iter().any(|of| of.contains(c));
+        if !all && !lost.iter().flatten().any(|c| is_customer(c)) {
+            return out;
+        }
+        let known = self.customers_known();
+        out.extend(known.iter().filter(|c| all || theirs(c)).map(|c| (c.clone(), now)));
+        for (owner, at) in self.customers_quotes().into_values().filter(|(c, _)| all || theirs(c)) {
+            out.entry(owner).and_modify(|to| *to = at.max(*to));
+        }
+        out.retain(|c, _| known.contains(c));
+        out
+    }
+
     /// Whether one went that the beat has not settled yet.
     fn text_went(&self, book: Book, of: &Owners) -> bool {
         let kept = &self.check.file.kept;
@@ -214,8 +250,10 @@ impl State {
             quoting.extend(on.map(|(id, _, _)| (id, now)));
         }
         let lost_any = kept.lost_any && !all;
-        if (&held, &names_gone, &quoting, lost_any) != (&kept.held, &kept.names_gone, &kept.quoting, kept.lost_any) {
-            self.check.file.edit(|k| (k.held, k.names_gone, k.quoting, k.lost_any) = (held, names_gone, quoting, lost_any));
+        let losing = self.customers_losing(&lost, all, now);
+        if (&held, &names_gone, &quoting, &losing, lost_any) != (&kept.held, &kept.names_gone, &kept.quoting, &kept.customers_lost, kept.lost_any) {
+            let to = (held, names_gone, quoting, losing, lost_any);
+            self.check.file.edit(|k| (k.held, k.names_gone, k.quoting, k.customers_lost, k.lost_any) = to);
             self.check_save();
         }
     }

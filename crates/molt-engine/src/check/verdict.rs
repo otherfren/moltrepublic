@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use molt_core::check::{check_digest, check_status, is_checkable, text_with_files, CheckItem, CheckResult, CheckState, Checked, BEING_SAVED, JUDGED, NOT_WAITING};
+use molt_core::check::{check_digest, check_status, is_checkable, is_text, text_with_files, CheckItem, CheckResult, CheckState, Checked, BEING_SAVED, JUDGED, NOT_WAITING};
 use molt_core::consulate::is_revoked;
 use molt_core::ext_store::{Book, ExtFile, ExtRecord, ExtText};
 use molt_core::wake::EXTERNAL_REASON;
@@ -351,7 +351,7 @@ impl State {
         self.outside_files(id.0).iter().any(|f| f.id == id.1)
     }
 
-    fn text_open(&self, id: &TextId) -> bool {
+    pub(crate) fn text_open(&self, id: &TextId) -> bool {
         self.open_texts().contains_key(id)
     }
 
@@ -637,7 +637,7 @@ impl State {
             self.check_failed(*id, now);
             return None;
         }
-        let Ok(text) = String::from_utf8(all) else {
+        let Some(text) = String::from_utf8(all).ok().filter(|t| is_text(t)) else {
             self.check.file.edit_text(id, |t| t.no_text = true);
             return None;
         };
@@ -651,7 +651,7 @@ impl State {
         let text = (store, hash_of(id));
         let digest = match hex::encode(text.1) {
             own if own != id => None,
-            own if self.is_file(&text) => Some(own),
+            own if self.is_file(&text) || store == Book::Bots && self.quote_asks(&text.1) => Some(own),
             _ => self.check_item(&text).map(|i| i.digest),
         };
         digest.map(|d| (text, d)).ok_or(MoltError::Check(UNKNOWN))
@@ -667,7 +667,8 @@ impl State {
 
     /// `word` on the content of `digest`, which is text `id`.
     fn word(&self, id: &TextId, digest: String, word: Word) -> To {
-        let owed = word != Word::Rejected && self.wake_armed(EXTERNAL_REASON);
+        let quotes = id.0 == Book::Bots && self.quote_asks(&id.1);
+        let owed = word != Word::Rejected && !quotes && self.wake_armed(EXTERNAL_REASON);
         let news = word != Word::Rejected && id.0 == Book::Diplomacy && self.is_file(id);
         To::Word { judged: Judged { digest, word, at: self.presence_now() }, owed, news, by: self.caller }
     }
@@ -749,6 +750,9 @@ impl State {
     fn refused_or_failed(&self, id: &TextId) -> bool {
         let refused = |s| matches!(s, CheckState::Rejected | CheckState::Failed);
         let unchecked = |s| matches!(s, CheckState::NotCheckable | CheckState::NotChecked);
+        if id.0 == Book::Bots && self.quote_asks(&id.1) {
+            return true;
+        }
         let files = || self.outside_files(id.0).into_iter().filter(|f| f.id == id.1);
         let mut of_file = files().map(|f| self.file_state(id.0, &f.file, self.root_open(id.0, &f.root)));
         self.session.settings.consulate_check && (refused(self.check_state(id, false)) || of_file.any(|s| refused(s) || unchecked(s)))
