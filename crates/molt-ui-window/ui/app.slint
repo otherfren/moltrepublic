@@ -12349,7 +12349,7 @@ export component AppWindow inherits Window {
         // the draft may be older than the state: only what is still off counts
         property <bool> memory: root.of-memory-draft && root.of-memory-state == 0;
         property <bool> quests: root.of-quests-draft && root.of-quests-state == 0;
-        property <bool> rotation: root.of-rotation-draft && root.org-rotation-available;
+        property <bool> rotation: root.of-rotation-draft && root.of-vault-state == 4 && root.org-rotation-available;
         property <bool> vault: root.of-vault-draft && root.of-vault-state == 0;
         property <bool> consulate: root.of-consulate-draft && root.of-consulate-state == 0
             && (root.org-vault-enable != 1 || self.vault);

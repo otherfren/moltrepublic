@@ -3150,8 +3150,8 @@ export component FeatureTable inherits Rectangle {
                 : root.no-vault-why != "" ? Strings.feat-without-vault + ": " + root.no-vault-why
                 : "";
             state: !root.founding && root.consulate-state == 0 && root.vault-possible ? 6 : root.consulate-state;
-            // the Vault's own vote goes first
-            box: root.editable && !root.founding && root.consulate-state == 0 && root.vault-state != 2;
+            // the vote that brings the Vault goes first
+            box: root.editable && !root.founding && root.consulate-state == 0 && !(root.vault-possible && root.vault-state == 2);
             checked <=> root.consulate;
             toggled(on) => { if (on && root.vault-possible) { root.vault = true; } }
             action: root.act(root.consulate-state);

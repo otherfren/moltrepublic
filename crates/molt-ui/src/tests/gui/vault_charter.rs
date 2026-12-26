@@ -425,6 +425,26 @@ fn the_vault_row_offers_its_update() {
     assert!(checks_in(&modal(&ui), "Vault").is_empty(), "one vote is enough");
 }
 
+/// The vault's update is a vote of its own: it neither holds back the
+/// Consulate nor goes out a second time.
+#[test]
+fn an_open_rotation_vote_stands_apart() {
+    let (ui, _shown, got) = org_modal(ON);
+    ui.global::<crate::Consulate>().set_offered(true);
+    ui.set_org_rotation_available(true);
+    settle();
+    click(&ui, &checks_in(&modal(&ui), "Vault").remove(0));
+    ui.set_org_feat_votes(crate::FeatureVotes { rotation: true, ..Default::default() });
+    settle();
+    assert_eq!(status(&line_in(&modal(&ui), "Vault").expect("row")), "in a vote");
+    let consulate = checks_in(&modal(&ui), "Consulate");
+    assert_eq!(consulate.len(), 1, "it can be proposed");
+    click(&ui, &consulate[0]);
+    settle();
+    confirm(&ui);
+    assert_eq!(got.borrow()[0], ("set_features".to_string(), " consulate".to_string()));
+}
+
 /// Where a vault is possible the Consulate stands on it: ticking it ticks
 /// the vault, unticking the vault takes it back.
 #[test]
