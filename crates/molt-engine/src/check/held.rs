@@ -154,14 +154,11 @@ impl State {
         }
         let mut lost: Vec<Owners> = Vec::new();
         for (name, of) in &kept.held {
-            match named(name) {
-                Some(id) if id.0 == book && synced => {
-                    if !held.contains_key(name) && !self.text_passed(&id) {
-                        lost.push(of.clone());
-                    }
-                }
-                Some(_) => drop(held.entry(name.clone()).or_insert_with(|| of.clone())),
-                None => {}
+            let Some(id) = named(name) else { continue };
+            if id.0 != book || !synced {
+                held.entry(name.clone()).or_insert_with(|| of.clone());
+            } else if !held.contains_key(name) && !self.text_passed(&id) {
+                lost.push(of.clone());
             }
         }
         let mut names_gone = kept.names_gone.clone();
