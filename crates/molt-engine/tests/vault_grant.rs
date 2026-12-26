@@ -99,7 +99,7 @@ async fn read_text(w: &WalletHandle, sid: &str) -> String {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         match w.execute(Command::VaultRead { secret_id: sid.to_string() }).await.expect("read") {
-            Reply::VaultText { text, .. } => return text.0,
+            Reply::VaultText { text, .. } => return text.0.clone(),
             Reply::VaultPending { have, need, .. } => {
                 assert!(tokio::time::Instant::now() < deadline, "still {have} of {need}");
             }
