@@ -3305,12 +3305,12 @@ mod tests {
         // the evicted device, still at the old epoch, grinds a commit with a
         // LOWER digest that evicts its evictor
         let old_device = bob.snapshot().expect("snapshot");
-        let undo = (0..256)
+        let undo = (0..4096)
             .find_map(|_| {
                 let undo = kick(&mut MlsMember::restore(&old_device).expect("restore"), "cara");
                 (CommitKey::new(&undo) < CommitKey::new(&rekey)).then_some(undo)
             })
-            .expect("a lower digest within 256 tries");
+            .expect("a lower digest within 4096 tries");
         let outcome = founder.decrypt(&undo);
         assert!(
             !matches!(outcome, Ok(MlsIncoming::CommitRewound { .. })),
