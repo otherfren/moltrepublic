@@ -6,9 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bots::{closed_event, customer_of};
+use molt_core::consulate::bridge as bridge_said;
 use molt_core::consulate::decision_of;
+use molt_core::consulate::door::{ActionView, BridgeRefusal, Stop};
 use molt_core::ext_store::bots::{delivery, DeliveryState};
 
+use super::bridge::Bridge;
 use super::*;
 
 /// The next number of a play; the same for the same seed.
@@ -43,17 +46,42 @@ enum Move {
     Contact,
     Secret,
     SecondBot,
+    SecondContact,
     EndSecondBot,
+    /// A final block about a customer whose reply is on its way, and the
+    /// beginning heard only then.
+    LateBegun,
+    Invite,
+    /// Somebody gives a code: for the generation that is next, for another,
+    /// or two people under one operation.
+    Redeem,
+    Admit,
+    NewMachine,
 }
 
 use Move::*;
 
 const ALL: &[Move] = &[
     Event, Event, Event, ManyContents, ManyIntakes, Reply, Reply, Report, Report, ManyReports, Discard, Customer, OffAndOn,
-    Hold, Notes, Contact, Secret, SecondBot, EndSecondBot,
+    Hold, Notes, Contact, Secret, SecondBot, SecondContact, EndSecondBot, LateBegun,
+    Invite, Redeem, Admit, NewMachine,
 ];
 
 const SECOND: &str = "00000000000000b2";
+
+/// The secret card `i` on the second bot names.
+fn second_secret(i: u64) -> [u8; 32] {
+    [20 + u8::try_from(i).expect("small"); 32]
+}
+
+/// The two machines the bot has by turns.
+fn machine(i: u8) -> Machinery {
+    derive_identity_key(&[i; 32], "machine")
+}
+
+fn second_chat(i: u64) -> String {
+    context_id(&second_secret(i), "telegram", "1002", "1")
+}
 
 struct Play {
     t: Town,
@@ -68,8 +96,15 @@ struct Play {
     events: Vec<EventRecord>,
     /// Replies on the chain, or displaced from it.
     replies: Vec<ReplyText>,
+    /// Everything somebody said, in one order.
+    told: Vec<BotRecord>,
+    /// Which card on the second bot passed.
+    wins: u64,
     /// What each seat is asked to sign in the end.
     votes: Vec<(ReplyText, Vec<EventRecord>)>,
+    /// Open invitations and their codes.
+    invites: Vec<(String, [u8; 32])>,
+    redeemed: Vec<Redemption>,
 }
 
 impl Play {
@@ -80,13 +115,26 @@ impl Play {
         t.run(1);
         let at = vec![t.w.b.blocks.len(); 3];
         let dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        Self { t, dice, moves, due: vec![Vec::new(); 3], at, round: 0, said: 0, events: vec![], replies: vec![], votes: vec![] }
+        let mut p = Self {
+            t, dice, moves, due: vec![Vec::new(); 3], at, round: 0, said: 0, events: vec![], replies: vec![], told: vec![], wins: 0,
+            votes: vec![], invites: vec![], redeemed: vec![],
+        };
+        if moves.contains(&Redeem) {
+            let s = p.t.secret("a", SECRET);
+            p.tell(&s);
+        }
+        p
     }
 
     /// Hands a record to every seat, some rounds later to some.
     fn tell(&mut self, r: &BotRecord) {
+        self.tell_after(r, 0);
+    }
+
+    fn tell_after(&mut self, r: &BotRecord, rounds: usize) {
+        self.told.push(r.clone());
         for i in 0..3 {
-            let late = if self.dice.one_in(3) { self.dice.below(4) } else { 0 };
+            let late = rounds + if self.dice.one_in(3) { self.dice.below(4) } else { 0 };
             self.due[i].push((self.round + late, r.clone()));
         }
     }
@@ -196,9 +244,84 @@ impl Play {
             }
             Secret => {
                 let s = self.t.secret("a", SECRET);
-                self.tell(&s);
+                // often long after the contacts it decides about
+                let rounds = self.dice.below(4);
+                self.tell_after(&s, rounds);
             }
             SecondBot => self.second_bot(),
+            SecondContact => {
+                // by either secret; only the one that passed knows the person
+                for i in 0..2 {
+                    let at_ms = self.t.w.now * 1_000 + i;
+                    let customer = customer_id(SECOND, &second_chat(i));
+                    let c = molt_core::consulate::bridge::Contact {
+                        bot: SECOND.into(), customer, context: x("1"), at_ms, reachable: true, name: x("one"), username: None,
+                    };
+                    let c = BotRecord::Contact(self.t.by(&self.t.machine, c));
+                    self.tell(&c);
+                }
+            }
+            LateBegun => {
+                self.step(Reply);
+                let Some(d) = self.replies.last().cloned() else { return };
+                self.deal();
+                let n = if d.customer == person(1) { 1 } else { 2 };
+                if self.is_active(n) {
+                    self.change_customer(n);
+                    self.deal();
+                    self.t.w.finalize();
+                    self.t.w.now += 61;
+                    let who = self.dice.below(3);
+                    self.sweep(who);
+                }
+                for step in [begun(2), accepted(0)] {
+                    let r = self.t.report(&d.version, T0, step);
+                    let rounds = self.dice.below(3);
+                    self.tell_after(&r, rounds);
+                }
+            }
+            Invite => {
+                self.said += 1;
+                let (invite, code) = (format!("{:016x}", 0xf000 + u64::from(self.said)), [u8::try_from(self.said % 200).expect("small"); 32]);
+                let until = if self.dice.one_in(3) { self.t.w.now + 200 } else { NEVER };
+                self.commit(ConsulateOp::InviteSet(InviteSet {
+                    invite: invite.clone(), bot: BOT.into(), code: code_hash(&code), until, second_vote: false, limits: CustomerLimits::default(),
+                }));
+                self.invites.push((invite, code));
+            }
+            Redeem => {
+                if self.invites.is_empty() {
+                    self.step(Invite);
+                }
+                let (invite, code) = self.invites[self.dice.below(self.invites.len())].clone();
+                self.said += 1;
+                let op = format!("{:064x}", self.said);
+                for _ in 0..if self.dice.one_in(4) { 2 } else { 1 } {
+                    let n = u64::try_from(self.dice.below(4) + 1).expect("small");
+                    let next = self.next_gen(n);
+                    let gen = match self.dice.below(5) {
+                        0 => next + 1,
+                        1 if next > 1 => next - 1,
+                        _ => next,
+                    };
+                    let r = Redemption { bot: BOT.into(), op: op.clone(), invite: invite.clone(), code: KeyText(hex::encode(code)), context: x(&n.to_string()), gen };
+                    self.tell(&BotRecord::Redemption(self.t.by(&self.t.machine, r.clone())));
+                    self.redeemed.push(r);
+                }
+            }
+            Admit => {
+                let of = |r: &Redemption| self.admission(r);
+                if let Some(c) = self.redeemed.iter().rev().find_map(of) {
+                    self.commit(ConsulateOp::CustomerSet(c));
+                }
+            }
+            NewMachine => {
+                let bot = self.t.bot();
+                let other = [machine(1), machine(9)].into_iter().find(|m| m.1 != self.t.machine.1).expect("two");
+                let next = Machine { key: self.t.w.key.id().to_string(), pk: other.1.clone() };
+                self.commit(ConsulateOp::BotSet(BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&next)), machine: Some(next), ..bot }));
+                self.t.machine = other;
+            }
             EndSecondBot => {
                 let bot = molt_core::consulate::bots::bot_of(self.group(), SECOND).filter(|b| b.state != BotState::Ended);
                 if let Some(b) = bot {
@@ -206,6 +329,17 @@ impl Play {
                 }
             }
         }
+    }
+
+    fn next_gen(&self, n: u64) -> u32 {
+        customer_of(self.group(), &person(n)).map_or(1, |(_, c)| c.gen + 1)
+    }
+
+    /// The one admission `r` asks for, if the chain allows it.
+    fn admission(&self, r: &Redemption) -> Option<CustomerSet> {
+        let n = r.context.0.parse().expect("a chat");
+        let c = molt_core::consulate::bots::admission(self.group(), &r.invite, &chat(n)).ok()?;
+        (c.gen == r.gen).then_some(c)
     }
 
     fn new_event(&mut self, n: u64, m: Move) {
@@ -266,7 +400,7 @@ impl Play {
         }
         let wins = u64::try_from(self.dice.below(2)).expect("small");
         for i in 0..2_u64 {
-            let raw = [20 + u8::try_from(i).expect("small"); 32];
+            let raw = second_secret(i);
             let bot = BotSet { bot: SECOND.into(), account: "1002".into(), context: context_commitment(&raw), rev: 1, past: vec![], ..self.t.bot() };
             for name in ABC {
                 self.t.w.card(name, 5_000 + i, &val(ConsulateOp::BotSet(bot.clone())));
@@ -277,9 +411,15 @@ impl Play {
         }
         // the secrets are on the table before the vote
         self.deal();
-        let raw = [20 + u8::try_from(wins).expect("small"); 32];
+        let raw = second_secret(wins);
+        self.wins = wins;
         let bot = BotSet { bot: SECOND.into(), account: "1002".into(), context: context_commitment(&raw), rev: 1, past: vec![], ..self.t.bot() };
         self.commit_as(ConsulateOp::BotSet(bot), Some(5_000 + wins));
+        let limits = CustomerLimits::default();
+        let invite = InviteSet { invite: invite_of(200), bot: SECOND.into(), code: code_hash(&code(200)), until: NEVER, second_vote: false, limits };
+        self.commit(ConsulateOp::InviteSet(invite));
+        let c = molt_core::consulate::bots::admission(self.group(), &invite_of(200), &second_chat(wins)).expect("the one");
+        self.commit(ConsulateOp::CustomerSet(c));
     }
 
     /// What nobody voted for on the way that stays.
@@ -301,7 +441,7 @@ impl Play {
             }
             1 => {
                 // another machine for a while, and what it says meanwhile
-                let other = derive_identity_key(&[9; 32], "machine");
+                let other = [machine(1), machine(9)].into_iter().find(|m| m.1 != self.t.machine.1).expect("two");
                 let mut bot = self.t.bot();
                 let next = Machine { key: self.t.w.key.id().to_string(), pk: other.1.clone() };
                 (bot.rev, bot.past) = (bot.rev + 1, bot.past_with(Some(&next)));
@@ -445,6 +585,147 @@ impl Play {
         }
     }
 
+    /// The first thing two doors disagree on, or one gets wrong going by
+    /// what its seat holds.
+    fn doors(&mut self) -> Option<String> {
+        // long enough to compare after the last pause
+        self.t.run(190);
+        self.t.meet();
+        let b = Bridge::of(&self.t);
+        let now = self.t.w.now;
+        for r in self.redeemed.clone() {
+            let root = redemption_root(&r.bot, &r.op);
+            // gone after its thirty days, which each seat counts from its own
+            if ABC.iter().any(|n| self.t.open(n).shelf.root(&hash_of(&root)).is_none()) {
+                continue;
+            }
+            if let Some(c) = self.admission(&r) {
+                let vote = val(ConsulateOp::CustomerSet(c));
+                let signs = ABC.map(|n| self.t.w.st(n).ext_sign_blocker(&vote));
+                if signs.iter().any(Option::is_some) && signs.iter().any(Option::is_none) {
+                    return Some(format!("admits {signs:?} {vote}"));
+                }
+                if signs[0].is_none() && !self.may_enter(&r, now) {
+                    return Some(format!("nobody asks for {vote}"));
+                }
+            }
+            let told = ABC.map(|n| b.redeem(self.t.w.st(n), r.clone()));
+            if told[0] != told[1] || told[1] != told[2] {
+                return Some(format!("redeemed {r:?}: {told:?}"));
+            }
+        }
+        for d in self.replies.clone() {
+            let views = ABC.map(|n| b.action(self.t.w.st(n), &d.version));
+            // what one let go is at its end with the other
+            let short = |v: &Result<ActionView, BridgeRefusal>| match v {
+                Err(BridgeRefusal::NotFound) => "ended".to_string(),
+                Ok(v) if v.stop == Some(Stop::Ended) => "ended".to_string(),
+                Ok(v) => format!("{:?}", (v.state, v.stop.as_ref(), v.next, &v.parts, &v.results, v.contradicted)),
+                Err(e) => format!("{e:?}"),
+            };
+            let twice = views.iter().flatten().any(|v| v.contradicted && v.state == DeliveryState::Uncertain);
+            let all = [short(&views[0]), short(&views[1]), short(&views[2])];
+            if !twice && (all[0] != all[1] || all[1] != all[2]) {
+                return Some(format!("action {} {all:?}", &d.version[..8]));
+            }
+            for (name, view) in ABC.iter().zip(&views) {
+                if matches!(view, Ok(v) if v.stop.is_none()) {
+                    if let Some(why) = self.may_not_go(name, &d) {
+                        return Some(format!("{name} hands out {}: {why}", &d.version[..8]));
+                    }
+                }
+            }
+        }
+        let lists = ABC.map(|n| b.customers(self.t.w.st(n)));
+        (lists[0] != lists[1] || lists[1] != lists[2]).then(|| format!("customers {lists:?}"))
+    }
+
+    /// Whether seat a holds a redemption that asks for what `r` asks for, as
+    /// the only content of its operation and by the machine of now.
+    fn may_enter(&mut self, r: &Redemption, now: u64) -> bool {
+        let pk = self.t.machine.1.clone();
+        let open = molt_core::consulate::bots::open_invites(self.group()).into_iter().any(|i| i.invite == r.invite && now < i.until);
+        let ops: BTreeSet<String> = self.redeemed.iter().map(|r| redemption_root(&r.bot, &r.op)).collect();
+        open && ops.iter().any(|root| {
+            let held: Vec<ByMachine<Redemption>> =
+                self.t.records("a", root).into_iter().filter_map(|h| if let BotRecord::Redemption(h) = h { Some(h) } else { None }).collect();
+            let asks = |h: &ByMachine<Redemption>| (&h.said.invite, &h.said.context, h.said.gen) == (&r.invite, &r.context, r.gen);
+            held.iter().any(|h| h.pk == pk && asks(h)) && held.iter().all(|h| asks(h))
+        })
+    }
+
+    /// Why no door hands out reply `d`, going by the reports `name` holds.
+    fn may_not_go(&mut self, name: &str, d: &ReplyText) -> Option<&'static str> {
+        let reports = |p: &mut Self, v: &str| -> Vec<ByMachine<bridge_said::Report>> {
+            p.t.records(name, v).into_iter().filter_map(|r| if let BotRecord::Report(r) = r { Some(r) } else { None }).collect()
+        };
+        let mine = reports(self, &d.version);
+        let begins = |r: &&ByMachine<bridge_said::Report>| matches!(r.said.step, Step::Begun { .. });
+        let plans: BTreeSet<String> = mine.iter().filter(begins).map(|r| format!("{:?}", r.said.step)).collect();
+        if plans.len() > 1 {
+            return Some("two beginnings");
+        }
+        let done = |pk: Option<&str>| -> BTreeSet<u32> {
+            let of = mine.iter().filter(|r| pk.map_or(true, |pk| pk == r.pk));
+            of.filter_map(|r| if let Step::Accepted { part, .. } | Step::Refused { part, .. } | Step::Uncertain { part, .. } = r.said.step { Some(part) } else { None }).collect()
+        };
+        let all = done(None);
+        let next = (0..).find(|p| !all.contains(p)).expect("one");
+        let former = mine.iter().filter(begins).filter(|r| r.pk != self.t.machine.1);
+        if former.into_iter().any(|r| (0..next).all(|p| done(Some(&r.pk)).contains(&p))) {
+            return Some("an earlier machine may have sent the next part");
+        }
+        let order: Vec<_> = molt_core::consulate::bots::replies(self.group()).into_iter().map(|(_, r)| r).collect();
+        let at = order.iter().position(|r| r.version == d.version)?;
+        let later: Vec<String> = order[at..].iter().skip(1).filter(|r| r.customer == d.customer).map(|r| r.version.clone()).collect();
+        let overtaken = mine.is_empty() && later.iter().any(|v| !reports(self, v).is_empty());
+        overtaken.then_some("a later one has begun")
+    }
+
+    /// Seat c forgets everything and hears it all at once, the secrets first,
+    /// on the chain as it is: what the others hold may be no other than that.
+    fn told_at_once(&mut self) {
+        self.t.w.seats[2].st.ext_bots.open = None;
+        let st = &self.t.w.seats[2].st;
+        st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
+        self.sweep(2);
+        let rank = |r: &BotRecord| match r {
+            BotRecord::Secret(_) => 0,
+            BotRecord::Contact(_) | BotRecord::Event(_) | BotRecord::Reply(_) => 1,
+            _ => 2,
+        };
+        let mut all = self.told.clone();
+        all.extend(self.votes.iter().map(|(d, _)| BotRecord::Reply(d.clone())));
+        all.sort_by_key(rank);
+        for r in all {
+            self.t.send("a", "c", &[r]);
+        }
+        self.sweep(2);
+    }
+
+    /// The contacts seat `name` holds of who stands: from when, and whether
+    /// it is the one the bridge told.
+    fn known(&mut self, name: &str) -> BTreeMap<String, (u64, bool)> {
+        self.t.open(name).shelf.roots()
+            .filter(|(_, e)| e.life.closed.is_none() && e.life.aside.is_none())
+            .flat_map(|(_, e)| e.records().filter(|h| !h.inert).map(|h| &h.rec))
+            .filter_map(|r| if let BotRecord::Contact(c) = r { Some(&c.said) } else { None })
+            .map(|c| (c.customer.clone(), (c.at_ms, c.name == x("one"))))
+            .collect()
+    }
+
+    /// What of a delivery is told: the parts and the end, by reply.
+    fn delivered(&mut self, name: &str) -> BTreeMap<String, (DeliveryState, Option<ClosedKind>)> {
+        let now = self.t.w.now;
+        self.replies.clone().into_iter().filter_map(|d| {
+            let e = self.t.open(name).shelf.root(&hash_of(&d.version)).filter(|e| e.life.aside.is_none())?;
+            let reports = e.records().filter_map(|h| if let BotRecord::Report(r) = &h.rec { Some(&r.said) } else { None });
+            let state = delivery(reports).state(u64::MAX, now);
+            // one nobody began is judged by when it came
+            (state != DeliveryState::Waiting).then(|| (d.version, (state, e.life.closed.map(|c| c.kind))))
+        }).collect()
+    }
+
     /// What `name` makes of each root.
     fn view(&mut self, name: &str) -> BTreeMap<Hash, Shown> {
         let rid = self.t.w.rid();
@@ -452,8 +733,10 @@ impl Play {
         self.t.open(name).shelf.roots().filter_map(|(id, e)| {
             let records: Vec<&BotRecord> = e.records().filter(|h| !h.inert).map(|h| &h.rec).collect();
             let reports = records.iter().filter_map(|r| if let BotRecord::Report(r) = r { Some(&r.said) } else { None });
+            let told = delivery(reports);
             let shown = Shown {
-                delivery: delivery(reports).state(u64::MAX, now),
+                twice: told.begun_twice,
+                delivery: told.state(u64::MAX, now),
                 closed: e.life.closed.map(|c| c.kind),
                 records: records
                     .iter()
@@ -478,7 +761,9 @@ impl Play {
                 let Some(two) = views[j].get(id) else {
                     let tomb = self.t.tomb(ABC[j], &name);
                     // what one dropped is at its end with the other
-                    if matches!(tomb, Some(End::Reply { kind: ClosedKind::Dropped, .. })) || (tomb.is_some() && one.closed.is_some()) {
+                    // and two beginnings never end it where both came in time
+                    let late = one.twice && matches!(tomb, Some(End::Reply { kind: ClosedKind::Sent, begun: true }));
+                    if late || matches!(tomb, Some(End::Reply { kind: ClosedKind::Dropped, .. })) || (tomb.is_some() && one.closed.is_some()) {
                         continue;
                     }
                     return Some(format!("{} has {} {one:?}, {} has {tomb:?}", ABC[i], &name[..8], ABC[j]));
@@ -517,6 +802,7 @@ impl Play {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Shown {
+    twice: bool,
     delivery: DeliveryState,
     closed: Option<ClosedKind>,
     records: BTreeSet<String>,
@@ -526,7 +812,29 @@ fn play(seed: u64, moves: &'static [Move]) -> Option<String> {
     let mut p = Play::new(seed, moves);
     p.rounds(6);
     p.exchange();
-    p.differs().map(|d| format!("seed {seed}: {d}"))
+    let mut wrong = p.differs();
+    if wrong.is_none() && moves.contains(&Redeem) {
+        wrong = p.doors();
+    }
+    if wrong.is_none() {
+        let (known, delivered) = (p.known("a"), p.delivered("a"));
+        p.told_at_once();
+        let (known_c, delivered_c) = (p.known("c"), p.delivered("c"));
+        // one that came while nobody could judge it is not here: a bridge
+        // tells it again
+        let wrong_one = |(w, (at, good)): &(&String, &(u64, bool))| !*good || known_c.get(*w).map_or(true, |(newest, _)| newest < at);
+        if let Some((w, is)) = known.iter().find(wrong_one) {
+            wrong = Some(format!("knows of {w} {is:?}, told at once {:?}", known_c.get(w)));
+        }
+        if let Some((w, _)) = known_c.iter().find(|(_, (_, good))| !good) {
+            wrong = Some(format!("told at once a false one of {w}"));
+        }
+        // what a deleted here is no difference
+        if let Some((v, d)) = delivered.iter().find(|(v, d)| delivered_c.get(*v) != Some(d)) {
+            wrong = Some(format!("delivery {} {d:?}, told at once {:?}", &v[..8], delivered_c.get(v)));
+        }
+    }
+    wrong.map(|d| format!("seed {seed}: {d}"))
 }
 
 fn plays(moves: &'static [Move], seeds: std::ops::Range<u64>) {
@@ -542,7 +850,17 @@ fn any_order_of_everything() {
 
 #[test]
 fn any_order_of_replies_and_their_delivery() {
-    plays(&[Event, Reply, Reply, Report, Customer], 1..25);
+    plays(&[Event, Reply, Reply, Report, Customer, LateBegun], 1..25);
+}
+
+#[test]
+fn any_order_of_admissions() {
+    plays(&[Invite, Redeem, Redeem, Redeem, Admit, Customer, NewMachine], 1..25);
+}
+
+#[test]
+fn any_order_of_what_a_door_hands_out() {
+    plays(&[Event, Reply, Reply, Report, Report, Hold, NewMachine, LateBegun, Redeem], 1..25);
 }
 
 #[test]
@@ -557,12 +875,12 @@ fn any_order_of_intakes_around_an_off() {
 
 #[test]
 fn any_order_of_what_is_known_of_a_customer() {
-    plays(&[Hold, Notes, Customer, Contact, Secret], 1..13);
+    plays(&[Hold, Notes, Customer, Contact, Contact, Secret], 1..25);
 }
 
 #[test]
 fn any_order_of_secrets_and_the_end_of_a_bot() {
-    plays(&[SecondBot, EndSecondBot, Secret, Contact], 1..9);
+    plays(&[SecondBot, SecondContact, SecondContact, EndSecondBot, Secret, Contact], 1..17);
 }
 
 #[test]
