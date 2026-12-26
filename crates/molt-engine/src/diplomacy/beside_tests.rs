@@ -741,7 +741,9 @@ fn a_partner_gets_four_times_the_bytes_a_day() {
         a.pass(600);
         a.take_aside(&whole);
     }
-    assert!(bytes(&a) <= most * 3 / 2, "{} of {most}", bytes(&a));
+    // and the message goes out again after a day, asked for or not
+    let again = 3 * 44_100;
+    assert!(bytes(&a) <= most * 3 / 2 + again, "{} of {most}", bytes(&a));
 }
 
 /// The newest word counts though it says the same as the one before.

@@ -29,6 +29,9 @@ const SPOILED_MAX: u32 = 3;
 /// A fetch taken off lets go of its file a moment later.
 const RESUMES: u32 = 10;
 
+/// A file's place, its first missing piece and the next one that is here.
+pub(crate) type Lacking = (u8, u32, u32);
+
 #[derive(Default)]
 struct Seen {
     here: BTreeSet<u32>,
@@ -213,7 +216,7 @@ impl FileBook {
 
     /// What is known to be missing of the files of `root` that come over a
     /// mailbox, by their place, and how many pieces are here. `None`: nothing.
-    pub(crate) fn mail_lacks(&self, root: &Hash) -> Option<(Vec<(u8, u32, u32)>, usize)> {
+    pub(crate) fn mail_lacks(&self, root: &Hash) -> Option<(Vec<Lacking>, usize)> {
         let (mut out, mut held) = (Vec::new(), 0);
         for (place, w) in (0u8..=u8::MAX).map_while(|n| Some((n, self.placed(root, n)?))) {
             let count = Manifest::piece_count_for(w.id.size);

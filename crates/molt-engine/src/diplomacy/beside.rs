@@ -95,6 +95,8 @@ enum Step {
     Keeping(u64, oneshot::Receiver<std::io::Result<()>>),
 }
 
+type Due = (Hash, Option<Vec<Range>>);
+
 /// This traffic's place in the engine.
 #[derive(Default)]
 pub(super) struct Beside {
@@ -106,7 +108,7 @@ pub(super) struct Beside {
     /// Pieces under way: one message per partner.
     loads: BTreeMap<String, (Hash, Attempting)>,
     /// Messages whose pieces go out next, by partner; `None`: all of them.
-    due: BTreeMap<String, Vec<(Hash, Option<Vec<Range>>)>>,
+    due: BTreeMap<String, Vec<Due>>,
     images: BTreeMap<String, Image>,
     /// The newest word of a partner about a card that is not here yet.
     words: BTreeMap<String, (u32, u32, Vec<String>)>,
