@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The bots' rows, without a window.
+
+use molt_core::consulate::bots::{BotState, CustomerLimits, Machine};
+use molt_core::consulate::desk::InviteView;
+use molt_core::consulate::KeysView;
+
+use super::customers::{bots, BOT};
+use crate::bots::{BotsUi, Views};
+
+pub(super) const KEY: &str = "5e1f00000000000a";
+pub(super) const INVITE: &str = "0c0c0c0c0c0c0c0c";
+
+pub(super) fn keys() -> KeysView {
+    let limits = serde_json::json!({ "open": 5, "bytes": 65_536, "per_min": 5, "per_hour": 20, "polls_per_min": 60 });
+    let mut large = limits.clone();
+    large["bytes"] = 5_000_000.into();
+    let none = serde_json::json!({ "open": null, "bytes": null, "per_min": null, "per_hour": null, "polls_per_min": null });
+    serde_json::from_value(serde_json::json!({
+        "mode": { "rev": 1, "value": "on", "off_rev": 0 },
+        "settings": { "rev": 1, "limits": limits, "retention_secs": 86_400 },
+        "keys": [{ "key": KEY, "desc": "Bot bridge", "rev": 1, "gen": 1, "limits": none, "effective": large, "stopped": false, "to_reveal": false }],
+        "revoked": [],
+    }))
+    .expect("keys")
+}
+
+/// Two bots: the first has a bridge and an invitation, the second neither.
+pub(super) fn views() -> Views {
+    let mut v = bots(&["Desk", "Shop"]);
+    v.bots[0].machine = Some(Machine { key: KEY.into(), pk: "0a".repeat(32) });
+    v.bots[1].has_secret = false;
+    v.invites = vec![InviteView { invite: INVITE.into(), bot: BOT.into(), until: 5, second_vote: true, limits: CustomerLimits::default(), to_reveal: true }];
+    Views { bots: Some(v), keys: Some(keys()) }
+}
+
+/// A bot says what runs it, how large a message may be now and what is missing
+/// here.
+#[test]
+fn a_bot_says_what_it_can_take() {
+    let mut st = BotsUi { asked: 1, ..BotsUi::default() };
+    assert!(st.land(1, views()) && !st.land(1, views()));
+    let rows = st.rows();
+    assert_eq!((rows[0].state.as_str(), rows[0].files.as_str(), rows[0].lacks.as_str()), ("Running", "A message with its files: up to 5.0 MB", ""));
+    assert!(rows[0].bridge.starts_with("5e1f · Bot bridge · "), "{}", rows[0].bridge);
+    assert_eq!((rows[0].invites.len(), rows[0].invites[0].to_reveal), (1, true));
+    assert_eq!((rows[1].state.as_str(), rows[1].files.as_str()), ("No bridge yet", "A message with its files: up to 65.5 kB"));
+    assert!(!rows[1].lacks.is_empty() && rows[1].invites.is_empty());
+    if let Some(b) = st.bots.as_mut() {
+        b.bots[1].state = BotState::Ended;
+    }
+    let ended = &st.rows()[1];
+    assert_eq!((ended.phase, ended.files.as_str(), ended.lacks.as_str()), (2, "", ""));
+    st.land(2, Views::default());
+    assert!(st.failed && st.rows().len() == 2, "what was read stays");
+}
+
+/// Whatever an agent can do with bots and customers the window can, and it
+/// does nothing an agent cannot.
+#[test]
+fn the_window_has_every_bot_command() {
+    let commands = |src: &str| {
+        let names = src.split("Command::").skip(1).filter_map(|s| s.split(|c: char| !c.is_alphanumeric()).next());
+        names.filter(|n| ["ConsulateBot", "ConsulateInvite", "ConsulateCustomer", "ConsulateHold", "ConsulateNote", "ConsulateReply"].iter().any(|p| n.starts_with(p)))
+            .map(str::to_string)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let mcp = commands(include_str!("../../../molt-mcp/src/bots.rs"));
+    let window = commands(concat!(include_str!("../actions/bots.rs"), include_str!("../actions/customers.rs")));
+    assert!(mcp.len() >= 11, "{mcp:?}");
+    assert_eq!(mcp, window);
+}

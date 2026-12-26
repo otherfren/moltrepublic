@@ -277,10 +277,57 @@ fn a_missing_file_shuts_the_talk_on_a_file() {
     let later = t.sends(&b, &key, 2, &file("m.txt", b"other"), b"other");
     ok(&mut t);
     assert!(!shut(&mut t, &later));
+    // what has its word is in no doubt
+    go_through(&mut t);
+    assert!(!shut(&mut t, &id));
+}
+
+/// Before the files were gone through already; and one that turns out to be no
+/// text was never rejected.
+#[test]
+fn a_file_in_doubt_shuts_the_talk_until_it_is_looked_at() {
+    let (mut t, b, key) = Town::filed(Town::checked());
+    let data = [0xff_u8, 0xfe, 0x00];
+    let id = t.sends(&b, &key, 1, &file("n.txt", &data), &data);
+    let shut = |t: &mut Town| !t.w.st("a").quotes_passed(&id);
+    let text_passes = |t: &mut Town| {
+        let i = t.w.next("a").expect("the message");
+        t.w.submit_word("a", &i, CheckResult::Ok).expect("taken");
+    };
+    text_passes(&mut t);
+    assert!(!shut(&mut t));
+    t.w.st("a").check.file.edit(|k| k.lost_any = true);
+    assert!(shut(&mut t), "nobody knows yet");
+    note_lost(&mut t);
+    text_passes(&mut t);
+    assert!(shut(&mut t), "it may have been rejected");
+    t.live(1);
+    assert!(t.w.next("a").is_none(), "no checker reads it");
+    assert!(!shut(&mut t));
+}
+
+/// No checker ever read it, so none rejected it.
+#[test]
+fn a_missing_file_leaves_the_talk_on_a_picture_open() {
+    let (mut t, b, key) = Town::filed(Town::checked());
+    let f = ExtFile { mime: x("image/png"), ..file("n.png", b"a picture") };
+    let id = t.sends(&b, &key, 1, &f, b"a picture");
+    t.w.st("a").check_settle(true);
+    t.w.st("a").note_held(Book::Bots);
+    let name = molt_core::check::file_text_id(Book::Bots, &f.sha256);
+    assert!(!t.w.st("a").check.file.kept.customer_texts.contains_key(&name), "only what a member sends on is noted");
+    note_lost(&mut t);
+    assert!(!t.w.st("a").quotes_passed(&id), "its text waits");
+    t.judge_one(CheckResult::Ok);
+    assert!(t.w.st("a").quotes_passed(&id));
 }
 
 fn note_lost(t: &mut Town) {
     t.w.st("a").check_adopt(Ok(None));
+    go_through(t);
+}
+
+fn go_through(t: &mut Town) {
     t.w.st("a").check.file.edit(|k| k.lost_any = true);
     t.live(3);
     t.w.check_beat("a");

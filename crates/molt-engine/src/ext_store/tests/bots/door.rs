@@ -862,6 +862,32 @@ fn a_part_waits_for_more_than_half_of_the_seats() {
     assert_eq!(b.report_told(t.st("a"), &id, at, accepted(2)), Ok(ReportTold { result: ReportResult::Stored, stop: Some(Stop::Ended) }));
 }
 
+/// The longest waiting is told first, and nothing before the store was
+/// compared: others may know of it.
+#[test]
+fn the_longest_waiting_is_first() {
+    let (mut t, b) = Town::served();
+    t.admit(2);
+    t.live(2);
+    let ids = [t.decided(1, "one", &[]), t.decided(2, "two", &[])];
+    t.gate();
+    t.up("a");
+    for (i, later) in [(0, 5), (1, 0)] {
+        let at = t.w.now - 10 + later;
+        assert_eq!(b.report_told(t.st("a"), &ids[i], at, begun(1)), Ok(ReportTold { result: ReportResult::Stored, stop: ONE }));
+    }
+    t.live(2);
+    let told = |t: &mut Town| t.st("a").bots_waiting_for_seats().into_iter().map(|w| w.version).collect::<Vec<_>>();
+    assert_eq!(told(&mut t), [ids[1].clone(), ids[0].clone()]);
+    let o = t.open("a");
+    let was = (o.shelf.meta.synced, o.met);
+    (o.shelf.meta.synced, o.met) = (false, false);
+    assert!(told(&mut t).is_empty());
+    let o = t.open("a");
+    (o.shelf.meta.synced, o.met) = was;
+    assert_eq!(told(&mut t).len(), 2);
+}
+
 /// Bridge and door are lost right after the beginning. Without a majority
 /// nothing had left, and a new machine sends all of it; with one, the part
 /// is in doubt.
@@ -1375,6 +1401,29 @@ fn a_begun_reply_is_ended_under_a_lasting_stop() {
         assert_eq!(b.report_told(t.st("a"), &id, now, end), told(Stop::Ended));
         assert_eq!(view(&b, &mut t, &id).state, is);
         assert!(b.actions(t.st("a")).is_empty());
+    }
+}
+
+/// An end of the present machine needs no other seat: also while its beginning
+/// still waits for them.
+#[test]
+fn a_reply_that_waits_for_seats_can_be_ended() {
+    for sent in [false, true] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        t.up("a");
+        let now = t.w.now;
+        let told = |stop| Ok(ReportTold { result: ReportResult::Stored, stop });
+        assert_eq!(b.report_told(t.st("a"), &id, now, begun(2)), told(ONE));
+        if sent {
+            assert_eq!(b.report_told(t.st("a"), &id, now, accepted(0)), told(ONE));
+        }
+        assert_eq!(b.report_told(t.st("a"), &id, now, Step::Cancelled), told(Some(Stop::Ended)));
+        assert!(b.actions(t.st("a")).is_empty());
+        t.up("abc");
+        t.live(200);
+        assert_eq!(view(&b, &mut t, &id).state, DeliveryState::Cancelled, "at every seat");
     }
 }
 

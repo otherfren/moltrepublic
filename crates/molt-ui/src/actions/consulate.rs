@@ -309,7 +309,7 @@ fn replaced<T: 'static, K: PartialEq>(old: &ModelRc<T>, new: &[T], id: impl Fn(&
 }
 
 /// Whether votes that were on screen gave way to others.
-fn put_cards(old: &ModelRc<ProposalRow>, cards: &[ProposalRowData], set: impl FnOnce(ModelRc<ProposalRow>)) -> bool {
+pub(crate) fn put_cards(old: &ModelRc<ProposalRow>, cards: &[ProposalRowData], set: impl FnOnce(ModelRc<ProposalRow>)) -> bool {
     let cards: Vec<_> = cards.iter().map(to_proposal_row).collect();
     if !replaced(old, &cards, |c| c.id) {
         sync_model(old, cards, proposal_row_eq, set);
@@ -347,7 +347,7 @@ fn render_compare(g: &Consulate<'_>, st: &mut ConsulateUi) {
     sync_rows(&g.get_cmp_json(), lines(&c.json), |m| g.set_cmp_json(m));
 }
 
-fn rest_votes(ui: &AppWindow) {
+pub(crate) fn rest_votes(ui: &AppWindow) {
     thread_local!(static REST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     let this = REST.get().wrapping_add(1);
     REST.set(this);
@@ -544,7 +544,7 @@ fn jump_back(ui: &AppWindow) {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -722,7 +722,8 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
 }
 
 /// Open the chat on `channel`; it offers the way back.
-fn go_chat(ui: &AppWindow, channel: &str, label: Option<String>) {
+pub(crate) fn go_chat(ui: &AppWindow, channel: &str, label: Option<String>) {
+    super::customers::with(|st| st.talking = false);
     ui.global::<Consulate>().set_channel(channel.into());
     ui.invoke_select_view("chat".into(), "today".into());
     ui.invoke_select_channel(channel.into());
@@ -734,7 +735,8 @@ fn go_chat(ui: &AppWindow, channel: &str, label: Option<String>) {
 /// Back to the list as it was left.
 pub(crate) fn back(ui: &AppWindow) {
     ui.global::<Consulate>().set_channel("".into());
-    ui.invoke_select_view("consulate".into(), "requests".into());
+    let view = if super::customers::with(|st| std::mem::take(&mut st.talking)) { "customers" } else { "requests" };
+    ui.invoke_select_view("consulate".into(), view.into());
 }
 
 fn close_compose(g: &Consulate<'_>) {
@@ -1119,6 +1121,9 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_open_card(move |id| {
         if let Some(ui) = weak.upgrade() {
+            if super::customers::open_card(&ui, &id) {
+                return;
+            }
             select(&ui, &id);
             ui.invoke_select_view("consulate".into(), "requests".into());
         }

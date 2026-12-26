@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The bots and their invitations on screen (`docs/17_bots_and_customers.md`):
+//! from the engine's views to the rows. Pure; the window wiring is
+//! `actions/bots.rs`.
+
+use molt_core::consulate::bots::BotState;
+use molt_core::consulate::desk::{BotView, BotsView, InviteView};
+use molt_core::consulate::{KeyText, KeyView, KeysView};
+
+use crate::consulate::{key_label_of, one_line, short};
+use crate::customers::{fill, size};
+use crate::dialog::Dialogs;
+use crate::i18n::Lexicon;
+use crate::labels::stamp_label;
+
+/// The messengers the dialog offers, by their words and their names.
+pub(crate) const PROVIDERS: [(&str, &str); 3] = [("telegram", "Telegram"), ("teams", "Microsoft Teams"), ("email", "E-Mail")];
+
+/// A shown-once code, kept until the member closed its dialog.
+pub(crate) struct Code {
+    pub(crate) workspace: String,
+    /// The bot's name.
+    pub(crate) bot: String,
+    /// Its messenger opens a link with the code.
+    pub(crate) telegram: bool,
+    pub(crate) code: KeyText,
+}
+
+/// The answer to one refresh; `None`: the read failed.
+#[derive(Default)]
+pub(crate) struct Views {
+    pub(crate) bots: Option<BotsView>,
+    pub(crate) keys: Option<KeysView>,
+}
+
+/// The pane's state between pushes.
+#[derive(Default)]
+pub(crate) struct BotsUi {
+    pub(crate) workspace: String,
+    pub(crate) lang: i32,
+    pub(crate) bots: Option<BotsView>,
+    pub(crate) keys: Option<KeysView>,
+    pub(crate) failed: bool,
+    pub(crate) asked: u64,
+    pub(crate) landed: u64,
+    pub(crate) dialogs: Dialogs,
+    /// The bot or the invitation the open dialog is about.
+    pub(crate) about: String,
+    /// The keys the open dialog offers.
+    pub(crate) key_ids: Vec<String>,
+    pub(crate) codes: Vec<Code>,
+    /// An invitation whose code is on its way.
+    pub(crate) revealing: Option<String>,
+}
+
+/// An open invitation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Invite {
+    pub(crate) id: String,
+    pub(crate) line: String,
+    pub(crate) to_reveal: bool,
+}
+
+/// A bot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// Its messenger, the account there and how many customers it has.
+    pub(crate) under: String,
+    pub(crate) state: String,
+    pub(crate) tone: i32,
+    /// 0 on, 1 paused, 2 ended.
+    pub(crate) phase: i32,
+    pub(crate) bridge: String,
+    /// How large a message with its files may be now.
+    pub(crate) files: String,
+    /// What this seat lacks.
+    pub(crate) lacks: String,
+    pub(crate) invites: Vec<Invite>,
+}
+
+/// A messenger's name; one the dialog does not offer is called by its word.
+fn provider_name(word: &str) -> &str {
+    PROVIDERS.iter().find(|p| p.0 == word).map_or(word, |p| p.1)
+}
+
+fn state_word(l: &Lexicon, b: &BotView) -> (String, i32, i32) {
+    match b.state {
+        BotState::Ended => (l.bc_ended.into(), 0, 2),
+        BotState::Paused => (l.bo_paused.into(), 1, 1),
+        BotState::On if b.rests => (l.bo_rests.into(), 1, 0),
+        BotState::On if b.machine.is_none() => (l.bo_no_bridge.into(), 1, 0),
+        BotState::On => (l.bo_on.into(), 3, 0),
+    }
+}
+
+fn invite(l: &Lexicon, i: &InviteView) -> Invite {
+    let mut line = vec![short(&i.invite), fill(l.bo_n_until, &stamp_label(i.until))];
+    if i.second_vote {
+        line.push(l.bo_second_short.into());
+    }
+    Invite { id: i.invite.clone(), line: line.join(" · "), to_reveal: i.to_reveal }
+}
+
+impl BotsUi {
+    pub(crate) fn lex(&self) -> Lexicon {
+        Lexicon::of(self.lang)
+    }
+
+    /// Another republic: nothing of the one before stays but its codes, which
+    /// wait until it is open again.
+    pub(crate) fn enter(&mut self, workspace: &str) -> bool {
+        if self.workspace == workspace {
+            return false;
+        }
+        let codes = std::mem::take(&mut self.codes);
+        *self = Self { workspace: workspace.to_string(), lang: self.lang, asked: self.asked, landed: self.asked, codes, ..Self::default() };
+        true
+    }
+
+    /// Takes the answer to question `n`; an older one than the last is late.
+    pub(crate) fn land(&mut self, n: u64, v: Views) -> bool {
+        if n <= self.landed {
+            return false;
+        }
+        self.landed = n;
+        self.failed = v.bots.is_none();
+        self.bots = v.bots.or(self.bots.take());
+        self.keys = v.keys.or(self.keys.take());
+        true
+    }
+
+    pub(crate) fn bot(&self, id: &str) -> Option<&BotView> {
+        self.bots.iter().flat_map(|v| &v.bots).find(|b| b.bot == id)
+    }
+
+    fn key(&self, id: &str) -> Option<&KeyView> {
+        self.keys.iter().flat_map(|v| &v.keys).find(|k| k.key == id)
+    }
+
+    /// The keys a bridge can use: their names, and their ids.
+    pub(crate) fn key_choice(&self) -> (Vec<String>, Vec<String>) {
+        self.keys.iter().flat_map(|v| &v.keys).filter(|k| !k.stopped).map(|k| (key_label_of(k), k.key.clone())).unzip()
+    }
+
+    /// The code to show: of this republic, the oldest.
+    pub(crate) fn code(&self) -> Option<&Code> {
+        self.codes.iter().find(|c| c.workspace == self.workspace)
+    }
+
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        let l = self.lex();
+        let Some(v) = &self.bots else { return Vec::new() };
+        let row = |b: &BotView| {
+            let (state, tone, phase) = state_word(&l, b);
+            let ended = phase == 2;
+            let key = b.machine.as_ref().map(|m| self.key(&m.key).map_or_else(|| short(&m.key), key_label_of));
+            let bridge = match (key, &b.machine) {
+                (Some(key), Some(m)) if !ended => format!("{key} · {}", short(&m.pk)),
+                _ => String::new(),
+            };
+            let of_key = b.machine.as_ref().and_then(|m| self.key(&m.key)).map(|k| k.effective.bytes);
+            let bytes = of_key.or_else(|| self.keys.as_ref().map(|k| k.settings.limits.bytes));
+            let customers = fill(l.bo_customers, &b.customers.to_string());
+            Row {
+                id: b.bot.clone(),
+                name: one_line(&b.name),
+                under: format!("{} · {} · {customers}", provider_name(&b.provider), one_line(&b.account)),
+                state,
+                tone,
+                phase,
+                bridge,
+                files: bytes.filter(|_| !ended).map(|n| fill(l.bo_files, &size(n.into()))).unwrap_or_default(),
+                lacks: if b.has_secret || ended { String::new() } else { l.bo_no_secret.into() },
+                invites: v.invites.iter().filter(|i| i.bot == b.bot).map(|i| invite(&l, i)).collect(),
+            }
+        };
+        v.bots.iter().map(row).collect()
+    }
+}

@@ -448,10 +448,12 @@ the co-equality test.
 
 | | |
 |---|---|
-| Bots | machine, state, last contact; propose bot, machine, pause, end; the invitation link shown once |
-| Customers | search, load, open events, last message, description; hold, block, end, back in; history |
-| Requests | as today, plus the customer; one reply may close several events of one customer; later arrivals are never included |
-| Delivery | decided, released, begun, accepted per part, uncertain, with reason |
+| Bots | machine, state, how large a message with files may be now; propose bot, machine, name, pause, end; the invitation code shown once |
+| Customers | search, open messages, last message; notes, hold, block, end, back in, limits; the conversation. One reply closes the messages ticked, later arrivals never |
+| Requests | as today. A customer's message is no row there; "For me" leads to the customers with open messages |
+| Delivery | decided, released, begun, accepted per part, uncertain, with reason. By email "handed to the mail server", never "delivered" |
+
+**Open:** a bot's last contact in the list, replies with files from the window.
 
 Names, usernames and edits are outside text: withheld until the check passed.
 
@@ -464,6 +466,10 @@ is all there is. So the first mail to a new address holds nothing private; it sa
 before the `@`, a domain in another script as `xn--..`), so nothing that looks alike hides in a card. A first line `Subject: ` of a voted text may be
 the subject; that is the bridge's work. `done` of an email bot means handed to the mail server, never delivered.
 
+**The window** (`molt-ui/src/{bots,customers}.rs`, `molt-ui-window/ui/{bots,customers}.slint`): two views of the Consulate, there once the
+feature is voted in. A test compares their commands with the MCP tools. The dialog for a bridge's API key suggests 5 MB for a message with its
+files; the default stays 64 KiB.
+
 ### As built (`engine/consulate/bots.rs`, `engine/ext_store/bots/{desk,lists,view}.rs`, tools in `molt-mcp/src/bots.rs`)
 
 | Command | |
@@ -475,7 +481,7 @@ the subject; that is the bridge's work. `done` of an email bot means handed to t
 | `consulate_customers_add {bot, addresses}` | vote on 1 to 64 mail contacts of an `email` bot |
 | `consulate_invite_reveal {invitation}` | the code, once, on the proposer's seat after the vote |
 | `consulate_invite_end {invitation}` | vote |
-| `consulate_customers {bot?, after?, search?}`, `consulate_customer {customer}` | the list; one with notes, messages, replies and delivery |
+| `consulate_customers {bot?, after?, search?}`, `consulate_customer {customer}` | the list, with the number of all messages that wait; one, by their id or that of a message, with notes, messages, replies and delivery |
 | `consulate_note {customer, text}` | at once; empty removes this member's note |
 | `consulate_customer_set {customer, state?, limits?}` | vote: block, back in, end, limits |
 | `consulate_hold {customer, secs}` | at once; 0 ends it |

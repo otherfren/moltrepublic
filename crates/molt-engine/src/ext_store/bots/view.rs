@@ -19,6 +19,7 @@ use molt_core::ext_store::ExtText;
 use molt_core::{MoltError, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
 
+use crate::consulate::thread::half_of;
 use crate::ext_store::shelf::RootLife;
 
 use super::ground::{Facts, Fate};
@@ -148,6 +149,7 @@ impl State {
         let (o, f) = self.bots_desk()?;
         let load = Self::bots_load(o);
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| bot.map_or(true, |b| c.bot == b) && after.map_or(true, |a| id.as_str() > a));
+        let open = f.g.customers.keys().filter_map(|id| load.get(id)).map(|l| l.0).sum();
         let needle = search.trim().to_lowercase();
         let lists = self.bots_all_lists(o, &f);
         let theirs = theirs.map(|(_, (_, c))| self.customer_item(o, &f, c, &load, &lists)).filter(|r| needle.is_empty() || self.customer_found(o, r, &needle));
@@ -155,7 +157,7 @@ impl State {
         let more = rows.len() > PAGE;
         rows.truncate(PAGE);
         let next = rows.last().filter(|_| more).map(|r| r.customer.clone());
-        Ok(Reply::ConsulateCustomers(Box::new(CustomersView { synced: o.shelf.meta.synced, rows, next })))
+        Ok(Reply::ConsulateCustomers(Box::new(CustomersView { synced: o.shelf.meta.synced, open, rows, next })))
     }
 
     /// What this caller is not shown is not searched either.
@@ -203,6 +205,8 @@ impl State {
     pub(crate) fn cmd_consulate_customer(&self, customer: &str) -> Result<Reply, MoltError> {
         let (o, f) = self.bots_desk()?;
         let unknown = MoltError::Consulate(ConsulateRefusal::Void(VoidReason::UnknownCustomer));
+        let of_event = customer.get(..32).and_then(half_of).and_then(|h| self.event_under(&h)).filter(|(id, _)| hex::encode(id) == customer);
+        let customer = of_event.map_or(customer, |(_, e)| e.group.as_str());
         let (_, c) = f.g.customers.get(customer).ok_or(unknown)?;
         let (mut events, mut replies) = (Vec::new(), Vec::new());
         for (id, e) in o.shelf.roots().filter(|(_, e)| e.group == customer && e.life.aside.is_none()) {

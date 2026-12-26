@@ -26,6 +26,10 @@ mod chat_scroll;
 #[cfg(feature = "live-preview")]
 mod consulate;
 #[cfg(feature = "live-preview")]
+mod bots;
+#[cfg(feature = "live-preview")]
+mod customers;
+#[cfg(feature = "live-preview")]
 mod consulate_check;
 mod consulate_door;
 mod diplomacy;

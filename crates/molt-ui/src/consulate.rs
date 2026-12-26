@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::check::CheckState;
+use molt_core::consulate::bots::{BotState, CustomerLimits, CustomerState};
 use molt_core::consulate::client::{ExternalAnswer, ExternalStatus};
 use molt_core::consulate::view::{
     CardView, Direction, ItemRow, ItemState, ItemView, ListQuery, ListView, Pick, SortBy, Tile, VersionView, PAGE_DEFAULT,
@@ -255,6 +256,11 @@ fn key_short(key: &str) -> &str {
     key.get(..4).unwrap_or(key)
 }
 
+/// `ab12 · shop`.
+pub(crate) fn key_label_of(k: &KeyView) -> String {
+    format!("{} · {}", key_short(&k.key), key_name(k))
+}
+
 /// The chat channel of a request's or message's thread.
 pub(crate) fn thread_key(id: &str) -> String {
     format!("topic:{}", molt_core::board_view::request_topic(id))
@@ -466,6 +472,11 @@ fn own_limits(l: &Lexicon, v: &KeyLimits) -> String {
         .filter_map(|(name, n)| n.map(|n| format!("{name} {n}")))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// The same of a customer's.
+fn customer_limits(l: &Lexicon, v: &CustomerLimits) -> String {
+    own_limits(l, &KeyLimits { open: v.open, bytes: v.bytes, per_min: v.per_min, per_hour: v.per_hour, polls_per_min: None })
 }
 
 pub(crate) fn key_name(k: &KeyView) -> String {
@@ -934,6 +945,8 @@ pub(crate) fn root_of(v: &Value) -> Option<String> {
         ConsulateOp::Approach(x) | ConsulateOp::Answer(x) => Some(x.request),
         ConsulateOp::Discard(x) => Some(x.request),
         ConsulateOp::Message(x) => Some(x.id),
+        ConsulateOp::CustomerSet(x) => Some(x.customer),
+        ConsulateOp::Reply(x) => Some(x.customer),
         _ => None,
     }
 }
@@ -958,7 +971,29 @@ pub(crate) fn op_title(lang: i32, v: &Value) -> Option<String> {
         ConsulateOp::Answer(x) => fill(l.cs_t_answer, &short(&x.request)),
         ConsulateOp::Discard(x) => fill(l.cs_t_discard, &short(&x.request)),
         ConsulateOp::Message(x) => fill(l.cs_t_message, &short(&x.id)),
-        _ => return None,
+        ConsulateOp::BotSet(b) => {
+            let head = match b.state {
+                BotState::Ended => l.bo_t_end,
+                BotState::Paused => l.bo_t_pause,
+                BotState::On if b.rev == 1 => l.bo_t_new,
+                BotState::On => l.bo_t_change,
+            };
+            fill(head, &one_line(&b.name))
+        }
+        ConsulateOp::InviteSet(_) => l.bo_t_invite.to_string(),
+        ConsulateOp::InviteEnd(x) => fill(l.bo_t_invite_end, &short(&x.invite)),
+        ConsulateOp::CustomerSet(c) => {
+            let head = match c.state {
+                CustomerState::Blocked => l.bo_t_block,
+                CustomerState::Ended => l.bo_t_leave,
+                CustomerState::Active if c.rev == 1 => l.bo_t_admit,
+                CustomerState::Active => l.bo_t_customer,
+            };
+            fill(head, &short(&c.customer))
+        }
+        ConsulateOp::ImportSet(i) => fill(l.bo_t_import, &i.count.to_string()),
+        ConsulateOp::ImportAdmit(i) => fill(l.bo_t_import, &i.customers.len().to_string()),
+        ConsulateOp::Reply(x) => fill(l.bo_t_reply, &short(&x.customer)),
     })
 }
 
@@ -980,6 +1015,33 @@ pub(crate) fn op_notes(lang: i32, v: &Value, applied: &[Value]) -> (String, bool
             (lines.join("\n"), false)
         }
         Ok(ConsulateOp::KeyRevoke(_)) => (l.cs_revoke.to_string(), true),
+        Ok(ConsulateOp::BotSet(b)) => {
+            let mut lines = vec![format!("{} · {}", b.provider, one_line(&b.account))];
+            lines.extend(b.machine.as_ref().map(|m| fill(l.bo_n_machine, &format!("{} · {}", key_short(&m.key), short(&m.pk)))));
+            (lines.join("\n"), b.state == BotState::Ended)
+        }
+        Ok(ConsulateOp::InviteSet(i)) => {
+            let own = customer_limits(&l, &i.limits);
+            let mut lines = vec![fill(l.bo_n_until, &crate::labels::stamp_label(i.until)), if own.is_empty() { l.cs_dao_default.to_string() } else { own }];
+            if i.second_vote {
+                lines.push(l.bo_n_second.to_string());
+            }
+            (lines.join("\n"), false)
+        }
+        Ok(ConsulateOp::CustomerSet(c)) => {
+            let before = applied.iter().rev().filter_map(|p| check(p).ok()).find_map(|op| match op {
+                ConsulateOp::CustomerSet(b) if b.customer == c.customer => Some(b.state),
+                _ => None,
+            });
+            let own = customer_limits(&l, &c.limits);
+            match c.state {
+                CustomerState::Blocked => (l.bc_block_body.to_string(), true),
+                CustomerState::Ended => (l.bc_end_body.to_string(), true),
+                CustomerState::Active if before == Some(CustomerState::Blocked) => (l.bc_back.to_string(), false),
+                CustomerState::Active if own.is_empty() => (l.cs_dao_default.to_string(), false),
+                CustomerState::Active => (own, false),
+            }
+        }
         Ok(ConsulateOp::Settings(s)) => {
             (format!("{} · {}", limits_line(&l, &s.limits), fill(l.cs_keep_line, &(s.retention_secs / 3600).to_string())), false)
         }

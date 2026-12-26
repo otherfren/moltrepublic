@@ -4,7 +4,7 @@
 // messages, and the API keys. What a client wrote is plain text here, marked
 // as from outside, never markup or a link.
 
-import { Theme, Strings, Consulate, ConsulateRow, ConsulateKeyRow, ConsulateVersionRow, ConsulateLine } from "theme.slint";
+import { Theme, Strings, Consulate, Customers, ConsulateRow, ConsulateKeyRow, ConsulateVersionRow, ConsulateLine } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, SortHeader, HiddenNote } from "parts.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
@@ -866,6 +866,13 @@ component RequestsView inherits VerticalLayout {
         TaskTile { task: 1; count: Consulate.owed; label: Strings.cs-my-vote; }
         TaskTile { task: 2; count: Consulate.to-check; label: Strings.cs-to-check; }
         TaskTile { task: 3; count: Consulate.unanswered; label: Strings.cs-unanswered; }
+    }
+    if Consulate.desk == 1 && Customers.open > 0: HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: Customers.open-line;
+            clicked => { Customers.go(); }
+        }
     }
     HorizontalLayout {
         spacing: 8px;

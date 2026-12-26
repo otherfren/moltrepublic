@@ -426,6 +426,8 @@ fn every_pane_title_icon_has_its_image() {
     for pane in [
         include_str!("../../../../molt-ui-window/ui/surfaces.slint"),
         include_str!("../../../../molt-ui-window/ui/consulate.slint"),
+        include_str!("../../../../molt-ui-window/ui/customers.slint"),
+        include_str!("../../../../molt-ui-window/ui/bots.slint"),
         include_str!("../../../../molt-ui-window/ui/diplomacy.slint"),
     ] {
         for head in pane.split("PaneHeader {").skip(1) {
@@ -606,7 +608,11 @@ fn every_button_that_acts_on_an_id_names_its_target() {
 /// nothing that could change under the focus.
 #[test]
 fn every_button_of_the_two_panes_names_its_target() {
-    const FREE: [&str; 23] = [
+    const FREE: [&str; 27] = [
+        "Bots.new-key()",
+        "Bots.open-form(1, \"\")",
+        "Customers.go()",
+        "Customers.select(\"\")",
         "root.chosen()",
         "Consulate.to-desk(root.desk)",
         "Consulate.write(3)",
@@ -635,7 +641,7 @@ fn every_button_of_the_two_panes_names_its_target() {
     let own = |act: &str| ["1", "7", "9", "10", "11", "12"].iter().any(|n| act == format!("Diplomacy.open-form({n}, \"\")"));
     let (mut bad, mut seen) = (Vec::new(), 0);
     for (file, src) in slint_sources() {
-        if !["consulate.slint", "diplomacy.slint", "communication.slint"].contains(&file.as_str()) {
+        if !["bots.slint", "consulate.slint", "customers.slint", "diplomacy.slint", "communication.slint"].contains(&file.as_str()) {
             continue;
         }
         for (line, head, body) in blocks(&src) {
@@ -739,11 +745,11 @@ fn every_dialog_counts_as_an_open_one() {
     assert!(seen > 50, "the scan finds them: {seen}");
     // the panes' dialogs: what opens one is what keeps the pane quiet
     let mut seen = 0;
-    for (file, src) in slint_sources().iter().filter(|(f, _)| f == "consulate.slint" || f == "diplomacy.slint") {
+    for (file, src) in slint_sources().iter().filter(|(f, _)| ["bots.slint", "consulate.slint", "customers.slint", "diplomacy.slint"].contains(&f.as_str())) {
         for (line, head, _) in blocks(src).iter().filter(|(_, h, _)| h.ends_with("ConfirmModal") || h.ends_with("BusyModal")) {
             seen += 1;
             let cond = head.strip_prefix("if ").and_then(|h| h.rsplit_once(": ")).expect("a condition").0;
-            for part in cond.split([' ', '(', ')']).filter(|w| w.starts_with("Consulate.") || w.starts_with("Diplomacy.")) {
+            for part in cond.split([' ', '(', ')']).filter(|w| w.starts_with("Consulate.") || w.starts_with("Customers.") || w.starts_with("Bots.") || w.starts_with("Diplomacy.")) {
                 assert!(gates.contains(&format!("{part} != ")), "{file}:{line} {part}");
             }
         }
