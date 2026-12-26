@@ -43,7 +43,7 @@ const CHECK_BYTES: u64 = 64 << 20;
 const SWEEP_FILES: usize = 64;
 
 /// Runs `f` off the actor; tests see its result at once.
-pub(super) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+pub(crate) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (say, hear) = oneshot::channel();
     let run = move || drop(say.send(f()));
     if cfg!(test) {
@@ -675,6 +675,15 @@ impl FileBook {
         }
         // what was paid because it was here
         self.retry = true;
+    }
+
+    pub(super) fn root_of(&self, rec: &Hash) -> Option<Hash> {
+        self.recs.get(rec).map(|r| r.root)
+    }
+
+    /// The records that name `id`.
+    pub(super) fn records_of(&self, id: &FileId) -> Vec<Hash> {
+        self.files.get(id).into_iter().flat_map(|f| f.recs.iter().copied()).collect()
     }
 
     fn roots_of(&self, id: &FileId) -> BTreeSet<Hash> {

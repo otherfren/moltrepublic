@@ -450,6 +450,11 @@ impl Rules for Diplomacy {
         st.dip_judge(o, facts, id);
     }
 
+    /// Both listening seats got them: the first in their order does it.
+    fn hands_on(st: &State, o: &Open<Self>, root: &Hash) -> bool {
+        st.dip_hands_on(o, root)
+    }
+
     fn place(st: &State, o: &mut Open<Self>, rec: &DipRecord, now: u64, local: bool) -> Verdict {
         st.dip_place(o, rec, now, local).unwrap_or_else(|v| v)
     }
@@ -640,11 +645,11 @@ impl State {
             DipRecord::Logo(l) => {
                 self.dip_seat_signed(&l.via, &l.signed_bytes(&rid), &l.sig)?;
                 let (c, card) = self.dip_beside(o, &l.peer)?;
-                if card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
+                if card.digest != l.card || card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
                     return Err(Verdict::Wait);
                 }
                 // one of a card before goes, whoever took it in
-                let old = o.shelf.root(&id).and_then(logo).is_some_and(|x| x.file.sha256 != l.file.sha256);
+                let old = o.shelf.root(&id).and_then(logo).is_some_and(|x| x.card != l.card);
                 if old {
                     o.shelf.take_out(&id, &LOGO);
                 }
@@ -655,7 +660,7 @@ impl State {
 
     /// The live contact and its newest card: what is known beside its
     /// statements hangs on both.
-    fn dip_beside(&self, o: &Open<Diplomacy>, peer: &str) -> Result<(Contact, contact::Signed), Verdict> {
+    pub(super) fn dip_beside(&self, o: &Open<Diplomacy>, peer: &str) -> Result<(Contact, contact::Signed), Verdict> {
         let g = self.dip_group();
         let c = g.peer(peer).filter(|p| p.is_live()).ok_or(Verdict::Wait)?.contact().clone();
         let card = contact::card_of(o, &c.pk).ok_or(Verdict::Wait)?;

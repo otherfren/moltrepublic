@@ -85,6 +85,45 @@ fn one_keys_files_do_not_hold_up_anothers() {
     assert_eq!(next, ["b"]);
 }
 
+/// New files of a key take their place in the line; one that failed before is
+/// not put behind each of them.
+#[test]
+fn new_files_do_not_hold_up_one_that_failed() {
+    let first = want(&[0], "");
+    let mut c = Carry::default();
+    let mut tried = 0;
+    for i in 1..=40u8 {
+        let clock = u64::from(i) * RETRY_SECS;
+        let all = [first.clone(), want(&[i], ""), want(&[i + 100], ""), want(&[i, i], "")];
+        for w in c.turn(&all, &Way::default(), clock) {
+            tried += usize::from(w == first);
+            c.started(&w, Way::default(), None, Shared::default(), clock);
+            look(&c.running[&w.id].seen, |s| s.end = Some(if w == first { End::Failed } else { End::Whole }));
+        }
+        c.news(clock);
+    }
+    assert!(tried >= 10, "{tried} of 40");
+}
+
+/// What a fetch found on the disk is known after it ended.
+#[test]
+fn the_pieces_of_an_ended_fetch_stay_known() {
+    let w = want(&[1], "");
+    let mut c = Carry::default();
+    let all = [w.clone()];
+    for end in [Some(End::Failed), None] {
+        c.turn(&all, &Way::default(), 0);
+        c.started(&w, Way::default(), None, Shared::default(), 0);
+        assert_eq!(c.here(&w.id).is_some_and(|h| h.contains(&3)), end.is_none(), "from the one before");
+        look(&c.running[&w.id].seen, |s| (s.here, s.looked, s.end) = ([3, 4].into(), true, end));
+        c.news(1);
+        if end.is_none() {
+            c.leave(&w.id);
+        }
+        assert_eq!(c.here(&w.id), Some([3, 4].into()));
+    }
+}
+
 /// A fetch that stands still ends though no other file waits, and so does one
 /// whose series nobody sends any more or whose relays are others now: each
 /// begins anew.

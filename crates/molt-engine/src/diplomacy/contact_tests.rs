@@ -1086,13 +1086,11 @@ async fn decide(seats: &[WalletHandle], draft: DraftView) {
 
 /// Two DAOs of real engines, over a relay: key, card, link, both votes, and
 /// both confirms, each signed by two seats.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_daos_connect_over_a_relay() {
-    let tmp = tempfile::tempdir().expect("tmp");
+async fn two_daos(root: &std::path::Path, ada: &[&'static str; 3], ben: &[&'static str; 3]) -> (Vec<WalletHandle>, Vec<WalletHandle>) {
     let (relay, url) = common::relay().await;
     std::mem::forget(relay);
-    let (x, y) = (tmp.path().join("a"), tmp.path().join("b"));
-    let (a, b) = tokio::join!(with_key(&x, &url, &ADA, "Ada"), with_key(&y, &url, &BEN, "Ben"));
+    let (x, y) = (root.join("a"), root.join("b"));
+    let (a, b) = tokio::join!(with_key(&x, &url, ada, "Ada"), with_key(&y, &url, ben, "Ben"));
     let Reply::DiplomacyLink { link } = a[2].execute(Command::DiplomacyLinkCreate).await.expect("a link") else { panic!() };
     assert_eq!(super::link_fingerprint(&link), contacts(&a[0]).await.own_fingerprint);
     let Reply::DiplomacyDraft(draft) = b[0].execute(Command::DiplomacyLinkImport { link }).await.expect("a draft") else { panic!() };
@@ -1107,4 +1105,125 @@ async fn two_daos_connect_over_a_relay() {
         all
     })
     .await;
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_daos_connect_over_a_relay() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    two_daos(tmp.path(), &ADA, &BEN).await;
+}
+
+fn whole(st: &mut State) -> usize {
+    st.dip.ext.open.as_ref().map_or(0, |o| crate::ext_store::files::whole_files(o))
+}
+
+fn logo_here(st: &mut State) -> bool {
+    let peer = st.dip_contacts()[0].1.peer.clone();
+    super::beside_tests::shown(st, &peer).is_some()
+}
+
+/// Files of two messages at once, and a logo, from the disk of one seat to
+/// every seat of the other DAO: over the mailbox to those that listen, over
+/// the group to the third.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_and_a_logo_reach_every_seat_of_the_partner() {
+    use base64::Engine as _;
+    use molt_core::ext_store::{sha256_hex, ExtFile, ExtText};
+    use molt_core::Surface;
+    const ADA: [&str; 3] = ["flog-ada", "flog-ann", "flog-ali"];
+    const BEN: [&str; 3] = ["flog-ben", "flog-bea", "flog-bob"];
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (mut a, mut b) = two_daos(tmp.path(), &ADA, &BEN).await;
+    // a piece a second within a DAO
+    for w in a.iter_mut().chain(&mut b) {
+        w.execute(Command::PatchSettings { patch: json!({ "mirror_publish_interval_secs": 1 }) }).await.expect("the pace");
+        let id = common::read_session(w).await.active_workspace.clone();
+        w.execute(Command::CloseWorkspace).await.expect("close");
+        w.execute(Command::OpenWorkspace { id }).await.expect("open");
+    }
+    for s in ADA.iter().chain(&BEN) {
+        on(s, |st| {
+            st.chain.diplomacy_ready_override = Some(true);
+            st.dao.ahead = 400;
+        })
+        .await;
+    }
+    let takes = |st: &mut State| {
+        let (now, c) = (st.presence_now(), st.dip_contacts()[0].1.clone());
+        st.dip.ext.open.as_ref().is_some_and(|o| st.dip_takes_files(o, &c, now))
+    };
+    common::eventually("each knows that the other takes files", 300, || async {
+        let mut all = true;
+        for s in ADA.iter().chain(&BEN) {
+            all &= on(s, takes).await;
+        }
+        all
+    })
+    .await;
+
+    let good = crate::image_fit::tests::noisy(64, 64, image::ImageFormat::Png);
+    let image = json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(&good) });
+    a[0].execute(Command::Propose { surface: Surface::Organization, payload: image }).await.expect("put up");
+    common::approve_op(&a[1], "set_image").await;
+    a[0].execute(Command::DiplomacyProfile { name: "Ada".into(), desc: String::new(), logo: Some(true) }).await.expect("put up");
+    common::approve_op(&a[1], "profile").await;
+
+    // the first takes three enclosures, the second is decided meanwhile
+    let of = |seed: u8, n: usize| -> Vec<u8> { (0..n).map(|i| i.to_le_bytes()[usize::from(i % 3 == 0)] ^ seed).collect() };
+    for (i, bytes) in [of(1, 700_000), of(2, 60_000)].into_iter().enumerate() {
+        on(ADA[0], move |st| {
+            let peer = st.dip_contacts()[0].1.peer.clone();
+            let size = u64::try_from(bytes.len()).expect("fits");
+            let (ticket, blobs) = st.ext_file_begin::<super::Diplomacy>(&peer, true, size).expect("room");
+            let mut w = blobs.stage(size).expect("stage");
+            w.push(&bytes).expect("push");
+            st.ext_file_staged::<super::Diplomacy>(ticket, Some(w.finish().expect("whole"))).expect("in");
+            let f = ExtFile { name: ExtText(format!("{i}")), mime: ExtText("a/b".into()), size, sha256: sha256_hex(&bytes) };
+            st.dip_message_with(peer, Some(ExtText(format!("see {i}"))), None, vec![f], None).map(drop).expect("put up");
+        })
+        .await;
+    }
+    common::eventually("the files at the second voice", 120, || async { on(ADA[1], whole).await >= 2 }).await;
+    common::approve_op(&a[1], "message").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    common::approve_op(&a[1], "message").await;
+
+    // sooner than anybody asks the partner for what stays away
+    common::eventually("both files and the logo at every seat of the partner", 420, || async {
+        let mut all = true;
+        for s in &BEN {
+            all &= on(s, |st| whole(st) >= 3 && logo_here(st)).await;
+        }
+        all
+    })
+    .await;
+    common::eventually("both receipts", 300, || async {
+        let rows = on(ADA[2], |st| match st.cmd_diplomacy_list(&super::message_tests::listing(molt_core::diplomacy::Folder::Outbox)) {
+            Ok(Reply::DiplomacyList(v)) => v.rows,
+            other => panic!("{other:?}"),
+        })
+        .await;
+        rows.len() == 2 && rows.iter().all(|r| r.state == molt_core::diplomacy::MessageState::Delivered)
+    })
+    .await;
+
+    // one that does not listen, started again
+    let mut quiet = None;
+    for (i, s) in BEN.iter().enumerate() {
+        let listens = on(s, |st| {
+            let (now, c) = (st.presence_now(), st.dip_contacts()[0].1.clone());
+            let o = st.dip.ext.open.as_ref().expect("open");
+            st.dip_mailboxes(o, now).get(&c.peer).is_some_and(|m| st.dip_listens(&c.peer, &m.relays, now))
+        });
+        if !listens.await {
+            quiet = Some(i);
+        }
+    }
+    let i = quiet.expect("two of three listen");
+    let id = common::read_session(&b[i]).await.active_workspace.clone();
+    b[i].execute(Command::CloseWorkspace).await.expect("close");
+    b[i].execute(Command::OpenWorkspace { id }).await.expect("open");
+    on(BEN[i], |st| st.chain.diplomacy_ready_override = Some(true)).await;
+    common::eventually("all of it after a restart", 60, || on(BEN[i], |st| whole(st) >= 3 && logo_here(st))).await;
 }

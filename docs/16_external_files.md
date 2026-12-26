@@ -182,16 +182,21 @@ over the test relay, one seat late, one restarted.
 
 - **Sending** (`engine/diplomacy/beside.rs`). The seat that sent the letter sends the pieces after it, seven every 8 s,
   read from the disk one enclosure at a time, and asks before each whether the message is still due. One message per
-  partner at a time; cards, letters and receipts do not wait for it. Without a receipt all of it goes again after a day.
+  partner at a time, the next one after it; cards, letters and receipts do not wait for it. Without a receipt all of it
+  goes again after a day.
 - **Landing** (`engine/ext_store/landing.rs`). The listening seat writes the pieces down as they come and keeps its fetch
-  off the file until 5 minutes pass without one. Four enclosures wait for the disk at most, the rest is asked for
-  again. A partner whose pieces made up another file three times sends no more for that file.
+  off the file until 5 minutes pass without one. Four enclosures of all files wait for the disk at most, the rest is
+  asked for again. What it has whole goes out within the DAO, from the first of the two listening seats. A partner whose pieces made up another file three times sends no more for that file.
 - **Want.** A listening seat asks after 10 minutes without progress, then half as often each time, down to every 6 hours. It is
-  answered by the first listening seat of the partner, at the second want by the other as well; of each message at most
-  four times its size a day.
+  answered by the first listening seat of the partner, at the second want by the other as well. Each seat sends of each
+  message at most four times its bytes a day, every piece being padded to 44,000; it counts in memory, so a restart begins anew. A file whose pieces no
+  fetch has looked at since the start is left out of the question.
+- **Seats on v0.2.1** count for what a DAO says it can take, and are never the ones expected to send a word, an answer or
+  the files on.
 - **Between seats** a file nobody has whole goes out piece by piece without its manifest. The hash of the whole decides.
 - **Logo:** at most 2048 pixels a side and 200 KB, PNG, JPEG or WebP, 64 MB while decoding. It goes along with the
-  abilities when the card is new, and every 15 days.
+  abilities when the card is new, and every 15 days. One that is ahead of its card waits for it in memory. The record names
+  the card; when the next card names the same image, a seat that has it writes the record anew.
 
 For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 
@@ -206,5 +211,6 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
 | `dip_message_with(peer, text, json, files, reply_to)` | a message with files, staged under the partner with `ours`; F5 |
 | `dip_takes_files(store, contact, now)` | whether that partner's builds take files; F5 |
-| `dip_logo_of(peer)`, `dip_logo_unfit()` | the partner's logo, checked again; our image fits no card; F6 |
+| `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor; F6 |
+| `dip_logo_unfit()` | our image fits no card; F6 |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |

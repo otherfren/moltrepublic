@@ -214,6 +214,11 @@ impl Post {
 pub(super) struct Attempting(Option<tokio::task::JoinHandle<()>>);
 
 impl Attempting {
+    #[cfg(test)]
+    pub(super) fn endless() -> Self {
+        Self(Some(tokio::spawn(std::future::pending())))
+    }
+
     pub(super) fn is_over(&self) -> bool {
         self.0.as_ref().map_or(true, tokio::task::JoinHandle::is_finished)
     }

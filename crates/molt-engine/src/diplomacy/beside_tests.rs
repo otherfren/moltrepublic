@@ -58,6 +58,12 @@ fn logo_of(a: &Dao, i: usize, peer: &str) -> Option<String> {
     logo(o.shelf.root(&hash_of(&beside_root(peer)))?).map(|r| r.file.sha256.clone())
 }
 
+/// The logo of `peer` as seat `st` shows it.
+pub(super) fn shown(st: &State, peer: &str) -> Option<Vec<u8>> {
+    let (at, f) = st.dip_logo_at(peer)?;
+    super::beside::read_logo(&at, &f)
+}
+
 fn judge(st: &mut State, rec: &DipRecord) -> Verdict {
     let now = st.presence_now();
     let mut o = st.dip.ext.open.take().expect("open");
@@ -182,6 +188,12 @@ fn an_older_build_costs_the_store_nothing() {
     let index = molt_storage::ext_files::ExtIndex { body: serde_json::to_vec(&other).expect("json"), records };
     st.dip.ext.open = None;
     handle.__apply_ext_as_v021(Book::Diplomacy, index).expect("written");
+    // from its own disk, before any other seat has said a word
+    let clock = b.d.now + 1;
+    let st = b.seat();
+    crate::chain::membership_tests::heard(st, "b", clock, clock);
+    st.dip_tick(clock);
+    assert_eq!(st.dip.ext.open.as_ref().expect("open").shelf.rows(), was.0);
     b.pass(130);
     let now = read(b.seat());
     assert_eq!((&now.0, &now.1), (&was.0, &was.1), "every record, once");
@@ -465,7 +477,7 @@ fn a_logo_goes_with_the_card_and_comes_in_checked() {
     b.hear(&mut a);
     b.hear_aside(&mut a);
     let peer = super::message_tests::peer(&mut b);
-    let held: Vec<_> = b.d.seats.iter().filter_map(|(st, _)| st.dip_logo_of(&peer)).collect();
+    let held: Vec<_> = b.d.seats.iter().filter_map(|(st, _)| shown(st, &peer)).collect();
     assert!(!held.is_empty() && held.iter().all(|l| *l == good), "{} seats", held.len());
 }
 
@@ -532,4 +544,299 @@ fn pieces_of_another_file_are_given_up() {
     b.pass(1_500);
     assert_eq!(files_whole(&b), [0, 0, 0], "too often");
     assert!(!b.aside.iter().any(is_want), "nor asked again");
+}
+
+/// The files seat `i` is to publish for the others, by their size.
+fn jobs(rt: &tokio::runtime::Runtime, d: &Dao, i: usize) -> Vec<u64> {
+    use molt_net::supervisor::StateStore;
+    let store = d.d.seats[i].0.file_store().expect("a store");
+    let state = rt.block_on(async {
+        // what the actor handed over goes in first
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        store.update(|_| false).await;
+        store.load().await
+    });
+    let mut out: Vec<u64> = state.file_jobs.publish.iter().filter(|j| j.ext.is_some()).map(|j| j.size).collect();
+    out.sort_unstable();
+    out
+}
+
+/// What a listening seat has whole goes out to the others unasked, from one of
+/// them.
+#[test]
+fn files_from_the_mailbox_go_out_to_the_own_seats() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    send_files(&mut a, &some_files());
+    b.hear(&mut a);
+    assert!((0..3).all(|i| jobs(&rt, &b, i).is_empty()), "nothing is here yet");
+    b.hear_aside(&mut a);
+    b.pass(60);
+    let mut all: Vec<_> = (0..3).map(|i| jobs(&rt, &b, i)).collect();
+    all.sort_unstable();
+    assert_eq!(all, [vec![], vec![], vec![5, 500_000]]);
+}
+
+/// The pieces under way in the lane, which a test without one never sees.
+fn occupy(st: &mut State, peer: &str, root: [u8; 32]) {
+    st.dip.post.beside.occupy(peer, root);
+}
+
+/// One partner gets the files of one message at a time; those of the next go
+/// out when it is their turn, not a day later.
+#[test]
+fn files_of_a_second_message_wait_for_the_first() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = with_files();
+    let peer = super::message_tests::peer(&mut a);
+    a.d.all(|st| occupy(st, &peer, [9; 32]));
+    send_files(&mut a, &[b"short".to_vec()]);
+    a.pass(600);
+    assert_eq!(a.aside.iter().filter(|p| is_pieces(p)).count(), 0, "the lane is taken");
+    a.d.all(|st| st.dip.post.beside.release(&peer));
+    a.pass(30);
+    assert_eq!(a.aside.iter().filter(|p| is_pieces(p)).count(), 1);
+    a.pass(600);
+    assert_eq!(a.aside.iter().filter(|p| is_pieces(p)).count(), 1, "once");
+}
+
+/// A question that comes while other files go out is answered after them.
+#[test]
+fn a_want_waits_for_the_lane() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    send_files(&mut a, &some_files());
+    b.hear(&mut a);
+    a.aside.clear();
+    let (peer, want) = (super::message_tests::peer(&mut a), b_want(&b, &a));
+    a.d.all(|st| occupy(st, &peer, [9; 32]));
+    a.take_aside(&want);
+    a.pass(60);
+    assert_eq!(a.aside.iter().filter(|p| is_pieces(p)).count(), 0);
+    a.d.all(|st| st.dip.post.beside.release(&peer));
+    a.pass(30);
+    assert_eq!(a.aside.iter().filter(|p| is_pieces(p)).count(), 1);
+}
+
+/// Seat `i` runs v0.2.1 now, as the others hear it.
+fn older(d: &mut Dao, i: usize) {
+    let (now, name) = (d.d.now, d.d.seats[i].0.member());
+    d.d.all(|st| {
+        if st.member() != name {
+            st.cmd_net_mirror_decl(&name, true, 0, now + 9, Vec::new(), 0, "").expect("heard");
+        }
+    });
+}
+
+/// A seat whose build does not know these envelopes is not counted on to send
+/// one: neither the word that files are no longer taken nor missing pieces.
+#[test]
+fn an_older_seat_is_not_elected() {
+    use molt_daokey::seal::Enclosure;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let none = |p: &super::post::Parcel| p.envelopes.iter().any(|e| matches!(Enclosure::decode(e), Ok(Enclosure::Abilities { names, .. }) if names.is_empty()));
+    let (mut a, _b) = with_files();
+    let peer = super::message_tests::peer(&mut a);
+    let turn = a.d.now / (3 * 86_400);
+    let near = a.seat().roster();
+    let first = super::post::order(&format!("able/{peer}/{turn}"), &near).remove(0);
+    let i = a.d.seats.iter().position(|(st, _)| st.member() == first).expect("a seat");
+    a.aside.clear();
+    older(&mut a, i);
+    for _ in 0..6 {
+        a.d.now += 10;
+        a.d.beat();
+        for (j, (st, _)) in a.d.seats.iter_mut().enumerate() {
+            let sent = std::mem::take(&mut st.dip.post.beside.out);
+            // that build sends none of it
+            a.aside.extend(sent.into_iter().filter(|_| i != j));
+        }
+    }
+    assert_eq!(a.aside.iter().filter(|p| none(p)).count(), 1, "the partner hears it at once");
+}
+
+/// Pieces of one file nobody has looked at yet keep no other from being asked for.
+#[test]
+fn a_file_not_looked_at_holds_up_no_question() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let all = some_files();
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    let mut load = a.aside.remove(a.aside.iter().position(is_pieces).expect("sent"));
+    load.envelopes.truncate(1);
+    b.take_aside(&load);
+    b.pass(30);
+    // over a restart the pieces are on the disk and in nobody's memory
+    b.d.reopen();
+    b.pass(10);
+    let root = *b.seat().dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").awaited().iter().next().expect("awaited");
+    let asks = |st: &State| st.dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").mail_lacks(&root);
+    let known: Vec<_> = b.d.seats.iter().filter_map(|(st, _)| asks(st)).collect();
+    assert_eq!(known.len(), 3, "every seat knows that the short one is missing");
+    assert!(known.iter().all(|(r, _)| r.iter().any(|(file, ..)| *file == 1)), "{known:?}");
+}
+
+/// A file that became whole is no step back.
+#[test]
+fn a_whole_file_counts_all_its_pieces() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let all = some_files();
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    let root = *b.seat().dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").awaited().iter().next().expect("awaited");
+    let held = |b: &Dao| b.d.seats[0].0.dip.ext.open.as_ref().expect("open").files.as_ref().expect("files").mail_lacks(&root).map(|(_, held)| held);
+    assert_eq!(held(&b), Some(0));
+    lend(&mut b, &all[..1]);
+    assert_eq!(held(&b), Some(12));
+}
+
+/// The daily share of a message is in the bytes that travel, for each seat that
+/// answers: a last piece of one byte is as long as any.
+#[test]
+fn a_partner_gets_four_times_the_bytes_a_day() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let all = [(0..88_001u32).map(|i| i.to_le_bytes()[0]).collect::<Vec<u8>>()];
+    send_files(&mut a, &all);
+    b.hear(&mut a);
+    a.pass(86_400 - a.d.now % 86_400);
+    a.aside.clear();
+    let with = |first: u32, end: u32| {
+        use molt_daokey::seal::{Enclosure, Range};
+        let mut p = b_want(&b, &a);
+        let Ok(Enclosure::Want { message, .. }) = Enclosure::decode(&p.envelopes[0]) else { panic!("a want") };
+        p.envelopes = vec![Enclosure::Want { message, ranges: vec![Range { file: 0, first, end }] }.encode().expect("fits")];
+        p
+    };
+    let (last, whole) = (with(2, 3), with(0, 3));
+    let bytes = |a: &Dao| -> u64 {
+        use molt_daokey::seal::Enclosure;
+        let pieces = a.aside.iter().flat_map(|p| &p.envelopes).filter_map(|e| match Enclosure::decode(e) {
+            Ok(Enclosure::Pieces { sealed, .. }) => Some(sealed),
+            _ => None,
+        });
+        pieces.flatten().map(|s| u64::try_from(s.len()).expect("fits")).sum()
+    };
+    // both listening seats answer
+    let most = 2 * 4 * 3 * 44_100;
+    for i in 0..30 {
+        a.take_aside(if i < 9 { &last } else { &whole });
+        a.pass(600);
+    }
+    assert!(bytes(&a) > most * 3 / 4 && bytes(&a) <= most, "{} of {most}", bytes(&a));
+    // a seat counts in memory: started again it has its share once more
+    a.d.reopen_seat(0);
+    for _ in 0..30 {
+        a.pass(600);
+        a.take_aside(&whole);
+    }
+    assert!(bytes(&a) <= most * 3 / 2, "{} of {most}", bytes(&a));
+}
+
+/// The newest word counts though it says the same as the one before.
+#[test]
+fn a_late_word_of_the_partner_changes_nothing() {
+    use molt_daokey::seal::Enclosure;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    declare(&mut a, true);
+    let now = u32::try_from(a.d.now).expect("fits");
+    let conn = hash_of(&molt_core::diplomacy::connection(&p.nonce, &p.ours));
+    let say = |a: &mut Dao, at: u32, names: &str| {
+        let e = Enclosure::Abilities { conn, card: 1, at, names: names.into() }.encode().expect("fits");
+        a.seat().cmd_net_dip_mail(&p.peer, &molt_core::vault::SecretBytes(e.to_vec()), None).expect("taken");
+        a.pass(30);
+        known(a, 0, &p.peer).map(|k| (k.1 - now, k.2.len()))
+    };
+    assert_eq!(say(&mut a, now, EXT_FILES_CAP), Some((0, 1)));
+    assert_eq!(say(&mut a, now + 200, EXT_FILES_CAP), Some((200, 1)));
+    assert_eq!(say(&mut a, now + 100, ""), Some((200, 1)), "older than what it said last");
+    // two words of one moment: the higher bytes, whichever comes first
+    assert_eq!(say(&mut a, now + 200, "zz"), Some((200, 1)));
+    assert_eq!(known(&a, 0, &p.peer).map(|k| k.2), Some(vec!["zz".to_string()]));
+    assert_eq!(say(&mut a, now + 200, EXT_FILES_CAP).map(|k| k.0), Some(200));
+    assert_eq!(known(&a, 0, &p.peer).map(|k| k.2), Some(vec!["zz".to_string()]));
+}
+
+/// Card and word go separate ways: one about the next card waits for it.
+#[test]
+fn a_word_ahead_of_its_card_is_kept() {
+    use molt_daokey::seal::Enclosure;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    declare(&mut a, true);
+    let at = u32::try_from(a.d.now).expect("fits");
+    let conn = hash_of(&molt_core::diplomacy::connection(&p.nonce, &p.ours));
+    for (at, names) in [(at, EXT_FILES_CAP), (at - 5, "")] {
+        let e = Enclosure::Abilities { conn, card: 2, at, names: names.into() }.encode().expect("fits");
+        a.seat().cmd_net_dip_mail(&p.peer, &molt_core::vault::SecretBytes(e.to_vec()), None).expect("taken");
+    }
+    a.pass(600);
+    assert_eq!(known(&a, 0, &p.peer), None);
+    let card = p.card(2, "P", a.d.now + 300 * 86_400);
+    p.mail(a.seat(), &card, None);
+    a.pass(60);
+    assert_eq!((0..3).map(|i| known(&a, i, &p.peer)).collect::<Vec<_>>(), vec![Some((2, at, vec![EXT_FILES_CAP.to_string()])); 3]);
+}
+
+/// The image belongs to one card: another one that names it takes it over.
+#[test]
+fn a_logo_is_bound_to_its_card() {
+    use molt_daokey::seal::Enclosure;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    declare(&mut a, true);
+    let good = picture(64, image::ImageFormat::Png);
+    let sha = sha256_hex(&good);
+    let till = a.d.now + 300 * 86_400;
+    let with = |rev: u32| {
+        let s = p.card(rev, "P", till);
+        let Said::Card(mut c) = s.said().clone() else { panic!("no card") };
+        c.logo = Some(sha.clone());
+        Statement::new(&p.pk, None, None, Said::Card(c)).expect("card")
+    };
+    let of = |a: &Dao, i: usize| {
+        let o = a.d.seats[i].0.dip.ext.open.as_ref().expect("open");
+        logo(o.shelf.root(&hash_of(&beside_root(&p.peer)))?).map(|l| l.card.clone())
+    };
+    let (c2, c3) = (with(2), with(3));
+    // the image is ahead of its card, over the mailbox and over the group
+    let e = Enclosure::Logo(good.clone()).encode().expect("fits");
+    a.seat().cmd_net_dip_mail(&p.peer, &molt_core::vault::SecretBytes(e.to_vec()), None).expect("taken");
+    let me = a.d.seats[1].0.member();
+    let early = image(&a, 1, &p, &c2, &sha);
+    hand(&mut a.d.seats[2].0, &me, &early);
+    a.pass(30);
+    assert_eq!((of(&a, 0), of(&a, 2)), (None, None));
+    p.mail(a.seat(), &c2, None);
+    a.pass(120);
+    assert_eq!(of(&a, 0), Some(c2.digest()), "it waited for its card");
+    assert_eq!(of(&a, 2), Some(c2.digest()));
+    lend(&mut a, std::slice::from_ref(&good));
+    assert!((0..3).all(|i| shown(&a.d.seats[i].0, &p.peer).as_ref() == Some(&good)));
+    // the next card names the same image, and the partner need not send it again
+    let (l2, l3) = (image(&a, 1, &p, &c2, &sha), image(&a, 1, &p, &c3, &sha));
+    assert_eq!(judge(a.seat(), &l3), Verdict::Wait, "no such card");
+    p.mail(a.seat(), &c3, None);
+    a.pass(300);
+    assert_eq!((0..3).map(|i| of(&a, i)).collect::<Vec<_>>(), vec![Some(c3.digest()); 3]);
+    assert_eq!(judge(a.seat(), &l2), Verdict::Wait, "that card is over");
+    assert!((0..3).all(|i| shown(&a.d.seats[i].0, &p.peer).as_ref() == Some(&good)));
 }
