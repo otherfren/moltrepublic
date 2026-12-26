@@ -8,6 +8,7 @@ use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::Command;
 use serde_json::{from_value, json, Value};
 
+use crate::consulate::{files, opt};
 use crate::{str_arg, Scope, ToolDef};
 
 fn nothing() -> Value {
@@ -86,13 +87,15 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "at most 64 bytes" },
-                    "desc": { "type": "string", "description": "at most 512 bytes" }
+                    "desc": { "type": "string", "description": "at most 512 bytes" },
+                    "logo": { "type": "boolean", "description": "show the DAO's image, if it is at most 200 KB; absent: as it is" }
                 },
                 "required": ["name"]
             }),
             build: |args| Ok(Command::DiplomacyProfile {
                 name: str_arg(args, "name")?,
                 desc: if args.get("desc").is_some() { typed(from_value(args["desc"].clone()), "desc")? } else { String::new() },
+                logo: if args.get("logo").is_some() { typed(from_value(args["logo"].clone()), "logo")? } else { None },
             }),
         },
         ToolDef {
@@ -135,12 +138,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "diplomacy_message",
             command: "diplomacy_message",
             scope: Scope::Seat,
-            description: "Propose a message to a partner DAO. The whole DAO speaks: it goes out once the members decided and the block is final or stood for ten minutes. `text` or `json`, 64 KiB together. Refused for a contact that is not `active` or `verify_again`. The text of a rejected proposal is gone.",
+            description: "Propose a message to a partner DAO. The whole DAO speaks: it goes out once the members decided and the block is final or stood for ten minutes. `text`, `json` or `files`; text and json 64 KiB together, all of it within the partner's limit. Refused for a contact that is not `active` or `verify_again`. The text of a rejected proposal is gone.",
             schema: || json!({
                 "type": "object",
                 "properties": { "peer": { "type": "string", "description": "`peer` of a contact (diplomacy_contacts)" },
                     "text": { "type": "string" },
                     "json": { "description": "any JSON value" },
+                    "files": files(),
                     "reply_to": { "type": "string", "description": "`id` of the message it answers" } },
                 "required": ["peer"]
             }),
@@ -148,6 +152,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 peer: str_arg(args, "peer")?,
                 text: opt_str(args, "text")?.map(ExtText),
                 json: args.get("json").filter(|v| !v.is_null()).map(|v| ExtText(v.to_string())),
+                files: opt(args, "files", from_value)?.unwrap_or_default(),
                 reply_to: opt_str(args, "reply_to")?,
             }),
         },

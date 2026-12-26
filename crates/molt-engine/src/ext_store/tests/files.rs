@@ -509,6 +509,25 @@ fn a_file_is_published_once() {
     }
 }
 
+/// The files of a request its client took back go to nobody any more, unless
+/// somebody asks; nobody fetches them.
+#[test]
+fn a_withdrawn_request_ends_its_way_to_the_others() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    let x = bytes(100_000, 1);
+    let id = w.submit_files("a", "one", &[("x", &x)]);
+    w.run(4);
+    assert_eq!((w.jobs("a").len(), w.files("b").wanted().len()), (1, 1));
+    let rt = w._rt.handle().clone();
+    let _guard = rt.enter();
+    let cancel = w.cancel(&id, "a");
+    w.st("a").ext_put_local(vec![cancel]).expect("kept");
+    w.run(6);
+    assert!(w.life("a", &id).expect("held").closed.is_some());
+    assert_eq!(w.jobs("a"), []);
+    assert_eq!(w.files("b").wanted().len(), 0);
+}
+
 /// An upload that is over takes no more bytes, and its room is taken until its
 /// writer let go.
 #[test]

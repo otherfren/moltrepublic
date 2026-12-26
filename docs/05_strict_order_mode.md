@@ -1,8 +1,10 @@
 # Strict Order Mode: ready to switch on, and able to switch off
 
-**Status: PLAN for discussion, 2026-11-28; describes master 92c202e4; not
-approved, nothing built beyond the dark mode. Scheduled (owner decision
-2026-11-28) AFTER route 3 (v0.1.5, `docs_archive/rejoin/rejoin_completion_plan.md` §D4).
+**Status: PLAN for discussion, 2026-11-28; line numbers are master 92c202e4;
+not approved, nothing built beyond the dark mode (re-checked 2026-12-26,
+changes on master in §0a). Scheduled (owner decision 2026-11-28) AFTER
+route 3 (`docs_archive/rejoin/rejoin_completion_plan.md` §D4), which shipped in
+v0.1.5 except C.3 (`docs/01_c3_unanchored_device.md`).
 The mode stays an OPTION per republic, never a replacement of today's
 model, and a republic can leave it again.**
 
@@ -37,6 +39,20 @@ invented (A, B, C). Paths without a crate are under
 5. **Cost:** ~352 agent-hours after route 3 (range 300-420), of which the
    exit is ~74 h. Against the ~310 h figure: route 3 already pays C.3, N3
    and the effect gate (-32 h); the exit adds +74 h.
+
+## 0a. On master since 92c202e4
+
+| shipped | effect on this plan |
+|---|---|
+| C.1 stage 1, C.10, N3, the effect gate, the rank rule (v0.1.5) | the prerequisites of S3, S5 and X2 are met except C.3; the rank rule is on only where voted (`height-rank`) |
+| a survivor's override of `seat still active` (v0.1.5) | refused under the lock (`restore_override_locked`, `chain/membership.rs`) |
+| the free-signing fallback waits for answers (v0.1.7, `docs_archive/chain/persistent_chain.md` §7.7) | its residual race is the one only the mode closes |
+| `final-hold`, by vote (v0.2.0, §7.8 there) | where it is on, a final block is never replaced: F3, r8 and C4 below hold only without it |
+
+Not covered by this plan yet [INFERRED]: `final-hold` needs every seat's
+signature on a cut, against OD9's recommendation (m); and it raises the
+final height on the claims of fewer than all seats, so §6's row on D no
+longer excludes an X2 restore at a height that is already final somewhere.
 
 ## 1. What is built today (dark)
 

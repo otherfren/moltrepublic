@@ -8,15 +8,19 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use molt_core::consulate::ConsulateRefusal;
+use molt_core::diplomacy::DiplomacyRefusal;
 use molt_core::ext_store::{clean_file_name, files_ok, Book, ExtFile, ExtText, FILES_BYTES_MAX};
 use molt_core::{Command, MoltError, Reply, Surface};
+use molt_net::ext_frames::Hash;
 use molt_storage::ext_blobs::{ExtBlobs, StagedBlob, BLOB_PIECE};
 use tokio::sync::{mpsc, oneshot};
 
-use super::files::Placed;
-use super::Consulate;
+use super::files::{BlobAt, Placed};
+use super::shelf::StoreRecord;
+use super::{Consulate, NotPut, Open, Rules};
 use crate::check::verdict::FILE_NOT_PASSED;
 use crate::consulate::files::{Beside, Slot};
+use crate::diplomacy::Diplomacy;
 use crate::{Envelope, State};
 
 const NO_FILE: &str = "no such file";
@@ -135,7 +139,7 @@ impl State {
     ) -> Result<Reply, MoltError> {
         match store {
             Book::Consulate => self.takes_answers(to)?,
-            Book::Diplomacy => return Err(bad("diplomacy takes no files yet")),
+            Book::Diplomacy => self.takes_message_files(to)?,
         }
         let path = molt_storage::expand_tilde(&self.host_path(path)?);
         let size = plain_file(&path)?;
@@ -144,15 +148,22 @@ impl State {
         let mime = mime.unwrap_or_else(|| mime_of(&name).to_string());
         let file = ExtFile { name: ExtText(name), mime: ExtText(mime), size, sha256: "0".repeat(64) };
         files_ok(std::slice::from_ref(&file), 0).map_err(bad)?;
+        if self.ext_files_unready().is_some() {
+            return Err(self.not_attached(store, NotPut::FilesUnready));
+        }
         let engine = self.cmd_tx.upgrade().ok_or_else(|| MoltError::Engine("the engine is shutting down".to_string()))?;
         let Some(reply) = self.deferred_reply.take() else {
             return Err(MoltError::Engine("no reply channel".to_string()));
         };
-        let (ticket, blobs) = match self.ext_file_begin::<Consulate>(to, true, size) {
+        let begun = match store {
+            Book::Consulate => self.ext_file_begin::<Consulate>(to, true, size),
+            Book::Diplomacy => self.ext_file_begin::<Diplomacy>(to, true, size),
+        };
+        let (ticket, blobs) = match begun {
             Ok(begun) => begun,
             Err(why) => {
                 self.deferred_reply = Some(reply);
-                return Err(MoltError::Consulate(self.consulate_not_put(why)));
+                return Err(self.not_attached(store, why));
             }
         };
         let coming = Coming { engine, workspace: self.session.active_workspace.clone(), store, ticket };
@@ -162,26 +173,38 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// The store's word for it.
+    fn not_attached(&self, store: Book, why: NotPut) -> MoltError {
+        match store {
+            Book::Consulate => MoltError::Consulate(self.consulate_not_put(why)),
+            Book::Diplomacy => self.not_put(why, DiplomacyRefusal::Full),
+        }
+    }
+
     /// [`Command::NetExternalFile`]: without bytes beside it none will come.
     pub(crate) fn cmd_net_external_file(&mut self, store: Book, ticket: u64, kept: bool) -> Result<Reply, MoltError> {
-        if store != Book::Consulate {
-            return Err(bad(NO_FILE));
-        }
-        let beside = self.beside.take();
-        let done = if kept {
-            self.ext_file_kept::<Consulate>(ticket).map(drop)
-        } else if let (Some(slot), Some(Beside::Whole(blob))) = (&beside, beside.as_ref().and_then(Slot::take)) {
-            let placed = self.ext_file_place::<Consulate>(ticket, &blob);
-            // one that is not to stay is removed off the actor
-            slot.put(match &placed {
-                Ok(Placed::At(scope)) => Beside::Place(blob, scope.clone()),
-                _ => Beside::Whole(blob),
-            });
-            placed.map(drop)
-        } else {
-            self.ext_file_staged::<Consulate>(ticket, None).map(drop)
+        let done = match store {
+            Book::Consulate => self.attach::<Consulate>(ticket, kept),
+            Book::Diplomacy => self.attach::<Diplomacy>(ticket, kept),
         };
-        done.map(|()| Reply::Ack).map_err(|why| MoltError::Consulate(self.consulate_not_put(why)))
+        done.map(|()| Reply::Ack).map_err(|why| self.not_attached(store, why))
+    }
+
+    fn attach<B: Rules>(&mut self, ticket: u64, kept: bool) -> Result<(), NotPut> {
+        let beside = self.beside.take();
+        if kept {
+            return self.ext_file_kept::<B>(ticket).map(drop);
+        }
+        let Some((slot, Beside::Whole(blob))) = beside.and_then(|s| s.take().map(|b| (s, b))) else {
+            return self.ext_file_staged::<B>(ticket, None).map(drop);
+        };
+        let placed = self.ext_file_place::<B>(ticket, &blob);
+        // one that is not to stay is removed off the actor
+        slot.put(match &placed {
+            Ok(Placed::At(scope)) => Beside::Place(blob, scope.clone()),
+            _ => Beside::Whole(blob),
+        });
+        placed.map(drop)
     }
 
     /// [`Command::ExternalFileSave`].
@@ -200,7 +223,7 @@ impl State {
                 let o = self.ext.open.as_ref().ok_or(MoltError::Consulate(ConsulateRefusal::StoreBehind))?;
                 self.consulate_file(o, id, version, sha256)?
             }
-            Book::Diplomacy => return Err(bad("diplomacy has no files yet")),
+            Book::Diplomacy => self.message_file(id, sha256)?,
         };
         let dest = crate::transfer::DestSpec { explicit: dest, default_dir: self.session.settings.download_dir.clone() };
         let Some(reply) = self.deferred_reply.take() else {
@@ -217,9 +240,31 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// File `sha256` of the record of `root` that is `of` these, if this caller
+    /// may have it; the text it belongs to passed.
+    pub(crate) fn file_of<B: Rules>(
+        &self,
+        o: &Open<B>,
+        root: &Hash,
+        of: impl Fn(&B::Rec) -> bool,
+        sha256: &str,
+    ) -> Result<(ExtFile, BlobAt), MoltError> {
+        let named = o.shelf.root(root).and_then(|e| {
+            let h = e.records().find(|h| of(&h.rec))?;
+            let a = h.rec.attached(&e.group)?;
+            Some((h.hash, a.ours, a.files.iter().find(|f| f.sha256 == sha256)?))
+        });
+        let (rec, ours, f) = named.ok_or_else(|| bad(NO_FILE))?;
+        if !ours {
+            self.file_passes(B::BOOK, f)?;
+        }
+        let at = self.ext_file_at(o, root, &rec, sha256).ok_or_else(|| bad("file: not here yet"))?;
+        Ok((f.clone(), at))
+    }
+
     /// Whether the running command's caller may have the bytes of `f`, a file
     /// from outside whose text passed.
-    pub(crate) fn file_passes(&self, store: Book, f: &ExtFile) -> Result<(), MoltError> {
+    fn file_passes(&self, store: Book, f: &ExtFile) -> Result<(), MoltError> {
         let shut = self.caller != crate::Caller::Window && self.session.settings.consulate_check;
         if shut && !self.file_state(store, f, true).passes() {
             return Err(MoltError::Check(FILE_NOT_PASSED));

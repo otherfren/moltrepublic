@@ -51,6 +51,40 @@ fn a_file_that_never_comes_does_not_hold_up_the_others() {
     assert!(c.running.is_empty(), "nobody wants them");
 }
 
+/// Many files of one key leave the others their turn.
+#[test]
+fn one_keys_files_do_not_hold_up_anothers() {
+    let of = |group: &str, i: u8| {
+        let w = want(&[i], "");
+        Wanted { id: FileId { group: group.into(), ..w.id }, ..w }
+    };
+    let mut all: Vec<Wanted> = (1..=20).map(|i| of("a", i)).collect();
+    all.extend([of("b", 21), of("c", 22), of("c", 23)]);
+    let mut c = Carry::default();
+    let mut got = Vec::new();
+    // each comes in at once
+    for clock in 0..5 {
+        let next = c.turn(&all, &Way::default(), clock);
+        for w in &next {
+            got.push(w.id.group.clone());
+            c.started(w, Way::default(), None, Shared::default(), clock);
+        }
+        all.retain(|w| !next.contains(w));
+        c.turn(&[], &Way::default(), clock);
+    }
+    assert_eq!(got, ["a", "b", "c", "a", "c", "a", "a", "a", "a", "a"]);
+    // one that holds both places gives the next free one to another
+    let mut c = Carry::default();
+    let mut all = vec![of("a", 1), of("a", 2), of("a", 3)];
+    for w in c.turn(&all, &Way::default(), 0) {
+        c.started(&w, Way::default(), None, Shared::default(), 0);
+    }
+    all.push(of("b", 4));
+    all.remove(0);
+    let next: Vec<_> = c.turn(&all, &Way::default(), 1).into_iter().map(|w| w.id.group).collect();
+    assert_eq!(next, ["b"]);
+}
+
 /// A fetch that stands still ends though no other file waits, and so does one
 /// whose series nobody sends any more or whose relays are others now: each
 /// begins anew.

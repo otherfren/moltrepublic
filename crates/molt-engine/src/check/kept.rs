@@ -136,12 +136,18 @@ impl Kept {
 }
 
 /// The file as it is written. Where it would be too large the verdicts stay:
-/// first the places of files go, and one without a place is withheld; then
+/// first what a look at a file tells again, then the places of files, and one without a place is withheld; then
 /// what is held, and nothing of that is deleted meanwhile.
 pub(super) fn fit(next: &mut Kept, max: usize) -> Option<Vec<u8>> {
     let mut plain = serde_json::to_vec(next).ok()?;
     if plain.len() > max {
         tracing::warn!(bytes = plain.len(), "checks=near_the_limit");
+        let again = Text { no_text: true, ..Text::default() };
+        next.texts.retain(|_, t| *t != again);
+        next.partner_texts.retain(|_, t| *t != again);
+        plain = serde_json::to_vec(next).ok()?;
+    }
+    if plain.len() > max {
         next.shares.clear();
         plain = serde_json::to_vec(next).ok()?;
     }
@@ -427,6 +433,17 @@ mod tests {
         let back: Kept = serde_json::from_slice(&plain).expect("read");
         assert_eq!((back.texts, back.partner_texts, back.quoting), (want.texts, want.partner_texts, want.quoting));
         assert!(back.held.is_empty(), "nothing is deleted on its word");
+    }
+
+    /// However many files a client calls text.
+    #[test]
+    fn files_that_are_no_text_push_no_verdict_out() {
+        let mut k = full(1_000, 0);
+        let want = k.clone();
+        k.texts.extend((0..100_000).map(|n| (format!("{n:064x}"), Text { no_text: true, ..Text::default() })));
+        assert!(serde_json::to_vec(&k).expect("json").len() > FILE_MAX);
+        let plain = fit(&mut k, FILE_MAX).expect("a file");
+        assert_eq!(serde_json::from_slice::<Kept>(&plain).expect("read"), want);
     }
 
     #[test]

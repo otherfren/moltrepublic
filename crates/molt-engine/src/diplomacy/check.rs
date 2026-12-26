@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::check::{check_digest, partner_words_id, CheckItem, CheckState, Checked};
+use molt_core::check::{check_digest, partner_words_id, text_with_files, CheckItem, CheckState, Checked};
 use molt_core::diplomacy::{CancelMessage, Card, Contact, DiplomacyOp, Limit, ModeValue, OutsideText, Purge, Said, Separate};
 use molt_core::ext_store::{Book, DipRecord, ExtText};
 use molt_core::wake::{PartnerNews, WakeAction};
@@ -360,7 +360,7 @@ impl State {
             let Some(Said::Message { .. }) = o.shelf.index().inbound(id).map(|t| t.said.said()) else { return None };
             let bytes = self.ext_bytes(o, &inbound_hash(e)?)?;
             let Ok(DipRecord::Inbound(i)) = DipRecord::from_bytes(&bytes) else { return None };
-            (i.text, i.json)
+            (text_with_files(i.text, &i.files), i.json)
         } else {
             (None, Some(self.dip_words(o).into_iter().find(|w| w.id() == *id)?.json()))
         };

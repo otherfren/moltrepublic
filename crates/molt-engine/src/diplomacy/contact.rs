@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::book::{arrivals, content, inbound, invite, is_held, own, own_by, receipt, Diplomacy, SKEW_SECS};
+use super::message::signed_content;
 use super::group::{Decided, Group, Party};
 use super::index::Told;
 use super::inbox_key::{self, held};
@@ -194,7 +195,7 @@ pub(super) fn refused(r: DiplomacyRefusal) -> MoltError {
 }
 
 impl State {
-    pub(super) fn not_put(&self, e: NotPut, refusal: DiplomacyRefusal) -> MoltError {
+    pub(crate) fn not_put(&self, e: NotPut, refusal: DiplomacyRefusal) -> MoltError {
         refused(match e {
             NotPut::Refused(_) => refusal,
             NotPut::Full(_) => DiplomacyRefusal::Full,
@@ -680,7 +681,7 @@ impl State {
             rev,
             name: profile.name,
             desc: profile.desc,
-            logo: None,
+            logo: self.dip_logo_hash(),
             inbox_epoch: epoch,
             inbox_pk: inbox_key::public(secret)?,
             inbox_not_after: inbox_key::not_after(epoch),
@@ -757,7 +758,7 @@ impl State {
         let cd = e.life.cd.clone()?;
         content(e).filter(|p| p.peer == m.peer && p.derived_version_of(&self.republic_id(), &cd) == m.version)?;
         let conn = self.dip_conn(o, c)?;
-        let said = Said::Message { id: m.id.clone(), reply_to: m.reply_to.clone(), content: cd };
+        let said = Said::Message { id: m.id.clone(), reply_to: m.reply_to.clone(), content: signed_content(content(e)?, &cd) };
         // as signed, whatever keys came since: a second one would be refused
         if let Some(t) = ix.own_message(&m.id).and_then(|id| ix.own(id)).filter(|t| *t.said.said() == said) {
             return Some(t.said.clone());
@@ -1274,7 +1275,7 @@ impl State {
         let i = self.dip_invite(token, Some(card.digest.clone()), now)?;
         let root = invite_root(&i.token);
         let arrival = self.dip_arrival(card.digest.clone(), Some(root), now).ok_or_else(bad)?;
-        let inbound = Inbound { stmt: card.stmt.clone(), sig: card.sig.clone(), new_sig: None, text: None, json: None };
+        let inbound = Inbound { stmt: card.stmt.clone(), sig: card.sig.clone(), new_sig: None, text: None, json: None, files: Vec::new(), key: None };
         let records = vec![DipRecord::Invite(i), DipRecord::Inbound(inbound), DipRecord::Arrival(arrival)];
         self.ext_put::<Diplomacy>(records).map_err(|e| self.not_put(e, DiplomacyRefusal::BadLink))?;
         tracing::info!(card = %&card.digest[..8], "diplomacy_link=imported");
@@ -1357,14 +1358,15 @@ impl State {
     }
 
     /// [`molt_core::Command::DiplomacyProfile`].
-    pub(crate) fn cmd_diplomacy_profile(&mut self, name: String, desc: String) -> Result<Reply, MoltError> {
+    pub(crate) fn cmd_diplomacy_profile(&mut self, name: String, desc: String, logo: Option<bool>) -> Result<Reply, MoltError> {
         self.dip_require()?;
         let cur = profile_of(&self.chain.diplomacy.group);
-        if cur.as_ref().is_some_and(|c| c.name == name && c.desc == desc) {
+        let logo = logo.unwrap_or_else(|| cur.as_ref().is_some_and(|c| c.logo));
+        if cur.as_ref().is_some_and(|c| c.name == name && c.desc == desc && c.logo == logo) {
             return Err(refused(DiplomacyRefusal::NoChange));
         }
         let rev = next(cur.map_or(0, |c| c.rev))?;
-        self.dip_propose(DiplomacyOp::Profile(Profile { rev, name, desc, logo: false }))
+        self.dip_propose(DiplomacyOp::Profile(Profile { rev, name, desc, logo }))
     }
 
     /// [`molt_core::Command::DiplomacyMode`].

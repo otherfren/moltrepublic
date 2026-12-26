@@ -33,7 +33,7 @@ fn limits(what: &str, required: bool) -> Value {
 }
 
 /// An optional typed argument; a malformed one is refused at the call.
-fn opt<T>(args: &Value, name: &str, read: fn(Value) -> serde_json::Result<T>) -> Result<Option<T>, String> {
+pub(crate) fn opt<T>(args: &Value, name: &str, read: fn(Value) -> serde_json::Result<T>) -> Result<Option<T>, String> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         // serde's text can quote the value
@@ -49,7 +49,7 @@ const REQUEST: &str = "the request id, 64 hex (consulate_list)";
 const TEXT: &str = "the text part; text and json together at most 65536 bytes; one of text, json and files is required";
 const JSON: &str = "the JSON part, as a string holding JSON";
 
-fn files() -> Value {
+pub(crate) fn files() -> Value {
     json!({
         "type": "array", "maxItems": 8,
         "description": "what external_file_add gave as `file`, unchanged, within the hour. The vote counts only on seats that hold them",

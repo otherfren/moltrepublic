@@ -14,7 +14,7 @@ use molt_core::consulate::view::{
 };
 use molt_core::consulate::{decision_of, key_of, ConsulateRefusal, Discard, Mode, Send, VersionVote};
 use molt_core::ext_store::{
-    content_digest, message_id, Book, version_id, ClosedKind, Content, ExtFile, ExtRecord, ExtText, FileView, Message, Role, CONTENT_MAX,
+    content_digest, message_id, version_id, ClosedKind, Content, ExtFile, ExtRecord, ExtText, FileView, Message, Role, CONTENT_MAX,
 };
 use molt_core::{ChannelRef, ChatMessage, MoltError, ProposalRecord, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
@@ -28,7 +28,7 @@ use crate::ext_store::consulate::{
 };
 use crate::check::verdict::FILE_NOT_PASSED;
 use crate::ext_store::files::BlobAt;
-use crate::ext_store::shelf::{hash_of, StoreRecord};
+use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
 
@@ -423,25 +423,16 @@ impl State {
     /// this caller may have it.
     pub(crate) fn consulate_file(&self, o: &Open, id: &str, version: Option<&str>, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
         let hash = hash_of(id);
-        let e = o.shelf.root(&hash).filter(|_| hex::encode(hash) == id).ok_or(refused(ConsulateRefusal::RequestUnknown))?;
+        o.shelf.root(&hash).filter(|_| hex::encode(hash) == id).ok_or(refused(ConsulateRefusal::RequestUnknown))?;
         if self.withholds(&hash) {
             return Err(MoltError::Check(FILE_NOT_PASSED));
         }
-        let rec = e.records().find(|h| match (&h.rec, version) {
+        let of = |r: &ExtRecord| match (r, version) {
             (ExtRecord::Request(_) | ExtRecord::Message(_), None) => true,
             (ExtRecord::Content(c), Some(v)) => c.version == v,
             _ => false,
-        });
-        let named = rec.and_then(|h| {
-            let a = h.rec.attached(&e.group)?;
-            Some((h.hash, a.ours, a.files.iter().find(|f| f.sha256 == sha256)?))
-        });
-        let (rec, ours, f) = named.ok_or_else(|| MoltError::BadPayload("no such file".to_string()))?;
-        if !ours {
-            self.file_passes(Book::Consulate, f)?;
-        }
-        let at = self.ext_file_at(o, &hash, &rec, sha256).ok_or_else(|| MoltError::BadPayload("file: not here yet".to_string()))?;
-        Ok((f.clone(), at))
+        };
+        self.file_of(o, &hash, of, sha256)
     }
 
     fn sealing_key(&self) -> Result<&molt_storage::SigningKey, MoltError> {

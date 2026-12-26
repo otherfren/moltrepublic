@@ -514,7 +514,7 @@ fn a_partner_says_so_much_a_day() {
         for i in 0..60 {
             let said = Said::Message { id: format!("{i:064x}"), reply_to: None, content: "0".repeat(64) };
             let s = Statement::new(real.from(), real.to(), real.conn(), said).expect("a message");
-            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: None, json: None });
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: None, json: None, files: Vec::new(), key: None });
             let id = StoreRecord::root(&rec);
             o.shelf.open_root(rec, "a", "", 3, true).expect("room");
             o.shelf.edit(&id, |l| (l.since, l.direct) = (since, true));
@@ -621,7 +621,7 @@ fn full_book(a: &mut Dao, partners: usize, each: usize) {
             let conn = Some("01".repeat(32));
             let s = Said::Message { id: hex_of(6, i), reply_to: None, content: "0".repeat(64) };
             let s = Statement::new(&hex_of(1, 0), Some(&key), conn.as_deref(), s).expect("message");
-            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: None, json: None });
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: None, json: None, files: Vec::new(), key: None });
             let id = StoreRecord::root(&rec);
             o.shelf.open_root(rec, "b", "", 3, true).expect("room");
             let kind = super::book::End::Heard { peer: format!("{:016x}", i % partners), receipt: Some(sig.clone()) };
@@ -637,7 +637,7 @@ fn full_book(a: &mut Dao, partners: usize, each: usize) {
                 o.shelf.open_root(rec, "", "", 3, true).expect("room");
                 continue;
             };
-            let rec = DipRecord::Inbound(Inbound { stmt, sig: sig.clone(), new_sig: None, text, json: None });
+            let rec = DipRecord::Inbound(Inbound { stmt, sig: sig.clone(), new_sig: None, text, json: None, files: Vec::new(), key: None });
             let id = StoreRecord::root(&rec);
             // the seats take turns at listening
             let via = ["a", "b", "c"][usize::from(id[0]) % 3];
@@ -865,7 +865,7 @@ fn the_last_message_is_one_that_counts() {
         let content = molt_core::ext_store::content_digest(text.as_ref(), None, &[]);
         let s = Said::Message { id: hex_of(9, id), reply_to: None, content };
         let s = Statement::new(&hex_of(1, 0), Some(&key), Some(&conn), s).expect("message");
-        let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text, json: None });
+        let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text, json: None, files: Vec::new(), key: None });
         let root = crate::ext_store::shelf::StoreRecord::root(&rec);
         a.seat().with_ext::<super::Diplomacy, _>(|_, o| {
             o.shelf.open_root(rec, "a", "", 3, true).expect("room");

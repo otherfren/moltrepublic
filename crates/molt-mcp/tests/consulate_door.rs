@@ -7,7 +7,7 @@
 mod common;
 
 use common::{approve, consulate, door, download, eventually, http, size_limit, upload};
-use molt_core::ext_store::{Book, Role};
+use molt_core::ext_store::{Book, FileState, Role};
 use molt_core::{Command, Reply};
 use nostr_relay_builder::MockRelay;
 use serde_json::{json, Value};

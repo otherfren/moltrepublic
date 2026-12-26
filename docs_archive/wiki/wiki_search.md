@@ -2,7 +2,9 @@
 
 **Status: EXECUTED (2026-12-12): every step, B0-B9, is built (§12); the
 gate and its numbers are §13. Leftovers are in `docs/10_known_debt.md`
-("Wiki meaning search remainder"). Kept for the design, the decisions
+("Wiki meaning search remainder"). The release notes of v0.1.9 and
+v0.1.11 carry §6's line; the inlining check passes on the v0.2.0 window
+module. Kept for the design, the decisions
 D1-D8 (user, 2026-11-24) and the measurements.**
 Better word search in the wiki for everyone. A per-seat switch adds
 search tools for agents, and meaning search from a model file the

@@ -155,7 +155,7 @@ Requests therefore need a third class of state, shared with Diplomacy.
 | Key records, limits, retention period, pause | block |
 | Answer or discard decision | block: request id, salted content hash |
 | Request, answer content, withdrawal | consulate store (deletable, own catch-up) |
-| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members cannot yet ([plan](../../docs/16_external_files.md)) |
+| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members over MCP; the window cannot yet ([plan](../../docs/16_external_files.md)) |
 | Discussion | chat, expiry tied to the request |
 | Usage counters | local |
 
@@ -610,6 +610,10 @@ clients.
 - Request content reaches agents marked as untrusted external data, never in
   wake environment variables. The wake instructions say so for both surfaces.
 - Request text grants no rights to act.
+- **Members' files:** `external_file_add` takes one from this node's disk in, for a
+  key or a partner that takes files, and gives what the draft then names in
+  `files`; a draft names only files held here. `external_file_save` writes one to
+  the disk, by the path rules of `download_file`; moltd itself never opens it.
 - Voters see the full answer and its files; unopened attachments are flagged.
 - Files: SVG is never decoded, images are bounded, other types show name, size
   and hash. No automatic fetching or opening.
@@ -650,6 +654,15 @@ and day's count serve both stores.
   notes both for good: neither a cut nor a later key makes such a file early. The fork is on the
   disk before a cut drops the choice; where it cannot be written, the chain stays
   uncut.
+- **Files of a client or partner** (`engine/ext_store/member_files.rs`). Their names and
+  types stand at the end of the text the checker gets and pass with it. The
+  content is judged after that, as a text of its own of the same client: plain,
+  Markdown, CSV, JSON and HTML files of up to 256 KiB. Anything else, and what
+  turns out not to be UTF-8, reads `not_checkable`. A verdict or release holds
+  for these bytes in this store, whoever sends them. `check` and `check_id` stand
+  at each file; `external_file_save` hands a file to an agent once its text and
+  the file itself passed or were released, to the window always, and the agent is
+  woken again when a file passed. Our own files need no check.
 - **Notice and toast:** where the Consulate ever was an MCP client gets
   `share-failed` without the file's name, and of the window's toasts only the
   fixed texts (`toast_plain`). Both go when the workspace closes.

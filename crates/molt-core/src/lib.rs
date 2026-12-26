@@ -2844,6 +2844,13 @@ pub struct ExtSource {
     pub file: String,
     /// SHA-256 of its bytes, 64 hex.
     pub sha256: String,
+    /// The key or partner it belongs to: files go out in turn by these.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    /// It is not whole here: pieces go out as they are, without the list of
+    /// their hashes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub part: bool,
 }
 
 /// Whether bit `index` of a little-endian bitmap is set.
@@ -6920,6 +6927,9 @@ pub enum Command {
         /// The description.
         #[serde(default)]
         desc: String,
+        /// Whether partners see the DAO's logo; absent: as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        logo: Option<bool>,
     },
     /// Propose switching Diplomacy on, to paused, or off.
     DiplomacyMode {
@@ -6947,6 +6957,9 @@ pub enum Command {
         /// The JSON part, as text.
         #[serde(default)]
         json: Option<ext_store::ExtText>,
+        /// Files taken in with `ExternalFileAdd`.
+        #[serde(default)]
+        files: Vec<ext_store::ExtFile>,
         /// The message it answers, as the lists name it.
         #[serde(default)]
         reply_to: Option<String>,

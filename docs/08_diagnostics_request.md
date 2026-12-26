@@ -2,9 +2,10 @@
 
 **Status: PLAN, not started (user decision 2026-11-23: design first,
 later release).** Source: an operators' wish list from a live 2-of-3
-republic (item I2; seats A/B/C, anonymised). Nothing below is built;
-the local `support_dump` (former step S0) and its reduced shared form are, and live in
-the archive. The open questions in §11 must be answered before S2.
+republic (item I2; seats A/B/C, anonymised). The request flow is not
+built. Built is `support_dump` (former step S0) and its reduced shared
+form, whose allow-list (v0.2.0) covers most of §5. The open questions in
+§11 must be answered before S2.
 
 ## 1. Purpose
 
@@ -13,7 +14,7 @@ diagnose a fault between seats without operators swapping raw logs by
 hand. The asked seat's operator sees exactly what would leave, and
 decides.
 
-## 2. What exists (v0.1.2)
+## 2. What exists (v0.2.1)
 
 | piece | where | what it gives |
 |---|---|---|
@@ -23,6 +24,7 @@ decides.
 | relay refusals | `StatusView::relay_refusals` (`RelayRefusals`, transient count + `last_refusal`) | relay trouble, per relay |
 | the log file | `molt-app/src/main.rs` (daily file under `<config dir>/logs/<config stem>/`, owner-only, `[node] log_file`) | everything, unredacted, local |
 | reading it | `Command::ReadLog` -> `session.rs` `cmd_read_log`, `log_read.rs`; the `read_log` tool; Settings › Error log | the newest lines, by level |
+| a reduced package, unasked | `support_dump { share: true }` -> `support_dump.rs`, `shared_dump.rs` (`docs_archive/security/mcp-security.md`, "The support dump") | the open republic's state and log lines, cut to listed fields, shared into the group chat |
 | a file to members | `share_file` -> `chat.rs` `cmd_share_file`, `transfer.rs` (`NetFileShared`) | an encrypted temporary share in a channel |
 
 The status fields already answer most of the operators' first
@@ -60,7 +62,7 @@ This cannot be ENFORCED by the node.
 
 | option | how | cost | what breaks |
 |---|---|---|---|
-| A | ordinary `Command` + MCP tool `diag_respond`, co-equal with a GUI button. The human gate is POLICY: the tool is on the wake skill's `DENY_TOOLS` (`crates/molt-mcp/src/wake_skill.md`, DE copy `crates/molt-ui/src/wake_skill_de.md`), and the tool description says "the operator's decision" | none for headless seats | nothing; the policy holds only for agents set up through the wake skill |
+| A | ordinary `Command` + MCP tool `diag_respond`, co-equal with a GUI button. No human gate (the wake skill's deny list, once meant as one, is gone since 2026-12-05) | none for headless seats | nothing |
 | B | a second factor only a human holds: a word from the recovery phrase, or a local stdin/TTY prompt | a headless service has no TTY. The phrase is on the surface since ADR-0007 (`reveal_seed`), so an agent can supply the word | a factor the agent can read is not a factor |
 | C | GUI-only INTERNAL command (the `ui_publish` pattern) | headless seats can never release | co-equality: `co_equality_every_command_is_a_tool_or_documented_internal` (`crates/molt-mcp/src/lib.rs`) passes only with a new INTERNAL entry, against CLAUDE.md's rule that human decisions are tools on both surfaces |
 
@@ -89,8 +91,15 @@ peer addresses other than the chain's ratified relays.
 | `vote=refused`, `approval not signed` | `id`, `peer`, `peer_head`, `head`, `reason` |
 | relay refusal | `relay` (only if in the ratified pool), `class` |
 
-Engineering consequence: the log today is `tracing` lines with free-text
-messages. An allow-list needs STRUCTURED events with stable shapes:
+Built for the shared dump (`crates/molt-engine/src/shared_dump.rs`): state
+reads cut to listed fields; a log line leaves only from a listed module and
+the open republic's time, with its message, and each field only by listed
+name and value shape (number, code, member, hash cut to 12, ratified
+relay). It lists modules and field names, not event shapes, and keeps
+member names. Left for this plan: the choice by scope, the bounds in time
+and size, the preview digest, and whether a list per shape is still needed.
+
+A list per shape needs STRUCTURED events:
 - a constant message per shape (a code, not prose), and
 - fields as `key=value`.
 
@@ -155,7 +164,7 @@ one (Q5).
 
 | step | content | ships alone | effort (agent-h) |
 |---|---|---|---|
-| S1 | structured log events: a shape registry for the six scopes, constant messages + `key=value`; `diag_package { scope, since, until }` builds a LOCAL redacted package + digest, no network; tests 1-2 | yes: an operator can hand-share a safe package | 12-16 |
+| S1 | on top of `shared_dump.rs`: the six scopes, structured log events where a shape list is needed; `diag_package { scope, since, until }` builds a LOCAL redacted package + digest, no network; tests 1-2 | yes: an operator can hand-share a safe package | 12-16 |
 | S2 | `DiagRequested` / `DiagDeclined` over the group (unowed), rate and size limits, `diag_request` / `diag_preview` / `diag_respond` tools, release via the file-share path, `status.diag_requests[]`; tests 3-8 | yes, MCP only | 10-12 |
 | S3 | GUI card + preview modal, DE/EN strings | yes | 6-8, plus one full window build |
 

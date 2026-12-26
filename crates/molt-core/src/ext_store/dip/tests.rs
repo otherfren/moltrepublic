@@ -74,7 +74,7 @@ fn statement() -> DipStatement {
 }
 
 fn inbound() -> Inbound {
-    Inbound { stmt: stmt_hex(&told()), sig: sig("ee"), new_sig: None, text: t("one"), json: None }
+    Inbound { text: t("one"), ..Inbound::bare(stmt_hex(&told()), sig("ee")) }
 }
 
 fn arrival() -> Arrival {
@@ -364,4 +364,88 @@ fn diplomacy_merging_does_not_depend_on_the_order() {
 fn secrets_and_outside_text_stay_out_of_debug() {
     let shown = format!("{:?}{:?}{:?}", inbox_key(), invite(), Inbound { text: t("sesame"), ..inbound() });
     assert!(!shown.contains("5e5e") && !shown.contains("sesame"));
+}
+
+fn file(size: u64) -> ExtFile {
+    ExtFile { name: ExtText("a.txt".into()), mime: ExtText("text/plain".into()), size, sha256: h("f1") }
+}
+
+const KEY: [u8; 32] = [0x5e; 32];
+
+fn with_files(files: Vec<ExtFile>, signed: &[u8; 32]) -> Inbound {
+    let content = files_digest(&content_digest(t("one").as_ref(), None, &files), signed);
+    let s = said(Said::Message { id: h("dd"), reply_to: None, content });
+    Inbound { text: t("one"), files, key: Some(MemberSecret(h("5e"))), ..Inbound::bare(stmt_hex(&s), sig("ee")) }
+}
+
+#[test]
+fn files_come_in_only_as_the_partner_signed_them() {
+    let ok = |i: Inbound| DipRecord::Inbound(i).check().is_ok();
+    let good = with_files(vec![file(9)], &KEY);
+    assert!(ok(good.clone()));
+    let rec = DipRecord::Inbound(good.clone());
+    assert_eq!(DipRecord::from_bytes(&rec.to_bytes()), Ok(rec));
+    assert!(!ok(with_files(vec![file(9)], &[1; 32])), "another key");
+    assert!(!ok(Inbound { files: vec![file(8)], ..good.clone() }), "another size");
+    assert!(!ok(Inbound { files: vec![ExtFile { name: ExtText("b.txt".into()), ..file(9) }], ..good.clone() }), "another name");
+    assert!(!ok(Inbound { key: None, ..good.clone() }), "files without a key");
+    assert!(!ok(Inbound { key: Some(MemberSecret(h("5E"))), ..good.clone() }), "another spelling of the key");
+    assert!(!ok(Inbound { key: good.key.clone(), ..inbound() }), "a key without files");
+    // the plain digest names no key: two receivers could be given two
+    let plain = said(Said::Message { id: h("dd"), reply_to: None, content: content_digest(t("one").as_ref(), None, &[file(9)]) });
+    assert!(!ok(Inbound { stmt: stmt_hex(&plain), ..good.clone() }), "signed without the key");
+    let other = Inbound { files: good.files.clone(), key: good.key.clone(), ..Inbound::bare(stmt_hex(&said(Said::Separate)), sig("ee")) };
+    assert!(!ok(other), "on a message only");
+    assert!(!format!("{good:?}").contains(&h("5e")), "the key stays out of Debug");
+}
+
+fn abilities() -> PartnerAbilities {
+    PartnerAbilities { peer: PEER.into(), card: 3, at: 7, names: vec!["a".into(), "b".into()], via: b(), sig: sig("ee") }
+}
+
+fn logo() -> PartnerLogo {
+    let file = ExtFile { name: ExtText(LOGO_NAME.into()), mime: ExtText(LOGO_MIME.into()), size: LOGO_MAX, sha256: h("f1") };
+    PartnerLogo { peer: PEER.into(), card: h("ca"), file, via: b(), sig: sig("ee") }
+}
+
+#[test]
+fn what_a_partner_can_and_its_logo_keep_their_bounds() {
+    let a = |a: PartnerAbilities| DipRecord::Abilities(a).check().is_ok();
+    assert!(a(abilities()) && a(PartnerAbilities { names: vec![], ..abilities() }));
+    let name = |n: usize| "x".repeat(n);
+    for (what, names) in [
+        ("not in order", vec!["b".into(), "a".into()]),
+        ("twice", vec!["a".into(), "a".into()]),
+        ("empty", vec![String::new()]),
+        ("too long", vec![name(ABILITY_LEN_MAX + 1)]),
+        ("a line break", vec!["a\nb".into()]),
+        ("too many", (0..=ABILITIES_MAX).map(|i| i.to_string()).collect::<Vec<String>>()),
+    ] {
+        assert!(!a(PartnerAbilities { names, ..abilities() }), "{what}");
+    }
+    assert!(!a(PartnerAbilities { peer: "zz".into(), ..abilities() }) && !a(PartnerAbilities { sig: String::new(), ..abilities() }));
+
+    let l = |l: PartnerLogo| DipRecord::Logo(l).check().is_ok();
+    assert!(l(logo()));
+    assert!(!l(PartnerLogo { file: ExtFile { size: LOGO_MAX + 1, ..logo().file }, ..logo() }), "too large");
+    assert!(!l(PartnerLogo { file: ExtFile { name: ExtText("x".into()), ..logo().file }, ..logo() }), "a name of its own");
+    assert!(!l(PartnerLogo { file: ExtFile { mime: ExtText("image/svg+xml".into()), ..logo().file }, ..logo() }), "a type of its own");
+    assert!(!l(PartnerLogo { card: "ca".into(), ..logo() }));
+}
+
+#[test]
+fn the_newest_abilities_win_by_what_the_partner_said() {
+    let old = abilities();
+    for newer in [
+        PartnerAbilities { card: 4, at: 1, ..abilities() },
+        PartnerAbilities { at: 8, names: vec![], ..abilities() },
+    ] {
+        assert!(newer.beats(&old) && !old.beats(&newer), "{newer:?}");
+    }
+    let via = |v: &str| PartnerAbilities { via: v.into(), ..abilities() };
+    one_wins(&[abilities(), via("c"), PartnerAbilities { names: vec![], ..abilities() }], PartnerAbilities::beats);
+    let of = |v: &str| PartnerLogo { via: v.into(), ..logo() };
+    one_wins(&[logo(), of("c"), of("a")], PartnerLogo::beats);
+    let both = [DipRecord::Abilities(abilities()), DipRecord::Logo(logo())].map(|r| r.root());
+    assert_eq!(both, [Ok(beside_root(PEER)), Ok(beside_root(PEER))]);
 }

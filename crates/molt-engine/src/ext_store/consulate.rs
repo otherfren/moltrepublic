@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::files::Attached;
+use super::files::{Attached, Seed};
 use super::shelf::{hash_of, json_len, len64, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST};
 use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
@@ -135,7 +135,7 @@ impl StoreRecord for ExtRecord {
             Self::Content(c) => (group, true, &c.salt, &c.files),
             _ => return None,
         };
-        (!files.is_empty()).then_some(Attached { group, ours, salt, files })
+        (!files.is_empty()).then_some(Attached { group, ours, seed: Seed::Salt(salt), files })
     }
 
     fn made_at(&self) -> Option<u64> {
@@ -285,6 +285,10 @@ impl RootLife for Life {
     /// marks.
     fn counts(&self) -> bool {
         self.closed.is_none() && self.decided.is_none() && self.late != Some(true)
+    }
+
+    fn is_taken_back(&self) -> bool {
+        self.closed.as_ref().is_some_and(|c| c.kind == ClosedKind::Withdrawn)
     }
 }
 

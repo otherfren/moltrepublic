@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::check::CheckState;
 use molt_core::diplomacy::{
-    CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
+    CancelMessage, Contact, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
     OutsideText, Purge, Said, Separate, StateCheck, VoidReason, WaitReason, PAGE_ROWS,
 };
-use molt_core::ext_store::{DipContent, DipRecord, ExtText, FileView, CONTENT_MAX};
+use molt_core::ext_store::{files_digest, files_ok, DipContent, DipRecord, ExtFile, ExtText, FileView, CONTENT_MAX};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
+use molt_net::file_plane::ext_files_key;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
@@ -24,6 +25,8 @@ use super::group::{Decided, Party};
 use super::waits::wait;
 use crate::consulate::client::{parts, Parts};
 use crate::ext_store::consulate::preview;
+use crate::check::verdict::FILE_NOT_PASSED;
+use crate::ext_store::files::{whole_bytes, BlobAt};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -61,6 +64,15 @@ fn found(r: &MessageView, needle: &str) -> bool {
     [text, json].into_iter().flatten().any(|t| t.0.to_lowercase().contains(needle))
 }
 
+/// What the statement of `c` says of its parts, `cd` being their digest: with
+/// files it names their key too.
+pub(super) fn signed_content(c: &DipContent, cd: &str) -> String {
+    if c.files.is_empty() {
+        return cd.to_string();
+    }
+    files_digest(cd, &ext_files_key(&hash_of(&c.salt)))
+}
+
 impl State {
     /// A seat approves only a text it can read, with every file it names.
     pub(crate) fn dip_text_missing(&self, payload: &Value) -> Option<DiplomacyRefusal> {
@@ -76,18 +88,12 @@ impl State {
         (!here).then_some(DiplomacyRefusal::FilesAwaited)
     }
 
-    /// [`molt_core::Command::DiplomacyMessage`].
-    pub(crate) fn cmd_diplomacy_message(
-        &mut self,
-        peer: String,
-        text: Option<ExtText>,
-        json: Option<ExtText>,
-        reply_to: Option<&str>,
-    ) -> Result<Reply, MoltError> {
+    /// The partner `peer`, if a message can go to it now.
+    fn dip_addressee(&self, peer: &str) -> Result<(&Open<Diplomacy>, Contact), MoltError> {
         self.dip_ready_key()?;
         let o = self.dip_store()?;
         let g = self.dip_group();
-        let c = match g.peer(&peer) {
+        let c = match g.peer(peer) {
             Some(Party::Live(_, c)) => c,
             Some(Party::Ended(_)) => return Err(void(VoidReason::Separated)),
             None => return Err(void(VoidReason::UnknownContact)),
@@ -101,19 +107,76 @@ impl State {
         if !self.dip_link(o, c).active {
             return Err(refused(DiplomacyRefusal::NotActive));
         }
+        Ok((o, c.clone()))
+    }
+
+    /// Whether files can go to `peer`.
+    pub(crate) fn takes_message_files(&self, peer: &str) -> Result<(), MoltError> {
+        let (o, c) = self.dip_addressee(peer)?;
+        if self.dip_takes_files(o, &c, self.presence_now()) { Ok(()) } else { Err(refused(DiplomacyRefusal::PartnerTakesNoFiles)) }
+    }
+
+    /// File `sha256` of message `id`, if this caller may have it.
+    pub(crate) fn message_file(&self, id: &str, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
+        self.dip_require()?;
+        let o = self.dip.ext.open.as_ref().ok_or(refused(DiplomacyRefusal::StoreBehind))?;
+        let (root, open) = (hash_of(id), self.dip_open_votes());
+        let row = || self.dip_inbox_row(o, &root).or_else(|| self.dip_outbox_row(o, &root, &open));
+        let row = Some(hex::encode(root)).filter(|h| h == id).and_then(|_| row()).ok_or_else(|| void(VoidReason::UnknownMessage))?;
+        if row.precheck.withheld {
+            return Err(MoltError::Check(FILE_NOT_PASSED));
+        }
+        if !self.dip_shows(o, &root, &open) {
+            return Err(refused(DiplomacyRefusal::NoContent));
+        }
+        self.file_of(o, &root, |r| matches!(r, DipRecord::Content(_) | DipRecord::Inbound(_)), sha256)
+    }
+
+    /// [`molt_core::Command::DiplomacyMessage`] without files.
+    #[cfg(test)]
+    pub(crate) fn cmd_diplomacy_message(
+        &mut self,
+        peer: String,
+        text: Option<ExtText>,
+        json: Option<ExtText>,
+        reply_to: Option<&str>,
+    ) -> Result<Reply, MoltError> {
+        self.dip_message_with(peer, text, json, Vec::new(), reply_to)
+    }
+
+    /// [`molt_core::Command::DiplomacyMessage`].
+    pub(crate) fn dip_message_with(
+        &mut self,
+        peer: String,
+        text: Option<ExtText>,
+        json: Option<ExtText>,
+        files: Vec<ExtFile>,
+        reply_to: Option<&str>,
+    ) -> Result<Reply, MoltError> {
+        let (o, c) = self.dip_addressee(&peer)?;
+        let g = self.dip_group();
         let open = g.messages.iter().filter(|d| d.message.peer == peer && !d.cancelled && !is_delivered(o, &d.message.id));
         if open.count() >= UNDELIVERED_MAX {
             return Err(refused(DiplomacyRefusal::Undelivered));
         }
         let reply_to = reply_to.map(|id| self.dip_message_id(o, &peer, id).ok_or(void(VoidReason::UnknownMessage))).transpose()?;
-        let (text, json) = parts(text, json, CONTENT_MAX).map_err(|e| {
-            refused(DiplomacyRefusal::Malformed(match e {
-                Parts::TooLarge => format!("over {CONTENT_MAX} bytes"),
-                Parts::Malformed(why) => why,
-            }))
-        })?;
-        let (bytes, limit) = ([&text, &json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>(), self.dip_agreed(o, c));
-        if u32::try_from(bytes).map_or(true, |b| b > limit) {
+        let malformed = |why: String| refused(DiplomacyRefusal::Malformed(why));
+        // files need no text beside them
+        let blank = text.is_none() && json.is_none() && !files.is_empty();
+        let (text, json) = if blank { (None, None) } else {
+            parts(text, json, CONTENT_MAX).map_err(|e| {
+                malformed(match e {
+                    Parts::TooLarge => format!("over {CONTENT_MAX} bytes"),
+                    Parts::Malformed(why) => why,
+                })
+            })?
+        };
+        files_ok(&files, [&text, &json].into_iter().flatten().map(|t| t.0.len()).sum()).map_err(malformed)?;
+        if !files.is_empty() && !self.dip_takes_files(o, &c, self.presence_now()) {
+            return Err(refused(DiplomacyRefusal::PartnerTakesNoFiles));
+        }
+        let limit = self.dip_agreed(o, &c);
+        if whole_bytes(text.as_ref(), json.as_ref(), &files) > u64::from(limit) {
             return Err(refused(DiplomacyRefusal::OverLimit(limit)));
         }
         self.open_cap_gate()?;
@@ -126,7 +189,7 @@ impl State {
             salt: hex::encode(*salt),
             text,
             json,
-            files: Vec::new(),
+            files,
             by: self.member(),
             at: self.presence_now(),
             sig: String::new(),
@@ -225,6 +288,7 @@ impl State {
         if precheck.withheld {
             blank(&mut external);
         }
+        let files = self.dip_files(o, e, precheck.withheld);
         Some(MessageView {
             id: hex::encode(root),
             peer: party.contact().peer.clone(),
@@ -238,7 +302,7 @@ impl State {
             waits: Vec::new(),
             text: None,
             json: None,
-            files: Vec::new(),
+            files,
             external,
             precheck,
         })
@@ -313,7 +377,7 @@ impl State {
             return Some(d.message.peer == c.peer && d.message.version == version());
         }
         if let Some(t) = o.shelf.index().own_message(&c.id).and_then(|root| o.shelf.index().own(root)) {
-            return Some(matches!(t.said.said(), Said::Message { content, .. } if content == cd));
+            return Some(matches!(t.said.said(), Said::Message { content, .. } if *content == signed_content(c, cd)));
         }
         votes.get(&c.id).map(|v| v.contains(&version()))
     }

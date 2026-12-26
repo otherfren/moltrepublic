@@ -51,6 +51,7 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("diplomacy_list", "search"),
     ("diplomacy_message", "text"),
     ("diplomacy_message", "json"),
+    ("diplomacy_message", "files"),
     ("diplomacy_contact_propose", "name"),
     ("approve", "note"),
     ("decline", "note"),

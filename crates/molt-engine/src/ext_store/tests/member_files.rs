@@ -203,6 +203,7 @@ fn without_the_check_files_are_open() {
 #[test]
 fn a_draft_names_files_that_are_held() {
     let mut w = World::with_files(&ABC);
+    w.st("a").session.settings.consulate_check = false;
     let tmp = tempfile::tempdir().expect("tmp");
     let id = w.submit("a", "one", "hello");
     w.run(4);

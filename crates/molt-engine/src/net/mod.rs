@@ -633,7 +633,12 @@ impl supervisor::StateStore for FileStateStore {
     /// One piece of a file of the stores for content from outside.
     async fn ext_piece(&self, of: &molt_core::ExtSource, size: u64, index: u32) -> Option<Vec<u8>> {
         let (blobs, of) = (self.handle.ext_blobs(of.book), of.clone());
-        let read = move || blobs.read(&of.file, &of.sha256, size)?.piece(index);
+        let read = move || {
+            if of.part {
+                return blobs.read_some(&of.file, &of.sha256, size, index);
+            }
+            blobs.read(&of.file, &of.sha256, size)?.piece(index)
+        };
         tokio::task::spawn_blocking(read).await.ok()?.ok()
     }
 

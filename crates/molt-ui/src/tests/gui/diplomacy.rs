@@ -224,7 +224,7 @@ fn a_reply_goes_to_its_sender_and_names_the_message() {
     assert_eq!(g.get_form_claims().as_str(), "Partner wrote: may we?");
     g.set_form_text("yes".into());
     match pane::form_command(&g) {
-        Ok(Command::DiplomacyMessage { peer, text, json: None, reply_to }) => {
+        Ok(Command::DiplomacyMessage { peer, text, json: None, reply_to, .. }) => {
             assert_eq!((peer.as_str(), text.map(|t| t.0).as_deref(), reply_to), (PEER, Some("yes"), Some(hex(3))));
         }
         other => panic!("{other:?}"),
