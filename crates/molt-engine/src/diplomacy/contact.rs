@@ -681,7 +681,7 @@ impl State {
             rev,
             name: profile.name,
             desc: profile.desc,
-            logo: self.dip_logo_hash(),
+            logo: self.dip_card_logo(None),
             inbox_epoch: epoch,
             inbox_pk: inbox_key::public(secret)?,
             inbox_not_after: inbox_key::not_after(epoch),
@@ -708,7 +708,7 @@ impl State {
         let Said::Card(want) = s.said() else { return false };
         let of_epoch = held(o).into_iter().filter(|k| k.epoch == signed.card.inbox_epoch);
         let known = of_epoch.filter_map(inbox_key::public).any(|pk| pk == signed.card.inbox_pk);
-        let want = Card { inbox_pk: signed.card.inbox_pk.clone(), ..want.clone() };
+        let want = Card { inbox_pk: signed.card.inbox_pk.clone(), logo: self.dip_card_logo(signed.card.logo.as_deref()), ..want.clone() };
         if !known || (Card { relays: signed.card.relays.clone(), ..want.clone() }) != signed.card {
             return true;
         }
@@ -1219,7 +1219,7 @@ impl State {
         let (links, old_fingerprint) = (made.len(), made.iter().filter_map(|i| i.key.as_ref()).find_map(|k| self.dip_older(k)));
         let card = o.is_some_and(|o| self.dip_own_card(o, now).is_some());
         let mode = self.diplomacy_mode().value;
-        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), old_fingerprint, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), waits: self.dip_waits(), key_shares: self.dao_key_shares(), synced: o.is_some_and(|o| o.shelf.meta.synced), card, links, drafts, contacts })))
+        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), old_fingerprint, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), waits: self.dip_waits(), key_shares: self.dao_key_shares(), synced: o.is_some_and(|o| o.shelf.meta.synced), logo_waits: o.and_then(|o| self.dip_logo_waits(o, now)), card, links, drafts, contacts })))
     }
 
     fn dip_invite(&self, token: MemberSecret, card: Option<String>, now: u64) -> Result<Invite, MoltError> {

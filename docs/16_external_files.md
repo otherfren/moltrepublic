@@ -112,14 +112,19 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   give an agent no right. Written and sent only while every seat declares `molt-ext-files-v1`.
 - **The newest wins by what the partner signed, never by arrival.** Neither envelope is signed, the card is: abilities go
   by the card's number (its time), then the time they name themselves, then their bytes; one that names a time
-  more than 10 minutes ahead of ours, or a card we do not have, is refused and not kept, so the next one gets through; a logo stands only while the newest card names
-  its hash.
+  more than 10 minutes ahead of ours is refused and not kept, so the next one gets through; one about a card we do not
+  have yet waits for it in memory; a logo stands only while the newest card names its hash.
 - **The logo's bytes are a file** of its record and travel like one: in the record 200 KB would not fit. Its keys come from the
   digest of the partner's card, so every seat makes the same.
-- **Going back to v0.2.1.** That build reads the index in one go and starts an empty store at the first record it does
-  not know. Every root that holds one goes into a list of its own in the index, which v0.2.1 skips. It keeps all else and
-  writes the index without the list; the next newer build gets those roots from the other seats. What they left on the
-  disk is swept or found again and never counted twice.
+- **Going back to v0.2.1.** That build reads the index in one go, starts an empty store at the first record it does
+  not know and removes every record its index does not list. Every root that holds one therefore lies in a folder of its own,
+  `<store>/later/`, with an index of its own; that build looks into no folder there, however long it runs. The next newer build joins the two by
+  root and record before it sweeps or counts anything. Seats that stay lose nothing either way. Our own messages with files
+  lie there too: v0.2.1 knows their file list, though not the key that the digest of such a message covers, and would sign a
+  statement that no partner accepts. It never sees them, so one that is not signed yet waits for the next upgrade,
+  and a seat on v0.2.1 does not list them. The statement and the receipt of one that is signed lie in both parts: without
+  them that build counts the message as undelivered, and it deletes them once the chain names the message no more. The copy
+  beside the content brings them back; a receipt that came meanwhile is joined to it.
 - **A seat on v0.2.1 among newer ones** is offered records it cannot read. It must not ask for ever nor hold the others
   up. While a seat does not read them, summaries name such roots for a day after they came, and later once a day, or
   when a seat that reads them catches up.
@@ -184,16 +189,31 @@ over the test relay, one seat late, one restarted.
 
 - **Sending** (`engine/diplomacy/beside.rs`). The seat that sent the letter sends the pieces after it, seven every 8 s,
   read from the disk one enclosure at a time, and asks before each whether the message is still due. One message per
-  partner at a time; cards, letters and receipts do not wait for it. Without a receipt all of it goes again after a day.
+  partner at a time, the next one after it; cards, letters and receipts do not wait for it. Without a receipt all of it
+  goes again after a day.
 - **Landing** (`engine/ext_store/landing.rs`). The listening seat writes the pieces down as they come and keeps its fetch
-  off the file until 5 minutes pass without one. Four enclosures wait for the disk at most, the rest is asked for
-  again. A partner whose pieces made up another file three times sends no more for that file.
+  off the file until 5 minutes pass without one. Four enclosures of all files wait for the disk at most, the rest is
+  asked for again. What it has whole goes out within the DAO, from the first of the two listening seats; the second does it
+  after 5 minutes and 15 s a piece, unless the DAO's receipt shows by then that another seat has it. A restart forgets whose turn it was; the others then ask for the file. What the last look at the
+  disk found is all that counts as here, and after a fault of the disk at the last step nothing does until the next look; of another content nothing does. A partner whose pieces made up another file three times sends no more for that file.
 - **Want.** A listening seat asks after 10 minutes without progress, then half as often each time, down to every 6 hours. It is
-  answered by the first listening seat of the partner, at the second want by the other as well; of each message at most
-  four times its size a day.
+  answered by the first listening seat of the partner, at the second want by the other as well. Questions about one message
+  add up while files go out and for 5 minutes after an answer; what is still to come, or was just sent, is not sent twice. A
+  file whose pieces no fetch has looked at since the start is left out of the question.
+- **The daily limit** is one of each answering seat: of a message it sends at most four times the bytes a day, counted as
+  they travel, every piece padded to 44,000. At most two seats answer, so a partner can get twice that. It counts in
+  memory: a restart begins anew, which no partner can bring about. It protects a seat's own traffic, not a total.
+- **Seats on v0.2.1** count for what a DAO says it can take, and are never the ones expected to send a word, an answer or
+  the files on. Where one of them is a listening seat, the next one that knows these envelopes listens as well.
 - **Between seats** a file nobody has whole goes out piece by piece without its manifest. The hash of the whole decides.
 - **Logo:** at most 2048 pixels a side and 200 KB, PNG, JPEG or WebP, 64 MB while decoding. It goes along with the
-  abilities when the card is new, and every 15 days.
+  abilities when the card is new, and every 15 days. The image the newest card names goes to the disk
+  first; of those no card names yet the last one waits in memory. The record names the card; when the next card names the same
+  image, the seats that have it write the record anew, and it goes out no second time. An image the disk or the store fails
+  on is tried four times more, after 1, 5, 30 and 120 minutes.
+- **The logo waits for every seat.** v0.2.1 signs cards without one, so a card names it only once every seat reads such
+  records, or two texts would be signed in turn. One that is out stays while the profile shows it. `logo_waits` in
+  `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files (F6).
 
 ## As built (F5)
 
@@ -216,6 +236,6 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
 | `dip_message_with(peer, text, json, files, reply_to)` | a message with files, staged under the partner with `ours` |
 | `dip_takes_files(store, contact, now)` | whether that partner's builds take files |
-| `dip_logo_of(peer)`, `dip_logo_unfit()` | the partner's logo, checked again; our image fits no card; F6 |
+| `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor; F6 |
+| `dip_logo_unfit()` | our image fits no card; F6 |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |
-

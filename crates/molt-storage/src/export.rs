@@ -1282,8 +1282,8 @@ mod tests {
         let hash = "ab".repeat(32);
         let change = ExtChange {
             put: vec![(hash.clone(), b"one".to_vec())],
-            index: ExtIndex { records: [hash.clone()].into(), body: Vec::new() },
-            drop: Vec::new(),
+            later: ExtIndex { records: [hash.clone()].into(), body: Vec::new() },
+            ..ExtChange::default()
         };
         ws.apply_ext(Book::Consulate, &change).expect("apply");
         ws.write_ext_keys(Book::Consulate, b"k").expect("keys");

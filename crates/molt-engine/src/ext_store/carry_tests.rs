@@ -85,6 +85,189 @@ fn one_keys_files_do_not_hold_up_anothers() {
     assert_eq!(next, ["b"]);
 }
 
+/// New files of a key take their place in the line; one that failed before is
+/// not put behind each of them.
+#[test]
+fn new_files_do_not_hold_up_one_that_failed() {
+    let first = want(&[0], "");
+    let mut c = Carry::default();
+    let mut tried = 0;
+    for i in 1..=40u8 {
+        let clock = u64::from(i) * RETRY_SECS;
+        let all = [first.clone(), want(&[i], ""), want(&[i + 100], ""), want(&[i, i], "")];
+        for w in c.turn(&all, &Way::default(), clock) {
+            tried += usize::from(w == first);
+            c.started(&w, Way::default(), None, Shared::default(), clock);
+            look(&c.running[&w.id].seen, |s| s.end = Some(if w == first { End::Failed } else { End::Whole }));
+        }
+        c.news(clock);
+    }
+    assert!(tried >= 10, "{tried} of 40");
+}
+
+/// What a fetch found on the disk is known after it ended.
+#[test]
+fn the_pieces_of_an_ended_fetch_stay_known() {
+    let w = want(&[1], "");
+    let mut c = Carry::default();
+    let all = [w.clone()];
+    for end in [Some(End::Failed), None] {
+        c.turn(&all, &Way::default(), 0);
+        c.started(&w, Way::default(), None, Shared::default(), 0);
+        assert_eq!(c.here(&w.id).is_some_and(|h| h.contains(&3)), end.is_none(), "from the one before");
+        look(&c.running[&w.id].seen, |s| (s.here, s.looked, s.end) = ([3, 4].into(), true, end));
+        c.news(1);
+        if end.is_none() {
+            c.leave(&w.id);
+        }
+        assert_eq!(c.here(&w.id), Some([3, 4].into()));
+    }
+}
+
+/// The last look at the disk is what counts, whichever way the pieces came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_file_takes_the_knowledge_of_its_pieces_along() {
+    use base64::Engine as _;
+    let mut s = seat();
+    let b = bytes(3 * PIECE_PAYLOAD_LEN, 1);
+    let (w, root) = (s.wants(&b), [1; 32]);
+    s.book.__ahead(root, &w);
+    let sealed = |i: u32, from: &[u8]| {
+        let text = molt_net::file_plane::seal_piece(&ext_file_key(&w.key, &hash_of(&w.id.sha256)), i, 3, piece(from, usize::try_from(i).expect("fits"))).expect("sealed");
+        base64::engine::general_purpose::STANDARD.decode(text).expect("base64")
+    };
+    let other = bytes(3 * PIECE_PAYLOAD_LEN, 2);
+    assert!(s.book.mailed(&root, 0, vec![sealed(0, &b), sealed(1, &other)], 0));
+    s.book.mail_news(1);
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 2, 3)], 2)));
+    // five minutes later the other seats are asked, and the fetch finds a wrong piece
+    s.book.mail_news(400);
+    let (_relay, url) = common::relay().await;
+    let chan = channel(&url);
+    publish(&chan, &w, &b).await;
+    let (ask, _asks) = mpsc::channel(64);
+    let seen = Shared::default();
+    s.book.carry.started(&w, Way::default(), None, seen.clone(), 400);
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 2, 3)], 2)), "it has not looked yet");
+    tokio::time::timeout(WAIT, s.asks(&w, &chan, ask, seen.clone())).await.expect("in time").expect_err("another content");
+    look(&seen, |s| s.end = Some(End::Failed));
+    let news = s.book.carry.news(401);
+    assert_eq!(news, [(w.id.clone(), 0, Some(End::Failed))]);
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 0, 3)], 0)), "nothing is here any more");
+
+    // the mailbox brings another content
+    s.book.carry.knows(&w.id, BTreeSet::from([0, 1]));
+    assert!(s.book.mailed(&root, 0, (0..3).map(|i| sealed(i, &other)).collect(), 500));
+    s.book.mail_news(501);
+    assert_eq!(s.book.__held(&w.id), Some(0), "none of it is here");
+    assert_eq!(s.book.mail_lacks(&root), Some((vec![(0, 0, 3)], 0)));
+}
+
+/// Another way made the file whole while the fetch read a wrong piece: only what
+/// the fetch wrote goes.
+#[tokio::test]
+async fn a_fetch_of_another_content_leaves_the_whole_file() {
+    let s = seat();
+    let (b, other) = (bytes(3 * PIECE_PAYLOAD_LEN, 1), bytes(3 * PIECE_PAYLOAD_LEN, 2));
+    let w = s.wants(&b);
+    s.part(&w).put(0, piece(&other, 0)).expect("put");
+    s.whole(&w, &b);
+    let (_relay, url) = common::relay().await;
+    let chan = channel(&url);
+    publish(&chan, &w, &b).await;
+    tokio::time::timeout(WAIT, s.fetches(&w, &chan)).await.expect("in time").expect_err("another content");
+    assert_eq!(s.reads(&w), Some(b));
+}
+
+/// Who begins the file anew as soon as the fetch lets go of it keeps what it
+/// writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fetch_that_ends_takes_nothing_of_the_next_one() {
+    let s = seat();
+    let (b, other) = (bytes(3 * PIECE_PAYLOAD_LEN, 1), bytes(3 * PIECE_PAYLOAD_LEN, 2));
+    let w = s.wants(&b);
+    let (_relay, url) = common::relay().await;
+    let chan = channel(&url);
+    publish(&chan, &w, &b).await;
+    for _ in 0..5 {
+        s.part(&w).put(0, piece(&other, 0)).expect("put");
+        let seen = Shared::default();
+        let (blobs, next, all, fetching) = (s.book.blobs.clone(), w.clone(), b.clone(), seen.clone());
+        let after = std::thread::spawn(move || {
+            while !look(&fetching, |s| s.looked) {
+                std::thread::yield_now();
+            }
+            let mut part = loop {
+                match blobs.resume(&next.name, &next.id.sha256, next.id.size) {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::hint::spin_loop(),
+                    done => break done.expect("the disk"),
+                }
+            };
+            std::thread::sleep(Duration::from_millis(100));
+            for (i, p) in (0..).zip(all.chunks(PIECE_PAYLOAD_LEN)) {
+                part.put(i, p).expect("put");
+            }
+            part.finish()
+        });
+        let (ask, _asks) = mpsc::channel(64);
+        tokio::time::timeout(WAIT, s.asks(&w, &chan, ask, seen)).await.expect("in time").expect_err("another content");
+        after.join().expect("no panic").expect("its own pieces");
+        s.book.blobs.remove(&w.name).expect("removed");
+    }
+}
+
+/// The last step failed at the disk: what is there is for the next one to find
+/// out.
+#[tokio::test]
+async fn a_file_the_disk_failed_on_at_the_end_is_not_known() {
+    use base64::Engine as _;
+    let mut s = seat();
+    let b = bytes(2 * PIECE_PAYLOAD_LEN, 1);
+    let (w, root) = (s.wants(&b), [1; 32]);
+    s.book.__ahead(root, &w);
+    let sealed = |i: u32| {
+        let text = molt_net::file_plane::seal_piece(&ext_file_key(&w.key, &hash_of(&w.id.sha256)), i, 2, piece(&b, usize::try_from(i).expect("fits"))).expect("sealed");
+        base64::engine::general_purpose::STANDARD.decode(text).expect("base64")
+    };
+    s.part(&w).put(0, piece(&b, 0)).expect("put");
+    s.book.carry.knows(&w.id, BTreeSet::from([0]));
+    // nothing can take the name of the whole file
+    let block = s.path(&w, "whole");
+    std::fs::create_dir(&block).expect("a folder");
+    std::fs::write(block.join("x"), b"x").expect("in it");
+    assert!(s.book.mailed(&root, 0, vec![sealed(1)], 0));
+    s.book.mail_news(1);
+    assert_eq!((s.book.here(&w.id), s.book.__held(&w.id)), (None, Some(2)), "over the mailbox");
+
+    s.book.carry.knows(&w.id, BTreeSet::from([0, 1]));
+    let seen = Shared::default();
+    s.book.carry.started(&w, Way::default(), None, seen.clone(), 2);
+    let (ask, _asks) = mpsc::channel(64);
+    s.asks(&w, &channel("ws://127.0.0.1:9"), ask, seen.clone()).await.expect_err("the disk");
+    look(&seen, |s| s.end = Some(End::Failed));
+    assert_eq!(s.book.carry.news(3), [(w.id.clone(), 2, Some(End::Failed))]);
+    assert_eq!(s.book.carry.here(&w.id), None, "over the relays");
+    std::fs::remove_dir_all(&block).expect("gone");
+    s.fetches(&w, &channel("ws://127.0.0.1:9")).await.expect("all of it was there");
+    assert_eq!(s.reads(&w), Some(b));
+}
+
+/// All pieces were here and are not the file: none is, afterwards.
+#[tokio::test]
+async fn a_file_that_fails_at_the_end_is_not_here() {
+    let s = seat();
+    let (b, other) = (bytes(PIECE_PAYLOAD_LEN + 5, 1), bytes(PIECE_PAYLOAD_LEN + 5, 2));
+    let w = s.wants(&b);
+    let mut part = s.part(&w);
+    part.put(0, piece(&other, 0)).expect("put");
+    part.put(1, piece(&other, 1)).expect("put");
+    drop(part);
+    let (ask, _asks) = mpsc::channel(64);
+    let seen = Shared::default();
+    s.asks(&w, &channel("ws://127.0.0.1:9"), ask, seen.clone()).await.expect_err("another content");
+    assert_eq!(look(&seen, |s| (s.looked, s.here.len())), (true, 0));
+}
+
 /// A fetch that stands still ends though no other file waits, and so does one
 /// whose series nobody sends any more or whose relays are others now: each
 /// begins anew.
@@ -178,6 +361,29 @@ impl Seat {
 
     fn part(&self, w: &Wanted) -> BlobPart {
         self.book.blobs.resume(&w.name, &w.id.sha256, w.id.size).expect("begin")
+    }
+
+    /// Where its unfinished (`part`) or `whole` file lies.
+    fn path(&self, w: &Wanted, kind: &str) -> std::path::PathBuf {
+        let mut dirs = vec![self._dir.path().to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).expect("read").flatten().map(|e| e.path()) {
+                if e.file_name() == Some(std::ffi::OsStr::new(&format!("{}.part", w.name))) {
+                    return e.with_extension(kind);
+                }
+                if e.is_dir() {
+                    dirs.push(e);
+                }
+            }
+        }
+        panic!("begun before")
+    }
+
+    /// The file came in another way.
+    fn whole(&self, w: &Wanted, b: &[u8]) {
+        let mut to = self.book.blobs.stage(w.id.size).expect("stage");
+        to.push(b).expect("push");
+        to.finish().expect("whole").keep(&FileId::scope(&w.id.group, w.id.ours)).expect("kept");
     }
 
     /// Fetches `w` until it ends.

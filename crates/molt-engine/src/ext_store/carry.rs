@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use molt_core::ext_store::Book;
+use molt_core::ext_store::{Book, EXT_FILES_CAP};
 use molt_core::{Command, ExtSource, MessageId, PublishJob};
 use molt_net::ext_frames::Hash;
 use molt_net::file_plane::{ext_file_key, fetch_series_v2_with, FetchOpts, Manifest, PieceSink, SeriesExpect, FETCH_QUIET};
@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::files::{FileId, Wanted};
+use super::landing::QUIET_SECS;
 use super::shelf::hash_of;
 use super::{Open, Rules};
 use crate::diplomacy::Diplomacy;
@@ -60,6 +61,8 @@ pub(super) enum End {
 struct Seen {
     /// The pieces that are on the disk.
     here: BTreeSet<u32>,
+    /// The disk was read: `here` is all there is.
+    looked: bool,
     end: Option<End>,
 }
 
@@ -105,13 +108,22 @@ struct Asked {
 #[derive(Default)]
 pub(super) struct Carry {
     running: BTreeMap<FileId, Fetch>,
-    /// When a file may be tried again, and in which order the turns went.
+    /// When a file may be tried, and its place in the line: the turn it was
+    /// first asked for in, then the one it had last.
     tried: BTreeMap<FileId, (u64, u64)>,
+    /// The pieces of files that no fetch reads now, as the last one left them.
+    known: BTreeMap<FileId, BTreeSet<u32>>,
     /// The turn each key or partner had last.
     served: BTreeMap<String, u64>,
     turns: u64,
     wants: BTreeMap<(MessageId, String), Asked>,
     answered: BTreeMap<MessageId, u64>,
+    /// Records whose files came by the mailbox and may have to go out from here,
+    /// since when.
+    owed: BTreeMap<Hash, u64>,
+    /// The sizes of the files that went out unasked.
+    #[cfg(test)]
+    pub(super) went: Vec<u64>,
 }
 
 impl Carry {
@@ -128,37 +140,63 @@ impl Carry {
             out.push((id.clone(), held, end));
         }
         for (id, _, _) in out.iter().filter(|(_, _, end)| end.is_some()) {
-            self.running.remove(id);
+            self.leave(id);
         }
         out
     }
 
-    /// The pieces of `id` that a running fetch has.
+    /// The pieces of `id` on the disk, as far as a fetch found out.
     pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
-        self.running.get(id).map(|f| look(&f.seen, |s| s.here.clone()))
+        // one that just began has not looked yet
+        let runs = self.running.get(id).and_then(|f| look(&f.seen, |s| s.looked.then(|| s.here.clone())));
+        runs.or_else(|| self.known.get(id).cloned())
+    }
+
+    /// The disk holds these pieces of `id`, as another reader left it.
+    pub(super) fn knows(&mut self, id: &FileId, here: BTreeSet<u32>) {
+        self.known.insert(id.clone(), here);
     }
 
     /// Ends the fetch of `id`: it comes another way.
     pub(super) fn leave(&mut self, id: &FileId) {
-        self.running.remove(id);
+        let Some(f) = self.running.remove(id) else { return };
+        match look(&f.seen, |s| (s.looked.then(|| std::mem::take(&mut s.here)), s.end)) {
+            (Some(here), _) => drop(self.known.insert(id.clone(), here)),
+            (None, Some(End::Failed)) => self.unknown(id),
+            _ => {}
+        }
     }
 
-    /// The fetches to start now, in turn by whose they are; of one key those
-    /// never tried first, in the order given, then the one whose turn is longest
-    /// ago. One that stands still, or reads
-    /// what nobody sends any more, ends.
+    /// What was known of the pieces of `id` holds no more.
+    pub(super) fn unknown(&mut self, id: &FileId) {
+        self.known.remove(id);
+    }
+
+    /// Forgets the pieces of files that are not `missing`.
+    pub(super) fn forget(&mut self, missing: impl Fn(&FileId) -> bool) {
+        self.known.retain(|id, _| missing(id));
+    }
+
+    /// The fetches to start now, in turn by whose they are; of one key the file
+    /// whose turn, or whose coming, is longest ago, else in the order given. One
+    /// that stands still, or reads what nobody sends any more, ends.
     fn turn(&mut self, wanted: &[Wanted], way: &Way, clock: u64) -> Vec<Wanted> {
         let ids: BTreeMap<&FileId, &Wanted> = wanted.iter().map(|w| (&w.id, w)).collect();
         self.tried.retain(|id, _| ids.contains_key(id));
-        let tried = &mut self.tried;
-        self.running.retain(|id, f| {
-            let Some(w) = ids.get(id) else { return false };
-            if f.series != w.series() || f.way != *way {
-                tried.remove(id);
-                return false;
+        let mut over = Vec::new();
+        for (id, f) in &self.running {
+            let changed = ids.get(id).is_some_and(|w| f.series != w.series() || f.way != *way);
+            if changed {
+                self.tried.remove(id);
             }
-            clock.saturating_sub(f.moved_at) < STALL_SECS
-        });
+            if changed || !ids.contains_key(id) || clock.saturating_sub(f.moved_at) >= STALL_SECS {
+                over.push(id.clone());
+            }
+        }
+        over.iter().for_each(|id| self.leave(id));
+        for w in wanted {
+            self.tried.entry(w.id.clone()).or_insert((0, self.turns));
+        }
         let mut next: Vec<&Wanted> = wanted
             .iter()
             .filter(|w| !self.running.contains_key(&w.id) && self.tried.get(&w.id).map_or(true, |(at, _)| clock >= *at))
@@ -280,19 +318,34 @@ struct Job {
     ask: mpsc::Sender<Envelope>,
 }
 
+/// How long a seat takes over each piece it hands on.
+const PIECE_SECS: u64 = 15;
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(std::io::Error::other)?
+}
+
+/// One of another content is gone from the disk; after any other fault the next
+/// look tells what is there.
+async fn finish(part: BlobPart, seen: &Shared) -> Result<(), String> {
+    let done = blocking(move || part.finish()).await;
+    match &done {
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => look(seen, |s| s.here.clear()),
+        Err(_) => look(seen, |s| s.looked = false),
+        Ok(()) => {}
+    }
+    done.map_err(|e| e.to_string())
 }
 
 async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let Job { channel, blobs, want, from, scope, ask } = job;
     let (id, series) = (want.id.clone(), want.series());
-    let (store, name) = (blobs.clone(), want.name.clone());
+    let name = want.name.clone();
     let (sha256, size) = (id.sha256.clone(), id.size);
     let opened = blocking(move || {
         let mut tries = 1;
         let mut part = loop {
-            match store.resume(&name, &sha256, size) {
+            match blobs.resume(&name, &sha256, size) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && tries < RESUMES => tries += 1,
                 done => break done?,
             }
@@ -303,11 +356,12 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     });
     let (part, held) = opened.await.map_err(|e| e.to_string())?;
     let count = Manifest::piece_count_for(id.size);
-    look(&seen, |s| s.here = held.iter().copied().collect());
+    look(&seen, |s| (s.here, s.looked) = (held.iter().copied().collect(), true));
     if held.len() == usize::try_from(count).unwrap_or(usize::MAX) {
-        return blocking(move || part.finish()).await.map_err(|e| e.to_string());
+        return finish(part, &seen).await;
     }
     let stale = Arc::new(AtomicBool::new(false));
+    let over = seen.clone();
     let mut sink = Sink { part: Mutex::new(part), held, seen: seen.clone(), stale: stale.clone() };
     let (mut quiet_since, mut had) = (Instant::now(), 0usize);
     let (gone, all) = (stale.clone(), usize::try_from(count).unwrap_or(usize::MAX));
@@ -337,12 +391,12 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let done = fetch_series_v2_with(&channel, &key, from, &expect, &mut sink, opts).await;
     let part = sink.part.into_inner().unwrap_or_else(PoisonError::into_inner);
     match done {
-        Ok(_) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
-        Err(_) if enough.load(Ordering::SeqCst) => blocking(move || part.finish()).await.map_err(|e| e.to_string()),
+        Ok(_) => finish(part, &over).await,
+        Err(_) if enough.load(Ordering::SeqCst) => finish(part, &over).await,
         Err(e) => {
-            drop(part);
             if stale.load(Ordering::SeqCst) {
-                blocking(move || blobs.remove(&want.name)).await.map_err(|e| e.to_string())?;
+                look(&over, |s| s.here.clear());
+                blocking(move || part.discard()).await.map_err(|e| e.to_string())?;
             }
             Err(e.to_string())
         }
@@ -387,9 +441,11 @@ impl State {
                 book.is_theirs(&id);
             }
         }
-        let (moved, done) = book.mail_news(clock);
+        let (moved, done, new) = book.mail_news(clock);
         o.changed |= moved;
         o.touched.extend(done);
+        self.ext_files_hand_on(o, new, clock);
+        let Some(book) = o.files.as_mut() else { return };
         let mut wanted = book.wanted();
         wanted.retain(|w| !book.mail.has(&w.id));
         if wanted.is_empty() && book.carry.running.is_empty() {
@@ -428,8 +484,37 @@ impl State {
         let Some(book) = o.files.as_mut() else { return };
         for w in book.hand_out(rec) {
             if let Some(layout) = Manifest::layout_for(Manifest::piece_count_for(w.id.size)) {
+                #[cfg(test)]
+                {
+                    book.carry.went.push(w.id.size);
+                }
                 self.spawn_enqueue_publish(w.job(B::BOOK, molt_net::trickle::whole_series_ranges(layout)));
             }
+        }
+    }
+
+    /// One of the seats that got the files of `new` from outside hands them on;
+    /// the next in line does when the one before had the time for it and nothing
+    /// shows that others have them. Who misses one asks.
+    fn ext_files_hand_on<B: Rules>(&self, o: &mut Open<B>, new: BTreeSet<Hash>, clock: u64) {
+        let Some(book) = o.files.as_mut() else { return };
+        let mut owed = std::mem::take(&mut book.carry.owed);
+        owed.extend(new.into_iter().map(|rec| (rec, clock)));
+        let line = |o: &Open<B>, rec: &Hash| {
+            let book = o.files.as_ref()?;
+            let pieces: u64 = book.of_record(rec).iter().map(|w| u64::from(Manifest::piece_count_for(w.id.size))).sum();
+            Some(B::hands_on(self, o, &book.root_of(rec)?)?.saturating_mul(pieces.saturating_mul(PIECE_SECS).saturating_add(QUIET_SECS)))
+        };
+        owed.retain(|rec, since| {
+            let Some(wait) = line(o, rec) else { return false };
+            let goes = clock.saturating_sub(*since) >= wait;
+            if goes {
+                self.ext_files_publish(o, rec);
+            }
+            !goes
+        });
+        if let Some(book) = o.files.as_mut() {
+            book.carry.owed = owed;
         }
     }
 
@@ -444,7 +529,7 @@ impl State {
             let book = o.files.as_mut()?;
             let (w, whole) = book.of_series(id)?;
             let me = st.member();
-            let mut line: Vec<String> = st.roster().into_iter().filter(|n| *n == me || st.member_online(n)).collect();
+            let mut line: Vec<String> = st.roster().into_iter().filter(|n| *n == me || st.member_online(n) && st.seat_announced(n, EXT_FILES_CAP) != Some(false)).collect();
             line.sort_unstable();
             let layout = Manifest::layout_for(Manifest::piece_count_for(w.id.size))?;
             let ranges = crate::net::files::bounded_want_ranges(ranges, layout.top);

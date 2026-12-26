@@ -221,7 +221,16 @@ impl StoreRecord for DipRecord {
     }
 
     fn is_later(&self) -> bool {
-        matches!(self, Self::Inbound(Inbound { key: Some(_), .. }) | Self::Abilities(_) | Self::Logo(_))
+        match self {
+            // that build knows the field, and would sign it without the files' key
+            Self::Content(c) => !c.files.is_empty(),
+            _ => matches!(self, Self::Inbound(Inbound { key: Some(_), .. }) | Self::Abilities(_) | Self::Logo(_)),
+        }
+    }
+
+    fn rests_on(index: &Index, root: &Hash) -> Option<Hash> {
+        let acknowledged = || index.own(index.own_said(&hex::encode(root))?);
+        if let Said::Message { id, .. } = index.own(root).or_else(acknowledged)?.said.said() { Some(hash_of(id)) } else { None }
     }
 
     fn made_at(&self) -> Option<u64> {
@@ -450,6 +459,17 @@ impl Rules for Diplomacy {
         st.dip_judge(o, facts, id);
     }
 
+    fn hands_on(st: &State, o: &Open<Self>, root: &Hash) -> Option<u64> {
+        st.dip_hands_on(o, root)
+    }
+
+    fn dropped_without(st: &State, o: &Open<Self>, later: &BTreeSet<Hash>) -> Vec<Hash> {
+        let (g, ix) = (st.dip_group(), o.shelf.index());
+        let forgotten = later.iter().filter_map(|id| content(o.shelf.root(id)?)).filter(|c| g.message(&c.id).is_none());
+        let said = forgotten.filter_map(|c| ix.own_message(&c.id));
+        said.flat_map(|id| [Some(*id), ix.own(id).map(|t| hash_of(&t.digest))]).flatten().collect()
+    }
+
     fn place(st: &State, o: &mut Open<Self>, rec: &DipRecord, now: u64, local: bool) -> Verdict {
         st.dip_place(o, rec, now, local).unwrap_or_else(|v| v)
     }
@@ -640,11 +660,11 @@ impl State {
             DipRecord::Logo(l) => {
                 self.dip_seat_signed(&l.via, &l.signed_bytes(&rid), &l.sig)?;
                 let (c, card) = self.dip_beside(o, &l.peer)?;
-                if card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
+                if card.digest != l.card || card.card.logo.as_deref() != Some(l.file.sha256.as_str()) {
                     return Err(Verdict::Wait);
                 }
                 // one of a card before goes, whoever took it in
-                let old = o.shelf.root(&id).and_then(logo).is_some_and(|x| x.file.sha256 != l.file.sha256);
+                let old = o.shelf.root(&id).and_then(logo).is_some_and(|x| x.card != l.card);
                 if old {
                     o.shelf.take_out(&id, &LOGO);
                 }
@@ -655,7 +675,7 @@ impl State {
 
     /// The live contact and its newest card: what is known beside its
     /// statements hangs on both.
-    fn dip_beside(&self, o: &Open<Diplomacy>, peer: &str) -> Result<(Contact, contact::Signed), Verdict> {
+    pub(super) fn dip_beside(&self, o: &Open<Diplomacy>, peer: &str) -> Result<(Contact, contact::Signed), Verdict> {
         let g = self.dip_group();
         let c = g.peer(peer).filter(|p| p.is_live()).ok_or(Verdict::Wait)?.contact().clone();
         let card = contact::card_of(o, &c.pk).ok_or(Verdict::Wait)?;

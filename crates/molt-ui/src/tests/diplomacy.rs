@@ -93,7 +93,7 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, logo_waits: None, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.

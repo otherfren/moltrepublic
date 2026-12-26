@@ -44,7 +44,7 @@ const CHECK_BYTES: u64 = 64 << 20;
 const SWEEP_FILES: usize = 64;
 
 /// Runs `f` off the actor; tests see its result at once.
-pub(super) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+pub(crate) fn off_actor<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (say, hear) = oneshot::channel();
     let run = move || drop(say.send(f()));
     if cfg!(test) {
@@ -104,7 +104,7 @@ impl FileId {
         Self { group: group.to_string(), ours, sha256: f.sha256.clone(), size: f.size }
     }
 
-    fn scope(group: &str, ours: bool) -> String {
+    pub(super) fn scope(group: &str, ours: bool) -> String {
         format!("{}{group}", if ours { "ours " } else { "theirs " })
     }
 
@@ -349,7 +349,7 @@ impl FileBook {
     }
 
     /// The bytes that are spoken for: all, and by direction and group.
-    fn taken(&self) -> (u64, BTreeMap<(bool, &str), u64>) {
+    pub(crate) fn taken(&self) -> (u64, BTreeMap<(bool, &str), u64>) {
         let mut by: BTreeMap<(bool, &str), u64> = BTreeMap::new();
         for (id, _) in self.files.iter().filter(|(_, f)| self.is_paid(f)) {
             *by.entry((id.ours, &id.group)).or_default() += id.cost();
@@ -544,6 +544,7 @@ impl FileBook {
     /// the seats tell it.
     fn note(&mut self, root: Hash, now: BTreeMap<Hash, Named>, since: u64, wall: u64) {
         let before = self.by_root.remove(&root).unwrap_or_default();
+        let stay: BTreeSet<&FileId> = now.values().flat_map(|n| &n.files).collect();
         for rec in before.iter().filter(|r| !now.contains_key(*r)) {
             let ended = &mut self.ended;
             self.series.retain(|series, (r, _)| {
@@ -556,7 +557,7 @@ impl FileBook {
                 if let Some(f) = self.files.get_mut(&id) {
                     f.recs.remove(rec);
                     // with their records the others let go of it
-                    f.handed &= !f.recs.is_empty();
+                    f.handed &= !f.recs.is_empty() || stay.contains(&id);
                 }
             }
             self.retry = true;
@@ -692,6 +693,15 @@ impl FileBook {
         }
         // what was paid because it was here
         self.retry = true;
+    }
+
+    pub(super) fn root_of(&self, rec: &Hash) -> Option<Hash> {
+        self.recs.get(rec).map(|r| r.root)
+    }
+
+    /// The records that name `id`.
+    pub(super) fn records_of(&self, id: &FileId) -> Vec<Hash> {
+        self.files.get(id).into_iter().flat_map(|f| f.recs.iter().copied()).collect()
     }
 
     fn roots_of(&self, id: &FileId) -> BTreeSet<Hash> {
@@ -858,10 +868,7 @@ impl FileBook {
 
     /// The pieces of an unfinished file, if this seat knows them.
     pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
-        let known = match (self.mail.here(id), self.carry.here(id)) {
-            (Some(a), Some(b)) => Some(a.union(&b).copied().collect()),
-            (a, b) => a.or(b),
-        };
+        let known = self.mail.here(id).or_else(|| self.carry.here(id));
         // one restarted has them on the disk, and has not looked yet
         known.or_else(|| {
             let f = self.files.get(id)?;
@@ -900,6 +907,27 @@ impl FileBook {
             }
         };
         a.files.iter().map(view).collect()
+    }
+
+    /// The record under `root` came before its one file `w`.
+    #[cfg(test)]
+    pub(super) fn __ahead(&mut self, root: Hash, w: &Wanted) {
+        let rec = Rec { root, since: 0, from: 0, key: w.key, files: [w.id.clone()].into(), order: vec![w.id.clone()], ahead: true, over: false, room: true };
+        self.recs.insert(root, rec);
+        self.by_root.insert(root, [root].into());
+        let mut f = One::new(w.name.clone(), false);
+        f.recs.insert(root);
+        self.files.insert(w.id.clone(), f);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn __went(&self) -> &[u64] {
+        &self.carry.went
+    }
+
+    #[cfg(test)]
+    pub(super) fn __held(&self, id: &FileId) -> Option<u32> {
+        self.files.get(id).map(|f| f.held)
     }
 
     /// Spoken for: all bytes and those of `group`.

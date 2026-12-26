@@ -21,16 +21,24 @@ use super::shelf::hash_of;
 
 /// Without a piece for so long the other seats are asked.
 pub(crate) const QUIET_SECS: u64 = 300;
-/// Enclosures that wait for the disk; more are lost, and asked for again.
+/// Enclosures that wait for the disk, of all files; more are lost, and asked
+/// for again.
 const WAITING_MAX: usize = 4;
 /// A partner whose pieces make up another file so often sends no more.
 const SPOILED_MAX: u32 = 3;
 /// A fetch taken off lets go of its file a moment later.
 const RESUMES: u32 = 10;
 
+/// A file's place, its first missing piece and the next one that is here.
+pub(crate) type Lacking = (u8, u32, u32);
+
 #[derive(Default)]
 struct Seen {
     here: BTreeSet<u32>,
+    /// The disk was read: `here` is all there is.
+    looked: bool,
+    /// The disk failed at the last step: what was known holds no more.
+    lost: bool,
     /// It is whole, or was another file.
     end: Option<bool>,
 }
@@ -40,10 +48,9 @@ struct Seen {
 struct Landing {
     part: Arc<Mutex<Option<BlobPart>>>,
     seen: Arc<Mutex<Seen>>,
-    waiting: Arc<AtomicUsize>,
     held: usize,
     moved_at: u64,
-    /// The other seats are asked; what is here stays known.
+    /// The other seats are asked: the fetch has the file.
     quiet: bool,
 }
 
@@ -52,6 +59,16 @@ struct Landing {
 pub(super) struct Mail {
     files: BTreeMap<FileId, Landing>,
     spoiled: BTreeMap<FileId, u32>,
+    waiting: Arc<AtomicUsize>,
+}
+
+/// One enclosure's place among those that wait for the disk.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn look<T>(s: &Mutex<Seen>, f: impl FnOnce(&mut Seen) -> T) -> T {
@@ -63,9 +80,17 @@ impl Mail {
         self.files.get(id).is_some_and(|l| !l.quiet)
     }
 
-    /// The pieces of `id` that are here.
+    /// The pieces of `id` that are here, while they come this way.
     pub(super) fn here(&self, id: &FileId) -> Option<BTreeSet<u32>> {
-        self.files.get(id).map(|l| look(&l.seen, |s| s.here.clone()))
+        let l = self.files.get(id).filter(|l| !l.quiet)?;
+        look(&l.seen, |s| s.looked.then(|| s.here.clone()))
+    }
+
+    /// `None`: as many wait as may.
+    fn place(&self) -> Option<Place> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let place = Place(self.waiting.clone());
+        (place.0.load(Ordering::SeqCst) <= WAITING_MAX).then_some(place)
     }
 
     fn is_spoiled(&self, id: &FileId) -> bool {
@@ -89,7 +114,7 @@ fn land(part: &Mutex<Option<BlobPart>>, seen: &Mutex<Seen>, blobs: &ExtBlobs, w:
             std::thread::sleep(Duration::from_millis(200));
         };
         let held = new.held()?;
-        look(seen, |s| s.here = held.into_iter().collect());
+        look(seen, |s| (s.here, s.looked) = (held.into_iter().collect(), true));
         *part = Some(new);
     }
     let Some(to) = part.as_mut() else { return Ok(()) };
@@ -111,7 +136,8 @@ fn land(part: &Mutex<Option<BlobPart>>, seen: &Mutex<Seen>, blobs: &ExtBlobs, w:
         if let Some(all) = part.take() {
             let done = all.finish();
             if done.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::InvalidData) {
-                // the disk: all of it is there, the next one to look finishes it
+                // the disk: the next one to look finds out what is there
+                look(seen, |s| (s.looked, s.lost) = (false, true));
                 return done;
             }
             look(seen, |s| s.end = Some(done.is_ok()));
@@ -139,28 +165,30 @@ impl FileBook {
         }
         self.carry.leave(&w.id);
         let l = self.mail.files.entry(w.id.clone()).or_insert_with(|| Landing { moved_at: clock, ..Landing::default() });
-        if std::mem::take(&mut l.quiet) {
-            l.moved_at = clock;
+        if l.quiet {
+            // the fetch may have changed what is on the disk
+            *l = Landing { moved_at: clock, ..Landing::default() };
         }
-        if l.waiting.fetch_add(1, Ordering::SeqCst) >= WAITING_MAX {
-            l.waiting.fetch_sub(1, Ordering::SeqCst);
-            return false;
-        }
-        let (part, seen, waiting, blobs) = (l.part.clone(), l.seen.clone(), l.waiting.clone(), self.blobs.clone());
+        let (part, seen, blobs) = (l.part.clone(), l.seen.clone(), self.blobs.clone());
+        let Some(mine) = self.mail.place() else { return false };
         drop(off_actor(move || {
             if let Err(e) = land(&part, &seen, &blobs, &w, &sealed) {
                 tracing::warn!(error = %e, "store_file=not_landed");
             }
-            waiting.fetch_sub(1, Ordering::SeqCst);
+            drop((sealed, mine));
         }));
         true
     }
 
-    /// Takes over what the mailbox brought; the roots it completed.
-    pub(super) fn mail_news(&mut self, clock: u64) -> (bool, BTreeSet<Hash>) {
+    /// Takes over what the mailbox brought; the roots it completed, and the
+    /// records whose files the other seats do not have yet.
+    pub(super) fn mail_news(&mut self, clock: u64) -> (bool, BTreeSet<Hash>, BTreeSet<Hash>) {
         let mut news = Vec::new();
         for (id, l) in &mut self.mail.files {
-            let (held, end) = look(&l.seen, |s| (s.here.len(), s.end));
+            let (held, end, lost) = look(&l.seen, |s| (s.here.len(), s.end, std::mem::take(&mut s.lost)));
+            if lost {
+                self.carry.unknown(id);
+            }
             let moved = held != l.held;
             if moved {
                 (l.held, l.moved_at) = (held, clock);
@@ -169,12 +197,15 @@ impl FileBook {
                 news.push((id.clone(), held, end));
             }
         }
-        let mut done = BTreeSet::new();
+        let (mut done, mut new) = (BTreeSet::new(), BTreeSet::new());
         for (id, held, end) in &news {
-            done.extend(self.landed(id, u32::try_from(*held).unwrap_or(u32::MAX), *end == Some(true), clock));
+            // of another content nothing stays
+            let held = if *end == Some(false) { 0 } else { u32::try_from(*held).unwrap_or(u32::MAX) };
+            done.extend(self.landed(id, held, *end == Some(true), clock));
             match end {
-                Some(true) => self.is_theirs(id),
+                Some(true) => new.extend(self.records_of(id)),
                 Some(false) => {
+                    self.carry.knows(id, BTreeSet::new());
                     tracing::warn!(size = id.size, "store_file=another_content");
                     *self.mail.spoiled.entry(id.clone()).or_default() += 1;
                 }
@@ -186,31 +217,35 @@ impl FileBook {
         }
         let missing: BTreeSet<FileId> = self.missing().into_iter().collect();
         self.mail.files.retain(|id, _| missing.contains(id));
-        for l in self.mail.files.values_mut().filter(|l| !l.quiet && clock.saturating_sub(l.moved_at) >= QUIET_SECS) {
+        self.carry.forget(|id| missing.contains(id));
+        for (id, l) in self.mail.files.iter_mut().filter(|(_, l)| !l.quiet && clock.saturating_sub(l.moved_at) >= QUIET_SECS) {
             // the fetch takes the file over
             (l.quiet, l.part) = (true, Arc::default());
+            if let Some(here) = look(&l.seen, |s| s.looked.then(|| s.here.clone())) {
+                self.carry.knows(id, here);
+            }
         }
         self.mail.spoiled.retain(|id, _| missing.contains(id));
-        (!news.is_empty(), done)
+        (!news.is_empty(), done, new)
     }
 
-    /// What is missing of the files of `root` that come over a mailbox, by
-    /// their place, and how many pieces are here. `None`: nothing, or this seat
-    /// cannot tell yet.
-    pub(crate) fn mail_lacks(&self, root: &Hash) -> Option<(Vec<(u8, u32, u32)>, usize)> {
+    /// What is known to be missing of the files of `root` that come over a
+    /// mailbox, by their place, and how many pieces are here. `None`: nothing.
+    pub(crate) fn mail_lacks(&self, root: &Hash) -> Option<(Vec<Lacking>, usize)> {
         let (mut out, mut held) = (Vec::new(), 0);
         for (place, w) in (0u8..=u8::MAX).map_while(|n| Some((n, self.placed(root, n)?))) {
+            let count = Manifest::piece_count_for(w.id.size);
             if self.is_whole(&w.id) {
-                held += 1;
+                held += usize::try_from(count).unwrap_or_default();
                 continue;
             }
             if !self.has_room(&w.id) || self.mail.is_spoiled(&w.id) {
                 continue;
             }
-            let here = self.here(&w.id)?;
+            // one nobody looked at yet holds up no question for the others
+            let Some(here) = self.here(&w.id) else { continue };
             held += here.len();
             let mut from = None;
-            let count = Manifest::piece_count_for(w.id.size);
             for i in 0..=count {
                 let lacks = i < count && !here.contains(&i);
                 match (from, lacks) {
@@ -225,5 +260,26 @@ impl FileBook {
         }
         out.truncate(MAX_RANGES);
         (!out.is_empty()).then_some((out, held))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bound holds for all files, and every way out gives a place back.
+    #[test]
+    fn enclosures_of_all_files_share_the_places() {
+        let mail = Mail::default();
+        let mut held: Vec<_> = (0..WAITING_MAX).map(|_| mail.place().expect("free")).collect();
+        assert!(mail.place().is_none() && mail.place().is_none());
+        held.pop();
+        let gone = mail.place().expect("one went");
+        let job = std::thread::spawn(move || {
+            let _mine = gone;
+            panic!("the disk");
+        });
+        assert!(job.join().is_err());
+        assert!(mail.place().is_some());
     }
 }

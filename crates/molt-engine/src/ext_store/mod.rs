@@ -114,6 +114,16 @@ pub(crate) trait Rules: Sized + 'static {
     fn takes_from(_: &State, _group: &str) -> bool {
         true
     }
+    /// This seat's place among those that may hand on the files of `root` that
+    /// came another way than from the group. `None`: others have them already.
+    fn hands_on(_: &State, _: &Open<Self>, _root: &Hash) -> Option<u64> {
+        Some(0)
+    }
+    /// The roots a seat on v0.2.1 drops as long as it lacks these, which it
+    /// cannot read.
+    fn dropped_without(_: &State, _: &Open<Self>, _later: &BTreeSet<Hash>) -> Vec<Hash> {
+        Vec::new()
+    }
     /// The members hear of its root when this record comes in.
     fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
         false
@@ -559,10 +569,7 @@ impl State {
             active.handle.reset_ext_blocking(B::BOOK).map(|()| StoreOf::<B>::new(&rid))
         };
         let shelf = match active.handle.load_ext_blocking(B::BOOK) {
-            Ok(l) => match l.index {
-                None => Ok(StoreOf::<B>::new(&rid)),
-                Some(index) => StoreOf::<B>::load(&rid, &index, &l.missing).or_else(damaged),
-            },
+            Ok(l) => StoreOf::<B>::load(&rid, &l).or_else(damaged),
             Err(e @ (StorageError::Corrupt(_) | StorageError::Crypto(_) | StorageError::TooLarge { .. })) => damaged(e.to_string()),
             Err(e) => Err(e),
         };
@@ -1070,10 +1077,11 @@ impl State {
     /// The roots summaries leave out while a seat cannot read them, or it asks
     /// for them for ever: those the others had a day to hear of.
     fn ext_left_out<B: Rules>(&self, o: &Open<B>) -> BTreeSet<Hash> {
-        let old = o.shelf.later_before(self.presence_now().saturating_sub(LATER_SECS));
+        let mut old = o.shelf.later_before(self.presence_now().saturating_sub(LATER_SECS));
         if old.is_empty() || self.ext_files_unready().is_none() {
             return BTreeSet::new();
         }
+        old.extend(B::dropped_without(self, o, &old));
         old
     }
 
