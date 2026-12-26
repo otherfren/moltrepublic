@@ -1640,6 +1640,25 @@ export component Spinner inherits Rectangle {
     }
 }
 
+// A wrapping line of a DetailGroup. A bare Text tells the group the height of
+// its unwrapped line, and what stands below ends outside the box.
+export component GroupText inherits Rectangle {
+    in property <string> text <=> t.text;
+    in property <color> ink: Theme.dim;
+    in property <length> font-size: Theme.fs-cap;
+    in property <int> font-weight: 400;
+    in property <string> font-family;
+    height: t.preferred-height;
+    t := Text {
+        width: root.width;
+        color: root.ink;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        font-family: root.font-family;
+        wrap: word-wrap;
+    }
+}
+
 export component DetailGroup inherits Rectangle {
     in property <string> title;
     // pack: content hugs the top instead of spreading over the panel's

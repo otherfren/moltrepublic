@@ -382,8 +382,5 @@ From `docs_archive/wiki/wiki_search.md`, executed.
 
 ## Settings at a large font (2026-12-26)
 
-Seen in the pictures `settings-files-room-*`.
-- The box "Check of texts from outside" is as high as if its long texts took
-  one line each: "Test check" ends below it, and at 990x600 with the 21 px
-  font the check command and that button cannot be scrolled to.
-- There the tab "Workspace chain history" ends right of the window.
+At 990x600 with the 21 px font the tab "Workspace chain history" ends right
+of the window (pictures `settings-files-room-*`).

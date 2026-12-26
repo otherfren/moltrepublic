@@ -70,6 +70,37 @@ fn the_agent_hooks_have_their_own_tab() {
     assert!(labelled(&ui, "Enable poking").is_empty());
 }
 
+/// The check is on by default: its command and its test are within reach in
+/// the smallest window at the largest font.
+#[test]
+fn the_check_command_can_be_scrolled_to() {
+    let (ui, _shown) = settings_window();
+    let theme = ui.global::<Theme>();
+    theme.set_fs_app(21.0);
+    theme.set_fs_nav(20.0);
+    ui.global::<Consulate>().set_offered(true);
+    ui.set_set_tab(9);
+    for size in [(990, 600), (1440, 900)] {
+        ui.window().set_size(slint::PhysicalSize::new(size.0, size.1));
+        for (lang, command, test) in [(0, "Check command", "Test check"), (1, "Prüfbefehl", "Prüfung testen")] {
+            apply_strings(&ui, lang);
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+            let ends = |e: &Handle| (e.absolute_position().y, e.absolute_position().y + e.size().height);
+            let pane = Handle::find_by_element_id(&ui, "AppWindow::set-fl").next().expect("the pane");
+            let (top, bottom) = ends(&pane);
+            let position = slint::LogicalPosition::new(size.0 as f32 / 2.0, (top + bottom) / 2.0);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -10_000.0 });
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(400));
+            let boxed = ends(&Handle::find_by_element_type_name(&ui, "DetailGroup").last().expect("the box")).1;
+            for label in [command, test] {
+                let at = labelled(&ui, label).first().map(ends);
+                let seen = at.is_some_and(|(from, to)| from >= top && to <= bottom && to <= boxed);
+                assert!(seen, "{size:?} {label}: {at:?} in {top}..{bottom}, box to {boxed}");
+            }
+        }
+    }
+}
+
 /// The box and its two limits wait for the Consulate.
 #[test]
 fn waking_on_requests_from_outside_waits_for_the_build() {
