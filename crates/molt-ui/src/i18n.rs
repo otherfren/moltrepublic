@@ -2702,7 +2702,7 @@ lexicon! {
     bo_invite: "Invite", "Einladen";
     bo_invite_body: "For one customer. After the vote you can show the code once.", "Für einen Kunden. Nach der Abstimmung kannst du den Code einmal anzeigen.";
     bo_invite_end: "End invitation", "Einladung beenden";
-    bo_add: "Add by address", "Per Adresse hinzufügen";
+    bo_add: "Add by address", "Mailkontakte";
     bo_add_body: "Only people who asked for mail. A typing mistake goes to a stranger.", "Nur wer Mails haben will. Ein Tippfehler geht an Fremde.";
     bo_addresses: "Addresses, one per line, at most 64", "Adressen, eine je Zeile, höchstens 64";
     bo_lists: "Lists of addresses", "Adresslisten";
