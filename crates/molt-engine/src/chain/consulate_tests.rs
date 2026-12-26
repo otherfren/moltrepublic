@@ -117,6 +117,79 @@ fn cut_of(b: &Builder) -> (molt_core::CheckpointState, ChainBlock) {
 
 // --- enabling ---------------------------------------------------------------
 
+/// A proposal enabling `keys` on top of what is on.
+fn enabling(st: &crate::State, keys: &[&str]) -> Value {
+    let on = st.effective_features();
+    let all: Vec<&str> = on.iter().map(String::as_str).chain(keys.iter().copied()).collect();
+    json!({ "op": "set_features", "value": all.join(" ") })
+}
+
+/// Where a vault is possible the Consulate comes after it or in the same
+/// vote; where none is, it goes without. The chain itself takes both orders.
+#[test]
+fn enabling_asks_for_the_vault_where_one_is_possible() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    const FOUR: [&str; 4] = ["a", "b", "c", "d"];
+    let signer = |b: &Builder, seats: &[&str]| {
+        let (mut a, tmp, dir) = crate::tests::stored_chain_signer(b, "a", seats);
+        let caps = vec![BLOCK_V2_CAP.to_string(), CONSULATE_CAP.to_string()];
+        for seat in &seats[1..] {
+            a.active.as_mut().expect("active").prefs.seat_caps.insert((*seat).to_string(), caps.clone());
+        }
+        (a, tmp, dir)
+    };
+    let b = Builder::new_with_features(&FOUR, 2, &[BLOCK_V2_FEATURE], true);
+    let (mut a, _tmp, _dir) = signer(&b, &FOUR);
+    let alone = enabling(&a, &[CONSULATE_FEATURE]);
+    let e = a.cmd_propose(Surface::Organization, alone.clone()).expect_err("the vault first");
+    assert!(e.to_string().contains("needs the Vault"), "{e}");
+    // an older seat put it up: still signed
+    wire(&mut a, "b", 10, WorkspaceEvent::Proposed { id: ProposalId(41), surface: Surface::Organization, payload: alone });
+    assert_eq!(a.sign_blocker(41), None);
+    let both = enabling(&a, &["vault", CONSULATE_FEATURE]);
+    a.cmd_propose(Surface::Organization, both).expect("one vote for both");
+
+    // one block with both is a chain like any other
+    let mut one = Builder::new_with_features(&FOUR, 2, &[BLOCK_V2_FEATURE], true);
+    one.commit_org(1, "set_features", "vault consulate", &BOTH);
+    verify_chain(&one.blocks).expect("both in one block");
+    let st = genesis_seat("a", &one, one.blocks.clone());
+    assert!(st.is_vault_republic() && st.consulate_enabled());
+
+    // the vault is on
+    let mut on = Builder::new_with_features(&FOUR, 2, &[BLOCK_V2_FEATURE], true);
+    on.commit_org(1, "set_features", "vault", &BOTH);
+    let (mut a, _tmp, _dir) = signer(&on, &FOUR);
+    let vote = enabling(&a, &[CONSULATE_FEATURE]);
+    a.cmd_propose(Surface::Organization, vote).expect("free");
+
+    // no vault is possible: the bounds, then a republic without vault keys
+    for (seats, vault_keys) in [(&SEATS[..], true), (&FOUR[..], false)] {
+        let b = Builder::new_with_features(seats, 2, &[BLOCK_V2_FEATURE], vault_keys);
+        let (mut a, _tmp, _dir) = signer(&b, seats);
+        let vote = enabling(&a, &[CONSULATE_FEATURE]);
+        a.cmd_propose(Surface::Organization, vote).expect("without the vault");
+    }
+}
+
+/// Enabled without the vault, as older builds allowed: the switch works on
+/// and another feature vote is not held to the rule.
+#[test]
+fn a_consulate_without_the_vault_stays() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    const FOUR: [&str; 4] = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&FOUR, 2, &[BLOCK_V2_FEATURE], true);
+    b.commit_org(1, "set_features", CONSULATE_FEATURE, &BOTH);
+    let (mut a, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &FOUR);
+    let more = enabling(&a, &["quests"]);
+    a.cmd_propose(Surface::Organization, more).expect("another feature");
+    for value in [ModeValue::Off, ModeValue::Paused] {
+        a.cmd_consulate_mode(value).expect("the switch");
+    }
+}
+
 /// Neither put up nor signed while the build's switch is off, `block-v2` is
 /// missing or a seat has not announced the capability.
 #[test]
