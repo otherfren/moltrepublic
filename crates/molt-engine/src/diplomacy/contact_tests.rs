@@ -1248,7 +1248,8 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
 }
 
 /// A member's file, from the disk of one DAO to the disk of the other, with
-/// the commands alone; the logo beside it.
+/// the commands alone: at the window, while it stays shut for an agent until
+/// it is checked. The logo beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_adds_a_file_and_the_partner_saves_it() {
     use base64::Engine as _;
@@ -1295,19 +1296,26 @@ async fn a_member_adds_a_file_and_the_partner_saves_it() {
     let list = || Command::DiplomacyList { folder: Folder::Inbox, peer: None, search: String::new(), oldest_first: false, around: None, page: 0 };
     for (w, name) in b.iter().zip(&BEN) {
         let start = tokio::time::Instant::now();
+        let mut last = "no message".to_string();
+        let (window, agent) = (w.for_caller(crate::Caller::Window), w.for_caller(crate::Caller::Seat));
         loop {
             let Reply::DiplomacyList(v) = w.execute(list()).await.expect("a list") else { panic!("no list") };
             if let Some(row) = v.rows.first() {
                 assert_eq!(row.files.iter().map(|f| f.sha256.as_str()).collect::<Vec<_>>(), [file.sha256.as_str()]);
                 let dest = Some(to.to_string_lossy().into_owned());
                 let save = Command::ExternalFileSave { store: Book::Diplomacy, id: row.id.clone(), version: None, sha256: file.sha256.clone(), dest };
-                if let Ok(Reply::ExternalFileSaved { path, bytes: n }) = w.execute(save).await {
-                    assert_eq!((std::fs::read(&path).expect("saved") == bytes, n), (true, 60_000), "{name}");
-                    std::fs::remove_file(path).expect("removed");
-                    break;
+                let shut = agent.execute(save.clone()).await;
+                match window.execute(save).await {
+                    Ok(Reply::ExternalFileSaved { path, bytes: n }) => {
+                        assert!(shut.is_err(), "{name}: open to an agent unchecked");
+                        assert_eq!((std::fs::read(&path).expect("saved") == bytes, n), (true, 60_000), "{name}");
+                        std::fs::remove_file(path).expect("removed");
+                        break;
+                    }
+                    other => last = format!("{other:?} {:?}", row.files),
                 }
             }
-            assert!(start.elapsed().as_secs() < 420, "nothing to save at {name}");
+            assert!(start.elapsed().as_secs() < 420, "nothing to save at {name}: {last}");
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         common::eventually("the logo", 420, || on(name, logo_here)).await;

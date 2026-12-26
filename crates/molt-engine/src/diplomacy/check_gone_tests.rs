@@ -116,6 +116,34 @@ fn a_stop_after_the_deletion_opens_nothing() {
     assert!(!read_by_agents(&mut b, "of-the-limit"));
 }
 
+/// Opened from a backup, which brings the votes and the chat and no checks.
+#[test]
+fn a_restore_does_not_open_what_was_withheld() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b, id) = asked();
+    limit(&mut b, 20, 2_000, "of-the-limit");
+    while let Some(i) = next(&mut b) {
+        judge(&mut b, &i, if i.id == id { CheckResult::Rejected } else { CheckResult::Ok });
+    }
+    beats(&mut b, 3);
+    b.seat().dip.ext.open.as_mut().expect("open").shelf.discard(&crate::ext_store::shelf::hash_of(&id));
+    beats(&mut b, 3);
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+    reopen_with(&mut b, |dir| std::fs::remove_file(dir.join("consulate").join("checks.state")).expect("it was there"));
+    let vote = b.seat().proposals.iter().find(|(_, p)| p.payload["op"] == "limit").map(|(id, _)| *id).expect("the vote");
+    discuss(&mut b, 21, patch(vote), "of-the-limit");
+    judge_all(&mut b, CheckResult::Ok);
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+    beats(&mut b, 3);
+    judge_all(&mut b, CheckResult::Ok);
+    assert!(!read_by_agents(&mut b, "of-the-limit"));
+    let later = b.seat().proposals[&vote].payload.clone();
+    b.seat().proposals.insert(vote + 1_000, crate::ProposalRecord::new(Surface::Diplomacy, later, "a".into()));
+    discuss(&mut b, 22, patch(vote + 1_000), "said-later");
+    assert!(read_by_agents(&mut b, "said-later"));
+}
+
 /// A card that goes with no other in its place.
 #[test]
 fn a_card_that_went_stays_quoted() {
