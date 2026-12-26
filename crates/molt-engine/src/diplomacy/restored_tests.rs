@@ -294,7 +294,18 @@ fn an_unneeded_share_goes_once_compared() {
     assert!(held(&a, &[1, 2]), "over a restart too: {:?}", a.d.slots());
     renew(&mut a, 3);
     assert!(held(&a, &[2, 3]), "the chain names the first no more: {:?}", a.d.slots());
+    // no link of it works any more
+    a.d.now += 31 * 86_400;
+    a.pass(1_000);
+    assert!(held(&a, &[2, 3]), "nothing was compared: {:?}", a.d.slots());
     a.d.mute.clear();
+    a.pass(1_000);
+    // the new key got its first card only now
+    let o = a.d.seats[0].0.dip.ext.open.as_ref().expect("open");
+    let key = a.d.seats[0].0.dao.key().expect("a key").1.to_string();
+    let since = crate::State::dip_key_since(o, &key).expect("a card");
+    assert!(since.saturating_add(2_000) > a.d.now && held(&a, &[2, 3]), "{:?}", a.d.slots());
+    a.d.now += 31 * 86_400;
     a.pass(1_000);
     assert!(held(&a, &[3]), "{:?}", a.d.slots());
     assert!(a.d.seats.iter().all(|(st, _)| st.dao.key().map(|(gen, _)| gen) == Some(3)));

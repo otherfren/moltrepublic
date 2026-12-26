@@ -1073,7 +1073,7 @@ impl State {
             _ => return true,
         };
         let now = self.presence_now();
-        self.ext_open_store::<Consulate>(now);
+        self.ext_open_store::<Consulate>();
         let noted = self.with_ext::<Consulate, _>(|st, o| {
             let old = o.shelf.meta.signed.get(&request).copied();
             if old.is_some_and(|h| h >= height) && o.shelf.is_durable(o.shelf.stamp()) {

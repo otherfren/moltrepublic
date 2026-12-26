@@ -19,6 +19,7 @@ use super::keyrun::stage_of;
 use crate::chain::membership_tests::heard;
 use crate::chain::test_support::Builder;
 use crate::ext_store::relay_tests::{common, on, trust, trusted};
+use crate::ext_store::Fate;
 use crate::wallet_run::tests::finalize;
 use crate::{State, WalletHandle};
 
@@ -122,7 +123,7 @@ impl Desk {
 
     pub(super) fn beat(&mut self) {
         let (now, names) = (self.now, self.names.clone());
-        let (unsure, away, lossy) = (self.unsure.clone(), self.away.clone(), self.lossy.clone());
+        let (unsure, away, lossy, mute) = (self.unsure.clone(), self.away.clone(), self.lossy.clone(), self.mute.clone());
         let on = |i: &usize| !away.contains(i);
         for (i, (st, _)) in self.seats.iter_mut().enumerate().filter(|(i, _)| on(i)) {
             let me = st.member();
@@ -135,6 +136,7 @@ impl Desk {
             }
             // the note a deletion waits for
             st.check_settle(true);
+            st.dip.ext.fate = mute.contains(&i).then_some(|_| Fate::Refused);
             st.dip_tick(now);
             st.dao_tick();
             st.ext_send(now);
@@ -147,10 +149,6 @@ impl Desk {
                 }
             }
             let frames = self.seats[from].0.dip.ext.sent.replace(Vec::new()).unwrap_or_default();
-            if self.mute.contains(&from) {
-                self.seats[from].0.dip.ext.failed += u64::try_from(frames.len()).expect("few");
-                continue;
-            }
             for frame in frames {
                 for to in (0..self.seats.len()).filter(|to| *to != from && on(to)) {
                     if lossy.contains(&to) && !matches!(ExtFrame::from_frame(&frame), Ok(ExtFrame::Summary { .. })) {
