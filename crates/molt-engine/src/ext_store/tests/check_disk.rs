@@ -4,7 +4,7 @@
 //! that the store knows nothing of it.
 
 use molt_core::check::{CheckItem, CheckResult, CheckState};
-use molt_core::{ChannelRef, Command, MoltError};
+use molt_core::{ChannelRef, ChatMessage, Command, MessageId, MoltError};
 use tokio::sync::oneshot;
 
 use super::check::{body, chat, thread, MARK, OTHERS};
@@ -45,6 +45,13 @@ impl World {
         (id, item)
     }
 
+    /// Seat `a` knows of no vote on a client.
+    fn without_key_vote(&mut self) {
+        let st = self.st("a");
+        st.chain.consulate.group.retain(|(_, p)| p["op"] != "key_set");
+        st.proposals.retain(|_, p| p.payload["op"] != "key_set");
+    }
+
     fn woken(&mut self) {
         self.arm("a", &["external"]);
         self.st("a").session.settings.consulate_check = true;
@@ -79,26 +86,84 @@ fn a_deletion_waits_until_its_note_is_written() {
     assert!(w.life("a", &id).is_none());
 }
 
-/// A file that cannot be read says nothing of what went: every vote on a
-/// client there was may quote it.
+/// A file that cannot be read, or that a backup does not bring, says nothing
+/// of what went: every vote on a client there was may quote it.
 #[test]
-fn a_damaged_file_opens_no_discussion() {
+fn a_damaged_or_missing_file_opens_no_discussion() {
+    let shown = |w: &mut World, text: &str| OTHERS.map(|c| body(w.st("a").ask(c, chat(None))).contains(text));
+    let (all, none) = (OTHERS.map(|_| true), OTHERS.map(|_| false));
+    for missing in [false, true] {
+        let mut w = World::new(&ABC);
+        w.set_up("a");
+        w.marked("a", 1);
+        w.run(3);
+        w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+        w.say(1, ChannelRef::Patch { id: molt_core::ProposalId(70) }, MARK);
+        let read = if missing { Ok(None) } else { Err(molt_storage::StorageError::Corrupt("checks file".to_string())) };
+        w.st("a").check_adopt(read);
+        let item = w.next("a").expect("the text");
+        w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+        assert_eq!(shown(&mut w, MARK), none, "missing: {missing}");
+        w.check_beat("a");
+        assert_eq!(shown(&mut w, MARK), none, "missing: {missing}");
+        w.reopen("a");
+        w.check_beat("a");
+        assert_eq!(shown(&mut w, MARK), none, "missing: {missing}");
+        w.card("a", 71, &json!({ "op": "key_revoke", "key": w.key.id() }));
+        w.say(2, ChannelRef::Patch { id: molt_core::ProposalId(71) }, "said-later");
+        assert_eq!(shown(&mut w, "said-later"), all, "missing: {missing}");
+    }
+}
+
+/// The discussion is here and its card is not yet.
+#[test]
+fn a_missing_file_opens_no_discussion_ahead_of_its_card() {
     let mut w = World::new(&ABC);
     w.set_up("a");
     w.marked("a", 1);
     w.run(3);
-    w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.without_key_vote();
     w.say(1, ChannelRef::Patch { id: molt_core::ProposalId(70) }, MARK);
-    w.st("a").check_adopt(Err(molt_storage::StorageError::Corrupt("checks file".to_string())));
+    w.st("a").check_adopt(Ok(None));
     let item = w.next("a").expect("the text");
-    let shown = |w: &mut World| OTHERS.map(|c| body(w.st("a").ask(c, chat(None))).contains(MARK));
     w.submit_word("a", &item, CheckResult::Ok).expect("taken");
-    assert_eq!(shown(&mut w), OTHERS.map(|_| false));
-    w.check_beat("a");
-    assert_eq!(shown(&mut w), OTHERS.map(|_| false));
-    w.card("a", 71, &json!({ "op": "key_revoke", "key": w.key.id() }));
-    w.say(2, ChannelRef::Patch { id: molt_core::ProposalId(71) }, "said-later");
-    assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains("said-later"));
+    w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    for _ in 0..2 {
+        assert_eq!(OTHERS.map(|c| body(w.st("a").ask(c, chat(None))).contains(MARK)), OTHERS.map(|_| false));
+        w.check_beat("a");
+    }
+}
+
+/// Nothing was said of a client: there is nothing to lose.
+#[test]
+fn a_missing_file_changes_nothing_where_nobody_was_voted_on() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.without_key_vote();
+    w.card("a", 60, &mode(9, "off", 1));
+    w.say(1, ChannelRef::Patch { id: molt_core::ProposalId(60) }, "of-the-switch");
+    w.say(2, ChannelRef::Group, "to-all");
+    w.st("a").check_adopt(Ok(None));
+    assert!(!w.st("a").check.file.kept.lost_any);
+    w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.say(3, ChannelRef::Patch { id: molt_core::ProposalId(70) }, "of-the-client");
+    for caller in OTHERS {
+        let got = body(w.st("a").ask(caller, chat(None)));
+        assert!(["of-the-switch", "to-all", "of-the-client"].iter().all(|t| got.contains(t)), "{got}");
+    }
+}
+
+/// A republic without Consulate and Diplomacy, whatever is said there.
+#[test]
+fn a_missing_file_is_none_where_no_text_ever_came() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new_with_features(&ABC, 2, &[BLOCK_V2_FEATURE], false);
+    let (mut st, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &ABC);
+    let said = ChatMessage::text(MessageId([1; 16]), "b", "text", 1).with_channel(ChannelRef::Patch { id: molt_core::ProposalId(50) });
+    wire(&mut st, "b", 3_001, WorkspaceEvent::Chat(said));
+    st.check_adopt(Ok(None));
+    assert!(!st.check.file.kept.lost_any);
 }
 
 /// The new file is in place: a restart will read it, so it is no refusal.

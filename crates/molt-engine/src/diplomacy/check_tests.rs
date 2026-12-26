@@ -649,10 +649,17 @@ fn a_partners_message_wakes_after_it_passed() {
 
 /// The workspace is closed and opened as the node does it.
 pub(super) fn reopen(b: &mut Dao) {
+    reopen_with(b, |_| ());
+}
+
+/// `meanwhile` changes the closed workspace.
+pub(super) fn reopen_with(b: &mut Dao, meanwhile: impl FnOnce(&std::path::Path)) {
     let (mut st, tmp) = b.d.seats.remove(0);
     assert!(st.persist_chain_now());
     let dir = st.active.as_ref().expect("open").dir.clone();
     let relays = st.chain.member_relays.clone();
+    st.active.as_ref().expect("open").handle.clone().close(None);
+    meanwhile(&dir);
     let mut back = crate::wake::tests::reopened(st, &tmp, &dir, b.d.now);
     back.chain.member_relays = relays;
     super::drive_tests::still(&mut back);
