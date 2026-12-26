@@ -1046,7 +1046,7 @@ fn a_late_loss_drops_the_old_share() {
 const ADA: [&str; 3] = ["dipl-ada", "dipl-ann", "dipl-ali"];
 const BEN: [&str; 3] = ["dipl-ben", "dipl-bea", "dipl-bob"];
 
-async fn with_key(root: &std::path::Path, url: &str, names: &[&'static str; 3], title: &str) -> Vec<WalletHandle> {
+async fn with_key(root: &std::path::Path, url: &str, names: &[&'static str; 3], title: &str, image: Option<&[u8]>) -> Vec<WalletHandle> {
     let seats = found_as(root, url, names).await;
     for s in *names {
         on(s, |st| st.dao.ahead = 400).await;
@@ -1058,7 +1058,26 @@ async fn with_key(root: &std::path::Path, url: &str, names: &[&'static str; 3], 
     })
     .await;
     common::approve_op(&seats[1], "key_set").await;
-    seats[0].execute(Command::DiplomacyProfile { name: title.into(), desc: String::new(), logo: None }).await.expect("put up");
+    if let Some(image) = image {
+        use base64::Engine as _;
+        let image = json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(image) });
+        seats[0].execute(Command::Propose { surface: molt_core::Surface::Organization, payload: image }).await.expect("put up");
+        common::approve_op(&seats[1], "set_image").await;
+        // or the first card has none, and the next one waits for its slot
+        common::eventually("every seat may show it", 300, || async {
+            let mut all = true;
+            for s in *names {
+                all &= on(s, |st| {
+                    st.chain.diplomacy_ready_override = Some(true);
+                    st.dip_image_stands()
+                })
+                .await;
+            }
+            all
+        })
+        .await;
+    }
+    seats[0].execute(Command::DiplomacyProfile { name: title.into(), desc: String::new(), logo: image.map(|_| true) }).await.expect("put up");
     common::approve_op(&seats[1], "profile").await;
     common::eventually("a signed card at every seat", 300, || async {
         let mut all = true;
@@ -1087,10 +1106,15 @@ async fn decide(seats: &[WalletHandle], draft: DraftView) {
 /// Two DAOs of real engines, over a relay: key, card, link, both votes, and
 /// both confirms, each signed by two seats.
 async fn two_daos(root: &std::path::Path, ada: &[&'static str; 3], ben: &[&'static str; 3]) -> (Vec<WalletHandle>, Vec<WalletHandle>) {
+    two_daos_showing(root, ada, ben, None).await
+}
+
+/// The same; the first card of `ada` names the logo `image`.
+async fn two_daos_showing(root: &std::path::Path, ada: &[&'static str; 3], ben: &[&'static str; 3], image: Option<&[u8]>) -> (Vec<WalletHandle>, Vec<WalletHandle>) {
     let (relay, url) = common::relay().await;
     std::mem::forget(relay);
     let (x, y) = (root.join("a"), root.join("b"));
-    let (a, b) = tokio::join!(with_key(&x, &url, ada, "Ada"), with_key(&y, &url, ben, "Ben"));
+    let (a, b) = tokio::join!(with_key(&x, &url, ada, "Ada", image), with_key(&y, &url, ben, "Ben", None));
     let Reply::DiplomacyLink { link } = a[2].execute(Command::DiplomacyLinkCreate).await.expect("a link") else { panic!() };
     assert_eq!(super::link_fingerprint(&link), contacts(&a[0]).await.own_fingerprint);
     let Reply::DiplomacyDraft(draft) = b[0].execute(Command::DiplomacyLinkImport { link }).await.expect("a draft") else { panic!() };
@@ -1128,13 +1152,12 @@ fn logo_here(st: &mut State) -> bool {
 /// the group to the third.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_and_a_logo_reach_every_seat_of_the_partner() {
-    use base64::Engine as _;
     use molt_core::ext_store::{sha256_hex, ExtFile, ExtText};
-    use molt_core::Surface;
     const ADA: [&str; 3] = ["flog-ada", "flog-ann", "flog-ali"];
     const BEN: [&str; 3] = ["flog-ben", "flog-bea", "flog-bob"];
     let tmp = tempfile::tempdir().expect("tmp");
-    let (mut a, mut b) = two_daos(tmp.path(), &ADA, &BEN).await;
+    let good = crate::image_fit::tests::noisy(64, 64, image::ImageFormat::Png);
+    let (mut a, mut b) = two_daos_showing(tmp.path(), &ADA, &BEN, Some(&good)).await;
     // a piece a second within a DAO
     for w in a.iter_mut().chain(&mut b) {
         w.execute(Command::PatchSettings { patch: json!({ "mirror_publish_interval_secs": 1 }) }).await.expect("the pace");
@@ -1162,19 +1185,13 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     })
     .await;
 
-    let good = crate::image_fit::tests::noisy(64, 64, image::ImageFormat::Png);
-    let image = json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(&good) });
-    a[0].execute(Command::Propose { surface: Surface::Organization, payload: image }).await.expect("put up");
-    common::approve_op(&a[1], "set_image").await;
-    a[0].execute(Command::DiplomacyProfile { name: "Ada".into(), desc: String::new(), logo: Some(true) }).await.expect("put up");
-    common::approve_op(&a[1], "profile").await;
-
     let went = |s: &'static str| on(s, |st| st.dip.ext.open.as_ref().and_then(|o| o.files.as_ref()).map_or_else(Vec::new, |f| f.__went().to_vec()));
     let logo_size = u64::try_from(good.len()).expect("fits");
-    // the first takes over a minute; more follow until one seat has two to send
+    // the first takes over a minute; more follow, so that one seat may have two to
+    // send. Which seat sends is no rule: `files_of_a_second_message_wait_for_the_first`
     let of = |seed: u8, n: usize| -> Vec<u8> { (0..n).map(|i| i.to_le_bytes()[usize::from(i % 3 == 0)] ^ seed).collect() };
     let mut sent = 0usize;
-    for seed in 0..8u8 {
+    for seed in 0..4u8 {
         let bytes = of(seed, if seed == 0 { 1_800_000 } else { 60_000 });
         on(ADA[0], move |st| {
             let peer = st.dip_contacts()[0].1.peer.clone();
@@ -1199,7 +1216,6 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
         if waited > 0 {
             break;
         }
-        assert!(seed < 7, "no two went out at once");
     }
 
     // sooner than anybody asks the partner for what stays away
@@ -1252,13 +1268,13 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
 /// it is checked. The logo beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_adds_a_file_and_the_partner_saves_it() {
-    use base64::Engine as _;
     use molt_core::diplomacy::Folder;
     use molt_core::ext_store::{sha256_hex, Book, ExtText};
     const ADA: [&str; 3] = ["fadd-ada", "fadd-ann", "fadd-ali"];
     const BEN: [&str; 3] = ["fadd-ben", "fadd-bea", "fadd-bob"];
     let tmp = tempfile::tempdir().expect("tmp");
-    let (a, b) = two_daos(tmp.path(), &ADA, &BEN).await;
+    let image = crate::image_fit::tests::noisy(64, 64, image::ImageFormat::Png);
+    let (a, b) = two_daos_showing(tmp.path(), &ADA, &BEN, Some(&image)).await;
     for s in ADA.iter().chain(&BEN) {
         on(s, |st| {
             st.chain.diplomacy_ready_override = Some(true);
@@ -1266,13 +1282,6 @@ async fn a_member_adds_a_file_and_the_partner_saves_it() {
         })
         .await;
     }
-    let image = crate::image_fit::tests::noisy(64, 64, image::ImageFormat::Png);
-    let image = json!({ "op": "set_image", "value": "x.png", "bytes_b64": base64::engine::general_purpose::STANDARD.encode(&image) });
-    a[0].execute(Command::Propose { surface: molt_core::Surface::Organization, payload: image }).await.expect("put up");
-    common::approve_op(&a[1], "set_image").await;
-    a[0].execute(Command::DiplomacyProfile { name: "Ada".into(), desc: String::new(), logo: Some(true) }).await.expect("put up");
-    common::approve_op(&a[1], "profile").await;
-
     let bytes: Vec<u8> = (0..60_000u32).map(|i| i.to_le_bytes()[usize::from(i % 3 == 0)]).collect();
     let (from, to) = (tmp.path().join("plan.txt"), tmp.path().join("saved.txt"));
     std::fs::write(&from, &bytes).expect("written");

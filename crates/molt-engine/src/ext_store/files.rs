@@ -559,15 +559,11 @@ impl FileBook {
     /// the seats tell it.
     fn note(&mut self, root: Hash, now: BTreeMap<Hash, Named>, since: u64, wall: u64) {
         let before = self.by_root.remove(&root).unwrap_or_default();
+        let mut loose = Vec::new();
         let stay: BTreeSet<&FileId> = now.values().flat_map(|n| &n.files).collect();
         for rec in before.iter().filter(|r| !now.contains_key(*r)) {
-            let ended = &mut self.ended;
-            self.series.retain(|series, (r, _)| {
-                if r == rec {
-                    ended.push(*series);
-                }
-                r != rec
-            });
+            let gone: Vec<MessageId> = self.series.iter().filter(|(_, (r, _))| r == rec).map(|(s, _)| *s).collect();
+            loose.extend(gone);
             for id in self.recs.remove(rec).into_iter().flat_map(|r| r.files) {
                 if let Some(f) = self.files.get_mut(&id) {
                     f.recs.remove(rec);
@@ -601,6 +597,19 @@ impl FileBook {
             let travels = self.of_record(rec).into_iter().map(|w| (w.series(), (*rec, w.id)));
             self.series.extend(travels);
             self.retry = true;
+        }
+        // another record may name the same file under the same keys
+        let named: Vec<(Hash, Wanted)> = now.keys().flat_map(|rec| self.of_record(rec).into_iter().map(move |w| (*rec, w))).collect();
+        for (rec, w) in named {
+            if loose.contains(&w.series()) {
+                self.series.insert(w.series(), (rec, w.id));
+            }
+        }
+        for series in loose {
+            if self.series.get(&series).is_some_and(|(rec, _)| !self.recs.contains_key(rec)) {
+                self.series.remove(&series);
+                self.ended.push(series);
+            }
         }
         if !now.is_empty() {
             self.by_root.insert(root, now.into_keys().collect());
@@ -837,7 +846,7 @@ impl FileBook {
         recs.sort_by_key(|(h, r)| (r.since, **h));
         let mut seen = BTreeSet::new();
         let files = recs.into_iter().flat_map(|(h, _)| self.of_record(h));
-        files.filter(|w| self.files.get(&w.id).is_some_and(|f| !f.whole) && seen.insert(w.id.clone())).collect()
+        files.filter(|w| self.files.get(&w.id).is_some_and(|f| !f.whole) && !self.is_disproved(&w.id) && seen.insert(w.id.clone())).collect()
     }
 
     /// The files of record `rec`.
@@ -868,6 +877,17 @@ impl FileBook {
 
     pub(super) fn has_room(&self, id: &FileId) -> bool {
         self.files.get(id).is_some_and(|f| self.is_paid(f))
+    }
+
+    pub(super) fn was_looked_at(&self) -> bool {
+        self.looked_at.is_some()
+    }
+
+    /// A file of its hash is whole here, and has another size: there is none of
+    /// this one.
+    fn is_disproved(&self, id: &FileId) -> bool {
+        let of = |size: u64| FileId { size, ..id.clone() };
+        self.files.range(of(0)..=of(u64::MAX)).any(|(other, f)| f.whole && other.size != id.size)
     }
 
     /// The files that are not whole here.

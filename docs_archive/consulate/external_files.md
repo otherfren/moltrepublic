@@ -107,12 +107,16 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
 ### In the store (F4)
 
 - **Two new records**, abilities and logo of a partner: only the two listening seats hear them, every seat needs them.
-  One of each per partner, gone with the contact, signed by the seat that took it in. They count nothing in a vote and
+  Abilities once per partner, the logo once per seat and partner; gone with the contact, signed by the seat. They count nothing in a vote and
   give an agent no right. Written and sent only while every seat declares `molt-ext-files-v1`.
 - **The newest wins by what the partner signed, never by arrival.** Neither envelope is signed, the card is: abilities go
   by the card's number (its time), then the time they name themselves, then their bytes; one that names a time
   more than 10 minutes ahead of ours is refused and not kept, so the next one gets through; one about a card we do not
   have yet waits for it in memory; a logo stands only while the newest card names its hash.
+- **The logo's size is one seat's word:** the partner signs the hash alone. So no seat's record takes the place of
+  another's, and every seat that has the image makes its own. A seat fetches what any of them names; once the image is
+  whole, files of the same hash and another size are not fetched. All seats keep the same records in whatever order they
+  come, wrong ones included: a seat that refused one would differ from the rest and be offered it for ever.
 - **The logo's bytes are a file** of its record and travel like one: in the record 200 KB would not fit. Its keys come from the
   digest of the partner's card, so every seat makes the same.
 - **Going back to v0.2.1.** That build reads the index in one go, starts an empty store at the first record it does
@@ -182,7 +186,12 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   off the file until 5 minutes pass without one. Four enclosures of all files wait for the disk at most, the rest is
   asked for again. What it has whole goes out within the DAO, from the first of the two listening seats; the second does it
   after 5 minutes and 15 s a piece, unless the DAO's receipt shows by then that another seat has it. A restart forgets whose turn it was; the others then ask for the file. What the last look at the
-  disk found is all that counts as here, and after a fault of the disk at the last step nothing does until the next look; of another content nothing does. A partner whose pieces made up another file three times sends no more for that file.
+  disk found is all that counts as here, and after a fault of the disk at the last step nothing does until the next look; of another content nothing does. A file whose pieces made up another one three times rests for 15 minutes, then
+  for 1, 4 and 6 hours, and is asked for again after each; the count is on the disk, so a restart shortens nothing. The other seats'
+  copy is fetched meanwhile.
+- **Known limit:** any seat of ours knows the keys and can post wrong pieces as the partner's. It can delay a file that
+  no other seat has yet, not end it. The hashes of the pieces in the letter would let a seat refuse each wrong one: a
+  later step.
 - **Want.** A listening seat asks after 10 minutes without progress, then half as often each time, down to every 6 hours. It is
   answered by the first listening seat of the partner, at the second want by the other as well. Questions about one message
   add up while files go out and for 5 minutes after an answer; what is still to come, or was just sent, is not sent twice. A
@@ -196,8 +205,12 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
 - **Logo:** at most 2048 pixels a side and 200 KB, PNG, JPEG or WebP, 64 MB while decoding. It goes along with the
   abilities when the card is new, and every 15 days. The image the newest card names goes to the disk
   first; of those no card names yet the last one waits in memory. The record names the card; when the next card names the same
-  image, the seats that have it write the record anew, and it goes out no second time. An image the disk or the store fails
+  image, the seats that have it write their records anew, and it goes out no second time. An image the disk or the store fails
   on is tried four times more, after 1, 5, 30 and 120 minutes.
+- **A new logo takes up to 10 minutes to go out:** a card's number is its slot of 10 minutes, so there is no second card in
+  the same slot. Before that the image's block has to be final; after it the logo needs seconds.
+- **Abilities and logo that no relay took** count as not said: the seat says them again after 1 minute, then twice as
+  long each time, up to 6 hours.
 - **The logo waits for every seat.** v0.2.1 signs cards without one, so a card names it only once every seat reads such
   records, or two texts would be signed in turn. One that is out stays while the profile shows it. `logo_waits` in
   `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files.

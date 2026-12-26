@@ -595,6 +595,19 @@ fn scenes() -> Vec<Scene> {
             settle();
             drawn
         }),
+        ("settings-files-room", |f| {
+            let drawn = our_dao(f, known(f));
+            let ui = &drawn.0;
+            ui.set_screen(AppScreen::Settings);
+            ui.set_set_tab(9);
+            ui.set_cfg_external_files("2".into());
+            settle();
+            // the check's box is the last one
+            let position = slint::LogicalPosition::new(f.size.0 as f32 / 2.0, f.size.1 as f32 / 2.0);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -10_000.0 });
+            settle();
+            drawn
+        }),
         ("consulate-empty", |f| Con { rows: Vec::new(), at: None, keys: false, ..Con::on(f) }.draw(f)),
         ("consulate-empty-with-key", |f| Con { rows: Vec::new(), at: None, ..Con::on(f) }.draw(f)),
         ("consulate-active-unselected", |f| Con { at: None, ..Con::on(f) }.draw(f)),

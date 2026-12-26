@@ -580,6 +580,9 @@ own text. With the check off it gets the number only. The window shows them.
   only when we resume: whoever stole that key could still end the contact then.
 - Whoever holds the partner's current key can push the size limit down, as it could
   end the contact. It cannot lift the limit above our own votes.
+- A dishonest seat of ours can delay a partner's file by posting wrong pieces as
+  the partner's. After three wrong files it rests, up to six hours, and is asked
+  for again.
 - A receipt says that the partner's DAO signed for having stored the message, not
   that anybody read it or still has it.
 - Delivery is at least once.
