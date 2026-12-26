@@ -161,11 +161,17 @@ pub async fn upload(port: u16, key: &str, bytes: &[u8]) -> (u16, Value) {
         bytes.len()
     );
     s.write_all(head.as_bytes()).await.expect("write");
+    // a refusal by the head closes the way in; its answer is still there
     for piece in bytes.chunks(64 * 1024) {
-        s.write_all(piece).await.expect("write");
+        if s.write_all(piece).await.is_err() {
+            break;
+        }
     }
-    let mut all = String::new();
-    s.read_to_string(&mut all).await.expect("read");
+    let (mut all, mut some) = (Vec::new(), [0; 4096]);
+    while let Ok(n @ 1..) = s.read(&mut some).await {
+        all.extend_from_slice(&some[..n]);
+    }
+    let all = String::from_utf8(all).expect("text");
     let (head, body) = all.split_once("\r\n\r\n").expect("a reply");
     let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("a status");
     (status, serde_json::from_str(body).expect("json"))
