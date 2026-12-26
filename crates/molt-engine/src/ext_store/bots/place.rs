@@ -211,7 +211,7 @@ impl State {
 
     /// Which few of many contents, of many redemptions, or of many reports on one step, stay
     /// follows from their digests; the one the chain names comes first, and
-    /// what a mark names is none of the few.
+    /// what a seat named is none of the few.
     /// `Err`: not this one.
     fn bots_makes_way(o: &Open<Bots>, f: &Facts, rec: &BotRecord, id: &Hash, local: bool) -> Result<Option<Slot>, Verdict> {
         let (max, what) = match rec {
@@ -239,7 +239,8 @@ impl State {
         };
         let all: Vec<_> = o.shelf.root(id).into_iter().flat_map(|e| e.records()).collect();
         let recs: Vec<&BotRecord> = all.iter().map(|h| &h.rec).collect();
-        let names: BTreeSet<&String> = marks(&recs).flat_map(|m| &m.released).collect();
+        let own = o.shelf.meta.choices.iter().flat_map(|c| c.names(&name));
+        let names: BTreeSet<&String> = marks(&recs).flat_map(|m| &m.released).chain(own).collect();
         let vouched = |r: &BotRecord| matches!(r, BotRecord::Report(r) if names.contains(&report_name(r)));
         let held: Vec<_> = all.into_iter().filter(|h| same(&h.rec)).collect();
         if held.len() < max {

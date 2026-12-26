@@ -156,7 +156,7 @@ fn a_seats_choice_outlives_the_reply() {
     }
     t.live(200);
     assert_eq!(t.vouches("c", "c", &id), [name_of(&other)], "c never named another");
-    assert_eq!(t.vouches("b", "b", &id), named);
+    assert!(t.vouches("b", "b", &id).is_empty(), "what it named is not here yet");
     t.up("abc");
     t.live(200);
     assert_eq!(t.vouches("a", "b", &id), named);
@@ -461,7 +461,7 @@ fn a_choice_that_went_opens_no_second_one() {
         s.st.chain.consulate.group.retain(|(_, e)| e["op"] != "reply");
     }
     t.live(200);
-    assert!(!t.list("c").has(&id));
+    assert!(t.list("c").has(&id), "its block is here");
     // the tombstone's time goes by too
     t.w.now += crate::ext_store::shelf::TOMB_SECS;
     t.live(200);
@@ -470,7 +470,6 @@ fn a_choice_that_went_opens_no_second_one() {
     t.send("a", "c", &[draft, said(&b, &id, now - 50, begun(2))]);
     t.live(200);
     assert!(t.vouches("c", "c", &id).is_empty());
-    assert!(!t.list("c").has(&id));
 }
 
 /// A branch may decide the same reply at another height: who chose keeps the
@@ -531,4 +530,127 @@ fn a_full_list_drops_nothing() {
     assert_eq!(t.vouches("a", "a", &two).len(), 1);
     assert!(t.vouches("c", "c", &two).is_empty());
     assert!(t.list("c").has(&one) && !t.list("c").has(&two));
+}
+
+/// What a seat chose stays before its mark is made, too.
+#[test]
+fn a_chosen_report_makes_no_way_before_its_mark() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let now = t.w.now;
+    let first = said(&b, &id, now, begun(2));
+    t.put("a", vec![first.clone()]).expect("kept");
+    assert!(t.vouches("a", "a", &id).is_empty(), "no mark yet");
+    let many: Vec<BotRecord> = (1..13).map(|i| said(&b, &id, now - i, begun(1))).collect();
+    t.send("b", "a", &many);
+    t.live(200);
+    assert!(t.records("a", &id).contains(&first));
+    assert_eq!(t.vouches("a", "a", &id), [name_of(&first)]);
+}
+
+/// A seat that finds its own mark and no entry for it takes it into its list,
+/// a full one too, and signs none that says less.
+#[test]
+fn an_own_mark_is_heard_by_a_full_list() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+    t.live(3);
+    let named = t.vouches("c", "c", &id);
+    assert_eq!(named.len(), 1);
+    t.list("c").drop_one(&id);
+    t.list("c").fill();
+    assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    t.live(62);
+    assert!(t.list("c").has(&id));
+    for name in ABC {
+        assert!(t.vouches(name, "c", &id).starts_with(&named), "{name}");
+    }
+}
+
+/// Of two beginnings of one machine at one time the parts tell them apart.
+#[test]
+fn a_beginning_with_other_parts_is_another() {
+    let (mut t, one) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let at = t.w.now;
+    assert_eq!(one.report_of(t.st("a"), &id, at, begun(2)), Ok(ReportResult::Stored));
+    t.live(3);
+    for _ in 0..2 {
+        let told = one.report_told(t.st("b"), &id, at, begun(1)).expect("told");
+        assert_eq!(told, ReportTold { result: ReportResult::Contradicts, stop: Some(Stop::Contradicts) });
+    }
+    let told = one.report_told(t.st("b"), &id, at, begun(2)).expect("told");
+    assert_eq!(told, ReportTold { result: ReportResult::Duplicate, stop: None });
+}
+
+/// A door that has the marks of a majority and not the report they name waits
+/// for it: it hands out nothing, and calls nothing a contradiction.
+#[test]
+fn a_named_report_that_is_not_here_is_waited_for() {
+    for other in [false, true] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        let now = t.w.now;
+        t.up("ab");
+        let waits = Some(Stop::Seats { have: 1, need: 2 });
+        if other {
+            t.up("abc");
+            t.up("c");
+            t.send("a", "c", &[said(&b, &id, now - 50, begun(1))]);
+            t.live(1);
+            t.up("ab");
+        }
+        let mut held = Vec::new();
+        for step in [begun(2), accepted(0)] {
+            assert_eq!(b.report_of(t.st("a"), &id, now, step.clone()), Ok(ReportResult::Stored));
+            t.live(3);
+            let marks = ["a", "b"].map(|n| t.mark_of("a", n, &id));
+            t.up("c");
+            t.send("a", "c", &marks);
+            t.live(1);
+            let v = b_view(&b, &mut t, "c", &id);
+            assert_eq!((v.stop, v.text), (waits, None), "{step:?}, other: {other}");
+            assert_ne!(v.state, DeliveryState::Waiting, "it was begun");
+            held.push(said(&b, &id, now, step));
+            t.send("a", "c", &held);
+            t.live(1);
+            let v = b_view(&b, &mut t, "c", &id);
+            assert_eq!(v.stop, None, "other: {other}");
+            t.up("ab");
+        }
+        t.up("abc");
+        t.live(100);
+        let v = b_view(&b, &mut t, "c", &id);
+        assert_eq!((v.next, v.stop), (Some(1), None), "other: {other}");
+    }
+}
+
+/// The group keeps 256 replies. One it forgot is decided by its block, for the
+/// seat that saw it in the group and for the one that comes later.
+#[test]
+fn a_reply_the_group_forgot_is_the_same_at_every_door() {
+    let (mut t, b) = Town::served();
+    t.admit(2);
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+    t.live(3);
+    let gen = t.set(2).gen;
+    for n in 0..u64::try_from(molt_core::consulate::bots::REPLIES_KEPT).expect("small") {
+        let r = Reply { customer: person(2), gen, version: format!("{n:064x}"), closes: vec![], until: 1, after: vec![] };
+        t.w.commit(val(ConsulateOp::Reply(r)));
+    }
+    assert!(t.w.st("a").chain.consulate.group.iter().all(|(_, e)| e["version"] != id.as_str()), "forgotten");
+    t.forgets("c");
+    t.gate();
+    for name in ABC {
+        let v = b_view(&b, &mut t, name, &id);
+        assert!(v.until.is_some(), "{name}: its block is here");
+        assert_eq!((v.next, v.stop), (Some(0), None), "{name}");
+    }
 }

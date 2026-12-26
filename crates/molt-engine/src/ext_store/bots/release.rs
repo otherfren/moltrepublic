@@ -55,7 +55,8 @@ impl State {
         }
         let f = self.bots_facts(0, Default::default(), now);
         let closed = |i: &Invite| if let Fate::Closed(pid, _) = i.fate { Some(pid) } else { None };
-        let waits = f.g.replies.values().map(|(pid, _)| *pid).chain(f.g.began.values().copied()).chain(f.g.invites.values().filter_map(closed));
+        let replies = f.g.replies.values().map(|(pid, _)| *pid).chain(f.g.past.values().map(|(pid, _)| *pid));
+        let waits = replies.chain(f.g.began.values().copied()).chain(f.g.invites.values().filter_map(closed));
         let fire = if f.g.held.is_empty() { 0 } else { self.bots_fire(&f) };
         let waits: Vec<(u64, u64)> = waits.filter_map(|pid| Some((pid, *f.g.held.get(&pid)?))).filter(|(_, h)| *h > fire).collect();
         let before = std::mem::take(&mut o.shelf.meta.waited);

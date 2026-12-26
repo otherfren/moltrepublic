@@ -5,7 +5,7 @@
 //! It stands apart from the reply's records and goes to the disk with the
 //! report that caused a choice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bridge::{Report, Step};
 use molt_core::ext_store::bots::{report_name, BotRecord, ByMachine};
@@ -53,7 +53,7 @@ struct Choice {
 }
 
 impl Choice {
-    /// The list of a mark: up to the first part it names nothing of.
+    /// All it names, in order: up to the first part it names nothing of.
     fn list(&self) -> Vec<String> {
         let results = (0..).map_while(|part| self.results.get(&part));
         self.begun.iter().flat_map(|b| std::iter::once(b).chain(results.clone())).cloned().collect()
@@ -85,9 +85,16 @@ impl Choice {
 }
 
 impl Choices {
-    /// What the mark on `reply` names.
-    pub(super) fn list(&self, reply: &str) -> Vec<String> {
-        self.of.get(reply).map(Choice::list).unwrap_or_default()
+    /// What the mark on `reply` may name: of its list what is among the
+    /// reports `held`, up to the first that is not.
+    pub(super) fn list(&self, reply: &str, held: &BTreeSet<String>) -> Vec<String> {
+        let list = self.of.get(reply).map(Choice::list).unwrap_or_default();
+        list.into_iter().take_while(|name| held.contains(name)).collect()
+    }
+
+    /// Every report chosen of `reply`.
+    pub(super) fn names(&self, reply: &str) -> impl Iterator<Item = &String> {
+        self.of.get(reply).into_iter().flat_map(|c| c.begun.iter().chain(c.results.values()))
     }
 
     /// What it takes in the index, bytes.
@@ -102,6 +109,11 @@ impl Choices {
     #[cfg(test)]
     pub(crate) fn has(&self, reply: &str) -> bool {
         self.of.contains_key(reply)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drop_one(&mut self, reply: &str) {
+        self.of.remove(reply).expect("in the list");
     }
 
     #[cfg(test)]
@@ -127,7 +139,7 @@ impl State {
         let (recs, _) = self.bots_fitting(f, o, e);
         let decided = self.decided_until(f, &recs, &name, &self.bots_proofs(f, &recs, &name, &e.life)).map(|(pid, _)| pid);
         let block = decided.and_then(|pid| Some((pid, self.bots_height(f, pid)?)));
-        if old.is_none() && (all.is_full() || said.is_empty() && !(o.shelf.meta.synced && block.is_some())) {
+        if old.is_none() && said.is_empty() && (all.is_full() || !o.shelf.meta.synced || block.is_none()) {
             return;
         }
         let forgot = block.is_some_and(|(_, h)| h <= all.above);
@@ -171,7 +183,7 @@ impl State {
         let before = all.of.len();
         let mut changed = false;
         all.of.retain(|name, c| {
-            let gone = o.shelf.root(&hash_of(name)).is_none() && !f.g.replies.contains_key(name);
+            let gone = o.shelf.root(&hash_of(name)).is_none() && f.g.decided(name).is_none();
             let since = gone.then(|| c.gone.unwrap_or(f.now));
             changed |= since != c.gone;
             c.gone = since;

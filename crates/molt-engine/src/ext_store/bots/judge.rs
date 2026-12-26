@@ -3,14 +3,16 @@
 //! What the records of a root and the chain mean together: whether it is
 //! closed, and when it goes.
 
-use molt_core::ext_store::bots::{BotRecord, REDEMPTION_SECS};
+use std::collections::BTreeSet;
+
+use molt_core::ext_store::bots::{report_name, BotRecord, REDEMPTION_SECS};
 use molt_core::ext_store::{Closed, ClosedKind, Mark};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 
 use super::super::consulate::{CARDLESS_SECS, LATE_SECS};
 use super::ground::Facts;
-use super::{delivery_of, hash_of, intakes, is_off, kind_of, marks, whose, Bots, End, Kind, Life, Proof};
+use super::{delivery_of, hash_of, intakes, is_off, kind_of, marks, reports, whose, Bots, End, Kind, Life, Proof};
 use crate::ext_store::shelf::{Slot, StoreRecord, Tomb};
 use crate::ext_store::Open;
 use crate::State;
@@ -54,8 +56,8 @@ impl State {
             let until = version.as_ref().map_or(0, |v| until(v));
             keep(&mut proofs, Proof { pid: *pid, generation: false, version: version.clone(), until });
         }
-        if let Some((pid, r)) = f.g.replies.get(name) {
-            keep(&mut proofs, Proof { pid: *pid, generation: false, version: None, until: r.until });
+        if let Some((pid, until)) = f.g.decided(name) {
+            keep(&mut proofs, Proof { pid, generation: false, version: None, until });
         }
         if let Some(pid) = whose(recs).and_then(|w| f.g.over(w)) {
             keep(&mut proofs, Proof { pid, generation: true, version: None, until: 0 });
@@ -68,9 +70,11 @@ impl State {
         proofs.iter().find(|p| p.generation == generation && self.bots_stands(f, p, name, whose))
     }
 
-    /// The proposal that decided a reply, and until when it may be begun.
+    /// The proposal that decided a reply, and until when it may be begun. One
+    /// the group forgot and a checkpoint took is decided at no seat: who came
+    /// later could not tell.
     pub(super) fn decided_until(&self, f: &Facts, recs: &[&BotRecord], name: &str, proofs: &[Proof]) -> Option<(u64, u64)> {
-        self.standing_proof(f, recs, name, proofs, false).map(|p| (p.pid, p.until))
+        self.standing_proof(f, recs, name, proofs, false).filter(|_| f.g.decided(name).is_some()).map(|p| (p.pid, p.until))
     }
 
     /// Why an event is closed.
@@ -279,7 +283,10 @@ impl State {
         let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
         let old = marks(&recs).find(|m| m.by == f.me);
         let named = old.map(|m| m.released.clone()).unwrap_or_default();
-        let names = o.shelf.meta.choices.as_ref().map_or_else(|| named.clone(), |c| c.list(&hex::encode(id)));
+        let held: BTreeSet<String> = reports(&recs).map(report_name).collect();
+        let names = o.shelf.meta.choices.as_ref().map(|c| c.list(&hex::encode(id), &held)).unwrap_or_default();
+        // what it said once it said for good
+        let names = if names.len() < named.len() { named.clone() } else { names };
         let more = names != named;
         let mut mark = Mark {
             request: hex::encode(id),
