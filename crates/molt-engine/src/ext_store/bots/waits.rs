@@ -29,7 +29,7 @@ impl State {
             let (recs, _) = self.bots_fitting(&f, o, e);
             let recs: Vec<&BotRecord> = recs.into_iter().collect();
             let version = drafts(&recs).next()?.version.clone();
-            let d = delivery_of(&recs, &f.seats);
+            let d = delivery_of(&recs, &f);
             let since = d.begun.as_ref().map(|b| b.1).or_else(|| reports(&recs).map(|r| r.said.at).min()).unwrap_or(e.life.since);
             match self.act(o, &f, &version)?.seats? {
                 Stop::Seats { have, need } => Some(Waits { why_here: self.bots_why_here(&version), version, since, have, need }),

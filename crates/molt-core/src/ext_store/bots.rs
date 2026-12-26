@@ -401,6 +401,7 @@ impl ReplyText {
         put_all(&mut out, &[rid, &self.bot, &self.customer]);
         put_u32(&mut out, self.gen);
         put_closes(&mut out, &self.closes);
+        put_u32(&mut out, self.epoch);
         put_all(&mut out, &[&self.salt, &content_digest(self.text.as_ref(), None, &self.files)]);
         // seats go by both: one version, one time, the same lists
         put_u64(&mut out, self.at);
@@ -653,7 +654,7 @@ pub enum DeliveryState {
     Waiting,
     /// Under way.
     Begun,
-    /// A part waits for a human.
+    /// A part, or its end, waits for a human.
     Uncertain,
     /// Every part has its result.
     Done,
@@ -690,13 +691,17 @@ pub struct Delivery {
     /// reports.
     pub unseen: bool,
     ended: BTreeSet<u8>,
+    /// The ends a machine told that no longer runs the bot, of a delivery it
+    /// did not begin.
+    ended_before: BTreeSet<u8>,
 }
 
 /// Puts the reports on one reply together. `accepted` wins over whatever else
 /// is said of a part, and a refusal over a doubt. `counts`: the beginning a
-/// majority of the seats names.
+/// majority of the seats names. `present`: the machine that runs the bot. The
+/// end another one tells counts where that beginning is its own.
 #[must_use]
-pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts: Option<&str>) -> Delivery {
+pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts: Option<&str>, present: Option<&str>) -> Delivery {
     let mut all: Vec<&ByMachine<Report>> = reports.collect();
     all.sort_by_cached_key(|r| (step_of(&r.said.step), r.said.at, report_content(&r.said), report_name(r)));
     let mut said: BTreeSet<String> = BTreeSet::new();
@@ -723,7 +728,16 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts
             Step::Accepted { part, reference } => say(*part, PartResult::Accepted { reference: reference.clone() }, true),
             Step::Refused { part, reason } => say(*part, PartResult::Refused { reason: reason.clone() }, true),
             Step::Uncertain { part, reason } => say(*part, PartResult::Uncertain { reason: reason.clone() }, false),
-            Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => drop(out.ended.insert(step_of(&r.step).0)),
+            // sorted: the beginnings came before
+            Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => {
+                let by = out.begun.as_ref().filter(|_| counts.is_some()).map(|(pk, _)| pk.as_str());
+                let end = step_of(&r.step).0;
+                if present == Some(pk) || by == Some(pk) {
+                    out.ended.insert(end);
+                } else if r.step != Step::Expired && (by.is_none() || by != present) {
+                    out.ended_before.insert(end);
+                }
+            }
         }
     }
     out.unseen = counts.is_some() && out.begun.is_none();
@@ -745,13 +759,32 @@ impl Delivery {
         self.parts.is_some() || self.unseen || !self.results.is_empty() || self.ended.contains(&5)
     }
 
+    /// The end a machine told that no longer runs the bot, where nothing else
+    /// settles it: a person decides.
+    #[must_use]
+    pub fn said_ended(&self) -> Option<DeliveryState> {
+        if !self.ended.is_empty() || self.is_full() {
+            return None;
+        }
+        let ends = [(8, DeliveryState::CustomerLeft), (6, DeliveryState::Cancelled), (5, DeliveryState::Done)];
+        ends.into_iter().find(|(n, _)| self.ended_before.contains(n)).map(|(_, end)| end)
+    }
+
+    /// The parts with a result that is no doubt.
+    fn firm(&self) -> usize {
+        self.results.values().filter(|r| !matches!(r, PartResult::Uncertain { .. })).count()
+    }
+
+    fn is_full(&self) -> bool {
+        // which parts there are nobody can tell where two were declared
+        !self.begun_twice && self.parts.as_ref().is_some_and(|p| p.len() == self.firm())
+    }
+
     /// Where it stands for a reply that may be begun up to `until`. A reported
     /// end is one, also over a part in doubt; that part still shows its doubt.
     #[must_use]
     pub fn state(&self, until: u64, now: u64) -> DeliveryState {
-        let firm = self.results.values().filter(|r| !matches!(r, PartResult::Uncertain { .. })).count();
-        // which parts there are nobody can tell where two were declared
-        if !self.begun_twice && self.parts.as_ref().is_some_and(|p| p.len() == firm) {
+        if self.is_full() {
             return DeliveryState::Done;
         }
         // what the messenger took in part never expired
@@ -766,10 +799,12 @@ impl Delivery {
         if let Some((_, end)) = ends.into_iter().find(|(n, _)| self.ended.contains(n)) {
             return end;
         }
+        let in_doubt = self.said_ended().is_some();
         match self.is_begun() {
-            true if self.begun_twice || firm < self.results.len() => DeliveryState::Uncertain,
+            true if in_doubt || self.begun_twice || self.firm() < self.results.len() => DeliveryState::Uncertain,
             true => DeliveryState::Begun,
             false if now >= until => DeliveryState::Expired,
+            false if in_doubt => DeliveryState::Uncertain,
             false => DeliveryState::Waiting,
         }
     }

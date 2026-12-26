@@ -20,8 +20,9 @@ type List = [(u64, Value)];
 
 /// The most bots that have not ended.
 pub const BOTS_MAX: usize = 16;
-/// The most machine keys a bot can have had, the present one included.
-pub const MACHINES_MAX: usize = 64;
+/// The most machines a bot can have one after the other: each time it is given
+/// to another one or taken from one counts.
+pub const MACHINES_MAX: usize = 32;
 /// The longest name of a bot, bytes.
 pub const BOT_NAME_MAX: usize = 64;
 /// The most open invitations.
@@ -348,6 +349,19 @@ struct ImportPart {
     part: u32,
 }
 
+/// A machine that ran a bot no more from this place in the group's order on.
+/// Each stays until its bot ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineLeft {
+    /// The bot.
+    pub bot: String,
+    /// The machine's key.
+    pub pk: String,
+    /// The API key it used.
+    pub key: String,
+}
+
 /// The entries of the group that no member signs: a block with one is
 /// refused as an unknown operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +369,7 @@ struct ImportPart {
 enum Kept {
     InviteClosed(InviteClosed),
     ImportPart(ImportPart),
+    MachineLeft(MachineLeft),
 }
 
 fn entry_of(op: &ConsulateOp) -> Value {
@@ -370,7 +385,7 @@ impl Kept {
 /// Whether `entry` is one only a group holds.
 #[must_use]
 pub fn is_kept(entry: &Value) -> bool {
-    matches!(text(entry, "op"), "invite_closed" | "import_part")
+    matches!(text(entry, "op"), "invite_closed" | "import_part" | "machine_left")
 }
 
 pub(super) fn check_kept(entry: &Value) -> Result<(), String> {
@@ -384,6 +399,11 @@ pub(super) fn check_kept(entry: &Value) -> Result<(), String> {
         Kept::ImportPart(p) => {
             hex_field("import", &p.import, 16)?;
             hex_field("bot", &p.bot, 16)
+        }
+        Kept::MachineLeft(m) => {
+            hex_field("bot", &m.bot, 16)?;
+            hex_field("pk", &m.pk, 64)?;
+            hex_field("key", &m.key, 16)
         }
     }
 }
@@ -543,6 +563,27 @@ pub fn bot_of(list: &List, bot: &str) -> Option<BotSet> {
 pub fn bots_of_key(list: &List, key: &str) -> Vec<BotSet> {
     let runs = |b: &BotSet| b.state != BotState::Ended && b.machine.as_ref().is_some_and(|m| m.key == key);
     bots(list).into_iter().filter(runs).collect()
+}
+
+/// The machines that ran a bot before, in the group's order, each with its
+/// place there: what stands behind it was decided later.
+#[must_use]
+pub fn machines_left(list: &List) -> Vec<(usize, u64, MachineLeft)> {
+    let left = |(at, (id, p)): (usize, &(u64, Value))| match Kept::deserialize(p) {
+        Ok(Kept::MachineLeft(m)) => Some((at, *id, m)),
+        _ => None,
+    };
+    list.iter().enumerate().filter(|(_, (_, p))| text(p, "op") == "machine_left").filter_map(left).collect()
+}
+
+fn left_by(list: &List, bot: &str) -> Vec<MachineLeft> {
+    machines_left(list).into_iter().map(|(_, _, m)| m).filter(|m| m.bot == bot).collect()
+}
+
+/// The machine `cur` had that `b` has no more.
+fn leaves(cur: &BotSet, b: &BotSet) -> Option<MachineLeft> {
+    let m = cur.machine.as_ref().filter(|_| cur.machine != b.machine)?;
+    Some(MachineLeft { bot: cur.bot.clone(), pk: m.pk.clone(), key: m.key.clone() })
 }
 
 /// The open invitations.
@@ -744,6 +785,16 @@ fn admit_bot(list: &List, b: &BotSet) -> Result<(), VoidReason> {
             if !same || b.past != cur.past_with(b.machine.as_ref()) {
                 return Err(VoidReason::BotChange);
             }
+            let left = left_by(list, &b.bot);
+            let now = cur.machine.iter().map(|m| (&m.key, &m.pk));
+            let mut had = now.chain(left.iter().map(|m| (&m.key, &m.pk)));
+            // whoever held the old machine holds its API key too
+            if b.machine.as_ref().is_some_and(|m| had.any(|(key, pk)| *key == m.key && *pk != m.pk)) {
+                return Err(VoidReason::MachineKeyUsed);
+            }
+            if b.state != BotState::Ended && leaves(cur, b).is_some() && left.len() + 1 >= MACHINES_MAX {
+                return Err(VoidReason::TooManyMachines);
+            }
         }
     }
     // a bot whose key was revoked can still be paused and ended
@@ -860,9 +911,11 @@ pub(super) fn take(list: &mut Vec<(u64, Value)>, id: u64, op: &ConsulateOp, payl
             let ended = b.state == BotState::Ended;
             let open: Vec<_> = open_invites(list).into_iter().filter(|i| ended && i.bot == b.bot).collect();
             let theirs = |p: &Value| {
-                matches!(text(p, "op"), "invite_set" | "customer_set" | "import_set" | "import_part") && text(p, "bot") == b.bot
+                matches!(text(p, "op"), "invite_set" | "customer_set" | "import_set" | "import_part" | "machine_left") && text(p, "bot") == b.bot
             };
+            let left = bot_of(list, &b.bot).filter(|_| !ended).and_then(|cur| leaves(&cur, b));
             list.retain(|(_, p)| !(is(p, "bot_set", "bot", &b.bot) || (ended && theirs(p))));
+            list.extend(left.map(|m| (id, Kept::MachineLeft(m).entry())));
             list.push((id, payload.clone()));
             list.extend(open.into_iter().map(|i| closed(i, None)));
             keep_newest(list, BOTS_ENDED_KEPT, |p| is_ended(p, "bot_set"));
@@ -928,8 +981,27 @@ pub(super) fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
         need(b.past.len() <= changes && (b.state != BotState::Ended || changes > 0), "bot: rev too low")?;
         let known = |m: &Machine| key_of(list, &m.key).is_some() || is_revoked(list, &m.key);
         need(b.machine.as_ref().map_or(true, known), "bot: key never set")?;
+        let left = left_by(list, &b.bot);
+        if b.state == BotState::Ended {
+            need(left.is_empty(), "machine: of an ended bot")?;
+            continue;
+        }
+        need(left.len() <= changes && left.len() < MACHINES_MAX, "machine: too many left")?;
+        let mut had: Vec<&String> = Vec::new();
+        for m in left.iter().rev() {
+            if !had.contains(&&m.pk) && b.machine.as_ref().map_or(true, |now| now.pk != m.pk) {
+                had.push(&m.pk);
+            }
+        }
+        need(had.into_iter().eq(&b.past), "machine: not the ones of the bot")?;
+        let mut of_key: BTreeMap<&str, &str> = BTreeMap::new();
+        let all = left.iter().map(|m| (&m.key, &m.pk)).chain(b.machine.iter().map(|m| (&m.key, &m.pk)));
+        for (key, pk) in all {
+            need(*of_key.entry(key).or_insert(pk) == pk, "machine: two with one key")?;
+        }
     }
     let of_live = |bot: &str| need(live.contains_key(bot), "an entry of no bot");
+    machines_left(list).iter().try_for_each(|(_, _, m)| of_live(&m.bot))?;
 
     let all = customers(list);
     let sets: Vec<&CustomerSet> = all.values().map(|(_, c)| c).collect();

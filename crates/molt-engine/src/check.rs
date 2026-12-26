@@ -309,7 +309,7 @@ impl State {
             About::Customers(owner) => !self.customers_pass(owner),
             About::Root(half) => {
                 let shelf = self.ext.open.as_ref().map(|o| &o.shelf);
-                let root = shelf.and_then(|s| s.id_under(half));
+                let root = shelf.and_then(|s| s.id_under(half)).or_else(|| self.event_under(half).map(|(id, _)| id));
                 root.map_or(true, |id| self.check_of(&id).is_some_and(|c| !c.passes()))
             }
         }

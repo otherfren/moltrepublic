@@ -337,9 +337,15 @@ fn named<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, place: usiz
     marks(recs).filter(|m| seats.contains(&m.by)).filter_map(move |m| m.released.get(place))
 }
 
-pub(in crate::ext_store) fn delivery_of(recs: &[&BotRecord], seats: &BTreeSet<String>) -> Delivery {
+pub(in crate::ext_store) fn delivery_of(recs: &[&BotRecord], f: &Facts) -> Delivery {
+    let present = reports(recs).next().and_then(|r| f.g.machine(&r.said.bot));
+    delivery_by(recs, &f.seats, present)
+}
+
+/// The same where `present` runs the bot.
+pub(in crate::ext_store) fn delivery_by(recs: &[&BotRecord], seats: &BTreeSet<String>, present: Option<&str>) -> Delivery {
     let counts = agreed(recs, seats, 0);
-    delivery(reports(recs), counts.map(String::as_str))
+    delivery(reports(recs), counts.map(String::as_str), present)
 }
 
 /// The name most of the marks of `seats` have at `place`, and how many.

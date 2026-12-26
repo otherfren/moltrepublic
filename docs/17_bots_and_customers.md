@@ -1,7 +1,7 @@
 # Bots, customers and delivery: design for releases B and C
 
-**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: steps B1 and B2 are
-built and switched off (`CONSULATE_BOTS_READY`), the rest is not.** Fills sections 3 and 4
+**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: B1 to B5 are built but for
+files in a reply, and switched off (`CONSULATE_BOTS_READY`); C1 to C3 are not.** Fills sections 3 and 4
 of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an
@@ -29,7 +29,7 @@ layout changes.
 
 | Operation | Fields | Rule |
 |---|---|---|
-| `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 64. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
+| `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 32 with the present one, and the group when each was replaced. Another machine needs another API key. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
 | `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use per invitation id. A code hash still known is void in another |
 | `customer_set` | customer, bot, rev, gen, state `active`, `blocked`, `ended`, limits, invite that let them in last | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
 | `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration to a new bot; 1,024 customers are 16 blocks. A part naming anybody the DAO knows, of whatever bot, is void |
@@ -61,6 +61,11 @@ group pick entries by `op` and pass over the new ones. Without the feature no bl
 - **Size:** the largest group is about two thirds of what a served cut may carry (`the_largest_group_fits_a_served_cut`); with
   512 replies it would not have fitted. No seat proposes, signs or accepts under the lock a cut that nobody could serve. One it
   has accepted already, or that the lock forces because others may have chosen it, stays: refusing it would hold the height for good.
+- **A `machine_left` entry** (bot, machine key, API key) is made by the fold, not voted, each time a bot's machine changes. It stands before the `bot_set` that
+  changed it, so what stands behind it was decided later. It goes through a cut as it is and goes with the end of the bot. **Its bound is the 32
+  machines:** at most 31 changes in the life of a bot, a further one is refused (`too many machines`); pausing and ending still work.
+- **An API key serves one machine of a bot for good,** also after a time without a machine (`another machine had this API key`): whoever ran the machine before
+  has the key. The same pair may come back. The members revoke the old key as well.
 - **An admission** is a `customer_set` naming another invitation than the record before. Later sets carry the
   invitation on, so a used one is known as used for as long as the customer is.
 - **`gen`** rises with each return to `active`. Out of `ended` only an invitation leads back.
@@ -106,6 +111,10 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 - **Two contents under one id** are both kept; the event reads `conflict` until a reply names one by its digest or a discard closes it.
 - Seats accept a record by any machine key the bot had. A **door** takes events, contacts and redemptions only from the present one,
   and reports also from an earlier one if that machine had begun the action or told of a part of it.
+- **On a reply decided after the block that replaced it a former machine says nothing,** at the door and from a peer. While either block may still
+  go, such a report is put aside.
+- **The context id is what keeps a digest on the chain from telling a text.** Whoever once had a customer's context id (a member, the machine, whoever got at
+  their stores) can test guesses of that customer's texts against the digests in the chain, also after the store deleted them.
 
 ### As built (`molt-core/src/ext_store/bots.rs`, `engine/ext_store/bots.rs`)
 
@@ -133,7 +142,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
   a doubtful part ends the delivery, the part still reads uncertain. Once begun, only its end or the end of its bot closes it,
   even where `begun` is heard after the block or after the reply was deleted. A draft without a card is deleted after a day.
 - **Up to 4 contents** are kept under one event id, and 4 reports that contradict each other on one step: the one the chain names,
-  then the lowest digests. A report some seat's mark names is never pushed out.
+  or a report of the present machine, then the lowest digests. A report the mark of a seat of the roster names is never pushed out.
 - **A contact** from more than a day ahead is refused by every seat, else it would stay for good. The door's bound is 10 minutes.
 - **A note** is one per member, 4 KiB. **A redemption** is kept only if its code is the invitation's.
 - **A context secret** is taken as soon as a card names its commitment, so the members can hold it before they vote.
@@ -142,7 +151,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 - **A deleted contact** leaves a tombstone, or a peer would bring it back; it is lifted when the customer returns.
 - **Not signed,** by the store and the chain of now: a reply or `discard` on an event that is closed, deleted, not here or of an
   earlier generation; a `discard` with a key that does not run the event's bot; a reply whose text is not here or names other
-  events; one that leaves out of `after` an earlier reply to the same event that had begun; one that would push out a reply before
+  events; a reply that does not name this seat's present list, or the present lists of fewer than a majority as this seat knows them (`waiting for the other members' data`); one that leaves out of `after` an earlier reply to the same event that had begun; one that would push out a reply before
   its end, or the 33rd of a customer. A reply more than a retention period past its `until` counts as ended there.
 
 ## Admission
@@ -255,8 +264,9 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   Whoever is a customer already reads `admitted` with their `generation` and uses up no invitation.
 - **Known limit:** an old redemption could count again once the chain forgot the ended customer. That takes 2,048 other customers ended within
   its 30 days.
-- **One operation id with two bodies** at two doors at once can let in two people. Only a faulty or dishonest machine of the bot signs that, and the
-  DAO trusts it for admissions anyway.
+- **Two accounts with one code:** once a seat has the redemptions of both it signs neither by itself, and the members decide.
+- **Known limit:** two such redemptions, or one operation id with two bodies, at two doors at once can let in one of them before the seats hear of the other,
+  or with two bodies both. Only a faulty or dishonest machine of the bot signs that, and the DAO trusts it for admissions anyway.
 - **Before each part the bridge asks for the action.** A block, hold, pause or a displaced reply stops it between two parts too; what
   was sent can always be reported.
 - **`machine` in an action is the bot's present machine key,** as the chain names it at that moment, `null` where it has none. A bridge that sees
@@ -270,6 +280,13 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **A delivery another machine went on with:** the first part without a result reads `uncertain`, `next` is empty and no text is handed out, until the
   present machine reports what its operator found or the earlier one's report comes. Who may have sent it follows from what comes before
   it, as a majority names it: the machine that told that, `begun` or the result of the part before. If it is the present one, nothing is in doubt.
+- **An end told by a former machine** (`done`, `cancelled`, `customer_left`) ends the reply only where the `begun` a majority names is its own; its `expired` never
+  counts. Where that `begun` is the present machine's, it changes nothing. Else the reply is `uncertain`: `next` is null, nothing is sent, `begun` is refused. The
+  members read `said_ended` with the end it told. The present machine's operator ends it, or `until` does if it never began.
+- **Known limit:** whoever has a former machine's key and one seat can bring in a `begun` or an end on a reply decided before the
+  machine was replaced and not begun yet: it stays in doubt until a person ends it or `until` passes. Events and contacts a former machine signs still come in
+  through one seat's `intake`.
+- **A new machine leaves the context secret as it is:** whoever ran the bot before can still compute the ids of its customers.
 - **One machine is one writer,** and fixes the parts on its disk before `begun`. Of two `begun` for one reply the one a majority names counts, see below.
 - **`until` limits the beginning alone, by the time in the report.** A `begun` from before `until` of a released reply is stored however late a
   door hears of it, also after a block, hold or pause; one from after it, or once a later reply has begun, reads `stopped: ended`, one more than 10 minutes ahead `ahead`. Results
@@ -298,7 +315,7 @@ one bridge got leave for, the other hears of or gets no leave. The last result, 
 `begun` alone is not enough: a bridge that sent two parts and got only the door to hear of the first would leave a doubt about part 1 where it is
 about part 2, and the operator's word on part 1 would send part 2 twice.
 
-**Records: one new (`memory`), and the version id of a reply covers two more fields.** A seat's `mark` on a reply has a signed list of up to 64 ids, always empty in this book so far.
+**Records: one new (`memory`), and the version id of a reply covers three more fields.** A seat's `mark` on a reply has a signed list of up to 64 ids, always empty in this book so far.
 It now names the reports the seat vouches for: the `begun`, then part by part the results. Seats of a build before this
 ignore the list, and no such build runs bots.
 - For `begun` and for each part's result a seat names **the first it holds, for good**, also when a block goes or another report comes.
@@ -310,7 +327,7 @@ ignore the list, and no such build runs bots.
 - **A named report that is not here is waited for:** the door counts the names, hands nothing out before the report came, and says `seats`. Only
   one that is here from a machine the chain does not have is a contradiction.
 - **Each list has an id**, 16 random bytes drawn when the list is made: with the store, or after that was lost, damaged or deleted. Each draft carries the
-  ids its writer knew, one per seat of the roster (`lists`), and they go into the version id (`molt-ext-reply-v2`), so the vote fixes them.
+  ids its writer knew, one per seat of the roster (`lists`), and they go into the version id (`molt-ext-reply-v2`) with the reply's epoch, so the vote fixes them.
 - **Of a reply that is not in its list a seat names something only if the draft carries the id of its present list.** Nobody can write down an id before it
   is drawn. So such a draft is younger than the list, and the seat forgot nothing of it. No clock and no order of arrival is asked.
 - **A seat tells its id in a record of its own** (`memory`: the seat, the id, a number `n`). The highest `n` counts, of two alike the higher id: that
@@ -427,6 +444,7 @@ Names, usernames and edits are outside text: withheld until the check passed.
 | `consulate_hold {customer, secs}` | at once; 0 ends it |
 | `consulate_reply {customer, closes, text, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft |
 | `consulate_discard {request}` | as for a request, with the event's id |
+| `consulate_thread {request}` | the same: the discussion of a message, by the event's id |
 
 - **A code is kept like an API key:** drawn and sealed in the keys file before its card goes out, erased when it was shown or the
   card cannot pass any more. 64 hex digits, what a `t.me` link can carry; the member puts in the bot's username.
@@ -442,6 +460,9 @@ Names, usernames and edits are outside text: withheld until the check passed.
   `waiting for the other members' data`.
 - **Search** looks through ids, names and whole notes, as far as the caller reads them. A note is withheld like a reply, as it may
   quote the customer.
+- **The talk on a message** (its thread, the discussion of a vote to discard it) is shown to an agent once the message passed the check, and lives
+  and goes with it.
+- **The MCP log** keeps neither the account nor the machine an agent named for a bot: a token or a whole API key may have been pasted there.
 - **History** is what the store still holds; what was deleted leaves no trace a member could read.
 
 ## Migration of a bot that runs with an API key

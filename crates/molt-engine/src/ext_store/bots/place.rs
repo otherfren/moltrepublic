@@ -215,7 +215,8 @@ impl State {
     }
 
     /// Which few of many contents, of many redemptions, or of many reports on one step, stay
-    /// follows from their digests; the one the chain names comes first, and
+    /// follows from their digests; the one the chain names and the present
+    /// machine's come first, and
     /// what a seat named is none of the few.
     /// `Err`: not this one.
     fn bots_makes_way(o: &Open<Bots>, f: &Facts, rec: &BotRecord, id: &Hash, local: bool) -> Result<Option<Slot>, Verdict> {
@@ -236,8 +237,9 @@ impl State {
         let rank = |r: &BotRecord, inert: bool| {
             let is_named = match r {
                 BotRecord::Event(e) => Some(e.digest.as_str()) == named,
-                // the present machine's word is the one that lets somebody in
+                // the present machine's word is the one that settles something
                 BotRecord::Redemption(r) => f.g.runs(r),
+                BotRecord::Report(r) => f.g.runs(r),
                 _ => false,
             };
             (inert, !is_named, r.slot())
@@ -245,7 +247,7 @@ impl State {
         let all: Vec<_> = o.shelf.root(id).into_iter().flat_map(|e| e.records()).collect();
         let recs: Vec<&BotRecord> = all.iter().map(|h| &h.rec).collect();
         let own = o.shelf.meta.choices.iter().flat_map(|c| c.names(&name));
-        let names: BTreeSet<&String> = marks(&recs).flat_map(|m| &m.released).chain(own).collect();
+        let names: BTreeSet<&String> = marks(&recs).filter(|m| f.seats.contains(&m.by)).flat_map(|m| &m.released).chain(own).collect();
         let vouched = |r: &BotRecord| matches!(r, BotRecord::Report(r) if names.contains(&report_name(r)));
         let held: Vec<_> = all.into_iter().filter(|h| same(&h.rec)).collect();
         if held.len() < max {

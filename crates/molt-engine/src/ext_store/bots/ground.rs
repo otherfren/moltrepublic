@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerSet, CustomerState, InviteSet, Reply};
-use molt_core::consulate::bridge::{context_id, customer_id, Contact};
+use molt_core::consulate::bridge::{context_id, customer_id, Contact, Report};
 use molt_core::consulate::{self, ConsulateOp, Effect, Limits, Mode};
 use molt_core::ext_store::bots::{BotRecord, ByMachine, ReplyText, Said};
 use molt_core::ext_store::{Closed, ClosedKind};
@@ -38,6 +38,10 @@ pub(crate) struct Ground {
     pub(super) past: BTreeMap<String, (u64, u64)>,
     /// The replies' places among them.
     pub(super) order: BTreeMap<String, usize>,
+    /// Their places in the whole group.
+    places: BTreeMap<String, usize>,
+    /// The machines that ran a bot before, by the same places.
+    left: Vec<(usize, u64, bots::MachineLeft)>,
     /// The Consulate's blocks above the anchor: proposal and height.
     pub(super) held: BTreeMap<u64, u64>,
     /// The proposals above the anchor that began a customer's generation.
@@ -117,6 +121,19 @@ impl Ground {
 
     pub(super) fn machine(&self, bot: &str) -> Option<&str> {
         self.bots.get(bot).and_then(|(_, b)| b.machine.as_ref()).map(|m| m.pk.as_str())
+    }
+
+    /// The proposals that replaced the machine of `m` and decided its reply,
+    /// where the second came later. One without a place, on a branch that went
+    /// or long past, may be an old one.
+    fn came_after(&self, m: &ByMachine<Report>) -> Option<(u64, u64)> {
+        if self.runs(m) {
+            return None;
+        }
+        let (at, left, _) = self.left.iter().rev().find(|(_, _, l)| l.pk == m.pk && l.bot == m.said.bot)?;
+        let place = self.places.get(&m.said.action)?;
+        let (reply, _) = self.replies.get(&m.said.action)?;
+        (place > at).then_some((*left, *reply))
     }
 
     /// Any key the bot ever had counts.
@@ -216,6 +233,8 @@ impl State {
         let closed = closed.map(|(pid, i)| (i.invite, Invite { bot: i.bot, code: i.code, fate: Fate::Closed(pid, i.customer) }));
         let customers = bots::customers(group);
         let order = replies.iter().enumerate().map(|(n, (_, r))| (r.version.clone(), n)).collect();
+        let at: BTreeMap<u64, usize> = group.iter().enumerate().map(|(n, (id, _))| (*id, n)).collect();
+        let places = replies.iter().filter_map(|(id, r)| Some((r.version.clone(), *at.get(id)?))).collect();
         let replies: BTreeMap<_, _> = replies.into_iter().map(|(id, r)| (r.version.clone(), (id, r))).collect();
         let Above { held, began, mut past } = self.bots_above(&customers);
         past.retain(|version, _| !replies.contains_key(version));
@@ -227,6 +246,8 @@ impl State {
             invites: closed.chain(invites).collect(),
             closings,
             order,
+            places,
+            left: bots::machines_left(group),
             replies,
             past,
             held,
@@ -263,7 +284,7 @@ impl State {
         Above { held, began, past }
     }
 
-    pub(super) fn bots_facts(&self, retention: u64, cards: BTreeMap<String, bool>, now: u64) -> Facts {
+    pub(in crate::ext_store) fn bots_facts(&self, retention: u64, cards: BTreeMap<String, bool>, now: u64) -> Facts {
         Facts {
             g: self.bots_ground(),
             now,
@@ -407,7 +428,12 @@ impl State {
             BotRecord::Event(e) => g.reaches((&e.event.said.bot, &e.event.said.customer, e.event.said.gen)),
             BotRecord::Intake(i) => yes(i.epoch <= g.mode.rev),
             BotRecord::Reply(r) => fit_reply(g, r),
-            BotRecord::Report(r) => yes(g.hears(r)),
+            BotRecord::Report(r) if !g.hears(r) => Fit::Wait,
+            BotRecord::Report(r) => match g.came_after(r) {
+                Some((left, reply)) if self.bots_fixed(f, left) && self.bots_fixed(f, reply) => Fit::Never("machine left"),
+                Some(_) => Fit::Wait,
+                None => Fit::Yes,
+            },
             BotRecord::List(l) if g.has_ended(&l.bot) => Fit::Never("bot ended"),
             BotRecord::List(l) => yes(g.bots.contains_key(&l.bot)),
             BotRecord::Mark(_) | BotRecord::Memory(_) => Fit::Yes,

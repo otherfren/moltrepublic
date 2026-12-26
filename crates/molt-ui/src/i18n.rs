@@ -51,7 +51,7 @@ pub(crate) fn localize_consulate_moot(lang: i32, why: &str) -> String {
     use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
     let all = [
         V::Stale, V::KeyChange, V::KeyReused, V::TooManyKeys, V::UnknownKey, V::Revoked, V::ModeChange, V::Off, V::Decided,
-        V::BridgeKey, V::UnknownBot, V::BotEnded, V::BotChange, V::AccountTaken, V::TooManyBots, V::InviteKnown,
+        V::BridgeKey, V::UnknownBot, V::BotEnded, V::BotChange, V::MachineKeyUsed, V::TooManyMachines, V::AccountTaken, V::TooManyBots, V::InviteKnown,
         V::UnknownInvite, V::InviteUsed, V::InviteEnded, V::TooManyInvites, V::UnknownCustomer, V::CustomerChange,
         V::CustomerActive, V::CustomerBlocked, V::CustomerEnded, V::TooManyCustomers, V::GenerationOver, V::ImportKnown,
         V::UnknownImport, V::ImportPart, V::CustomerKnown, V::GenerationAhead,
@@ -124,6 +124,8 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
             V::UnknownBot => "unbekannter Bot",
             V::BotEnded => "Bot beendet",
             V::BotChange => "keine gültige Bot-Änderung",
+            V::MachineKeyUsed => "API-Schlüssel gehörte einer anderen Maschine",
+            V::TooManyMachines => "zu viele Maschinen",
             V::AccountTaken => "Konto hat schon einen Bot",
             V::TooManyBots => "zu viele Bots",
             V::InviteKnown => "Einladung schon einmal benutzt",

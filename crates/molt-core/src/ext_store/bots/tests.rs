@@ -147,7 +147,9 @@ fn a_seat_signs_every_field() {
     let mut want = ls(&["molt-ext-reply-v2", RID, BOT, CUSTOMER]);
     want.extend(2u32.to_le_bytes());
     want.extend(1u32.to_le_bytes());
-    want.extend(ls(&[&h("e1"), &h("d1"), &h("bb"), &content_digest(r.text.as_ref(), None, &[])]));
+    want.extend(ls(&[&h("e1"), &h("d1")]));
+    want.extend(5u32.to_le_bytes());
+    want.extend(ls(&[&h("bb"), &content_digest(r.text.as_ref(), None, &[])]));
     want.extend(9u64.to_le_bytes());
     want.extend(2u32.to_le_bytes());
     want.extend(ls(&["alice", &"0c".repeat(16), "bob", &"0d".repeat(16)]));
@@ -189,6 +191,7 @@ fn an_id_covers_what_it_stands_for() {
         ReplyText { text: Some(x("two")), ..r.clone() },
         ReplyText { salt: h("bc"), ..r.clone() },
         ReplyText { at: 10, ..r.clone() },
+        ReplyText { epoch: r.epoch + 1, ..r.clone() },
         ReplyText { lists: BTreeMap::new(), ..r.clone() },
         ReplyText { lists: BTreeMap::from([("alice".into(), "0d".repeat(16)), ("bob".into(), "0d".repeat(16))]), ..r.clone() },
         ReplyText { customer: "00000000000000c1".into(), ..r.clone() },
@@ -267,6 +270,11 @@ fn begun(parts: usize) -> Step {
     Step::Begun { parts: vec![h("01"); parts] }
 }
 
+/// Who said [`by_machine`]'s.
+fn sender() -> String {
+    by_machine(report(1, Step::Done)).pk
+}
+
 fn uncertain(part: u32) -> Step {
     Step::Uncertain { part, reason: x("") }
 }
@@ -278,8 +286,8 @@ fn refused(part: u32) -> Step {
 /// Where the steps lead, in whatever order they come.
 fn state(steps: &[Step], now: u64) -> (DeliveryState, bool) {
     let reports: Vec<_> = steps.iter().enumerate().map(|(i, s)| by_machine(report(10 + u64::try_from(i).expect("few"), s.clone()))).collect();
-    let one = delivery(reports.iter(), None);
-    assert_eq!(one, delivery(reports.iter().rev(), None));
+    let one = delivery(reports.iter(), None, Some(&sender()));
+    assert_eq!(one, delivery(reports.iter().rev(), None, Some(&sender())));
     (one.state(100, now), one.contradicted)
 }
 
@@ -310,7 +318,7 @@ fn a_part_nobody_declared_settles_nothing() {
     assert_eq!(state(&[begun(2), accepted(0, "1"), accepted(2, "3")], 1), (S::Begun, true));
     assert_eq!(state(&[begun(1), accepted(0, "1"), uncertain(1)], 1), (S::Done, true));
     let reports = [begun(2), accepted(0, "1"), uncertain(1), Step::Cancelled].map(|s| by_machine(report(1, s)));
-    let d = delivery(reports.iter(), None);
+    let d = delivery(reports.iter(), None, Some(&sender()));
     assert!(matches!(d.results[&1], PartResult::Uncertain { .. }) && d.state(9, 1).is_ended());
 }
 
@@ -334,7 +342,7 @@ fn a_contradiction_is_shown_and_undoes_no_yes() {
     ] {
         assert_eq!(state(&steps, 1), (is, true));
         let reports: Vec<_> = steps.iter().map(|s| by_machine(report(1, s.clone()))).collect();
-        assert!(matches!(&delivery(reports.iter(), None).results[&0], PartResult::Accepted { reference } if reference == "1"));
+        assert!(matches!(&delivery(reports.iter(), None, Some(&sender())).results[&0], PartResult::Accepted { reference } if reference == "1"));
     }
 }
 
@@ -343,14 +351,50 @@ fn a_contradiction_is_shown_and_undoes_no_yes() {
 fn a_beginning_counts_once_a_majority_names_it() {
     let (one, two) = (by_machine(report(1, begun(2))), by_machine(report(2, begun(2))));
     let all = [&one, &two];
-    let d = delivery(all.into_iter(), None);
+    let d = delivery(all.into_iter(), None, None);
     assert!(d.begun_twice && d.contradicted && d.state(9, 1) == DeliveryState::Uncertain);
     for r in all {
-        let d = delivery(all.into_iter(), Some(&report_name(r)));
+        let d = delivery(all.into_iter(), Some(&report_name(r)), None);
         assert_eq!((d.begun.clone(), d.begun_twice, d.contradicted), (Some((r.pk.clone(), r.said.at)), false, true));
         assert_eq!(d.state(9, 1), DeliveryState::Begun);
     }
     assert_eq!([2, 3, 4, 5, 15].map(majority), [2, 2, 3, 3, 8]);
+}
+
+/// The end a machine told that was replaced counts where the seats name its own
+/// beginning; else somebody has to look, and the clock still ends what never
+/// began.
+#[test]
+fn an_end_told_by_a_former_machine_is_looked_at() {
+    use DeliveryState as S;
+    let by = |pk: &str, step| ByMachine { pk: h(pk), ..by_machine(report(1, step)) };
+    let now = h("a2");
+    let of = |all: &[ByMachine<Report>], counts: Option<&ByMachine<Report>>| {
+        let name = counts.map(report_name);
+        let d = delivery(all.iter(), name.as_deref(), Some(&now));
+        assert_eq!(d, delivery(all.iter().rev(), name.as_deref(), Some(&now)));
+        d
+    };
+    for (end, is) in [(Step::Cancelled, S::Cancelled), (Step::CustomerLeft, S::CustomerLeft), (Step::Done, S::Done)] {
+        let old = by("a1", end.clone());
+        let d = of(std::slice::from_ref(&old), None);
+        assert_eq!((d.said_ended(), d.is_begun(), d.state(9, 1), d.state(9, 9)), (Some(is), false, S::Uncertain, S::Expired), "{end:?}");
+        // its own beginning, once a majority names it
+        let (its, other, third) = (by("a1", begun(2)), by("a2", begun(2)), by("a3", begun(2)));
+        let d = of(&[old.clone(), its.clone()], None);
+        assert_eq!(d.state(9, 9), S::Uncertain, "{end:?}");
+        let d = of(&[old.clone(), its.clone()], Some(&its));
+        assert_eq!((d.said_ended(), d.state(9, 1)), (None, is), "{end:?}");
+        let d = of(&[old.clone(), other.clone()], Some(&other));
+        assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Begun), "{end:?}: the present one goes on");
+        let d = of(&[old.clone(), third.clone()], Some(&third));
+        assert_eq!((d.said_ended(), d.state(9, 9)), (Some(is), S::Uncertain), "{end:?}");
+        // the present one settles it
+        let d = of(&[old, by("a2", Step::Cancelled)], None);
+        assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Cancelled));
+    }
+    let d = of(&[by("a1", Step::Expired)], None);
+    assert_eq!((d.said_ended(), d.state(9, 1)), (None, S::Waiting), "the clock says that");
 }
 
 #[test]

@@ -14,9 +14,10 @@ use molt_core::ext_store::bots::{customer_root, BotRecord};
 use molt_core::ext_store::{Book, ExtText};
 use molt_net::ext_frames::Hash;
 
-use super::{hash_of, Bots, Entry};
+use super::{hash_of, Bots, End, Entry};
 use crate::check::held::{HeldTexts, Owners};
 use crate::check::Open as OpenText;
+use crate::consulate::thread::Hold;
 use crate::ext_store::shelf::RootLife;
 use crate::ext_store::Open;
 use crate::State;
@@ -147,6 +148,25 @@ impl State {
     /// [`State::text_may_go`] for all under one root.
     pub(super) fn texts_may_go(&self, e: &Entry) -> bool {
         texts_under(e).all(|(id, of)| self.text_may_go(&(Book::Bots, id), &of))
+    }
+
+    /// The message whose id starts with `half`, and what is held of it.
+    pub(crate) fn event_under(&self, half: &[u8; 16]) -> Option<(Hash, &Entry)> {
+        let shelf = &self.bots_open()?.shelf;
+        let id = shelf.id_under(half)?;
+        let is_event = |e: &&Entry| e.records().any(|h| matches!(h.rec, BotRecord::Event(_)));
+        Some((id, shelf.root(&id).filter(is_event)?))
+    }
+
+    /// What the bots' store says of the talk on that message.
+    pub(crate) fn event_talk(&self, half: &[u8; 16]) -> Hold {
+        match self.bots_open() {
+            _ if self.event_under(half).is_some() => Hold::Keep,
+            Some(o) if o.shelf.tomb_under(half).is_some_and(|t| matches!(t.kind, End::Event(_))) => Hold::Gone,
+            Some(o) if o.shelf.meta.synced => Hold::Ordinary,
+            None if !self.bots_enabled() => Hold::Ordinary,
+            _ => Hold::Keep,
+        }
     }
 
     /// The texts of event `id`.

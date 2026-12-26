@@ -4,7 +4,8 @@
 use serde_json::Value;
 
 const ENDED: [&str; 4] = ["done", "cancelled", "expired", "customer_left"];
-/// Told only of a reply that was begun: of any other nothing is shown then.
+/// Told only of a reply that was begun, or may have been: of any other nothing
+/// is shown then.
 const AFTER_BEGUN: [&str; 6] = ["displaced", "generation_over", "waits", "seats", "contradicts", "uncertain"];
 
 fn stop_of(v: &Value) -> Option<&str> {
@@ -38,7 +39,8 @@ pub(super) fn possible(v: &Value) {
     let results = v["results"].as_object().expect("results");
     let begun = !v["begun"].is_null();
     // a result may be heard of before its beginning, and the seats' names before either
-    let on_its_way = begun || !results.is_empty() || stop == Some("seats");
+    // or a machine before said it ended, and somebody has to look
+    let on_its_way = begun || !results.is_empty() || stop == Some("seats") || state == "uncertain";
     possible_state(v, on_its_way);
     assert_eq!(begun, !v["parts"].is_null(), "{v}");
     assert!(if on_its_way { state != "waiting" } else { state == "waiting" || ENDED.contains(&state) && state != "done" }, "{v}");
@@ -52,7 +54,7 @@ pub(super) fn possible(v: &Value) {
         Some(_) if doubt => panic!("nothing is next: {v}"),
         Some(next) => assert_eq!(missing, usize::try_from(next).ok(), "the first without a result: {v}"),
         None => {
-            assert!(missing.is_none() || doubt || v["contradicted"] == true, "{v}");
+            assert!(missing.is_none() || doubt || v["contradicted"] == true || state == "uncertain", "{v}");
             assert!(!on_its_way || stop.is_some(), "a part or a reason: {v}");
         }
     }

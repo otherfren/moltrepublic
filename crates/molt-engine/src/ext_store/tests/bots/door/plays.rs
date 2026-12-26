@@ -146,7 +146,7 @@ impl Play {
         assert_eq!(self.sent.len(), 1, "the first part is out");
         self.t.lead = 0;
         self.runners[0].lost = true;
-        let bridge = self.t.takes_over(&self.runners[0].bridge);
+        let bridge = self.t.takes_over();
         self.runners.push(Runner { bridge, began: BTreeMap::new(), sent: BTreeSet::new(), owes: vec![], lost: false });
         self.set_back();
         self.all_up();
@@ -243,7 +243,7 @@ impl Play {
             return self.t.runs(run);
         }
         self.runners[n].lost = self.dice.one_in(2);
-        let bridge = self.t.takes_over(&self.runners[n].bridge);
+        let bridge = self.t.takes_over();
         self.runners.push(Runner { bridge, began: BTreeMap::new(), sent: BTreeSet::new(), owes: vec![], lost: false });
     }
 

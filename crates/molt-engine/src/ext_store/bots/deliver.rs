@@ -130,7 +130,7 @@ impl State {
         let hash = e.records().find(|h| matches!(&h.rec, BotRecord::Reply(r) if r == draft))?.hash;
         let proofs = self.bots_proofs(f, &recs, version, &e.life);
         let (pid, until) = self.decided_until(f, &recs, version, &proofs).unzip();
-        let delivery = delivery_of(&recs, &f.seats);
+        let delivery = delivery_of(&recs, f);
         let mut seats = seats_stop(&recs, &f.seats, &delivery);
         let awaited = awaited(&recs, &f.seats, &delivery);
         let is_held = |name: &String| e.records().any(|h| matches!(&h.rec, BotRecord::Report(r) if report_name(r) == *name));
@@ -180,7 +180,7 @@ impl State {
         let theirs = o.shelf.roots().filter(|(_, e)| e.group == customer).filter_map(|(_, e)| {
             let (recs, _) = self.bots_fitting(f, o, e);
             let version = drafts(&recs).next()?.version.clone();
-            (delivery_of(&recs, &f.seats).is_begun() && !f.g.replies.contains_key(&version)).then_some(version)
+            (delivery_of(&recs, f).is_begun() && !f.g.replies.contains_key(&version)).then_some(version)
         });
         theirs.chain(decided.into_iter().map(|(_, v)| v.clone())).collect()
     }
@@ -288,7 +288,7 @@ impl State {
             return Err(BridgeRefusal::Busy);
         }
         let told = a.delivery.results.values().any(|r| matches!(r, PartResult::Uncertain { .. }));
-        let next = a.missing().filter(|_| !told && a.doubt.is_none() && !a.delivery.begun_twice);
+        let next = a.missing().filter(|_| !told && a.doubt.is_none() && !a.delivery.begun_twice && a.delivery.said_ended().is_none());
         let mut results = a.delivery.results;
         if let Some(part) = a.doubt {
             results.insert(part, PartResult::Uncertain { reason: ExtText(String::new()) });
@@ -361,7 +361,7 @@ impl State {
         let (_, bot) = f.g.bots.get(&m.said.bot).filter(|(_, b)| b.state != BotState::Ended).ok_or(BridgeRefusal::NotYourBot)?;
         let present = runs && bot.machine.as_ref().is_some_and(|x| x.pk == m.pk);
         if !identity_verify(&m.pk, &m.said.signed_bytes(&self.republic_id()), &m.sig) {
-            return Err(BridgeRefusal::Machine);
+            return Err(if runs { BridgeRefusal::Machine } else { BridgeRefusal::NotYourBot });
         }
         m.said.check().map_err(|why| BridgeRefusal::Malformed { why })?;
         let a = self.act(o, &f, &m.said.action).filter(|a| a.draft.bot == m.said.bot && (a.out || a.delivery.is_begun()));
@@ -392,11 +392,12 @@ impl State {
             matches!(r.step, Step::Accepted { .. } | Step::Refused { .. }) && report_content(r) != report_content(&m.said)
         };
         // a doubt that gets its answer is no contradiction
+        let in_doubt = a.delivery.said_ended().is_some();
         let contradicts = reports(&recs).map(|r| &r.said).any(|r| match &m.said.step {
             Step::Accepted { part, .. } | Step::Refused { part, .. } => result(r) && step_of(&r.step).1 == *part,
             Step::Uncertain { part, .. } => result(r) && step_of(&r.step).1 == *part,
             Step::Begun { .. } => step_of(&r.step).0 == step.0,
-            _ => step.0 > 4 && step_of(&r.step).0 > 4,
+            _ => step.0 > 4 && step_of(&r.step).0 > 4 && !in_doubt,
         });
         match self.ext_put::<Bots>(vec![BotRecord::Report(m)]) {
             Ok(()) if contradicts => Ok(ReportResult::Contradicts),
@@ -441,6 +442,9 @@ impl State {
         let d = a.draft;
         if a.delivery.state(u64::MAX, f.now).is_ended() || self.outrun(o, f, &d.version, &d.customer) {
             return Some(Stop::Ended);
+        }
+        if a.delivery.said_ended().is_some() {
+            return Some(Stop::Uncertain);
         }
         // its own beginning would end one before it that has none yet
         let turns = self.turns(o, f, &d.customer);

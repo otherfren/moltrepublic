@@ -353,7 +353,10 @@ fn largest_group() -> Vec<(u64, Value)> {
     let most = u32::MAX;
     for n in 0..48 {
         let ended = n >= 16;
-        let past = (0..63).map(|p| id64(0x10 + n, p)).collect();
+        let past: Vec<String> = (0..31).map(|p| id64(0x10 + n, p)).collect();
+        if !ended {
+            l.extend((0..31_u32).zip(&past).rev().map(|(k, pk)| (far, json!({ "op": "machine_left", "bot": id16(1, n), "pk": pk, "key": id16(0x20, k.into()) }))));
+        }
         let b = BotSet {
             bot: id16(1, n),
             rev: most,
@@ -489,13 +492,14 @@ fn draw(g: &mut Rng, l: &[(u64, Value)], id: u64) -> Value {
     let people: Vec<CustomerSet> = bots::customers(l).into_values().map(|(_, c)| c).collect();
     let open = bots::open_invites(l);
     match g.n(16) {
-        0 => key(g.n(2) + 1),
+        0 => key(g.n(4) + 1),
         1 | 2 => match bots::bot_of(l, &hx(b, 16)) {
             None => bot(&new_bot(b)),
             Some(cur) => {
                 let state = [BotState::On, BotState::On, BotState::Paused, BotState::Ended][g.at(4)];
                 let state = if state == BotState::Ended && g.n(3) > 0 { BotState::On } else { state };
-                let machine = (g.n(3) > 0).then(|| Machine { key: hx(1, 16), pk: hx(0x100 + g.n(4), 64) });
+                let n = g.n(4);
+                let machine = (g.n(3) > 0).then(|| Machine { key: hx(1 + n, 16), pk: hx(0x100 + n, 64) });
                 bot(&BotSet { rev: cur.rev + 1, state, past: cur.past_with(machine.as_ref()), machine, ..cur })
             }
         },

@@ -107,6 +107,7 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
     let twice = ActionView { state: D::Uncertain, next: None, contradicted: true, ..begun.clone() };
     let early = ActionView { state: D::Begun, results: one.results.clone(), ..view() };
     let taken_over = ActionView { machine: Some("99".repeat(32)), ..unsure.clone() };
+    let said_ended = ActionView { state: D::Uncertain, machine: Some("99".repeat(32)), next: None, ..begun.clone() };
     let all = vec![
         ("not begun", view()),
         ("begun, and one of two seats has it: ask again, send nothing", stopped(begun.clone(), Stop::Seats { have: 1, need: 2 })),
@@ -120,6 +121,8 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
         ("displaced after it began", ActionView { until: None, ..stopped(one, Stop::Displaced) }),
         ("a result is here and its `begun` is on its way", stopped(early, Stop::Seats { have: 0, need: 2 })),
         ("another machine runs the bot now: this one sends nothing more", stopped(taken_over, Stop::Uncertain)),
+        ("not begun, and an earlier machine said it ended: a person decides", stopped(ActionView { state: D::Uncertain, ..view() }, Stop::Uncertain)),
+        ("begun by one earlier machine, and another said it ended: a person decides", stopped(said_ended, Stop::Uncertain)),
         ("done", stopped(done, Stop::Ended)),
         ("an earlier reply first", stopped(view(), Stop::Earlier)),
         ("the bot or the Consulate rests", stopped(view(), Stop::Paused)),
@@ -294,7 +297,8 @@ fn made() -> Value {
             "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
             "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
             "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
-            "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing."
+            "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing.",
+            "An action that is `uncertain` with no part in doubt: an earlier machine said it ended. The bridge sends nothing on it and does not end it by itself; a person looks and has it report `cancelled` or `customer_left`. One not begun ends at `until` anyway."
         ],
         "protocol": BRIDGE_PROTOCOL,
         "republic_id": RID,

@@ -45,6 +45,10 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("consulate_reply", "text"),
     ("consulate_note", "text"),
     ("consulate_customers", "search"),
+    // a token or a whole API key pasted by mistake
+    ("consulate_bot_create", "account"),
+    ("consulate_bot_create", "machine"),
+    ("consulate_bot_edit", "machine"),
     // what a partner DAO wrote or calls itself, or what may quote it
     ("diplomacy_list", "search"),
     ("diplomacy_message", "text"),

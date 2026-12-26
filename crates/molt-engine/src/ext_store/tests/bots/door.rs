@@ -8,11 +8,12 @@ use molt_core::ext_store::bots::{report_name, DeliveryState, PartResult, LIST_PA
 use molt_core::wake::WakeAction;
 use molt_core::{MoltError, Reply as Told, SupersededKind};
 
-use crate::ext_store::bots::{delivery_of, seats_stop};
+use crate::ext_store::bots::{delivery_by, seats_stop};
 
 use super::bridge::{Bridge, Mood};
 use super::*;
 
+mod former;
 mod leave;
 mod plays;
 
@@ -195,15 +196,23 @@ fn a_code_lets_one_person_in() {
     assert_eq!(b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 3)), Err(No::OpReused));
 }
 
-/// The chain has one winner; the other hears so, at whichever door.
+/// Two accounts showed one code: no seat signs by itself, the members choose,
+/// and the other hears so at whichever door.
 #[test]
-fn of_two_doors_one_lets_somebody_in() {
+fn of_two_with_one_code_the_members_let_one_in() {
     let (mut t, b) = Town::served();
     t.invite_by(2, T0 + 5 * DAY, false);
     let (one, two) = (Bridge::redemption("0a", 2, 2, 2), Bridge::redemption("0b", 2, 2, 3));
     assert_eq!(b.redeem(t.st("a"), one.clone()), Ok(A::Pending));
     assert_eq!(b.redeem(t.st("b"), two.clone()), Ok(A::Pending));
-    t.live(8);
+    t.live(200);
+    assert_eq!(molt_core::consulate::bots::customers(&t.w.st("a").chain.consulate.group).len(), 1);
+    let cards = t.open_cards("c", "customer_set");
+    assert_eq!(cards.len(), 2);
+    assert!(!cards.iter().any(|id| { let st = t.w.st("c"); st.admits_by_itself(&st.proposals[id].payload) }));
+    t.w.st("c").cmd_approve(ProposalId(cards[0]), None).expect("signs");
+    t.talk();
+    t.live(5);
     assert_eq!(b.redeem(t.st("c"), one.clone()), Ok(A::Pending));
     assert_eq!(b.redeem(t.st("c"), two.clone()), Ok(A::Pending));
     t.gate();
@@ -371,7 +380,7 @@ fn a_former_machine_lets_nobody_in() {
     t.live(5);
     let machine = derive_identity_key(&[2; 32], "machine");
     let bot = t.bot();
-    let run = Machine { key: b.key.clone(), pk: machine.1.clone() };
+    let run = Machine { key: t.another_key(), pk: machine.1.clone() };
     t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 3, state: BotState::On, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
     let one = molt_core::consulate::bots::admission(&t.w.st("a").chain.consulate.group, &invite_of(2), &chat(2)).expect("the one");
     t.live(200);
@@ -381,6 +390,17 @@ fn a_former_machine_lets_nobody_in() {
     assert_eq!(new.redeem(t.st("b"), r), Ok(A::Pending));
     t.live(6);
     assert_eq!(t.set(2).state, CustomerState::Active, "the present one's word does");
+}
+
+/// The same account may ask twice.
+#[test]
+fn a_code_shown_twice_by_one_account_lets_it_in() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, false);
+    b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 2)).expect("told");
+    b.redeem(t.st("b"), Bridge::redemption("0b", 2, 2, 2)).expect("told");
+    t.live(8);
+    assert_eq!(t.set(2).state, CustomerState::Active);
 }
 
 /// Two contents under one operation id: nobody can tell which was meant.
@@ -787,10 +807,10 @@ impl Town {
     }
 
     /// The bridge's machine is another from now on.
-    fn takes_over(&mut self, old: &Bridge) -> Bridge {
+    fn takes_over(&mut self) -> Bridge {
         let bot = self.bot();
         let machine = derive_identity_key(&[2 + u8::try_from(bot.past.len()).expect("few"); 32], "machine");
-        let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
+        let run = Machine { key: self.another_key(), pk: machine.1.clone() };
         self.runs(run);
         Bridge { machine, ..Bridge::of(self) }
     }
@@ -855,7 +875,7 @@ fn a_lost_door_doubles_no_part() {
         let went = old.deliver(&mut t, "a", &id, 2);
         assert_eq!((went.is_ok(), old.sent.len()), (known, usize::from(known)));
         t.up("bc");
-        let mut new = t.takes_over(&old);
+        let mut new = t.takes_over();
         let went = new.deliver(&mut t, "b", &id, 2);
         if known {
             assert_eq!(went, Err(No::Stopped { stop: Stop::Uncertain }));
@@ -886,7 +906,7 @@ fn a_beginning_without_leave_raises_no_doubt() {
     t.up("a");
     assert_eq!(old.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
     t.up("bc");
-    let mut new = t.takes_over(&old);
+    let mut new = t.takes_over();
     let at = t.w.now;
     assert_eq!(new.report_of(t.st("b"), &id, at, begun(2)), Ok(ReportResult::Stored));
     new.own.insert(id.clone(), at);
@@ -921,7 +941,7 @@ fn a_result_only_the_door_knew_doubles_no_part() {
     assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
     assert_eq!(view(&old, &mut t, &id).stop, ONE);
     t.up("bc");
-    let mut new = t.takes_over(&old);
+    let mut new = t.takes_over();
     assert_eq!(new.deliver(&mut t, "b", &id, 2), Err(No::Stopped { stop: Stop::Uncertain }));
     assert_eq!(new.report(t.st("b"), &id, accepted(0)), Ok(ReportResult::Stored));
     new.deliver(&mut t, "b", &id, 2).expect("the rest");
@@ -1049,7 +1069,7 @@ fn seats_that_can_never_agree_are_no_wait() {
     let stop = |reports: &[&BotRecord], marks: &[BotRecord], n: usize| {
         let recs: Vec<&BotRecord> = reports.iter().copied().chain(marks).collect();
         let seats = ABC[..n].iter().map(ToString::to_string).collect();
-        seats_stop(&recs, &seats, &delivery_of(&recs, &seats))
+        seats_stop(&recs, &seats, &delivery_by(&recs, &seats, None))
     };
     let split = [mark("a", &[&one]), mark("b", &["another"])];
     assert_eq!(stop(&[&first], &split, 3), Some(Stop::Seats { have: 1, need: 2 }), "the third may");
@@ -1150,7 +1170,7 @@ fn a_displaced_machines_word_is_no_duplicate() {
         let without = t.w.st("a").chain.blocks.clone();
         let machine = derive_identity_key(&[2; 32], "machine");
         let bot = t.bot();
-        let run = Machine { key: b.key.clone(), pk: machine.1.clone() };
+        let run = Machine { key: t.another_key(), pk: machine.1.clone() };
         t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
         t.live(3);
         let other = Bridge { machine, ..Bridge::of(&t) };
@@ -1409,7 +1429,7 @@ fn taken_over(by_the_operator: bool) {
     old.deliver(&mut t, "a", &id, 2).expect("one part out");
     let machine = derive_identity_key(&[2; 32], "machine");
     let bot = t.bot();
-    let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
+    let run = Machine { key: t.another_key(), pk: machine.1.clone() };
     t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
     t.live(3);
     let mut new = Bridge { machine, ..Bridge::of(&t) };
@@ -1427,8 +1447,8 @@ fn taken_over(by_the_operator: bool) {
         assert_eq!(view(&new, &mut t, &id).stop, Some(Stop::Uncertain));
         assert_eq!(new.report(t.st("a"), &id, Step::Refused { part: 1, reason: x("not there") }), Ok(ReportResult::Stored));
     }
-    assert_eq!(old.report(t.st("a"), &next, begun(1)), Err(No::Machine));
-    assert_eq!(old.events(t.st("a"), vec![old.event(1, 1, 1, "x")]), Err(No::Machine));
+    assert_eq!(old.report(t.st("a"), &next, begun(1)), Err(No::NotYourBot));
+    assert_eq!(old.events(t.st("a"), vec![old.event(1, 1, 1, "x")]), Err(No::NoBridge));
     new.deliver(&mut t, "a", &id, 2).expect("the rest");
     new.deliver(&mut t, "a", &next, 1).expect("the next");
     let sent = if by_the_operator { vec![(id.clone(), 1), (next, 0)] } else { vec![(next, 0)] };
@@ -1712,10 +1732,8 @@ fn an_action_names_the_machine_of_now() {
         assert_eq!(named(&one, &mut t, name), Some(one.machine.1.clone()), "{name}");
         assert_eq!(b_view(&one, &mut t, name, &id).next, Some(1));
     }
-    let two = t.takes_over(&one);
+    let two = t.takes_over();
     for name in ABC {
-        for b in [&one, &two] {
-            assert_eq!(named(b, &mut t, name), Some(two.machine.1.clone()), "{name}");
-        }
+        assert_eq!(named(&two, &mut t, name), Some(two.machine.1.clone()), "{name}");
     }
 }

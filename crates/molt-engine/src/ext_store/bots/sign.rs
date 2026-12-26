@@ -5,7 +5,7 @@
 
 use molt_core::consulate::bots::{self, Reply};
 use molt_core::consulate::{self, ConsulateRefusal};
-use molt_core::ext_store::bots::BotRecord;
+use molt_core::ext_store::bots::{majority, BotRecord};
 
 use super::ground::Facts;
 use super::place::{has_content, is_active};
@@ -80,8 +80,14 @@ impl State {
         }
         let Some(e) = o.shelf.root(&id) else { return Some(ConsulateRefusal::ContentAwaited) };
         let (recs, _) = self.bots_fitting(&f, o, e);
-        if !drafts(&recs).any(|d| d.customer == r.customer && d.gen == r.gen && d.closes == r.closes) {
+        let Some(d) = drafts(&recs).find(|d| d.customer == r.customer && d.gen == r.gen && d.closes == r.closes) else {
             return Some(ConsulateRefusal::VersionUnknown);
+        };
+        // only a majority whose lists it names lets it go out
+        let now = self.bots_lists(o);
+        let is_named = |seat: &String| now.get(seat).is_some_and(|list| d.lists.get(seat) == Some(list));
+        if !is_named(&f.me) || f.seats.iter().filter(|seat| is_named(seat)).count() < majority(f.seats.len()) {
+            return Some(ConsulateRefusal::StoreBehind);
         }
         if !e.records().all(|h| o.is_whole(e, &h.rec)) {
             return Some(ConsulateRefusal::ContentAwaited);
@@ -113,7 +119,7 @@ impl State {
     pub(super) fn begun_before(&self, o: &Open<Bots>, f: &Facts, customer: &str, events: &[&str]) -> Vec<String> {
         let on = |recs: &[&BotRecord]| {
             let d = drafts(recs).next().filter(|d| d.closes.iter().any(|c| events.contains(&c.event.as_str())))?;
-            delivery_of(recs, &f.seats).is_begun().then(|| d.version.clone())
+            delivery_of(recs, f).is_begun().then(|| d.version.clone())
         };
         let theirs = o.shelf.roots().filter(|(_, e)| e.group == customer);
         theirs.filter_map(|(_, e)| on(&self.bots_fitting(f, o, e).0)).collect()

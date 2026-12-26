@@ -307,6 +307,12 @@ pub enum VoidReason {
     /// The record does not follow from the one before.
     #[error("not a valid bot change")]
     BotChange,
+    /// The API key belonged to another machine of the bot.
+    #[error("another machine had this API key")]
+    MachineKeyUsed,
+    /// The bot had [`bots::MACHINES_MAX`] machines.
+    #[error("too many machines")]
+    TooManyMachines,
     /// Another bot has the messenger account.
     #[error("account already has a bot")]
     AccountTaken,

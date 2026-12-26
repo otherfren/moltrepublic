@@ -127,6 +127,15 @@ impl Town {
         molt_core::consulate::bots::customer_of(&self.w.seats[self.lead].st.chain.consulate.group, &person(n)).expect("a customer").1
     }
 
+    /// A new API key: another machine has to bring one.
+    fn another_key(&mut self) -> String {
+        let key = ConsulateKey::draw().expect("random");
+        self.w.commit(key_set(&key));
+        let id = key.id().to_string();
+        self.w.key = key;
+        id
+    }
+
     /// The next record of customer `n`.
     fn change(&mut self, n: u64, state: CustomerState) {
         let c = self.set(n);
@@ -426,7 +435,7 @@ fn every_machine_the_bot_had_is_heard() {
     assert!(!send(&mut t, &new), "not its machine yet");
     let mut bot = t.bot();
     bot.rev += 1;
-    let next = Machine { key: t.w.key.id().to_string(), pk: second.1.clone() };
+    let next = Machine { key: t.another_key(), pk: second.1.clone() };
     (bot.past, bot.machine) = (bot.past_with(Some(&next)), Some(next));
     t.w.commit(val(ConsulateOp::BotSet(bot)));
     t.run(2);

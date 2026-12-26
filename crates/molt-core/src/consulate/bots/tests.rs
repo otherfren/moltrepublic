@@ -283,7 +283,7 @@ fn a_bad_shape_is_rejected() {
         with(b, "/state", json!("off")),
         with(b, "/past", json!([hx(0x101, 64)])),
         with(b, "/past", json!([hx(1, 64), hx(1, 64)])),
-        with(b, "/past", json!(many(64, 64))),
+        with(b, "/past", json!(many(32, 64))),
         with(i, "/until", json!(0)),
         with(i, "/until", json!(253_402_300_800u64)),
         with(i, "/second_vote", json!(0)),
@@ -309,7 +309,7 @@ fn a_bad_shape_is_rejected() {
         assert!(check(p).is_err(), "{p}");
     }
     let good = [
-        with(b, "/past", json!(many(63, 64))),
+        with(b, "/past", json!(many(31, 64))),
         with(b, "/name", json!("é".repeat(32))),
         with(&with(b, "/provider", json!("other-1")), "/account", json!("@help:one")),
         with(a, "/customers", json!(imported(64))),
@@ -359,7 +359,7 @@ fn every_machine_key_stays_on_the_record() {
     let none = after(&one, BotState::On, None);
     let back = after(&none, BotState::On, one.machine.clone());
     let two = after(&back, BotState::On, machine(2, 7));
-    let again = after(&two, BotState::On, machine(2, 0x101));
+    let again = after(&two, BotState::On, machine(1, 0x101));
     assert_eq!((none.past.len(), back.past.len()), (1, 0));
     assert_eq!((two.past.clone(), again.past.clone()), (vec![hx(0x101, 64)], vec![hx(7, 64)]));
     for b in [&none, &back, &two, &again] {
@@ -367,14 +367,69 @@ fn every_machine_key_stays_on_the_record() {
     }
     assert!(again.had_machine(&hx(7, 64)) && again.had_machine(&hx(0x101, 64)) && !again.had_machine(&hx(8, 64)));
     let mut cur = again;
-    for n in 0..62 {
-        cur = after(&cur, BotState::On, machine(1, 0x900 + n));
+    assert_eq!(machines_left(&l).len(), 3, "each time one left");
+    for n in 3..=30 {
+        assert_eq!(step(&mut l, &key_set(n)), TOOK);
+        cur = after(&cur, BotState::On, machine(n, 0x900 + n));
         assert_eq!(step(&mut l, &bot(&cur)), TOOK);
     }
-    assert_eq!(cur.past.len(), 63);
-    assert!(check(&bot(&after(&cur, BotState::On, machine(1, 0x999)))).is_err(), "the 65th");
-    let short = BotSet { past: cur.past.clone(), ..after(&cur, BotState::On, machine(1, 0x999)) };
+    check_group(&l).expect("a fold made it");
+    assert_eq!(step(&mut l, &key_set(40)), TOOK);
+    for m in [machine(40, 0x999), machine(2, 7), None] {
+        assert_eq!(step(&mut l, &bot(&after(&cur, BotState::On, m))), void(VoidReason::TooManyMachines));
+    }
+    let short = BotSet { past: cur.past.clone(), ..after(&cur, BotState::On, machine(40, 0x999)) };
     assert_eq!(step(&mut l, &bot(&short)), void(VoidReason::BotChange), "none is left out for it");
+    let paused = after(&cur, BotState::Paused, cur.machine.clone());
+    assert_eq!(step(&mut l, &bot(&paused)), TOOK, "it can still be stopped");
+    assert_eq!(step(&mut l, &bot(&after(&paused, BotState::Ended, None))), TOOK);
+    assert!(machines_left(&l).is_empty(), "nothing of an ended bot is needed");
+}
+
+/// Whoever had the machine before has its API key: also without a machine in
+/// between, and also of one long gone.
+#[test]
+fn another_machine_needs_another_api_key() {
+    let mut l = with_bot();
+    for k in 2..=3 {
+        assert_eq!(step(&mut l, &key_set(k)), TOOK);
+    }
+    let one = new_bot(1);
+    let used = void(VoidReason::MachineKeyUsed);
+    assert_eq!(step(&mut l, &bot(&after(&one, BotState::On, machine(1, 7)))), used);
+    let none = after(&one, BotState::On, None);
+    assert_eq!(step(&mut l, &bot(&none)), TOOK);
+    assert_eq!(step(&mut l, &bot(&after(&none, BotState::On, machine(1, 7)))), used);
+    let two = after(&none, BotState::On, machine(2, 7));
+    let same = after(&two, BotState::On, machine(3, 7));
+    for b in [&two, &same] {
+        assert_eq!(step(&mut l, &bot(b)), TOOK, "the same machine may get another key");
+    }
+    for k in [1, 2, 3] {
+        assert_eq!(step(&mut l, &bot(&after(&same, BotState::On, machine(k, 8)))), used);
+    }
+    assert_eq!(step(&mut l, &bot(&after(&same, BotState::On, one.machine.clone()))), TOOK, "the first with its own");
+    check_group(&l).expect("a fold made it");
+}
+
+/// What was decided after a machine left stands behind its entry, also after
+/// other votes on the bot.
+#[test]
+fn the_order_tells_when_a_machine_left() {
+    let mut l = with_bot();
+    let a = admit_by(&mut l, 1, 1);
+    assert_eq!(step(&mut l, &key_set(2)), TOOK);
+    assert_eq!(step(&mut l, &reply(&a.customer, 1, 1, &[])), TOOK);
+    let one = new_bot(1);
+    let two = after(&one, BotState::On, machine(2, 7));
+    assert_eq!(step(&mut l, &bot(&two)), TOOK);
+    assert_eq!(step(&mut l, &reply(&a.customer, 1, 2, &[])), TOOK);
+    assert_eq!(step(&mut l, &bot(&after(&two, BotState::Paused, two.machine.clone()))), TOOK);
+    let left = machines_left(&l);
+    let [(at, _, m)] = left.as_slice() else { panic!("one: {left:?}") };
+    assert_eq!(Some(&m.pk), one.machine.as_ref().map(|m| &m.pk));
+    let place = |v: u64| l.iter().position(|(_, p)| p["version"] == hx(v, 64)).expect("there");
+    assert!(place(1) < *at && *at < place(2));
 }
 
 #[test]
@@ -821,6 +876,8 @@ fn a_group_no_fold_makes_is_refused() {
         ("ended at once", bot(&BotSet { state: BotState::Ended, ..new_bot(2) })),
         ("an invitation twice", invite(2, 1)),
         ("ended and open", closed(2, 2, None)),
+        ("a machine left that never ran", json!({ "op": "machine_left", "bot": hx(1, 16), "pk": hx(9, 64), "key": hx(1, 16) })),
+        ("a machine of no bot", json!({ "op": "machine_left", "bot": hx(7, 16), "pk": hx(9, 64), "key": hx(1, 16) })),
         ("closed twice", closed(1, 1, Some(&a.customer))),
         ("a code twice", closed(8, 2, None)),
         ("an entry a fold turns into another", invite_end(8)),
@@ -981,6 +1038,8 @@ struct Model {
     imports: BTreeMap<String, Import>,
     replies: Vec<(u64, String, Vec<String>)>,
     discards: BTreeMap<String, u64>,
+    /// Id, bot, API key, machine.
+    left: Vec<(u64, String, String, String)>,
 }
 
 impl Model {
@@ -1006,6 +1065,7 @@ impl Model {
         out.extend(self.imports.values().map(|i| i.id));
         out.extend(self.replies.iter().map(|r| r.0));
         out.extend(self.discards.values());
+        out.extend(self.left.iter().map(|l| l.0));
         out
     }
 
@@ -1109,6 +1169,21 @@ impl Model {
         let named = b.machine.as_ref().map_or(true, |m| old.is_some_and(|o| o.machine.as_ref() == Some(m)) || active(m));
         if !fits || !named {
             return false;
+        }
+        let was = old.and_then(|o| o.machine.clone());
+        let mut all: Vec<(String, String)> = self.left.iter().filter(|l| l.1 == b.bot).map(|l| (l.2.clone(), l.3.clone())).collect();
+        all.extend(was.iter().map(|m| (m.key.clone(), m.pk.clone())));
+        if b.machine.as_ref().is_some_and(|m| all.iter().any(|(key, pk)| *key == m.key && *pk != m.pk)) {
+            return false;
+        }
+        if was != b.machine && b.state != BotState::Ended {
+            if all.len() == 32 && was.is_some() {
+                return false;
+            }
+            self.left.extend(was.map(|m| (id, b.bot.clone(), m.key, m.pk)));
+        }
+        if b.state == BotState::Ended {
+            self.left.retain(|l| l.1 != b.bot);
         }
         if b.state == BotState::Ended {
             let mut open: Vec<_> = self.invites.values().filter(|(_, i)| i.bot == b.bot).cloned().collect();

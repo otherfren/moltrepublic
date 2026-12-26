@@ -383,9 +383,13 @@ impl State {
         let behind = self.chain_behind();
         let seen = self.with_ext::<Bots, _>(|_, o| {
             let news = if behind { BTreeSet::new() } else { std::mem::take(&mut o.news) };
-            (news, std::mem::take(&mut o.changed))
+            (news, std::mem::take(&mut o.changed), std::mem::take(&mut o.gone))
         });
-        let (news, changed) = seen.unwrap_or_default();
+        let (news, changed, gone) = seen.unwrap_or_default();
+        if gone {
+            // a message's thread leaves the disk on the next round
+            self.compacted_at = 0;
+        }
         if !self.bots_door.took.is_empty() {
             let mut took = std::mem::take(&mut self.bots_door.took);
             took.retain(|id| self.bots_open().is_some_and(|o| o.shelf.root(id).is_some()));

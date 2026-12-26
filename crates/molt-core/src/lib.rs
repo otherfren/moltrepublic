@@ -6805,7 +6805,8 @@ pub enum Command {
         #[serde(default)]
         command: Option<String>,
     },
-    /// The discussion of a request or message (`Reply::TaskChat`). The first
+    /// The discussion of a request, a message or what a customer wrote
+    /// (`Reply::TaskChat`). The first
     /// `Chat` to it creates it.
     ConsulateThread {
         /// Its id.

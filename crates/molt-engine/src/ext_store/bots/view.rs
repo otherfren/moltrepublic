@@ -12,7 +12,7 @@ use molt_core::consulate::desk::{
     ReplyView,
 };
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, VoidReason};
-use molt_core::ext_store::bots::{customer_root, event_order, BotRecord, Note, PartResult};
+use molt_core::ext_store::bots::{customer_root, event_order, BotRecord, DeliveryState, Note, PartResult};
 use molt_core::ext_store::{ExtText, FileView};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
 use molt_net::ext_frames::Hash;
@@ -261,6 +261,7 @@ impl State {
             parts: a.delivery.parts.as_ref().map(|p| count(p.len())),
             results,
             contradicted: a.delivery.contradicted,
+            said_ended: a.delivery.said_ended().filter(|_| a.state == DeliveryState::Uncertain),
             withheld,
             text,
             files,

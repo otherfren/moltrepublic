@@ -82,13 +82,13 @@ fn whoever_told_the_result_before_may_have_sent_the_next() {
     t.gate();
     one.mood = Mood::Silent;
     one.deliver(&mut t, "a", &id, 3).expect("the first part");
-    let mut two = t.takes_over(&one);
+    let mut two = t.takes_over();
     assert_eq!(two.deliver(&mut t, "a", &id, 3), Err(No::Stopped { stop: Stop::Uncertain }));
     two.report(t.st("a"), &id, accepted(0)).expect("the operator found it");
     two.mood = Mood::Silent;
     two.deliver(&mut t, "a", &id, 3).expect("the second part");
     assert_eq!(two.sent, [(id.clone(), 1)]);
-    let mut three = t.takes_over(&two);
+    let mut three = t.takes_over();
     for name in ABC {
         assert_eq!(three.deliver(&mut t, name, &id, 3), Err(No::Stopped { stop: Stop::Uncertain }), "{name}");
         let v = b_view(&three, &mut t, name, &id);
@@ -99,7 +99,7 @@ fn whoever_told_the_result_before_may_have_sent_the_next() {
     assert_eq!(two.report(t.st("b"), &id, accepted(1)), Ok(ReportResult::Stored));
     let next = t.decided(1, "more", &[]);
     t.gate();
-    assert_eq!(two.report(t.st("b"), &next, begun(1)), Err(No::Machine));
+    assert_eq!(two.report(t.st("b"), &next, begun(1)), Err(No::NotYourBot));
     three.report(t.st("a"), &id, no(2)).expect("not there");
     three.deliver(&mut t, "a", &id, 3).expect("at its end");
     three.deliver(&mut t, "a", &next, 1).expect("the next one");
@@ -395,7 +395,7 @@ fn a_beginning_that_does_not_count_is_told_so() {
 fn what_the_chain_does_not_have_is_not_told() {
     let (mut t, one) = Town::served();
     let without = t.chain_of("a");
-    let two = t.takes_over(&one);
+    let two = t.takes_over();
     let e = two.event(1, 1, 1, "one");
     two.events(t.st("a"), vec![e.clone()]).expect("told");
     let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
@@ -406,14 +406,14 @@ fn what_the_chain_does_not_have_is_not_told() {
     let first = said(&one, &id, t.w.now, begun(2));
     ABC.into_iter().for_each(|n| t.send(if n == "a" { "b" } else { "a" }, n, std::slice::from_ref(&first)));
     t.live(3);
-    let look = |t: &mut Town| {
-        let row = t.st("a").bridge_customers(&one.key, BOT, "").expect("told").remove(0);
-        (one.actions(t.st("a"))[0].answers.clone(), view(&one, t, &id).answers, row.context_id)
+    let look = |t: &mut Town, by: &Bridge| {
+        let row = t.st("a").bridge_customers(&by.key, BOT, "").expect("told").remove(0);
+        (by.actions(t.st("a"))[0].answers.clone(), view(by, t, &id).answers, row.context_id)
     };
-    assert_eq!(look(&mut t), (vec!["m:1".to_string()], vec!["m:1".to_string()], Some(chat(1))));
+    assert_eq!(look(&mut t, &two), (vec!["m:1".to_string()], vec!["m:1".to_string()], Some(chat(1))));
     t.displace(&without);
     t.w.finalize();
-    assert_eq!(look(&mut t), (vec![], vec![], None));
+    assert_eq!(look(&mut t, &one), (vec![], vec![], None));
 }
 
 /// While an admission waits for its ten minutes a second invitation of the
@@ -809,6 +809,32 @@ fn a_draft_with_an_older_list_or_none_is_not_named() {
         assert_eq!(t.vouches("a", "b", &late.version).len(), 1, "known: {known}");
         assert!(t.vouches("c", "c", &late.version).is_empty(), "known: {known}");
         assert_eq!(t.st("c").bots_why_here(&late.version), Some(WhyHere::MemoryLost), "known: {known}");
+    }
+}
+
+/// A seat signs only what names its own present list, and those of a majority
+/// as it knows them: nothing else is let go out later.
+#[test]
+fn a_draft_that_names_too_few_lists_is_not_signed() {
+    let (mut t, _) = Town::served();
+    let until = t.w.now + 5 * DAY;
+    for (n, (wrong, signs)) in [("", "abc"), ("c", "ab"), ("bc", ""), ("abc", "")].into_iter().enumerate() {
+        for gone in [false, true] {
+            let mut d = t.draft("b", 1, &format!("{n} {gone}"));
+            for seat in wrong.chars().map(String::from) {
+                let was = if gone { d.lists.remove(&seat) } else { d.lists.insert(seat, "ab".repeat(16)) };
+                assert!(was.is_some());
+            }
+            d.version = d.derived_version(&t.w.rid());
+            d.sig = t.w.sign("b", &d.signed_bytes(&t.w.rid()));
+            t.put("b", vec![BotRecord::Reply(d.clone())]).expect("kept");
+            t.live(3);
+            let vote = val(ConsulateOp::Reply(t.reply(&d, &[], until)));
+            for name in ABC {
+                let want = (!signs.contains(name)).then_some(Why::StoreBehind);
+                assert_eq!(t.w.st(name).ext_sign_blocker(&vote), want, "{name}, wrong: {wrong}, gone: {gone}");
+            }
+        }
     }
 }
 

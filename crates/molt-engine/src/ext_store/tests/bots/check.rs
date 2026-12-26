@@ -193,6 +193,47 @@ fn talk_stays_shut_after_the_words_went() {
     }
 }
 
+/// The thread of a message and the discussion of a vote to discard it are read
+/// once its text passed, by an agent as in the window, and go with it.
+#[test]
+fn talk_about_a_message_goes_with_its_text() {
+    let (mut t, b) = Town::checked();
+    let id = t.wrote(&b, 1, MARK);
+    let vote = discard(&t.w, &id);
+    t.w.card("a", 900, &vote);
+    let open = |t: &mut Town, by: Caller, id: &str| match t.w.st("a").ask(by, Command::ConsulateThread { request: id.into() }) {
+        Ok(Told::TaskChat { channel }) => Ok(channel.channel),
+        other => Err(format!("{other:?}")),
+    };
+    let thread = open(&mut t, Caller::Seat, &id).expect("a thread");
+    assert_eq!(open(&mut t, Caller::Window, &id), Ok(thread.clone()));
+    for odd in ["", "é", &id[..32], &"0".repeat(64), &t.set(1).customer] {
+        assert!(open(&mut t, Caller::Seat, odd).is_err(), "{odd}");
+    }
+    let patch = ChannelRef::Patch { id: ProposalId(900) };
+    let said = [t.w.say(1, thread.clone(), "their word"), t.w.say(2, patch.clone(), "their word")];
+    let shown = |t: &mut Town, by: Caller| body(t.w.st("a").ask(by, crate::ext_store::tests::check::chat(None))).matches("their word").count();
+    assert_eq!((shown(&mut t, Caller::Seat), shown(&mut t, Caller::Window)), (0, 2));
+    t.judge(CheckResult::Ok);
+    assert_eq!((shown(&mut t, Caller::Seat), shown(&mut t, Caller::Window)), (2, 2));
+    // as long as the message, whatever its age
+    let chats = |t: &mut Town| {
+        let st = t.w.st("a");
+        [&thread, &patch].map(|c| crate::consulate::thread::hold(st.request_chats().as_ref(), c))
+    };
+    assert_eq!(chats(&mut t), [crate::consulate::thread::Hold::Keep; 2]);
+    t.w.commit(vote);
+    t.live(3);
+    t.w.st("a").compacted_at = 1;
+    t.skip(40 * DAY);
+    t.run(125);
+    assert!(t.life("a", &id).is_none(), "it is gone");
+    assert_eq!(t.w.st("a").compacted_at, 0, "the disk follows at the next beat");
+    assert_eq!(chats(&mut t), [crate::consulate::thread::Hold::Gone; 2]);
+    assert_eq!(shown(&mut t, Caller::Window), 0);
+    assert!(open(&mut t, Caller::Seat, &id).is_err() && said.len() == 2);
+}
+
 /// While the disk does not say whose a text was, it stays.
 #[test]
 fn a_text_goes_only_once_the_check_noted_it() {

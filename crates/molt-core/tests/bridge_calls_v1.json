@@ -12,7 +12,8 @@
     "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
     "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
     "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
-    "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing."
+    "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing.",
+    "An action that is `uncertain` with no part in doubt: an earlier machine said it ended. The bridge sends nothing on it and does not end it by itself; a person looks and has it report `cancelled` or `customer_left`. One not begun ends at `until` anyway."
   ],
   "any_call": [
     "invalid_key",
@@ -990,6 +991,78 @@
             "until": 1798300000
           },
           "name": "another machine runs the bot now: this one sends nothing more",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "answers": [
+              "m:17"
+            ],
+            "begun": null,
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+            "next": null,
+            "parts": null,
+            "results": {},
+            "state": "uncertain",
+            "stop": {
+              "why": "uncertain"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "not begun, and an earlier machine said it ended: a person decides",
+          "status": 200
+        },
+        {
+          "body": {
+            "action": "5555555555555555555555555555555555555555555555555555555555555555",
+            "answers": [
+              "m:17"
+            ],
+            "begun": {
+              "at": 1798200000,
+              "machine": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+            },
+            "bot": "00000000000000b1",
+            "contradicted": false,
+            "customer": "cc21c8124e299356",
+            "files": [
+              {
+                "mime": "application/pdf",
+                "name": "a.pdf",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "size": 70000
+              }
+            ],
+            "gen": 1,
+            "machine": "9999999999999999999999999999999999999999999999999999999999999999",
+            "next": null,
+            "parts": [
+              "7777777777777777777777777777777777777777777777777777777777777777",
+              "8888888888888888888888888888888888888888888888888888888888888888"
+            ],
+            "results": {},
+            "state": "uncertain",
+            "stop": {
+              "why": "uncertain"
+            },
+            "text": null,
+            "until": 1798300000
+          },
+          "name": "begun by one earlier machine, and another said it ended: a person decides",
           "status": 200
         },
         {

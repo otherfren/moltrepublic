@@ -83,7 +83,10 @@ fn a_bot_is_set_up_by_one_vote() {
 
     assert_eq!(no(&t.ask("a", Caller::Seat, change(edit(&bot)))), Why::NoChange);
     t.voted(change((bot.clone(), Some("Three".into()), Some(BotState::Paused), None)));
-    let other = Machine { pk: derive_identity_key(&[2; 32], "machine").1, ..t.machine_of() };
+    let other = Machine { key: t.machine_of().key, pk: derive_identity_key(&[2; 32], "machine").1 };
+    let same_key = change((bot.clone(), None, Some(BotState::On), Some(other.clone())));
+    assert_eq!(no(&t.ask("a", Caller::Seat, same_key)), Why::Void(VoidReason::MachineKeyUsed));
+    let other = Machine { key: t.another_key(), ..other };
     t.voted(change((bot.clone(), None, Some(BotState::On), Some(other.clone()))));
     let now = t.bots("c").bots.into_iter().find(|b| b.bot == bot).expect("it");
     assert_eq!((now.name.as_str(), now.state, now.machine), ("Three", BotState::On, Some(other)));

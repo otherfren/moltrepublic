@@ -98,7 +98,7 @@ impl State {
     /// about its customer ends it, whenever this seat hears of the beginning.
     pub(super) fn reply_why(&self, o: &Open<Bots>, f: &Facts, recs: &[&BotRecord], name: &str, life: &Life, proofs: &[Proof]) -> Option<Why> {
         let decided = self.standing_proof(f, recs, name, proofs, false);
-        let d = delivery_of(recs, &f.seats);
+        let d = delivery_of(recs, f);
         if d.state(decided.map_or(u64::MAX, |p| p.until), f.now).is_ended() {
             return Some(Why::own(ClosedKind::Sent, None));
         }
@@ -139,7 +139,7 @@ impl State {
         let begun = |v: &str| {
             let id = hash_of(v);
             let gone = o.shelf.tomb(&id).is_some_and(|t| matches!(t.kind, End::Reply { begun: true, .. }));
-            gone || o.shelf.root(&id).is_some_and(|e| delivery_of(&self.bots_fitting(f, o, e).0, &f.seats).is_begun())
+            gone || o.shelf.root(&id).is_some_and(|e| delivery_of(&self.bots_fitting(f, o, e).0, f).is_begun())
         };
         f.g.replies.iter().any(|(v, (_, r))| r.customer == customer && f.g.order.get(v).is_some_and(|n| n > at) && begun(v))
     }
@@ -188,7 +188,7 @@ impl State {
             }
             Kind::Reply => {
                 life.proofs = self.bots_proofs(f, &recs, &name, &life);
-                begun = delivery_of(&recs, &f.seats).is_begun();
+                begun = delivery_of(&recs, f).is_begun();
                 let why = self.reply_why(o, f, &recs, &name, &life, &life.proofs);
                 life.decided = self.standing_proof(f, &recs, &name, &life.proofs, false).map(|p| p.pid);
                 self.settle(&mut life, why, f, &recs);

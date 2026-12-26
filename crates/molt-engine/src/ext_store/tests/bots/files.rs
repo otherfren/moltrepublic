@@ -155,15 +155,18 @@ fn a_file_goes_to_whichever_machine_names_it() {
     assert_eq!(b.events(t.st("a"), vec![one.clone()]), Ok(vec![E::Stored]));
     assert!(t.whole("a", &one.id()));
 
-    // the bot goes to the other machine: what was brought before still counts
+    // the bot goes to the other machine, which brings under its own key
     let bot = t.bot();
-    let other = Machine { key: b.key.clone(), pk: second.1.clone() };
+    let other = Machine { key: t.another_key(), pk: second.1.clone() };
     let moved = BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&other)), machine: Some(other), ..bot };
     t.w.commit(val(ConsulateOp::BotSet(moved)));
     t.w.finalize();
     t.run(5);
     let other = Bridge { machine: second.clone(), ..Bridge::of(&t) };
     let two = with(&b, 2, vec![file("y", &data)]);
+    assert_eq!(other.events(t.st("a"), vec![two.clone()]), Ok(vec![E::FileMissing]));
+    let own = ConsulateKey::parse(&t.w.key.to_text()).expect("a key");
+    t.bring(&own, "a", &data).expect("brought");
     assert_eq!(other.events(t.st("a"), vec![two.clone()]), Ok(vec![E::Stored]));
     assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
     assert_eq!(t.on_disk("a"), 1);
@@ -171,7 +174,7 @@ fn a_file_goes_to_whichever_machine_names_it() {
     t.skip(4_000);
     assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
     let book = t.open("a").files.as_ref().expect("its files");
-    assert_eq!([&key.id().to_string(), &b.machine.1, &second.1].map(|g| book.taken_by(g).1 > 0), [false, true, true]);
+    assert_eq!([&key.id().to_string(), &own.id().to_string(), &b.machine.1, &second.1].map(|g| book.taken_by(g).1 > 0), [false, false, true, true]);
     t.w.restart("a");
     t.run(3);
     assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()), "found again by both");

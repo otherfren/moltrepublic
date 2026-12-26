@@ -3,6 +3,8 @@
 //! Admission without a vote per customer: seats sign by themselves the one
 //! operation an invitation, a redemption and the chain allow.
 
+use std::collections::BTreeSet;
+
 use molt_core::consulate::bots::{self, BotState, CustomerSet, CustomerState, Reply};
 use molt_core::consulate::bridge::{context_id, customer_id, Redemption};
 use molt_core::consulate::door::{AdmissionState, BridgeRefusal, REPLY_WAIT_MAX};
@@ -71,6 +73,13 @@ impl State {
             let one = all.iter().find(|r| f.g.runs(r))?;
             all.iter().all(|r| r.said == one.said).then_some((id, e, &one.said))
         })
+    }
+
+    /// Two accounts of the messenger showed the code of `invite`: who may come
+    /// in is the members' to say.
+    fn is_contested(&self, o: &Open<Bots>, f: &Facts, invite: &str) -> bool {
+        let who: BTreeSet<&str> = self.redemptions(o, f).filter(|(_, _, r)| r.invite == invite).map(|(_, _, r)| r.context.0.as_str()).collect();
+        who.len() > 1
     }
 
     pub(super) fn redeemed<'a>(recs: &[&'a BotRecord]) -> Vec<&'a ByMachine<Redemption>> {
@@ -167,7 +176,7 @@ impl State {
     }
 
     /// The lists an open import or an open card names, by their roots.
-    pub(super) fn lists_named(&self) -> std::collections::BTreeSet<String> {
+    pub(super) fn lists_named(&self) -> BTreeSet<String> {
         let group = &self.chain.consulate.group;
         let cards = self.proposals.values().filter(|p| p.surface == Surface::Consulate && p.state == ProposalState::Proposed);
         let set = |p: &Value| if let Ok(ConsulateOp::ImportSet(i)) = consulate::check(p) { Some(i) } else { None };
@@ -226,7 +235,8 @@ impl State {
         }
         let f = self.bots_facts(0, Default::default(), self.presence_now());
         let Some(invite) = admission_of(&f, payload).and_then(|c| c.invite) else { return false };
-        matches!(f.g.invites.get(&invite).map(|i| &i.fate), Some(Fate::Open(i)) if !i.second_vote)
+        let is_open = matches!(f.g.invites.get(&invite).map(|i| &i.fate), Some(Fate::Open(i)) if !i.second_vote);
+        is_open && !self.bots_open().is_some_and(|o| self.is_contested(o, &f, &invite))
     }
 
     /// How long this seat leaves drafting to others: the door drafts at once,
@@ -257,7 +267,7 @@ impl State {
             }
             for (id, e, r) in self.redemptions(o, &f).filter(|(_, e, _)| e.life.decided.is_none()) {
                 let Ok(c) = self.admissible(o, &f, r) else { continue };
-                let second = matches!(f.g.invites.get(&r.invite).map(|i| &i.fate), Some(Fate::Open(i)) if i.second_vote);
+                let second = matches!(f.g.invites.get(&r.invite).map(|i| &i.fate), Some(Fate::Open(i)) if i.second_vote) || self.is_contested(o, &f, &r.invite);
                 due.push((*id, e.life.since, c, second));
             }
         }

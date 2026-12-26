@@ -94,10 +94,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_thread",
             command: "consulate_thread",
             scope: Scope::Seat,
-            description: "The members' discussion of a request or message: a topic channel to read with read_state and post to with chat_send: pass the reply's `channel.channel` ({kind, name}) as their `channel`. The client never sees it. It lives and goes with the request. While the request's text is withheld, its messages are too.",
+            description: "The members' discussion of a request, a message or an event of a customer: a topic channel to read with read_state and post to with chat_send: pass the reply's `channel.channel` ({kind, name}) as their `channel`. The client never sees it. It lives and goes with the request or event. While its text is withheld, its messages are too.",
             schema: || json!({
                 "type": "object",
-                "properties": { "request": { "type": "string", "description": "a request or message id, 64 hex (consulate_list)" } },
+                "properties": { "request": { "type": "string", "description": "a request or message id (consulate_list) or an event id (consulate_customer), 64 hex" } },
                 "required": ["request"]
             }),
             build: |args| Ok(Command::ConsulateThread { request: str_arg(args, "request")? }),

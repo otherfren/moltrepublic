@@ -29,6 +29,7 @@ struct Ways {
 
 /// One machine of the bot, as its own disk has it.
 struct Runner {
+    key: String,
     machine: Machinery,
     began: Option<u64>,
     sent: BTreeSet<u32>,
@@ -41,6 +42,8 @@ struct Runner {
 }
 
 struct Play {
+    /// The id of an API key for each machine to come.
+    keys: Vec<String>,
     t: Town,
     dice: Dice,
     ways: Ways,
@@ -71,6 +74,13 @@ fn fixed(ways: Ways, seed: u64) -> bool {
 impl Play {
     fn new(seed: u64, ways: Ways) -> Self {
         let mut t = Town::new();
+        // one for each machine
+        let mut keys = vec![t.w.key.id().to_string()];
+        for _ in 0..7 {
+            let key = ConsulateKey::draw().expect("random");
+            t.w.commit(key_set(&key));
+            keys.push(key.id().to_string());
+        }
         let without = t.w.b.blocks.clone();
         t.change(1, CustomerState::Blocked);
         t.change(1, CustomerState::Active);
@@ -83,12 +93,12 @@ impl Play {
         t.w.finalize();
         t.run(5);
         let main = t.w.b.blocks.clone();
-        let first = Runner { machine: t.machine.clone(), began: None, sent: BTreeSet::new(), owes: vec![], lost: false, ahead: 100 };
+        let first = Runner { key: keys[0].clone(), machine: t.machine.clone(), began: None, sent: BTreeSet::new(), owes: vec![], lost: false, ahead: 100 };
         let mut dice = Dice::of(seed);
         let (quiet, soon) = (1 + dice.below(4), dice.one_in(2));
         let mut p = Self {
             bot: t.bot(), quiet, dice, ways, id: d.version.clone(), at: vec![Some(main.len()); 3], main, without, draft: BotRecord::Reply(d),
-            runners: vec![first], sent: BTreeMap::new(), marks: vec![], aged: 0, t,
+            runners: vec![first], sent: BTreeMap::new(), marks: vec![], aged: 0, keys, t,
         };
         if soon && !fixed(ways, seed) {
             p.new_machine();
@@ -97,7 +107,7 @@ impl Play {
     }
 
     fn bridge(&self, n: usize) -> Bridge {
-        Bridge { machine: self.runners[n].machine.clone(), ..Bridge::of(&self.t) }
+        Bridge { key: self.runners[n].key.clone(), machine: self.runners[n].machine.clone(), ..Bridge::of(&self.t) }
     }
 
     fn sweep(&mut self, i: usize) {
@@ -207,7 +217,8 @@ impl Play {
     fn new_machine(&mut self) {
         let n = u8::try_from(self.runners.len()).expect("few");
         let machine = derive_identity_key(&[100 + n; 32], "machine");
-        let run = Machine { key: self.t.w.key.id().to_string(), pk: machine.1.clone() };
+        let key = self.keys[usize::from(n)].clone();
+        let run = Machine { key: key.clone(), pk: machine.1.clone() };
         let bot = &self.bot;
         let set = BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&run)), machine: Some(run), ..bot.clone() };
         self.bot = set.clone();
@@ -218,7 +229,7 @@ impl Play {
         let gone = self.dice.one_in(2);
         self.runners.last_mut().expect("one before").lost = gone;
         let ahead = u64::try_from(self.dice.below(100)).expect("few");
-        self.runners.push(Runner { machine, began: None, sent: BTreeSet::new(), owes: vec![], lost: false, ahead });
+        self.runners.push(Runner { key, machine, began: None, sent: BTreeSet::new(), owes: vec![], lost: false, ahead });
     }
 
     fn stand(&mut self, i: usize, at: Option<usize>) {

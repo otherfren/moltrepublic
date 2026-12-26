@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The discussion of a request (`docs_archive/consulate/consulate.md`): the topic
-//! `request:<half its id>` and the vote chats of its cards live as long as
+//! The discussion of a request (`docs_archive/consulate/consulate.md`) or of a
+//! customer's message: the topic `request:<half its id>` and the vote chats of its cards live as long as
 //! the store holds the request and go with it, whatever their age.
 
 use std::collections::BTreeSet;
@@ -62,10 +62,17 @@ impl RequestChats<'_> {
         match self.shelf {
             Some(shelf) if shelf.root_under(&half).is_some() => Hold::Keep,
             Some(shelf) if shelf.tomb_under(&half).is_some() => Hold::Gone,
-            Some(shelf) if shelf.meta.synced => Hold::Ordinary,
-            // the peers may still hold it
-            _ => Hold::Keep,
+            shelf => match self.st.event_talk(&half) {
+                // the peers may still hold it
+                Hold::Ordinary if !shelf.is_some_and(|s| s.meta.synced) => Hold::Keep,
+                hold => hold,
+            },
         }
+    }
+
+    /// Its thread may open: a request or a message of that id is here.
+    fn holds(&self, half: &[u8; 16]) -> bool {
+        self.shelf.is_some_and(|s| s.root_under(half).is_some()) || self.st.event_under(half).is_some()
     }
 }
 
@@ -107,7 +114,7 @@ impl State {
             return Ok(());
         }
         let half = request_of_topic(name).and_then(half_of);
-        let held = half.is_some_and(|h| chats.shelf.is_some_and(|s| s.root_under(&h).is_some()));
+        let held = half.is_some_and(|h| chats.holds(&h));
         if held || alive(name) {
             return Ok(());
         }
@@ -127,11 +134,13 @@ impl State {
                 continue;
             }
             i.expires_at = 0;
-            let root = half_of(id).and_then(|h| chats.shelf.and_then(|s| s.root_under(&h)));
-            if let Some(e) = root {
-                i.title = format!("{} · {}", i.title, e.group.get(..4).unwrap_or(&e.group));
-                if e.life.caught {
-                    i.complete_since = e.life.since;
+            let Some(half) = half_of(id) else { continue };
+            let request = chats.shelf.and_then(|s| s.root_under(&half)).map(|e| (&e.group, e.life.caught, e.life.since));
+            let found = request.or_else(|| self.event_under(&half).map(|(_, e)| (&e.group, false, e.life.since)));
+            if let Some((whose, caught, since)) = found {
+                i.title = format!("{} · {}", i.title, whose.get(..4).unwrap_or(whose));
+                if caught {
+                    i.complete_since = since;
                 }
             }
         }
@@ -149,7 +158,8 @@ impl State {
         self.refuse_request_channel(&channel, |_| false)?;
         // the topic names half the id only
         let id = hash_of(request);
-        let held = self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&id).is_some());
+        let is_event = || request.get(..32).and_then(half_of).and_then(|h| self.event_under(&h)).is_some_and(|(e, _)| e == id);
+        let held = self.ext.open.as_ref().is_some_and(|o| o.shelf.root(&id).is_some()) || is_event();
         if !held || hex::encode(id) != request {
             return Err(MoltError::BadPayload(UNKNOWN.into()));
         }

@@ -12,7 +12,7 @@ use molt_core::consulate::door::{ActionView, BridgeRefusal, Stop};
 use molt_core::ext_store::bots::{place_of, report_name, DeliveryState};
 use molt_core::ext_store::Mark;
 
-use crate::ext_store::bots::delivery_of;
+use crate::ext_store::bots::delivery_by;
 
 use super::bridge::Bridge;
 use super::*;
@@ -115,6 +115,8 @@ struct Play {
     /// Which beginning of a reply, and which word on the part before, a door
     /// once let go on.
     leaves: BTreeMap<(String, u32), Leave>,
+    /// The API key of each machine.
+    keys: [ConsulateKey; 2],
 }
 
 /// Who sends, the machine and time of the beginning, and the report on the
@@ -127,17 +129,29 @@ impl Play {
         t.lead = 2;
         t.admit(2);
         t.run(1);
+        let first = ConsulateKey::parse(&t.w.key.to_text()).expect("a key");
+        t.another_key();
+        let keys = [first, std::mem::replace(&mut t.w.key, ConsulateKey::draw().expect("random"))];
+        t.w.key = ConsulateKey::parse(&keys[0].to_text()).expect("a key");
         let at = vec![t.w.b.blocks.len(); 3];
         let dice = Dice::of(seed);
         let mut p = Self {
             t, dice, moves, due: vec![Vec::new(); 3], at, round: 0, said: 0, events: vec![], replies: vec![], told: vec![], wins: 0,
-            votes: vec![], invites: vec![], redeemed: vec![], leaves: BTreeMap::new(),
+            votes: vec![], invites: vec![], redeemed: vec![], leaves: BTreeMap::new(), keys,
         };
         if moves.contains(&Redeem) {
             let s = p.t.secret("a", SECRET);
             p.tell(&s);
         }
         p
+    }
+
+    fn with_its_key(&self, m: &Machinery) -> Machine {
+        Machine { key: self.keys[usize::from(m.1 != machine(1).1)].id().to_string(), pk: m.1.clone() }
+    }
+
+    fn present(&self) -> Option<String> {
+        molt_core::consulate::bots::bot_of(self.group(), BOT).and_then(|b| b.machine).map(|m| m.pk)
     }
 
     /// Hands a record to every seat, some rounds later to some.
@@ -334,8 +348,10 @@ impl Play {
             NewMachine => {
                 let bot = self.t.bot();
                 let other = [machine(1), machine(9)].into_iter().find(|m| m.1 != self.t.machine.1).expect("two");
-                let next = Machine { key: self.t.w.key.id().to_string(), pk: other.1.clone() };
+                let next = self.with_its_key(&other);
                 self.commit(ConsulateOp::BotSet(BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&next)), machine: Some(next), ..bot }));
+                let key = &self.keys[usize::from(other.1 != machine(1).1)];
+                self.t.w.key = ConsulateKey::parse(&key.to_text()).expect("a key");
                 self.t.machine = other;
             }
             EndSecondBot => {
@@ -459,7 +475,7 @@ impl Play {
                 // another machine for a while, and what it says meanwhile
                 let other = [machine(1), machine(9)].into_iter().find(|m| m.1 != self.t.machine.1).expect("two");
                 let mut bot = self.t.bot();
-                let next = Machine { key: self.t.w.key.id().to_string(), pk: other.1.clone() };
+                let next = self.with_its_key(&other);
                 (bot.rev, bot.past) = (bot.rev + 1, bot.past_with(Some(&next)));
                 bot.machine = Some(next);
                 self.said += 1;
@@ -801,10 +817,11 @@ impl Play {
     fn delivered(&mut self, name: &str) -> BTreeMap<String, (DeliveryState, Option<ClosedKind>)> {
         let now = self.t.w.now;
         let seats: BTreeSet<String> = ABC.map(String::from).into();
+        let present = self.present();
         self.replies.clone().into_iter().filter_map(|d| {
             let e = self.t.open(name).shelf.root(&hash_of(&d.version)).filter(|e| e.life.aside.is_none())?;
             let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
-            let state = delivery_of(&recs, &seats).state(u64::MAX, now);
+            let state = delivery_by(&recs, &seats, present.as_deref()).state(u64::MAX, now);
             // one nobody began is judged by when it came
             (state != DeliveryState::Waiting).then(|| (d.version, (state, e.life.closed.map(|c| c.kind))))
         }).collect()
@@ -815,9 +832,10 @@ impl Play {
         let rid = self.t.w.rid();
         let now = self.t.w.now;
         let seats: BTreeSet<String> = ABC.map(String::from).into();
+        let present = self.present();
         self.t.open(name).shelf.roots().filter_map(|(id, e)| {
             let records: Vec<&BotRecord> = e.records().filter(|h| !h.inert).map(|h| &h.rec).collect();
-            let told = delivery_of(&records, &seats);
+            let told = delivery_by(&records, &seats, present.as_deref());
             let shown = Shown {
                 twice: told.begun_twice,
                 delivery: told.state(u64::MAX, now),

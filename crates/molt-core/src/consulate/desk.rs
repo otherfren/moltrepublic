@@ -218,6 +218,10 @@ pub struct ReplyView {
     /// Two reports contradict each other.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub contradicted: bool,
+    /// The machine before said it ended so, and nothing else settles it: the
+    /// members or the bridge's operator decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_ended: Option<DeliveryState>,
     /// The text is left out: it may quote one that has not passed the check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withheld: bool,
