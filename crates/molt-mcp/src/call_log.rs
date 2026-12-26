@@ -46,6 +46,7 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("consulate_reply", "files"),
     ("consulate_note", "text"),
     ("consulate_customers", "search"),
+    ("consulate_customers_add", "addresses"),
     // a token or a whole API key pasted by mistake
     ("consulate_bot_create", "account"),
     ("consulate_bot_create", "machine"),
@@ -82,6 +83,9 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("consulate_item", "versions"),
     ("consulate_item", "name"),
     ("consulate_item", "mime"),
+    ("consulate_bots", "addresses"),
+    ("consulate_customers", "address"),
+    ("consulate_customer", "address"),
     ("consulate_customers", "external"),
     ("consulate_customer", "external"),
     ("consulate_customer", "text"),

@@ -460,3 +460,23 @@ fn contexts_do_not_run_together() {
     assert_ne!(context_id(&SECRET, "a", "b", "cd"), context_id(&SECRET, "a", "bc", "d"));
     assert_ne!(event_id(BOT, &chat_id(), 1, "m:1"), event_id(BOT, &chat_id(), 2, "m:1"));
 }
+
+/// What a member types is held to a narrower rule than what a bridge brings.
+#[test]
+fn an_address_is_checked_as_typed() {
+    for good in ["a@b.org", "ann.o'neil+news_1-x@mail.example.co", "a@xn--bcher-kva.example", &format!("{}@b.org", "a".repeat(64))] {
+        assert!(is_typed_address(good) && is_address(good), "{good}");
+    }
+    let long = format!("a@{}.org", ["b".repeat(63), "c".repeat(63), "d".repeat(63), "e".repeat(56)].join("."));
+    assert!(long.len() == 254 && is_typed_address(&long));
+    let too_long = format!("a{long}");
+    let (name, label) = (format!("{}@b.org", "a".repeat(65)), format!("a@{}.org", "b".repeat(64)));
+    for bad in [
+        "", "a", "@b.org", "a@", "a@b", "a@b@c.org", "A@b.org", "a,b@c.org", "a b@c.org", ".a@b.org", "a.@b.org", "a..b@c.org", "a@.org",
+        "a@b..org", "a@b.org.", "a@-b.org", "a@b-.org", "a@b.1", "a@1.2.3.4", "a@b_c.org", "a@b\u{fc}cher.example", "\u{430}@b.org", "\"a\"@b.org",
+        "a@[1.2.3.4]", "a@b.org\n", &too_long, &name, &label,
+    ] {
+        assert!(!is_typed_address(bad), "{bad}");
+    }
+    assert!(is_address("a,b@c"), "the bridge's rule stays wide");
+}

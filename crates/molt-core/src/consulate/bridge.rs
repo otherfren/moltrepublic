@@ -327,6 +327,25 @@ pub(super) fn is_address(v: &str) -> bool {
     plain && v.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
 }
 
+/// The same as a member may type it: plain letters alone, so that the card shows
+/// what is meant.
+#[must_use]
+pub fn is_typed_address(v: &str) -> bool {
+    let Some((name, domain)) = v.split_once('@') else { return false };
+    let named = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'+' | b'-' | b'\'');
+    let label = |l: &str| {
+        (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    };
+    let labels: Vec<&str> = domain.split('.').collect();
+    v.len() <= ADDRESS_MAX
+        && (1..=64).contains(&name.len())
+        && name.bytes().all(named)
+        && name.split('.').all(|p| !p.is_empty())
+        && labels.len() >= 2
+        && labels.iter().all(|l| label(l))
+        && labels.last().is_some_and(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A chat id in its one spelling, as another would be another context.
 pub(super) fn check_context(provider: &str, v: &str) -> Result<(), String> {
     provider_id("context", v)?;

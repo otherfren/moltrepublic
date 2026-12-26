@@ -4,6 +4,7 @@
 //! replies.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use molt_core::chain::CONSULATE_BOTS_FEATURE;
 use molt_core::consulate::bots::{CustomerSet, CustomerState};
@@ -21,6 +22,7 @@ use molt_net::ext_frames::Hash;
 use crate::ext_store::shelf::RootLife;
 
 use super::ground::{Facts, Fate};
+use super::lists::{listed_context, Listed};
 use super::release::Served;
 use super::texts::client;
 use super::{contents, hash_of, kind_of, Bots, Entry, Kind};
@@ -90,7 +92,7 @@ impl State {
             limits: i.limits,
             to_reveal: self.invite_to_reveal(&i.invite),
         });
-        let view = BotsView { synced: o.shelf.meta.synced, bots: bots.collect(), invites: invites.collect() };
+        let view = BotsView { synced: o.shelf.meta.synced, bots: bots.collect(), invites: invites.collect(), imports: self.imports_view(o, &f) };
         Ok(Reply::ConsulateBots(Box::new(view)))
     }
 
@@ -106,16 +108,21 @@ impl State {
         load
     }
 
-    fn customer_item(&self, o: &Open<Bots>, f: &Facts, c: &CustomerSet, load: &Load) -> CustomerItem {
+    fn customer_item(&self, o: &Open<Bots>, f: &Facts, c: &CustomerSet, load: &Load, lists: &[Arc<Listed>]) -> CustomerItem {
         let root = hash_of(&customer_root(&c.customer));
         let contact = o.shelf.root(&root).and_then(|e| {
             let recs = self.bots_fitting(f, o, e).0;
             recs.into_iter().find_map(|r| if let BotRecord::Contact(c) = r { Some(&c.said) } else { None })
         });
         let checked = self.name_checked(&c.customer, contact);
+        // the members typed it themselves, so nothing checks it
+        let typed = c.invite.is_none() && f.g.bots.get(&c.bot).is_some_and(|(_, b)| b.provider == "email");
+        let context = || contact.map(|c| c.context.clone()).or_else(|| listed_context(lists, &c.customer));
+        let address = raw(if typed { context() } else { None });
         let (open, last) = load.get(&c.customer).copied().unwrap_or_default();
         CustomerItem {
             customer: c.customer.clone(),
+            address,
             bot: c.bot.clone(),
             gen: c.gen,
             state: c.state,
@@ -142,7 +149,8 @@ impl State {
         let load = Self::bots_load(o);
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| bot.map_or(true, |b| c.bot == b) && after.map_or(true, |a| id.as_str() > a));
         let needle = search.trim().to_lowercase();
-        let theirs = theirs.map(|(_, (_, c))| self.customer_item(o, &f, c, &load)).filter(|r| needle.is_empty() || self.customer_found(o, r, &needle));
+        let lists = self.bots_all_lists(o, &f);
+        let theirs = theirs.map(|(_, (_, c))| self.customer_item(o, &f, c, &load, &lists)).filter(|r| needle.is_empty() || self.customer_found(o, r, &needle));
         let mut rows: Vec<CustomerItem> = theirs.take(PAGE + 1).collect();
         let more = rows.len() > PAGE;
         rows.truncate(PAGE);
@@ -153,7 +161,7 @@ impl State {
     /// What this caller is not shown is not searched either.
     fn customer_found(&self, o: &Open<Bots>, r: &CustomerItem, needle: &str) -> bool {
         let names = r.external.iter().flat_map(|x| [x.name.as_deref(), x.username.as_deref(), x.home.as_deref()]).flatten();
-        let mut it = names.chain([r.customer.as_str()]);
+        let mut it = names.chain(r.address.as_deref()).chain([r.customer.as_str()]);
         let has = |t: &str| t.to_lowercase().contains(needle);
         // the index holds the beginning of a long one
         let long = |hash, n: &Note| n.text.0.ends_with('…') && matches!(self.bots_full(o, hash), Some(BotRecord::Note(n)) if has(&n.text.0));
@@ -211,7 +219,7 @@ impl State {
         }
         events.sort_by(|a, b| a.0.cmp(&b.0));
         replies.sort_by(|a, b| (a.at, &a.reply).cmp(&(b.at, &b.reply)));
-        let row = self.customer_item(o, &f, c, &Self::bots_load(o));
+        let row = self.customer_item(o, &f, c, &Self::bots_load(o), &self.bots_all_lists(o, &f));
         let events = events.into_iter().filter_map(|(_, e)| e).collect();
         Ok(Reply::ConsulateCustomer(Box::new(CustomerView { row, notes: self.notes_view(o, customer), events, replies })))
     }

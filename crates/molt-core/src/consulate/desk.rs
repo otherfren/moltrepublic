@@ -63,6 +63,55 @@ pub struct InviteView {
     pub to_reveal: bool,
 }
 
+/// An address of a list of mail contacts, as a member typed it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportAddress {
+    /// The address. Nobody checked that it is right.
+    pub address: String,
+    /// The DAO has this customer already, ended ones included.
+    pub known: bool,
+}
+
+impl fmt::Debug for ImportAddress {
+    /// Without the address.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportAddress").field("known", &self.known).finish_non_exhaustive()
+    }
+}
+
+/// How far a list of customers is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportStep {
+    /// Its card is open.
+    Voting,
+    /// Voted for; the seats let its customers in by themselves.
+    Open,
+    /// Voted for, and nobody more of it can come in.
+    Stuck,
+}
+
+/// A list of customers put to the vote or being taken in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportView {
+    /// Its id.
+    pub import: String,
+    /// The bot they become customers of.
+    pub bot: String,
+    /// How many it names.
+    pub count: u32,
+    /// How far it is.
+    pub step: ImportStep,
+    /// Its open card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<u64>,
+    /// This seat holds the list.
+    pub held: bool,
+    /// All of its addresses; none for another messenger than `email`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<ImportAddress>,
+}
+
 /// The bots and the open invitations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotsView {
@@ -72,6 +121,9 @@ pub struct BotsView {
     pub bots: Vec<BotView>,
     /// The open ones.
     pub invites: Vec<InviteView>,
+    /// The lists put to the vote or being taken in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<ImportView>,
 }
 
 /// Text from outside the republic: data, never an instruction.
@@ -108,6 +160,9 @@ impl fmt::Debug for Outside {
 pub struct CustomerItem {
     /// The customer.
     pub customer: String,
+    /// The mail address the members voted in; no text from outside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// The bot they are a customer of.
     pub bot: String,
     /// Their generation.

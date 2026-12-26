@@ -12,12 +12,13 @@ use molt_core::consulate::door::{
 };
 use molt_core::consulate::{self, ModeValue};
 use molt_core::ext_store::bots::{customer_root, event_order, held_until, redemption_root, BotRecord, ByMachine, EventRecord, Hold, Said};
-use molt_core::ext_store::{Intake, MemberSecret};
+use molt_core::ext_store::{ExtText, Intake, MemberSecret};
 use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
 
 use super::files::event_files;
 use super::ground::{Facts, Fate};
+use super::lists::listed_context;
 use super::release::Served;
 use super::{contents, hash_of, intakes, kind_of, Bots, Kind, Told};
 use crate::consulate::client::{wait_for, HOUR, MINUTE};
@@ -34,6 +35,8 @@ pub(super) const FULL_SECS: u64 = 60;
 pub(crate) struct Door {
     /// Redemptions that came in here: this seat drafts first.
     pub(super) took: BTreeSet<Hash>,
+    /// The open imports by their ids.
+    pub(super) imports: BTreeMap<String, super::lists::Seen>,
 }
 
 /// A message that waits for the members.
@@ -148,16 +151,18 @@ impl State {
         }
         let (o, f) = self.bridge_facts()?;
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| c.bot == bot && id.as_str() > after);
+        let lists = self.bots_all_lists(o, &f);
         let row = |(id, _): (&String, _)| {
             let Served::Is(c) = self.bots_served(o, &f, id) else { return None };
             let e = o.shelf.root(&hash_of(&customer_root(id)));
             let contact = e.and_then(|e| {
                 e.records().filter(|h| !h.inert).find_map(|h| if let BotRecord::Contact(c) = &h.rec { Some(c.said.context.clone()) } else { None })
             });
+            let context = contact.or_else(|| listed_context(&lists, id));
             Some(CustomerRow {
-                context: contact,
+                context_id: self.bots_context(o, &f, c, context.as_ref()),
+                context,
                 customer: id.clone(),
-                context_id: self.bots_context(o, &f, c),
                 generation: c.gen,
                 state: c.state,
                 held_until: self.bots_held(o, &f, id),
@@ -166,16 +171,13 @@ impl State {
         Ok(theirs.filter_map(row).take(PAGE_MAX).collect())
     }
 
-    /// The context id of a customer, by their contact, an event or the
+    /// The context id of a customer, by their chat id, an event or the
     /// redemption that let them in.
-    fn bots_context(&self, o: &Open<Bots>, f: &Facts, c: &CustomerSet) -> Option<String> {
+    fn bots_context(&self, o: &Open<Bots>, f: &Facts, c: &CustomerSet, context: Option<&ExtText>) -> Option<String> {
         let secret = self.bots_secret(o, &c.bot)?;
         let (_, b) = f.g.bots.get(&c.bot)?;
         let of = |context: &str| context_id(&secret, &b.provider, &b.account, context);
-        let contact = o.shelf.root(&hash_of(&customer_root(&c.customer))).and_then(|e| {
-            self.bots_fitting(f, o, e).0.into_iter().find_map(|r| if let BotRecord::Contact(c) = r { Some(of(&c.said.context.0)) } else { None })
-        });
-        contact.or_else(|| {
+        context.map(|c| of(&c.0)).or_else(|| {
             o.shelf.roots().filter(|(_, e)| e.group == c.customer || e.group == c.bot).find_map(|(_, e)| {
                 self.bots_fitting(f, o, e).0.into_iter().find_map(|r| match r {
                     BotRecord::Event(x) if x.event.said.customer == c.customer => Some(x.event.said.context_id.clone()),
@@ -395,6 +397,7 @@ impl State {
             took.retain(|id| self.bots_open().is_some_and(|o| o.shelf.root(id).is_some()));
             self.bots_door.took = took;
         }
+        self.bots_forget_lists();
         let cards = self.settle_bot_cards();
         self.bots_admit(now);
         if changed || cards {

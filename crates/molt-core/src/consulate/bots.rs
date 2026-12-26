@@ -663,11 +663,16 @@ pub fn customer_of_context(list: &List, bot: &str, context_id: &str) -> Option<(
     customer_of(list, &customer_id(bot, context_id)).filter(|(_, c)| c.bot == bot)
 }
 
+/// The open imports, one of a bot at most.
+#[must_use]
+pub fn imports(list: &List) -> Vec<ImportSet> {
+    ops(list, "import_set").filter_map(|(_, op)| if let ConsulateOp::ImportSet(i) = op { Some(i) } else { None }).collect()
+}
+
 /// A bot's open import and the parts it has.
 #[must_use]
 pub fn open_import(list: &List, bot: &str) -> Option<(ImportSet, BTreeSet<u32>)> {
-    let import = |(_, op)| if let ConsulateOp::ImportSet(i) = op { Some(i) } else { None };
-    let set = ops(list, "import_set").filter_map(import).find(|i| i.bot == bot)?;
+    let set = imports(list).into_iter().find(|i| i.bot == bot)?;
     let parts = parts_of(list, &set.import);
     Some((set, parts))
 }
@@ -1029,8 +1034,7 @@ pub(super) fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
         need(by.map_or(true, |c| i.customer.as_ref() == Some(&c.customer) && i.bot == c.bot), "invite: used by another")?;
     }
 
-    let imports: Vec<ImportSet> =
-        ops(list, "import_set").filter_map(|(_, op)| if let ConsulateOp::ImportSet(i) = op { Some(i) } else { None }).collect();
+    let imports = imports(list);
     distinct("import", imports.iter().map(|i| &i.import))?;
     distinct("import bot", imports.iter().map(|i| &i.bot))?;
     for i in &imports {

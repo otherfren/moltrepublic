@@ -10,10 +10,12 @@
 //! customer = L(context) L(state) L(reachable) L(name) L(username or "")
 //! ```
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::bots::{check_account, ImportState, CUSTOMERS_MAX};
-use super::bridge::{check_context, put_len, put_u64, NAME_MAX};
+use super::bots::{check_account, ImportState, CUSTOMERS_MAX, IMPORT_PART};
+use super::bridge::{check_context, is_typed_address, put_len, put_u64, NAME_MAX};
 use super::hex_field;
 use crate::ext_store::{put_all, sha256_hex, tagged, ExtText};
 use crate::put_bytes;
@@ -67,6 +69,41 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ExtText>, D::Error>
 }
 
 impl Export {
+    /// The list of mail contacts a member typed for the bot's own address
+    /// `account`: small letters, by their bytes, each once.
+    ///
+    /// # Errors
+    /// The first fault, one line; it names the place, not the address.
+    pub fn of_addresses(account: &str, typed: &[String], salt: &[u8; 32], made_at: u64) -> Result<Self, String> {
+        if !(1..=IMPORT_PART).contains(&typed.len()) {
+            return Err(format!("addresses: 1 to {IMPORT_PART}"));
+        }
+        let mut all = BTreeSet::new();
+        for (i, a) in typed.iter().enumerate() {
+            let a = a.trim().to_ascii_lowercase();
+            if !is_typed_address(&a) {
+                return Err(format!("address {}: no plain mail address", i + 1));
+            }
+            if a == account {
+                return Err(format!("address {}: the bot's own", i + 1));
+            }
+            all.insert(a);
+        }
+        let one = |a| Exported { context: ExtText(a), state: ImportState::Active, reachable: true, name: ExtText(String::new()), username: None };
+        let mut list = Self {
+            format: FORMAT.to_string(),
+            salt: hex::encode(salt),
+            provider: "email".to_string(),
+            account: account.to_string(),
+            made_at,
+            customers: all.into_iter().map(one).collect(),
+            digest: String::new(),
+        };
+        list.digest = list.computed_digest();
+        list.check()?;
+        Ok(list)
+    }
+
     /// Reads a file and checks all of it, the digest too.
     ///
     /// # Errors
@@ -86,7 +123,7 @@ impl Export {
             return Err("format: unknown".to_string());
         }
         hex_field("salt", &self.salt, 64)?;
-        if self.provider != "telegram" {
+        if !matches!(self.provider.as_str(), "telegram" | "email") {
             return Err("provider: unknown".to_string());
         }
         check_account(&self.provider, &self.account)?;

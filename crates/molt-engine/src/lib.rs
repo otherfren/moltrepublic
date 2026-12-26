@@ -2374,6 +2374,7 @@ pub(crate) struct State {
     pub(crate) ext_bots: ext_store::ExtRuntime<ext_store::bots::Bots>,
     /// What the chain says of the bots, for the head it was read at.
     pub(crate) bots_door: ext_store::bots::Door,
+    pub(crate) bots_lists_read: std::cell::RefCell<std::collections::BTreeMap<molt_net::ext_frames::Hash, std::sync::Arc<ext_store::bots::Listed>>>,
     pub(crate) bots_ground: std::cell::RefCell<Option<std::sync::Arc<ext_store::bots::Ground>>>,
     /// This seat's part in the open workspace's DAO key.
     pub(crate) dao: diplomacy::DaoRt,
@@ -2766,6 +2767,7 @@ impl State {
             ext_turn: 0,
             ext_bots: Default::default(),
             bots_door: Default::default(),
+            bots_lists_read: Default::default(),
             bots_ground: Default::default(),
             dao: Default::default(),
             dip: Default::default(),
@@ -3598,6 +3600,7 @@ impl State {
             Command::ConsulateInviteCreate { bot, valid_secs, second_vote, limits } => {
                 self.cmd_consulate_invite_create(&bot, valid_secs, second_vote, limits)
             }
+            Command::ConsulateCustomersAdd { bot, addresses } => self.cmd_consulate_customers_add(&bot, &addresses),
             Command::ConsulateInviteReveal { invite } => self.cmd_consulate_invite_reveal(&invite),
             Command::ConsulateInviteEnd { invite } => self.cmd_consulate_invite_end(&invite),
             Command::ConsulateCustomers { bot, after, search } => {
@@ -3956,6 +3959,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateBotCreate { .. }
                 | Command::ConsulateBotEdit { .. }
                 | Command::ConsulateInviteCreate { .. }
+                | Command::ConsulateCustomersAdd { .. }
                 | Command::ConsulateInviteEnd { .. }
                 | Command::ConsulateCustomerSet { .. }
                 | Command::ConsulateHold { .. }
