@@ -1,5 +1,6 @@
 //! A bridge at the doors of the DAO: admission, intake, delivery.
 
+use molt_core::consulate::bridge::PARTS_MAX;
 use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported, InviteEnd};
 use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, ReportTold, Stop};
 use molt_core::consulate::export::{Export, Exported, FORMAT};
@@ -11,6 +12,8 @@ use crate::ext_store::bots::{delivery_of, seats_stop};
 
 use super::bridge::{Bridge, Mood};
 use super::*;
+
+mod leave;
 
 /// The gate for a block that is not final.
 const GATE: u64 = 660;
@@ -236,7 +239,7 @@ fn a_redemption_that_cannot_pass_is_told_so() {
     assert_eq!(redeem(&mut t, "0e", 2, 2, 2), Ok(A::Expired));
     assert_eq!(redeem(&mut t, "0f", 1, 1, 2), Ok(A::Used));
     let stored = t.open("a").shelf.roots().filter(|(_, e)| e.records().any(|h| matches!(h.rec, BotRecord::Redemption(_)))).count();
-    assert_eq!(stored, 1, "only the one that was open to change");
+    assert_eq!(stored, 0, "none was open to it");
 }
 
 /// With a second vote the card asks the members, the drafting seat's too.
@@ -778,10 +781,10 @@ impl Town {
 
     /// The bridge's machine is another from now on.
     fn takes_over(&mut self, old: &Bridge) -> Bridge {
-        let machine = derive_identity_key(&[2; 32], "machine");
         let bot = self.bot();
+        let machine = derive_identity_key(&[2 + u8::try_from(bot.past.len()).expect("few"); 32], "machine");
         let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
-        self.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
+        self.w.commit(val(ConsulateOp::BotSet(BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
         self.live(3);
         Bridge { machine, ..Bridge::of(self) }
     }
@@ -1024,6 +1027,16 @@ fn seats_that_can_never_agree_are_no_wait() {
     let split = [mark("a", &[&one, &sent]), mark("b", &[&one, "another"])];
     assert_eq!(stop(&[&first, &result], &split, 3), Some(Stop::Seats { have: 1, need: 2 }));
     assert_eq!(stop(&[&first, &result], &split, 2), Some(Stop::Uncertain));
+    // the last part a `begun` can name, too
+    let last = u32::try_from(PARTS_MAX).expect("few") - 1;
+    let first = report(begun(PARTS_MAX));
+    let results: Vec<BotRecord> = (0..=last).map(|p| report(accepted(p))).collect();
+    let all: Vec<String> = std::iter::once(&first).chain(&results).map(name).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let other = [&all[..all.len() - 1], &["another"]].concat();
+    let recs: Vec<&BotRecord> = std::iter::once(&first).chain(&results).collect();
+    assert_eq!(stop(&recs, &[mark("a", &all), mark("b", &other)], 3), Some(Stop::Seats { have: 1, need: 2 }));
+    assert_eq!(stop(&recs, &[mark("a", &all), mark("b", &other)], 2), Some(Stop::Uncertain));
 }
 
 /// A seat set back to an older copy of its store named a beginning that copy
@@ -1099,34 +1112,42 @@ fn a_reply_begun_twice_stops() {
 /// one's word on the same is kept and contradicts nothing.
 #[test]
 fn a_displaced_machines_word_is_no_duplicate() {
-    let (mut t, b) = Town::served();
-    let id = t.decided(1, "hello", &[]);
-    t.gate();
-    assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
-    let without = t.w.st("a").chain.blocks.clone();
-    let machine = derive_identity_key(&[2; 32], "machine");
-    let bot = t.bot();
-    let run = Machine { key: b.key.clone(), pk: machine.1.clone() };
-    t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
-    t.live(3);
-    let other = Bridge { machine, ..Bridge::of(&t) };
-    let e = b.event(1, 1, 1, "one");
-    let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
-    assert_eq!(other.report(t.st("a"), &id, Step::Refused { part: 0, reason: x("no") }), Ok(ReportResult::Stored));
-    assert_eq!(other.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
-    assert_eq!(other.contact(t.st("a"), c.clone()), Ok(ContactResult::Stored));
-    t.live(3);
-    t.displace(&without);
-    t.live(62);
-    assert_eq!(view(&b, &mut t, &id).next, Some(0));
-    assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
-    assert_eq!(view(&b, &mut t, &id).next, Some(1));
-    assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
-    assert_eq!(b.contact(t.st("a"), c), Ok(ContactResult::Stored));
-    t.live(3);
-    assert!(t.life("c", &e.id()).is_some_and(|l| l.aside.is_none()));
-    let held = |t: &mut Town| t.st("c").bridge_customers(&b.key, BOT, "").expect("told").remove(0).context;
-    assert_eq!(held(&mut t), Some(x("1")));
+    for same in [true, false] {
+        let (mut t, b) = Town::served();
+        let id = t.decided(1, "hello", &[]);
+        t.gate();
+        assert_eq!(b.report(t.st("a"), &id, begun(2)), Ok(ReportResult::Stored));
+        let without = t.w.st("a").chain.blocks.clone();
+        let machine = derive_identity_key(&[2; 32], "machine");
+        let bot = t.bot();
+        let run = Machine { key: b.key.clone(), pk: machine.1.clone() };
+        t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
+        t.live(3);
+        let other = Bridge { machine, ..Bridge::of(&t) };
+        let e = b.event(1, 1, 1, "one");
+        let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms: t.w.now * 1_000, reachable: true, name: x("one"), username: None };
+        assert_eq!(other.report(t.st("a"), &id, if same { accepted(0) } else { Step::Refused { part: 0, reason: x("no") } }), Ok(ReportResult::Stored));
+        assert_eq!(other.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
+        assert_eq!(other.contact(t.st("a"), c.clone()), Ok(ContactResult::Stored));
+        t.live(3);
+        t.displace(&without);
+        t.live(62);
+        assert_eq!(view(&b, &mut t, &id).next, Some(0));
+        assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+        t.live(100);
+        for name in ABC {
+            let v = b_view(&b, &mut t, name, &id);
+            // the seats named the word that went: a person ends it
+            assert_eq!((v.next, v.stop), (None, Some(Stop::Uncertain)), "{name}, same: {same}");
+            assert!(matches!(v.results.get(&1), Some(PartResult::Uncertain { .. })), "{name}: the part in doubt is named");
+        }
+        assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
+        assert_eq!(b.contact(t.st("a"), c), Ok(ContactResult::Stored));
+        t.live(3);
+        assert!(t.life("c", &e.id()).is_some_and(|l| l.aside.is_none()));
+        let held = |t: &mut Town| t.st("c").bridge_customers(&b.key, BOT, "").expect("told").remove(0).context;
+        assert_eq!(held(&mut t), Some(x("1")));
+    }
 }
 
 /// Once a later reply has begun an earlier one never does, whatever the clock
@@ -1335,6 +1356,7 @@ fn a_hold_stops_a_reply_and_lets_it_go() {
     t.live(5);
     assert!(matches!(b.deliver(&mut t, "a", &id, 1), Err(No::Stopped { stop: Stop::Held { .. } })));
     t.skip(1_000);
+    t.live(200);
     b.deliver(&mut t, "a", &id, 1).expect("over");
 }
 
@@ -1610,4 +1632,32 @@ fn a_door_that_is_alone_is_silent() {
     assert_eq!(b.events(st, vec![b.event(1, 1, 1, "x")]), Err(No::NotSynced));
     let err = st.bots_answer("00000000000000ff", &[], "x", T0 + DAY);
     assert!(matches!(err, Err(MoltError::Consulate(_))));
+}
+
+/// The machine changes between two parts: every seat names the present one,
+/// to whoever asks.
+#[test]
+fn an_action_names_the_machine_of_now() {
+    let (mut t, one) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let named = |b: &Bridge, t: &mut Town, name: &str| {
+        let row = b.actions(t.st(name)).into_iter().find(|r| r.action == id).expect("listed").machine;
+        assert_eq!(b_view(b, t, name, &id).machine, row);
+        row
+    };
+    one.report(t.st("a"), &id, begun(2)).expect("begun");
+    t.live(3);
+    one.report(t.st("a"), &id, accepted(0)).expect("the first part");
+    t.live(3);
+    for name in ABC {
+        assert_eq!(named(&one, &mut t, name), Some(one.machine.1.clone()), "{name}");
+        assert_eq!(b_view(&one, &mut t, name, &id).next, Some(1));
+    }
+    let two = t.takes_over(&one);
+    for name in ABC {
+        for b in [&one, &two] {
+            assert_eq!(named(b, &mut t, name), Some(two.machine.1.clone()), "{name}");
+        }
+    }
 }

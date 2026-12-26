@@ -9,7 +9,7 @@ use molt_core::consulate::bots::{BotState, Closes};
 use molt_core::consulate::bridge::{Report, Step};
 use molt_core::consulate::door::{ActionRow, ActionView, Begun, BridgeRefusal, ReportResult, ReportTold, Stop, AHEAD_MS, PAGE_MAX};
 use molt_core::consulate::ModeValue;
-use molt_core::ext_store::{ExtText, RELEASED_MAX};
+use molt_core::ext_store::ExtText;
 use molt_core::ext_store::bots::{majority, next_out, place_of, report_content, report_name, step_of, BotRecord, ByMachine, Delivery, DeliveryState, PartResult, ReplyText};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_verify;
@@ -17,7 +17,7 @@ use molt_storage::identity_verify;
 use super::door::not_put;
 use super::ground::Facts;
 use super::place::is_active;
-use super::{delivery_of, drafts, hash_of, named, reports, Bots, Told};
+use super::{contents, delivery_of, drafts, hash_of, named, reports, Bots, Told};
 use crate::ext_store::{NotPut, Open};
 use crate::State;
 
@@ -32,12 +32,14 @@ pub(super) struct Act<'a> {
     pub(super) until: Option<u64>,
     /// Its block may be acted on.
     out: bool,
-    /// The machines that told a `begun`.
-    began: Vec<&'a str>,
+    /// The machines that told a `begun`, and those that told of a part: they
+    /// may have gone on with it.
+    began: BTreeSet<&'a str>,
+    told: BTreeSet<&'a str>,
     /// The seats that have what comes before the next part, where too few do.
     seats: Option<Stop>,
-    /// The part another machine than the present one may have sent without
-    /// anybody hearing of it.
+    /// The part a person has to settle: another machine than the present one
+    /// may have sent it, or the seats never agree on the result before it.
     pub(super) doubt: Option<u32>,
     /// An end outside its delivery: the end of its bot, or an `off` before it
     /// began.
@@ -63,9 +65,12 @@ fn missing_of(d: &Delivery) -> Option<u32> {
 /// Why the next part waits: too few seats name what comes before it, the
 /// beginning or the result of the part before.
 pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery) -> Option<Stop> {
-    d.begun.as_ref()?;
-    let next = missing_of(d).or_else(|| u32::try_from(d.parts.as_ref()?.len()).ok())?;
     let need = majority(seats.len());
+    if d.begun.is_none() {
+        // what comes before the results here is on its way
+        return d.is_begun().then_some(Stop::Seats { have: 0, need });
+    }
+    let next = missing_of(d).or_else(|| u32::try_from(d.parts.as_ref()?.len()).ok())?;
     let count = |place: usize, name: &str| named(recs, seats, place).filter(|n| *n == name).count();
     // the seats that named another never name this one
     let lost = |place: usize, have: usize| seats.len() + have < need + named(recs, seats, place).count();
@@ -77,8 +82,25 @@ pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<Str
     let before = next.checked_sub(1)?;
     let firm = reports(recs).filter(|r| matches!(step_of(&r.said.step), (2 | 3, p) if p == before));
     let have = firm.map(|r| count(place_of(before), &report_name(r))).max().unwrap_or(0);
-    let lost = lost(place_of(before), have) && before + 1 < u32::try_from(RELEASED_MAX).unwrap_or(0);
-    (have < need).then_some(if lost { Stop::Uncertain } else { Stop::Seats { have, need } })
+    (have < need).then_some(if lost(place_of(before), have) { Stop::Uncertain } else { Stop::Seats { have, need } })
+}
+
+/// The machines that may have got leave for `part`: who told what comes before
+/// it, as a majority names it, and while none does whoever told one.
+fn senders<'a>(recs: &'a [&'a BotRecord], seats: &BTreeSet<String>, part: u32) -> BTreeSet<&'a str> {
+    let before = part.checked_sub(1);
+    let place = before.map_or(0, place_of);
+    let is = |r: &ByMachine<Report>| match (step_of(&r.said.step), before) {
+        ((1, _), None) => true,
+        ((2 | 3, p), Some(before)) => p == before,
+        _ => false,
+    };
+    let all: Vec<&ByMachine<Report>> = reports(recs).filter(|r| is(r)).collect();
+    let counts = |r: &&ByMachine<Report>| named(recs, seats, place).filter(|n| **n == report_name(r)).count() >= majority(seats.len());
+    match all.iter().copied().find(counts) {
+        Some(one) => BTreeSet::from([one.pk.as_str()]),
+        None => all.into_iter().map(|r| r.pk.as_str()).collect(),
+    }
 }
 
 impl State {
@@ -92,17 +114,16 @@ impl State {
         let (pid, until) = self.decided_until(f, &recs, version, &proofs).unzip();
         let delivery = delivery_of(&recs, &f.seats);
         let seats = seats_stop(&recs, &f.seats, &delivery);
-        let begins = |r: &&'a BotRecord| if let BotRecord::Report(r) = *r { matches!(r.said.step, Step::Begun { .. }).then_some(r.pk.as_str()) } else { None };
-        let began: Vec<&str> = recs.iter().filter_map(begins).collect();
-        let told = |pk: &str, part: u32| {
-            reports(&recs).any(|r| r.pk == pk && matches!(step_of(&r.said.step), (2..=4, p) if p == part))
+        let by = |steps: std::ops::RangeInclusive<u8>| -> BTreeSet<&'a str> {
+            let told = |r: &&'a BotRecord| if let BotRecord::Report(r) = *r { steps.contains(&step_of(&r.said.step).0).then_some(r.pk.as_str()) } else { None };
+            recs.iter().filter_map(told).collect()
         };
-        // it went on only once its word on every part before was stored
-        let got_to = |pk: &str, part: u32| Some(pk) != f.g.machine(&draft.bot) && (0..part).all(|p| told(pk, p));
-        // where the seats name one beginning, no other machine got leave
-        let counts = delivery.begun.as_ref().filter(|_| !delivery.begun_twice).map(|(pk, _)| pk.as_str());
-        let sender = |pk: &str| counts.map_or(true, |c| c == pk);
-        let doubt = missing_of(&delivery).filter(|part| began.iter().any(|pk| sender(pk) && got_to(pk, *part)));
+        let present = f.g.machine(&draft.bot);
+        let doubt = missing_of(&delivery).filter(|part| {
+            let may = senders(&recs, &f.seats, *part);
+            // nobody can tell who had leave where the seats never agree on what comes before
+            seats == Some(Stop::Uncertain) || !may.is_empty() && !present.is_some_and(|pk| may.contains(pk))
+        });
         let mut state = delivery.state(until.unwrap_or(u64::MAX), f.now);
         if !delivery.is_begun() && self.outrun(o, f, version, &draft.customer) {
             state = DeliveryState::Expired;
@@ -117,7 +138,8 @@ impl State {
             delivery,
             until,
             out: pid.is_some_and(|pid| self.bots_out(o, f, pid)),
-            began,
+            began: by(1..=1),
+            told: by(1..=4),
             seats,
             closed: self.reply_why(o, f, &recs, version, &e.life, &proofs).is_some(),
         })
@@ -130,7 +152,7 @@ impl State {
             f.g.replies.iter().filter(|(_, (_, r))| r.customer == customer).filter_map(|(v, _)| Some((*f.g.order.get(v)?, v))).collect();
         decided.sort_unstable();
         let theirs = o.shelf.roots().filter(|(_, e)| e.group == customer).filter_map(|(_, e)| {
-            let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
+            let (recs, _) = self.bots_fitting(f, o, e);
             let version = drafts(&recs).next()?.version.clone();
             (delivery_of(&recs, &f.seats).is_begun() && !f.g.replies.contains_key(&version)).then_some(version)
         });
@@ -188,12 +210,11 @@ impl State {
     }
 
     /// What the messenger calls the messages it closes.
-    fn answered(&self, o: &Open<Bots>, r: &ReplyText) -> Vec<String> {
+    fn answered(&self, o: &Open<Bots>, f: &Facts, r: &ReplyText) -> Vec<String> {
         let name = |c: &Closes| {
-            o.shelf.root(&hash_of(&c.event))?.records().find_map(|h| match &h.rec {
-                BotRecord::Event(e) if e.digest == c.digest => Some(e.event.said.provider_event.clone()),
-                _ => None,
-            })
+            let (recs, _) = self.bots_fitting(f, o, o.shelf.root(&hash_of(&c.event))?);
+            let event = contents(&recs).find(|e| e.digest == c.digest)?;
+            Some(event.event.said.provider_event.clone())
         };
         r.closes.iter().filter_map(name).collect()
     }
@@ -206,13 +227,14 @@ impl State {
             return Err(BridgeRefusal::NotYourBot);
         }
         let (o, f) = self.bridge_facts()?;
+        let machine = f.g.machine(bot).map(str::to_string);
         let mut all: Vec<(ActionRow, Act)> = Vec::new();
         for customer in f.g.customers.iter().filter(|(_, (_, c))| c.bot == bot).map(|(id, _)| id) {
             for version in self.replies_to(o, &f, customer) {
                 let Some(a) = self.act(o, &f, &version) else { continue };
                 if a.delivery.is_begun() || a.out {
                     let state = if a.is_ended() { DeliveryState::Done } else { a.state };
-                    all.push((ActionRow { action: version, customer: customer.clone(), answers: self.answered(o, a.draft), state, stop: None }, a));
+                    all.push((ActionRow { action: version, customer: customer.clone(), answers: self.answered(o, &f, a.draft), state, stop: None, machine: machine.clone() }, a));
                 }
             }
         }
@@ -239,7 +261,8 @@ impl State {
             // its file does not read
             return Err(BridgeRefusal::Busy);
         }
-        let next = a.missing().filter(|_| a.doubt.is_none() && !a.delivery.begun_twice);
+        let told = a.delivery.results.values().any(|r| matches!(r, PartResult::Uncertain { .. }));
+        let next = a.missing().filter(|_| !told && a.doubt.is_none() && !a.delivery.begun_twice);
         let mut results = a.delivery.results;
         if let Some(part) = a.doubt {
             results.insert(part, PartResult::Uncertain { reason: ExtText(String::new()) });
@@ -249,10 +272,11 @@ impl State {
             bot: a.draft.bot.clone(),
             customer: a.draft.customer.clone(),
             gen: a.draft.gen,
-            answers: self.answered(o, a.draft),
+            answers: self.answered(o, &f, a.draft),
             state: a.state,
             until: a.until,
             stop,
+            machine: f.g.machine(&a.draft.bot).map(str::to_string),
             next,
             contradicted: a.delivery.contradicted,
             begun: a.delivery.begun.map(|(machine, at)| Begun { machine, at }),
@@ -279,21 +303,26 @@ impl State {
         BotRecord::from_bytes(&self.ext_bytes(o, hash)?).ok()
     }
 
-    /// `POST /v1/bridge/receipts`. An earlier machine reports what it began,
-    /// under whatever key.
+    /// `POST /v1/bridge/receipts`. An earlier machine reports what it began or
+    /// went on with, under whatever key.
     pub(crate) fn bridge_report(&mut self, key: &str, m: ByMachine<Report>) -> Told<ReportTold> {
         let id = m.said.action.clone();
         let begins = matches!(m.said.step, Step::Begun { .. }).then(|| (m.pk.clone(), m.said.at));
-        let result = self.bridge_reported(key, m)?;
+        let mut result = self.bridge_reported(key, m)?;
         let now = self.presence_now();
         self.with_ext::<Bots, _>(|st, o| st.ext_sweep(o, now));
         self.ext_keep_own::<Bots>(Vec::new()).map_err(|e| not_put(&e))?;
         let (o, f) = self.bridge_facts()?;
         let a = self.act(o, &f, &id);
         let mut stop = a.as_ref().map_or(Some(Stop::Ended), |a| self.act_stops(o, &f, a));
-        let another = |a: &Act| begins.is_some() && a.delivery.begun != begins;
-        if a.as_ref().is_some_and(another) && matches!(stop, None | Some(Stop::Seats { .. })) {
-            stop = Some(Stop::Contradicts);
+        let another = |a: &Act| begins.is_some() && (a.delivery.begun_twice || a.delivery.begun != begins);
+        if a.as_ref().is_some_and(another) {
+            if !matches!(stop, Some(Stop::Ended | Stop::Displaced | Stop::GenerationOver)) {
+                stop = Some(Stop::Contradicts);
+            }
+            if result == ReportResult::Duplicate {
+                result = ReportResult::Contradicts;
+            }
         }
         Ok(ReportTold { result, stop })
     }
@@ -310,7 +339,9 @@ impl State {
         }
         m.said.check().map_err(|why| BridgeRefusal::Malformed { why })?;
         let a = self.act(o, &f, &m.said.action).filter(|a| a.draft.bot == m.said.bot && (a.out || a.delivery.is_begun()));
-        let past = a.as_ref().is_some_and(|a| a.began.contains(&m.pk.as_str())) && bot.past.contains(&m.pk);
+        let begins = matches!(m.said.step, Step::Begun { .. });
+        let had = |a: &Act| if begins { a.began.contains(m.pk.as_str()) } else { a.told.contains(m.pk.as_str()) };
+        let past = a.as_ref().is_some_and(had) && bot.past.contains(&m.pk);
         if !present && !past {
             return Err(if runs { BridgeRefusal::Machine } else { BridgeRefusal::NotYourBot });
         }
@@ -353,10 +384,11 @@ impl State {
     fn report_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act, said: &Report) -> Option<BridgeRefusal> {
         let before = |part: u32| a.missing().filter(|p| *p < part).map(|part| BridgeRefusal::PartBefore { part });
         match &said.step {
+            Step::Begun { .. } if said.at > f.now.saturating_add(AHEAD_MS / 1_000) => Some(BridgeRefusal::Ahead),
+            Step::Begun { .. } if a.until.is_some_and(|until| said.at >= until) => Some(BridgeRefusal::Stopped { stop: Stop::Ended }),
             // kept beside the first: nothing more is handed out
             Step::Begun { .. } if a.delivery.is_begun() => None,
-            Step::Begun { .. } if said.at > f.now.saturating_add(AHEAD_MS / 1_000) => Some(BridgeRefusal::Ahead),
-            Step::Begun { .. } => self.begun_refused(o, f, a, said.at).map(|stop| BridgeRefusal::Stopped { stop }),
+            Step::Begun { .. } => self.begun_refused(o, f, a).map(|stop| BridgeRefusal::Stopped { stop }),
             Step::Accepted { part, .. } | Step::Refused { part, .. } | Step::Uncertain { part, .. } => {
                 let Some(parts) = &a.delivery.parts else { return Some(BridgeRefusal::NotBegun) };
                 if usize::try_from(*part).map_or(true, |p| p >= parts.len()) {
@@ -376,12 +408,11 @@ impl State {
         }
     }
 
-    /// Why a `begun` from `at` never was one. What was begun in time counts,
+    /// Why a `begun` never was one. What was begun in time counts,
     /// whatever would stop it now: another door may have heard of it first.
-    fn begun_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act, at: u64) -> Option<Stop> {
+    fn begun_refused(&self, o: &Open<Bots>, f: &Facts, a: &Act) -> Option<Stop> {
         let d = a.draft;
-        let over = a.until.is_some_and(|until| at >= until) || a.delivery.state(u64::MAX, f.now).is_ended();
-        if over || self.outrun(o, f, &d.version, &d.customer) {
+        if a.delivery.state(u64::MAX, f.now).is_ended() || self.outrun(o, f, &d.version, &d.customer) {
             return Some(Stop::Ended);
         }
         // its own beginning would end one before it that has none yet

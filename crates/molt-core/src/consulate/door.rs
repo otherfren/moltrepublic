@@ -471,6 +471,8 @@ pub struct ActionRow {
     pub answers: Vec<String>,
     /// The same as [`ActionView::stop`].
     pub stop: Option<Stop>,
+    /// The same as [`ActionView::machine`].
+    pub machine: Option<String>,
 }
 
 /// The beginning of a delivery that counts.
@@ -502,8 +504,11 @@ pub struct ActionView {
     pub until: Option<u64>,
     /// Why nothing may be sent; `None`: begin, or send `next`.
     pub stop: Option<Stop>,
-    /// The first part without a result, of one begun; `None` where that part
-    /// is in doubt.
+    /// The key of the machine that runs the bot now: any other sends no part
+    /// and begins nothing.
+    pub machine: Option<String>,
+    /// The first part without a result, of one begun; `None` while a part is
+    /// in doubt.
     pub next: Option<u32>,
     /// The `begun` that counts.
     pub begun: Option<Begun>,

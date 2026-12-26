@@ -348,6 +348,9 @@ pub(crate) struct Meta {
     /// one. Without it, as in an older or a lost store, that starts now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key_since: Option<(String, u64)>,
+    /// What this seat named of each reply of a bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) choices: Option<super::bots::Choices>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

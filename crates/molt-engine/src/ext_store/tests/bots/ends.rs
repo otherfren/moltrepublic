@@ -103,7 +103,7 @@ fn a_beginning_brings_a_deleted_reply_back() {
     t.run(3);
     t.w.seats[2].up = false;
     let r = t.report(&d.version, T0, begun(1));
-    t.put("a", vec![r.clone()]).expect("kept");
+    t.put("a", vec![r]).expect("kept");
     t.run(4);
     t.w.seats[2].up = true;
     // c alone does not know: it hears nobody
@@ -114,7 +114,6 @@ fn a_beginning_brings_a_deleted_reply_back() {
         (0..3).for_each(|_| t.beat_with(deaf));
     }
     assert!(matches!(t.tomb("c", &d.version), Some(End::Reply { begun: false, .. })));
-    t.send("a", "c", &[r]);
     for _ in 0..4 {
         t.skip(901);
         t.run(20);

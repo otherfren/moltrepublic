@@ -17,6 +17,7 @@ mod door;
 mod files;
 mod ground;
 mod judge;
+mod named;
 mod place;
 mod release;
 mod sign;
@@ -38,6 +39,7 @@ pub(in crate::ext_store) use self::deliver::seats_stop;
 pub(crate) use self::desk::events_of;
 pub(crate) use self::door::{Door, OpenEvent};
 pub(crate) use self::ground::Ground;
+pub(crate) use self::named::Choices;
 pub(crate) use self::sign::On;
 use self::ground::Facts;
 use super::files::Attached;
@@ -219,10 +221,6 @@ pub(crate) struct Life {
     proofs: Vec<Proof>,
     /// Since when the chain vouches for nothing in it.
     pub(crate) aside: Option<u64>,
-    /// This seat has known a reply since it was decided, and has forgotten
-    /// nothing of it.
-    #[serde(default)]
-    knew: bool,
 }
 
 #[cfg(test)]
@@ -237,7 +235,6 @@ impl Life {
             decided: Some(u64::MAX),
             proofs: vec![proof(true), proof(false)],
             aside: Some(9_999_999_999),
-            knew: false,
         }
     }
 
@@ -361,6 +358,12 @@ impl Rules for Bots {
     /// A secret lets in contacts, a machine's words wait for its bot.
     const OPENS_OTHERS: bool = true;
     const COMPARES_FIRST: bool = true;
+
+    /// Its beginning may be known elsewhere.
+    fn may_return(end: &End) -> bool {
+        matches!(end, End::Reply { begun: false, .. })
+    }
+
     type Rec = BotRecord;
     type Life = Life;
     type End = End;
@@ -402,11 +405,20 @@ impl Rules for Bots {
 
     /// Who came back, or never went, is taken in again.
     fn swept(st: &State, o: &mut Open<Self>, now: u64) {
-        o.level = st.ext_is_level(o);
+        let is_level = st.ext_is_level(o);
+        let was = std::mem::replace(&mut o.level, is_level);
+        if o.level && !was {
+            o.unsure = o.sync.given_up();
+            // it may choose now
+            o.swept_at = 0;
+        }
+        let Open { unsure, sync, .. } = o;
+        unsure.retain(|id| sync.differs(id));
         st.bots_release_beat(o, now);
         if o.swept_at != now {
             return;
         }
+        st.bots_choices_beat(o, &st.bots_facts(0, Default::default(), now));
         let group = &st.chain.consulate.group;
         let lists = st.lists_named();
         let back = |t: &Tomb<End>| match t.kind {

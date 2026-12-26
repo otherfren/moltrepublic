@@ -318,6 +318,11 @@ impl State {
         self.seats_meet(now, 0)
     }
 
+    /// Whether `member` told its head lately.
+    pub(crate) fn shows_head(&self, member: &str, now: u64) -> bool {
+        self.chain.peer_on_branch.get(member).is_some_and(|(_, _, _, at)| now.abs_diff(*at) <= HEAD_FRESH_SECS)
+    }
+
     /// [`Self::consulate_serves`], the others at most `behind` blocks below
     /// this head: with 1, only their word on the newest block is missing.
     fn seats_meet(&self, now: u64, behind: u64) -> bool {
@@ -336,8 +341,7 @@ impl State {
         let me = self.member();
         let roster = self.roster();
         let here = |m: &String| {
-            let fresh = self.chain.peer_on_branch.get(m).is_some_and(|(_, _, _, at)| now.abs_diff(*at) <= HEAD_FRESH_SECS);
-            fresh && self.on_branch_height(m).is_some_and(|h| h <= head && head - h <= behind)
+            self.shows_head(m, now) && self.on_branch_height(m).is_some_and(|h| h <= head && head - h <= behind)
         };
         let with = roster.iter().filter(|m| **m != me && here(m)).count();
         with >= roster.len().saturating_sub(self.threshold()).max(1)

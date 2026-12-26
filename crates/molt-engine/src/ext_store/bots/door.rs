@@ -173,11 +173,11 @@ impl State {
         let (_, b) = f.g.bots.get(&c.bot)?;
         let of = |context: &str| context_id(&secret, &b.provider, &b.account, context);
         let contact = o.shelf.root(&hash_of(&customer_root(&c.customer))).and_then(|e| {
-            e.records().find_map(|h| if let BotRecord::Contact(c) = &h.rec { Some(of(&c.said.context.0)) } else { None })
+            self.bots_fitting(f, o, e).0.into_iter().find_map(|r| if let BotRecord::Contact(c) = r { Some(of(&c.said.context.0)) } else { None })
         });
         contact.or_else(|| {
             o.shelf.roots().filter(|(_, e)| e.group == c.customer || e.group == c.bot).find_map(|(_, e)| {
-                e.records().find_map(|h| match &h.rec {
+                self.bots_fitting(f, o, e).0.into_iter().find_map(|r| match r {
                     BotRecord::Event(x) if x.event.said.customer == c.customer => Some(x.event.said.context_id.clone()),
                     BotRecord::Redemption(r) if Some(&r.said.invite) == c.invite.as_ref() => {
                         Some(of(&r.said.context.0)).filter(|id| consulate::bridge::customer_id(&c.bot, id) == c.customer)
@@ -201,13 +201,13 @@ impl State {
         let same = held.iter().any(|r| r.said == m.said);
         let other = held.iter().any(|r| r.said != m.said);
         let known = held.iter().any(|r| r.said == m.said && r.pk == m.pk);
-        let state = self.bots_admission(o, &f, &m.said);
+        let (state, keeps) = self.bots_admission(o, &f, &m.said).map_or_else(|no| (Err(no), false), |(state, keeps)| (Ok(state), keeps));
         let reused = other && (!same || state == Ok(AdmissionState::Pending));
         if state == Ok(AdmissionState::Pending) {
             // a second content too: the members see both
             if known {
                 self.ext_keep_own::<Bots>(Vec::new()).map_err(|e| not_put(&e))?;
-            } else {
+            } else if keeps {
                 match self.ext_put::<Bots>(vec![BotRecord::Redemption(m)]) {
                     Ok(()) => drop(self.bots_door.took.insert(id)),
                     // older than its thirty days

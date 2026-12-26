@@ -249,7 +249,7 @@ fn a_restore_without_the_capability_is_refused() {
     let b = enabled();
     let mut a = seat("a", &b);
     a.recovery.tickets.insert("t".to_string(), "c".to_string());
-    let mut caps = vec![BLOCK_V2_CAP.to_string(), CONSULATE_CAP.to_string()];
+    let mut caps = vec![BLOCK_V2_CAP.to_string(), CONSULATE_CAP.to_string(), molt_core::ext_store::EXT_FILES_CAP.to_string()];
     recover_request(&mut a, &b, caps.clone());
     assert_eq!(a.session.notice, "recover-refused:c:c's device runs an older build");
     a.session.notice.clear();

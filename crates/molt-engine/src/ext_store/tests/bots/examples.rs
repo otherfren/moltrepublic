@@ -13,6 +13,7 @@ fn stop_of(v: &Value) -> Option<&str> {
 
 /// The rules for the state and the reason alone.
 fn possible_state(v: &Value, begun: bool) {
+    assert!(v.get("machine").is_some_and(|m| m.is_null() || m.is_string()), "always told: {v}");
     let (state, stop) = (v["state"].as_str().expect("a state"), stop_of(v));
     assert!(v["stop"].is_null() || stop.is_some(), "{v}");
     assert!(!ENDED.contains(&state) || stop == Some("ended"), "an end is told: {v}");
@@ -48,6 +49,7 @@ pub(super) fn possible(v: &Value) {
     let missing = (0..parts).find(|p| !results.contains_key(&p.to_string()));
     let doubt = results.values().any(|r| r["result"] == "uncertain");
     match v["next"].as_u64() {
+        Some(_) if doubt => panic!("nothing is next: {v}"),
         Some(next) => assert_eq!(missing, usize::try_from(next).ok(), "the first without a result: {v}"),
         None => {
             assert!(missing.is_none() || doubt || v["contradicted"] == true, "{v}");

@@ -80,6 +80,7 @@ fn view() -> ActionView {
         state: DeliveryState::Waiting,
         until: Some(1_798_300_000),
         stop: None,
+        machine: Some(signed(message()).pk),
         next: None,
         begun: None,
         parts: None,
@@ -100,9 +101,12 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
     let refused = (1, PartResult::Refused { reason: t("too long") });
     let stopped = |v: ActionView, stop| ActionView { stop: Some(stop), text: None, ..v };
     let one = ActionView { next: Some(1), results: [took.clone()].into(), ..begun.clone() };
+    let open = ActionView { state: D::Uncertain, next: None, results: [(0, doubt.1.clone())].into(), ..begun.clone() };
     let unsure = ActionView { state: D::Uncertain, next: None, results: [took.clone(), doubt].into(), ..begun.clone() };
     let done = ActionView { state: D::Done, next: None, results: [took, refused].into(), ..begun.clone() };
     let twice = ActionView { state: D::Uncertain, next: None, contradicted: true, ..begun.clone() };
+    let early = ActionView { state: D::Begun, results: one.results.clone(), ..view() };
+    let taken_over = ActionView { machine: Some("99".repeat(32)), ..unsure.clone() };
     let all = vec![
         ("not begun", view()),
         ("begun, and one of two seats has it: ask again, send nothing", stopped(begun.clone(), Stop::Seats { have: 1, need: 2 })),
@@ -111,8 +115,11 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
         ("one part has its result", one.clone()),
         ("held between two parts", stopped(one.clone(), Stop::Held { until: 1_798_250_000 })),
         ("a part in doubt, also one an earlier machine may have sent", stopped(unsure, Stop::Uncertain)),
+        ("a part in doubt, and the one after it has to wait", stopped(open, Stop::Uncertain)),
         ("two different `begun`, and the seats name neither", stopped(twice, Stop::Contradicts)),
         ("displaced after it began", ActionView { until: None, ..stopped(one, Stop::Displaced) }),
+        ("a result is here and its `begun` is on its way", stopped(early, Stop::Seats { have: 0, need: 2 })),
+        ("another machine runs the bot now: this one sends nothing more", stopped(taken_over, Stop::Uncertain)),
         ("done", stopped(done, Stop::Ended)),
         ("an earlier reply first", stopped(view(), Stop::Earlier)),
         ("the bot or the Consulate rests", stopped(view(), Stop::Paused)),
@@ -126,7 +133,7 @@ fn views() -> Vec<(&'static str, BridgeAnswer)> {
 fn calls() -> Vec<Value> {
     use AdmissionState as A;
     use EventResult as E;
-    let row = |n: u8, state, stop| ActionRow { action: hex::encode([n; 32]), customer: message().customer, answers: vec![message().provider_event], state, stop };
+    let row = |n: u8, state, stop| ActionRow { action: hex::encode([n; 32]), customer: message().customer, answers: vec![message().provider_event], state, stop, machine: Some(signed(message()).pk) };
     let events = [
         E::Stored,
         E::Duplicate,
@@ -286,7 +293,8 @@ fn made() -> Value {
             "A GET of an action and a receipt count under `checks_per_min`, every other call under `polls_per_min`, both by the key.",
             "A file of an event is brought before it: POST /v1/files with the bytes as the body and Content-Length, answered 201 {\"sha256\", \"size\"}; it waits an hour for its event. Else the event reads `file_missing`.",
             "GET /v1/bridge/actions/{id}/files/{sha256} answers the bytes, while the action has no `stop`; else a body from here: not_found, stopped, not_synced. Fetch them before `begun`.",
-            "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file."
+            "Both count under a budget of their own, as many a minute as `polls_per_min`; the connection ends after a file.",
+            "`machine` in an action is the key of the machine that runs the bot at that moment, null where it has none. A bridge with another key sends no part and begins nothing."
         ],
         "protocol": BRIDGE_PROTOCOL,
         "republic_id": RID,

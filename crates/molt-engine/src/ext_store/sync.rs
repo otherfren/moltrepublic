@@ -89,6 +89,9 @@ pub(crate) enum Mine {
     Digest(RowDigest),
     /// Nothing.
     None,
+    /// Deleted, and back once a peer has what this seat missed: it is asked
+    /// for, and holds nothing up.
+    Gone,
     /// Deleted or refused for good; never for want of room.
     Settled,
 }
@@ -348,7 +351,7 @@ impl Sync {
             }
         }
         self.peers = peers;
-        self.peers.values().filter(|p| p.diff.values().all(|row| row.vain || row.late)).count()
+        self.peers.values().filter(|p| p.diff.values().all(|row| row.vain || row.late || row.mine == Mine::Gone)).count()
     }
 
     /// Of `heard`: how many listed nothing that may still come, and how many
@@ -356,7 +359,7 @@ impl Sync {
     pub(crate) fn compared<'a>(&self, heard: impl Iterator<Item = &'a String>, full: impl Fn(&Hash, &str) -> bool) -> (usize, usize) {
         let (mut done, mut short) = (0, 0);
         for (from, p) in heard.filter_map(|m| Some((m, self.peers.get(m)?))) {
-            let mut open = p.diff.iter().filter(|(_, r)| !r.spent).peekable();
+            let mut open = p.diff.iter().filter(|(_, r)| !r.spent && r.mine != Mine::Gone).peekable();
             if open.peek().is_none() {
                 done += 1;
             } else if open.all(|(id, r)| r.short || full(id, from)) {
@@ -364,6 +367,16 @@ impl Sync {
             }
         }
         (done, short)
+    }
+
+    /// The roots a peer listed that were asked for in vain.
+    pub(crate) fn given_up(&self) -> BTreeSet<Hash> {
+        self.peers.values().flat_map(|p| p.diff.iter().filter(|(_, r)| r.spent).map(|(id, _)| *id)).collect()
+    }
+
+    /// Whether a peer's last listing has `id` in another state than here.
+    pub(crate) fn differs(&self, id: &Hash) -> bool {
+        self.peers.values().any(|p| p.diff.contains_key(id))
     }
 
     /// The roots `from` listed that are not here; `None`: it listed nothing

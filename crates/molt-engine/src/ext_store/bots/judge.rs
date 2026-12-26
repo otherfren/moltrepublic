@@ -3,14 +3,14 @@
 //! What the records of a root and the chain mean together: whether it is
 //! closed, and when it goes.
 
-use molt_core::ext_store::bots::{vouched, BotRecord, REDEMPTION_SECS};
+use molt_core::ext_store::bots::{BotRecord, REDEMPTION_SECS};
 use molt_core::ext_store::{Closed, ClosedKind, Mark};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 
 use super::super::consulate::{CARDLESS_SECS, LATE_SECS};
 use super::ground::Facts;
-use super::{delivery_of, hash_of, intakes, is_off, kind_of, marks, reports, whose, Bots, End, Kind, Life, Proof};
+use super::{delivery_of, hash_of, intakes, is_off, kind_of, marks, whose, Bots, End, Kind, Life, Proof};
 use crate::ext_store::shelf::{Slot, StoreRecord, Tomb};
 use crate::ext_store::Open;
 use crate::State;
@@ -187,8 +187,6 @@ impl State {
                 begun = delivery_of(&recs, &f.seats).is_begun();
                 let why = self.reply_why(o, f, &recs, &name, &life, &life.proofs);
                 life.decided = self.standing_proof(f, &recs, &name, &life.proofs, false).map(|p| p.pid);
-                let height = life.decided.and_then(|pid| self.bots_height(f, pid));
-                life.knew |= o.shelf.meta.synced && height.is_some_and(|h| h > o.shelf.meta.settle_above);
                 self.settle(&mut life, why, f, &recs);
                 let at = |c: Closed| why.is_some_and(|w| w.cardless) || f.now >= c.at.saturating_add(f.retention);
                 (life.closed.is_some_and(at), End::Reply { kind: life.closed.map_or(ClosedKind::Dropped, |c| c.kind), begun })
@@ -226,6 +224,9 @@ impl State {
         }
         never.iter().for_each(|slot| o.shelf.take_out(id, slot));
         o.shelf.set_inert(id, |r, _| !counts.contains(&r.slot()));
+        if kind == Kind::Reply {
+            self.bots_choose(o, f, id);
+        }
         if matches!(kind, Kind::Event | Kind::Reply) {
             self.bots_mark(o, f, id);
         }
@@ -278,8 +279,7 @@ impl State {
         let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
         let old = marks(&recs).find(|m| m.by == f.me);
         let named = old.map(|m| m.released.clone()).unwrap_or_default();
-        // set back to an older state it hears first what it had named
-        let names = if o.level { vouched(&named, &reports(&self.bots_fitting(f, o, e).0).collect::<Vec<_>>(), e.life.knew) } else { named.clone() };
+        let names = o.shelf.meta.choices.as_ref().map_or_else(|| named.clone(), |c| c.list(&hex::encode(id)));
         let more = names != named;
         let mut mark = Mark {
             request: hex::encode(id),

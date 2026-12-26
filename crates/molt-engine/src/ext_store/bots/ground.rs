@@ -279,7 +279,7 @@ impl State {
         out
     }
 
-    fn bots_applied(&self, f: &Facts, pid: u64) -> AppliedAt {
+    pub(super) fn bots_applied(&self, f: &Facts, pid: u64) -> AppliedAt {
         *f.at.borrow_mut().entry(pid).or_insert_with(|| self.applied_at(pid))
     }
 

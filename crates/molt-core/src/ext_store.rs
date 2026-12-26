@@ -309,7 +309,7 @@ pub struct Mark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closed>,
     /// The versions it released; on a bot's reply the reports it vouches for,
-    /// see [`bots::vouched`].
+    /// see [`bots::place_of`].
     pub released: Vec<String>,
     /// The seat's signature.
     pub sig: String,

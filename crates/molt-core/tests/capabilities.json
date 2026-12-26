@@ -56,6 +56,13 @@
       "reads": {"protection": "on", "checker": "working", "consulate": "paused"}
     },
     {
+      "name": "a republic with bots",
+      "from_this_version": true,
+      "status": 200,
+      "body": {"schema_version": 1, "scope": "local_node", "consulate": "active", "text_precheck": {"supported": true, "configured": false, "withholding_enforced": true, "last_observed_run": "unknown"}, "bridge_protocols": ["molt-bridge-v1"], "files": {"accepted": true, "max_bytes": 5000000, "max_files": 8}},
+      "reads": {"protection": "on", "checker": "not_set_up", "consulate": "active"}
+    },
+    {
       "name": "files taken",
       "from_this_version": true,
       "status": 200,
