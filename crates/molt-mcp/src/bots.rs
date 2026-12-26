@@ -4,7 +4,11 @@
 //! (`docs/17_bots_and_customers.md`). All on the seat key.
 
 use molt_core::consulate::bots::{BotState, CustomerLimits, CustomerState, Machine};
+use molt_core::consulate::bridge::TEXT_MAX;
 use molt_core::consulate::desk::Answers;
+use molt_core::consulate::door::REPLY_WAIT_MAX;
+use molt_core::consulate::{BYTES_MAX, BYTES_MIN};
+use molt_core::ext_store::CONTENT_MAX;
 use molt_core::Command;
 use serde_json::{from_value, json, Value};
 
@@ -33,7 +37,7 @@ fn limits(what: &str) -> Value {
         "description": what,
         "properties": {
             "open": n("open messages, 1..=100"),
-            "bytes": n("bytes per message, 1024..=65536"),
+            "bytes": n(&format!("bytes per message with its files, {BYTES_MIN}..={BYTES_MAX}; its text is at most {TEXT_MAX}")),
             "per_min": n("new messages per 60 s, 1..=1000"),
             "per_hour": n("new messages per 60 min, 1..=1000")
         }
@@ -237,8 +241,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                             "required": ["event"]
                         }
                     },
-                    "text": { "type": "string", "description": "what the customer reads" },
-                    "valid_secs": { "type": "integer", "description": "how long it may wait to be sent, at most 2592000, default 604800" }
+                    "text": { "type": "string", "description": format!("what the customer reads, at most {CONTENT_MAX} bytes") },
+                    "valid_secs": { "type": "integer", "description": format!("how long it may wait to be sent, 1..={REPLY_WAIT_MAX}, default 604800") }
                 },
                 "required": ["customer", "text"]
             }),
@@ -292,6 +296,15 @@ mod tests {
         };
         assert_eq!(closes, [Answers { event: "c".into(), digest: None }]);
         assert!(of("consulate_hold", json!({ "customer": "a" })).is_err());
+    }
+
+    /// An agent reads the bounds here: they are those of the vote.
+    #[test]
+    fn a_customers_limits_are_told_as_they_are() {
+        let told = limits("")["properties"]["bytes"]["description"].as_str().expect("told").to_string();
+        for n in [BYTES_MIN.to_string(), BYTES_MAX.to_string(), TEXT_MAX.to_string()] {
+            assert!(told.contains(&n), "{n}: {told}");
+        }
     }
 
     /// Neither a code, a reply nor what a customer wrote reaches the MCP log.

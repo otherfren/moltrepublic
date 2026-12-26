@@ -196,6 +196,21 @@ fn a_customer_is_answered() {
     assert_eq!(t.customer(Caller::Seat, 1).replies[0].state, DeliveryState::Done);
 }
 
+/// How long a reply may wait is asked before anything is written.
+#[test]
+fn a_reply_waits_no_longer_than_seats_sign() {
+    let (mut t, _) = Town::served();
+    let ask = |secs| Command::ConsulateReply { customer: person(1), closes: vec![], text: "x".into(), valid_secs: Some(secs) };
+    let most = u32::try_from(molt_core::consulate::door::REPLY_WAIT_MAX).expect("fits");
+    let before = t.open("a").shelf.roots().count();
+    for secs in [0, most + 1, u32::MAX] {
+        let why = no(&t.ask("a", Caller::Seat, ask(secs)));
+        assert!(matches!(&why, Why::Malformed(m) if m.starts_with("valid_secs")), "{why:?}");
+    }
+    assert_eq!(t.open("a").shelf.roots().count(), before);
+    t.voted(ask(most));
+}
+
 /// While the check is on, no key reads what a customer wrote, calls themselves
 /// or was answered; the window does.
 #[test]

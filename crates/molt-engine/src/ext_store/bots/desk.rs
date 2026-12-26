@@ -132,8 +132,27 @@ impl State {
         r.version = r.derived_version(&rid);
         r.sig = identity_sign(self.desk()?, &r.signed_bytes(&rid));
         let vote = ReplyVote { customer: r.customer.clone(), gen: r.gen, version: r.version.clone(), closes, until, after };
-        self.ext_put::<Bots>(vec![BotRecord::Reply(r)]).map_err(not_kept)?;
-        self.propose_consulate(&ConsulateOp::Reply(vote))
+        let why = Self::bots_until_blocker(&f, &vote);
+        let id = hash_of(&vote.version);
+        let op = ConsulateOp::Reply(vote);
+        if let Some(why) = why.map_or_else(|| self.consulate_voids(&op), |why| Ok(Some(why)))? {
+            return Err(refused(why));
+        }
+        let put = self.bots_put_draft(r, &op);
+        if put.is_err() {
+            self.with_ext::<Bots, _>(|_, o| o.shelf.discard(&id));
+        }
+        put
+    }
+
+    /// Nobody hears of a draft this seat itself would not sign.
+    fn bots_put_draft(&mut self, r: ReplyText, op: &ConsulateOp) -> Result<Reply, MoltError> {
+        let names = self.ext_take_own::<Bots>(vec![BotRecord::Reply(r)]).map_err(not_kept)?;
+        if let Some(why) = self.consulate_blocks(op)? {
+            return Err(refused(why));
+        }
+        self.ext_keep_own::<Bots>(names).map_err(not_kept)?;
+        self.propose_consulate(op)
     }
 
     /// Gives the members the list `file` a bridge exported, so that they can

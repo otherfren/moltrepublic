@@ -447,12 +447,14 @@ impl State {
             sig: String::new(),
         };
         c.sig = identity_sign(self.sealing_key()?, &c.signed_bytes(&rid));
-        self.ext_put_local(vec![ExtRecord::Content(c)]).map_err(refused)?;
         let vote = VersionVote { request, key, version };
-        self.propose_consulate(&match role {
+        let op = match role {
             Role::Answer => ConsulateOp::Answer(vote),
             Role::Approach => ConsulateOp::Approach(vote),
-        })
+        };
+        self.consulate_voids(&op)?.map_or(Ok(()), |why| Err(refused(why)))?;
+        self.ext_put_local(vec![ExtRecord::Content(c)]).map_err(refused)?;
+        self.propose_consulate(&op)
     }
 
     /// [`molt_core::Command::ConsulateDiscard`], of a customer's message too.
@@ -497,7 +499,9 @@ impl State {
             sig: String::new(),
         };
         m.sig = identity_sign(self.sealing_key()?, &m.signed_bytes(&rid));
+        let op = ConsulateOp::Message(Send { id, key });
+        self.consulate_voids(&op)?.map_or(Ok(()), |why| Err(refused(why)))?;
         self.ext_put_local(vec![ExtRecord::Message(m)]).map_err(refused)?;
-        self.propose_consulate(&ConsulateOp::Message(Send { id, key }))
+        self.propose_consulate(&op)
     }
 }

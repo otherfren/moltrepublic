@@ -10,7 +10,7 @@ use molt_core::consulate::KeyLimits;
 use molt_core::{Command, GroupConfig, ProposalState, Reply, SessionSettings, SessionView, Surface};
 use molt_engine::WalletHandle;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 pub async fn session(w: &WalletHandle) -> Box<SessionView> {
@@ -82,6 +82,30 @@ pub async fn approve(w: &WalletHandle, op: &str) {
         w.execute(Command::Approve { proposal: card.id, note: None }).await.is_ok()
     })
     .await;
+}
+
+/// One call on a pipe, which carries no key and is the seat.
+pub async fn piped(a: &WalletHandle, tool: &str, args: Value) -> Value {
+    let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
+    let (read, write) = tokio::io::split(theirs);
+    let served = tokio::spawn(molt_mcp::serve_pipe(a.clone(), BufReader::new(read), write));
+    let mut ours = BufReader::new(ours);
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+    ours.write_all(format!("{msg}\n").as_bytes()).await.expect("write");
+    let mut out = String::new();
+    ours.read_line(&mut out).await.expect("read");
+    served.abort();
+    serde_json::from_str(&out).expect("json")
+}
+
+/// What the tool answered this seat's agent.
+pub async fn tool(w: &WalletHandle, name: &str, args: Value) -> Result<Value, String> {
+    let told = piped(w, name, args).await;
+    let text = told["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no answer: {told}")).to_string();
+    if told["result"]["isError"] != false {
+        return Err(text);
+    }
+    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
 /// Opens the listener of `w`; its port.

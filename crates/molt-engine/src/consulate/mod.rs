@@ -55,6 +55,16 @@ impl crate::State {
         self.propose_payload(Surface::Consulate, payload(op)?)
     }
 
+    /// Why the chain as it stands would make `op` void.
+    pub(crate) fn consulate_voids(&self, op: &ConsulateOp) -> Result<Option<ConsulateRefusal>, MoltError> {
+        Ok(self.consulate_refusal(&payload(op)?))
+    }
+
+    /// Why this seat would not sign `op`, going by its store.
+    pub(crate) fn consulate_blocks(&self, op: &ConsulateOp) -> Result<Option<ConsulateRefusal>, MoltError> {
+        Ok(self.ext_sign_blocker(&payload(op)?))
+    }
+
     fn require_consulate(&self) -> Result<(), MoltError> {
         if self.consulate_enabled() {
             return Ok(());

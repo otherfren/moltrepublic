@@ -581,7 +581,8 @@ impl State {
         };
         match shelf {
             Ok(shelf) => {
-                let files = FileBook::new(active.handle.ext_blobs(B::BOOK));
+                let blobs = active.handle.ext_blobs(B::BOOK);
+                let files = if B::BOOK == Book::Bots { FileBook::sharing(blobs) } else { FileBook::new(blobs) };
                 let open = Open { files: Some(files), ..Open::new(&rid, shelf) };
                 B::runtime_mut(self).open = Some(Box::new(open));
             }

@@ -269,13 +269,19 @@ impl State {
             let result = if stuck.contains(&customer) {
                 EventResult::AfterEarlier
             } else {
-                match self.bridge_event(e.clone(), &mut names)? {
+                let named = e.clone();
+                let told = match self.bridge_event(e.clone(), &mut names)? {
                     EventResult::FileMissing => match self.bridge_takes_files(key, &e)? {
                         None => self.bridge_event(e, &mut names)?,
                         Some(no) => no,
                     },
                     told => told,
+                };
+                if matches!(told, EventResult::Stored | EventResult::Duplicate | EventResult::Conflict) {
+                    // the machine had them already: the key's claim goes all the same
+                    self.bridge_takes_files(key, &named)?;
                 }
+                told
             };
             if result.holds_later() {
                 stuck.insert(customer);

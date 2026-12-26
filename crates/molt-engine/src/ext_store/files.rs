@@ -245,7 +245,11 @@ type Checked = Vec<Option<bool>>;
 /// The files of one store.
 pub(crate) struct FileBook {
     pub(crate) blobs: ExtBlobs,
+    /// Groups that name the same bytes share one file on the disk; each pays.
+    shared: bool,
     files: BTreeMap<FileId, One>,
+    /// Who shares a file, by its name.
+    by_name: BTreeMap<String, BTreeSet<FileId>>,
     recs: BTreeMap<Hash, Rec>,
     by_root: BTreeMap<Hash, BTreeSet<Hash>>,
     uploads: BTreeMap<u64, Upload>,
@@ -261,6 +265,8 @@ pub(crate) struct FileBook {
     orphans: Vec<String>,
     /// Series nobody is to have any more.
     ended: Vec<MessageId>,
+    /// Roots whose files another group's file completed.
+    completed: BTreeSet<Hash>,
     /// Room was given back, or there is more of it.
     retry: bool,
     room: Room,
@@ -284,7 +290,9 @@ impl FileBook {
     pub(crate) fn new(blobs: ExtBlobs) -> Self {
         Self {
             blobs,
+            shared: false,
             files: BTreeMap::new(),
+            by_name: BTreeMap::new(),
             recs: BTreeMap::new(),
             by_root: BTreeMap::new(),
             uploads: BTreeMap::new(),
@@ -296,11 +304,63 @@ impl FileBook {
             checking: None,
             orphans: Vec::new(),
             ended: Vec::new(),
+            completed: BTreeSet::new(),
             retry: false,
             room: Room::default(),
             series: BTreeMap::new(),
             carry: Carry::default(),
         }
+    }
+
+    /// The same, where one file on the disk serves every group that names it.
+    pub(super) fn sharing(blobs: ExtBlobs) -> Self {
+        Self { shared: true, ..Self::new(blobs) }
+    }
+
+    fn scope(&self, id: &FileId) -> String {
+        FileId::scope(if self.shared { "" } else { &id.group }, id.ours)
+    }
+
+    fn name(&self, id: &FileId) -> String {
+        if self.shared { self.blobs.name(&self.scope(id), &id.sha256, id.size) } else { id.name(&self.blobs) }
+    }
+
+    /// `id` and whoever shares its file.
+    fn sharers(&self, id: &FileId) -> Vec<FileId> {
+        self.by_name.get(&self.name(id)).into_iter().flatten().cloned().collect()
+    }
+
+    /// Adds an entry for `id` where there is none.
+    fn enter(&mut self, id: &FileId) {
+        if !self.files.contains_key(id) {
+            let one = self.one(id);
+            self.leaving.stays(&one.name);
+            self.by_name.entry(one.name.clone()).or_default().insert(id.clone());
+            self.files.insert(id.clone(), one);
+        }
+    }
+
+    /// Its file's name, where nobody else shares it.
+    fn leave(&mut self, id: &FileId) -> Option<String> {
+        let name = self.files.remove(id)?.name;
+        let ids = self.by_name.get_mut(&name)?;
+        ids.remove(id);
+        ids.is_empty().then(|| self.by_name.remove(&name)).map(|_| name)
+    }
+
+    /// The file of `id` was just written: it is here for all who share it.
+    /// The roots of those who missed it.
+    fn came(&mut self, id: &FileId, now: u64) -> BTreeSet<Hash> {
+        let mut roots = BTreeSet::new();
+        for id in self.sharers(id) {
+            let Some(f) = self.files.get_mut(&id) else { continue };
+            let missed = !f.whole;
+            f.came(now);
+            if missed {
+                roots.extend(self.roots_of(&id));
+            }
+        }
+        roots
     }
 
     /// Whether every file of `a` is whole here.
@@ -407,7 +467,7 @@ impl FileBook {
         }
         let provisional = up.provisional;
         let id = FileId { group: up.group.clone(), ours: up.ours, sha256: blob.sha256.clone(), size: blob.size };
-        let scope = FileId::scope(&id.group, id.ours);
+        let scope = self.scope(&id);
         if self.is_here(&id) {
             self.uploads.remove(&ticket);
             self.retry = true;
@@ -418,7 +478,7 @@ impl FileBook {
             self.give_up(ticket, now)?;
             return Err(NotPut::Full("files"));
         }
-        self.leaving.stays(&id.name(&self.blobs));
+        self.leaving.stays(&self.name(&id));
         let up = self.under_way(ticket, now)?;
         (up.settles, up.provisional) = (Some(id), false);
         Ok(Placed::At(scope))
@@ -429,45 +489,54 @@ impl FileBook {
         let id = self.under_way(ticket, now)?.settles.clone().ok_or(NotPut::Refused("no file"))?;
         self.uploads.remove(&ticket);
         self.retry = true;
-        if !self.files.contains_key(&id) {
-            self.files.insert(id.clone(), One::new(id.name(&self.blobs), false));
-        }
-        if let Some(f) = self.files.get_mut(&id) {
-            f.came(now);
-        }
+        self.enter(&id);
+        let roots = self.came(&id, now);
+        self.completed.extend(roots);
         self.stage(&id, now);
         Ok(id)
     }
 
-    /// Gives group `to` the file that was brought for `from`, as a record of
-    /// `to` names it. `more`: another group may ask for it still. Nothing
-    /// happens where it is here already or never came.
+    /// Gives group `to` a claim on the file that was brought for `from`, as a
+    /// record of `to` names it. `from` lets go of it unless another group may
+    /// ask for it (`more`).
     fn hand_over(&mut self, from: &str, to: &str, file: &ExtFile, more: bool, room: Room, now: u64) -> Result<(), NotPut> {
         let (old, new) = (FileId::new(from, false, file), FileId::new(to, false, file));
-        if self.is_here(&new) || !self.files.get(&old).is_some_and(|f| f.whole && f.staged.is_some_and(|until| now < until)) {
+        if !self.shared || !self.files.get(&old).is_some_and(|f| f.whole && f.staged.is_some_and(|until| now < until)) {
             return Ok(());
         }
         let goes = !more && self.files.get(&old).is_some_and(|f| f.recs.is_empty());
-        let (all, by) = self.taken();
-        let own = by.get(&(false, to)).copied().unwrap_or_default();
-        // its room goes along
-        let all = if goes { all.saturating_sub(old.cost()) } else { all };
-        if !room.takes(all.saturating_add(new.cost()), own.saturating_add(new.cost())) {
-            return Err(NotPut::Full("files"));
+        if !self.files.get(&new).is_some_and(|f| self.is_paid(f)) {
+            let (all, by) = self.taken();
+            let own = by.get(&(false, to)).copied().unwrap_or_default();
+            // its room goes along
+            let all = if goes { all.saturating_sub(old.cost()) } else { all };
+            if !room.takes(all.saturating_add(new.cost()), own.saturating_add(new.cost())) {
+                return Err(NotPut::Full("files"));
+            }
         }
-        let name = new.name(&self.blobs);
-        self.leaving.stays(&name);
-        if let Err(e) = self.blobs.name_too(&old.name(&self.blobs), &name) {
-            tracing::warn!(error = %e, "store_file=not_handed_over");
-            return Err(NotPut::Disk);
-        }
+        self.enter(&new);
         if let Some(f) = self.files.get_mut(&old).filter(|_| goes) {
             f.staged = Some(now);
         }
-        self.files.entry(new.clone()).or_insert_with(|| One::new(name, false)).came(now);
         self.retry = true;
         self.stage(&new, now);
         Ok(())
+    }
+
+    /// An entry for `id`, as whoever shares its file has it.
+    fn one(&self, id: &FileId) -> One {
+        let name = self.name(id);
+        let sharers = self.sharers(id);
+        match sharers.first().and_then(|x| self.files.get(x)) {
+            Some(f) => {
+                let handed = sharers.iter().any(|x| self.files.get(x).is_some_and(|f| f.handed));
+                One { held: f.held, fresh: f.fresh, checked: f.checked, handed, ..One::new(name, f.whole) }
+            }
+            None => {
+                let whole = self.was_found(&name, id);
+                One::new(name, whole)
+            }
+        }
     }
 
     fn is_here(&self, id: &FileId) -> bool {
@@ -476,9 +545,10 @@ impl FileBook {
 
     /// It waits for a record of its group, whatever others name it.
     fn stage(&mut self, id: &FileId, now: u64) {
+        let named = self.sharers(id).iter().any(|x| self.files.get(x).is_some_and(|f| !f.recs.is_empty()));
         if let Some(f) = self.files.get_mut(id) {
             f.staged = Some(now.saturating_add(STAGED_SECS));
-            f.handed &= !f.recs.is_empty();
+            f.handed &= named;
         }
     }
 
@@ -489,8 +559,8 @@ impl FileBook {
 
     /// The names of the files that are known here.
     fn names(&self) -> BTreeSet<String> {
-        let settle = self.uploads.values().filter_map(|u| u.settles.as_ref()).map(|id| id.name(&self.blobs));
-        self.files.values().map(|f| f.name.clone()).chain(settle).collect()
+        let settle = self.uploads.values().filter_map(|u| u.settles.as_ref()).map(|id| self.name(id));
+        self.by_name.keys().cloned().chain(settle).collect()
     }
 
     /// Ends the uploads whose time is over; one is counted until its writer
@@ -511,13 +581,16 @@ impl FileBook {
         });
         self.retry |= self.uploads.len() != before;
         left.retain(|id| !self.files.contains_key(id) && !self.settles(id));
-        self.unlink(left.iter().map(|id| id.name(&self.blobs)).collect());
+        self.unlink(left.iter().map(|id| self.name(id)).collect());
     }
 
-    fn unlink(&mut self, names: Vec<String>) {
+    /// Removes these files but those still in use.
+    fn unlink(&mut self, mut names: Vec<String>) {
         if names.is_empty() {
             return;
         }
+        let settle: BTreeSet<String> = self.uploads.values().filter_map(|u| u.settles.as_ref()).map(|id| self.name(id)).collect();
+        names.retain(|n| !self.by_name.contains_key(n) && !settle.contains(n));
         for name in &names {
             self.found.remove(name);
         }
@@ -557,12 +630,7 @@ impl FileBook {
                 continue;
             }
             for id in &named.files {
-                if !self.files.contains_key(id) {
-                    let name = id.name(&self.blobs);
-                    self.leaving.stays(&name);
-                    let whole = self.was_found(&name, id);
-                    self.files.insert(id.clone(), One::new(name, whole));
-                }
+                self.enter(id);
                 if let Some(f) = self.files.get_mut(id) {
                     f.recs.insert(*rec);
                 }
@@ -619,8 +687,8 @@ impl FileBook {
         }
         let over = self.files.iter().filter(|(id, f)| f.recs.is_empty() && f.staged.is_none() && !self.settles(id));
         let over: Vec<FileId> = over.map(|(id, _)| id.clone()).collect();
-        let over: Vec<String> = over.iter().filter_map(|id| self.files.remove(id)).map(|f| f.name).collect();
         self.retry |= !over.is_empty();
+        let over: Vec<String> = over.iter().filter_map(|id| self.leave(id)).collect();
         self.unlink(over);
     }
 
@@ -674,8 +742,10 @@ impl FileBook {
 
     /// The file is not here after all; it is to be fetched again.
     fn miss(&mut self, id: &FileId) {
-        if let Some(f) = self.files.get_mut(id) {
-            (f.whole, f.held, f.checked) = (false, 0, None);
+        for id in self.sharers(id) {
+            if let Some(f) = self.files.get_mut(&id) {
+                (f.whole, f.held, f.checked) = (false, 0, None);
+            }
         }
         // what was paid because it was here
         self.retry = true;
@@ -729,7 +799,7 @@ impl FileBook {
         for (id, right) in ids.into_iter().zip(right) {
             if right == Some(false) && self.files.get(&id).is_some_and(|f| f.whole) {
                 self.miss(&id);
-                hurt.extend(self.roots_of(&id));
+                hurt.extend(self.sharers(&id).iter().flat_map(|id| self.roots_of(id)));
             } else if let Some(f) = self.files.get_mut(&id) {
                 f.checked = Some(now);
             }
@@ -749,34 +819,40 @@ impl FileBook {
             return;
         }
         let some = self.orphans.split_off(self.orphans.len().saturating_sub(SWEEP_FILES));
-        let known = self.names();
-        self.unlink(some.into_iter().filter(|n| !known.contains(n)).collect());
+        self.unlink(some);
     }
 
     /// So many pieces of the file `name` are here. The roots it completes when
     /// it is `whole`.
     pub(crate) fn landed(&mut self, id: &FileId, held: u32, whole: bool, now: u64) -> BTreeSet<Hash> {
-        let Some(f) = self.files.get_mut(id) else { return BTreeSet::new() };
-        f.held = held;
-        if !whole || f.whole {
-            return BTreeSet::new();
+        for id in self.sharers(id) {
+            if let Some(f) = self.files.get_mut(&id) {
+                f.held = held;
+            }
         }
-        f.came(now);
-        self.roots_of(id)
+        if whole && self.files.get(id).is_some_and(|f| !f.whole) { self.came(id, now) } else { BTreeSet::new() }
     }
 
     /// The files of `rec` that are to go out from here: each once, whatever
     /// records name it. Who misses one asks.
     pub(super) fn hand_out(&mut self, rec: &Hash) -> Vec<Wanted> {
         let files = self.of_record(rec);
-        let first = |w: &Wanted| self.files.get_mut(&w.id).is_some_and(|f| f.whole && !std::mem::replace(&mut f.handed, true));
-        files.into_iter().filter(first).collect()
+        let mut first = |w: &Wanted| {
+            let new = self.files.get(&w.id).is_some_and(|f| f.whole && !f.handed);
+            if new {
+                self.is_theirs(&w.id);
+            }
+            new
+        };
+        files.into_iter().filter(|w| first(w)).collect()
     }
 
     /// The other seats have `id` themselves.
     pub(super) fn is_theirs(&mut self, id: &FileId) {
-        if let Some(f) = self.files.get_mut(id) {
-            f.handed = true;
+        for id in self.sharers(id) {
+            if let Some(f) = self.files.get_mut(&id) {
+                f.handed = true;
+            }
         }
     }
 
@@ -787,7 +863,7 @@ impl FileBook {
         recs.sort_by_key(|(h, r)| (r.since, **h));
         let mut seen = BTreeSet::new();
         let files = recs.into_iter().flat_map(|(h, _)| self.of_record(h));
-        files.filter(|w| self.files.get(&w.id).is_some_and(|f| !f.whole) && seen.insert(w.id.clone())).collect()
+        files.filter(|w| self.files.get(&w.id).is_some_and(|f| !f.whole) && seen.insert(w.name.clone())).collect()
     }
 
     /// The files of record `rec`.
@@ -941,6 +1017,7 @@ impl State {
             book.find_orphans();
         }
         book.sweep();
+        o.touched.append(&mut book.completed);
         book.check(clock);
         o.touched.extend(book.checked(clock));
         if first {
@@ -1009,7 +1086,7 @@ impl State {
     /// [`FileBook::hand_over`].
     ///
     /// # Errors
-    /// `to` has no room for it, or the disk fails.
+    /// `to` has no room for it.
     pub(crate) fn ext_file_hand_over<B: Rules>(&mut self, from: &str, to: &str, file: &ExtFile, more: bool) -> Result<(), NotPut> {
         let (clock, room) = (self.ext_clock(), self.files_room(B::BOOK));
         self.with_files::<B, _>(|book| book.hand_over(from, to, file, more, room, clock))

@@ -267,25 +267,6 @@ impl ExtBlobs {
         Ok(())
     }
 
-    /// The whole file `from` as `to` too; each goes on its own. Where the disk
-    /// has no second names, it only changes its name.
-    ///
-    /// # Errors
-    /// `from` is not here whole, or the disk fails.
-    pub fn name_too(&self, from: &str, to: &str) -> io::Result<()> {
-        if !is_secret_id(from) || !is_secret_id(to) {
-            return Err(bad("name"));
-        }
-        let (old, new) = (self.whole(from), self.whole(to));
-        match fs::hard_link(&old, &new) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => return Err(e),
-            Err(_) => fs::rename(&old, &new)?,
-            Ok(()) => {}
-        }
-        File::open(self.dir())?.sync_all()
-    }
-
     /// Removes every file but those in `keep`.
     ///
     /// # Errors

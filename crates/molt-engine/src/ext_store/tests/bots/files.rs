@@ -48,6 +48,16 @@ impl Town {
         whole
     }
 
+    /// The files on its disk.
+    fn on_disk(&mut self, name: &str) -> usize {
+        self.open(name).files.as_ref().expect("its files").blobs.list().expect("a look").len()
+    }
+
+    fn lose(&mut self, name: &str) {
+        let blobs = self.open(name).files.as_ref().expect("its files").blobs.clone();
+        blobs.sweep(&Default::default()).expect("gone");
+    }
+
     /// Room for a member's file at every seat.
     fn staged(&mut self, b: &[u8]) {
         let size = u64::try_from(b.len()).expect("fits");
@@ -122,8 +132,8 @@ fn a_file_counts_for_its_bridge() {
     assert_eq!(b.events(t.st("a"), vec![e]), Ok(vec![E::Stored]));
 }
 
-/// One key brings for all its bots, whichever machines run them: each message
-/// that names the file gets it.
+/// One key brings for all its bots, whichever machines run them: one upload
+/// serves each machine that names the file, and lies on the disk once.
 #[test]
 fn a_file_goes_to_whichever_machine_names_it() {
     let (mut t, b, key) = Town::with_files();
@@ -146,21 +156,94 @@ fn a_file_goes_to_whichever_machine_names_it() {
     assert!(t.whole("a", &one.id()));
 
     // the bot goes to the other machine: what was brought before still counts
-    let more = bytes(900, 2);
-    t.bring(&key, "a", &more).expect("brought");
     let bot = t.bot();
     let other = Machine { key: b.key.clone(), pk: second.1.clone() };
     let moved = BotSet { rev: bot.rev + 1, past: bot.past_with(Some(&other)), machine: Some(other), ..bot };
     t.w.commit(val(ConsulateOp::BotSet(moved)));
     t.w.finalize();
     t.run(5);
-    let other = Bridge { machine: second, ..Bridge::of(&t) };
-    let two = with(&b, 2, vec![file("y", &more)]);
+    let other = Bridge { machine: second.clone(), ..Bridge::of(&t) };
+    let two = with(&b, 2, vec![file("y", &data)]);
     assert_eq!(other.events(t.st("a"), vec![two.clone()]), Ok(vec![E::Stored]));
     assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
-    // it stayed with nobody else
+    assert_eq!(t.on_disk("a"), 1);
+    // each machine pays for its own, and nobody else is left
     t.skip(4_000);
     assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
+    let book = t.open("a").files.as_ref().expect("its files");
+    assert_eq!([&key.id().to_string(), &b.machine.1, &second.1].map(|g| book.taken_by(g).1 > 0), [false, true, true]);
+    t.w.restart("a");
+    t.run(3);
+    assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()), "found again by both");
+
+    // lost, it is missing for both, and is fetched once
+    t.lose("a");
+    t.skip(70);
+    t.skip(70);
+    assert!(!t.whole("a", &two.id()) && !t.whole("a", &one.id()));
+    assert_eq!(t.open("a").files.as_ref().expect("its files").wanted().len(), 1);
+    t.hand("a", &data);
+    assert!(t.whole("a", &two.id()) && t.whole("a", &one.id()));
+}
+
+/// A machine that has the file already takes the key's claim off it too.
+#[test]
+fn a_file_brought_again_does_not_stay_with_the_key() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = bytes(1_000, 1);
+    for m in [1, 2] {
+        t.bring(&key, "a", &data).expect("brought");
+        let e = with(&b, m, vec![file("x", &data)]);
+        assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
+        t.run(2);
+        let book = t.open("a").files.as_ref().expect("its files");
+        assert_eq!((book.taken_by(&key.id().to_string()).1, book.taken_by(&b.machine.1).1 > 0), (0, true), "message {m}");
+        assert!(t.whole("a", &e.id()));
+    }
+    assert_eq!(t.on_disk("a"), 1);
+}
+
+/// What a bridge brings to a seat that waits for the same bytes ends the wait.
+#[test]
+fn a_file_brought_is_here_for_every_record() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = bytes(1_000, 1);
+    t.bring(&key, "a", &data).expect("brought");
+    let e = with(&b, 1, vec![file("x", &data)]);
+    assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
+    t.run(5);
+    assert!(!t.whole("b", &e.id()));
+    t.bring(&key, "b", &data).expect("brought there too");
+    t.run(2);
+    assert!(t.whole("b", &e.id()));
+    assert!(t.open("b").files.as_ref().expect("its files").wanted().is_empty());
+}
+
+/// A reply no seat could sign is not kept: neither one refused before it is
+/// written nor one its own store refuses.
+#[test]
+fn a_refused_reply_leaves_no_draft() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let data = bytes(1_000, 1);
+    t.bring(&key, "a", &data).expect("brought");
+    let e = with(&b, 1, vec![file("x", &data)]);
+    assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
+    t.run(5);
+    let before = t.open("b").shelf.roots().count();
+    let now = t.w.now;
+    let gone = person(99);
+    for (customer, closes, until) in [(person(1), vec![(e.id(), None)], now + DAY), (person(1), vec![], now), (person(1), vec![], now + 40 * DAY), (gone, vec![], now + DAY)] {
+        assert!(t.w.st("b").bots_answer(&customer, &closes, "yes", until).is_err(), "{until}");
+        assert_eq!(t.open("b").shelf.roots().count(), before, "{until}");
+    }
+    t.run(5);
+    assert_eq!(t.open("a").shelf.roots().count(), before, "nobody else heard of it");
 }
 
 /// The files of a reply go out while its text does.

@@ -1560,3 +1560,17 @@ fn an_answer_is_not_read_from_a_displaced_head_between_beats() {
 
 mod bounds;
 mod door_files;
+
+/// An answer to a request that was just decided is refused before it is kept.
+#[test]
+fn a_late_answer_leaves_no_content() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    w.run(6);
+    let key = w.key.id().to_string();
+    w.commit(json!({ "op": "discard", "request": id, "key": key }));
+    let had = w.open("a").shelf.root(&hash_of(&id)).expect("held").records().count();
+    let late = w.st("a").cmd_consulate_answer(id.clone(), Role::Answer, Some("yes".into()), None);
+    assert!(late.is_err());
+    assert_eq!(w.open("a").shelf.root(&hash_of(&id)).expect("held").records().count(), had);
+}

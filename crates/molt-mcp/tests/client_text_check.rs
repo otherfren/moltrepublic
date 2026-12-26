@@ -9,7 +9,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
-use common::{consulate, door, eventually, http};
+use common::{consulate, door, eventually, http, piped};
 use molt_core::{Command, Reply};
 use molt_engine::Caller;
 use nostr_relay_builder::MockRelay;
@@ -80,20 +80,6 @@ async fn names(at: SocketAddr, via: Via, key: &str) -> Vec<String> {
     let got = rpc(at, via, key, "tools/list", json!({})).await;
     let list = got["result"]["tools"].as_array().unwrap_or_else(|| panic!("no list: {got}"));
     list.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect()
-}
-
-/// One call on a pipe, which carries no key and is the seat.
-async fn piped(a: &molt_engine::WalletHandle, tool: &str, args: Value) -> Value {
-    let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
-    let (read, write) = tokio::io::split(theirs);
-    let served = tokio::spawn(molt_mcp::serve_pipe(a.clone(), BufReader::new(read), write));
-    let mut ours = BufReader::new(ours);
-    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-    ours.write_all(format!("{msg}\n").as_bytes()).await.expect("write");
-    let mut out = String::new();
-    ours.read_line(&mut out).await.expect("read");
-    served.abort();
-    serde_json::from_str(&out).expect("json")
 }
 
 /// How many rows the reply holds under this name.

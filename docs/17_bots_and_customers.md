@@ -230,7 +230,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **The listener** (`crates/molt-mcp/src/external/bridge.rs`) knows the paths and body sizes, the engine everything else. A bridge's key opens
   these calls, `POST /v1/files` and `capabilities`, whose `bridge_protocols` names `molt-bridge-v1`; any other reads `forbidden`. While the DAO rests the calls are answered too, uploads are not.
 - **Files:** an upload names no bot, so it counts against its API key, and the event that names it takes it over for the machine that
-  signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
+  signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. The bytes stay where the upload put them: in this book a file's name on disk does not depend on who pays, each machine that names it pays for its own claim, and it goes with the last one. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
 - **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since}`. It wakes nobody.
 - **Open in B5:** files in a reply, the pre-check of events, and what becomes of a text that goes without
@@ -364,7 +364,7 @@ Names, usernames and edits are outside text: withheld until the check passed.
 | `consulate_customers {bot?, after?}`, `consulate_customer {customer}` | the list; one with messages, replies and delivery |
 | `consulate_customer_set {customer, state?, limits?}` | vote: block, back in, end, limits |
 | `consulate_hold {customer, secs}` | at once; 0 ends it |
-| `consulate_reply {customer, closes, text, valid_secs?}` | vote; seven days if nothing is said |
+| `consulate_reply {customer, closes, text, valid_secs?}` | vote; 1 second to 30 days, seven days if nothing is said; one this seat would not sign itself is refused and leaves no draft |
 | `consulate_discard {request}` | as for a request, with the event's id |
 
 - **A code is kept like an API key:** drawn and sealed in the keys file before its card goes out, erased when it was shown or the

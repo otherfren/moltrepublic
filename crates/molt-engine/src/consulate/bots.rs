@@ -7,6 +7,7 @@
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerLimits, CustomerSet, CustomerState, InviteEnd, InviteSet, Machine};
 use molt_core::consulate::bridge::{code_hash, context_commitment};
 use molt_core::consulate::desk::{Answers, INVITE_DEFAULT_SECS, INVITE_MAX_SECS, REPLY_DEFAULT_SECS};
+use molt_core::consulate::door::REPLY_WAIT_MAX;
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, KeyText, VoidReason};
 use molt_core::{MoltError, Reply};
 use zeroize::Zeroizing;
@@ -158,7 +159,11 @@ impl crate::State {
         valid_secs: Option<u32>,
     ) -> Result<Reply, MoltError> {
         self.require_bots()?;
-        let until = self.presence_now().saturating_add(valid_secs.unwrap_or(REPLY_DEFAULT_SECS).into());
+        let secs = u64::from(valid_secs.unwrap_or(REPLY_DEFAULT_SECS));
+        if !(1..=REPLY_WAIT_MAX).contains(&secs) {
+            return Err(refused(ConsulateRefusal::Malformed(format!("valid_secs: 1 to {REPLY_WAIT_MAX}"))));
+        }
+        let until = self.presence_now().saturating_add(secs);
         let events: Vec<_> = closes.iter().map(|c| (c.event.clone(), c.digest.clone())).collect();
         self.bots_answer(customer, &events, text, until)
     }

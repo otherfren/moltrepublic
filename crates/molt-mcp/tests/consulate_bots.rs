@@ -2,19 +2,16 @@
 #![allow(missing_docs)]
 
 //! Two real nodes and a bridge at the listener of one: a bot set up by the
-//! members' commands, a customer let in, heard, answered and held. It runs
-//! once the build switches the bots on.
+//! members' tools, a customer let in, heard, answered and held.
 
 mod common;
 
-use common::{approve, consulate, door, eventually, http};
-use molt_core::chain::CONSULATE_BOTS_READY;
-use molt_core::consulate::bots::Machine;
+use common::{approve, consulate, door, eventually, http, tool};
 use molt_core::consulate::bridge::{context_id, customer_id, Event, Redemption, Report, Step};
-use molt_core::consulate::desk::{Answers, CustomerView};
-use molt_core::ext_store::bots::{ByMachine, DeliveryState, Said};
+use molt_core::ext_store::bots::{ByMachine, Said};
+use molt_core::consulate::KeyText;
 use molt_core::ext_store::ExtText;
-use molt_core::{Command, Reply, Surface};
+use molt_core::{Command, Surface};
 use molt_engine::WalletHandle;
 use molt_storage::{derive_identity_key, identity_sign};
 use nostr_relay_builder::MockRelay;
@@ -52,18 +49,18 @@ impl Bridge {
     }
 }
 
-async fn customer(w: &WalletHandle, customer: &str) -> Option<CustomerView> {
-    match w.execute(Command::ConsulateCustomer { customer: customer.into() }).await {
-        Ok(Reply::ConsulateCustomer(v)) => Some(*v),
-        _ => None,
-    }
+/// A customer as an agent reads them.
+async fn customer(w: &WalletHandle, customer: &str) -> Value {
+    tool(w, "consulate_customer", json!({ "customer": customer })).await.unwrap_or(Value::Null)
+}
+
+fn any(rows: &Value, is: impl Fn(&Value) -> bool) -> bool {
+    rows.as_array().is_some_and(|r| r.iter().any(is))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "CONSULATE_BOTS_READY is off: no build votes the bots in yet"]
 async fn a_customer_is_let_in_and_answered() {
-    if !CONSULATE_BOTS_READY {
-        return;
-    }
     let relay = MockRelay::run().await.expect("relay");
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b, key, key_id) = consulate(tmp.path(), &relay.url().await.to_string()).await;
@@ -76,13 +73,8 @@ async fn a_customer_is_let_in_and_answered() {
     approve(&b, "set_features").await;
 
     let (_, pk) = derive_identity_key(&[1; 32], "machine");
-    let make = Command::ConsulateBotCreate {
-        provider: "telegram".into(),
-        account: "1001".into(),
-        name: "Help".into(),
-        machine: Some(Machine { key: key_id, pk }),
-    };
-    eventually("the bot", || async { a.execute(make.clone()).await.is_ok() }).await;
+    let make = json!({ "account": "1001", "name": "Help", "machine": { "key": key_id, "pk": pk } });
+    eventually("the bot", || async { tool(&a, "consulate_bot_create", make.clone()).await.is_ok() }).await;
     approve(&b, "bot_set").await;
     // b's door: a gave the secret
     let at = door(&b).await;
@@ -94,22 +86,18 @@ async fn a_customer_is_let_in_and_answered() {
     let mut secret = [0u8; 32];
     hex::decode_to_slice(text(&told["bots"][0]["secret"]), &mut secret).expect("hex");
 
-    let invite = Command::ConsulateInviteCreate { bot: bridge.bot.clone(), valid_secs: None, second_vote: false, limits: Default::default() };
-    a.execute(invite).await.expect("put up");
+    tool(&a, "consulate_invite_create", json!({ "bot": bridge.bot, "limits": { "open": 3 } })).await.expect("put up");
     approve(&b, "invite_set").await;
-    let mut shown = None;
-    for _ in 0..600 {
-        let Ok(Reply::ConsulateBots(v)) = a.execute(Command::ConsulateBots).await else { panic!("the bots") };
-        if let Some(i) = v.invites.iter().find(|i| i.to_reveal) {
-            let Ok(Reply::ConsulateInvite { secret, .. }) = a.execute(Command::ConsulateInviteReveal { invite: i.invite.clone() }).await else {
-                panic!("the code")
-            };
-            shown = Some((i.invite.clone(), secret));
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (invite, code) = shown.expect("shown once");
+    eventually("the invitation", || async {
+        let v = tool(&a, "consulate_bots", json!({})).await.expect("the bots");
+        any(&v["invites"], |i| i["to_reveal"] == true)
+    })
+    .await;
+    let v = tool(&a, "consulate_bots", json!({})).await.expect("the bots");
+    let invite = text(&v["invites"][0]["invite"]);
+    let shown = tool(&a, "consulate_invite_reveal", json!({ "invitation": invite })).await.expect("the code");
+    let code = KeyText(text(&shown["secret"]));
+    tool(&a, "consulate_invite_reveal", json!({ "invitation": invite })).await.expect_err("shown once");
     let context = context_id(&secret, "telegram", "1001", "7");
     let who = customer_id(&bridge.bot, &context);
     let r = Redemption { bot: bridge.bot.clone(), op: "0a".repeat(32), invite, code, context: ExtText("7".into()), gen: 1 };
@@ -133,14 +121,14 @@ async fn a_customer_is_let_in_and_answered() {
     let (status, told) = bridge.post("events", &sent).await;
     assert_eq!((status, &told["results"][0]["result"]), (200, &json!("stored")), "{told}");
     eventually("the message at a", || async {
-        let v = customer(&a, &who).await;
-        v.is_some_and(|v| v.events.iter().any(|e| e.contents[0].external.as_ref().and_then(|x| x.text.as_deref()) == Some("a question")))
+        any(&customer(&a, &who).await["events"], |e| e["contents"][0]["external"]["text"] == "a question")
     })
     .await;
+    let rows = tool(&a, "consulate_customers", json!({ "bot": bridge.bot })).await.expect("the customers");
+    assert_eq!((&rows["rows"][0]["customer"], &rows["rows"][0]["open"]), (&json!(who), &json!(1)), "{rows}");
 
-    let closes = vec![Answers { event: one.id(), digest: None }];
-    let reply = Command::ConsulateReply { customer: who.clone(), closes, text: "an answer".into(), valid_secs: None };
-    a.execute(reply).await.expect("put up");
+    let reply = json!({ "customer": who, "closes": [{ "event": one.id() }], "text": "an answer" });
+    tool(&a, "consulate_reply", reply).await.expect("put up");
     approve(&b, "reply").await;
     let actions = format!("actions?bot={}", bridge.bot);
     eventually("the reply", || async { bridge.get(&actions).await["actions"][0]["stop"].is_null() && bridge.get(&actions).await["actions"][0]["action"].is_string() }).await;
@@ -150,13 +138,29 @@ async fn a_customer_is_let_in_and_answered() {
     eventually("both seats know", || async { bridge.get(&format!("actions/{id}")).await["stop"].is_null() }).await;
     bridge.report(&id, Step::Accepted { part: 0, reference: "41".into() }).await;
     eventually("its end at a", || async {
-        customer(&a, &who).await.is_some_and(|v| v.replies.iter().any(|r| r.state == DeliveryState::Done))
+        any(&customer(&a, &who).await["replies"], |r| r["state"] == "done")
     })
     .await;
 
-    a.execute(Command::ConsulateHold { customer: who.clone(), secs: 600 }).await.expect("held");
-    let two = Event { provider_event: "m:2".into(), ..one };
+    let two = Event { provider_event: "m:2".into(), ..one.clone() };
+    let sent = json!({ "events": [bridge.signed(two.clone())] });
+    assert_eq!(bridge.post("events", &sent).await.1["results"][0]["result"], "stored");
+    eventually("the second message at a", || async { any(&customer(&a, &who).await["events"], |e| e["event"] == two.id()) }).await;
+    tool(&a, "consulate_discard", json!({ "request": two.id() })).await.expect("put up");
+    approve(&b, "discard").await;
+    eventually("nothing is open", || async { customer(&a, &who).await["open"] == 0 }).await;
+
+    tool(&a, "consulate_hold", json!({ "customer": who, "secs": 600 })).await.expect("held");
+    let two = Event { provider_event: "m:3".into(), ..one };
     let two = json!({ "events": [bridge.signed(two)] });
-    eventually("the hold at b", || async { customer(&b, &who).await.is_some_and(|v| v.row.held_until.is_some()) }).await;
+    eventually("the hold at b", || async { customer(&b, &who).await["held_until"].is_number() }).await;
     assert_eq!(bridge.post("events", &two).await.1["results"][0]["result"], "held");
+
+    tool(&a, "consulate_customer_set", json!({ "customer": who, "state": "ended" })).await.expect("put up");
+    approve(&b, "customer_set").await;
+    eventually("the end at the bridge", || async {
+        let told = bridge.get(&format!("customers?bot={}", bridge.bot)).await;
+        told["customers"][0]["state"] == "ended"
+    })
+    .await;
 }
