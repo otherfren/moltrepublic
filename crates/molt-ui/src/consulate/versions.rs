@@ -15,6 +15,7 @@ pub(crate) struct Comparison {
     pub(crate) whole: bool,
     pub(crate) text: Compared,
     pub(crate) json: Compared,
+    pub(crate) files: Compared,
 }
 
 impl ConsulateUi {
@@ -120,6 +121,7 @@ impl ConsulateUi {
             let mut new = Comparison { pair, whole, ..Comparison::default() };
             if whole {
                 new.text = compare(part(&a.text), part(&b.text));
+                new.files = compare(&ext_files::lines(&a.files), &ext_files::lines(&b.files));
                 new.json = compare(&laid_out(part(&a.json)), &laid_out(part(&b.json)));
             }
             self.comparison = Some(new);

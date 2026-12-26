@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files a member attaches or saves (`docs/16_external_files.md`). The bytes
+//! Files a member attaches or saves (`docs_archive/consulate/external_files.md`). The bytes
 //! pass between two places on this disk, off the actor; nothing here looks at
 //! what they say.
 
@@ -204,15 +204,7 @@ impl State {
         dest: Option<String>,
     ) -> Result<Reply, MoltError> {
         let dest = dest.map(|d| self.host_path(&d)).transpose()?;
-        let (file, from) = match store {
-            Book::Consulate => {
-                self.require_feature(Surface::Consulate)?;
-                let o = self.ext.open.as_ref().ok_or(MoltError::Consulate(ConsulateRefusal::StoreBehind))?;
-                self.consulate_file(o, id, version, sha256)?
-            }
-            Book::Diplomacy => self.message_file(id, sha256)?,
-            Book::Bots => self.customer_file(id, sha256)?,
-        };
+        let (file, from) = self.member_file(store, id, version, sha256)?;
         let dest = crate::transfer::DestSpec { explicit: dest, default_dir: self.session.settings.download_dir.clone() };
         let Some(reply) = self.deferred_reply.take() else {
             return Err(MoltError::Engine("no reply channel".to_string()));
@@ -226,6 +218,35 @@ impl State {
             drop(reply.send(saved.map_err(|e| bad(format!("file: {e}")))));
         }));
         Ok(Reply::Ack)
+    }
+
+    /// [`Command::ReadExternalFile`].
+    pub(crate) fn cmd_read_external_file(&mut self, store: Book, id: &str, version: Option<&str>, sha256: &str, cap: u64) -> Result<Reply, MoltError> {
+        let (file, from) = self.member_file(store, id, version, sha256)?;
+        if file.size > cap {
+            return Err(bad("file: too large to show"));
+        }
+        let Some(reply) = self.deferred_reply.take() else {
+            return Err(MoltError::Engine("no reply channel".to_string()));
+        };
+        drop(super::files::off_actor(move || {
+            let bytes = from.read_all(&file).map(|bytes| Reply::UploadBytes { bytes });
+            drop(reply.send(bytes.ok_or_else(|| bad("file: not readable"))));
+        }));
+        Ok(Reply::Ack)
+    }
+
+    /// A file of a request, an answer, a message or a reply, if this caller may have it.
+    fn member_file(&self, store: Book, id: &str, version: Option<&str>, sha256: &str) -> Result<(ExtFile, BlobAt), MoltError> {
+        match store {
+            Book::Consulate => {
+                self.require_feature(Surface::Consulate)?;
+                let o = self.ext.open.as_ref().ok_or(MoltError::Consulate(ConsulateRefusal::StoreBehind))?;
+                self.consulate_file(o, id, version, sha256)
+            }
+            Book::Diplomacy => self.message_file(id, sha256),
+            Book::Bots => self.customer_file(id, sha256),
+        }
     }
 
     /// File `sha256` of the record of `root` that is `of` these, if this caller

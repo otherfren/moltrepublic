@@ -1,8 +1,7 @@
 # Files in Consulate and Diplomacy, and the DAO logo
 
-**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F5 are built ("As built" at the end); F6 is not.** Open entries "Files" of
-[Consulate](11_consulate_remainder.md) and "Files", "logo" of
-[Diplomacy](12_diplomacy_remainder.md).
+**Status: CURRENT SPECIFICATION, built 2026-12-26 for v0.2.2.** Part of
+[Consulate](consulate.md) and [Diplomacy](../diplomacy/diplomacy.md).
 
 ## What exists
 
@@ -108,12 +107,16 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
 ### In the store (F4)
 
 - **Two new records**, abilities and logo of a partner: only the two listening seats hear them, every seat needs them.
-  One of each per partner, gone with the contact, signed by the seat that took it in. They count nothing in a vote and
+  Abilities once per partner, the logo once per seat and partner; gone with the contact, signed by the seat. They count nothing in a vote and
   give an agent no right. Written and sent only while every seat declares `molt-ext-files-v1`.
 - **The newest wins by what the partner signed, never by arrival.** Neither envelope is signed, the card is: abilities go
   by the card's number (its time), then the time they name themselves, then their bytes; one that names a time
   more than 10 minutes ahead of ours is refused and not kept, so the next one gets through; one about a card we do not
   have yet waits for it in memory; a logo stands only while the newest card names its hash.
+- **The logo's size is one seat's word:** the partner signs the hash alone. So no seat's record takes the place of
+  another's, and every seat that has the image makes its own. A seat fetches what any of them names; once the image is
+  whole, files of the same hash and another size are not fetched. All seats keep the same records in whatever order they
+  come, wrong ones included: a seat that refused one would differ from the rest and be offered it for ever.
 - **The logo's bytes are a file** of its record and travel like one: in the record 200 KB would not fit. Its keys come from the
   digest of the partner's card, so every seat makes the same.
 - **Going back to v0.2.1.** That build reads the index in one go, starts an empty store at the first record it does
@@ -140,18 +143,6 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   same decoding again: a seat does not trust the one that took it in.
 - Shown re-encoded from a bounded decode (PNG, JPEG, WebP), never SVG, always beside the name
   and never instead of the number. A changed logo needs a new card, no vote of the partner.
-
-## Steps
-
-| | | Needs |
-|---|---|---|
-| F6 | window: attach, progress, preview, save, release of a file, logo | |
-
-F6: the published window state (`ui_state_shown`, `engine/check.rs`) must withhold file names from
-agents as it does texts.
-
-Tests first per rule. End to end: two DAOs
-over the test relay, one seat late, one restarted.
 
 ## As built (F1, F2)
 
@@ -195,7 +186,12 @@ over the test relay, one seat late, one restarted.
   off the file until 5 minutes pass without one. Four enclosures of all files wait for the disk at most, the rest is
   asked for again. What it has whole goes out within the DAO, from the first of the two listening seats; the second does it
   after 5 minutes and 15 s a piece, unless the DAO's receipt shows by then that another seat has it. A restart forgets whose turn it was; the others then ask for the file. What the last look at the
-  disk found is all that counts as here, and after a fault of the disk at the last step nothing does until the next look; of another content nothing does. A partner whose pieces made up another file three times sends no more for that file.
+  disk found is all that counts as here, and after a fault of the disk at the last step nothing does until the next look; of another content nothing does. A file whose pieces made up another one three times rests for 15 minutes, then
+  for 1, 4 and 6 hours, and is asked for again after each; the count is on the disk, so a restart shortens nothing. The other seats'
+  copy is fetched meanwhile.
+- **Known limit:** any seat of ours knows the keys and can post wrong pieces as the partner's. It can delay a file that
+  no other seat has yet, not end it. The hashes of the pieces in the letter would let a seat refuse each wrong one: a
+  later step.
 - **Want.** A listening seat asks after 10 minutes without progress, then half as often each time, down to every 6 hours. It is
   answered by the first listening seat of the partner, at the second want by the other as well. Questions about one message
   add up while files go out and for 5 minutes after an answer; what is still to come, or was just sent, is not sent twice. A
@@ -209,11 +205,15 @@ over the test relay, one seat late, one restarted.
 - **Logo:** at most 2048 pixels a side and 200 KB, PNG, JPEG or WebP, 64 MB while decoding. It goes along with the
   abilities when the card is new, and every 15 days. The image the newest card names goes to the disk
   first; of those no card names yet the last one waits in memory. The record names the card; when the next card names the same
-  image, the seats that have it write the record anew, and it goes out no second time. An image the disk or the store fails
+  image, the seats that have it write their records anew, and it goes out no second time. An image the disk or the store fails
   on is tried four times more, after 1, 5, 30 and 120 minutes.
+- **A new logo takes up to 10 minutes to go out:** a card's number is its slot of 10 minutes, so there is no second card in
+  the same slot. Before that the image's block has to be final; after it the logo needs seconds.
+- **Abilities and logo that no relay took** count as not said: the seat says them again after 1 minute, then twice as
+  long each time, up to 6 hours.
 - **The logo waits for every seat.** v0.2.1 signs cards without one, so a card names it only once every seat reads such
   records, or two texts would be signed in turn. One that is out stays while the profile shows it. `logo_waits` in
-  `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files (F6).
+  `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files.
 
 ## As built (F5)
 
@@ -223,7 +223,7 @@ over the test relay, one seat late, one restarted.
 - A member's file is opened off the actor and copied from what was opened.
 - Saving deletes nothing in the member's folder.
 
-For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
+All generic over the store (`Consulate`, `Diplomacy`):
 
 | Function | For |
 |---|---|
@@ -236,6 +236,26 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
 | `dip_message_with(peer, text, json, files, reply_to)` | a message with files, staged under the partner with `ours` |
 | `dip_takes_files(store, contact, now)` | whether that partner's builds take files |
-| `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor; F6 |
-| `dip_logo_unfit()` | our image fits no card; F6 |
+| `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor |
+| `dip_logo_unfit()` | our image fits no card |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |
+
+## As built (F6), the window
+
+- One list (`ui/files.slint`, `molt-ui/src/ext_files.rs`) for a request, a version, what the client
+  sees, a message and its vote card. A line says name, type, size, state, check, and for one under
+  way how much is here and about how long it still takes (`FileView::secs_left`).
+- **Nothing opens by itself.** Bytes are read on Preview only, after a question that names the check's
+  state unless the check let the file through. PNG, JPEG and WebP up to 10 MB by
+  `molt_engine::outside_image`, plain text up to 64 KiB with hidden characters as `[U+...]`. The one
+  exception is a partner's logo, through the same decoder.
+- `ReadExternalFile` and `ReadPartnerLogo` are the window's alone: the check does not read what they
+  hand out as an image. An agent saves with `external_file_save` and reads `logo` of a contact as a flag.
+- Release and Check again act on the one file, for this seat. The window's published state and its
+  toasts name no file.
+- Saving offers the cleaned name, replaces nothing and opens nothing.
+- Attached files belong to the API key or partner they were taken in for. The engine keeps an upload
+  for an hour; after that the dialog asks to attach it again and keeps the text. Files alone may be sent.
+- A vote on a version or message stays shut until all its files are here, and says so.
+- The logo stands beside a partner's name, in the address book and its details. The profile says why
+  ours is not shown yet.

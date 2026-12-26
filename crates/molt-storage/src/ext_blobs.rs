@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The files that came with records from outside (`docs/16_external_files.md`),
+//! The files that came with records from outside (`docs_archive/consulate/external_files.md`),
 //! beside their store: sealed in pieces, so that one is read, written and
 //! resumed a piece at a time and never lies in memory whole.
 //!

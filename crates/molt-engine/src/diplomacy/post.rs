@@ -8,6 +8,7 @@
 //! what it took. A receipt goes once, and again when the partner repeats.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,7 +75,7 @@ pub(super) fn order(about: &str, seats: &[String]) -> Vec<String> {
 }
 
 /// The wait after attempt `k`: doubling, and off by up to a fifth.
-fn pause(root: &str, k: u32) -> u64 {
+pub(super) fn pause(root: &str, k: u32) -> u64 {
     let wait = WAIT_FIRST_SECS.checked_shl(k.min(16)).unwrap_or(WAIT_LAST_SECS).min(WAIT_LAST_SECS);
     let roll = u64::from(Sha256::digest(format!("{root}/{k}").as_bytes())[0]);
     wait - wait / 5 + wait * 2 / 5 * roll / 255
@@ -211,16 +212,27 @@ impl Post {
 
 /// Dropped, it says nothing more.
 #[derive(Default)]
-pub(super) struct Attempting(Option<tokio::task::JoinHandle<()>>);
+pub(super) struct Attempting(Option<tokio::task::JoinHandle<()>>, Arc<AtomicBool>);
 
 impl Attempting {
     #[cfg(test)]
     pub(super) fn endless() -> Self {
-        Self(Some(tokio::spawn(std::future::pending())))
+        Self(Some(tokio::spawn(std::future::pending())), Arc::default())
+    }
+
+    /// One that is over.
+    #[cfg(test)]
+    pub(super) fn done(went: bool) -> Self {
+        Self(None, Arc::new(AtomicBool::new(went)))
     }
 
     pub(super) fn is_over(&self) -> bool {
         self.0.as_ref().map_or(true, tokio::task::JoinHandle::is_finished)
+    }
+
+    /// Whether a relay took all of it; only for [`Attempt::beside`].
+    pub(super) fn went(&self) -> bool {
+        self.1.load(Ordering::Acquire)
     }
 }
 
@@ -279,7 +291,7 @@ impl Line {
 impl Attempt {
     /// What nobody waits for: pieces, as long as their message is due, or a
     /// word that is said again.
-    async fn beside(self, load: Option<Load>) {
+    async fn beside(self, load: Option<Load>, went: Arc<AtomicBool>) {
         let done = match Line::new(self.lane.clone(), &self.parcel) {
             Ok(mut line) => match load {
                 Some(load) => load.run(&mut line, &self).await,
@@ -287,8 +299,9 @@ impl Attempt {
             },
             Err(e) => Err(e),
         };
-        if let Err(error) = done {
-            tracing::debug!(peer = %self.parcel.peer, %error, "diplomacy_post=not_sent");
+        match done {
+            Ok(()) => went.store(true, Ordering::Release),
+            Err(error) => tracing::debug!(peer = %self.parcel.peer, %error, "diplomacy_post=not_sent"),
         }
     }
 
@@ -767,13 +780,15 @@ impl State {
         }
         let (Ok(lane), Some(cmd_tx)) = (self.dip_lane(), self.cmd_tx.upgrade()) else { return };
         let task = tokio::spawn(Attempt { lane, parcel, scope: self.net_scope, cmd_tx }.run());
-        self.dip.post.busy.insert(peer, (root, Attempting(Some(task))));
+        self.dip.post.busy.insert(peer, (root, Attempting(Some(task), Arc::default())));
     }
 
     /// Something that goes beside the statements.
     pub(super) fn dip_spawn(&self, parcel: Parcel, load: Option<Load>) -> Option<Attempting> {
         let (lane, cmd_tx) = (self.dip_lane().ok()?, self.cmd_tx.upgrade()?);
-        Some(Attempting(Some(tokio::spawn(Attempt { lane, parcel, scope: self.net_scope, cmd_tx }.beside(load)))))
+        let went = Arc::<AtomicBool>::default();
+        let task = tokio::spawn(Attempt { lane, parcel, scope: self.net_scope, cmd_tx }.beside(load, went.clone()));
+        Some(Attempting(Some(task), went))
     }
 
     fn dip_lane(&self) -> Result<DipLane, molt_net::NetError> {

@@ -653,7 +653,8 @@ impl State {
         match shelf {
             Ok(shelf) => {
                 let blobs = active.handle.ext_blobs(B::BOOK);
-                let files = if B::BOOK == Book::Bots { FileBook::sharing(blobs) } else { FileBook::new(blobs) };
+                let mut files = if B::BOOK == Book::Bots { FileBook::sharing(blobs) } else { FileBook::new(blobs) };
+                files.mail.resume(&shelf.meta.spoiled, self.ext_clock(), self.presence_now());
                 tracing::info!(book = ?B::BOOK, roots = shelf.roots().count(), later = shelf.later_before(u64::MAX).len(), "ext_store=opened");
                 let open = Open { files: Some(files), ..Open::new(&rid, shelf) };
                 B::runtime_mut(self).open = Some(Box::new(open));

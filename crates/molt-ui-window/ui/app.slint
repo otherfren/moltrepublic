@@ -21,13 +21,13 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Customers, Bots, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Customers, Bots, Diplomacy, ExtFiles, ExtFileRow, ExtAttached, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
 import { EmojiIcon } from "icons.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, Editor, Press, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
 import {
-    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, FeatureWhy, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
+    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, NavReveal, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, GroupText, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, FeatureWhy, SealedPanel, FoldedStep, PagerRow, SortHeader, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
@@ -36,9 +36,10 @@ import { GraphDrag } from "graph.slint";
 import { ConsulatePane, ConsulateDialogs } from "consulate.slint";
 import { CustomersPane, CustomerDialogs } from "customers.slint";
 import { BotsPane, BotDialogs } from "bots.slint";
+import { FileDialogs } from "files.slint";
 import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Bots, Diplomacy, Purse, GraphDrag }
+export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Bots, Diplomacy, ExtFiles, Purse, GraphDrag }
 
 // What a lost seat costs the DAO key.
 component KeyLoss inherits Text {
@@ -2057,6 +2058,8 @@ export component AppWindow inherits Window {
         || Customers.form != 0
         || Bots.form != 0
         || Bots.code != ""
+        || ExtFiles.ask != 0
+        || ExtFiles.view != 0
         || Diplomacy.form != 0
         || Diplomacy.link != ""
         || root.vt-grant-open
@@ -2919,6 +2922,7 @@ export component AppWindow inherits Window {
     in-out property <string> cfg-mcp-check-token;
     in-out property <bool> cfg-consulate-check: true;
     in-out property <string> cfg-consulate-check-command;
+    in-out property <string> cfg-external-files; // GB
     // live, not a draft field: the session's value and its index row
     in-out property <bool> wiki-agent-search: false;
     in property <string> wiki-index-line;
@@ -3378,6 +3382,10 @@ export component AppWindow inherits Window {
             root.vt-seal-open = false;
         } else if (root.vt-grant-open) {
             root.vt-grant-open = false;
+        } else if (ExtFiles.view != 0) {
+            ExtFiles.close-view();
+        } else if (ExtFiles.ask != 0) {
+            ExtFiles.close-ask();
         } else if (Consulate.secret != "") {
             // only its button closes it: it cannot be shown again
         } else if (Consulate.release-ask != "") {
@@ -9755,11 +9763,10 @@ export component AppWindow inherits Window {
                             DetailGroup {
                                 pack: true;
                                 title: Strings.field-wake;
-                                Text {
+                                GroupText {
                                     text: Strings.wake-hint;
-                                    color: Theme.dim;
+                                    ink: Theme.dim;
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
                                 }
                                 FieldLabel {
                                     label: Strings.field-poke-wake;
@@ -9786,26 +9793,23 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.wake-test-result != "": Text {
+                                if root.wake-test-result != "": GroupText {
                                     text: "\{Strings.wake-test-last}: \{root.wake-test-result}\{root.wake-test-check != "" ? " - " + root.wake-test-check : ""}";
-                                    color: root.wake-test-result == "exit 0" ? Theme.accent
+                                    ink: root.wake-test-result == "exit 0" ? Theme.accent
                                         : root.wake-test-result == "started" || root.wake-test-result == "waiting" ? Theme.dim
                                         : Theme.bad;
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
                                 }
-                                if root.wake-test-stderr != "": Text {
+                                if root.wake-test-stderr != "": GroupText {
                                     text: root.wake-test-stderr;
-                                    color: Theme.dim;
+                                    ink: Theme.dim;
                                     font-family: "DejaVu Sans Mono";
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
                                 }
-                                if root.wake-last != "": Text {
+                                if root.wake-last != "": GroupText {
                                     text: "\{Strings.wake-last}: \{root.wake-last}";
-                                    color: Theme.bad;
+                                    ink: Theme.bad;
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
                                 }
                             }
                             DetailGroup {
@@ -9877,24 +9881,28 @@ export component AppWindow inherits Window {
                             if Consulate.offered || Diplomacy.offered: DetailGroup {
                                 pack: true;
                                 title: Strings.field-check;
-                                if root.check-warning != "": Text {
+                                if root.check-warning != "": GroupText {
                                     text: root.check-warning;
-                                    color: Theme.warn;
+                                    ink: Theme.warn;
                                     font-size: Theme.fs-body;
                                     font-weight: 600;
-                                    wrap: word-wrap;
                                 }
-                                Text {
+                                GroupText {
                                     text: Strings.check-hint;
-                                    color: Theme.dim;
+                                    ink: Theme.dim;
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
                                 }
-                                Text {
+                                GroupText {
                                     text: Strings.check-covers;
-                                    color: Theme.dim;
+                                    ink: Theme.dim;
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
+                                }
+                                FieldLabel {
+                                    label: Strings.xf-room;
+                                    AppField {
+                                        text <=> root.cfg-external-files;
+                                        numeric: true;
+                                    }
                                 }
                                 AppCheck {
                                     label: Strings.check-on;
@@ -9916,13 +9924,12 @@ export component AppWindow inherits Window {
                                         clicked => { root.check-test(root.cfg-consulate-check-command); }
                                     }
                                 }
-                                if root.check-test-result != "": Text {
+                                if root.check-test-result != "": GroupText {
                                     text: "\{Strings.wake-test-last}: \{root.check-test-result}";
-                                    color: root.check-test-result == "OK" ? Theme.accent
+                                    ink: root.check-test-result == "OK" ? Theme.accent
                                         : root.check-test-result == "started" || root.check-test-result == "waiting" ? Theme.dim
                                         : Theme.bad;
                                     font-size: Theme.fs-cap;
-                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -12139,6 +12146,11 @@ export component AppWindow inherits Window {
             root.copy-text(text);
             root.show-toast(Strings.toast-copied);
         }
+    }
+
+    if ExtFiles.ask != 0 || ExtFiles.view != 0: FileDialogs {
+        width: 100%;
+        height: 100%;
     }
 
     if Diplomacy.form != 0 || Diplomacy.link != "": DiplomacyDialogs {

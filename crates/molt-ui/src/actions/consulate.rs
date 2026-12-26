@@ -6,11 +6,12 @@ use std::cell::RefCell;
 
 use molt_core::consulate::view::{ListQuery, Tile};
 use molt_core::consulate::{KeyLimits, Limits, ModeValue};
-use molt_core::ext_store::{Book, Role};
+use molt_core::ext_store::{Book, ExtFile, Role};
 use molt_core::{Command, MoltError, Reply};
 use molt_engine::WalletHandle;
 use slint::{ComponentHandle, Model, ModelRc};
 
+use super::ext_files::{self, Draft, Target};
 use crate::app::Ctx;
 use crate::consulate::compare::Compared;
 use crate::consulate::versions::Comparison;
@@ -134,6 +135,8 @@ fn close_dialogs(ui: &AppWindow) {
     g.set_form(0);
     g.set_release_ask("".into());
     render_dialogs(&g);
+    ext_files::drop_consulate();
+    ext_files::refresh(ui);
 }
 
 /// What of the dialogs hangs on this pane's state.
@@ -210,6 +213,9 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_text(text.into());
         g.set_json(json.into());
         g.set_hidden_chars(st.body_hides());
+        sync_rows(&g.get_files(), st.files(), |m| g.set_files(m));
+        sync_rows(&g.get_version_files(), st.version_files(), |m| g.set_version_files(m));
+        sync_rows(&g.get_sees_files(), st.sees_files(), |m| g.set_sees_files(m));
         g.set_release(st.release().into());
         let v = st.shown();
         g.set_version_line(v.line.into());
@@ -283,6 +289,7 @@ pub(crate) fn render(ui: &AppWindow) {
     }
     render_dialogs(&g);
     recheck_release(ui);
+    ext_files::refresh(ui);
 }
 
 /// The question whether to release a text closes once there is nothing to
@@ -340,9 +347,11 @@ fn render_compare(g: &Consulate<'_>, st: &mut ConsulateUi) {
     let none = Comparison::default();
     let c = st.compared().unwrap_or(&none);
     g.set_cmp_loading(!c.whole);
-    g.set_cmp_same(c.text.same && c.json.same);
-    g.set_cmp_cut(c.text.cut || c.json.cut);
-    g.set_cmp_hidden(c.text.hidden || c.json.hidden);
+    let all = [&c.text, &c.json, &c.files];
+    g.set_cmp_same(all.iter().all(|c| c.same));
+    g.set_cmp_cut(all.iter().any(|c| c.cut));
+    g.set_cmp_hidden(all.iter().any(|c| c.hidden));
+    sync_rows(&g.get_cmp_files(), lines(&c.files), |m| g.set_cmp_files(m));
     sync_rows(&g.get_cmp_text(), lines(&c.text), |m| g.set_cmp_text(m));
     sync_rows(&g.get_cmp_json(), lines(&c.json), |m| g.set_cmp_json(m));
 }
@@ -756,6 +765,7 @@ pub(crate) fn write(ui: &AppWindow, kind: i32) {
     }
     let id = with(|st| {
         st.about = if kind == 3 { String::new() } else { st.selected.clone() };
+        st.about_key.clear();
         st.about.clone()
     });
     if kind != 3 && id.is_empty() {
@@ -772,6 +782,23 @@ pub(crate) fn write(ui: &AppWindow, kind: i32) {
     g.set_compose_key(0);
     g.set_compose(kind);
     opened(&g);
+    ext_files::refresh(ui);
+}
+
+/// What the open dialog's files go with; `None` = it takes none.
+pub(crate) fn file_target(ui: &AppWindow) -> Option<Target> {
+    let g = ui.global::<Consulate>();
+    let kind = g.get_compose();
+    let beside = [g.get_compose_text(), g.get_compose_json()].iter().map(|t| t.len() as u64).sum();
+    with(|st| {
+        let (to, limit) = st.file_key(kind, g.get_compose_key())?;
+        let draft = Draft { workspace: st.workspace.clone(), consulate: true, to, about: st.about.clone() };
+        Some(Target { draft, limit, takes: true, beside })
+    })
+}
+
+fn files(ui: &AppWindow) -> Vec<ExtFile> {
+    file_target(ui).map(|t| ext_files::of(&t.draft)).unwrap_or_default()
 }
 
 /// Another dialog is on screen.
@@ -781,13 +808,15 @@ fn opened(g: &Consulate<'_>) {
 }
 
 /// Everything the open dialog would send.
-fn draft(g: &Consulate<'_>) -> Vec<String> {
+fn draft(ui: &AppWindow) -> Vec<String> {
+    let g = &ui.global::<Consulate>();
     let mut out = vec![g.get_compose().to_string(), g.get_compose_key().to_string(), g.get_form().to_string()];
     let fields = [
         g.get_compose_text(), g.get_compose_json(), g.get_form_key(), g.get_form_desc(), g.get_form_open(), g.get_form_bytes(),
         g.get_form_min(), g.get_form_hour(), g.get_form_polls(), g.get_form_hours(), g.get_release_ask(),
     ];
     out.extend(fields.iter().map(ToString::to_string));
+    out.extend(files(ui).into_iter().map(|f| f.sha256));
     out
 }
 
@@ -822,23 +851,25 @@ pub(crate) fn follow_up(ui: &AppWindow) {
     g.set_compose_key(i32::try_from(at).unwrap_or(0));
     g.set_compose_key_fixed(true);
     with(|st| st.about = id);
+    ext_files::refresh(ui);
 }
 
 /// The writing dialog as a command.
-pub(crate) fn compose_command(g: &Consulate<'_>) -> Option<Command> {
+pub(crate) fn compose_command(ui: &AppWindow) -> Option<Command> {
+    let (g, files) = (ui.global::<Consulate>(), files(ui));
     let part = |t: slint::SharedString| (!t.trim().is_empty()).then(|| t.to_string());
     let (text, json) = (part(g.get_compose_text()), part(g.get_compose_json()));
-    let written = text.is_some() || json.is_some();
+    let written = text.is_some() || json.is_some() || !files.is_empty();
     with(|st| {
         let request = st.about.clone();
         match g.get_compose() {
             1 | 2 if written && !request.is_empty() => {
                 let role = if g.get_compose() == 1 { Role::Answer } else { Role::Approach };
-                Some(Command::ConsulateAnswer { request, role, text, json, files: Vec::new() })
+                Some(Command::ConsulateAnswer { request, role, text, json, files })
             }
             3 if written => {
                 let key = st.send_ids.get(usize::try_from(g.get_compose_key()).ok()?)?.clone();
-                Some(Command::ConsulateSend { key, about: (!request.is_empty()).then_some(request), text, json, files: Vec::new() })
+                Some(Command::ConsulateSend { key, about: (!request.is_empty()).then_some(request), text, json, files })
             }
             4 if !request.is_empty() => Some(Command::ConsulateDiscard { request }),
             _ => None,
@@ -933,13 +964,15 @@ pub(crate) fn form_command(g: &Consulate<'_>) -> Result<Command, ()> {
 pub(crate) struct Out {
     workspace: String,
     sent: Sent,
+    /// Whose files went along.
+    files: Option<Draft>,
 }
 
 /// `None` while the last one from here is still out.
 pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
     let g = ui.global::<Consulate>();
-    let draft = draft(&g);
-    let out = with(|st| Some(Out { workspace: st.workspace.clone(), sent: st.dialogs.send(draft)? }));
+    let (draft, files) = (draft(ui), file_target(ui).map(|t| t.draft));
+    let out = with(|st| Some(Out { files, workspace: st.workspace.clone(), sent: st.dialogs.send(draft)? }));
     render_dialogs(&g);
     out
 }
@@ -947,7 +980,7 @@ pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
 /// The engine's word: accepted closes the dialog that asked, if it still
 /// holds what was sent; a refusal keeps it. Whether it was accepted here.
 pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, done: slint::SharedString) -> bool {
-    let draft = draft(&ui.global::<Consulate>());
+    let draft = draft(ui);
     let (own, here) = with(|st| (st.dialogs.answered(&out.sent, &draft), st.workspace == out.workspace));
     render_dialogs(&ui.global::<Consulate>());
     match res {
@@ -962,6 +995,9 @@ pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, 
         }
         Err(e) => {
             recheck_release(ui);
+            if let Some(d) = &out.files {
+                ext_files::refused(ui, d, &e);
+            }
             ui.invoke_show_toast_error(error_toast(ui, &e));
             false
         }
@@ -1257,7 +1293,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_submit(move || {
         let Some(ui) = cx.weak.upgrade() else { return };
-        if let Some(cmd) = compose_command(&ui.global::<Consulate>()) {
+        if let Some(cmd) = compose_command(&ui) {
             send(&cx, &ui, cmd);
         }
     });

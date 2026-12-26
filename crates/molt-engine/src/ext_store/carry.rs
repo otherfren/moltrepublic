@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! How the files of a store's records reach the other seats
-//! (`docs/16_external_files.md`, "Between the seats"): the seat that took one
+//! (`docs_archive/consulate/external_files.md`, "Between the seats"): the seat that took one
 //! in publishes it, the others fetch it into its place on their disk, and who
 //! misses a piece asks. Nothing here holds more than a piece in memory.
 
@@ -30,7 +30,7 @@ use crate::{Envelope, State};
 /// Files of one store fetched at once.
 const FETCHES: usize = 2;
 /// A fetch without a new piece for so long makes way for another file.
-const STALL_SECS: u64 = 600;
+pub(super) const STALL_SECS: u64 = 600;
 /// After a failed fetch.
 const RETRY_SECS: u64 = 60;
 /// The relays are read from the time the record was taken in, but for what
@@ -319,7 +319,7 @@ struct Job {
 }
 
 /// How long a seat takes over each piece it hands on.
-const PIECE_SECS: u64 = 15;
+pub(super) const PIECE_SECS: u64 = 15;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(std::io::Error::other)?
@@ -406,7 +406,7 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
 impl Wanted {
     /// The series it travels as.
     pub(super) fn series(&self) -> MessageId {
-        MessageId(molt_net::file_plane::ext_file_series(&self.key, &hash_of(&self.id.sha256)))
+        MessageId(molt_net::file_plane::ext_file_series(&self.key, &hash_of(&self.id.sha256), self.id.size))
     }
 
     fn job(&self, book: Book, ranges: Vec<(u32, u32)>) -> PublishJob {
@@ -442,6 +442,10 @@ impl State {
             }
         }
         let (moved, done, new) = book.mail_news(clock);
+        if let Some(spoiled) = book.mail.spoiled_news(clock, self.presence_now()) {
+            o.shelf.meta.spoiled = spoiled;
+            o.shelf.touch();
+        }
         o.changed |= moved;
         o.touched.extend(done);
         self.ext_files_hand_on(o, new, clock);

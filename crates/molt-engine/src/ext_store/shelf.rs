@@ -411,6 +411,10 @@ pub(crate) struct Meta {
     /// What this seat named of each reply of a bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) choices: Option<super::bots::Choices>,
+    /// Files whose pieces from outside made up another content, by their name on
+    /// the disk: how often, and until when they rest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) spoiled: BTreeMap<String, (u32, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

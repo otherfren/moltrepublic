@@ -6,6 +6,7 @@
 
 import { Theme, Strings, Consulate, Diplomacy, DiplomacyCheck, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
 import { EmojiIcon } from "icons.slint";
+import { FileList } from "files.slint";
 import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, TabTail, KeyInput, Sight } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
@@ -1639,6 +1640,25 @@ export component Spinner inherits Rectangle {
     }
 }
 
+// A wrapping line of a DetailGroup. A bare Text tells the group the height of
+// its unwrapped line, and what stands below ends outside the box.
+export component GroupText inherits Rectangle {
+    in property <string> text <=> t.text;
+    in property <color> ink: Theme.dim;
+    in property <length> font-size: Theme.fs-cap;
+    in property <int> font-weight: 400;
+    in property <string> font-family;
+    height: t.preferred-height;
+    t := Text {
+        width: root.width;
+        color: root.ink;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        font-family: root.font-family;
+        wrap: word-wrap;
+    }
+}
+
 export component DetailGroup inherits Rectangle {
     in property <string> title;
     // pack: content hugs the top instead of spreading over the panel's
@@ -2241,6 +2261,7 @@ export component ProposalCard inherits Rectangle {
         }
         if root.p.dip.json != "": CodeBlock { text: root.p.dip.json; }
         if root.p.dip.hidden: HiddenNote { }
+        if root.p.dip.files.length > 0: FileList { files: root.p.dip.files; }
         // set_relays / set_features: the set diff — one row per element of
         // the union, + added (good) / - removed (bad) / kept unmarked
         // (a feature diff can only ever show + and kept: enable-only)

@@ -357,6 +357,7 @@ mod tests {
             sha256: "c".into(),
             state: molt_core::ext_store::FileState::Here,
             held: 1,
+            secs_left: None,
             check: None,
             check_id: None,
         };

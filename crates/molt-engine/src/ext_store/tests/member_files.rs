@@ -53,17 +53,30 @@ impl World {
             sha256: sha256.into(),
             dest: Some(dest.to_string_lossy().into_owned()),
         };
+        let saved = self.ask_of(caller, cmd).map(|r| {
+            let Reply::ExternalFileSaved { path, bytes } = r else { panic!("not saved") };
+            let got = std::fs::read(path).expect("written");
+            assert_eq!(u64::try_from(got.len()).expect("fits"), bytes);
+            got
+        });
+        // looking at it follows the same rules
+        let look = Command::ReadExternalFile { store, id: id.into(), version: version.map(Into::into), sha256: sha256.into(), cap: u64::MAX };
+        match (self.ask_of(caller, look), &saved) {
+            (Ok(Reply::UploadBytes { bytes }), Ok(saved)) => assert_eq!(bytes, *saved),
+            (Err(look), Err(saved)) => assert_eq!(look.to_string(), saved.to_string()),
+            (look, saved) => panic!("{look:?}, saving: {saved:?}"),
+        }
+        saved
+    }
+
+    /// The answer to `cmd` at `a`, also where it comes later.
+    fn ask_of(&mut self, caller: Caller, cmd: Command) -> Result<Reply, MoltError> {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let st = self.st("a");
-        st.deferred_reply = Some(tx);
-        st.caller = caller;
+        (st.deferred_reply, st.caller) = (Some(tx), caller);
         let r = st.handle(cmd);
         st.caller = Caller::Internal;
-        let r = if st.deferred_reply.take().is_some() { r } else { rx.try_recv().expect("an answer") };
-        let Reply::ExternalFileSaved { path, bytes } = r? else { panic!("not saved") };
-        let got = std::fs::read(path).expect("written");
-        assert_eq!(u64::try_from(got.len()).expect("fits"), bytes);
-        Ok(got)
+        if st.deferred_reply.take().is_some() { r } else { rx.try_recv().expect("an answer") }
     }
 }
 
@@ -128,6 +141,38 @@ fn the_window_saves_what_waits() {
     let mut names: Vec<String> = tmp.path().read_dir().expect("dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     assert_eq!(names, ["n (1).txt", "n.txt"], "in the folder, nothing replaced and nothing left over");
+}
+
+/// The window looks at a file under the rules of saving it, up to its cap.
+#[test]
+fn a_preview_is_bounded_and_open_to_nobody_else() {
+    let mut w = World::checking(&ABC);
+    let b = b"zebra-marker, a file".to_vec();
+    let id = w.submit_files("a", "one", &[("n.txt", &b)]);
+    w.run(3);
+    let sha = w.seen(Caller::Window, &id)[0].sha256.clone();
+    let look = |w: &mut World, caller, sha: &str, cap| {
+        let cmd = Command::ReadExternalFile { store: Book::Consulate, id: id.clone(), version: None, sha256: sha.into(), cap };
+        match w.ask_of(caller, cmd) {
+            Ok(Reply::UploadBytes { bytes }) => Some(bytes),
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => None,
+        }
+    };
+    let size = u64::try_from(b.len()).expect("fits");
+    assert_eq!(look(&mut w, Caller::Window, &sha, size), Some(b));
+    assert_eq!(look(&mut w, Caller::Window, &sha, size - 1), None, "over the cap");
+    assert_eq!(look(&mut w, Caller::Window, &"0".repeat(64), size), None, "no such file");
+    // neither before the text passed, nor by the text alone
+    for _ in 0..2 {
+        for caller in OTHERS {
+            assert_eq!(look(&mut w, caller, &sha, size), None, "{caller:?}");
+        }
+        w.judge(CheckResult::Ok);
+    }
+    for caller in OTHERS {
+        assert!(look(&mut w, caller, &sha, size).is_some(), "{caller:?}");
+    }
 }
 
 #[test]

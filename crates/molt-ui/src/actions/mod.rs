@@ -9,6 +9,7 @@ pub(crate) mod consulate;
 pub(crate) mod customers;
 pub(crate) mod diplomacy;
 pub(crate) mod bots;
+pub(crate) mod ext_files;
 pub(crate) mod chat;
 pub(crate) mod org;
 pub(crate) mod relays;

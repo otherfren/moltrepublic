@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files of the records from outside (`docs/16_external_files.md`): their
+//! Files of the records from outside (`docs_archive/consulate/external_files.md`): their
 //! bounds, a name fit for a disk, and what the views say of them.
 
 use serde::{Deserialize, Serialize};
@@ -141,6 +141,10 @@ pub struct FileView {
     pub state: FileState,
     /// Bytes of it that are here.
     pub held: u64,
+    /// About how long it still takes, by the pace of the seats; only while
+    /// pieces come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secs_left: Option<u64>,
     /// How its content stands with the check; absent with the check off, and
     /// for a member's file nobody outside sent too.
     #[serde(default, skip_serializing_if = "Option::is_none")]

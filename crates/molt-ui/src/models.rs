@@ -159,11 +159,13 @@ pub(crate) fn proposal_row_eq(a: &ProposalRow, b: &ProposalRow) -> bool {
     models_eq(&a.relay_changes, &b.relay_changes)
         && models_eq(&a.votes, &b.votes)
         && models_eq(&a.talk, &b.talk)
+        && models_eq(&a.dip.files, &b.dip.files)
         && *b
             == ProposalRow {
                 relay_changes: b.relay_changes.clone(),
                 votes: b.votes.clone(),
                 talk: b.talk.clone(),
+                dip: crate::DiplomacyCard { files: b.dip.files.clone(), ..a.dip.clone() },
                 ..a.clone()
             }
 }

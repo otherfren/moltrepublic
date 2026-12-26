@@ -69,6 +69,7 @@ mod consulate;
 mod customers;
 mod dialog;
 mod diplomacy;
+mod ext_files;
 mod download_status;
 mod i18n;
 mod images;

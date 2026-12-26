@@ -249,6 +249,12 @@ pub struct ContactView {
     /// The open vote on its name, relays or key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vote: Option<u64>,
+    /// It said lately that its build takes files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_files: bool,
+    /// Its logo is here; the check does not read images.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logo: bool,
     /// What it calls itself now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Outside>,
@@ -297,6 +303,13 @@ pub struct ContactsView {
     pub synced: bool,
     /// The DAO's card is signed: links can be made.
     pub card: bool,
+    /// The profile shows partners our logo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logo: bool,
+    /// It is to, and no card can: the image is over 200 KB, or no PNG, JPEG or
+    /// WebP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logo_unfit: bool,
     /// The seats whose build is too old for the logo the profile shows, as
     /// [`super::DiplomacyRefusal::FilesUnready`] names them: the card has none
     /// yet.
@@ -510,7 +523,7 @@ pub struct MessageView {
     /// Our JSON, as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<ExtText>,
-    /// The files of one of ours.
+    /// Its files; those of a partner carry names from outside.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileView>,
     /// The partner's.
@@ -575,6 +588,7 @@ mod tests {
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
             rev: 1, cards: Vec::new(), vote: None,
+            takes_files: false, logo: false,
             new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()), precheck: Checked::default(),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], others: OtherRelays { count: 1, urls: relays, untrusted: true }, vote: None, external, precheck: Checked::default() };

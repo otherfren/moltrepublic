@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Files of requests, answers and messages (docs_archive/consulate/
+// external_files.md). Names and contents may be from outside: plain text, no
+// link, and nothing opens by itself.
+
+import { Theme, Strings, ExtFiles, ExtFileRow } from "theme.slint";
+import { AppButton, ConfirmModal, ProgressBar } from "components.slint";
+
+component Note inherits Text {
+    color: Theme.warn;
+    font-size: Theme.fs-cap;
+    wrap: word-wrap;
+    preferred-width: 0px;
+}
+
+component Buttons inherits HorizontalLayout {
+    alignment: start;
+    spacing: 8px;
+}
+
+component Again inherits HorizontalLayout {
+    in property <ExtFileRow> f;
+    AppButton {
+        label: Strings.cs-check-again;
+        target: root.f.key;
+        clicked => { ExtFiles.again(root.f); }
+    }
+}
+
+component Save inherits HorizontalLayout {
+    in property <ExtFileRow> f;
+    AppButton {
+        label: Strings.xf-save;
+        target: root.f.key;
+        clicked => { ExtFiles.save(root.f); }
+    }
+}
+
+component FileLine inherits Rectangle {
+    in property <ExtFileRow> f;
+    property <bool> wide: root.width >= 380px * Theme.ui-scale; // two buttons beside each other
+    accessible-role: list-item;
+    accessible-label: root.f.name;
+    background: Theme.panel;
+    border-radius: Theme.win95 ? 0px : 6px;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        Text {
+            text: root.f.name;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            wrap: word-wrap;
+            preferred-width: 0px;
+        }
+        Text {
+            text: root.f.info;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            wrap: word-wrap;
+            preferred-width: 0px;
+        }
+        if root.f.hidden: Note { text: Strings.dp-hidden-chars; }
+        if root.f.state != "": Text {
+            text: root.f.state;
+            color: root.f.no-room ? Theme.warn : Theme.dim;
+            font-size: Theme.fs-cap;
+            wrap: word-wrap;
+            preferred-width: 0px;
+        }
+        if root.f.moving: ProgressBar { done: root.f.held; total: root.f.size; }
+        if root.f.check != "": Text {
+            text: root.f.check;
+            color: root.f.unseen ? Theme.warn : Theme.dim;
+            font-size: Theme.fs-cap;
+            font-weight: 600;
+            wrap: word-wrap;
+            preferred-width: 0px;
+        }
+        if root.f.save: Buttons {
+            if root.f.kind != 0: AppButton {
+                label: Strings.xf-preview;
+                target: root.f.key;
+                clicked => {
+                    if (root.f.asks) {
+                        ExtFiles.ask-preview(root.f);
+                    } else {
+                        ExtFiles.preview(root.f);
+                    }
+                }
+            }
+            if root.f.kind == 0 || root.wide: Save { f: root.f; }
+        }
+        if root.f.save && root.f.kind != 0 && !root.wide: Buttons { Save { f: root.f; } }
+        if root.f.release: Buttons {
+            AppButton {
+                label: Strings.xf-release;
+                target: root.f.key;
+                clicked => { ExtFiles.ask-release(root.f); }
+            }
+            if root.f.again && root.wide: Again { f: root.f; }
+        }
+        if root.f.again && !root.wide: Buttons { Again { f: root.f; } }
+    }
+}
+
+export component FileList inherits VerticalLayout {
+    in property <[ExtFileRow]> files;
+    spacing: 6px;
+    alignment: start;
+    for f in root.files: FileLine { f: f; }
+}
+
+// The files that go with what a dialog writes.
+export component AttachList inherits VerticalLayout {
+    in property <string> typed; // it counts against the same limit
+    changed typed => {
+        if (ExtFiles.attached.length > 0) {
+            ExtFiles.retarget();
+        }
+    }
+    spacing: 6px;
+    for a in ExtFiles.attached: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: a.name;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: a.info;
+            color: a.gone ? Theme.bad : Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+        }
+        AppButton {
+            label: Strings.xf-remove;
+            target: a.key;
+            clicked => { ExtFiles.detach(a.key); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        AppButton {
+            label: Strings.xf-attach;
+            enabled: ExtFiles.addressed && !ExtFiles.no-files && !ExtFiles.full && !ExtFiles.coming;
+            clicked => { ExtFiles.attach(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: ExtFiles.no-files ? Strings.xf-partner-old : ExtFiles.coming ? Strings.xf-coming : ExtFiles.sum;
+            color: ExtFiles.over || ExtFiles.no-files ? Theme.warn : Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The question before a file and the preview, over the whole window.
+export component FileDialogs inherits Rectangle {
+    if ExtFiles.ask != 0: ConfirmModal {
+        title: ExtFiles.ask-title;
+        body: ExtFiles.ask-body;
+        confirm-label: ExtFiles.ask == 1 ? Strings.xf-show : Strings.xf-release;
+        dismissed => { ExtFiles.close-ask(); }
+        confirmed => { ExtFiles.confirm-ask(); }
+    }
+    if ExtFiles.view != 0: ConfirmModal {
+        dialog-width: min(760px, root.width - 60px);
+        title: ExtFiles.view-name;
+        cancel-label: "";
+        confirm-label: Strings.cs-close;
+        dismissed => { ExtFiles.close-view(); }
+        confirmed => { ExtFiles.close-view(); }
+        if ExtFiles.view == 1: Text {
+            text: Strings.cm-loading;
+            color: Theme.dim;
+            font-size: Theme.fs-body;
+        }
+        if ExtFiles.view == 4: Note { text: Strings.xf-no-preview; }
+        if ExtFiles.view == 2: Image {
+            source: ExtFiles.view-image;
+            height: min(root.height - 260px, max(120px, self.source.height * 1px));
+            preferred-width: 0px;
+            image-fit: contain;
+        }
+        if ExtFiles.view-marks: Note { text: Strings.xf-marks; }
+        if ExtFiles.view == 3: Flickable {
+            height: min(root.height - 260px, max(60px, said.preferred-height));
+            viewport-height: said.preferred-height;
+            said := Text {
+                width: parent.width;
+                text: ExtFiles.view-text;
+                color: Theme.text;
+                font-family: "DejaVu Sans Mono";
+                font-size: Theme.fs-cap;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

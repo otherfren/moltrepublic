@@ -358,7 +358,7 @@ pub fn vault_base_series(commitment: &str) -> [u8; MSG_ID_LEN] {
     id
 }
 
-/// **The key of a record's files** (`docs/16_external_files.md`):
+/// **The key of a record's files** (`docs_archive/consulate/external_files.md`):
 /// `R = HKDF-SHA256(ikm = the record's salt, info = "molt-ext-files-v1")`. Who has
 /// `R` opens the files and learns nothing of the salt.
 #[must_use]
@@ -373,10 +373,11 @@ pub fn ext_file_key(files_key: &[u8; 32], sha256: &[u8; 32]) -> [u8; 32] {
 }
 
 /// The series a file travels as between the seats of one DAO: the head of
-/// `HKDF-SHA256(ikm = R, info = "molt-ext-series-v1" ‖ its SHA-256)`.
+/// `HKDF-SHA256(ikm = R, info = "molt-ext-series-v1" ‖ its SHA-256 ‖ le64(size))`.
+/// Two records may name one hash with different sizes, and one of them is wrong.
 #[must_use]
-pub fn ext_file_series(files_key: &[u8; 32], sha256: &[u8; 32]) -> [u8; MSG_ID_LEN] {
-    let whole = hkdf32(files_key, &[b"molt-ext-series-v1".as_slice(), sha256].concat());
+pub fn ext_file_series(files_key: &[u8; 32], sha256: &[u8; 32], size: u64) -> [u8; MSG_ID_LEN] {
+    let whole = hkdf32(files_key, &[b"molt-ext-series-v1".as_slice(), sha256, &size.to_le_bytes()].concat());
     let mut id = [0u8; MSG_ID_LEN];
     id.copy_from_slice(&whole[..MSG_ID_LEN]);
     id
@@ -1614,8 +1615,9 @@ mod tests {
         let r = ext_files_key(&salt);
         assert_eq!(hex::encode(r), "67be93a06e0798b17452ee07923a08cef10944c7659b71b5e1190441adca539d");
         assert_eq!(hex::encode(ext_file_key(&r, &sha)), "cbd215280fbb09ea0784726f560d06b17ce9c290c1ae56361066a551dd92bdc4");
-        assert_eq!(hex::encode(ext_file_series(&r, &sha)), "b31007f187a7edc4d861db7671bb98f7");
-        assert_ne!(ext_file_series(&r, &sha), ext_file_series(&r, &[8u8; 32]));
+        assert_eq!(hex::encode(ext_file_series(&r, &sha, 5)), "9b8bda362ecc61d6c80959a2051d1410");
+        assert_ne!(ext_file_series(&r, &sha, 5), ext_file_series(&r, &[8u8; 32], 5));
+        assert_ne!(ext_file_series(&r, &sha, 5), ext_file_series(&r, &sha, 6));
         assert_ne!(ext_file_key(&ext_files_key(&[6u8; 32]), &sha), ext_file_key(&r, &sha));
     }
 

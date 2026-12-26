@@ -66,6 +66,8 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         new_fingerprints: Vec::new(),
         knows_old_key: false,
         our_fingerprint: None,
+        takes_files: false,
+        logo: false,
         limit: Some(LIMIT_DEFAULT),
         limit_ours: None,
         limit_theirs: None,
@@ -93,7 +95,7 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, logo_waits: None, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), old_fingerprint: None, key_trouble: None, key_shares: None, key_run: None, waits: vec![], synced: true, card: true, logo: false, logo_unfit: false, logo_waits: None, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.
@@ -240,7 +242,7 @@ fn a_message_card_says_when_characters_are_not_shown() {
         (&clean, Some(&clean), (false, false)),
     ] {
         let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
-        f.said.insert(7, Said::of(m, answered));
+        f.said.insert(7, Said::of(&crate::i18n::Lexicon::en(), m, answered));
         let row = dressed(0, &p, &f);
         assert_eq!((row.dip.hidden, row.dip.outside_hidden), want, "{m:?}");
     }
@@ -260,7 +262,7 @@ fn a_second_reply_is_warned_about() {
     let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
     for (other_reply, want) in [(true, "Eine andere Antwort ist schon angenommen"), (false, "")] {
         let m = MessageView { other_reply, ..ours(2, MessageState::Proposed, "yes") };
-        f.said.insert(7, crate::diplomacy::Said::of(&m, None));
+        f.said.insert(7, crate::diplomacy::Said::of(&crate::i18n::Lexicon::en(), &m, None));
         let row = dressed(1, &vote(7, message_op(2, Some(8))), &f);
         assert_eq!((row.notes.as_str(), row.notes_bad), (want, other_reply));
     }

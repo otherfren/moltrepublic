@@ -6,6 +6,8 @@
 //! contacts, and the post.
 
 mod beside;
+pub use logo_check::outside_image;
+pub(crate) use beside::PIECES_EVERY;
 mod book;
 pub(crate) mod check;
 mod contact;
@@ -14,6 +16,7 @@ mod group;
 mod inbox_key;
 mod index;
 mod keyrun;
+mod logo_check;
 mod message;
 mod news;
 mod post;

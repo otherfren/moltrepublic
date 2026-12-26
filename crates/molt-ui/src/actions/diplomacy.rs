@@ -10,11 +10,14 @@ use molt_core::ext_store::{Book, ExtText, MemberSecret};
 use molt_core::{Command, MoltError, Reply};
 use slint::{ComponentHandle, Model as _};
 
+use super::ext_files::{self, Draft, Target};
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
 use crate::dialog::Sent;
 use crate::diplomacy::{can_end, is_dead, meant, puts_up, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, NEW_CONTACT, OUTBOX, RELAYS, RENAME, TALK};
+use crate::ext_files::picture;
 use crate::i18n::error_toast;
+use crate::images::DecodedImage;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, SurfacesBundle};
@@ -170,7 +173,7 @@ fn step(ui: &AppWindow, act: &str) {
             // from a dialog too
             if g.get_form() != 0 {
                 put_by(&g);
-                close_form(&g);
+                close_form(ui);
             }
             view("proposals");
         }
@@ -218,7 +221,7 @@ fn reset(ui: &AppWindow) {
     g.set_partner_y(0.0);
     g.set_talks_y(0.0);
     g.set_channel("".into());
-    close_form(&g);
+    close_form(ui);
     show_spot(&g);
 }
 
@@ -342,6 +345,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_text(text.into());
         g.set_json(json.into());
         g.set_hidden_chars(st.body_hides());
+        sync_rows(&g.get_files(), st.files(), |m| g.set_files(m));
         g.set_reply_why(item.map_or("", |m| st.write_why(Some(&m.peer))).into());
         g.set_form_answered(st.answers_again());
         g.set_can_cancel(st.can_cancel());
@@ -402,7 +406,10 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_profile_name(name.into());
         g.set_profile_desc(desc.into());
         g.set_profile_hidden_chars(st.profile_hides());
+        g.set_profile_logo(st.shows_logo());
+        g.set_profile_logo_note(st.logo_note().into());
     });
+    ext_files::refresh(ui);
 }
 
 /// The next refresh's question.
@@ -717,7 +724,8 @@ fn put_by(g: &Diplomacy<'_>) {
 
 /// Another recipient was chosen: what was written stays with the one before,
 /// or goes along if there was none.
-fn recipient(g: &Diplomacy<'_>) {
+fn recipient(ui: &AppWindow) {
+    let g = &ui.global::<Diplomacy>();
     if g.get_form() != 13 {
         return;
     }
@@ -732,9 +740,11 @@ fn recipient(g: &Diplomacy<'_>) {
         g.set_form_json(json.into());
         g.set_form_note(if apart { with(|st| st.lex().dp_json_apart) } else { "" }.into());
     }
+    ext_files::refresh(ui);
 }
 
-fn close_form(g: &Diplomacy<'_>) {
+fn close_form(ui: &AppWindow) {
+    let g = &ui.global::<Diplomacy>();
     g.set_form(0);
     for set in [
         Diplomacy::set_form_title,
@@ -755,6 +765,7 @@ fn close_form(g: &Diplomacy<'_>) {
     g.set_form_pick_first(false);
     g.set_form_bad(false);
     g.set_form_answered(false);
+    g.set_form_logo(false);
     with(|st| {
         st.about.clear();
         st.basis = None;
@@ -765,6 +776,27 @@ fn close_form(g: &Diplomacy<'_>) {
         show_choice(g, st);
     });
     g.set_busy(with(|st| st.dialogs.busy()));
+    ext_files::refresh(ui);
+}
+
+/// Whom the open dialog's files go to; `None` = nobody yet.
+pub(crate) fn file_target(ui: &AppWindow) -> Option<Target> {
+    let g = ui.global::<Diplomacy>();
+    if g.get_form() != 13 {
+        return None;
+    }
+    let beside = [g.get_form_text(), g.get_form_json()].iter().map(|t| t.len() as u64).sum();
+    with(|st| {
+        let (peer, about) = st.draft_of.clone().filter(|(peer, _)| !peer.is_empty())?;
+        // unread, the book says nothing against them; the engine does
+        let c = st.facts.book.iter().flat_map(|b| &b.contacts).find(|c| c.peer == peer);
+        let (limit, takes) = c.map_or((None, true), |c| (c.limit.map(u64::from), c.takes_files));
+        Some(Target { draft: file_draft(&st.workspace, (peer, about)), limit, takes, beside })
+    })
+}
+
+fn file_draft(workspace: &str, (to, about): (String, String)) -> Draft {
+    Draft { workspace: workspace.to_string(), consulate: false, to, about }
 }
 
 /// Why nothing can go to a recipient the writing dialog offers.
@@ -779,7 +811,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
     if g.get_form() != 0 {
         return;
     }
-    close_form(&g);
+    close_form(ui);
     let ready = with(|st| {
         let l = st.lex();
         let name = st.facts.name_of(about);
@@ -808,6 +840,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
                 let (name, desc) = st.profile();
                 g.set_form_name(name.into());
                 g.set_form_text(desc.into());
+                g.set_form_logo(st.shows_logo());
             }
             8 => set(if st.key().running { l.dp_key_again } else { l.dp_key_create }, l.dp_key_open),
             9 => set(l.dp_key_renew, l.dp_key_open),
@@ -876,11 +909,14 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
         g.set_busy(false);
         with(|st| show_choice(&g, st));
         g.set_form(form);
+        ext_files::refresh(ui);
     }
 }
 
 /// The dialog as a command; `Err` = a field is no usable number.
-pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
+pub(crate) fn form_command(ui: &AppWindow) -> Result<Command, ()> {
+    let g = &ui.global::<Diplomacy>();
+    let files = file_target(ui).map(|t| ext_files::of(&t.draft)).unwrap_or_default();
     let part = |t: slint::SharedString| (!t.trim().is_empty()).then(|| ExtText(t.to_string()));
     with(|st| {
         let about = st.about.clone();
@@ -909,7 +945,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
                 Command::DiplomacySeparate { peer: about, history }
             }
             6 => Command::DiplomacyPurge { peer: about },
-            7 => Command::DiplomacyProfile { name: g.get_form_name().trim().to_string(), desc: g.get_form_text().trim().to_string(), logo: None },
+            7 => Command::DiplomacyProfile { name: g.get_form_name().trim().to_string(), desc: g.get_form_text().trim().to_string(), logo: Some(g.get_form_logo()) },
             8 => Command::DiplomacyKeyInit { reason: st.key().create.ok_or(())? },
             9 => Command::DiplomacyKeyInit { reason: KeyReason::Planned },
             10 => Command::DiplomacyKeyInit { reason: KeyReason::Compromise },
@@ -918,7 +954,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
             13 => {
                 let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).filter(|p| !p.is_empty()).ok_or(())?.clone();
                 let reply_to = (!about.is_empty() && !st.write_to.contains(&about)).then_some(about);
-                Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), files: Vec::new(), reply_to }
+                Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), files, reply_to }
             }
             14 => Command::DiplomacyCancel { id: about },
             RELEASE => {
@@ -934,7 +970,7 @@ pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
 /// it is the one on screen.
 fn outdated(ui: &AppWindow, open: bool) {
     if open {
-        close_form(&ui.global::<Diplomacy>());
+        close_form(ui);
     }
     ui.invoke_show_toast_error(with(|st| st.lex().dp_changed).into());
 }
@@ -957,8 +993,8 @@ pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
     if with(|st| !st.form_block(&g.get_form_name(), &g.get_form_print()).is_empty()) {
         return None;
     }
-    match form_command(&g) {
-        Ok(cmd) => sending(&g, cmd),
+    match form_command(ui) {
+        Ok(cmd) => sending(ui, cmd),
         Err(()) => {
             g.set_form_bad(true);
             None
@@ -966,14 +1002,18 @@ pub(crate) fn confirm(ui: &AppWindow) -> Option<Sending> {
     }
 }
 
-fn fields(g: &Diplomacy<'_>) -> Vec<String> {
+fn fields(ui: &AppWindow) -> Vec<String> {
+    let g = ui.global::<Diplomacy>();
+    let files = file_target(ui).map(|t| ext_files::of(&t.draft)).unwrap_or_default();
     let texts = [g.get_form_text(), g.get_form_json(), g.get_form_name(), g.get_form_print(), g.get_form_number()];
     let relays = g.get_form_relays().iter().filter(|r| r.on).map(|r| r.url.to_string()).collect::<Vec<_>>().join(" ");
-    texts.iter().map(|t| t.to_string()).chain([g.get_form_pick().to_string(), relays]).collect()
+    texts.iter().map(|t| t.to_string()).chain([g.get_form_pick().to_string(), relays, g.get_form_logo().to_string()]).chain(files.into_iter().map(|f| f.sha256)).collect()
 }
 
-fn sending(g: &Diplomacy<'_>, cmd: Command) -> Option<Sending> {
-    let sent = with(|st| st.dialogs.send(fields(g)))?;
+fn sending(ui: &AppWindow, cmd: Command) -> Option<Sending> {
+    let g = &ui.global::<Diplomacy>();
+    let fields = fields(ui);
+    let sent = with(|st| st.dialogs.send(fields))?;
     g.set_busy(true);
     // so that an older version does not outlive what is sent
     put_by(g);
@@ -1008,7 +1048,16 @@ where
 /// it was written in since; a refusal keeps what was typed.
 pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
     let g = ui.global::<Diplomacy>();
-    let (own, close) = with(|st| (st.dialogs.shows(&s.sent), st.dialogs.answered(&s.sent, &fields(&g))));
+    let fields = fields(ui);
+    let (own, close) = with(|st| (st.dialogs.shows(&s.sent), st.dialogs.answered(&s.sent, &fields)));
+    if let (Some((of, _)), Command::DiplomacyMessage { files, .. }) = (&s.draft, &s.cmd) {
+        let of = file_draft(&s.workspace, of.clone());
+        match &res {
+            Some(Ok(_)) => ext_files::gone_out(ui, &of, files),
+            Some(Err(e)) => ext_files::refused(ui, &of, e),
+            None => {}
+        }
+    }
     g.set_busy(with(|st| st.dialogs.busy()));
     if own {
         put_by(&g);
@@ -1029,7 +1078,7 @@ pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, Mo
         None => outdated(ui, own),
         Some(Ok(reply)) => {
             if close {
-                close_form(&g);
+                close_form(ui);
             }
             match reply {
                 Reply::DiplomacyDraft(d) if close => show_partner(ui, &d.draft),
@@ -1059,6 +1108,40 @@ pub(crate) fn issue(ui: &AppWindow, workspace: &str, link: &MemberSecret, print:
     } else {
         ui.invoke_show_toast(with(|st| st.lex().dp_link_elsewhere).into());
     }
+}
+
+/// A partner's logo is here; `None` = it is none any more.
+pub(crate) fn logo_here(ui: &AppWindow, workspace: &str, peer: &str, logo: Option<DecodedImage>) {
+    let there = with(|st| {
+        let slot = st.logos.get_mut(peer).filter(|_| st.workspace == workspace)?;
+        slot.1 = logo.map(DecodedImage::into_image);
+        Some(())
+    });
+    if there.is_some() {
+        render(ui);
+    }
+}
+
+fn read_logos(cx: &Ctx) {
+    let (workspace, due) = with(|st| (st.workspace.clone(), st.logos_due()));
+    if due.is_empty() {
+        return;
+    }
+    let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+    cx.rt.spawn(async move {
+        for peer in due {
+            let logo = match w.execute(Command::ReadPartnerLogo { peer: peer.clone() }).await {
+                Ok(Reply::UploadBytes { bytes }) => tokio::task::spawn_blocking(move || picture(&bytes)).await.ok().flatten(),
+                _ => None,
+            };
+            let (weak, workspace) = (weak.clone(), workspace.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    logo_here(&ui, &workspace, &peer, logo);
+                }
+            });
+        }
+    });
 }
 
 /// Send a dialog's command; one at a time.
@@ -1094,7 +1177,7 @@ pub(crate) fn wire_local(ui: &AppWindow) {
     g.on_close_history(move || f(()));
     let f = on(ui, |ui, ()| {
         put_by(&ui.global::<Diplomacy>());
-        close_form(&ui.global::<Diplomacy>());
+        close_form(ui);
         render(ui);
     });
     g.on_close_form(move || f(()));
@@ -1110,7 +1193,7 @@ pub(crate) fn wire_local(ui: &AppWindow) {
         });
     }));
     g.on_step(on(ui, |ui, act: slint::SharedString| step(ui, &act)));
-    let f = on(ui, |ui, ()| recipient(&ui.global::<Diplomacy>()));
+    let f = on(ui, |ui, ()| recipient(ui));
     g.on_recipient_picked(move || f(()));
     let f = on(ui, |ui, ()| {
         with(|st| {
@@ -1145,12 +1228,13 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_refresh(move || {
         let Some(a) = cx.weak.upgrade().map(|ui| ask(&ui)) else { return };
-        let (cx, w, to) = (cx.clone(), cx.wallet.at(&a.workspace), cx.weak.clone());
+        let (cx, cx2, w, to) = (cx.clone(), cx.clone(), cx.wallet.at(&a.workspace), cx.weak.clone());
         cx.rt.clone().spawn(async move {
             let v = read(&a, |cmd| w.execute(cmd)).await;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = to.upgrade() {
                     land(&ui, &a, v);
+                    read_logos(&cx2);
                 }
             });
             // the pass before published the rows as they were
@@ -1168,7 +1252,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.on_check_again(move |id| {
         let Some(ui) = cx.weak.upgrade().filter(|_| with(|st| st.undecided(&id))) else { return };
         let (id, beside) = meant(&id);
-        if let Some(s) = sending(&ui.global::<Diplomacy>(), Command::CheckAgain { store: Book::Diplomacy, id, beside }) {
+        if let Some(s) = sending(&ui, Command::CheckAgain { store: Book::Diplomacy, id, beside }) {
             send(&cx, s);
         }
     });
@@ -1176,7 +1260,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.on_set_mode(move |to| {
         let Some(ui) = cx.weak.upgrade() else { return };
         let cmd = Command::DiplomacyMode { value: if to == 2 { ModeValue::Paused } else { ModeValue::On } };
-        if let Some(s) = sending(&ui.global::<Diplomacy>(), cmd) {
+        if let Some(s) = sending(&ui, cmd) {
             send(&cx, s);
         }
     });

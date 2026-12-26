@@ -4,9 +4,10 @@
 // messages, and the API keys. What a client wrote is plain text here, marked
 // as from outside, never markup or a link.
 
-import { Theme, Strings, Consulate, Customers, ConsulateRow, ConsulateKeyRow, ConsulateVersionRow, ConsulateLine } from "theme.slint";
+import { Theme, Strings, Consulate, Customers, ConsulateRow, ConsulateKeyRow, ConsulateVersionRow, ConsulateLine, ExtFiles } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, SortHeader, HiddenNote } from "parts.slint";
+import { FileList, AttachList } from "files.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Progress, Grip } from "communication.slint";
 
@@ -335,6 +336,7 @@ component RequestColumn inherits Column {
         json: Consulate.json;
         hidden: Consulate.hidden-chars;
     }
+    FileList { files: Consulate.files; }
 }
 
 // One version of several; a click brings it up with its vote.
@@ -469,6 +471,7 @@ component CompareColumn inherits Column {
     if Consulate.cmp-hidden: HiddenNote { }
     if Consulate.cmp-text.length > 0: DiffLines { title: Strings.cs-text; lines: Consulate.cmp-text; }
     if Consulate.cmp-json.length > 0: DiffLines { title: Strings.cs-differ-json; lines: Consulate.cmp-json; }
+    if Consulate.cmp-files.length > 0: DiffLines { title: Strings.xf-files; lines: Consulate.cmp-files; }
 }
 
 component AnswerColumn inherits Column {
@@ -499,6 +502,7 @@ component AnswerColumn inherits Column {
         json: Consulate.version-json;
         hidden: Consulate.version-hidden-chars;
     }
+    FileList { files: Consulate.version-files; }
 }
 
 // Why the action beside it rests.
@@ -556,6 +560,7 @@ component SeesColumn inherits Column {
         json: Consulate.sees-json;
         hidden: Consulate.sees-hidden-chars;
     }
+    FileList { files: Consulate.sees-files; }
 }
 
 // The entry's key: a way to its card, plain where it has none.
@@ -1584,7 +1589,7 @@ export component ConsulateDialogs inherits Rectangle {
         body: Consulate.compose-about;
         confirm-label: Strings.cm-propose;
         property <bool> gone: Consulate.compose == 3 && Consulate.send-gone[Consulate.compose-key];
-        confirm-enabled: !Consulate.busy && !self.gone && (Consulate.compose-text != "" || Consulate.compose-json != "");
+        confirm-enabled: !Consulate.busy && !self.gone && (Consulate.compose-text != "" || Consulate.compose-json != "" || ExtFiles.attached.length > 0) && ExtFiles.ready;
         dismissed => { Consulate.close-compose(); }
         confirmed => { Consulate.submit(); }
         if Consulate.compose == 3 && !Consulate.compose-key-fixed: Labeled {
@@ -1594,6 +1599,7 @@ export component ConsulateDialogs inherits Rectangle {
                 name: Strings.cs-col-key;
                 model: Consulate.send-keys;
                 current-index <=> Consulate.compose-key;
+                changed(i) => { ExtFiles.retarget(); }
             }
         }
         if compose.gone: Banner { text: Strings.cs-st-revoked; font-size: Theme.fs-cap; }
@@ -1618,6 +1624,7 @@ export component ConsulateDialogs inherits Rectangle {
                 ctrl-accepted => { compose.confirm-from-field(); }
             }
         }
+        AttachList { typed: Consulate.compose-text + Consulate.compose-json; }
     }
     if Consulate.form == 1 || Consulate.form == 2 || Consulate.form == 5: form := ConfirmModal {
         dialog-width: 520px;
@@ -1640,6 +1647,7 @@ export component ConsulateDialogs inherits Rectangle {
         property <string> fallback: Consulate.form == 5 ? "" : Strings.cs-dao-default;
         LimitField { label: Strings.cs-l-open; fallback: form.fallback; value <=> Consulate.form-open; }
         LimitField { label: Strings.cs-l-bytes; fallback: form.fallback; value <=> Consulate.form-bytes; }
+        VaultNote { text: Strings.xf-bytes-hint; preferred-width: 0px; }
         LimitField { label: Strings.cs-l-min; fallback: form.fallback; value <=> Consulate.form-min; }
         LimitField { label: Strings.cs-l-hour; fallback: form.fallback; value <=> Consulate.form-hour; }
         LimitField { label: Strings.cs-l-polls; fallback: form.fallback; value <=> Consulate.form-polls; }

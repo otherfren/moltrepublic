@@ -41,6 +41,11 @@ neither dropping the check nor letting others speak for the member will do.
   and reopen between two reads passes unseen; the engine must count the
   openings.
 
+## Window test groups that need more memory (2026-12-26)
+
+A process with one live-preview window peaks at 1.3 GB; `gui::overlays`
+reached 4.8, `diplomacy` and `wallet` 3.7, the vault groups 2.5. Cause unknown.
+
 ## Signs the software renderer leaves blank (2026-12-26)
 
 It draws no colour font, so with `[ui] renderer = "software"` (or as the
@@ -374,3 +379,8 @@ From `docs_archive/wiki/wiki_search.md`, executed.
   view only: the engine's test model is a `cfg(test)` pin out of reach of
   molt-ui, and no GUI test loads a real model. Fix direction: a
   test-only pin behind a feature molt-ui's tests can enable.
+
+## Settings at a large font (2026-12-26)
+
+At 990x600 with the 21 px font the tab "Workspace chain history" ends right
+of the window (pictures `settings-files-room-*`).

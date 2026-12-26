@@ -228,7 +228,7 @@ without a GUI, with the same rights and consensus rules.
 |---|---|
 | Key vote and key record, profile, switch, contacts, limits, separations | block |
 | Message decision, taking back | block: salted hash, message id, partner |
-| Files of a message | sealed beside the store, up to `external_files_bytes` (2 GiB); they travel after the message, and a seat signs the receipt once it holds them. Members cannot attach any yet ([plan](../../docs/16_external_files.md)) |
+| Files of a message | sealed beside the store, up to `external_files_bytes` (2 GiB); they travel after the message, and a seat signs the receipt once it holds them. [Files](../consulate/external_files.md) |
 | Message content, receipts, cards, links | diplomacy store (deletable, own catch-up; same core as the Consulate) |
 | This seat's key share | one sealed file on this device, beside the workspace folder; never in a backup or export |
 | Internal discussion | the vote's chat |
@@ -580,6 +580,9 @@ own text. With the check off it gets the number only. The window shows them.
   only when we resume: whoever stole that key could still end the contact then.
 - Whoever holds the partner's current key can push the size limit down, as it could
   end the contact. It cannot lift the limit above our own votes.
+- A dishonest seat of ours can delay a partner's file by posting wrong pieces as
+  the partner's. After three wrong files it rests, up to six hours, and is asked
+  for again.
 - A receipt says that the partner's DAO signed for having stored the message, not
   that anybody read it or still has it.
 - Delivery is at least once.

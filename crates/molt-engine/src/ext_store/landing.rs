@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files whose pieces come over a mailbox (`docs/16_external_files.md`,
+//! Files whose pieces come over a mailbox (`docs_archive/consulate/external_files.md`,
 //! "Between DAOs"). The seat that listens there writes them down as they come
 //! and keeps the fetch from the other seats off the file meanwhile. What stays
 //! away comes from the others, or the partner is asked.
@@ -24,8 +24,11 @@ pub(crate) const QUIET_SECS: u64 = 300;
 /// Enclosures that wait for the disk, of all files; more are lost, and asked
 /// for again.
 const WAITING_MAX: usize = 4;
-/// A partner whose pieces make up another file so often sends no more.
+/// When the pieces of a file made up another one so often, it rests: any seat
+/// that knows the keys could have sent them.
 const SPOILED_MAX: u32 = 3;
+/// How long, the first time and the times after.
+const RESTS: [u64; 4] = [900, 3_600, 4 * 3_600, 6 * 3_600];
 /// A fetch taken off lets go of its file a moment later.
 const RESUMES: u32 = 10;
 
@@ -54,11 +57,28 @@ struct Landing {
     quiet: bool,
 }
 
+/// How often the pieces of a file made up another one, and until when it rests.
+#[derive(Debug, Clone, Copy, Default)]
+struct Spoiled {
+    times: u32,
+    until: u64,
+}
+
+/// How long a file rests after the `times`th time.
+fn rest(times: u32) -> u64 {
+    let Some(n) = times.checked_sub(SPOILED_MAX) else { return 0 };
+    let n = usize::try_from(n).unwrap_or(usize::MAX).min(RESTS.len() - 1);
+    RESTS.get(n).copied().unwrap_or_default()
+}
+
 /// The files of one store that come this way.
 #[derive(Default)]
 pub(super) struct Mail {
     files: BTreeMap<FileId, Landing>,
-    spoiled: BTreeMap<FileId, u32>,
+    /// By the files' names on the disk.
+    spoiled: BTreeMap<String, Spoiled>,
+    /// The disk has not heard of these yet.
+    unsaved: bool,
     waiting: Arc<AtomicUsize>,
 }
 
@@ -93,8 +113,29 @@ impl Mail {
         (place.0.load(Ordering::SeqCst) <= WAITING_MAX).then_some(place)
     }
 
-    fn is_spoiled(&self, id: &FileId) -> bool {
-        self.spoiled.get(id).is_some_and(|n| *n >= SPOILED_MAX)
+    fn rests(&self, name: &str, clock: u64) -> bool {
+        self.spoiled.get(name).is_some_and(|s| clock < s.until)
+    }
+
+    fn spoil(&mut self, name: String, clock: u64) {
+        let s = self.spoiled.entry(name).or_default();
+        s.times = s.times.saturating_add(1);
+        s.until = clock.saturating_add(rest(s.times));
+        self.unsaved = true;
+    }
+
+    /// Takes up what an earlier run noted, by the time as the seats tell it.
+    pub(super) fn resume(&mut self, saved: &BTreeMap<String, (u32, u64)>, clock: u64, wall: u64) {
+        // a clock set back makes no rest longer
+        let left = |times: u32, until: u64| until.saturating_sub(wall).min(rest(times));
+        let of = |(name, (times, until)): (&String, &(u32, u64))| (name.clone(), Spoiled { times: *times, until: clock.saturating_add(left(*times, *until)) });
+        self.spoiled = saved.iter().map(of).collect();
+    }
+
+    /// What the next run has to know, if it changed.
+    pub(super) fn spoiled_news(&mut self, clock: u64, wall: u64) -> Option<BTreeMap<String, (u32, u64)>> {
+        let of = |(name, s): (&String, &Spoiled)| (name.clone(), (s.times, wall.saturating_add(s.until.saturating_sub(clock))));
+        std::mem::take(&mut self.unsaved).then(|| self.spoiled.iter().map(of).collect())
     }
 }
 
@@ -150,7 +191,7 @@ impl FileBook {
     /// The files of `root` come over the mailbox now.
     pub(crate) fn expect_mail(&mut self, root: &Hash, clock: u64) {
         for w in self.missing_of(root) {
-            if !self.mail.is_spoiled(&w.id) {
+            if !self.mail.rests(&w.name, clock) {
                 self.mail.files.entry(w.id).or_insert_with(|| Landing { moved_at: clock, ..Landing::default() });
             }
         }
@@ -160,7 +201,7 @@ impl FileBook {
     /// wanted here.
     pub(crate) fn mailed(&mut self, root: &Hash, place: u8, sealed: Vec<Vec<u8>>, clock: u64) -> bool {
         let Some(w) = self.placed(root, place).filter(|w| !self.is_whole(&w.id) && self.has_room(&w.id)) else { return false };
-        if self.mail.is_spoiled(&w.id) {
+        if self.mail.rests(&w.name, clock) {
             return false;
         }
         self.carry.leave(&w.id);
@@ -207,7 +248,8 @@ impl FileBook {
                 Some(false) => {
                     self.carry.knows(id, BTreeSet::new());
                     tracing::warn!(size = id.size, "store_file=another_content");
-                    *self.mail.spoiled.entry(id.clone()).or_default() += 1;
+                    let name = self.name(id);
+                    self.mail.spoil(name, clock);
                 }
                 None => {}
             }
@@ -225,13 +267,19 @@ impl FileBook {
                 self.carry.knows(id, here);
             }
         }
-        self.mail.spoiled.retain(|id, _| missing.contains(id));
+        if self.was_looked_at() && !self.mail.spoiled.is_empty() {
+            // before that nothing is known of the files
+            let names: BTreeSet<String> = missing.iter().map(|id| self.name(id)).collect();
+            let before = self.mail.spoiled.len();
+            self.mail.spoiled.retain(|name, _| names.contains(name));
+            self.mail.unsaved |= self.mail.spoiled.len() != before;
+        }
         (!news.is_empty(), done, new)
     }
 
     /// What is known to be missing of the files of `root` that come over a
     /// mailbox, by their place, and how many pieces are here. `None`: nothing.
-    pub(crate) fn mail_lacks(&self, root: &Hash) -> Option<(Vec<Lacking>, usize)> {
+    pub(crate) fn mail_lacks(&self, root: &Hash, clock: u64) -> Option<(Vec<Lacking>, usize)> {
         let (mut out, mut held) = (Vec::new(), 0);
         for (place, w) in (0u8..=u8::MAX).map_while(|n| Some((n, self.placed(root, n)?))) {
             let count = Manifest::piece_count_for(w.id.size);
@@ -239,7 +287,7 @@ impl FileBook {
                 held += usize::try_from(count).unwrap_or_default();
                 continue;
             }
-            if !self.has_room(&w.id) || self.mail.is_spoiled(&w.id) {
+            if !self.has_room(&w.id) || self.mail.rests(&w.name, clock) {
                 continue;
             }
             // one nobody looked at yet holds up no question for the others

@@ -628,6 +628,7 @@ pub(crate) fn apply_session(
     crate::actions::customers::enter_workspace(ui, &sv.active_workspace);
     crate::actions::bots::enter_workspace(ui, &sv.active_workspace);
     crate::actions::diplomacy::enter_workspace(ui, &sv.active_workspace);
+    crate::actions::ext_files::enter_workspace(ui, &sv.active_workspace);
     let (a_state, a_status) = active
         .map(|w| {
             (

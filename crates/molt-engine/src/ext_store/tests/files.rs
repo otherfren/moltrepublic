@@ -116,6 +116,27 @@ impl World {
     }
 }
 
+/// How long a file still takes is said only while pieces come, and one waits
+/// for those before it.
+#[test]
+fn the_time_left_counts_the_files_before_it() {
+    let mut w = World::with_files(&["a", "b"]);
+    let (x, y, z) = (bytes(100_000, 1), bytes(50_000, 2), bytes(10, 3));
+    let id = w.submit_files("a", "one", &[("x", &x), ("y", &y), ("z", &z)]);
+    w.run(4);
+    let left = |w: &mut World| w.views("b", &id).iter().map(|f| f.secs_left).collect::<Vec<_>>();
+    assert_eq!(left(&mut w), [None; 3], "no piece came yet");
+    w.hand("b", &[&x]);
+    w.run(1);
+    let secs = |n: &[u8]| u64::from(molt_net::file_plane::Manifest::piece_count_for(u64::try_from(n.len()).expect("fits"))) * 15;
+    assert_eq!(left(&mut w), [None, Some(secs(&y)), Some(secs(&y) + secs(&z))]);
+    w.skip(700);
+    assert_eq!(left(&mut w), [None; 3], "it stands still");
+    w.hand("b", &[&y, &z]);
+    w.run(1);
+    assert_eq!(left(&mut w), [None; 3], "all are here");
+}
+
 /// The record goes ahead; a seat says it holds the request only once both files
 /// are whole on its disk, and says so again after a restart.
 #[test]
@@ -146,7 +167,7 @@ fn a_request_is_replicated_once_its_files_are() {
     let (st, sha) = (&w.seats[1].st, file("", &x).sha256);
     let o = st.ext.open.as_ref().expect("open");
     let mut back = Vec::new();
-    st.ext_file_at(o, &root, &rec, &sha).and_then(|f| f.open().ok()).expect("whole").read_to_end(&mut back).expect("read");
+    st.ext_file_at(o, &root, &rec, &sha).expect("whole").open().expect("opens").read_to_end(&mut back).expect("read");
     assert_eq!(back, x);
 }
 
