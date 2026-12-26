@@ -1176,6 +1176,7 @@ impl State {
     }
 
     /// The same, opened at once.
+    #[cfg(test)]
     pub(crate) fn ext_file_read<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobReader> {
         self.ext_file_at(o, root, rec, sha256)?.open().ok()
     }
