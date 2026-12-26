@@ -458,8 +458,15 @@ mod on_screen {
             assert!(shown(&ui, "Approve"));
             assert_eq!((shown(&ui, "Release for my agent"), shown(&ui, "Check again")), (open, open));
             let g = ui.global::<Diplomacy>();
-            g.invoke_open_form(17, hex(79).into());
-            assert_eq!(g.get_form(), if open { 17 } else { 0 });
+            if open {
+                press(&ui, false, "Release for my agent");
+                let sent = pane::form_command(&g);
+                assert_eq!(g.get_form(), 17);
+                assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id, beside: None }) if *id == hex(79)), "{sent:?}");
+            } else {
+                g.invoke_open_form(17, hex(79).into());
+                assert_eq!(g.get_form(), 0);
+            }
         }
     }
 

@@ -14,7 +14,6 @@ use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
 use serde::{Deserialize, Serialize};
 
-use super::check::{card_words_before, client};
 use super::contact::{self, INVITE_SECS};
 use super::group::{Group, Party};
 use super::inbox_key;
@@ -929,8 +928,9 @@ impl State {
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });
         }
         o.touched.insert(id);
-        let before = card_words_before(o, &id);
-        o.cards_before.extend(before);
+        // the card it takes the place of goes next
+        let before: Vec<Hash> = o.shelf.index().inbound(&id).filter(|t| matches!(t.said.said(), Said::Card(_))).map(|t| t.said.from().to_string()).map(|pk| o.shelf.index().cards_of(&pk).collect()).unwrap_or_default();
+        o.touched.extend(before);
         Ok(Verdict::Took)
     }
 
@@ -1096,28 +1096,22 @@ impl State {
         }
     }
 
-    /// Leaves a note of partner text `id`, about to go.
-    fn dip_text_goes(&self, o: &mut Open<Diplomacy>, f: &Facts, id: &Hash) {
-        let Some(t) = o.shelf.index().inbound(id).filter(|t| matches!(t.said.said(), Said::Message { .. })) else { return };
-        let of = f.group.parties().find(|p| self.dip_conn(o, p.contact()).as_deref() == t.said.conn());
-        let of = of.map(|p| client(&p.contact().peer));
-        o.texts_gone.push((of, *id));
-    }
-
     fn dip_judge(&self, o: &mut Open<Diplomacy>, f: &Facts, id: &Hash) {
         let Some(e) = o.shelf.root(id) else { return };
         match self.dip_fate(o, f, id, e) {
             Fate::Stays if e.life.taken.is_none() && self.dip_taken(o, id) => o.shelf.edit(id, |l| l.taken = Some(f.now)),
             Fate::Stays => {}
+            _ if !self.dip_may_go(o, id) => {
+                o.touched.insert(*id);
+                return;
+            }
             Fate::Goes => {
-                self.dip_text_goes(o, f, id);
                 o.gone = true;
                 return o.shelf.discard(id);
             }
             Fate::Ends(kind, retry) => {
                 let (owner, now) = (e.owner.clone(), f.now);
                 let tomb = Tomb { id: hex::encode(id), owner, retry, group: String::new(), kind, closed_at: now, deleted_at: now };
-                self.dip_text_goes(o, f, id);
                 o.gone = true;
                 return o.shelf.bury(id, tomb);
             }

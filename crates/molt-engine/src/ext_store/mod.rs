@@ -236,12 +236,6 @@ pub(crate) struct Open<B: Rules = Consulate> {
     news: BTreeSet<Hash>,
     /// A root was deleted.
     pub(crate) gone: bool,
-    /// The words of each partner's card another one took the place of, by its
-    /// key, until the pre-check has noted them.
-    pub(crate) cards_before: Vec<(String, Hash)>,
-    /// The texts from outside that went, with their client where it is known,
-    /// until the pre-check has noted what may quote them.
-    pub(crate) texts_gone: Vec<(Option<String>, Hash)>,
 }
 
 impl<B: Rules> Open<B> {
@@ -281,8 +275,6 @@ impl<B: Rules> Open<B> {
             changed: false,
             news: BTreeSet::new(),
             gone: false,
-            cards_before: Vec::new(),
-            texts_gone: Vec::new(),
         }
     }
 
@@ -519,6 +511,7 @@ impl State {
         if !self.ext_beat::<Consulate>(now) {
             return;
         }
+        self.note_held(Book::Consulate);
         let behind = self.chain_behind();
         let seen = self.with_ext::<Consulate, _>(|_, o| {
             // what closed a request may still come with the chain

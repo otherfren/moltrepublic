@@ -45,6 +45,8 @@ pub(crate) fn key_fits(t: u16, n: u8) -> bool {
 }
 
 #[cfg(test)]
+mod check_gone_tests;
+#[cfg(test)]
 mod check_tests;
 #[cfg(test)]
 mod contact_tests;

@@ -133,6 +133,8 @@ impl Desk {
                     st.chain.peer_head_n.insert((*other).to_string(), st.chain.head_reports);
                 }
             }
+            // the note a deletion waits for
+            st.check_settle(true);
             st.dip_tick(now);
             st.dao_tick();
             st.ext_send(now);

@@ -8,7 +8,7 @@ use molt_core::check::{CheckItem, CheckResult, CheckState};
 use molt_core::diplomacy::{Folder, MessageView};
 use molt_core::ext_store::Book;
 use molt_core::{
-    ChannelRef, ChatMessage, Command, EventEnvelope, FileMeta, MessageId, MoltError, ProposalFilter, ProposalId, Reply, Surface, WorkspaceEvent,
+    ChannelRef, ChatMessage, Command, EventEnvelope, FileMeta, MessageId, MoltError, ProposalFilter, ProposalId, ProposalState, Reply, Surface, WorkspaceEvent,
 };
 use serde_json::json;
 
@@ -18,10 +18,10 @@ use super::message_tests::{arm, peer, put_up, rows_of, say, talk, woke};
 use crate::ext_store::shelf::hash_of;
 use crate::{Caller, State};
 
-const MARK: &str = "zebra-marker";
-const AGENTS: [Caller; 4] = [Caller::Internal, Caller::Seat, Caller::Read, Caller::Checker];
+pub(super) const MARK: &str = "zebra-marker";
+pub(super) const AGENTS: [Caller; 4] = [Caller::Internal, Caller::Seat, Caller::Read, Caller::Checker];
 
-fn ask(d: &mut Dao, caller: Caller, cmd: Command) -> Result<Reply, MoltError> {
+pub(super) fn ask(d: &mut Dao, caller: Caller, cmd: Command) -> Result<Reply, MoltError> {
     let st = d.seat();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     st.deferred_reply = Some(tx);
@@ -35,11 +35,11 @@ fn ask(d: &mut Dao, caller: Caller, cmd: Command) -> Result<Reply, MoltError> {
     rx.try_recv().expect("an answer")
 }
 
-fn body(r: Result<Reply, MoltError>) -> String {
+pub(super) fn body(r: Result<Reply, MoltError>) -> String {
     r.map_or_else(|e| e.to_string(), |r| serde_json::to_string(&r).expect("json"))
 }
 
-fn set_up(d: &mut Dao) {
+pub(super) fn set_up(d: &mut Dao) {
     let st = d.seat();
     st.mcp_ports.store(1, std::sync::atomic::Ordering::SeqCst);
     let s = &mut st.session.settings;
@@ -50,19 +50,19 @@ fn set_up(d: &mut Dao) {
     d.pass(10);
 }
 
-fn next(d: &mut Dao) -> Option<CheckItem> {
+pub(super) fn next(d: &mut Dao) -> Option<CheckItem> {
     match ask(d, Caller::Checker, Command::CheckNext).expect("a reply") {
         Reply::CheckItem { item } => item.map(|i| *i),
         other => panic!("{other:?}"),
     }
 }
 
-fn judge(d: &mut Dao, i: &CheckItem, result: CheckResult) {
+pub(super) fn judge(d: &mut Dao, i: &CheckItem, result: CheckResult) {
     ask(d, Caller::Checker, Command::CheckSubmit { store: i.store, id: i.id.clone(), digest: i.digest.clone(), result }).expect("taken");
 }
 
 /// Everything that waits gets `result`; how many it were.
-fn judge_all(d: &mut Dao, result: CheckResult) -> usize {
+pub(super) fn judge_all(d: &mut Dao, result: CheckResult) -> usize {
     let mut n = 0;
     while let Some(i) = next(d) {
         judge(d, &i, result);
@@ -79,17 +79,17 @@ fn list(d: &mut Dao, caller: Caller, search: &str) -> Vec<MessageView> {
     }
 }
 
-fn is_unread(d: &mut Dao, id: &str) -> bool {
+pub(super) fn is_unread(d: &mut Dao, id: &str) -> bool {
     d.seat().dip.ext.open.as_ref().and_then(|o| o.shelf.root(&hash_of(id))).is_some_and(|e| e.life.unread)
 }
 
-fn state_of(d: &mut Dao, id: &str) -> CheckState {
+pub(super) fn state_of(d: &mut Dao, id: &str) -> CheckState {
     let rows = list(d, Caller::Seat, "");
     rows.iter().find(|r| r.id == id).expect("listed").precheck.check.expect("a state")
 }
 
 /// Two partners, a message with the marker at `b`, and an open reply to it.
-fn asked() -> (Dao, Dao, String) {
+pub(super) fn asked() -> (Dao, Dao, String) {
     let (mut a, mut b) = connected();
     talk(&mut a, &mut b, 2);
     set_up(&mut b);
@@ -99,7 +99,7 @@ fn asked() -> (Dao, Dao, String) {
     (a, b, id)
 }
 
-fn patch(id: u64) -> ChannelRef {
+pub(super) fn patch(id: u64) -> ChannelRef {
     ChannelRef::Patch { id: ProposalId(id) }
 }
 
@@ -108,12 +108,12 @@ fn land(d: &mut Dao, n: u8, msg: ChatMessage) {
     d.seat().apply(&env);
 }
 
-fn discuss(d: &mut Dao, n: u8, channel: ChannelRef, text: &str) {
+pub(super) fn discuss(d: &mut Dao, n: u8, channel: ChannelRef, text: &str) {
     land(d, n, ChatMessage::text(MessageId([n; 16]), "b", text, crate::now_secs()).with_channel(channel));
 }
 
 /// A file of seat `b` whose name quotes the partner.
-fn share(d: &mut Dao, n: u8, channel: ChannelRef) {
+pub(super) fn share(d: &mut Dao, n: u8, channel: ChannelRef) {
     let mut msg = ChatMessage::text(MessageId([n; 16]), "b", "", crate::now_secs()).with_channel(channel);
     msg.file = Some(FileMeta {
         name: format!("{MARK}.pdf"),
@@ -129,7 +129,7 @@ fn share(d: &mut Dao, n: u8, channel: ChannelRef) {
     land(d, n, msg);
 }
 
-fn proposals() -> Command {
+pub(super) fn proposals() -> Command {
     Command::ListProposals { filter: ProposalFilter::All, limit: 100, cursor: None, with_texts: true, surface: None }
 }
 
@@ -189,7 +189,7 @@ fn no_read_path_carries_a_partners_words_before_they_passed() {
 }
 
 /// `a` calls itself Ada, with a description; `b` voted on another name.
-fn renamed(name: &str) -> (Dao, Dao) {
+pub(super) fn renamed(name: &str) -> (Dao, Dao) {
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
     a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": format!("{MARK} pier"), "logo": false }));
     a.pass(300);
@@ -204,21 +204,21 @@ fn renamed(name: &str) -> (Dao, Dao) {
 }
 
 /// Puts another name for the contact up for a vote.
-fn rename(b: &mut Dao, name: &str) {
+pub(super) fn rename(b: &mut Dao, name: &str) {
     let mut c = serde_json::to_value(&b.seat().dip_contacts()[0].1).expect("json");
     (c["op"], c["name"]) = (json!("contact"), json!(name));
     c["rev"] = json!(c["rev"].as_u64().expect("rev") + 1);
     b.seat().propose_payload(Surface::Diplomacy, c).expect("put up");
 }
 
-fn contact(b: &mut Dao, who: Caller) -> molt_core::diplomacy::ContactView {
+pub(super) fn contact(b: &mut Dao, who: Caller) -> molt_core::diplomacy::ContactView {
     match ask(b, who, Command::DiplomacyContacts).expect("a book") {
         Reply::DiplomacyContacts(v) => v.contacts[0].clone(),
         other => panic!("{other:?}"),
     }
 }
 
-fn words_state(b: &mut Dao, id: &str) -> CheckState {
+pub(super) fn words_state(b: &mut Dao, id: &str) -> CheckState {
     b.seat().check_state(&(Book::Diplomacy, hash_of(id)), true)
 }
 
@@ -312,7 +312,7 @@ fn a_release_of_our_name_leaves_a_new_card_alone() {
 }
 
 /// Whether agents read `text`, said by a member in the discussion of a vote.
-fn read_by_agents(b: &mut Dao, text: &str) -> bool {
+pub(super) fn read_by_agents(b: &mut Dao, text: &str) -> bool {
     let of = |b: &mut Dao, who| body(ask(b, who, Command::ReadState { surface: Surface::Chat, view: None, channel: None })).contains(text);
     assert!(of(b, Caller::Window));
     let got = AGENTS.map(|who| of(b, who));
@@ -321,7 +321,7 @@ fn read_by_agents(b: &mut Dao, text: &str) -> bool {
 }
 
 /// The number of the newest vote.
-fn newest(b: &mut Dao) -> u64 {
+pub(super) fn newest(b: &mut Dao) -> u64 {
     b.seat().proposals.keys().copied().max().expect("a vote")
 }
 
@@ -354,7 +354,7 @@ fn a_vote_on_a_partner_goes_with_all_its_texts() {
     b.decide(vote);
     b.pass(600);
     b.seat().check_tick();
-    assert!(b.seat().dip_texts_held().expect("caught up").0.iter().all(|t| hex::encode(t) != id));
+    assert!(b.seat().dip_texts_held().expect("caught up").iter().all(|t| hex::encode(t) != id));
     assert_eq!(all(&mut b), [false; 3], "it may be quoted there");
 }
 
@@ -434,43 +434,37 @@ fn relays_of_a_card_are_read_once_it_passed() {
     }
 }
 
-/// Words that never passed stay quoted, under whatever key the partner writes.
+/// What was said before words went that never passed may quote them, under
+/// whatever key the partner writes.
 #[test]
 fn a_new_key_of_a_partner_keeps_what_its_words_left() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
     set_up(&mut b);
     judge_all(&mut b, CheckResult::Rejected);
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to, 2_000).expect("put up");
+    let vote = newest(&mut b);
+    discuss(&mut b, 20, patch(vote), "of-the-old-card");
     a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
     talk(&mut a, &mut b, 6);
-    b.seat().check_tick();
-    judge_all(&mut b, CheckResult::Ok);
-    let old = b.seat().dip_contacts()[0].1.pk.clone();
-    assert!(b.seat().check.file.kept.partners[&old].replaced);
     super::rekey_tests::renew(&mut a, 2);
     talk(&mut a, &mut b, 6);
+    let old = b.seat().dip_contacts()[0].1.pk.clone();
     super::rekey_tests::verify(&mut b);
-    let vote = b.seat().dip_contacts()[0].0;
-    discuss(&mut b, 20, patch(vote), "of-the-new-key");
     talk(&mut a, &mut b, 6);
-    b.seat().check_tick();
+    // the vote by which it became a partner is over
+    b.seat().proposals.values_mut().filter(|p| p.payload["pk"] == old.as_str()).for_each(|p| p.state = ProposalState::Rejected);
+    b.pass(10);
     judge_all(&mut b, CheckResult::Ok);
-    let pk = b.seat().dip_contacts()[0].1.pk.clone();
-    assert_ne!(pk, old);
-    assert!(!read_by_agents(&mut b, "of-the-new-key"));
-    // the old key's entry goes at last
-    let o = b.seat().dip.ext.open.as_mut().expect("open");
-    let cards: Vec<_> = o.shelf.index().cards_of(&old).collect();
-    cards.iter().for_each(|id| o.shelf.discard(id));
-    b.seat().proposals.retain(|_, p| p.payload["pk"] != old.as_str());
-    b.seat().check.pruned = false;
-    b.seat().check_tick();
-    b.seat().check_tick();
-    judge_all(&mut b, CheckResult::Ok);
-    let kept = &b.seat().check.file.kept.partners;
-    assert!(!kept.contains_key(&old) && kept[&pk].replaced, "{kept:?}");
-    assert!(!read_by_agents(&mut b, "of-the-new-key"));
+    assert!(!read_by_agents(&mut b, "of-the-old-card"));
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to, 3_000).expect("put up");
+    let vote = newest(&mut b);
+    discuss(&mut b, 21, patch(vote), "of-the-new-key");
+    assert!(read_by_agents(&mut b, "of-the-new-key"), "all it wrote since passed");
 }
 
 /// A name that is only proposed stands with its own check on the vote.
@@ -575,14 +569,17 @@ fn a_card_replaced_at_once_is_not_forgotten() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
     set_up(&mut b);
-    let pk = b.seat().dip_contacts()[0].1.pk.clone();
-    assert!(b.seat().check.file.kept.partners.is_empty(), "no beat yet");
+    let to = peer(&mut b);
+    b.seat().cmd_diplomacy_limit(to, 2_000).expect("put up");
+    let vote = newest(&mut b);
+    discuss(&mut b, 20, patch(vote), "of-the-old-card");
     a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
     talk(&mut a, &mut b, 6);
     assert_eq!(contact(&mut b, Caller::Window).external.expect("a card").name, "Ada II");
-    b.seat().check_tick();
-    assert!(b.seat().check.file.kept.partners[&pk].replaced);
+    judge_all(&mut b, CheckResult::Ok);
+    assert!(!read_by_agents(&mut b, "of-the-old-card"));
 }
 
 #[test]
@@ -650,6 +647,40 @@ fn a_partners_message_wakes_after_it_passed() {
     assert!(!news(&mut b).contains(&id));
 }
 
+/// The workspace is closed and opened as the node does it.
+pub(super) fn reopen(b: &mut Dao) {
+    let (mut st, tmp) = b.d.seats.remove(0);
+    assert!(st.persist_chain_now());
+    let dir = st.active.as_ref().expect("open").dir.clone();
+    let relays = st.chain.member_relays.clone();
+    let mut back = crate::wake::tests::reopened(st, &tmp, &dir, b.d.now);
+    back.chain.member_relays = relays;
+    super::drive_tests::still(&mut back);
+    b.d.seats.insert(0, (back, tmp));
+    b.pass(30);
+    set_up(b);
+}
+
+/// The same the other way round: it passed before the member opened it.
+#[test]
+fn a_member_that_reads_first_leaves_the_agent_its_news() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (_a, mut b, id) = asked();
+    arm(&mut b, 0, &["external"]);
+    let news = |b: &mut Dao| body(ask(b, Caller::Seat, Command::ReadActions));
+    judge_all(&mut b, CheckResult::Ok);
+    b.pass(10);
+    assert!(news(&mut b).contains(&id));
+    for _ in 0..2 {
+        ask(&mut b, Caller::Window, Command::DiplomacyRead { id: id.clone() }).expect("read");
+        assert!(news(&mut b).contains(&id), "no agent read it");
+    }
+    ask(&mut b, Caller::Seat, Command::DiplomacyRead { id: id.clone() }).expect("read");
+    ask(&mut b, Caller::Window, Command::DiplomacyRead { id: id.clone() }).expect("read");
+    assert!(!news(&mut b).contains(&id));
+}
+
 /// A verdict outlives a restart, and goes with its text.
 #[test]
 fn a_verdict_is_kept_as_long_as_its_message() {
@@ -661,17 +692,7 @@ fn a_verdict_is_kept_as_long_as_its_message() {
     let file = serde_json::to_vec(&b.seat().check.file.kept).expect("json");
     assert!(!String::from_utf8_lossy(&file).contains(MARK), "no text beside the store");
     drop(file);
-    // the workspace is closed and opened as the node does it
-    let (mut st, tmp) = b.d.seats.remove(0);
-    assert!(st.persist_chain_now());
-    let dir = st.active.as_ref().expect("open").dir.clone();
-    let relays = st.chain.member_relays.clone();
-    let mut back = crate::wake::tests::reopened(st, &tmp, &dir, b.d.now);
-    back.chain.member_relays = relays;
-    super::drive_tests::still(&mut back);
-    b.d.seats.insert(0, (back, tmp));
-    b.pass(30);
-    set_up(&mut b);
+    reopen(&mut b);
     assert_eq!(state_of(&mut b, &id), CheckState::Ok);
     assert!(next(&mut b).is_none());
     let to = peer(&mut b);
@@ -714,4 +735,62 @@ fn a_flooding_partner_leaves_the_api_keys_their_half() {
     st.wake.check_shares.clear();
     spent(st, &key, 100);
     assert!(!st.check_due(now).is_empty(), "the keys' half is not the partner's");
+}
+
+/// With texts of both waiting, each store's go out until its half is used, and
+/// the other's go on.
+#[test]
+fn both_stores_get_their_part_of_the_day() {
+    use molt_core::ext_store::{content_digest, request_id, ExtRecord, ExtText, Intake, Request};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::of(Desk::new(&["diplomacy", "consulate"]), "Ben"));
+    connect(&mut a, &mut b);
+    talk(&mut a, &mut b, 2);
+    let key = molt_storage::consulate_key::ConsulateKey::draw().expect("random");
+    let set = json!({
+        "op": "key_set", "key": key.id(), "rev": 1, "gen": 1, "pk": key.pk(), "past": [], "overlap_secs": 0, "desc": "",
+        "limits": { "open": null, "bytes": null, "per_min": null, "per_hour": null, "polls_per_min": null },
+    });
+    let st = b.seat();
+    st.chain.consulate.group.push((1, set));
+    let now = st.presence_now();
+    (0..3).for_each(|_| st.ext_tick(now));
+    st.ext.open.as_mut().expect("open").shelf.meta.synced = true;
+    let rid = st.republic_id();
+    for n in 0..3 {
+        let idem = format!("request-{n}");
+        let (salt, text) = (key.request_salt(&rid, &idem), Some(ExtText(format!("text {n}"))));
+        let id = request_id(&rid, key.id(), &idem, None, &salt, &content_digest(text.as_ref(), None, &[]));
+        let r = Request { key_sig: key.sign_request(&rid, &id), id: id.clone(), key: key.id().to_string(), gen: 1, idem: ExtText(idem), about: None, salt, text, json: None, files: vec![] };
+        let mut i = Intake { request: id, via: st.member(), at: now, epoch: st.consulate_mode().rev, sig: String::new() };
+        i.sig = molt_storage::identity_sign(st.identity_sk.as_ref().expect("a key"), &i.signed_bytes(&rid));
+        st.ext_put_local(vec![ExtRecord::Request(r), ExtRecord::Intake(i)]).expect("taken in");
+    }
+    say(&mut a, "one");
+    say(&mut a, "two");
+    talk(&mut a, &mut b, 3);
+    set_up(&mut b);
+    let st = b.seat();
+    let clients: BTreeSet<String> = st.dip_texts().into_values().map(|t| t.client).collect();
+    let partner = clients.into_iter().next().expect("one");
+    let now = st.presence_now();
+    let left = |st: &State| [Book::Consulate, Book::Diplomacy].map(|b| st.check_due(now).iter().filter(|id| id.0 == b).count());
+    assert!(left(st)[0] == 3 && left(st)[1] >= 2, "{:?}", left(st));
+    st.note_check_settings();
+    for (n, (who, other)) in [(partner.as_str(), 0), (key.id(), 1)].into_iter().enumerate() {
+        let st = b.seat();
+        // another command: nothing is out
+        st.session.settings.consulate_check_command = format!("true {n}");
+        st.note_check_settings();
+        st.wake.check_shares.clear();
+        let share = st.wake.check_shares.entry(who.to_string()).or_default();
+        (0..99).for_each(|_| *share = share.spend(now));
+        let mut out = [0, 0];
+        while let Some(i) = next(&mut b) {
+            out[usize::from(i.store == Book::Diplomacy)] += 1;
+        }
+        assert_eq!(out[1 - other], 1, "the last of its half");
+        assert!(out[other] >= 2, "all of the other's: {out:?}");
+    }
 }

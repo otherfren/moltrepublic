@@ -4,7 +4,6 @@
 //! the wake's rest and budget. It gets nothing but its own command line; the
 //! texts it reads with its key.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +15,6 @@ use molt_core::diplomacy::had_dao_key;
 use molt_core::ext_store::{sha256_hex, Book, ExtText};
 use molt_core::{MoltError, Reply};
 
-use super::kept::{Partner, Word};
 use super::process::Job;
 use crate::wake::check::{check_command, CheckEnv};
 use crate::State;
@@ -262,10 +260,11 @@ impl State {
         self.check_unanswered(now);
         self.retry_count();
         self.check_history();
-        self.note_partner_words();
-        self.note_gone_texts();
+        self.note_held(Book::Consulate);
+        self.note_held(Book::Diplomacy);
         self.check_prune();
         self.note_shares(now);
+        self.prune_quoting(now);
         self.check_switched();
         self.check_wakes();
         self.check_pump(now);
@@ -295,57 +294,6 @@ impl State {
         let first_key = had.first_key.clone().or_else(first);
         if (opened, keyed, partnered, fork, &first_key) != (had.opened, had.keyed, had.partnered, had.fork, &had.first_key) {
             self.check.file.edit(|k| (k.opened, k.keyed, k.partnered, k.fork, k.first_key) = (opened, keyed, partnered, fork, first_key));
-        }
-    }
-
-    /// Notes what each partner's card says, before the store forgets the last
-    /// one: what never passed may be quoted by then.
-    fn note_partner_words(&mut self) {
-        let mut cards = self.dip.ext.open.as_mut().map(|o| std::mem::take(&mut o.cards_before)).unwrap_or_default();
-        cards.extend(self.dip_card_words());
-        let kept = &self.check.file.kept;
-        let passed = |words: &str| kept.partner_texts.get(words).and_then(|t| t.judged.as_ref()).is_some_and(|j| j.word != Word::Rejected);
-        let mut new: BTreeMap<String, Partner> = BTreeMap::new();
-        for (pk, id) in cards {
-            let (words, had) = (hex::encode(id), new.get(&pk).or_else(|| kept.partners.get(&pk)));
-            if had.map_or(true, |p| p.words != words) {
-                let replaced = had.is_some_and(|p| p.replaced || !passed(&p.words));
-                new.insert(pk, Partner { words, replaced });
-            }
-        }
-        // a new key takes over what may be quoted of the one before
-        let held: BTreeSet<String> = self.dip_card_words().into_iter().map(|(pk, _)| pk).collect();
-        for (pk, others) in self.dip_partner_keys() {
-            let of = |pk: &String| new.get(pk).or_else(|| kept.partners.get(pk));
-            let quoted = |k: &String| of(k).is_some_and(|p| p.replaced || !held.contains(k) && !passed(&p.words));
-            let mine = of(&pk).cloned().unwrap_or_default();
-            if !mine.replaced && others.iter().any(quoted) {
-                new.insert(pk, Partner { replaced: true, ..mine });
-            }
-        }
-        if !new.is_empty() {
-            self.check.file.edit(|k| k.partners.extend(new));
-        }
-    }
-
-    /// Notes the votes that may quote a text which went without having passed.
-    fn note_gone_texts(&mut self) {
-        let requests = self.ext.open.as_mut().map(|o| std::mem::take(&mut o.texts_gone)).unwrap_or_default();
-        let messages = self.dip.ext.open.as_mut().map(|o| std::mem::take(&mut o.texts_gone)).unwrap_or_default();
-        let all = requests.into_iter().map(|t| (Book::Consulate, t)).chain(messages.into_iter().map(|t| (Book::Diplomacy, t)));
-        let judged = |id: &super::TextId| self.check.file.kept.text(id).and_then(|t| t.judged.as_ref()).is_some_and(|j| j.word != Word::Rejected);
-        let lost: Vec<(Book, Option<String>)> = all.filter(|(book, (_, id))| !judged(&(*book, *id))).map(|(book, (of, _))| (book, of)).collect();
-        if lost.is_empty() {
-            return;
-        }
-        let mut votes: BTreeSet<u64> = BTreeSet::new();
-        for (id, book, client) in self.votes_on_clients() {
-            if lost.iter().any(|(b, of)| *b == book && of.as_ref().map_or(true, |c| *c == client)) {
-                votes.insert(id);
-            }
-        }
-        if !votes.is_subset(&self.check.file.kept.quoting) {
-            self.check.file.edit(|k| k.quoting.extend(votes));
         }
     }
 

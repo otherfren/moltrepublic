@@ -51,6 +51,56 @@ impl World {
     }
 }
 
+/// Nothing may be deleted that the disk does not know of: what quotes it could
+/// not be told afterwards.
+#[test]
+fn a_deletion_waits_until_its_note_is_written() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    // the checks file alone cannot be written
+    let file = w.seats[w.at("a")].dir.join("consulate").join("checks.state");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir_all(file.join("in-the-way")).expect("dir");
+    let id = w.marked("a", 1);
+    let cancel = w.cancel(&id, "a");
+    w.st("a").ext_put_local(vec![cancel]).expect("kept");
+    w.run(6);
+    w.skip(super::RETENTION + 10);
+    for _ in 0..3 {
+        w.check_beat("a");
+        w.run(1);
+    }
+    assert!(w.life("b", &id).is_none() && w.life("a", &id).is_some(), "it waits here alone");
+    std::fs::remove_dir_all(&file).expect("free");
+    for _ in 0..3 {
+        w.check_beat("a");
+        w.run(1);
+    }
+    assert!(w.life("a", &id).is_none());
+}
+
+/// A file that cannot be read says nothing of what went: every vote on a
+/// client there was may quote it.
+#[test]
+fn a_damaged_file_opens_no_discussion() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    w.marked("a", 1);
+    w.run(3);
+    w.card("a", 70, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.say(1, ChannelRef::Patch { id: molt_core::ProposalId(70) }, MARK);
+    w.st("a").check_adopt(Err(molt_storage::StorageError::Corrupt("checks file".to_string())));
+    let item = w.next("a").expect("the text");
+    let shown = |w: &mut World| OTHERS.map(|c| body(w.st("a").ask(c, chat(None))).contains(MARK));
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert_eq!(shown(&mut w), OTHERS.map(|_| false));
+    w.check_beat("a");
+    assert_eq!(shown(&mut w), OTHERS.map(|_| false));
+    w.card("a", 71, &json!({ "op": "key_revoke", "key": w.key.id() }));
+    w.say(2, ChannelRef::Patch { id: molt_core::ProposalId(71) }, "said-later");
+    assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains("said-later"));
+}
+
 /// The new file is in place: a restart will read it, so it is no refusal.
 #[test]
 fn a_word_whose_file_did_not_sync_counts_as_a_restart_will_see_it() {
