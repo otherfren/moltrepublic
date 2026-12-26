@@ -174,6 +174,9 @@ impl Drop for Upload {
 
 type Found = BTreeMap<String, BlobFound>;
 
+/// Of each file read: whether it is what it should be; `None`: not readable now.
+type Checked = Vec<Option<bool>>;
+
 /// The files of one store.
 pub(crate) struct FileBook {
     pub(crate) blobs: ExtBlobs,
@@ -187,7 +190,7 @@ pub(crate) struct FileBook {
     looked_at: Option<u64>,
     looking: Option<oneshot::Receiver<std::io::Result<Found>>>,
     /// The files read now, and what came of each; `None`: the disk failed.
-    checking: Option<(Vec<FileId>, oneshot::Receiver<Vec<Option<bool>>>)>,
+    checking: Option<(Vec<FileId>, oneshot::Receiver<Checked>)>,
     /// On the disk, and no record names them.
     orphans: Vec<String>,
     /// Series nobody is to have any more.
