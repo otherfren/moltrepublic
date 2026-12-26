@@ -20,6 +20,7 @@ Environment=HOME=/var/lib/molt
 StateDirectory=molt
 StateDirectoryMode=0700
 UMask=0077
+LimitCORE=0
 PrivateTmp=yes
 ProtectHome=yes
 ExecStart=/usr/local/bin/moltd --config /var/lib/molt/config.toml --mcp-tcp 127.0.0.1:4041
