@@ -638,6 +638,9 @@ pub struct Delivery {
     pub begun: Option<(String, u64)>,
     /// Two began it, and no majority of the seats names one of them.
     pub begun_twice: bool,
+    /// A majority of the seats names a beginning that is not among the
+    /// reports.
+    pub unseen: bool,
     ended: BTreeSet<u8>,
 }
 
@@ -675,7 +678,8 @@ pub fn delivery<'a>(reports: impl Iterator<Item = &'a ByMachine<Report>>, counts
             Step::Done | Step::Cancelled | Step::Expired | Step::CustomerLeft => drop(out.ended.insert(step_of(&r.step).0)),
         }
     }
-    out.contradicted |= out.ended.len() > 1;
+    out.unseen = counts.is_some() && out.begun.is_none();
+    out.contradicted |= out.ended.len() > 1 || out.unseen && begun;
     if let Some(parts) = &out.parts {
         // a result of a part nobody declared settles nothing
         let all = out.results.len();
@@ -690,7 +694,7 @@ impl Delivery {
     #[must_use]
     pub fn is_begun(&self) -> bool {
         // the report before `done` may still be on its way here
-        self.parts.is_some() || !self.results.is_empty() || self.ended.contains(&5)
+        self.parts.is_some() || self.unseen || !self.results.is_empty() || self.ended.contains(&5)
     }
 
     /// Where it stands for a reply that may be begun up to `until`. A reported

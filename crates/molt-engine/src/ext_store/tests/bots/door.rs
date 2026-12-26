@@ -1132,7 +1132,10 @@ fn a_displaced_machines_word_is_no_duplicate() {
         t.live(3);
         t.displace(&without);
         t.live(62);
-        assert_eq!(view(&b, &mut t, &id).next, Some(0));
+        // the seats named what the machine that went told of the first part
+        let v = view(&b, &mut t, &id);
+        assert_eq!((v.next, v.stop), (None, Some(Stop::Uncertain)));
+        assert!(matches!(v.results.get(&0), Some(PartResult::Uncertain { .. })));
         assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
         t.live(100);
         for name in ABC {
@@ -1140,6 +1143,7 @@ fn a_displaced_machines_word_is_no_duplicate() {
             // the seats named the word that went: a person ends it
             assert_eq!((v.next, v.stop), (None, Some(Stop::Uncertain)), "{name}, same: {same}");
             assert!(matches!(v.results.get(&1), Some(PartResult::Uncertain { .. })), "{name}: the part in doubt is named");
+            assert!(t.st(name).bots_waiting_for_seats().is_empty(), "{name}: it waits for a person, not for seats");
         }
         assert_eq!(b.events(t.st("a"), vec![e.clone()]), Ok(vec![E::Stored]));
         assert_eq!(b.contact(t.st("a"), c), Ok(ContactResult::Stored));

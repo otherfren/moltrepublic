@@ -34,6 +34,8 @@ pub(crate) struct Ground {
     /// What closed an event: the proposal, and the reply if one did.
     pub(super) closings: BTreeMap<String, (u64, Option<String>)>,
     pub(super) replies: BTreeMap<String, (u64, Reply)>,
+    /// Those the group forgot whose blocks are here: proposal and last moment.
+    pub(super) past: BTreeMap<String, (u64, u64)>,
     /// The replies' places among them.
     pub(super) order: BTreeMap<String, usize>,
     /// The Consulate's blocks above the anchor: proposal and height.
@@ -42,6 +44,14 @@ pub(crate) struct Ground {
     pub(super) began: BTreeMap<String, u64>,
     /// What holds for a customer without a limit of their own.
     pub(super) limits: Limits,
+}
+
+/// See the fields of [`Ground`].
+#[derive(Default)]
+struct Above {
+    held: BTreeMap<u64, u64>,
+    began: BTreeMap<String, u64>,
+    past: BTreeMap<String, (u64, u64)>,
 }
 
 /// An invitation the chain knows.
@@ -66,6 +76,11 @@ impl Ground {
             Some((pid, c)) => (c.gen > gen || (c.gen == gen && c.state != CustomerState::Active)).then_some(*pid),
             None => self.bots.get(bot).and_then(ended),
         }
+    }
+
+    /// The proposal that decided reply `version`, and until when it may begin.
+    pub(super) fn decided(&self, version: &str) -> Option<(u64, u64)> {
+        self.replies.get(version).map(|(pid, r)| (*pid, r.until)).or_else(|| self.past.get(version).copied())
     }
 
     pub(super) fn has_ended(&self, bot: &str) -> bool {
@@ -200,7 +215,10 @@ impl State {
         let closed = bots::closed_invites_by(group).into_iter();
         let closed = closed.map(|(pid, i)| (i.invite, Invite { bot: i.bot, code: i.code, fate: Fate::Closed(pid, i.customer) }));
         let customers = bots::customers(group);
-        let (held, began) = self.bots_above(&customers);
+        let order = replies.iter().enumerate().map(|(n, (_, r))| (r.version.clone(), n)).collect();
+        let replies: BTreeMap<_, _> = replies.into_iter().map(|(id, r)| (r.version.clone(), (id, r))).collect();
+        let Above { held, began, mut past } = self.bots_above(&customers);
+        past.retain(|version, _| !replies.contains_key(version));
         let g = Arc::new(Ground {
             of,
             mode: self.consulate_mode(),
@@ -208,8 +226,9 @@ impl State {
             customers,
             invites: closed.chain(invites).collect(),
             closings,
-            order: replies.iter().enumerate().map(|(n, (_, r))| (r.version.clone(), n)).collect(),
-            replies: replies.into_iter().map(|(id, r)| (r.version.clone(), (id, r))).collect(),
+            order,
+            replies,
+            past,
             held,
             began,
             limits: consulate::settings_of(group).limits,
@@ -218,11 +237,10 @@ impl State {
         g
     }
 
-    /// The Consulate's blocks above the anchor, and which of them began the
-    /// generation a customer is in.
-    fn bots_above(&self, customers: &BTreeMap<String, (u64, CustomerSet)>) -> (BTreeMap<u64, u64>, BTreeMap<String, u64>) {
+    /// What the Consulate's blocks above the anchor say beside the group.
+    fn bots_above(&self, customers: &BTreeMap<String, (u64, CustomerSet)>) -> Above {
         let below = bots::customers(&self.consulate_seed().group);
-        let (mut held, mut began) = (BTreeMap::new(), BTreeMap::new());
+        let Above { mut held, mut began, mut past } = Above::default();
         for b in &self.chain.blocks {
             let ChainChange::Applied { surface: Surface::Consulate, payload, proposal_id: pid } = &b.change else { continue };
             held.insert(*pid, b.height);
@@ -238,10 +256,11 @@ impl State {
             match consulate::check(payload) {
                 Ok(ConsulateOp::CustomerSet(c)) => begins(&c.customer, c.gen),
                 Ok(ConsulateOp::ImportAdmit(a)) => a.customers.iter().for_each(|c| begins(&c.customer, 1)),
+                Ok(ConsulateOp::Reply(r)) => drop(past.insert(r.version, (*pid, r.until))),
                 _ => {}
             }
         }
-        (held, began)
+        Above { held, began, past }
     }
 
     pub(super) fn bots_facts(&self, retention: u64, cards: BTreeMap<String, bool>, now: u64) -> Facts {

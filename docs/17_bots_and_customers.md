@@ -303,13 +303,17 @@ ignore the list, and no such build runs bots.
 - For `begun` and for each part's result a seat names **the first it holds, for good**, also when a block goes or another report comes.
 - **A list of its own** (`bots/named.rs`) keeps what this seat named of each reply, apart from the reply's records. It is written in the same write as
   the report that caused a choice, and the marks are made from it alone; a mark leaves once it is on disk. A reply set aside, deleted or brought back changes nothing in it.
+- **A mark names only reports that lie in the store as it is signed.** What the list names and the store lacks stays in the list until it is back. A
+  chosen report makes no way for others, marked or not. No mark says less than the one before.
+- **A named report that is not here is waited for:** the door counts the names, hands nothing out before the report came, and says `seats`. Only
+  one that is here from a machine the chain does not have is a contradiction.
 - **An entry goes** once the reply is gone here, the chain's group has forgotten it, and no block can decide it at that height again: its block is
   final, or a final block has that height and 400 days, a tombstone's time, went by. A new decision after that has another height, and seats sign none past the reply's `until`.
   A draft that comes back later is decided by nothing the group knows, so nothing is chosen for it. An entry whose block this seat never saw stays.
 - **A reply decided when the list began** gets an entry that names nothing, for good: a branch that decides it again higher up opens no second choice.
   One already in the list keeps what it says at whatever height it is decided.
 - **The list has room** for 3 MB, some thousand replies. When it is full it drops nothing: replies not in it are named by this seat no more (the log says
-  `bots_choices=full`), and those in it go on.
+  `bots_choices=full`), and those in it go on. Its own mark a seat always hears.
 - **A restored republic** has no bots' store, as an export leaves it out: its list begins at the head it catches up to.
 - A seat's newest mark replaces the one before, so a reply keeps one per seat; an older one replaces none, set aside or not.
 - `begun` is the same only with the same machine, parts **and time** (`report_name`). So two copies of one bridge are told apart,
@@ -324,6 +328,8 @@ ignore the list, and no such build runs bots.
   have named another before. It stores and shows them all the same.
 - **A mark of its own that names what the list does not know** says the seat lost its memory of this reply. It keeps what the mark says and names nothing more of
   it, neither a beginning nor a result. If a majority needs that seat, the reply waits until a person ends it.
+- **Which block decided a reply** is read from the group and, once 256 newer ones pushed it out there, from the block itself. When a checkpoint took
+  that too, every door says `displaced`, also one that saw the decision: a person ends the reply. It is long past its `until` by then.
 - **A seat that deleted a reply without knowing of its beginning** asks for it again while a peer still lists it. Until then it holds nothing up.
 
 **Answers of the door.** What is told is stored as before. The answer, and the action itself, name the stop

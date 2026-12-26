@@ -17,7 +17,7 @@ use molt_storage::identity_verify;
 use super::door::not_put;
 use super::ground::Facts;
 use super::place::is_active;
-use super::{contents, delivery_of, drafts, hash_of, named, reports, Bots, Told};
+use super::{agreed, contents, delivery_of, drafts, hash_of, most_named, named, reports, Bots, Told};
 use crate::ext_store::{NotPut, Open};
 use crate::State;
 
@@ -37,7 +37,7 @@ pub(super) struct Act<'a> {
     began: BTreeSet<&'a str>,
     told: BTreeSet<&'a str>,
     /// The seats that have what comes before the next part, where too few do.
-    seats: Option<Stop>,
+    pub(super) seats: Option<Stop>,
     /// The part a person has to settle: another machine than the present one
     /// may have sent it, or the seats never agree on the result before it.
     pub(super) doubt: Option<u32>,
@@ -62,27 +62,37 @@ fn missing_of(d: &Delivery) -> Option<u32> {
     (0..parts).find(|p| !d.results.contains_key(p))
 }
 
+/// What a majority names of the beginning, of the part before the next one or
+/// of the next one, and no report here says: nothing is sent before it came.
+/// `true`: the beginning.
+fn awaited<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, d: &Delivery) -> Option<(bool, &'a String)> {
+    let next = missing_of(d).or_else(|| u32::try_from(d.parts.as_ref()?.len()).ok());
+    let parts = next.into_iter().flat_map(|next| next.checked_sub(1).into_iter().chain([next])).map(place_of);
+    let is_here = |name: &String| reports(recs).any(|r| report_name(r) == *name);
+    std::iter::once(0).chain(parts).find_map(|place| Some((place == 0, agreed(recs, seats, place).filter(|name| !is_here(name))?)))
+}
+
 /// Why the next part waits: too few seats name what comes before it, the
-/// beginning or the result of the part before.
+/// beginning or the result of the part before, or this one did not get it yet.
 pub(in crate::ext_store) fn seats_stop(recs: &[&BotRecord], seats: &BTreeSet<String>, d: &Delivery) -> Option<Stop> {
     let need = majority(seats.len());
-    if d.begun.is_none() {
-        // what comes before the results here is on its way
-        return d.is_begun().then_some(Stop::Seats { have: 0, need });
+    // `None`: enough name one. Those that named another never name this one
+    let stop = |place: usize, never: Stop| {
+        let have = most_named(recs, seats, place).map_or(0, |(n, _)| n);
+        let lost = seats.len() + have < need + named(recs, seats, place).count();
+        (have < need).then_some(if lost { never } else { Stop::Seats { have, need } })
+    };
+    if d.is_begun() {
+        if let Some(why) = stop(0, Stop::Contradicts) {
+            return Some(why);
+        }
+    }
+    if awaited(recs, seats, d).is_some() {
+        // short of this seat's own
+        return Some(Stop::Seats { have: need - 1, need });
     }
     let next = missing_of(d).or_else(|| u32::try_from(d.parts.as_ref()?.len()).ok())?;
-    let count = |place: usize, name: &str| named(recs, seats, place).filter(|n| *n == name).count();
-    // the seats that named another never name this one
-    let lost = |place: usize, have: usize| seats.len() + have < need + named(recs, seats, place).count();
-    let begins = reports(recs).filter(|r| matches!(r.said.step, Step::Begun { .. }));
-    let have = begins.map(|r| count(0, &report_name(r))).max().unwrap_or(0);
-    if have < need {
-        return Some(if lost(0, have) { Stop::Contradicts } else { Stop::Seats { have, need } });
-    }
-    let before = next.checked_sub(1)?;
-    let firm = reports(recs).filter(|r| matches!(step_of(&r.said.step), (2 | 3, p) if p == before));
-    let have = firm.map(|r| count(place_of(before), &report_name(r))).max().unwrap_or(0);
-    (have < need).then_some(if lost(place_of(before), have) { Stop::Uncertain } else { Stop::Seats { have, need } })
+    stop(place_of(next.checked_sub(1)?), Stop::Uncertain)
 }
 
 /// The machines that may have got leave for `part`: who told what comes before
@@ -96,8 +106,7 @@ fn senders<'a>(recs: &'a [&'a BotRecord], seats: &BTreeSet<String>, part: u32) -
         _ => false,
     };
     let all: Vec<&ByMachine<Report>> = reports(recs).filter(|r| is(r)).collect();
-    let counts = |r: &&ByMachine<Report>| named(recs, seats, place).filter(|n| **n == report_name(r)).count() >= majority(seats.len());
-    match all.iter().copied().find(counts) {
+    match agreed(recs, seats, place).and_then(|name| all.iter().find(|r| report_name(r) == *name)) {
         Some(one) => BTreeSet::from([one.pk.as_str()]),
         None => all.into_iter().map(|r| r.pk.as_str()).collect(),
     }
@@ -113,13 +122,21 @@ impl State {
         let proofs = self.bots_proofs(f, &recs, version, &e.life);
         let (pid, until) = self.decided_until(f, &recs, version, &proofs).unzip();
         let delivery = delivery_of(&recs, &f.seats);
-        let seats = seats_stop(&recs, &f.seats, &delivery);
+        let mut seats = seats_stop(&recs, &f.seats, &delivery);
+        let awaited = awaited(&recs, &f.seats, &delivery);
+        let is_held = |name: &String| e.records().any(|h| matches!(&h.rec, BotRecord::Report(r) if report_name(r) == *name));
+        if let Some((begins, _)) = awaited.filter(|(_, name)| is_held(name)) {
+            // it is here, and the chain does not have its machine
+            seats = Some(if begins { Stop::Contradicts } else { Stop::Uncertain });
+        }
+        // who may have sent it is known once that came
+        let comes = awaited.is_some() && matches!(seats, Some(Stop::Seats { .. }));
         let by = |steps: std::ops::RangeInclusive<u8>| -> BTreeSet<&'a str> {
             let told = |r: &&'a BotRecord| if let BotRecord::Report(r) = *r { steps.contains(&step_of(&r.said.step).0).then_some(r.pk.as_str()) } else { None };
             recs.iter().filter_map(told).collect()
         };
         let present = f.g.machine(&draft.bot);
-        let doubt = missing_of(&delivery).filter(|part| {
+        let doubt = missing_of(&delivery).filter(|_| !comes).filter(|part| {
             let may = senders(&recs, &f.seats, *part);
             // nobody can tell who had leave where the seats never agree on what comes before
             seats == Some(Stop::Uncertain) || !may.is_empty() && !present.is_some_and(|pk| may.contains(pk))
@@ -307,7 +324,7 @@ impl State {
     /// went on with, under whatever key.
     pub(crate) fn bridge_report(&mut self, key: &str, m: ByMachine<Report>) -> Told<ReportTold> {
         let id = m.said.action.clone();
-        let begins = matches!(m.said.step, Step::Begun { .. }).then(|| (m.pk.clone(), m.said.at));
+        let begins = if let Step::Begun { parts } = &m.said.step { Some((Some((m.pk.clone(), m.said.at)), Some(parts.clone()))) } else { None };
         let mut result = self.bridge_reported(key, m)?;
         let now = self.presence_now();
         self.with_ext::<Bots, _>(|st, o| st.ext_sweep(o, now));
@@ -315,7 +332,7 @@ impl State {
         let (o, f) = self.bridge_facts()?;
         let a = self.act(o, &f, &id);
         let mut stop = a.as_ref().map_or(Some(Stop::Ended), |a| self.act_stops(o, &f, a));
-        let another = |a: &Act| begins.is_some() && (a.delivery.begun_twice || a.delivery.begun != begins);
+        let another = |a: &Act| begins.as_ref().is_some_and(|(begun, parts)| a.delivery.begun_twice || (&a.delivery.begun, &a.delivery.parts) != (begun, parts));
         if a.as_ref().is_some_and(another) {
             if !matches!(stop, Some(Stop::Ended | Stop::Displaced | Stop::GenerationOver)) {
                 stop = Some(Stop::Contradicts);

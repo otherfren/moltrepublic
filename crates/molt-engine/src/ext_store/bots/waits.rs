@@ -5,14 +5,14 @@
 use molt_core::consulate::door::Stop;
 use molt_core::ext_store::bots::BotRecord;
 
-use super::deliver::seats_stop;
 use super::{delivery_of, drafts, reports};
 use crate::State;
 
 /// A begun reply too few seats know of.
 pub(crate) struct Waits {
     pub(crate) version: String,
-    /// The time its `begun` names; without one, the earliest report's.
+    /// The time its `begun` names; without one, the earliest report's, or when
+    /// it came here.
     pub(crate) since: u64,
     pub(crate) have: usize,
     pub(crate) need: usize,
@@ -28,8 +28,8 @@ impl State {
             let recs: Vec<&BotRecord> = recs.into_iter().collect();
             let version = drafts(&recs).next()?.version.clone();
             let d = delivery_of(&recs, &f.seats);
-            let since = d.begun.as_ref().map(|b| b.1).or_else(|| reports(&recs).map(|r| r.said.at).min())?;
-            match seats_stop(&recs, &f.seats, &d)? {
+            let since = d.begun.as_ref().map(|b| b.1).or_else(|| reports(&recs).map(|r| r.said.at).min()).unwrap_or(e.life.since);
+            match self.act(o, &f, &version)?.seats? {
                 Stop::Seats { have, need } => Some(Waits { version, since, have, need }),
                 _ => None,
             }

@@ -24,10 +24,10 @@ mod sign;
 mod view;
 mod waits;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bots::{self, BotState, CustomerState};
-use molt_core::consulate::bridge::{Report, Step};
+use molt_core::consulate::bridge::Report;
 use molt_core::consulate::Mode;
 use molt_core::ext_store::bots::{delivery, majority, report_name, step_of, BotRecord, ByMachine, Delivery, EventRecord, ReplyText};
 use molt_core::ext_store::{sha256_hex, Book, Closed, ClosedKind, Intake, Mark};
@@ -327,9 +327,21 @@ fn named<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, place: usiz
 }
 
 pub(in crate::ext_store) fn delivery_of(recs: &[&BotRecord], seats: &BTreeSet<String>) -> Delivery {
-    let begins = reports(recs).filter(|r| matches!(r.said.step, Step::Begun { .. })).map(report_name);
-    let counts = begins.into_iter().find(|n| named(recs, seats, 0).filter(|x| *x == n).count() >= majority(seats.len()));
-    delivery(reports(recs), counts.as_deref())
+    let counts = agreed(recs, seats, 0);
+    delivery(reports(recs), counts.map(String::as_str))
+}
+
+/// The name most of the marks of `seats` have at `place`, and how many.
+fn most_named<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, place: usize) -> Option<(usize, &'a String)> {
+    let mut count: BTreeMap<&String, usize> = BTreeMap::new();
+    named(recs, seats, place).for_each(|n| *count.entry(n).or_default() += 1);
+    count.into_iter().map(|(name, n)| (n, name)).max()
+}
+
+/// What a majority of `seats` names at `place`, whether its report is here or
+/// not.
+fn agreed<'a>(recs: &'a [&'a BotRecord], seats: &'a BTreeSet<String>, place: usize) -> Option<&'a String> {
+    most_named(recs, seats, place).filter(|(n, _)| *n >= majority(seats.len())).map(|(_, name)| name)
 }
 
 /// The bot, the customer and the generation of an event or a reply.

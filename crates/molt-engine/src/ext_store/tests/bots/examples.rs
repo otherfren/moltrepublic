@@ -37,8 +37,8 @@ pub(super) fn possible(v: &Value) {
     let (state, stop) = (v["state"].as_str().expect("a state"), stop_of(v));
     let results = v["results"].as_object().expect("results");
     let begun = !v["begun"].is_null();
-    // a result may be heard of before its beginning
-    let on_its_way = begun || !results.is_empty();
+    // a result may be heard of before its beginning, and the seats' names before either
+    let on_its_way = begun || !results.is_empty() || stop == Some("seats");
     possible_state(v, on_its_way);
     assert_eq!(begun, !v["parts"].is_null(), "{v}");
     assert!(if on_its_way { state != "waiting" } else { state == "waiting" || ENDED.contains(&state) && state != "done" }, "{v}");
