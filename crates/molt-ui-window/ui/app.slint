@@ -22,6 +22,7 @@ import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
 import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow, FeatureVotes } from "theme.slint";
+import { EmojiIcon } from "icons.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip, KeyFocus, KeyScope, Editor, Press, KeyStop, GripKeys, TabTail, KeyInput, Sight } from "components.slint";
@@ -4053,14 +4054,11 @@ export component AppWindow inherits Window {
                         border-width: Theme.border-w;
                         border-color: Theme.line;
                         background: gear-ta.has-hover ? Theme.raised : Theme.panel-2;
-                        rail-gear := Text {
-                            text: "⚙️";
-                            font-family: "Twemoji Mozilla";
-                            font-size: 17px;
+                        rail-gear := EmojiIcon {
+                            glyph: "⚙️";
+                            size: 17px;
                             width: 100%;
                             height: 100%;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
                         }
                         gear-ta := TouchArea {
                             enabled: !root.run-active;

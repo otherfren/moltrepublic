@@ -6,6 +6,7 @@
 // control reads Theme.active, so switching themes restyles them live.
 
 import { Theme, Strings, HintTip, WikiState } from "theme.slint";
+import { EmojiIcon } from "icons.slint";
 
 // A small hover bubble. The caller positions it (x/y) and toggles `shown`;
 // it sizes itself to its text. Used for icon-button hover hints.
@@ -1308,14 +1309,11 @@ export component ChromeControls inherits HorizontalLayout {
         border-width: Theme.border-w;
         border-color: Theme.line;
         background: g-ta.has-hover ? Theme.raised : Theme.panel-2;
-        cc-gear-icon := Text {
-            text: "⚙️";
-            font-family: "Twemoji Mozilla";
-            font-size: 17px * Theme.ui-scale;
+        cc-gear-icon := EmojiIcon {
+            glyph: "⚙️";
+            size: 17px * Theme.ui-scale;
             width: 100%;
             height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
         g-ta := TouchArea {
             enabled: root.controls-enabled;

@@ -5,6 +5,7 @@
 // (app.slint) composes these into the actual screens.
 
 import { Theme, Strings, Consulate, Diplomacy, DiplomacyCheck, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
+import { EmojiIcon } from "icons.slint";
 import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, TabTail, KeyInput, Sight } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
@@ -36,14 +37,11 @@ export component ChoiceCard inherits Rectangle {
         background: Theme.accent-soft;
         border-width: Theme.border-w;
         border-color: Theme.accent;
-        cc-icon := Text {
-            text: root.icon;
-            font-family: "Twemoji Mozilla";
-            font-size: 28px;
+        cc-icon := EmojiIcon {
+            glyph: root.icon;
+            size: 28px;
             width: 100%;
             height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
     }
     VerticalLayout {
@@ -334,14 +332,11 @@ export component SurfaceRow inherits Rectangle {
                 image-fit: cover;
             }
         }
-        if !root.shows-logo: sr-emoji := Text {
-            text: SurfaceIcon.of(root.s.key);
-            font-family: "Twemoji Mozilla";
-            font-size: 18px;
+        if !root.shows-logo: sr-emoji := EmojiIcon {
+            glyph: SurfaceIcon.of(root.s.key);
+            size: 18px;
             width: 100%;
             height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
         if root.compact && root.badge > 0: sr-dot := Rectangle {
             x: parent.width - 6px;
@@ -463,14 +458,11 @@ export component ViewRow inherits Rectangle {
             clip: true;
             y: (parent.height - self.height) / 2;
             opacity: root.selected ? 1.0 : 0.75;
-            Text {
-                text: root.icon;
-                font-family: "Twemoji Mozilla";
-                font-size: 13px * Theme.ui-scale;
+            vr-icon := EmojiIcon {
+                glyph: root.icon;
+                size: 13px * Theme.ui-scale;
                 width: 100%;
                 height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
             }
         }
         Text {
@@ -661,13 +653,10 @@ export component BoardRow inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             height: 20px * Theme.ui-scale;
-            br-icon := Text {
+            br-icon := EmojiIcon {
+                glyph: root.state == 0 ? "✏️" : root.state == 1 ? "▶️" : "✅";
+                size: 12px * Theme.ui-scale;
                 width: 16px * Theme.ui-scale;
-                text: root.state == 0 ? "✏️" : root.state == 1 ? "▶️" : "✅";
-                font-family: "Twemoji Mozilla";
-                font-size: 12px * Theme.ui-scale;
-                horizontal-alignment: center;
-                vertical-alignment: center;
             }
             if root.mark > 0: Text {
                 text: Board.mark-glyph(root.mark);

@@ -317,47 +317,115 @@ fn the_close_button_holds_its_label_at_every_font() {
     }
 }
 
-/// What the bundled emoji font draws; any other glyph would come from a
-/// system font, or not at all.
-fn drawn(text: &str) -> bool {
-    const FONT: &[u8] = include_bytes!("../../../../molt-ui-window/ui/assets/fonts/Twemoji.Mozilla.ttf");
-    let face = ttf_parser::Face::parse(FONT, 0).expect("font");
-    !text.is_empty() && text.chars().filter(|c| *c != '\u{FE0F}').all(|c| face.glyph_index(c).is_some())
+/// The pixels of each element `id`, as the software renderer draws them.
+fn painted(ui: &AppWindow, id: &str) -> Vec<Vec<[u8; 3]>> {
+    let shot = ui.window().take_snapshot().expect("snapshot");
+    let (wide, high) = (shot.width() as usize, shot.height() as usize);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = |v: f32| v.max(0.0) as usize;
+    Handle::find_by_element_id(ui, id)
+        .map(|e| {
+            let (at, size) = (e.absolute_position(), e.size());
+            // inside the box's border and round corners
+            let (dx, dy) = (size.width / 7.0, size.height / 7.0);
+            let (x, y) = (px(at.x + dx)..px(at.x + size.width - dx).min(wide), px(at.y + dy)..px(at.y + size.height - dy).min(high));
+            y.flat_map(|y| x.clone().map(move |x| y * wide + x)).map(|i| shot.as_slice()[i]).map(|p| [p.r, p.g, p.b]).collect()
+        })
+        .collect()
 }
 
-/// Every surface has its own coloured glyph, and none of its views shows
-/// the same one below it.
+/// An empty box is one flat colour; some icons are a quiet grey-blue.
+fn coloured(icon: &[[u8; 3]]) -> bool {
+    let hue = |p: &[u8; 3]| p.iter().max().zip(p.iter().min()).is_some_and(|(a, b)| a - b >= 12);
+    icon.iter().any(hue) && icon.iter().collect::<std::collections::BTreeSet<_>>().len() >= 5
+}
+
+/// Slint's software renderer draws no colour font, so an icon that stands
+/// for its row is an image: both renderers show it.
 #[test]
-fn every_surface_has_its_own_coloured_icon() {
-    let (ui, _shown) = nav_at(14.0, (1440, 1200), "inbox");
+fn the_software_renderer_draws_every_navigation_icon() {
+    // the platform belongs to the thread
+    std::thread::spawn(navigation_icons).join().expect("every icon is drawn");
+}
+
+fn navigation_icons() {
+    slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("software".into()), ..Default::default() },
+    )))
+    .expect("platform");
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    ui.window().set_size(slint::PhysicalSize::new(1440, 1200));
+    ui.set_screen(AppScreen::Main);
+    let _shown = show_headless(&ui);
+    let mut blank = Vec::new();
+    let mut check = |what: &str, id: &str, n: usize| {
+        let icons = painted(&ui, id);
+        assert_eq!(icons.len(), n, "{what}: {id}");
+        blank.extend(icons.iter().enumerate().filter(|(_, i)| !coloured(i)).map(|(i, _)| format!("{what} {i}")));
+        icons
+    };
     let all = molt_core::Surface::ALL;
     ui.set_surfaces(ModelRc::new(VecModel::from(
-        all.iter().map(|s| SurfaceTab { key: s.as_str().into(), name: s.as_str().into(), ..SurfaceTab::default() }).collect::<Vec<_>>(),
+        all.iter()
+            .map(|s| SurfaceTab {
+                key: s.as_str().into(),
+                name: s.as_str().into(),
+                applied_count: 1,
+                pending_count: 1,
+                declined_count: 1,
+                views: ModelRc::new(VecModel::from(
+                    s.views().iter().map(|(k, _)| ViewItem { key: (*k).into(), name: (*k).into(), icon: crate::labels::nav_icon(*s, k).into() }).collect::<Vec<_>>(),
+                )),
+                ..SurfaceTab::default()
+            })
+            .collect::<Vec<_>>(),
     )));
-    wait(400);
-    let icons = |id: &str| -> Vec<String> {
-        Handle::find_by_element_id(&ui, id).filter_map(|e| e.accessible_label()).map(|l| l.to_string()).collect()
-    };
-    let shown = icons("SurfaceRow::sr-emoji");
-    assert_eq!(shown.len(), all.len());
-    assert_eq!(shown.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len(), "{shown:?}");
-    for (s, icon) in all.iter().zip(&shown) {
-        assert!(drawn(icon) && icon != "▪️", "{}: {icon}", s.as_str());
-        for v in s.views().iter().map(|(key, _)| *key).filter(|key| *key != "board") {
-            let view = crate::labels::view_icon(v);
-            assert!(drawn(view) && view != "▪️", "{v}: {view}");
-            assert_ne!(view, icon, "{v} below {}", s.as_str());
+    ui.global::<crate::Board>().set_nav(ModelRc::new(VecModel::from(
+        (0..3).map(|group| crate::BoardNavRow { group, id: format!("b{group}").into(), label: "board".into(), ..Default::default() }).collect::<Vec<_>>(),
+    )));
+    ui.set_mcp_on(true);
+    let channels = ["🏷️", "📋", "🔒", "🗳️", "🗳"];
+    ui.set_chat_channels(ModelRc::new(VecModel::from(
+        channels.map(|icon| crate::ChannelItem { key: icon.into(), label: "topic".into(), icon: icon.into(), ..Default::default() }).to_vec(),
+    )));
+    for s in all {
+        ui.set_selected_surface(s.as_str().into());
+        ui.set_selected_view(s.views()[0].0.into());
+        wait(400);
+        let shown = check("surface", "SurfaceRow::sr-emoji", all.len());
+        let pairs = (0..shown.len()).flat_map(|a| (0..a).map(move |b| (a, b)));
+        for (a, b) in pairs {
+            assert!(shown[a] != shown[b] || !coloured(&shown[a]), "{} looks like {}", all[a].as_str(), all[b].as_str());
+        }
+        let views = s.views().iter().filter(|(k, _)| *k != "board").count();
+        check(s.as_str(), "ViewRow::vr-icon", views + if s == molt_core::Surface::Chat { channels.len() } else { 0 });
+        if s == molt_core::Surface::Quests {
+            check("board", "BoardRow::br-icon", 3);
         }
     }
-    let gear = icons("ChromeControls::cc-gear-icon");
-    assert!(gear.len() == 1 && drawn(&gear[0]), "{gear:?}");
+    check("gear", "ChromeControls::cc-gear-icon", 1);
     // the start screen folds the bar to its rail
     ui.set_screen(AppScreen::Choice);
-    wait(100);
-    let gear = icons("AppWindow::rail-gear");
-    assert!(gear.len() == 1 && drawn(&gear[0]), "{gear:?}");
-    let ways = icons("ChoiceCard::cc-icon");
-    assert_eq!(ways.iter().filter(|g| drawn(g)).collect::<std::collections::BTreeSet<_>>().len(), 4, "{ways:?}");
+    wait(400);
+    check("rail gear", "AppWindow::rail-gear", 1);
+    check("way in", "ChoiceCard::cc-icon", 4);
+    blank.sort();
+    blank.dedup();
+    assert!(blank.is_empty(), "drawn blank: {blank:?}");
+}
+
+/// No view shows the icon of the surface above it.
+#[test]
+fn a_view_never_shows_its_surfaces_icon() {
+    let parts = include_str!("../../../../molt-ui-window/ui/parts.slint");
+    for s in molt_core::Surface::ALL {
+        let (_, rest) = parts.split_once(&format!("key == \"{}\" ? \"", s.as_str())).expect("the surface has an icon");
+        let icon = rest.split('"').next().expect("glyph");
+        for (v, _) in s.views().iter().filter(|(key, _)| *key != "board") {
+            assert_ne!(crate::labels::nav_icon(s, v), icon, "{v} below {}", s.as_str());
+        }
+    }
 }
 
 /// The Consulate's title beside its filter check and button.

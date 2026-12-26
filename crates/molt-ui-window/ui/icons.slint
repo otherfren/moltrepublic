@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Slint's software renderer draws no colour font: an icon that stands for
+// its row is one of these images. Art: Twemoji v14.0.2, CC BY 4.0
+// (assets/fonts/Twemoji.Mozilla.LICENSE).
+
+global Twemoji {
+    pure public function of(glyph: string) -> image {
+        return glyph == "🏠" ? @image-url("assets/twemoji/1f3e0.svg")
+            : glyph == "💬" ? @image-url("assets/twemoji/1f4ac.svg")
+            : glyph == "📚" ? @image-url("assets/twemoji/1f4da.svg")
+            : glyph == "📋" ? @image-url("assets/twemoji/1f4cb.svg")
+            : glyph == "📁" ? @image-url("assets/twemoji/1f4c1.svg")
+            : glyph == "🔐" ? @image-url("assets/twemoji/1f510.svg")
+            : glyph == "💰" ? @image-url("assets/twemoji/1f4b0.svg")
+            : glyph == "🏛" || glyph == "🏛️" ? @image-url("assets/twemoji/1f3db.svg")
+            : glyph == "🤝" ? @image-url("assets/twemoji/1f91d.svg")
+            : glyph == "📜" ? @image-url("assets/twemoji/1f4dc.svg")
+            : glyph == "📡" ? @image-url("assets/twemoji/1f4e1.svg")
+            : glyph == "👥" ? @image-url("assets/twemoji/1f465.svg")
+            : glyph == "📎" ? @image-url("assets/twemoji/1f4ce.svg")
+            : glyph == "📌" ? @image-url("assets/twemoji/1f4cc.svg")
+            : glyph == "🗳" || glyph == "🗳️" ? @image-url("assets/twemoji/1f5f3.svg")
+            : glyph == "🚫" ? @image-url("assets/twemoji/1f6ab.svg")
+            : glyph == "🔌" ? @image-url("assets/twemoji/1f50c.svg")
+            : glyph == "📢" ? @image-url("assets/twemoji/1f4e2.svg")
+            : glyph == "🧠" ? @image-url("assets/twemoji/1f9e0.svg")
+            : glyph == "✅" ? @image-url("assets/twemoji/2705.svg")
+            : glyph == "❌" ? @image-url("assets/twemoji/274c.svg")
+            : glyph == "🔑" ? @image-url("assets/twemoji/1f511.svg")
+            : glyph == "📤" ? @image-url("assets/twemoji/1f4e4.svg")
+            : glyph == "📨" ? @image-url("assets/twemoji/1f4e8.svg")
+            : glyph == "📥" ? @image-url("assets/twemoji/1f4e5.svg")
+            : glyph == "🗣" || glyph == "🗣️" ? @image-url("assets/twemoji/1f5e3.svg")
+            : glyph == "📇" ? @image-url("assets/twemoji/1f4c7.svg")
+            : glyph == "🔓" ? @image-url("assets/twemoji/1f513.svg")
+            : glyph == "🪙" ? @image-url("assets/twemoji/1fa99.svg")
+            : glyph == "⚙" || glyph == "⚙️" ? @image-url("assets/twemoji/2699.svg")
+            : glyph == "📂" ? @image-url("assets/twemoji/1f4c2.svg")
+            : glyph == "✨" ? @image-url("assets/twemoji/2728.svg")
+            : glyph == "🔗" ? @image-url("assets/twemoji/1f517.svg")
+            : glyph == "💾" ? @image-url("assets/twemoji/1f4be.svg")
+            : glyph == "🔒" ? @image-url("assets/twemoji/1f512.svg")
+            : glyph == "🏷" || glyph == "🏷️" ? @image-url("assets/twemoji/1f3f7.svg")
+            : glyph == "✏" || glyph == "✏️" ? @image-url("assets/twemoji/270f.svg")
+            : glyph == "▶" || glyph == "▶️" ? @image-url("assets/twemoji/25b6.svg")
+            : @image-url("assets/twemoji/25aa.svg");
+    }
+}
+
+export component EmojiIcon inherits Rectangle {
+    in property <string> glyph;
+    in property <length> size;
+    Image {
+        source: Twemoji.of(root.glyph);
+        width: root.size;
+        height: root.size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}

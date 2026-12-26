@@ -19,8 +19,8 @@
 //! The data goes through the panes' real view models. What only an engine or
 //! a session fills (the title bar's sync state, chat, wiki) stays empty.
 //!
-//! Slint's software renderer draws outlines only, so every Twemoji icon is a
-//! blank of the right size. Layout, text and colours are the window's.
+//! Slint's software renderer draws no colour font: an emoji in a text or on a
+//! button is a blank of the right size. The navigation icons are images.
 
 use std::path::{Path, PathBuf};
 

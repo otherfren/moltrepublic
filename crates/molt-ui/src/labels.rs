@@ -313,7 +313,7 @@ pub(crate) fn when_label_at(lang: i32, ts: u64, now: i64) -> String {
 
 /// The colorful (Twemoji) nav icon for a sub-view key. Keys repeating across
 /// surfaces (archive, proposals, status, …) deliberately share one glyph.
-pub(crate) fn view_icon(key: &str) -> &'static str {
+fn view_icon(key: &str) -> &'static str {
     match key {
         "charter" => "📜",
         "status" => "📡",
@@ -343,6 +343,15 @@ pub(crate) fn view_icon(key: &str) -> &'static str {
         "receive" => "📥",
         "settings" => "⚙️",
         _ => "▪️",
+    }
+}
+
+/// The nav icon of a surface's view: requests reach the Consulate, the
+/// Vault's go out.
+pub(crate) fn nav_icon(surface: Surface, key: &str) -> &'static str {
+    match (surface, key) {
+        (Surface::Consulate, "requests") => "📨",
+        _ => view_icon(key),
     }
 }
 
