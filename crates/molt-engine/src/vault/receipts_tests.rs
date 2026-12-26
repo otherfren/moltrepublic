@@ -408,7 +408,7 @@ fn the_resealed_text_is_never_persisted() {
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || sink.clone())
         .finish();
-    let st = tracing::subscriber::with_default(subscriber, || {
+    let st = crate::tests::with_log(subscriber, || {
         let mut st = seat("a", &b, b.blocks.clone());
         hold(&mut st, &dep, &sid, &file);
         receipt(&mut st, "b", &sid, "complaint", 1);

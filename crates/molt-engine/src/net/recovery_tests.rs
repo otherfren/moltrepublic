@@ -135,7 +135,7 @@ fn an_open_attempt_logs_its_wait_every_minute() {
     let captured = Captured::default();
     let sink = captured.clone();
     let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || sink.clone()).finish();
-    tracing::subscriber::with_default(subscriber, || {
+    crate::tests::with_log(subscriber, || {
         let mut st = crate::tests::plain_state();
         let t0 = tokio::time::Instant::now();
         let a = attempt("petra", t0);
@@ -351,7 +351,7 @@ fn refusal_lines(f: impl FnOnce()) -> Vec<String> {
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(move || sink.clone())
         .finish();
-    tracing::subscriber::with_default(subscriber, f);
+    crate::tests::with_log(subscriber, f);
     let bytes = captured.0.lock().expect("lock").clone();
     String::from_utf8(bytes).expect("utf8").lines().filter(|l| l.contains("recover_refused")).map(str::to_string).collect()
 }

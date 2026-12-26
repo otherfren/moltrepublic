@@ -95,7 +95,7 @@ pub(super) fn logged_during(f: impl FnOnce()) -> String {
     SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     let buf = LogBuf::default();
     let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
-    tracing::subscriber::with_default(subscriber, f);
+    crate::tests::with_log(subscriber, f);
     let text = String::from_utf8_lossy(&buf.0.lock().expect("log buffer")).to_string();
     text
 }

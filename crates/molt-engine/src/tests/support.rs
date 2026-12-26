@@ -26,6 +26,26 @@ pub(super) fn demo_session() -> SessionView {
     }
 }
 
+/// `run` with `log` as this thread's subscriber, sure to hear every line. While
+/// there is one subscriber alone, tracing asks the thread that first reaches a
+/// line whether anybody listens, and keeps its no for all threads.
+pub(crate) fn with_log<T>(log: impl tracing::Subscriber + Send + Sync + 'static, run: impl FnOnce() -> T) -> T {
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+    std::sync::LazyLock::force(&SECOND);
+    tracing::subscriber::with_default(log, run)
+}
+
+/// Red alone in its process without the second subscriber.
+#[test]
+fn a_line_another_thread_reached_first_is_heard() {
+    let line = || tracing::warn!("reached before");
+    let (_, logs) = crate::wake::tests::capture(|| {
+        std::thread::spawn(line).join().expect("ran");
+        line();
+    });
+    assert!(logs.contains("reached before"), "{logs}");
+}
+
 /// A bare actor state for unit tests of the event applier (no runtime,
 /// no storage, no config store).
 pub(crate) fn plain_state() -> State {

@@ -313,7 +313,7 @@ fn captured<T>(f: impl FnOnce() -> T) -> (T, String) {
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || sink.clone())
         .finish();
-    let out = tracing::subscriber::with_default(subscriber, f);
+    let out = crate::tests::with_log(subscriber, f);
     (out, cap.text())
 }
 

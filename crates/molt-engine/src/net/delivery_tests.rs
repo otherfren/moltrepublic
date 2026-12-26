@@ -868,7 +868,7 @@ fn a_long_hold_warns_again_at_a_bounded_rate() {
     let captured = Captured::default();
     let sink = captured.clone();
     let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || sink.clone()).finish();
-    tracing::subscriber::with_default(subscriber, || {
+    crate::tests::with_log(subscriber, || {
         let mut st = presence_fixture();
         land(&mut st, chat_env(1, 0, "base"));
         land(&mut st, chat_env(2, 1, "second"));

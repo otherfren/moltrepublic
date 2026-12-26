@@ -475,10 +475,7 @@ fn the_log_names_the_surface_that_released() {
     }
     let sink = out.clone();
     let sub = tracing_subscriber::fmt().with_ansi(false).with_writer(move || Sink(sink.clone())).finish();
-    // with one subscriber alive, a parallel test's thread can switch a log
-    // line off for this one
-    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
-    tracing::subscriber::with_default(sub, || {
+    crate::tests::with_log(sub, || {
         for (caller, surface) in [(Caller::Window, "window"), (Caller::Seat, "mcp")] {
             let mut w = World::new(&ABC);
             w.set_up("a");

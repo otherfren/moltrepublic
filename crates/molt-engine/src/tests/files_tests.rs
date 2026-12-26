@@ -590,7 +590,7 @@ fn captured<T>(f: impl FnOnce() -> T) -> (T, String) {
     let cap = Captured::default();
     let sink = cap.clone();
     let subscriber = tracing_subscriber::fmt().with_writer(move || sink.clone()).finish();
-    let out = tracing::subscriber::with_default(subscriber, f);
+    let out = crate::tests::with_log(subscriber, f);
     let text = String::from_utf8(cap.0.lock().expect("lock").clone()).expect("utf8");
     (out, text)
 }

@@ -621,7 +621,7 @@ fn the_sealed_text_is_never_persisted() {
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || sink.clone())
         .finish();
-    let (a, c) = tracing::subscriber::with_default(subscriber, || {
+    let (a, c) = crate::tests::with_log(subscriber, || {
         let mut a = seat("a", &b, b.blocks.clone());
         let cmd = molt_core::Command::VaultSeal {
             name: "n".into(),

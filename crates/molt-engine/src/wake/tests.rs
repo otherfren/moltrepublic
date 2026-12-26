@@ -695,7 +695,7 @@ pub(crate) fn capture<T>(run: impl FnOnce() -> T) -> (T, String) {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let out = tracing::subscriber::with_default(subscriber, run);
+    let out = crate::tests::with_log(subscriber, run);
     let logs = String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8");
     (out, logs)
 }

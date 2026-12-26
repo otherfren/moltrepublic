@@ -555,10 +555,7 @@ fn the_secret_leaves_only_in_its_answer() {
     let sink = buf.clone();
     let sub =
         tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(move || sink.clone()).with_ansi(false).finish();
-    // with one subscriber alive, a parallel test's thread can switch a log
-    // line off for this one
-    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
-    let (secrets, mut seen) = tracing::subscriber::with_default(sub, || {
+    let (secrets, mut seen) = crate::tests::with_log(sub, || {
         let mut s = Seat::new();
         let mut seen = String::new();
         let mut secrets = Vec::new();
