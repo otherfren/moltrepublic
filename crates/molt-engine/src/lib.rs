@@ -2355,6 +2355,7 @@ pub(crate) struct State {
     /// The bots' book.
     pub(crate) ext_bots: ext_store::ExtRuntime<ext_store::bots::Bots>,
     /// What the chain says of the bots, for the head it was read at.
+    pub(crate) bots_door: ext_store::bots::Door,
     pub(crate) bots_ground: std::cell::RefCell<Option<std::sync::Arc<ext_store::bots::Ground>>>,
     /// This seat's part in the open workspace's DAO key.
     pub(crate) dao: diplomacy::DaoRt,
@@ -2741,6 +2742,7 @@ impl State {
             ext: Default::default(),
             ext_turn: 0,
             ext_bots: Default::default(),
+            bots_door: Default::default(),
             bots_ground: Default::default(),
             dao: Default::default(),
             dip: Default::default(),

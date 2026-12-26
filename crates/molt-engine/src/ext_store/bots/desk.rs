@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The members' side of the bots' book: a hold, a reply put to the vote, a
+//! list to take over, and the cards that follow what became of an event.
+
+use molt_core::consulate::bots::{Closes, Reply as ReplyVote};
+use molt_core::consulate::export::Export;
+use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
+use molt_core::ext_store::bots::{
+    content_that_counts, customer_root, BotRecord, Hold, ListPart, ReplyText, HOLD_MAX_SECS, LIST_PART_BYTES,
+};
+use molt_core::ext_store::ExtText;
+use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
+use molt_storage::identity_sign;
+use serde_json::Value;
+
+use super::{contents, hash_of, Bots};
+use crate::consulate::members::salt;
+use crate::ext_store::NotPut;
+use crate::State;
+
+fn refused(r: ConsulateRefusal) -> MoltError {
+    MoltError::Consulate(r)
+}
+
+fn not_kept(why: NotPut) -> MoltError {
+    refused(match why {
+        NotPut::Full("undecided replies") => ConsulateRefusal::TooManyDrafts,
+        NotPut::Full(_) => ConsulateRefusal::StoreFull,
+        NotPut::Disk => ConsulateRefusal::NotWritten,
+        NotPut::NotOpen => ConsulateRefusal::StoreBehind,
+        NotPut::Incomplete => ConsulateRefusal::ContentAwaited,
+        NotPut::Refused(why) => ConsulateRefusal::Malformed(why.to_string()),
+    })
+}
+
+impl State {
+    fn desk(&self) -> Result<&molt_storage::SigningKey, MoltError> {
+        if !self.bots_open().is_some_and(|o| o.shelf.meta.synced) {
+            return Err(refused(ConsulateRefusal::StoreBehind));
+        }
+        self.identity_sk.as_ref().ok_or_else(|| MoltError::CannotSign("no signing key on this seat".into()))
+    }
+
+    /// This member holds a customer for `secs`, or ends their hold.
+    pub(crate) fn bots_hold(&mut self, customer: &str, secs: Option<u64>) -> Result<Reply, MoltError> {
+        let sk = self.desk()?;
+        let (_, c) = consulate::bots::customer_of(&self.chain.consulate.group, customer)
+            .ok_or(refused(ConsulateRefusal::Void(consulate::VoidReason::UnknownCustomer)))?;
+        let (me, now) = (self.member(), self.presence_now());
+        let own = self.bots_open().and_then(|o| o.shelf.root(&hash_of(&customer_root(customer)))).and_then(|e| {
+            e.records().find_map(|h| match &h.rec {
+                BotRecord::Hold(h) if h.by == me && h.rev == c.rev => Some(h.clone()),
+                _ => None,
+            })
+        });
+        let mut h = match (own, secs) {
+            // one per member and record: the first stays, and an end is for good
+            (Some(_), Some(_)) | (None, None) => return Err(refused(ConsulateRefusal::NoChange)),
+            (Some(h), None) if h.off || now >= h.until => return Err(refused(ConsulateRefusal::NoChange)),
+            (Some(h), None) => Hold { off: true, ..h },
+            (None, Some(secs)) => {
+                let until = now.saturating_add(secs.min(HOLD_MAX_SECS));
+                Hold { customer: customer.to_string(), rev: c.rev, from: now, until, off: false, by: me, sig: String::new() }
+            }
+        };
+        h.sig = identity_sign(sk, &h.signed_bytes(&self.republic_id()));
+        self.ext_put::<Bots>(vec![BotRecord::Hold(h)]).map_err(not_kept)?;
+        Ok(Reply::Ack)
+    }
+
+    /// Writes a reply and puts it to the vote. An event with contents that
+    /// contradict each other needs the digest of the one that counts. What was
+    /// already sent on one of the events is named by itself.
+    pub(crate) fn bots_answer(
+        &mut self,
+        customer: &str,
+        events: &[(String, Option<String>)],
+        text: &str,
+        until: u64,
+    ) -> Result<Reply, MoltError> {
+        self.desk()?;
+        self.open_cap_gate()?;
+        let (_, c) = consulate::bots::customer_of(&self.chain.consulate.group, customer)
+            .ok_or(refused(ConsulateRefusal::Void(consulate::VoidReason::UnknownCustomer)))?;
+        let f = self.bots_facts(0, Default::default(), self.presence_now());
+        let o = self.bots_open().ok_or(refused(ConsulateRefusal::StoreBehind))?;
+        let mut closes = Vec::new();
+        for (event, named) in events {
+            let e = o.shelf.root(&hash_of(event)).ok_or(refused(ConsulateRefusal::RequestUnknown))?;
+            let (recs, _) = self.bots_fitting(&f, o, e);
+            let all: Vec<&str> = contents(&recs).map(|c| c.digest.as_str()).collect();
+            let digest = content_that_counts(&all, named.as_deref()).ok_or(refused(ConsulateRefusal::VersionUnknown))?;
+            closes.push(Closes { event: event.clone(), digest: digest.to_string() });
+        }
+        let names: Vec<&str> = closes.iter().map(|c| c.event.as_str()).collect();
+        let after = self.begun_before(o, &f, customer, &names);
+        let rid = self.republic_id();
+        let mut r = ReplyText {
+            version: String::new(),
+            bot: c.bot,
+            customer: c.customer,
+            gen: c.gen,
+            closes: closes.clone(),
+            epoch: f.g.mode.rev,
+            salt: salt()?,
+            text: Some(ExtText(text.to_string())),
+            files: Vec::new(),
+            by: self.member(),
+            at: f.now,
+            sig: String::new(),
+        };
+        r.version = r.derived_version(&rid);
+        r.sig = identity_sign(self.desk()?, &r.signed_bytes(&rid));
+        let vote = ReplyVote { customer: r.customer.clone(), gen: r.gen, version: r.version.clone(), closes, until, after };
+        self.ext_put::<Bots>(vec![BotRecord::Reply(r)]).map_err(not_kept)?;
+        self.propose_consulate(&ConsulateOp::Reply(vote))
+    }
+
+    /// Gives the members the list `file` a bridge exported, so that they can
+    /// compare the votes on it. Its digest.
+    pub(crate) fn bots_put_list(&mut self, bot: &str, file: &[u8]) -> Result<String, MoltError> {
+        let sk = self.desk()?.clone();
+        let malformed = |why: String| refused(ConsulateRefusal::Malformed(why));
+        let list = Export::read(file).map_err(malformed)?;
+        let json = serde_json::to_string(&list).map_err(|e| MoltError::Engine(e.to_string()))?;
+        let mut pieces: Vec<String> = Vec::new();
+        for c in json.chars() {
+            match pieces.last_mut().filter(|p| p.len() + c.len_utf8() <= LIST_PART_BYTES) {
+                Some(p) => p.push(c),
+                None => pieces.push(c.to_string()),
+            }
+        }
+        let parts = u32::try_from(pieces.len()).unwrap_or(u32::MAX);
+        let (rid, me) = (self.republic_id(), self.member());
+        let records = (0..).zip(pieces).map(|(part, json)| {
+            let mut l = ListPart {
+                bot: bot.to_string(),
+                digest: list.digest.clone(),
+                part,
+                parts,
+                json: ExtText(json),
+                by: me.clone(),
+                sig: String::new(),
+            };
+            l.sig = identity_sign(&sk, &l.signed_bytes(&rid));
+            BotRecord::List(l)
+        });
+        self.ext_put::<Bots>(records.collect()).map_err(not_kept)?;
+        Ok(list.digest)
+    }
+
+    /// Closes the open cards on what has its end, and opens them again when
+    /// that end was displaced. Whether one changed.
+    pub(super) fn settle_bot_cards(&mut self) -> bool {
+        let Some(o) = self.bots_open().filter(|o| o.shelf.meta.synced) else { return false };
+        let now = self.presence_now();
+        let ended = |id: &str| {
+            let id = hash_of(id);
+            o.shelf.tomb(&id).is_some() || o.shelf.root(&id).is_some_and(|e| e.life.closed.is_some())
+        };
+        let group = &self.chain.consulate.group;
+        let (mut stale, mut revived) = (Vec::new(), Vec::new());
+        for (id, p) in self.proposals.iter().filter(|(_, p)| p.surface == Surface::Consulate) {
+            let displaced = p.state == ProposalState::Rejected && p.superseded && p.superseded_kind == Some(SupersededKind::Conflict);
+            if p.state != ProposalState::Proposed && !displaced {
+                continue;
+            }
+            let (over, here) = match consulate::check(&p.payload) {
+                Ok(ConsulateOp::Reply(r)) => {
+                    (ended(&r.version) || r.closes.iter().any(|c| ended(&c.event)) || now >= r.until, o.shelf.root(&hash_of(&r.version)).is_some())
+                }
+                Ok(ConsulateOp::Discard(d)) if o.shelf.root(&hash_of(&d.request)).is_some() || o.shelf.tomb(&hash_of(&d.request)).is_some() => {
+                    (ended(&d.request), true)
+                }
+                Ok(ConsulateOp::CustomerSet(c)) => {
+                    let i = consulate::bots::open_invites(group).into_iter().find(|i| Some(&i.invite) == c.invite.as_ref());
+                    (i.is_some_and(|i| now >= i.until), false)
+                }
+                _ => continue,
+            };
+            let over = over || self.consulate_moot(&p.payload).is_some();
+            match (p.state, over) {
+                (ProposalState::Proposed, true) => stale.push(*id),
+                (ProposalState::Rejected, false) if here => revived.push(*id),
+                _ => {}
+            }
+        }
+        for id in &stale {
+            self.supersede_as_conflict(*id);
+            tracing::info!(id, "bots_card=superseded");
+        }
+        for id in &revived {
+            if let Some(p) = self.proposals.get_mut(id) {
+                p.state = ProposalState::Proposed;
+                (p.superseded, p.superseded_kind) = (false, None);
+            }
+            tracing::info!(id, "bots_card=open_again");
+        }
+        if !stale.is_empty() || !revived.is_empty() {
+            if let Some(o) = self.ext_bots.open.as_mut() {
+                // a reply whose card just ended is judged on the next beat
+                o.swept_at = 0;
+            }
+            return true;
+        }
+        false
+    }
+}
+
+/// The events a card on a bot's customer decides.
+pub(crate) fn events_of(payload: &Value) -> Vec<String> {
+    match consulate::check(payload) {
+        Ok(ConsulateOp::Reply(r)) => r.closes.into_iter().map(|c| c.event).collect(),
+        Ok(ConsulateOp::Discard(d)) => vec![d.request],
+        _ => Vec::new(),
+    }
+}

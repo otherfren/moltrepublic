@@ -86,8 +86,38 @@ impl State {
             is_external_vote(p.surface, &p.payload)
                 && self.waits_on(id, p, &self.member())
                 && (p.surface == Surface::Diplomacy && self.diplomacy_moot(&p.payload).is_none() && self.partner_vote_passed(&p.payload)
-                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r) && self.check_passed(r)))
+                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r) && self.check_passed(r))
+                    || self.bots_vote_waits(p.surface, &p.payload))
         })
+    }
+
+    /// Whether a vote on a bot's customer may be shown: each message behind it
+    /// is open and passed the check.
+    fn bots_vote_waits(&self, surface: Surface, payload: &Value) -> bool {
+        if surface != Surface::Consulate || !self.bots_enabled() {
+            return false;
+        }
+        let (events, open) = (crate::ext_store::bots::events_of(payload), self.bots_events_open());
+        let reply = payload.get("op").and_then(Value::as_str) == Some("reply");
+        (reply || !events.is_empty()) && events.iter().all(|e| open.contains_key(e) && self.check_passed(e))
+    }
+
+    /// The customers' messages that wait and may be read, with their times.
+    fn events_waiting(&self) -> Vec<(String, u64)> {
+        let mut open = self.bots_events_open();
+        for p in self.proposals.values().filter(|p| p.state == ProposalState::Proposed && p.surface == Surface::Consulate) {
+            for e in crate::ext_store::bots::events_of(&p.payload) {
+                open.remove(&e);
+            }
+        }
+        open.into_iter().filter(|(id, _)| self.check_passed(id)).collect()
+    }
+
+    /// [`Self::external_news`] for the bots' store.
+    pub(crate) fn external_events(&mut self, news: &BTreeSet<Hash>) {
+        if self.events_waiting().iter().any(|(id, _)| news.contains(&crate::ext_store::shelf::hash_of(id))) {
+            self.wake_trigger(EXTERNAL_REASON, "");
+        }
     }
 
     /// The `read_actions` entries for requests; none unless asked for.
@@ -105,6 +135,9 @@ impl State {
         open.retain(|r| (r.cancel || !voted.contains(r.id.as_str())) && self.check_passed(&r.id));
         open.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         let mut out: Vec<WakeAction> = open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect();
+        let mut events = self.events_waiting();
+        events.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        out.extend(events.into_iter().take(PARTNER_ROWS).map(|(request, since)| WakeAction::Request { request, since }));
         out.extend(self.partner_news().into_iter().take(PARTNER_ROWS).map(|(_, a)| a));
         out
     }

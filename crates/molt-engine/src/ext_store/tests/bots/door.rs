@@ -1,0 +1,826 @@
+//! A bridge at the doors of the DAO: admission, intake, delivery.
+
+use molt_core::consulate::bots::{ImportAdmit, ImportSet, ImportState, Imported, InviteEnd};
+use molt_core::consulate::door::{ActionView, AdmissionState as A, BridgeRefusal as No, ContactResult, EventResult as E, ReportResult, Stop};
+use molt_core::consulate::export::{Export, Exported, FORMAT};
+use molt_core::ext_store::bots::{DeliveryState, LIST_PART_BYTES};
+use molt_core::{MoltError, Reply as Told, SupersededKind};
+
+use super::bridge::{Bridge, Mood};
+use super::*;
+
+/// The gate for a block that is not final.
+const GATE: u64 = 660;
+
+impl Town {
+    /// A town whose bridge may call: the secret is in the store.
+    fn served() -> (Self, Bridge) {
+        let mut t = Self::new();
+        let s = t.secret("a", SECRET);
+        t.put("a", vec![s]).expect("kept");
+        t.w.finalize();
+        t.run(5);
+        let b = Bridge::of(&t);
+        (t, b)
+    }
+
+    /// One other seat shows its head to each: enough to serve, not to be final.
+    fn meet(&mut self) {
+        let now = self.w.now;
+        self.w.next += 1;
+        let seq = 100_000 + self.w.next;
+        for (n, other) in [("a", "b"), ("b", "a"), ("c", "a")] {
+            let st = self.w.st(n);
+            let (h, hash) = st.chain.head.as_ref().map(|h| (h.height, h.hash.clone())).expect("a head");
+            st.presence.clock_override = Some(now);
+            st.chain.peer_on_branch.insert(other.into(), (seq, h, hash, now));
+        }
+    }
+
+    /// Cards, votes and blocks reach every seat that is up.
+    fn talk(&mut self) {
+        // one seat shows no head to each: no block becomes final by itself
+        let far = |n: &str| if n == "b" || n == "a" { "c" } else { "b" };
+        let shown: Vec<_> = self.w.seats.iter().map(|s| s.st.chain.peer_on_branch.get(far(&s.name)).cloned()).collect();
+        for _ in 0..64 {
+            let mut out = Vec::new();
+            for s in self.w.seats.iter_mut().filter(|s| s.up) {
+                out.extend(std::mem::take(&mut s.st.chain.lock.outbox).into_iter().map(|e| (s.name.clone(), e)));
+            }
+            if out.is_empty() {
+                break;
+            }
+            for (from, e) in out {
+                // the heads the seats tell each other have numbers of their own
+                self.w.next += 1;
+                let seq = 1_000 + self.w.next;
+                for s in self.w.seats.iter_mut().filter(|s| s.up && s.name != from) {
+                    let e = molt_core::EventEnvelope { prev_seq: 0, seq, ..e.clone() };
+                    s.st.cmd_net_delivered(from.clone(), e, None).expect("acks");
+                }
+            }
+        }
+        for (s, was) in self.w.seats.iter_mut().zip(shown) {
+            let of = far(&s.name).to_string();
+            match was {
+                Some(was) => s.st.chain.peer_on_branch.insert(of, was),
+                None => s.st.chain.peer_on_branch.remove(&of),
+            };
+        }
+        let ids = self.w.seats.iter().flat_map(|s| s.st.proposals.keys().copied());
+        self.w.next = ids.max().unwrap_or(0).max(self.w.next);
+        let i = self.lead;
+        self.stand_on(&self.w.seats[i].st.chain.blocks.clone());
+        self.meet();
+    }
+
+    fn stand_on(&mut self, blocks: &[molt_core::ChainBlock]) {
+        self.w.b.blocks = blocks.to_vec();
+        let i = self.lead;
+        self.w.b.head_hash.clone_from(&self.w.seats[i].st.chain.head.as_ref().expect("a head").hash);
+    }
+
+    /// Another branch wins over what came after `without`.
+    fn displace(&mut self, without: &[molt_core::ChainBlock]) {
+        for s in &mut self.w.seats {
+            s.st.adopt_chain(without.to_vec());
+        }
+        self.stand_on(without);
+        self.w.commit(key_set(&ConsulateKey::draw().expect("random")));
+        self.live(3);
+    }
+
+    /// Seconds in which the seats do everything they do by themselves.
+    fn live(&mut self, secs: u64) {
+        for _ in 0..secs {
+            self.run(1);
+            self.talk();
+        }
+    }
+
+    /// Time enough for a block to count, without being final.
+    fn gate(&mut self) {
+        for _ in 0..=GATE / 50 {
+            self.w.now += 49;
+            self.live(1);
+        }
+    }
+
+    fn st(&mut self, name: &str) -> &mut State {
+        self.meet();
+        self.w.st(name)
+    }
+
+    fn invite_by(&mut self, n: u8, until: u64, second_vote: bool) {
+        let limits = CustomerLimits::default();
+        let i = InviteSet { invite: invite_of(n), bot: BOT.into(), code: code_hash(&code(n)), until, second_vote, limits };
+        self.w.commit(val(ConsulateOp::InviteSet(i)));
+        self.live(1);
+    }
+
+    fn open_cards(&mut self, name: &str, op: &str) -> Vec<u64> {
+        let st = self.w.st(name);
+        let is = |p: &ProposalRecord| p.state == ProposalState::Proposed && p.payload.get("op").and_then(Value::as_str) == Some(op);
+        st.proposals.iter().filter(|(_, p)| is(p)).map(|(id, _)| *id).collect()
+    }
+
+    /// A reply written at b to `events`, voted and applied; its id.
+    fn decided(&mut self, n: u64, text: &str, events: &[&str]) -> String {
+        let id = self.propose(n, text, events);
+        self.w.st("c").cmd_approve(ProposalId(id), None).expect("signs");
+        self.talk();
+        assert!(self.open_cards("a", "reply").is_empty(), "it seals");
+        let group = &self.w.st("a").chain.consulate.group;
+        let last = molt_core::consulate::bots::replies(group).pop().expect("a reply").1.version;
+        self.live(4);
+        last
+    }
+
+    fn propose(&mut self, n: u64, text: &str, events: &[&str]) -> u64 {
+        self.live(5);
+        let events: Vec<(String, Option<String>)> = events.iter().map(|e| ((*e).to_string(), None)).collect();
+        let until = self.w.now + 5 * DAY;
+        let put = self.w.st("b").bots_answer(&person(n), &events, text, until).expect("put up");
+        self.live(5);
+        let Told::Proposed { id, .. } = put else { panic!("a card") };
+        id.0
+    }
+}
+
+use molt_core::ProposalId;
+
+fn view(b: &Bridge, t: &mut Town, id: &str) -> ActionView {
+    b.action(t.st("a"), id).expect("an action")
+}
+
+// --- admission --------------------------------------------------------------------
+
+/// Nobody votes, and the person counts once their block does.
+#[test]
+fn a_code_lets_one_person_in() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, false);
+    let r = Bridge::redemption("0a", 2, 2, 2);
+    assert_eq!(b.redeem(t.st("a"), r.clone()), Ok(A::Pending));
+    t.live(6);
+    assert_eq!(t.set(2).state, CustomerState::Active, "the seats signed it");
+    for name in ABC {
+        assert_eq!(b.redeem(t.st(name), r.clone()), Ok(A::Pending), "{name}: it may be displaced");
+        assert_eq!(b.customers(t.st(name)).len(), 1, "{name}");
+        let e = b.event(2, 1, 1, "hello");
+        assert_eq!(b.events(t.st(name), vec![e]), Ok(vec![E::UnknownCustomer]), "{name}");
+    }
+    t.gate();
+    for name in ABC {
+        assert_eq!(b.redeem(t.st(name), r.clone()), Ok(A::Admitted), "{name}");
+        assert_eq!(b.customers(t.st(name)).len(), 2, "{name}");
+    }
+    let rows = t.st("c").bridge_customers(&b.key, BOT, "").expect("told");
+    assert_eq!(rows.iter().find(|c| c.customer == person(2)).and_then(|c| c.context_id.clone()), Some(chat(2)));
+    // the same call id with something else in it
+    assert_eq!(b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 3)), Err(No::Conflict));
+}
+
+/// The chain has one winner; the other hears so, at whichever door.
+#[test]
+fn of_two_doors_one_lets_somebody_in() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, false);
+    let (one, two) = (Bridge::redemption("0a", 2, 2, 2), Bridge::redemption("0b", 2, 2, 3));
+    assert_eq!(b.redeem(t.st("a"), one.clone()), Ok(A::Pending));
+    assert_eq!(b.redeem(t.st("b"), two.clone()), Ok(A::Pending));
+    t.live(8);
+    assert_eq!(b.redeem(t.st("c"), one.clone()), Ok(A::Pending));
+    assert_eq!(b.redeem(t.st("c"), two.clone()), Ok(A::Pending));
+    t.gate();
+    for name in ABC {
+        let mut both = [b.redeem(t.st(name), one.clone()), b.redeem(t.st(name), two.clone())];
+        both.sort_by_key(|r| *r != Ok(A::Admitted));
+        assert_eq!(both, [Ok(A::Admitted), Ok(A::Used)], "{name}");
+    }
+    assert!(t.open_cards("a", "customer_set").is_empty(), "the loser's card is closed");
+}
+
+/// Whoever is in stays in, and the second invitation is there for somebody
+/// else.
+#[test]
+fn a_customer_uses_no_second_invitation() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, false);
+    assert_eq!(b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 1)), Ok(A::Admitted));
+    t.live(5);
+    assert_eq!(b.redeem(t.st("b"), Bridge::redemption("0b", 2, 2, 2)), Ok(A::Pending));
+    t.live(6);
+    assert_eq!(t.set(2).gen, 1);
+}
+
+#[test]
+fn a_redemption_that_cannot_pass_is_told_so() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, t.w.now + 500, false);
+    t.invite_by(3, T0 + 5 * DAY, false);
+    let redeem = |t: &mut Town, op: &str, invite, with, n| b.redeem(t.st("a"), Bridge::redemption(op, invite, with, n));
+    assert_eq!(redeem(&mut t, "0a", 2, 3, 2), Ok(A::WrongCode));
+    assert_eq!(redeem(&mut t, "0b", 9, 9, 2), Ok(A::WrongCode), "no such invitation");
+    t.change(1, CustomerState::Blocked);
+    assert_eq!(redeem(&mut t, "0c", 3, 3, 1), Ok(A::Blocked));
+    t.w.commit(val(ConsulateOp::InviteEnd(InviteEnd { invite: invite_of(3) })));
+    assert_eq!(redeem(&mut t, "0d", 3, 3, 2), Ok(A::Pending), "its end may be displaced");
+    t.w.finalize();
+    assert_eq!(redeem(&mut t, "0d", 3, 3, 2), Ok(A::Ended));
+    t.skip(500);
+    assert_eq!(redeem(&mut t, "0e", 2, 2, 2), Ok(A::Expired));
+    assert_eq!(redeem(&mut t, "0f", 1, 1, 2), Ok(A::Used));
+    let stored = t.open("a").shelf.roots().filter(|(_, e)| e.records().any(|h| matches!(h.rec, BotRecord::Redemption(_)))).count();
+    assert_eq!(stored, 1, "only the one that was open to change");
+}
+
+/// With a second vote the card asks the members, the drafting seat's too.
+#[test]
+fn a_second_vote_asks_the_members() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, true);
+    let r = Bridge::redemption("0a", 2, 2, 2);
+    b.redeem(t.st("a"), r.clone()).expect("told");
+    t.live(8);
+    let card = t.open_cards("c", "customer_set");
+    assert_eq!(card.len(), 1);
+    for name in ABC {
+        assert_eq!(t.w.st(name).chain_approval_count(card[0]), 0, "{name}: nobody voted");
+    }
+    for name in ["b", "c"] {
+        t.w.st(name).cmd_decline(ProposalId(card[0]), None).expect("declines");
+        t.talk();
+    }
+    t.live(200);
+    assert!(t.open_cards("a", "customer_set").is_empty(), "nor put up again");
+    assert_eq!(b.redeem(t.st("a"), r), Ok(A::Declined));
+}
+
+#[test]
+fn a_second_vote_that_passes_admits() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, true);
+    b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 2)).expect("told");
+    t.live(8);
+    let card = t.open_cards("c", "customer_set");
+    for name in ["b", "c"] {
+        t.w.st(name).cmd_approve(ProposalId(card[0]), None).expect("signs");
+        t.talk();
+    }
+    assert_eq!(t.set(2).state, CustomerState::Active);
+}
+
+/// The door that took it is gone: another seat drafts.
+#[test]
+fn an_admission_does_not_hang_on_one_seat() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, false);
+    b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 2)).expect("told");
+    // it reaches the others, and no card does
+    t.w.st("a").chain.lock.outbox.clear();
+    t.run(1);
+    t.w.st("a").chain.lock.outbox.clear();
+    t.w.seats[0].up = false;
+    t.lead = 1;
+    t.live(5);
+    assert!(t.open_cards("b", "customer_set").is_empty());
+    t.live(240);
+    assert_eq!(t.set(2).state, CustomerState::Active);
+}
+
+/// Exactly one operation follows from a redemption; no other is signed, by
+/// nobody.
+#[test]
+fn no_other_admission_is_signed() {
+    let (mut t, b) = Town::served();
+    t.invite_by(2, T0 + 5 * DAY, true);
+    let one = molt_core::consulate::bots::admission(&t.w.st("a").chain.consulate.group, &invite_of(2), &chat(2)).expect("the one");
+    let vote = |c: &CustomerSet| val(ConsulateOp::CustomerSet(c.clone()));
+    assert_eq!(t.blocker(vote(&one)), Some(Why::NothingAsks), "nobody showed the code");
+    b.redeem(t.st("a"), Bridge::redemption("0a", 2, 2, 2)).expect("told");
+    assert_eq!(t.blocker(vote(&one)), None);
+    let other = CustomerSet { customer: person(3), ..one.clone() };
+    assert_eq!(t.blocker(vote(&other)), Some(Why::NothingAsks));
+    let bot = BotSet { rev: 2, state: BotState::Paused, ..t.bot() };
+    t.w.commit(val(ConsulateOp::BotSet(bot)));
+    assert_eq!(t.blocker(vote(&one)), Some(Why::BotRests));
+    t.w.now = T0 + 6 * DAY;
+    t.w.see();
+    assert_eq!(t.blocker(vote(&one)), Some(Why::TooLate));
+}
+
+// --- intake -----------------------------------------------------------------------
+
+#[test]
+fn an_event_is_told_what_became_of_it() {
+    let (mut t, b) = Town::served();
+    let send = |t: &mut Town, at: &str, all: Vec<Event>| b.events(t.st(at), all).expect("told");
+    let (one, two) = (b.event(1, 1, 1, "one"), b.event(1, 1, 1, "two"));
+    assert_eq!(send(&mut t, "a", vec![one.clone()]), [E::Stored]);
+    assert_eq!(send(&mut t, "a", vec![one.clone(), two.clone()]), [E::Duplicate, E::Conflict]);
+    t.live(5);
+    assert_eq!(send(&mut t, "b", vec![one.clone(), two.clone()]), [E::Duplicate, E::Duplicate]);
+    let unknown = b.event(7, 1, 1, "one");
+    assert_eq!(send(&mut t, "a", vec![unknown, b.event(1, 2, 2, "ahead")]), [E::UnknownCustomer; 2]);
+    let file = molt_core::ext_store::ExtFile { name: x("a.txt"), mime: x("text/plain"), size: 1, sha256: "0a".repeat(32) };
+    let with = Event { files: vec![file], ..b.event(1, 1, 3, "see") };
+    assert_eq!(send(&mut t, "a", vec![with, b.event(1, 1, 4, "after")]), [E::FileMissing, E::AfterEarlier]);
+    // a second message, then the customer's three are open
+    assert_eq!(send(&mut t, "a", vec![b.event(1, 1, 5, "x"), b.event(1, 1, 6, "x")]), [E::Stored; 2]);
+    let full = send(&mut t, "a", vec![b.event(1, 1, 7, "x"), b.event(1, 1, 8, "x")]);
+    assert!(matches!(full[..], [E::Limit { .. }, E::AfterEarlier]), "{full:?}");
+    assert_eq!(send(&mut t, "a", vec![one]), [E::Duplicate], "a repeat costs nothing");
+}
+
+#[test]
+fn a_customer_has_limits_of_their_own() {
+    let (mut t, b) = Town::served();
+    let c = t.set(1);
+    let limits = CustomerLimits { open: Some(100), bytes: Some(1_024), per_min: Some(2), per_hour: Some(3) };
+    t.w.commit(val(ConsulateOp::CustomerSet(CustomerSet { rev: c.rev + 1, limits, ..c })));
+    let send = |t: &mut Town, m| b.events(t.st("a"), vec![b.event(1, 1, m, "x")]).expect("told")[0];
+    assert_eq!(b.events(t.st("a"), vec![b.event(1, 1, 90, &"x".repeat(1_025)), b.event(1, 1, 91, "x")]), Ok(vec![E::TooLarge, E::Stored]));
+    assert_eq!(send(&mut t, 2), E::Stored);
+    let E::Limit { retry_after } = send(&mut t, 3) else { panic!("a third in a minute") };
+    assert!((50..=60).contains(&retry_after), "{retry_after}");
+    t.skip(60);
+    assert_eq!(send(&mut t, 3), E::Stored);
+    t.skip(60);
+    let E::Limit { retry_after } = send(&mut t, 4) else { panic!("a fourth in an hour") };
+    assert!(retry_after > 3_000, "{retry_after}");
+}
+
+/// A block, a return and a seat that starts from nothing: what was written
+/// before does not come in under the new generation.
+#[test]
+fn an_old_generation_is_not_taken_in() {
+    let (mut t, b) = Town::served();
+    t.change(1, CustomerState::Blocked);
+    assert_eq!(b.events(t.st("a"), vec![b.event(1, 1, 1, "one")]), Ok(vec![E::StaleGeneration]));
+    t.change(1, CustomerState::Active);
+    t.gate();
+    let st = t.w.st("c");
+    st.ext_bots.open = None;
+    st.active.as_ref().expect("active").handle.reset_ext_blocking(Book::Bots).expect("reset");
+    // it knows nobody for how long the others waited
+    t.live(200);
+    assert!(b.customers(t.st("c")).is_empty());
+    t.gate();
+    for name in ["a", "c"] {
+        let both = vec![b.event(1, 1, 1, "one"), b.event(1, 2, 1, "one")];
+        assert_eq!(b.events(t.st(name), both).expect("told")[0], E::StaleGeneration, "{name}");
+        t.live(5);
+    }
+    assert_eq!(b.customers(t.st("c")), [(person(1), 2, CustomerState::Active)]);
+}
+
+#[test]
+fn a_hold_stops_at_every_door_until_its_end() {
+    let (mut t, b) = Town::served();
+    t.w.st("b").bots_hold(&person(1), Some(1_000)).expect("held");
+    let until = t.w.now + 1_000;
+    t.live(5);
+    assert_eq!(b.events(t.st("a"), vec![b.event(1, 1, 1, "x"), b.event(1, 1, 2, "x")]), Ok(vec![E::Held { until }, E::AfterEarlier]));
+    let row = t.st("c").bridge_customers(&b.key, BOT, "").expect("told").remove(0);
+    assert_eq!(row.held_until, Some(until));
+    // c was away and hears of a hold that is over
+    let h = t.hold("a", t.set(1).rev, (t.w.now - 500, t.w.now - 1), false);
+    t.w.st("b").bots_hold(&person(1), None).expect("ended");
+    t.live(5);
+    t.send("a", "c", &[h]);
+    assert_eq!(b.events(t.st("c"), vec![b.event(1, 1, 1, "x")]), Ok(vec![E::Stored]));
+    assert!(t.w.st("b").bots_hold(&person(1), Some(1_000)).is_err(), "one per member and record");
+}
+
+#[test]
+fn a_resting_bot_takes_nothing() {
+    let (mut t, b) = Town::served();
+    let bot = BotSet { rev: 2, state: BotState::Paused, ..t.bot() };
+    t.w.commit(val(ConsulateOp::BotSet(bot)));
+    assert_eq!(b.events(t.st("a"), vec![b.event(1, 1, 1, "x")]), Ok(vec![E::Paused]));
+    assert_eq!(t.st("a").bridge_bots(&b.key).expect("told")[0].state, BotState::Paused);
+}
+
+/// A bridge has its own bots and speaks with its present machine.
+#[test]
+fn a_bridge_gets_only_its_own_bots() {
+    let (mut t, b) = Town::served();
+    let other = ConsulateKey::draw().expect("random");
+    t.w.commit(key_set(&other));
+    let id = other.id().to_string();
+    let mine = Bridge { key: id.clone(), ..Bridge::of(&t) };
+    let call = |t: &mut Town, b: &Bridge| b.events(t.st("a"), vec![b.event(1, 1, 1, "x")]);
+    assert_eq!(call(&mut t, &mine), Err(No::NoBridge));
+    let machine = derive_identity_key(&[4; 32], "machine");
+    let second = "00000000000000b2";
+    let run = Machine { key: id.clone(), pk: machine.1.clone() };
+    let bot = BotSet { bot: second.into(), account: "1002".into(), machine: Some(run), ..t.bot() };
+    t.w.commit(val(ConsulateOp::BotSet(bot)));
+    assert_eq!(call(&mut t, &mine), Err(No::NotYourBot));
+    assert_eq!(t.st("a").bridge_customers(&id, BOT, ""), Err(No::NotYourBot));
+    assert_eq!(t.st("a").bridge_actions(&id, BOT, None), Err(No::NotYourBot));
+    assert_eq!(t.st("a").bridge_bots(&id).expect("told").iter().map(|b| b.bot.as_str()).collect::<Vec<_>>(), [second]);
+    let strange = Bridge { machine, ..Bridge::of(&t) };
+    assert_eq!(call(&mut t, &strange), Err(No::Machine));
+    assert_eq!(call(&mut t, &b), Ok(vec![E::Stored]));
+}
+
+#[test]
+fn a_contact_is_the_newest() {
+    let (mut t, b) = Town::served();
+    let c = |at_ms, name: &str| Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms, reachable: true, name: x(name), username: None };
+    let now = t.w.now * 1_000;
+    assert_eq!(b.contact(t.st("a"), c(now, "one")), Ok(ContactResult::Stored));
+    assert_eq!(b.contact(t.st("a"), c(now, "one")), Ok(ContactResult::Stored), "a repeat");
+    assert_eq!(b.contact(t.st("a"), c(now - 1, "old")), Ok(ContactResult::Outdated { at_ms: now }));
+    assert_eq!(b.contact(t.st("a"), c(now + 700_000, "far")), Err(No::Ahead));
+    let nobody = Contact { customer: person(9), context: x("9"), ..c(now, "x") };
+    assert_eq!(b.contact(t.st("a"), nobody), Err(No::UnknownCustomer));
+    let wrong = Contact { context: x("2"), ..c(now + 1, "x") };
+    assert!(matches!(b.contact(t.st("a"), wrong), Err(No::Malformed { .. })));
+}
+
+/// What came closed takes none of the places for what is open.
+#[test]
+fn a_closed_event_needs_no_place() {
+    let (mut t, _) = Town::served();
+    let old = t.event(1, 40, "old");
+    t.w.commit(discard(&t.w, &old.event.said.id()));
+    let id = old.event.said.id();
+    // b let in as many as a seat follows a peer to
+    for m in 1..=6 {
+        let e = t.event(1, m, "x");
+        let i = t.intake(&e.event.said.id(), "b");
+        t.send("b", "c", &[BotRecord::Event(e), i]);
+    }
+    let i = t.intake(&id, "b");
+    t.send("b", "c", &[BotRecord::Event(old), i]);
+    assert_eq!(t.closed("c", &id), Some(ClosedKind::Discard));
+    let more = t.event(1, 41, "x");
+    let i = t.intake(&more.event.said.id(), "b");
+    t.send("b", "c", &[BotRecord::Event(more.clone()), i]);
+    assert!(t.life("c", &more.event.said.id()).is_none(), "the places are taken");
+}
+
+/// Of several receipts by one seat the first counts, however they came.
+#[test]
+fn receipts_that_waited_are_held_against_each_other() {
+    for backwards in [false, true] {
+        let (mut t, _) = Town::served();
+        let e = t.event(1, 1, "one");
+        let id = e.event.said.id();
+        let epoch = t.w.st("b").consulate_mode().rev;
+        let mut all: Vec<BotRecord> = [5, 4, 3].iter().map(|ago| match t.w.intake(&id, "b", t.w.now - ago, epoch) {
+            ExtRecord::Intake(i) => BotRecord::Intake(i),
+            _ => panic!("an intake"),
+        }).collect();
+        let first = all[0].clone();
+        if backwards {
+            all.reverse();
+        }
+        t.send("b", "c", &all);
+        t.send("b", "c", &[BotRecord::Event(e)]);
+        let kept: Vec<BotRecord> = t.open("c").shelf.root(&hash_of(&id)).expect("open").records().map(|h| h.rec.clone()).filter(|r| matches!(r, BotRecord::Intake(_))).collect();
+        assert_eq!(kept, [first], "backwards: {backwards}");
+    }
+}
+
+// --- delivery ---------------------------------------------------------------------
+
+#[test]
+fn a_reply_goes_out_once_its_block_counts() {
+    let (mut t, mut b) = Town::served();
+    let e = b.event(1, 1, 1, "hello?");
+    b.events(t.st("a"), vec![e.clone()]).expect("told");
+    let id = t.decided(1, "hello", &[&e.id()]);
+    assert_eq!(b.action(t.st("a"), &id), Err(No::NotFound), "it may be displaced");
+    assert!(b.actions(t.st("a")).is_empty());
+    assert_eq!(b.report(t.st("a"), &id, begun(1)), Err(No::NotFound));
+    t.gate();
+    assert_eq!(b.actions(t.st("a")).len(), 1);
+    let v = view(&b, &mut t, &id);
+    assert_eq!((v.stop, v.text, v.state), (None, Some(x("hello")), DeliveryState::Waiting));
+    b.deliver(t.st("a"), &id, 2).expect("delivered");
+    assert_eq!(b.sent, [(id.clone(), 0), (id.clone(), 1)]);
+    let v = view(&b, &mut t, &id);
+    assert_eq!((v.stop, v.text, v.state), (Some(Stop::Ended), None, DeliveryState::Done));
+    t.live(5);
+    assert!(b.actions(t.st("c")).is_empty());
+}
+
+/// While a fork is open no time counts.
+#[test]
+fn the_gate_stands_still_while_the_consulate_rests() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    let rev = t.w.st("a").consulate_mode().rev;
+    t.w.commit(mode(rev + 1, "paused", 0));
+    assert_eq!(t.w.st("a").release_held(), Some("paused"));
+    t.gate();
+    t.w.commit(mode(rev + 2, "on", 0));
+    t.live(5);
+    assert_eq!(b.action(t.st("a"), &id), Err(No::NotFound));
+    t.gate();
+    assert_eq!(view(&b, &mut t, &id).stop, None);
+}
+
+/// Each report follows from the one before, so one part at most is in doubt.
+#[test]
+fn reports_come_in_their_order() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    let report = |t: &mut Town, step| b.report(t.st("a"), &id, step);
+    assert_eq!(report(&mut t, accepted(0)), Err(No::NotBegun));
+    assert_eq!(report(&mut t, begun(3)), Ok(ReportResult::Stored));
+    assert_eq!(report(&mut t, begun(3)), Ok(ReportResult::Duplicate));
+    assert_eq!(report(&mut t, begun(2)), Err(No::Conflict), "fixed for good");
+    assert_eq!(report(&mut t, accepted(1)), Err(No::PartBefore { part: 0 }));
+    assert_eq!(report(&mut t, accepted(0)), Ok(ReportResult::Stored));
+    assert_eq!(report(&mut t, Step::Refused { part: 0, reason: x("no") }), Ok(ReportResult::Contradicts));
+    assert!(matches!(report(&mut t, accepted(3)), Err(No::Malformed { .. })));
+    assert_eq!(report(&mut t, Step::Uncertain { part: 1, reason: x("") }), Ok(ReportResult::Stored));
+    let v = view(&b, &mut t, &id);
+    assert_eq!((v.stop, v.state, v.contradicted), (Some(Stop::Uncertain), DeliveryState::Uncertain, true));
+    assert_eq!(report(&mut t, Step::Done), Err(No::PartBefore { part: 2 }));
+    // the operator found it
+    assert_eq!(report(&mut t, accepted(1)), Ok(ReportResult::Stored));
+    assert_eq!(view(&b, &mut t, &id).next, Some(2));
+    assert_eq!(report(&mut t, accepted(2)), Ok(ReportResult::Stored));
+    assert_eq!(report(&mut t, Step::Done), Ok(ReportResult::Stored));
+    assert_eq!(view(&b, &mut t, &id).state, DeliveryState::Done);
+}
+
+/// One after the other, and a doubt holds the later one.
+#[test]
+fn a_customers_replies_keep_their_order() {
+    let (mut t, mut b) = Town::served();
+    let first = t.decided(1, "first", &[]);
+    let second = t.decided(1, "second", &[]);
+    t.gate();
+    assert_eq!(b.actions(t.st("a")).iter().map(|a| a.action.clone()).collect::<Vec<_>>(), [first.clone(), second.clone()]);
+    assert_eq!(b.deliver(t.st("a"), &second, 1), Err(No::Stopped { stop: Stop::Earlier }));
+    b.mood = Mood::Silent;
+    b.deliver(t.st("a"), &first, 1).expect("sent");
+    b.report(t.st("a"), &first, Step::Uncertain { part: 0, reason: x("") }).expect("told");
+    assert_eq!(b.report(t.st("a"), &second, begun(1)), Err(No::Stopped { stop: Stop::Earlier }));
+    b.report(t.st("a"), &first, accepted(0)).expect("told");
+    b.mood = Mood::Refuses;
+    b.deliver(t.st("a"), &second, 1).expect("refused, and at its end");
+    assert_eq!(b.sent, [(first, 0), (second, 0)]);
+}
+
+/// A block while a part is under way: what is out is told, nothing more goes.
+#[test]
+fn a_block_stops_between_two_parts() {
+    let (mut t, mut b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    b.mood = Mood::Silent;
+    b.deliver(t.st("a"), &id, 2).expect("the first is on its way");
+    t.change(1, CustomerState::Blocked);
+    t.live(3);
+    assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    b.mood = Mood::Takes;
+    assert_eq!(b.deliver(t.st("a"), &id, 2), Err(No::Stopped { stop: Stop::GenerationOver }));
+    assert_eq!(b.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
+    assert_eq!(b.sent.len(), 1);
+    t.live(5);
+    assert_eq!(t.closed("c", &id), Some(ClosedKind::Sent));
+}
+
+#[test]
+fn a_hold_stops_a_reply_and_lets_it_go() {
+    let (mut t, mut b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.w.st("b").bots_hold(&person(1), Some(1_000)).expect("held");
+    t.live(5);
+    assert!(matches!(b.deliver(t.st("a"), &id, 1), Err(No::Stopped { stop: Stop::Held { .. } })));
+    t.skip(1_000);
+    b.deliver(t.st("a"), &id, 1).expect("over");
+}
+
+/// The machine changed between `begun` and `accepted`: the old one tells what
+/// it did, begins nothing, and the new one goes on.
+#[test]
+fn a_new_machine_goes_on_where_the_old_one_stopped() {
+    let (mut t, mut old) = Town::served();
+    let (id, next) = (t.decided(1, "hello", &[]), t.decided(1, "more", &[]));
+    t.gate();
+    old.mood = Mood::Silent;
+    old.deliver(t.st("a"), &id, 2).expect("one part out");
+    let machine = derive_identity_key(&[2; 32], "machine");
+    let bot = t.bot();
+    let run = Machine { key: old.key.clone(), pk: machine.1.clone() };
+    t.w.commit(val(ConsulateOp::BotSet(BotSet { rev: 2, past: bot.past_with(Some(&run)), machine: Some(run), ..bot })));
+    t.live(3);
+    let mut new = Bridge { machine, ..Bridge::of(&t) };
+    new.mood = Mood::Takes;
+    assert_eq!(view(&new, &mut t, &id).next, Some(0), "nobody told of it yet");
+    assert_eq!(old.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+    assert_eq!(old.report(t.st("a"), &next, begun(1)), Err(No::Machine));
+    assert_eq!(old.events(t.st("a"), vec![old.event(1, 1, 1, "x")]), Err(No::Machine));
+    new.deliver(t.st("a"), &id, 2).expect("the rest");
+    new.deliver(t.st("a"), &next, 1).expect("the next");
+    assert_eq!(new.sent, [(id, 1), (next, 0)]);
+}
+
+/// The time to begin it passed: every seat closes it, the bridge or not.
+#[test]
+fn a_reply_expires_without_the_bridge() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    t.skip(5 * DAY);
+    t.live(62);
+    for name in ABC {
+        assert_eq!(t.closed(name, &id), Some(ClosedKind::Sent), "{name}");
+        assert_eq!(b.report(t.st(name), &id, begun(1)), Err(No::Stopped { stop: Stop::Ended }), "{name}");
+    }
+}
+
+#[test]
+fn a_customer_who_left_ends_a_reply() {
+    let (mut t, b) = Town::served();
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    assert_eq!(b.report(t.st("a"), &id, Step::CustomerLeft), Ok(ReportResult::Stored));
+    assert_eq!(view(&b, &mut t, &id).state, DeliveryState::CustomerLeft);
+    assert!(b.actions(t.st("a")).is_empty());
+}
+
+/// Displaced before it began the reply is gone and its event open; after, it
+/// goes no further, and the next answer names it by itself.
+#[test]
+fn a_displaced_reply_goes_no_further() {
+    for begins in [false, true] {
+        let (mut t, mut b) = Town::served();
+        let e = b.event(1, 1, 1, "hello?");
+        b.events(t.st("a"), vec![e.clone()]).expect("told");
+        t.live(5);
+        let without = t.w.st("a").chain.blocks.clone();
+        let id = t.decided(1, "first", &[&e.id()]);
+        t.gate();
+        if begins {
+            b.mood = Mood::Silent;
+            b.deliver(t.st("a"), &id, 2).expect("one part out");
+            t.live(5);
+        }
+        t.displace(&without);
+        let (events, until) = ([(e.id(), None)], t.w.now + DAY);
+        if !begins {
+            assert_eq!(b.action(t.st("a"), &id), Err(No::NotFound));
+            assert_eq!(t.closed("a", &e.id()), None);
+            continue;
+        }
+        let v = view(&b, &mut t, &id);
+        assert_eq!((v.stop, v.until), (Some(Stop::Displaced), None));
+        assert_eq!(b.report(t.st("a"), &id, accepted(0)), Ok(ReportResult::Stored));
+        assert_eq!(b.report(t.st("a"), &id, Step::Cancelled), Ok(ReportResult::Stored));
+        t.live(5);
+        let Ok(Told::Proposed { id: card, .. }) = t.w.st("b").bots_answer(&person(1), &events, "second", until) else { panic!("put up") };
+        t.live(5);
+        let payload = t.w.st("b").proposals[&card.0].payload.clone();
+        assert_eq!(payload["after"], json!([id]));
+        assert_eq!(t.blocker(payload), None);
+    }
+}
+
+// --- cards and members ------------------------------------------------------------
+
+/// A card follows what it is about: closed with its event, open again when
+/// that end went.
+#[test]
+fn a_card_follows_its_event() {
+    let (mut t, b) = Town::served();
+    let e = b.event(1, 1, 1, "hello?");
+    b.events(t.st("a"), vec![e.clone()]).expect("told");
+    let card = t.propose(1, "hello", &[&e.id()]);
+    let without = t.w.st("a").chain.blocks.clone();
+    t.w.commit(discard(&t.w, &e.id()));
+    t.live(2);
+    let state = |t: &mut Town| {
+        let p = &t.w.st("c").proposals[&card];
+        (p.state, p.superseded_kind)
+    };
+    assert_eq!(state(&mut t), (ProposalState::Rejected, Some(SupersededKind::Conflict)));
+    t.displace(&without);
+    assert_eq!(state(&mut t).0, ProposalState::Proposed);
+}
+
+#[test]
+fn a_reply_has_its_time() {
+    let (mut t, _) = Town::served();
+    let d = t.draft("b", 1, "hello");
+    t.put("a", vec![BotRecord::Reply(d.clone())]).expect("kept");
+    let vote = |t: &Town, until| val(ConsulateOp::Reply(t.reply(&d, &[], until)));
+    assert_eq!(t.blocker(vote(&t, t.w.now)), Some(Why::TooLate));
+    assert_eq!(t.blocker(vote(&t, t.w.now + 1)), None);
+    assert!(matches!(t.blocker(vote(&t, t.w.now + 31 * DAY)), Some(Why::Malformed(_))));
+}
+
+/// A key a client works with cannot run a bot.
+#[test]
+fn a_key_in_use_runs_no_bot() {
+    let mut t = Town::new();
+    let key = t.w.key.id().to_string();
+    let bot = BotSet { bot: "00000000000000b2".into(), account: "1002".into(), machine: Some(Machine { key, pk: "0c".repeat(32) }), ..t.bot() };
+    let vote = val(ConsulateOp::BotSet(bot));
+    assert_eq!(t.blocker(vote.clone()), None);
+    t.w.submit("a", "one", "text");
+    assert_eq!(t.blocker(vote), Some(Why::KeyInUse));
+}
+
+fn export(n: u64, long: usize) -> Export {
+    let one = |i: u64| Exported {
+        context: x(&(1_000 + i).to_string()),
+        state: if i % 5 == 0 { ImportState::Blocked } else { ImportState::Active },
+        reachable: true,
+        name: x(&"n".repeat(long)),
+        username: None,
+    };
+    let mut list = Export {
+        format: FORMAT.into(),
+        salt: "0a".repeat(32),
+        provider: "telegram".into(),
+        account: "1001".into(),
+        made_at: T0,
+        customers: (0..n).map(one).collect(),
+        digest: String::new(),
+    };
+    list.digest = list.computed_digest();
+    list
+}
+
+/// A seat signs a part only if it is that part of the list everybody holds.
+#[test]
+fn an_import_is_held_against_the_list() {
+    let (mut t, _) = Town::served();
+    let list = export(100, 900);
+    let set = ImportSet { import: "00000000000000e1".into(), bot: BOT.into(), digest: list.digest.clone(), count: 100 };
+    assert_eq!(t.blocker(val(ConsulateOp::ImportSet(set.clone()))), Some(Why::ContentAwaited));
+    let file = serde_json::to_vec(&list).expect("json");
+    assert!(file.len() > LIST_PART_BYTES, "more than one record");
+    assert_eq!(t.w.st("b").bots_put_list(BOT, &file).expect("kept"), list.digest);
+    t.live(10);
+    let fewer = ImportSet { count: 99, ..set.clone() };
+    assert_eq!(t.blocker(val(ConsulateOp::ImportSet(fewer))), Some(Why::NotTheList));
+    assert_eq!(t.blocker(val(ConsulateOp::ImportSet(set.clone()))), None);
+    t.w.commit(val(ConsulateOp::ImportSet(set.clone())));
+    let all: Vec<Imported> = list
+        .customers
+        .iter()
+        .map(|c| Imported { customer: person(c.context.0.parse().expect("a number")), state: c.state })
+        .collect();
+    let part = |part: u32, customers: &[Imported]| {
+        val(ConsulateOp::ImportAdmit(ImportAdmit { import: set.import.clone(), bot: BOT.into(), part, customers: customers.to_vec() }))
+    };
+    assert_eq!(t.blocker(part(0, &all[..64])), None);
+    assert_eq!(t.blocker(part(1, &all[64..])), None);
+    assert_eq!(t.blocker(part(0, &all[36..])), Some(Why::NotTheList));
+    let mut wrong = all[..64].to_vec();
+    wrong[3].state = ImportState::Blocked;
+    assert_eq!(t.blocker(part(0, &wrong)), Some(Why::NotTheList));
+    // an open import keeps its list, nothing else does
+    let root = molt_core::ext_store::bots::list_root(BOT, &list.digest);
+    t.skip(2 * DAY);
+    t.run(62);
+    assert!(t.life("a", &root).is_some());
+    t.w.commit(part(0, &all[..64]));
+    t.w.commit(part(1, &all[64..]));
+    t.run(62);
+    assert_eq!(t.tomb("a", &root), Some(End::List));
+}
+
+// --- the wake ---------------------------------------------------------------------
+
+#[test]
+fn a_message_wakes_who_asked_for_it() {
+    let (mut t, b) = Town::served();
+    t.w.arm("b", &["external"]);
+    assert!(t.w.wakes("b").is_empty());
+    let e = b.event(1, 1, 1, "hello?");
+    b.events(t.st("a"), vec![e]).expect("told");
+    t.live(5);
+    assert_eq!(t.w.wakes("b"), ["external"]);
+    // with the check on nothing passed it
+    t.w.arm("c", &["external"]);
+    t.w.st("c").session.settings.consulate_check = true;
+    b.events(t.st("a"), vec![b.event(1, 1, 2, "more")]).expect("told");
+    t.live(5);
+    assert!(t.w.wakes("c").is_empty());
+}
+
+/// The door refuses what it cannot answer for.
+#[test]
+fn a_door_that_is_alone_is_silent() {
+    let (mut t, b) = Town::served();
+    t.skip(1_000);
+    let st = t.w.st("a");
+    st.chain.peer_on_branch.clear();
+    assert_eq!(b.events(st, vec![b.event(1, 1, 1, "x")]), Err(No::NotSynced));
+    let err = st.bots_answer("00000000000000ff", &[], "x", T0 + DAY);
+    assert!(matches!(err, Err(MoltError::Consulate(_))));
+}

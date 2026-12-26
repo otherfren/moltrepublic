@@ -442,6 +442,8 @@ impl State {
                     // now awaited (debounced; no-op without a wake command)
                     if self.proposals.get(&id.0).is_some_and(|p| self.vote_withheld(p)) {
                         self.hold_vote(id.0);
+                    } else if self.proposals.get(&id.0).is_some_and(|p| self.admits_by_itself(&p.payload)) {
+                        // the seats sign it by themselves
                     } else if !external {
                         self.maybe_wake_pending(&from);
                     } else if self.external_vote_waits(id.0) {

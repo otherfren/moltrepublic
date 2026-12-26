@@ -68,6 +68,11 @@ impl State {
         proofs.iter().find(|p| p.generation == generation && self.bots_stands(f, p, name, whose))
     }
 
+    /// The proposal that decided a reply, and until when it may be begun.
+    pub(super) fn decided_until(&self, f: &Facts, recs: &[&BotRecord], name: &str, proofs: &[Proof]) -> Option<(u64, u64)> {
+        self.standing_proof(f, recs, name, proofs, false).map(|p| (p.pid, p.until))
+    }
+
     /// Why an event is closed.
     pub(super) fn event_why(&self, f: &Facts, recs: &[&BotRecord], name: &str, proofs: &[Proof]) -> Option<Why> {
         if let Some(p) = self.standing_proof(f, recs, name, proofs, false) {
@@ -176,6 +181,10 @@ impl State {
                 life.closed = over.then(|| life.closed.unwrap_or(Closed { kind: ClosedKind::Revoked, at: f.now }));
                 let at = |c: Closed| f.now >= c.at.saturating_add(f.retention);
                 (life.closed.is_some_and(at), if kind == Kind::Bot { End::Bot } else { End::Customer })
+            }
+            Kind::List => {
+                let named = self.lists_named().contains(&name);
+                (!named && f.now >= life.since.saturating_add(CARDLESS_SECS), End::List)
             }
             Kind::Redemption => (f.now >= life.since.saturating_add(REDEMPTION_SECS), End::Redemption),
         };

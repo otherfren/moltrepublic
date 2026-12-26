@@ -68,6 +68,9 @@ impl State {
             Ok(found) => found,
             Err(why) => return Some(why),
         };
+        if let Some(why) = Self::bots_until_blocker(&f, r) {
+            return Some(why);
+        }
         let id = hash_of(&r.version);
         if o.shelf.tomb(&id).is_some() {
             return Some(ConsulateRefusal::MessageClosed);
@@ -101,7 +104,7 @@ impl State {
     /// The replies to one of `events` whose delivery began: what reached the
     /// customer is not undone by a displaced block. As long as the store has
     /// them, a new reply names them.
-    fn begun_before(&self, o: &Open<Bots>, f: &Facts, customer: &str, events: &[&str]) -> Vec<String> {
+    pub(super) fn begun_before(&self, o: &Open<Bots>, f: &Facts, customer: &str, events: &[&str]) -> Vec<String> {
         let on = |recs: &[&BotRecord]| {
             let d = drafts(recs).next().filter(|d| d.closes.iter().any(|c| events.contains(&c.event.as_str())))?;
             delivery_of(recs).is_begun().then(|| d.version.clone())

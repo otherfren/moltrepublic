@@ -568,8 +568,14 @@ pub enum InviteFate {
 /// The newest used and ended invitations, the oldest first.
 #[must_use]
 pub fn closed_invites(list: &List) -> Vec<InviteClosed> {
-    let closed = |(_, p): &(u64, Value)| match Kept::deserialize(p) {
-        Ok(Kept::InviteClosed(i)) => Some(i),
+    closed_invites_by(list).into_iter().map(|(_, i)| i).collect()
+}
+
+/// The same with the proposals that closed them.
+#[must_use]
+pub fn closed_invites_by(list: &List) -> Vec<(u64, InviteClosed)> {
+    let closed = |(id, p): &(u64, Value)| match Kept::deserialize(p) {
+        Ok(Kept::InviteClosed(i)) => Some((*id, i)),
         _ => None,
     };
     list.iter().filter(|(_, p)| text(p, "op") == "invite_closed").filter_map(closed).collect()

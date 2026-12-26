@@ -50,7 +50,7 @@ impl crate::State {
         Ok(())
     }
 
-    fn propose_consulate(&mut self, op: &ConsulateOp) -> Result<Reply, MoltError> {
+    pub(crate) fn propose_consulate(&mut self, op: &ConsulateOp) -> Result<Reply, MoltError> {
         self.propose_payload(Surface::Consulate, payload(op)?)
     }
 

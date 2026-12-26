@@ -6,9 +6,9 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use molt_core::consulate::bots::{self, BotSet, BotState, CustomerSet, CustomerState, Reply};
+use molt_core::consulate::bots::{self, BotSet, BotState, CustomerSet, CustomerState, InviteSet, Reply};
 use molt_core::consulate::bridge::{context_id, customer_id, Contact};
-use molt_core::consulate::{self, ConsulateOp, Mode};
+use molt_core::consulate::{self, ConsulateOp, Effect, Limits, Mode};
 use molt_core::ext_store::bots::{BotRecord, ByMachine, ReplyText, Said};
 use molt_core::ext_store::{Closed, ClosedKind};
 use molt_core::{ChainChange, ProposalState, SupersededKind, Surface};
@@ -29,13 +29,32 @@ pub(crate) struct Ground {
     pub(super) mode: Mode,
     pub(super) bots: BTreeMap<String, (u64, BotSet)>,
     pub(super) customers: BTreeMap<String, (u64, CustomerSet)>,
-    /// The bot and the code hash of each invitation it knows.
-    invites: BTreeMap<String, (String, String)>,
+    /// Each invitation it knows.
+    pub(super) invites: BTreeMap<String, Invite>,
     /// What closed an event: the proposal, and the reply if one did.
     pub(super) closings: BTreeMap<String, (u64, Option<String>)>,
     pub(super) replies: BTreeMap<String, (u64, Reply)>,
-    /// Open events a customer may have who has no limit of their own.
-    pub(super) open: u32,
+    /// The replies' places among them.
+    pub(super) order: BTreeMap<String, usize>,
+    /// The Consulate's blocks above the anchor: proposal and height.
+    pub(super) held: BTreeMap<u64, u64>,
+    /// The proposals above the anchor that began a customer's generation.
+    pub(super) began: BTreeMap<String, u64>,
+    /// What holds for a customer without a limit of their own.
+    pub(super) limits: Limits,
+}
+
+/// An invitation the chain knows.
+pub(super) struct Invite {
+    pub(super) bot: String,
+    pub(super) code: String,
+    pub(super) fate: Fate,
+}
+
+pub(super) enum Fate {
+    Open(InviteSet),
+    /// By this proposal, for that customer or for nobody.
+    Closed(u64, Option<String>),
 }
 
 impl Ground {
@@ -167,19 +186,53 @@ impl State {
             let Ok(ConsulateOp::BotSet(b)) = consulate::check(p) else { return None };
             Some((b.bot.clone(), (*id, b)))
         };
-        let open = bots::open_invites(group).into_iter().map(|i| (i.invite, (i.bot, i.code)));
+        let invites = bots::open_invites(group).into_iter();
+        let invites = invites.map(|i| (i.invite.clone(), Invite { bot: i.bot.clone(), code: i.code.clone(), fate: Fate::Open(i) }));
+        let closed = bots::closed_invites_by(group).into_iter();
+        let closed = closed.map(|(pid, i)| (i.invite, Invite { bot: i.bot, code: i.code, fate: Fate::Closed(pid, i.customer) }));
+        let customers = bots::customers(group);
+        let (held, began) = self.bots_above(&customers);
         let g = Arc::new(Ground {
             of,
             mode: self.consulate_mode(),
             bots: group.iter().filter_map(bot).collect(),
-            customers: bots::customers(group),
-            invites: bots::closed_invites(group).into_iter().map(|i| (i.invite, (i.bot, i.code))).chain(open).collect(),
+            customers,
+            invites: closed.chain(invites).collect(),
             closings,
+            order: replies.iter().enumerate().map(|(n, (_, r))| (r.version.clone(), n)).collect(),
             replies: replies.into_iter().map(|(id, r)| (r.version.clone(), (id, r))).collect(),
-            open: consulate::settings_of(group).limits.open,
+            held,
+            began,
+            limits: consulate::settings_of(group).limits,
         });
         *self.bots_ground.borrow_mut() = Some(g.clone());
         g
+    }
+
+    /// The Consulate's blocks above the anchor, and which of them began the
+    /// generation a customer is in.
+    fn bots_above(&self, customers: &BTreeMap<String, (u64, CustomerSet)>) -> (BTreeMap<u64, u64>, BTreeMap<String, u64>) {
+        let below = bots::customers(&self.consulate_seed().group);
+        let (mut held, mut began) = (BTreeMap::new(), BTreeMap::new());
+        for b in &self.chain.blocks {
+            let ChainChange::Applied { surface: Surface::Consulate, payload, proposal_id: pid } = &b.change else { continue };
+            held.insert(*pid, b.height);
+            if self.consulate_effect(*pid) != Some(Effect::Took) {
+                continue;
+            }
+            let mut begins = |customer: &str, gen: u32| {
+                let now = customers.get(customer).is_some_and(|(_, c)| c.gen == gen);
+                if now && !below.get(customer).is_some_and(|(_, c)| c.gen == gen) {
+                    began.entry(customer.to_string()).or_insert(*pid);
+                }
+            };
+            match consulate::check(payload) {
+                Ok(ConsulateOp::CustomerSet(c)) => begins(&c.customer, c.gen),
+                Ok(ConsulateOp::ImportAdmit(a)) => a.customers.iter().for_each(|c| begins(&c.customer, 1)),
+                _ => {}
+            }
+        }
+        (held, began)
     }
 
     pub(super) fn bots_facts(&self, retention: u64, cards: BTreeMap<String, bool>, now: u64) -> Facts {
@@ -221,10 +274,15 @@ impl State {
         *f.at.borrow_mut().entry(pid).or_insert_with(|| self.applied_at(pid))
     }
 
+    /// The highest block nothing displaces.
+    pub(super) fn bots_fire(&self, f: &Facts) -> u64 {
+        *f.fire.get_or_init(|| self.fire_height())
+    }
+
     /// Nothing displaces the block of `pid` any more.
     pub(super) fn bots_fixed(&self, f: &Facts, pid: u64) -> bool {
         match self.bots_applied(f, pid) {
-            AppliedAt::Held(h) => h <= *f.fire.get_or_init(|| self.fire_height()),
+            AppliedAt::Held(h) => h <= self.bots_fire(f),
             AppliedAt::BelowAnchor => true,
             AppliedAt::Absent => false,
         }
@@ -313,7 +371,7 @@ impl State {
             },
             BotRecord::Redemption(r) if !g.hears(r) => Fit::Wait,
             BotRecord::Redemption(r) => match g.invites.get(&r.said.invite) {
-                Some((bot, code)) if *bot == r.said.bot && r.said.code_hash().as_ref() == Some(code) => Fit::Yes,
+                Some(i) if i.bot == r.said.bot && r.said.code_hash().as_ref() == Some(&i.code) => Fit::Yes,
                 Some(_) => Fit::Never("code"),
                 None => Fit::Wait,
             },
@@ -322,6 +380,8 @@ impl State {
             BotRecord::Intake(i) => yes(i.epoch <= g.mode.rev),
             BotRecord::Reply(r) => fit_reply(g, r),
             BotRecord::Report(r) => yes(g.hears(r)),
+            BotRecord::List(l) if g.has_ended(&l.bot) => Fit::Never("bot ended"),
+            BotRecord::List(l) => yes(g.bots.contains_key(&l.bot)),
             BotRecord::Mark(_) => Fit::Yes,
         }
     }

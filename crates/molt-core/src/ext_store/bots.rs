@@ -21,6 +21,10 @@ use crate::{put_bytes, MemberId};
 pub const HOLD_MAX_SECS: u64 = 3 * 86_400;
 /// How long a redemption is kept, seconds.
 pub const REDEMPTION_SECS: u64 = 30 * 86_400;
+/// The longest piece of a list, bytes; its JSON may double in a record.
+pub const LIST_PART_BYTES: usize = 65_536;
+/// Pieces of one list.
+pub const LIST_PARTS_MAX: u32 = 32;
 /// The longest description of a customer, bytes.
 pub const NOTE_MAX: usize = 4_096;
 
@@ -153,6 +157,27 @@ pub struct ReplyText {
     pub sig: String,
 }
 
+/// A piece of the list of customers a member takes over from a bridge: the
+/// export as JSON, cut, as one record holds no 1,024 names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListPart {
+    /// The bot, 16 hex.
+    pub bot: String,
+    /// The list's digest, 64 hex.
+    pub digest: String,
+    /// Which piece, from 0.
+    pub part: u32,
+    /// How many there are.
+    pub parts: u32,
+    /// The piece.
+    pub json: ExtText,
+    /// The seat that put it in.
+    pub by: MemberId,
+    /// The seat's signature.
+    pub sig: String,
+}
+
 /// Any record of the bots' book.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -177,6 +202,8 @@ pub enum BotRecord {
     Report(ByMachine<Report>),
     /// A seat's own state of an event or a reply.
     Mark(Mark),
+    /// A piece of a list of customers to take over.
+    List(ListPart),
 }
 
 fn root(tag: &str, fields: &[&str]) -> String {
@@ -201,6 +228,12 @@ pub fn customer_root(customer: &str) -> String {
 #[must_use]
 pub fn redemption_root(bot: &str, op: &str) -> String {
     root("molt-ext-redemption-v1", &[bot, op])
+}
+
+/// Where a list of customers to take over lies.
+#[must_use]
+pub fn list_root(bot: &str, digest: &str) -> String {
+    root("molt-ext-customer-list-v1", &[bot, digest])
 }
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -229,6 +262,31 @@ impl BotSecret {
         let mut raw = zeroize::Zeroizing::new([0u8; 32]);
         hex::decode_to_slice(&self.secret.0, raw.as_mut_slice()).ok()?;
         Some(raw)
+    }
+}
+
+impl ListPart {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-customer-list-part-v1");
+        put_all(&mut out, &[rid, &self.bot, &self.digest]);
+        put_u32(&mut out, self.part);
+        put_u32(&mut out, self.parts);
+        put_all(&mut out, &[&self.json.0, &self.by]);
+        out
+    }
+
+    fn check(&self) -> Result<(), String> {
+        hex_ok("bot", &self.bot, 16)?;
+        hex_ok("digest", &self.digest, 64)?;
+        if !(1..=LIST_PARTS_MAX).contains(&self.parts) || self.part >= self.parts {
+            return Err(format!("parts: 1 to {LIST_PARTS_MAX}"));
+        }
+        if !(1..=LIST_PART_BYTES).contains(&self.json.0.len()) {
+            return Err(format!("json: 1 to {LIST_PART_BYTES} bytes"));
+        }
+        seat_ok("by", &self.by, &self.sig)
     }
 }
 
@@ -378,6 +436,7 @@ impl BotRecord {
             Self::Reply(r) => r.version.clone(),
             Self::Report(r) => r.said.action.clone(),
             Self::Mark(m) => m.request.clone(),
+            Self::List(l) => list_root(&l.bot, &l.digest),
         }
     }
 
@@ -436,6 +495,7 @@ impl BotRecord {
             }
             Self::Intake(i) => super::ExtRecord::Intake(i.clone()).check(rid)?,
             Self::Mark(m) => super::ExtRecord::Mark(m.clone()).check(rid)?,
+            Self::List(l) => l.check()?,
         }
         if self.to_bytes().len() > RECORD_MAX {
             return Err(format!("record: at most {RECORD_MAX} bytes"));
@@ -464,6 +524,7 @@ impl BotRecord {
             // a repeat after a lost answer: the first stays
             (Self::Report(a), Self::Report(b)) => (a.said.at, &a.pk, &a.sig) < (b.said.at, &b.pk, &b.sig),
             (Self::Mark(a), Self::Mark(b)) => a.beats(b),
+            (Self::List(a), Self::List(b)) => a.sig < b.sig,
             _ => false,
         }
     }

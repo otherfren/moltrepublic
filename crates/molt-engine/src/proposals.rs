@@ -857,7 +857,12 @@ impl State {
 
     /// The propose path behind [`State::cmd_propose`] and the vault commands.
     pub(crate) fn propose_payload(&mut self, surface: Surface, payload: Value) -> Result<Reply, MoltError> {
-        self.propose_checked(surface, payload, false)
+        self.propose_checked(surface, payload, false, self.config.self_cosign)
+    }
+
+    /// Puts up what the engine drafted for a vote its member has not cast.
+    pub(crate) fn propose_unsigned(&mut self, surface: Surface, payload: Value) -> Result<Reply, MoltError> {
+        self.propose_checked(surface, payload, false, false)
     }
 
     /// `schema_checked`: the caller already reported the schema warnings.
@@ -866,6 +871,7 @@ impl State {
         surface: Surface,
         mut payload: Value,
         schema_checked: bool,
+        cosign: bool,
     ) -> Result<Reply, MoltError> {
         if !surface.is_gated() {
             return Err(MoltError::NotGated(surface));
@@ -1114,7 +1120,7 @@ impl State {
         // the proposer co-signs below: a seat that cannot sign must not put
         // up a card that reads as its own vote while counting as nobody's
         // (field report v0.0.11, point 2)
-        if self.is_chain_governed() && self.config.self_cosign {
+        if self.is_chain_governed() && cosign {
             if self.identity_sk.is_none() {
                 return Err(MoltError::CannotSign("no signing key on this seat".into()));
             }
@@ -1139,7 +1145,7 @@ impl State {
         if self.is_chain_governed() {
             // real threshold: the proposer co-signs their own proposal; the
             // other members' signatures arrive over the mesh
-            if self.config.self_cosign {
+            if cosign {
                 self.chain_sign_and_gossip_approval(id.0);
                 // a decision held unsigned (B5) has no `Approved` in the log
                 if self.approves(id.0) && !self.own_signature_stands(id.0) {
@@ -3888,7 +3894,7 @@ impl State {
         }
         // the propose path recomputes the header half only; the sources
         // this call alone knows ride the reply from here
-        match self.propose_checked(Surface::Memory, payload, true)? {
+        match self.propose_checked(Surface::Memory, payload, true, self.config.self_cosign)? {
             Reply::Proposed { id, channel, warnings: sent, .. } => {
                 let mut warnings = warnings;
                 warnings.extend(sent.into_iter().filter(|w| w.starts_with(WARN_RELAY_CAP)));

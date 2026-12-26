@@ -1157,6 +1157,7 @@ impl State {
                 let why = self.ext_message_blocker(&m.id, &m.key)?;
                 return Some(if self.ext_awaits(&m.id) { ConsulateRefusal::ContentAwaited } else { why });
             }
+            _ if consulate::bots::is_bot_op(payload) => return self.bots_op_blocker(payload),
             _ => return None,
         };
         if let Some(why) = self.ext_request_blocker(&request, &key) {

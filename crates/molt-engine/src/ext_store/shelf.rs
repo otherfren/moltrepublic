@@ -328,6 +328,9 @@ pub(crate) struct Meta {
     /// the same index.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) read: BTreeMap<String, u64>,
+    /// How long a bot's decisions have waited to become final, by proposal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) waited: BTreeMap<u64, super::consulate::Waited>,
     /// By proposal, how long a decision has stood here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) stood: BTreeMap<u64, Stood>,

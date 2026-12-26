@@ -43,6 +43,7 @@ impl State {
             BotRecord::Intake(i) => self.bots_seat_signed(&i.via, &i.signed_bytes(rid), &i.sig),
             BotRecord::Reply(r) => self.bots_seat_signed(&r.by, &r.signed_bytes(rid), &r.sig),
             BotRecord::Mark(m) => self.bots_seat_signed(&m.by, &m.signed_bytes(rid), &m.sig),
+            BotRecord::List(l) => self.bots_seat_signed(&l.by, &l.signed_bytes(rid), &l.sig),
             BotRecord::Contact(c) => machine(c, rid),
             BotRecord::Redemption(r) => machine(r, rid),
             BotRecord::Event(e) => machine(&e.event, rid),
@@ -114,6 +115,7 @@ impl State {
                 }
             }
             BotRecord::Reply(r) => self.place_reply(o, &f, r, local),
+            BotRecord::List(l) => Self::bots_open_or_add(o, &f, rec, (&l.by, &l.bot, 0), local),
             BotRecord::Event(_) | BotRecord::Intake(_) | BotRecord::Report(_) | BotRecord::Mark(_) => {
                 let held = o.shelf.root(&id).ok_or(Verdict::Wait)?;
                 let here = |is: &dyn Fn(&BotRecord) -> bool| held.records().any(|h| is(&h.rec));
@@ -267,7 +269,7 @@ impl State {
             None if epochs.max().is_some_and(|epoch| stopped(&f.g.mode, epoch)) => Some(ClosedKind::Off),
             None => f.g.over((&said.bot, &said.customer, said.gen)).map(|_| ClosedKind::Revoked),
         };
-        let open = f.g.customers.get(&said.customer).and_then(|(_, c)| c.limits.open).unwrap_or(f.g.open);
+        let open = f.g.customers.get(&said.customer).and_then(|(_, c)| c.limits.open).unwrap_or(f.g.limits.open);
         let limit = usize::try_from(open).unwrap_or(usize::MAX).saturating_mul(2);
         // only what is open takes a place
         let full = |r: &BotRecord| o.shelf.open_of(&said.customer, Slot(INTAKE_KIND, r.slot().1)) >= limit;

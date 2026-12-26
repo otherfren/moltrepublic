@@ -138,7 +138,7 @@ impl Town {
         let mut out = Vec::new();
         for s in self.w.seats.iter_mut().filter(|s| s.up) {
             s.st.ext_tick(now);
-            s.st.ext_beat::<Bots>(now);
+            s.st.bots_tick(now);
             s.st.ext_send(now);
             for sent in [&mut s.st.ext.sent, &mut s.st.ext_bots.sent] {
                 out.extend(sent.replace(Vec::new()).expect("a test wire").into_iter().map(|f| (s.name.clone(), f)));
@@ -341,10 +341,13 @@ impl Town {
     }
 }
 
+mod bridge;
+mod door;
 mod ends;
 mod order;
 
-const NEVER: u64 = T0 + 1_000 * DAY;
+/// Later than most tests, and as late as a seat signs.
+const NEVER: u64 = T0 + 30 * DAY;
 
 // --- events -----------------------------------------------------------------------
 

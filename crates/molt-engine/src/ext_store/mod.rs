@@ -1191,6 +1191,13 @@ impl State {
     /// # Errors
     /// Why one of them may not stay, or the disk did not take it.
     pub(crate) fn ext_put<B: Rules>(&mut self, records: Vec<B::Rec>) -> Result<(), NotPut> {
+        let names = self.ext_take_own::<B>(records)?;
+        self.ext_keep_own::<B>(names)
+    }
+
+    /// The first half of [`Self::ext_put`]: in the store, not yet durable.
+    /// Returns what the second half owes the peers.
+    pub(crate) fn ext_take_own<B: Rules>(&mut self, records: Vec<B::Rec>) -> Result<Vec<Hash>, NotPut> {
         let now = self.presence_now();
         let from = self.member();
         self.with_ext::<B, _>(|st, o| {
@@ -1209,6 +1216,15 @@ impl State {
             if names.iter().any(|h| !o.shelf.holds(h)) {
                 return Err(NotPut::Incomplete);
             }
+            Ok(names)
+        })
+        .unwrap_or(Err(NotPut::NotOpen))
+    }
+
+    /// The second half: durable, then on its way to the peers.
+    pub(crate) fn ext_keep_own<B: Rules>(&mut self, names: Vec<Hash>) -> Result<(), NotPut> {
+        let now = self.presence_now();
+        self.with_ext::<B, _>(|st, o| {
             if !st.ext_write(o, now) {
                 return Err(NotPut::Disk);
             }

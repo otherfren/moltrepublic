@@ -32,7 +32,7 @@ use crate::State;
 
 type Cards<'a> = BTreeMap<Hash, Vec<(u64, &'a ProposalRecord)>>;
 
-fn salt() -> Result<String, MoltError> {
+pub(crate) fn salt() -> Result<String, MoltError> {
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).map_err(|e| MoltError::Engine(format!("os rng: {e}")))?;
     Ok(hex::encode(b))
@@ -246,6 +246,16 @@ impl State {
             }
         }
         out
+    }
+
+    /// Whether a client works with `key`: an open request, or an answer or
+    /// message it did not fetch.
+    pub(crate) fn consulate_key_in_use(&self, key: &str) -> bool {
+        let waits = |o: &Open| {
+            let theirs = o.shelf.roots().filter(|(_, e)| e.group == key);
+            theirs.map(|(_, e)| e).any(|e| Self::to_confirm(e).is_some_and(|v| confirmed(e, &v).is_none()))
+        };
+        self.open_per_key().contains_key(key) || self.ext.open.as_ref().is_some_and(|o| waits(o))
     }
 
     /// [`molt_core::Command::ConsulateList`].

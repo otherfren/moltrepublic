@@ -153,6 +153,15 @@ fn a_seat_signs_every_field() {
     want.extend(l("alice"));
     want.extend(9u64.to_le_bytes());
     assert_eq!(r.signed_bytes(RID), want);
+
+    let mut want = ls(&["molt-ext-customer-list-part-v1", RID, BOT, &h("d1")]);
+    want.extend(1u32.to_le_bytes());
+    want.extend(2u32.to_le_bytes());
+    want.extend(ls(&["{}", "alice"]));
+    let list = ListPart { bot: BOT.into(), digest: h("d1"), part: 1, parts: 2, json: x("{}"), by: "alice".into(), sig: sig() };
+    assert_eq!(list.signed_bytes(RID), want);
+    assert!(BotRecord::List(list.clone()).check(RID).is_ok());
+    assert!(BotRecord::List(ListPart { part: 2, ..list }).check(RID).is_err());
 }
 
 #[test]

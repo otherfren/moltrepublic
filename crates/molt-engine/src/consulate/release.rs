@@ -22,13 +22,13 @@ use crate::State;
 /// A decision that is not final leaves after this.
 pub(crate) const RELEASE_WAIT_SECS: u64 = 600;
 /// One beat counts at most this much.
-const BEAT_MAX_SECS: u64 = 60;
+pub(crate) const BEAT_MAX_SECS: u64 = 60;
 /// The others' release, or a text missing here, is no delay after this.
 const BEHIND_SECS: u64 = 60;
 /// A text missing this long, past the retention, is gone everywhere.
 pub(crate) const TEXTLESS_SECS: u64 = 3_600;
 /// The waiting reaches the disk every so often: the index is written whole.
-const SAVE_SECS: u64 = 60;
+pub(crate) const SAVE_SECS: u64 = 60;
 
 /// Why a decision never leaves here: the group keeps the newest only, so
 /// nothing says any more that this block decided it.
@@ -44,6 +44,13 @@ pub(crate) struct Release {
     textless: BTreeMap<Hash, u64>,
     /// Open cards on requests and messages.
     cards: usize,
+}
+
+impl Release {
+    /// The seconds since the last call, on the running clock.
+    pub(crate) fn step(&mut self, passed: u64) -> u64 {
+        self.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at))
+    }
 }
 
 #[cfg(test)]
@@ -63,7 +70,7 @@ enum Gate {
 
 impl State {
     /// Why nothing leaves now.
-    fn release_held(&self) -> Option<&'static str> {
+    pub(crate) fn release_held(&self) -> Option<&'static str> {
         match self.consulate_mode().value {
             ModeValue::Paused => return Some("paused"),
             ModeValue::Off => return Some("switched off"),
@@ -171,7 +178,7 @@ impl State {
         let ids: BTreeSet<Hash> = found.iter().map(|(id, _)| *id).collect();
         o.release.waits.retain(|id, _| ids.contains(id));
         let passed = self.passed_secs();
-        let step = o.release.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
+        let step = o.release.step(passed).min(BEAT_MAX_SECS);
         if found.is_empty() || self.release_held().is_some() {
             o.release.textless.clear();
             return;

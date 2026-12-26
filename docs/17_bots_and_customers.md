@@ -65,12 +65,12 @@ group pick entries by `op` and pass over the new ones. Without the feature no bl
   invitation on, so a used one is known as used for as long as the customer is.
 - **`gen`** rises with each return to `active`. Out of `ended` only an invitation leads back.
 - **An import** takes its parts in any order, each once and whole; a part with anybody the DAO knows is void. A new
-  import replaces an open one of the bot. The chain cannot compare a part with the digest: seats do before they sign (B3).
+  import replaces an open one of the bot. The chain cannot compare a part with the digest: seats do before they sign.
 - **One bot per messenger account** among those not ended. One key may run several bots.
 - **Discarding an event** is the existing `discard` with the event id and the bridge's key. It names no digest, as nothing is
   answered. `approach`, `answer` and `message` for a bridge's key are void.
 - **The version id is the reply's id.** `after` holds such ids.
-- **Not on the chain, for lack of a clock or a store (B3):** `until`, "second vote", the bot being `on`, a key without open
+- **Not on the chain, for lack of a clock or a store:** `until`, "second vote", the bot being `on`, a key without open
   requests, the replies that have not reached their end (`next_pushed_out` names the one at risk).
 - **A build before this one** cannot open the folder of a DAO with the feature (storage version 11).
 
@@ -130,7 +130,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
   even where `begun` is heard after the block or after the reply was deleted. A draft without a card is deleted after a day.
 - **Up to 4 contents** are kept under one event id, and 4 reports that contradict each other on one step: the one the chain names,
   then the lowest digests.
-- **A contact** from more than a day ahead is refused by every seat, else it would stay for good. The door's 10 minutes are B3.
+- **A contact** from more than a day ahead is refused by every seat, else it would stay for good. The door's bound is 10 minutes.
 - **A note** is one per member, 4 KiB. **A redemption** is kept only if its code is the invitation's.
 - **A context secret** is taken as soon as a card names its commitment, so the members can hold it before they vote.
   Several may be kept; the one the applied bot names holds. It goes a retention period after the bot, as contacts are checked with it.
@@ -201,6 +201,45 @@ clients keep their share.
 - **A displaced reply** not begun leaves its events open as before. Begun, it keeps its reports, its events read "already
   sent" or "perhaps sent", and seats sign a new reply only if `after` names it; the card shows what went out.
 
+### As built (`engine/ext_store/bots/{release,admit,door,deliver,desk}.rs`, answers in `molt-core/src/consulate/door.rs`)
+
+**For B4,** all on the engine's `State`; `key` is an API key whose secret was checked, signed bodies come as `ByMachine<_>`:
+
+| Call | Function |
+|---|---|
+| `GET /v1/bridge/bots` | `bridge_bots(key)` |
+| `GET /v1/bridge/customers` | `bridge_customers(key, bot, after)`, by id, 100 a page |
+| `POST /v1/bridge/contacts` | `bridge_contact(key, contact)` |
+| `POST /v1/bridge/redemptions` | `bridge_redeem(key, redemption)` |
+| `POST /v1/bridge/events` | `bridge_events(key, events)` |
+| `GET /v1/bridge/actions`, `/{id}` | `bridge_actions(key, bot, after)`, `bridge_action(key, id)` |
+| `POST /v1/bridge/receipts` | `bridge_report(key, report)` |
+
+**For B5:** `bots_hold(customer, secs)` (`None` ends it), `bots_answer(customer, events, text, until)`, `bots_put_list(bot, file)`.
+The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
+
+- **Left for B4:** files (an event with one reads `file_missing`), poll budgets, a bridge key at `/v1/requests`, `capabilities`.
+  **For B5:** the pre-check of events. With the check on, an event wakes nobody until then.
+- **The door answers only** while this seat is up to date and its bots' store is synced. A call refused as a whole has a code
+  (`BridgeRefusal`); one event of another bridge or with a wrong field refuses all of the call.
+- **An event** is told first whether it is here already. Then: customer, generation, bot, hold, size, files, limits. After `limit`,
+  `held`, `paused` or `file_missing` the later ones of that customer read `after_earlier`; after `too_large` they do not, as it never passes.
+- **The ten minutes** are counted per block of a reply and per block that began a customer's generation, saved with the store, and stand still
+  while the release of answers does. What the DAO did to a customer after that, a block too, holds at once.
+- **Admission:** the door that took the redemption drafts at once, every other seat a minute later than the one before it, in
+  an order each redemption gives anew. No seat drafts while half of its open cards are used. With a second vote the draft carries no signature, not
+  even its author's. A card voted down is not drafted again. An admission that asks nobody wakes nobody.
+- **A redemption is stored only while `pending`.** Whoever is a customer already reads `admitted` and uses up no invitation.
+- **Before each part the bridge asks for the action.** A block, hold, pause or a displaced reply stops it between two parts too; what
+  was sent can always be reported.
+- **Reports:** every part before must have some result, for `done` a firm one. A second, different `begun` is refused. An earlier machine
+  reports only what it began, under whatever key.
+- **A reply** is signed only while its `until` is ahead, by at most 30 days.
+- **An import's list** is a record of its own (`list`, in pieces of 64 KiB, signed by the member who gave it). Seats sign the import and each part only
+  against it. It goes a day after no import and no card names it.
+- **A new machine key** is not signed for a bot while a client works with it.
+- **Cards** on a reply, an event or an admission close with what they are about, and open again when that end was displaced.
+
 ## Members: window and MCP
 
 Same commands for both. `redemption`, `contact`, `event` and `report` come only by the external door and are listed as such in
@@ -242,7 +281,7 @@ lost its authority can still send as long as its bot token is valid. Groups, but
 |---|---|
 | B1 | BUILT 2026-12-25. Core: feature, operations, fold, checks, byte pins; random folds against a model |
 | B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
-| B3 | engine: admission, limits, events, actions, reports |
+| B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
 | B4 | external calls, shared examples in both repositories |
 | B5 | member MCP and pre-check paths |
 | C1 | window |

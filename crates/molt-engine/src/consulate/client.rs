@@ -32,8 +32,8 @@ use crate::State;
 const HEAD_FRESH_SECS: u64 = 720;
 /// When to ask again if only the others' word on a new block is missing.
 const NEXT_REPORT_SECS: u64 = 5;
-const MINUTE: u64 = 60;
-const HOUR: u64 = 3_600;
+pub(crate) const MINUTE: u64 = 60;
+pub(crate) const HOUR: u64 = 3_600;
 
 type Door<T> = Result<T, ExternalError>;
 
@@ -60,7 +60,7 @@ fn admit(seen: &mut BTreeMap<String, VecDeque<u64>>, key: &str, max: u32, at: u6
 }
 
 /// Refuses while `max` of `times` lie within the last `span` seconds.
-fn wait_for(mut times: Vec<u64>, max: u32, span: u64, now: u64) -> Door<()> {
+pub(crate) fn wait_for(mut times: Vec<u64>, max: u32, span: u64, now: u64) -> Door<()> {
     times.retain(|at| now.saturating_sub(*at) < span);
     times.sort_unstable();
     let max = usize::try_from(max).unwrap_or(usize::MAX);
@@ -502,7 +502,7 @@ impl State {
 
     /// What this seat let out and the client has not confirmed: the version,
     /// empty for a message.
-    fn to_confirm(e: &Entry) -> Option<String> {
+    pub(super) fn to_confirm(e: &Entry) -> Option<String> {
         let out = e.life.let_out && e.life.decided.is_some();
         match e.life.closed.map(|c| c.kind) {
             _ if !out => None,

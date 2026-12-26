@@ -10,9 +10,18 @@
 //! record it no longer vouches for is put aside, unseen and unlisted, and
 //! counts again once the block is back.
 
+mod admit;
+// B4 and B5 bring the calls to these three
+#[cfg_attr(not(test), allow(dead_code))]
+mod deliver;
+#[cfg_attr(not(test), allow(dead_code))]
+mod desk;
+#[cfg_attr(not(test), allow(dead_code))]
+mod door;
 mod ground;
 mod judge;
 mod place;
+mod release;
 mod sign;
 
 use molt_core::consulate::bots::{self, BotState, CustomerState};
@@ -22,6 +31,8 @@ use molt_core::ext_store::{Book, Closed, ClosedKind, Intake, Mark};
 use molt_net::ext_frames::Hash;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::desk::events_of;
+pub(crate) use self::door::Door;
 pub(crate) use self::ground::Ground;
 pub(crate) use self::sign::On;
 use self::ground::Facts;
@@ -52,6 +63,7 @@ const REDEMPTION_KIND: u8 = 6;
 const INTAKE_KIND: u8 = 7;
 const MARK_KIND: u8 = 8;
 const REPORT_KIND: u8 = 9;
+const LIST_KIND: u8 = 10;
 
 /// Who pays for what a bridge brings in: no seat has such a name, and the
 /// rule between the seats holds between the bots.
@@ -87,6 +99,7 @@ impl StoreRecord for BotRecord {
             Self::Redemption(_) => Slot(REDEMPTION_KIND, String::new()),
             Self::Intake(i) => Slot(INTAKE_KIND, i.via.clone()),
             Self::Mark(m) => Slot(MARK_KIND, m.by.clone()),
+            Self::List(l) => Slot(LIST_KIND, format!("{:02} {}", l.part, l.by)),
             Self::Report(r) => {
                 let (step, part) = step_of(&r.said.step);
                 Slot(REPORT_KIND, format!("{step} {part:05} {}", report_content(&r.said)))
@@ -103,6 +116,7 @@ impl StoreRecord for BotRecord {
         match &mut stub {
             Self::Event(e) => e.event.said.text = preview(e.event.said.text.take(), None).0,
             Self::Reply(r) => r.text = preview(r.text.take(), None).0,
+            Self::List(l) => l.json = preview(Some(l.json.clone()), None).0.unwrap_or_else(|| l.json.clone()),
             Self::Note(n) => n.text = preview(Some(n.text.clone()), None).0.unwrap_or_else(|| n.text.clone()),
             _ => return None,
         }
@@ -118,6 +132,7 @@ impl StoreRecord for BotRecord {
             Self::Hold(h) => Some(&h.by),
             Self::Intake(i) => Some(&i.via),
             Self::Mark(m) => Some(&m.by),
+            Self::List(l) => Some(&l.by),
         }
     }
 
@@ -223,6 +238,8 @@ pub(crate) enum End {
         begun: bool,
     },
     Redemption,
+    /// Lifted when a card or an import names it again.
+    List,
     /// Lifted when they come back; `group` names them.
     Customer,
     /// The same of a bot whose end was displaced.
@@ -238,6 +255,7 @@ enum Kind {
     Customer,
     Bot,
     Redemption,
+    List,
 }
 
 /// The records of a root the chain vouches for now.
@@ -250,6 +268,7 @@ fn kind_of(recs: &[&BotRecord]) -> Option<Kind> {
         BotRecord::Contact(_) | BotRecord::Note(_) | BotRecord::Hold(_) => Some(Kind::Customer),
         BotRecord::Secret(_) => Some(Kind::Bot),
         BotRecord::Redemption(_) => Some(Kind::Redemption),
+        BotRecord::List(_) => Some(Kind::List),
         BotRecord::Intake(_) | BotRecord::Report(_) | BotRecord::Mark(_) => None,
     })?;
     // nobody vouches for having received it
@@ -332,15 +351,23 @@ impl Rules for Bots {
         st.bots_place(o, rec, now, local).unwrap_or_else(|v| v)
     }
 
+    /// An event that waits for the members.
+    fn is_news(o: &Open<Self>, rec: &BotRecord) -> bool {
+        rec.is_a_clients() && o.shelf.root(&StoreRecord::root(rec)).is_none()
+    }
+
     /// Who came back, or never went, is taken in again.
     fn swept(st: &State, o: &mut Open<Self>, now: u64) {
+        st.bots_release_beat(o, now);
         if o.swept_at != now {
             return;
         }
         let group = &st.chain.consulate.group;
+        let lists = st.lists_named();
         let back = |t: &Tomb<End>| match t.kind {
             End::Customer => bots::customer_of(group, &t.group).is_some_and(|(_, c)| c.state != CustomerState::Ended),
             End::Bot => bots::bot_of(group, &t.group).is_some_and(|b| b.state != BotState::Ended),
+            End::List => lists.contains(&t.id),
             End::Event(_) | End::Reply { .. } | End::Redemption => false,
         };
         let lifted: Vec<Hash> = o.shelf.tombs().filter(|t| back(t)).map(|t| hash_of(&t.id)).collect();

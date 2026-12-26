@@ -11,6 +11,7 @@ use crate::ext_store::ClosedKind;
 pub mod bots;
 pub mod bridge;
 pub mod client;
+pub mod door;
 pub mod export;
 pub mod view;
 
@@ -425,6 +426,21 @@ pub enum ConsulateRefusal {
     /// It does not name a delivery that already began for one of its events.
     #[error("names no earlier delivery")]
     SentBefore,
+    /// The redemption it admits, or the list it takes over, is not here.
+    #[error("nothing here asks for it")]
+    NothingAsks,
+    /// Its time is over on this seat's clock.
+    #[error("out of time")]
+    TooLate,
+    /// The bot is not on.
+    #[error("bot not on")]
+    BotRests,
+    /// A key with open requests or answers cannot run a bot.
+    #[error("key still has requests")]
+    KeyInUse,
+    /// It is not what the exported list says.
+    #[error("not the exported list")]
+    NotTheList,
     /// The store is full.
     #[error("store full")]
     StoreFull,
