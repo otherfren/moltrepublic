@@ -599,8 +599,9 @@ and day's count serve both stores.
   An open vote on a partner's name carries that name's own state and `check_id`,
   on the card in the window and over MCP.
   If a card changed before its old words passed, the discussion of that partner's
-  votes stays withheld, also under a new key of it: it may quote them. A DAO that ever had a DAO key treats unknown cards
-  and files of unknown origin as one that ever had an API key does.
+  votes stays withheld, also under a new key of it: it may quote them. A DAO
+  that ever had a DAO key treats unknown cards and files of unknown origin as
+  one that ever had an API key does.
 - **Test:** `test_check` runs a command once with an invented sample, after the
   texts that are due and at most once a minute; the outcome is
   `session.check_test`.
