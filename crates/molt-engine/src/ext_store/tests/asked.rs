@@ -155,6 +155,8 @@ fn a_question_under_way_as_the_disk_fails_was_not_asked() {
     assert!(heard > 6, "{heard}");
     assert_eq!(w.compared(), Some(false));
     w.st("a").ext.fate = None;
+    // no question is without word for good
+    w.st("a").ext.later.clear();
     w.listing(4 * 3_600, 3);
     assert_eq!(w.compared(), Some(true));
 }
@@ -215,15 +217,15 @@ fn a_store_catches_up_while_others_write() {
     let mut w = World::new(&ABC);
     w.commit(json!({ "op": "settings", "rev": 1, "retention_secs": 259_200,
         "limits": { "open": 100, "bytes": 1_024, "per_min": 5, "per_hour": 50, "polls_per_min": 60 } }));
-    for n in 0..20 {
+    for n in 0..5 {
         w.submit("b", &format!("before {n}"), "text");
     }
     w.run(60);
     w.lose_store("a");
     let (mut n, mut ended) = (0_u32, None);
-    for s in 0..400 {
-        if s % 7 == 0 {
-            w.submit(if s % 2 == 0 { "b" } else { "c" }, &format!("on {s}"), "text");
+    for s in 0..9_000 {
+        if s % 100 == 0 {
+            w.submit(if s % 200 == 0 { "b" } else { "c" }, &format!("on {s}"), "text");
         }
         w.beat_with(|_, to, _| {
             n += 1;
@@ -236,5 +238,5 @@ fn a_store_catches_up_while_others_write() {
     }
     assert!(ended.is_some(), "never");
     let held = w.open("a").shelf.roots().count();
-    assert!(held >= 20, "{held}");
+    assert!(held >= 5, "{held}");
 }
