@@ -151,6 +151,8 @@ PROCEDURE. Work through the points in order.
    Talk about a task in its chat: board_task_chat with {"task": "<id>"},
    then chat_send to the channel it names. A request of a client the same
    way: consulate_thread with {"request": "<id>"}.
+   A `request` entry with a `customer` is a message to one of the DAO's bots:
+   read it with consulate_customer, answer it with consulate_reply.
    An entry `partner` of read_actions: read a message with diplomacy_read,
    everything else with diplomacy_contacts. An answer to a partner is a
    proposal (diplomacy_message); discuss it in that proposal's channel.

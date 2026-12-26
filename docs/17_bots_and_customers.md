@@ -373,6 +373,7 @@ Names, usernames and edits are outside text: withheld until the check passed.
   `has_secret` in `consulate_bots` shows a seat that has none.
 - **The chat id is shown to no member:** the views name customers by their id, name and username.
 - **While the check is on** a seat's key reads no name, message, reply or reason; the window reads all of it.
+- **`read_actions`** names a customer's message as a `request` with the event id and the `customer`.
 - **Not built yet:** the note on a customer, the history of ended ones beyond their record, search.
 
 ## Migration of a bot that runs with an API key

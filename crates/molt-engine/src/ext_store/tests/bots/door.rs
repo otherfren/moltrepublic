@@ -1562,9 +1562,12 @@ fn a_message_wakes_who_asked_for_it() {
     t.w.arm("b", &["external"]);
     assert!(t.w.wakes("b").is_empty());
     let e = b.event(1, 1, 1, "hello?");
+    let customer = e.customer.clone();
     b.events(t.st("a"), vec![e]).expect("told");
     t.live(5);
     assert_eq!(t.w.wakes("b"), ["external"]);
+    let named = |a: &WakeAction| matches!(a, WakeAction::Request { customer: Some(c), .. } if *c == customer);
+    assert!(t.w.st("b").external_requests().iter().any(named), "the list says whose message it is");
     // with the check on nothing passed it
     t.w.arm("c", &["external"]);
     t.w.st("c").session.settings.consulate_check = true;
@@ -1588,7 +1591,7 @@ fn no_customer_fills_the_list() {
         assert_eq!(b.events(t.st("a"), some), Ok(vec![E::Stored; 30]));
     }
     assert_eq!(b.events(t.st("a"), vec![b.event(2, 1, 99, "x")]), Ok(vec![E::Stored]));
-    let listed: Vec<String> = t.w.st("a").external_requests().into_iter().filter_map(|a| if let molt_core::wake::WakeAction::Request { request, .. } = a { Some(request) } else { None }).collect();
+    let listed: Vec<String> = t.w.st("a").external_requests().into_iter().filter_map(|a| if let WakeAction::Request { request, .. } = a { Some(request) } else { None }).collect();
     assert_eq!(listed.len(), 50);
     let other = b.event(2, 1, 99, "x").id();
     assert!(listed[..2].contains(&other), "the other customer has their turn");

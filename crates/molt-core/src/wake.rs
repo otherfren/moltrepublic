@@ -88,8 +88,11 @@ pub enum WakeAction {
     /// A request from outside that no open vote covers, or one its sender
     /// wants withdrawn.
     Request {
-        /// The request.
+        /// The request, or the event id of a customer's message.
         request: String,
+        /// The customer whose message it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        customer: Option<String>,
         /// When it came here (unix seconds).
         since: u64,
     },
@@ -265,7 +268,7 @@ mod tests {
             WakeAction::Task { task: id(7), board: id(1), title: "a".into() },
             WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5, external: false },
             WakeAction::Vote { proposal: 4, surface: Surface::Consulate, since: 5, external: true },
-            WakeAction::Request { request: id(9), since: 7 },
+            WakeAction::Request { request: id(9), customer: None, since: 7 },
             WakeAction::Partner { news: PartnerNews::Hello, id: id(3), since: 8 },
             WakeAction::WaitDue { task: id(8), board: id(1), title: "w".into(), at: "2026-10-12T14:00".into() },
             WakeAction::Poke { by: "b".into(), since: 6 },

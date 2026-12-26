@@ -104,7 +104,7 @@ impl State {
 
     /// The customers' messages that wait and may be read, with their times:
     /// each customer's in their order, the customers by turns.
-    fn events_waiting(&self) -> Vec<(String, u64)> {
+    fn events_waiting(&self) -> Vec<(String, String, u64)> {
         let mut open = self.bots_events_open();
         for p in self.proposals.values().filter(|p| p.state == ProposalState::Proposed && p.surface == Surface::Consulate) {
             for e in crate::ext_store::bots::events_of(&p.payload) {
@@ -120,7 +120,7 @@ impl State {
         for (customer, mut all) in theirs {
             all.sort_by(|a, b| a.1.said.cmp(&b.1.said));
             let first = all.iter().map(|(_, e)| e.since).min();
-            turns.extend(all.into_iter().enumerate().map(|(turn, (id, e))| ((turn, first, customer.clone()), (id, e.since))));
+            turns.extend(all.into_iter().enumerate().map(|(turn, (id, e))| ((turn, first, customer.clone()), (id, customer.clone(), e.since))));
         }
         turns.sort();
         turns.into_iter().map(|(_, e)| e).collect()
@@ -128,7 +128,7 @@ impl State {
 
     /// [`Self::external_news`] for the bots' store.
     pub(crate) fn external_events(&mut self, news: &BTreeSet<Hash>) {
-        if self.events_waiting().iter().any(|(id, _)| news.contains(&crate::ext_store::shelf::hash_of(id))) {
+        if self.events_waiting().iter().any(|(id, ..)| news.contains(&crate::ext_store::shelf::hash_of(id))) {
             self.wake_trigger(EXTERNAL_REASON, "");
         }
     }
@@ -147,8 +147,9 @@ impl State {
         let mut open = self.ext_requests_open();
         open.retain(|r| (r.cancel || !voted.contains(r.id.as_str())) && self.check_passed(&r.id));
         open.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
-        let mut out: Vec<WakeAction> = open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect();
-        out.extend(self.events_waiting().into_iter().take(PARTNER_ROWS).map(|(request, since)| WakeAction::Request { request, since }));
+        let mut out: Vec<WakeAction> = open.into_iter().map(|r| WakeAction::Request { request: r.id, customer: None, since: r.since }).collect();
+        let events = self.events_waiting().into_iter().take(PARTNER_ROWS);
+        out.extend(events.map(|(request, customer, since)| WakeAction::Request { request, customer: Some(customer), since }));
         out.extend(self.partner_news().into_iter().take(PARTNER_ROWS).map(|(_, a)| a));
         out
     }

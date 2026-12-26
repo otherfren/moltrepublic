@@ -151,6 +151,8 @@ ABLAUF. Arbeite die Punkte der Reihe nach ab.
    Über eine Aufgabe sprichst du in ihrem Chat: board_task_chat mit {"task": "<id>"},
    dann chat_send an den Kanal, den es nennt. Über die Anfrage eines Clients
    ebenso: consulate_thread mit {"request": "<id>"}.
+   Ein Eintrag `request` mit `customer` ist eine Nachricht an einen Bot der DAO:
+   Lies sie mit consulate_customer, beantworte sie mit consulate_reply.
    Ein Eintrag `partner` in read_actions: Eine Nachricht liest du mit diplomacy_read,
    alles andere mit diplomacy_contacts. Eine Antwort an einen Partner ist ein
    Vorschlag (diplomacy_message); besprich sie im Kanal dieses Vorschlags.

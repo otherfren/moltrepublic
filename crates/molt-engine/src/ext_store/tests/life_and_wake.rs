@@ -295,7 +295,7 @@ fn an_external_vote_wakes_no_seat_without_it() {
     assert_eq!(w.wakes("c"), ["external"], "a new request");
     let since = w.life("c", &id).expect("held").since;
     assert!(w.st("b").read_actions().is_empty());
-    assert_eq!(w.st("c").read_actions(), [WakeAction::Request { request: id.clone(), since }]);
+    assert_eq!(w.st("c").read_actions(), [WakeAction::Request { request: id.clone(), customer: None, since }]);
 
     let vote = w.answered(&id);
     let card = w.propose("a", &vote);
