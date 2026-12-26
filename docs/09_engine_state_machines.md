@@ -1,8 +1,8 @@
 # Pure engine state machines and a deterministic simulator
 
-**Status: PLAN, not started. Its order rules (§7) predate route 3
-(`docs_archive/chain/merge_chain_design.md`, v0.1.5) and name work that has
-since moved on; re-plan the order before starting.** Decision (user,
+**Status: PLAN; no stage started, S2 is mostly covered by work done for
+the lock (§2a). The work §7 waited for is on master; measure §2 again and
+re-plan the order before starting.** Decision (user,
 2026-11-22): speed up development and catch protocol bugs earlier by
 moving decision logic into pure, I/O-free, clock-free state machines
 that a deterministic multi-seat simulator drives, the way
@@ -83,6 +83,19 @@ Findings that shape the plan:
    `lib.rs` (2), `net/presence.rs` + `presence_tests.rs` (2),
    `chain/governance.rs` (1). Most commits since then: `lib.rs` 38,
    `events.rs` 24, `proposals.rs` 22, `chain/sync.rs` 17.
+
+## 2a. On master since (checked 2026-12-26)
+
+| what | effect on this plan |
+|---|---|
+| `chain/lock_sim.rs` (seeded, the wire's rules: withdrawals, gates, settle, amnesia, lying seats) and `chain/lock_explore_tests.rs` (exhaustive at one slot, own BFS) | most of S2 and the lock half of S9's check exist; missing in S2: a head move or fork below the slot, and the lock's adapter inside Sim-A |
+| `chain/fallback_fork_tests.rs` (three whole `State`s, a frame queue per directed link) | a first piece of Sim-A for one fork shape, without a seeded schedule |
+| `chain/hold_random_tests.rs`, `net/gap_sim_tests.rs` | simulations of one rule each: the final hold in seeded random order, a gap ask against a model sender |
+| a fallback seals on answers, not on a clock (v0.1.7, `docs_archive/chain/persistent_chain.md` §7.7) | S3's core needs the answers of the seats ahead (`TurnWait`) as input; the example in §4 shows the older rule |
+| new rules in the files S4-S6 move: the final hold, its claims, `block-v2`, the rank, the held re-key | sizes and reach in §2 are too low: `governance.rs` 2 711 lines, `sync.rs` 2 131, `net/delivery.rs` 2 597, `group_runtime.rs` 9 228 |
+
+Finding 1 of §2 still holds (`seal_pace_secs`, `restore_settling` read
+`self.nostr`).
 
 ## 3. Library verdict
 
@@ -291,8 +304,8 @@ fork history.
 **S2. Lock gaps.** In `lock_tests.rs`: acceptors that withhold (withdraw,
 decline, gate, settle), a head move or fork below the slot (lineage
 change), amnesia, a downgraded seat; liveness under those. Then the
-lock's adapter runs inside Sim-A. Depends on the lock wiring being
-merged.
+lock's adapter runs inside Sim-A. The first part exists except the
+lineage change (§2a).
 
 **S3. Sealing line.** Interface as in §4. Pins first: the line's order,
 the k-th seat's wait, ask-then-seal, the restored seat excluded, the
@@ -331,10 +344,9 @@ fields from `ChainProjection` and most of the `sync.rs` merge surface.
 Highest risk: the reorg re-signs and returns displaced cards; keep the
 move in two commits (decision, then timers).
 
-**S7. Delivery rules.** Being reworked on another branch now
-(per-sender frontier, held buffer, range listing): plan against the
-intent of `docs_archive/transport/delivery_guarantee.md` §4 and §10 and
-re-measure files after v0.1.1. Shape: an `InboundFrontier` beside
+**S7. Delivery rules.** The rework is merged; plan against
+`docs_archive/transport/delivery_guarantee.md` §4 and §10 to §29 and
+re-measure the files. Shape: an `InboundFrontier` beside
 `AcceptedWindow` (hold by need, gap want/answer release rules, cap,
 aging) and an `OutboxReach` in molt-net (floor, rewind epochs, backoff
 ladder, give-up, eviction stop), both pure, driven by the existing async
@@ -360,10 +372,11 @@ Dropped: `chain/projection.rs` (a fold, not a decision under faults;
 
 | open work | rule |
 |---|---|
-| lock wiring, v0.1.1 (`docs_archive/chain/chain_lock_wiring_plan.md`, branch `wip/chain-lock-wiring`) | nothing here starts before it is merged and released; S2-S4 touch the same code |
-| delivery rework (other branch) | S0's `Timing` seam must not touch `net/delivery.rs` until it is merged; S7 starts after |
-| rescue (`docs_archive/chain/chain_rescue_plan.md`) | its design can start any time; its build must not run beside S5 or S6 (same files). Recommended: S0-S3, then the rescue built and tested in Sim-A, then S4-S8 |
-| Robo-Scrum (`docs_archive/robo_scrum/robo_scrum_plan.md`) | touches `proposals.rs` and `lib.rs`; may run beside S0-S3, never beside S1's seams in `lib.rs` in the same week |
+| lock wiring (`docs_archive/chain/chain_lock_wiring_plan.md`) | merged, dark: no longer in the way |
+| delivery rework | merged (v0.1.1 to v0.1.11): S0's seam may touch `net/delivery.rs`, S7 may start |
+| rescue (`docs_archive/chain/chain_rescue_plan.md`) | built, its branch choice dark: no longer in the way |
+| Robo-Scrum (`docs_archive/robo_scrum/robo_scrum_plan.md`) | built: no longer in the way |
+| C.3 (`docs/01_c3_unanchored_device.md`), Strict Order Mode (`docs/05_strict_order_mode.md`) | not built; they touch the same files as S5 (C.3) and S2-S6 (the mode) |
 
 ## 8. Risks
 
@@ -403,4 +416,4 @@ Recorded before S0 and after each stage, in this doc:
 3. `cargo nextest` as the standard runner (a dev tool installed with
    `cargo install`)? **Yes**, `cargo test` keeps working.
 4. Rescue before or after the extraction? **After S3, built against
-   Sim-A; S4-S8 follow it.**
+   Sim-A; S4-S8 follow it.** Overtaken: the rescue is built.
