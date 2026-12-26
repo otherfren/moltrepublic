@@ -167,7 +167,7 @@ fn a_request_is_replicated_once_its_files_are() {
     let (st, sha) = (&w.seats[1].st, file("", &x).sha256);
     let o = st.ext.open.as_ref().expect("open");
     let mut back = Vec::new();
-    st.ext_file_read(o, &root, &rec, &sha).expect("whole").read_to_end(&mut back).expect("read");
+    st.ext_file_at(o, &root, &rec, &sha).expect("whole").open().expect("opens").read_to_end(&mut back).expect("read");
     assert_eq!(back, x);
 }
 

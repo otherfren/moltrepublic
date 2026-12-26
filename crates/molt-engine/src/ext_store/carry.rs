@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! How the files of a store's records reach the other seats
-//! (`docs/16_external_files.md`, "Between the seats"): the seat that took one
+//! (`docs_archive/consulate/external_files.md`, "Between the seats"): the seat that took one
 //! in publishes it, the others fetch it into its place on their disk, and who
 //! misses a piece asks. Nothing here holds more than a piece in memory.
 

@@ -523,7 +523,7 @@ pub struct MessageView {
     /// Our JSON, as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<ExtText>,
-    /// The files of one of ours.
+    /// Its files; those of a partner carry names from outside.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileView>,
     /// The partner's.

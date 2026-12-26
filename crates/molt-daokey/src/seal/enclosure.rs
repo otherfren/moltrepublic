@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What travels beside the signed statements (`docs/16_external_files.md`,
+//! What travels beside the signed statements (`docs_archive/consulate/external_files.md`,
 //! "Between DAOs"). None of it but [`Enclosure::Letter`] is signed: the
 //! mailbox's proof says only that its author knows the connection.
 //!

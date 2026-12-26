@@ -11,15 +11,16 @@ use molt_core::consulate::view::{
     CardView, Direction, ItemRow, ItemState, ItemView, ListQuery, ListView, Pick, SortBy, Tile, VersionView, PAGE_DEFAULT,
 };
 use molt_core::consulate::{check, ConsulateOp, KeyLimits, KeyView, KeysView, Limits, ModeValue};
-use molt_core::ext_store::Role;
+use molt_core::ext_store::{Book, Role};
 use molt_core::{MoltError, ProposalState};
 use serde_json::Value;
 
 use crate::dialog::Dialogs;
+use crate::ext_files::{self, Owner};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::ProposalRowData;
-use crate::{ConsulateKeyRow, ConsulateRow};
+use crate::{ConsulateKeyRow, ConsulateRow, ExtFileRow};
 
 pub(crate) mod compare;
 pub(crate) mod keys;
@@ -235,7 +236,7 @@ fn emoji(c: char) -> bool {
         | '\u{1FA70}'..='\u{1FAFF}')
 }
 
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
@@ -338,7 +339,7 @@ pub(crate) fn check_text(l: &Lexicon, check: Option<CheckState>, stopped: bool, 
     }
 }
 
-fn check_word(l: &Lexicon, check: Option<CheckState>, stopped: bool) -> &'static str {
+pub(crate) fn check_word(l: &Lexicon, check: Option<CheckState>, stopped: bool) -> &'static str {
     match check {
         None => l.cs_ck_off,
         Some(CheckState::Waiting) => l.cs_ck_waiting,
@@ -525,7 +526,7 @@ fn any_hides(parts: [&Option<String>; 2]) -> bool {
 }
 
 fn loading(v: &VersionView) -> bool {
-    v.text.is_none() && v.json.is_none()
+    v.text.is_none() && v.json.is_none() && (v.files.is_empty() || v.awaited)
 }
 
 /// The version to show first: the decision, else what waits for this seat's
@@ -741,8 +742,13 @@ impl ConsulateUi {
     /// The open votes on the shown version. None beside a comparison, which
     /// is for reading only.
     pub(crate) fn cards(&self) -> Vec<ProposalRowData> {
-        let waits = self.version_at().is_some_and(|(_, v)| loading(v));
-        let blocked = if waits { self.lex().cs_loading } else { "" };
+        let v = self.version_at().map(|(_, v)| v);
+        let l = self.lex();
+        let blocked = match v {
+            Some(v) if loading(v) => l.cs_loading,
+            Some(v) if ext_files::awaited(&v.files) => l.xf_awaited,
+            _ => "",
+        };
         self.open_cards(blocked, |c| c.version.is_some() && c.version == self.version)
     }
 
@@ -872,6 +878,42 @@ impl ConsulateUi {
         let e = i.row.external.as_ref();
         let part = |own: &Option<String>, out: Option<&String>| own.as_ref().or(out).map(|t| plain(t)).unwrap_or_default();
         (part(&i.text, e.and_then(|e| e.text.as_ref())), part(&i.json, e.and_then(|e| e.json.as_ref())))
+    }
+
+    /// The files of the selected entry.
+    pub(crate) fn files(&self) -> Vec<ExtFileRow> {
+        let Some(row) = self.item.as_ref().map(|i| &i.row) else { return Vec::new() };
+        let ours = row.direction == Direction::Out;
+        let files = row.external.as_ref().filter(|_| !ours).map_or(&row.files, |e| &e.files);
+        ext_files::rows(&self.lex(), Owner { store: Book::Consulate, id: &row.id, version: None, ours }, files)
+    }
+
+    fn files_of(&self, v: &VersionView) -> Vec<ExtFileRow> {
+        let id = self.item.as_ref().map(|i| i.row.id.as_str()).unwrap_or_default();
+        ext_files::rows(&self.lex(), Owner { store: Book::Consulate, id, version: Some(&v.version), ours: true }, &v.files)
+    }
+
+    pub(crate) fn version_files(&self) -> Vec<ExtFileRow> {
+        self.version_at().map(|(_, v)| self.files_of(v)).unwrap_or_default()
+    }
+
+    /// The files of the answer the client is told.
+    pub(crate) fn sees_files(&self) -> Vec<ExtFileRow> {
+        let Some(item) = self.item.as_ref() else { return Vec::new() };
+        let Some(ExternalAnswer::Result(r)) = item.client_sees.as_ref() else { return Vec::new() };
+        let v = item.versions.iter().find(|v| r.answer_id.as_ref() == Some(&v.version));
+        v.map(|v| self.files_of(v)).unwrap_or_default()
+    }
+
+    /// Whom the open dialog's files go to: the key, and what it takes.
+    pub(crate) fn file_key(&self, kind: i32, at: i32) -> Option<(String, Option<u64>)> {
+        let key = match kind {
+            1 | 2 => self.item.as_ref().filter(|i| i.row.id == self.about)?.row.key.clone(),
+            3 => self.send_ids.get(usize::try_from(at).ok()?)?.clone(),
+            _ => return None,
+        };
+        let limit = self.keys.iter().flat_map(|k| &k.keys).find(|k| k.key == key).map(|k| u64::from(k.effective.bytes));
+        Some((key, limit))
     }
 
     /// What [`Self::body`] shows leaves characters out.

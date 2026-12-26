@@ -110,6 +110,11 @@ pub(crate) fn mib_text_to_bytes(text: &str, stored: u64) -> u64 {
     mib.saturating_mul(MIB)
 }
 
+/// The same in GB; one nobody touched keeps its exact bytes.
+pub(crate) fn gb_field(text: &str, stored: u64) -> u64 {
+    if text.trim() == crate::labels::gb_label(stored) { stored } else { crate::labels::gb_bytes(text).filter(|_| !text.trim().is_empty()).unwrap_or(stored) }
+}
+
 /// A numeric field's value; text that is not a number keeps `stored`.
 pub(crate) fn number_field(text: &str, stored: u64) -> u64 {
     text.trim().parse().unwrap_or(stored)
@@ -158,7 +163,7 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         file_cap_bytes: stored.file_cap_bytes,
         mirror_publish_interval_secs: stored.mirror_publish_interval_secs,
         mirror_daily_bytes: stored.mirror_daily_bytes,
-        external_files_bytes: stored.external_files_bytes,
+        external_files_bytes: gb_field(&ui.get_cfg_external_files(), stored.external_files_bytes),
         log_file: stored.log_file,
         workspace_dir: ui.get_cfg_workspace_dir().to_string(),
         download_dir: ui.get_cfg_download_dir().to_string(),
@@ -482,6 +487,7 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_wake_on_wait(on("wait_due"));
     ui.set_cfg_wake_on_external(on(molt_core::wake::EXTERNAL_REASON));
     ui.set_cfg_wake_external_rest(s.wake_external_min_interval_secs.to_string().into());
+    ui.set_cfg_external_files(crate::labels::gb_label(s.external_files_bytes).into());
     ui.set_cfg_wake_external_daily(s.wake_external_daily_max.to_string().into());
     ui.set_cfg_wake_rest(s.wake_min_interval_secs.to_string().into());
     ui.set_cfg_wake_timeout(s.wake_timeout_secs.to_string().into());

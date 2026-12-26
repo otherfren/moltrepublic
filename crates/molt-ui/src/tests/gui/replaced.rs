@@ -92,7 +92,7 @@ fn the_clock_knows_every_global_a_target_names() {
     for (file, src) in &sources {
         for line in src.lines().filter(|l| l.trim_start().starts_with("target: ")) {
             for word in line.split(|c: char| !(c.is_alphanumeric() || "-.".contains(c))) {
-                let global = ["Consulate.", "Diplomacy.", "Board.", "Purse.", "WikiState.", "root.selected-"].iter().any(|g| word.starts_with(g));
+                let global = ["Consulate.", "Diplomacy.", "Board.", "Purse.", "WikiState.", "ExtFiles.", "root.selected-"].iter().any(|g| word.starts_with(g));
                 seen += usize::from(global);
                 assert!(!global || aims.contains(word), "{file}: {word}");
             }

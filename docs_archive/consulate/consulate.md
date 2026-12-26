@@ -303,7 +303,7 @@ tool catalogue with their own connection pool.
     file's promised hour is over, the key can be over it for that long. One upload per key
     is taken in beyond it, as only the end shows whether its file is here already.
   - Every 4 MB of a download the key and the answer are looked at again.
-  - The room and what the seats do with a file: [files](../../docs/16_external_files.md).
+  - The room and what the seats do with a file: [files](external_files.md).
 - The member port is not reused: it operates the machine
   ([ADR-0007](../adr/0007-agent-operates-the-machine.md)), and its
   request line is capped at 1 MiB (`crates/molt-mcp/src/lib.rs:610`), while 5 MB

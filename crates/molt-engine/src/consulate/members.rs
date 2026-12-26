@@ -348,6 +348,7 @@ impl State {
         let mut versions: Vec<VersionView> = contents(e)
             .map(|(hash, c)| {
                 let full = if withheld { None } else { self.full_record(o, hash) };
+                let awaited = full.is_none() && !withheld;
                 let (text, json) = match full {
                     Some(ExtRecord::Content(c)) => (raw(c.text), raw(c.json)),
                     _ => (None, None),
@@ -360,6 +361,7 @@ impl State {
                     text,
                     json,
                     files: look_files(self, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version), withheld),
+                    awaited,
                     decided: decided == Some(&c.version),
                     fetched: confirmed(e, &c.version).is_some(),
                     withheld,

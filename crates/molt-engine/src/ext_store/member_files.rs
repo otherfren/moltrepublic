@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files a member attaches or saves (`docs/16_external_files.md`). The bytes
+//! Files a member attaches or saves (`docs_archive/consulate/external_files.md`). The bytes
 //! pass between two places on this disk, off the actor; nothing here looks at
 //! what they say.
 

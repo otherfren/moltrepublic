@@ -303,6 +303,9 @@ pub struct VersionView {
     /// Its files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileView>,
+    /// Its text and JSON, if it has any, are not read yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaited: bool,
     /// It is the decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decided: bool,

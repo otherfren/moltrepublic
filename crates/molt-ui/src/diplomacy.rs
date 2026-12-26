@@ -12,7 +12,7 @@ use molt_core::diplomacy::{
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
     MessageView, MessagesView, ModeValue, OutsideText, StateCheck, PAGE_ROWS, WaitReason, WaitView,
 };
-use molt_core::ext_store::MemberSecret;
+use molt_core::ext_store::{Book, MemberSecret};
 use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
@@ -20,10 +20,11 @@ use serde_json::Value;
 
 use crate::consulate::{check_text, hides, one_line, plain, short};
 use crate::dialog::Dialogs;
+use crate::ext_files::{self, Owner};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
-use crate::{DiplomacyCheck, DiplomacyContactRow, DiplomacyPrint, DiplomacyRelay, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk};
+use crate::{DiplomacyCheck, DiplomacyContactRow, DiplomacyPrint, DiplomacyRelay, DiplomacyRow, DiplomacySeat, DiplomacyStage, DiplomacyStep, DiplomacyTalk, ExtFileRow};
 
 /// How long a message may be under way before its row says since when.
 const PATIENCE_SECS: u64 = 86_400;
@@ -45,10 +46,11 @@ pub(crate) struct CardPart {
     pub(crate) outside_hidden: bool,
     /// Of the name up for the vote.
     pub(crate) check: crate::DiplomacyCheck,
+    pub(crate) files: Vec<ExtFileRow>,
 }
 
 /// What a message's card shows beside its payload.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Said {
     pub(crate) text: String,
     pub(crate) json: String,
@@ -57,11 +59,14 @@ pub(crate) struct Said {
     pub(crate) original_hidden: bool,
     /// Another decided reply to the same message stands.
     pub(crate) other_reply: bool,
+    /// Not all of its files are here.
+    pub(crate) awaited: bool,
+    pub(crate) files: Vec<ExtFileRow>,
 }
 
 impl Said {
     /// From the message up for the vote and the one it answers.
-    pub(crate) fn of(m: &MessageView, answered: Option<&MessageView>) -> Said {
+    pub(crate) fn of(l: &Lexicon, m: &MessageView, answered: Option<&MessageView>) -> Said {
         let (text, json) = parts(m);
         Said {
             text,
@@ -70,6 +75,8 @@ impl Said {
             hidden: hides_any(m),
             original_hidden: answered.is_some_and(hides_any),
             other_reply: m.other_reply,
+            awaited: ext_files::awaited(&m.files),
+            files: files_of(l, m),
         }
     }
 }
@@ -300,6 +307,10 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
             Some(s) => {
                 (row.dip.text, row.dip.json) = (s.text.clone(), s.json.clone());
                 (row.dip.hidden, row.dip.outside_hidden) = (s.hidden, s.original_hidden);
+                row.dip.files = s.files.clone();
+                if s.awaited {
+                    missing = l.xf_awaited;
+                }
                 if s.other_reply {
                     (row.notes, row.notes_bad) = (l.dp_other_reply.to_string(), true);
                 }
@@ -339,7 +350,7 @@ pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &S
             Some(id) => original(w, &m.peer, id).await,
             None => None,
         };
-        said.insert(p.id.0, Said::of(&v, answered.as_ref()));
+        said.insert(p.id.0, Said::of(&Lexicon::of(lang), &v, answered.as_ref()));
     }
     let settling = settling(lang, &org.diplomacy_waiting, &group);
     Facts { mode: org.diplomacy_mode, book, read_at, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), names: snap.pending.iter().map(|p| p.precheck.clone()).collect(), settling }
@@ -665,6 +676,10 @@ fn parts(m: &MessageView) -> (String, String) {
     (text, json)
 }
 
+pub(crate) fn files_of(l: &Lexicon, m: &MessageView) -> Vec<ExtFileRow> {
+    ext_files::rows(l, Owner { store: Book::Diplomacy, id: &m.id, version: None, ours: m.external.is_none() }, &m.files)
+}
+
 fn hides_any(m: &MessageView) -> bool {
     raw_parts(m).into_iter().flatten().any(hides)
 }
@@ -921,9 +936,33 @@ pub(crate) struct DiplomacyUi {
     /// It was sent as it stood there: no draft any more.
     pub(crate) consumed: Option<((String, String), (String, String))>,
     pub(crate) dialogs: Dialogs,
+    /// By partner: when it was read, and the image if it is one.
+    pub(crate) logos: BTreeMap<String, (std::time::Instant, Option<slint::Image>)>,
 }
 
+/// How long a partner's logo is not read again.
+const LOGO_REST: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl DiplomacyUi {
+    /// The partners whose logo is to be read now. One that is gone leaves.
+    pub(crate) fn logos_due(&mut self) -> Vec<String> {
+        let Some(book) = self.facts.book.as_ref() else { return Vec::new() };
+        let there: BTreeSet<&String> = book.contacts.iter().filter(|c| c.logo).map(|c| &c.peer).collect();
+        self.logos.retain(|p, _| there.contains(p));
+        let now = std::time::Instant::now();
+        let due: Vec<String> = there.into_iter().filter(|p| self.logos.get(*p).map_or(true, |(at, _)| at.elapsed() >= LOGO_REST)).cloned().collect();
+        for p in &due {
+            self.logos.entry(p.clone()).or_insert((now, None)).0 = now;
+        }
+        due
+    }
+
+    /// The logo part of a partner's row.
+    fn logo_of(&self, peer: &str) -> DiplomacyContactRow {
+        let logo = self.logos.get(peer).and_then(|(_, i)| i.clone());
+        DiplomacyContactRow { has_logo: logo.is_some(), logo: logo.unwrap_or_default(), ..DiplomacyContactRow::default() }
+    }
+
     /// Turns the dialog to `peer`: what stands there then, and whether a JSON
     /// document written for nobody yet stayed behind.
     pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<((String, String), bool)> {
@@ -1156,6 +1195,26 @@ impl DiplomacyUi {
         self.spot().and_then(|s| s.item.as_ref()).map(parts).unwrap_or_default()
     }
 
+    pub(crate) fn files(&self) -> Vec<ExtFileRow> {
+        self.spot().and_then(|s| s.item.as_ref()).map(|m| files_of(&self.lex(), m)).unwrap_or_default()
+    }
+
+    /// Partners see our logo, once every seat's build can.
+    pub(crate) fn shows_logo(&self) -> bool {
+        profile_of(&self.facts.group).is_some_and(|p| p.logo)
+    }
+
+    /// Why they do not see it yet.
+    pub(crate) fn logo_note(&self) -> String {
+        let (l, Some(b)) = (self.lex(), self.facts.book.as_ref()) else { return String::new() };
+        match &b.logo_waits {
+            _ if !self.shows_logo() => String::new(),
+            _ if b.logo_unfit => l.xf_logo_unfit.to_string(),
+            Some(seats) => fill(l.xf_logo_waits, seats),
+            None => String::new(),
+        }
+    }
+
     /// The selected message holds characters [`Self::body`] leaves out.
     pub(crate) fn body_hides(&self) -> bool {
         self.spot().and_then(|s| s.item.as_ref()).is_some_and(hides_any)
@@ -1238,7 +1297,7 @@ impl DiplomacyUi {
 
     fn contact_row(&self, l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
         let (state, tone) = standing(l, c);
-        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone, check: check_of_words(l, &c.precheck) }
+        DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: self.facts.label(c).into(), state: state.into(), tone, check: check_of_words(l, &c.precheck), ..self.logo_of(&c.peer) }
     }
 
     /// The conversations, the last one spoken in first.
@@ -1843,6 +1902,7 @@ fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
         state: l.dp_c_new.into(),
         tone: 1,
         check: check_of_words(l, &d.precheck),
+        ..DiplomacyContactRow::default()
     }
 }
 

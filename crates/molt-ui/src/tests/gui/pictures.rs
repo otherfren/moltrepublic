@@ -29,15 +29,16 @@ use molt_core::consulate::client::{ExternalAnswer, ExternalStatus, RequestResult
 use molt_core::consulate::view::{Direction, ItemRow, ItemState, ItemView, ListView, ReleaseView, Tile, Tiles};
 use molt_core::consulate::KeysView;
 use molt_core::diplomacy::*;
-use molt_core::ext_store::{MemberSecret, Role};
+use molt_core::ext_store::{FileState, FileView, MemberSecret, Role};
 use serde_json::{json, Value};
 
+use super::ext_files::{file, png, seen};
 use super::super::consulate as cs;
 use super::super::diplomacy as dp;
 use super::*;
-use crate::actions::{consulate as cpane, diplomacy as dpane};
+use crate::actions::{consulate as cpane, diplomacy as dpane, ext_files as xf};
 use crate::diplomacy::Facts;
-use crate::{Consulate, Diplomacy};
+use crate::{Consulate, Diplomacy, ExtFiles};
 
 const SIZES: [(u32, u32); 2] = [(1440, 900), (990, 600)];
 const SCALES: [u16; 2] = [100, 150];
@@ -93,6 +94,7 @@ fn window(f: Frame, surface: &str, view: &str, dip: Facts, open: &[ProposalView]
     ui.set_screen(AppScreen::Main);
     cpane::wire_local(&ui);
     dpane::wire_local(&ui);
+    xf::wire_local(&ui);
     ui.set_selected_surface(surface.into());
     ui.set_selected_view(view.into());
     let seat = |name: &str, state| MemberRowData { name: name.into(), state, last: "-".into(), ..Default::default() };
@@ -508,8 +510,91 @@ fn features(f: Frame, vault: i32, dialog: bool) -> Drawn {
     (ui, shown)
 }
 
+/// One line in every state.
+fn all_states(f: Frame) -> Vec<FileView> {
+    let t = |en, de| f.t(en, de);
+    let way = |state, held, secs_left| FileView { state, held, secs_left, size: 5_000_000, ..seen(5, "Orchard map.pdf", "application/pdf", Some(CheckState::NotChecked)) };
+    vec![
+        seen(1, &t("Order.png", "Bestellung.png"), "image/png", Some(CheckState::Ok)),
+        FileView { size: 12_000, held: 12_000, ..seen(2, &t("Terms of delivery.txt", "Lieferbedingungen.txt"), "text/plain", Some(CheckState::Rejected)) },
+        seen(3, &t("Plan of the hall.dwg", "Hallenplan.dwg"), "application/octet-stream", Some(CheckState::NotCheckable)),
+        way(FileState::UnderWay, 3_100_000, Some(1_150)),
+        way(FileState::NoRoom, 0, None),
+    ]
+}
+
+fn to_files(ui: &AppWindow, consulate: bool) {
+    if consulate {
+        ui.global::<Consulate>().set_split(0.0);
+        ui.global::<Consulate>().set_detail_y(-260.0);
+    } else {
+        ui.global::<Diplomacy>().set_split(0.0);
+        ui.global::<Diplomacy>().set_detail_y(-180.0);
+    }
+    settle();
+}
+
+fn put_files(ui: &AppWindow) {
+    for f in [file(1, "Plan.png", 3_100_000), file(2, "Prices.txt", 12_000)] {
+        let t = xf::taking(ui).expect("a dialog takes files");
+        xf::coming(ui, &t, 1);
+        xf::taken(ui, &t, Ok(molt_core::Reply::ExternalFile { file: f }));
+    }
+    settle();
+}
+
 fn scenes() -> Vec<Scene> {
     vec![
+        ("consulate-files", |f| {
+            let drawn = Con { at: Some(1), ..Con::on(f) }.with(f, |i| i.row.external.as_mut().expect("a request").files = all_states(f));
+            to_files(&drawn.0, true);
+            drawn
+        }),
+        ("consulate-files-answer", |f| {
+            let drawn = Con::on(f).draw(f);
+            drawn.0.global::<Consulate>().invoke_write(1);
+            put_files(&drawn.0);
+            drawn
+        }),
+        ("consulate-files-question", |f| {
+            let drawn = Con { at: Some(1), ..Con::on(f) }.with(f, |i| i.row.external.as_mut().expect("a request").files = all_states(f));
+            let row = drawn.0.global::<Consulate>().get_files().row_data(1).expect("a file");
+            drawn.0.global::<ExtFiles>().invoke_ask_preview(row);
+            settle();
+            drawn
+        }),
+        ("consulate-files-preview", |f| {
+            let drawn = Con { at: Some(1), ..Con::on(f) }.with(f, |i| i.row.external.as_mut().expect("a request").files = all_states(f));
+            let row = drawn.0.global::<Consulate>().get_files().row_data(1).expect("a file");
+            let v = xf::viewing(&drawn.0, &row).expect("a preview");
+            let text = f.t("Delivery on Friday.\nPaid within\u{200B} 14 days.", "Lieferung am Freitag.\nZahlbar in\u{200B} 14 Tagen.");
+            xf::seen(&drawn.0, &v, xf::look(2, text.as_bytes()));
+            settle();
+            drawn
+        }),
+        ("diplomacy-files", |f| {
+            let drawn = letters(f, known(f), &Which::In, Some(0), true, &[], |m| m.files = all_states(f));
+            to_files(&drawn.0, false);
+            drawn
+        }),
+        ("diplomacy-files-logo", |f| {
+            let mut facts = known(f);
+            facts.book.iter_mut().flat_map(|b| &mut b.contacts).for_each(|c| c.logo = true);
+            let drawn = partners(f, facts, dp::PEER);
+            let workspace = dpane::with(|st| {
+                st.logos_due();
+                st.workspace.clone()
+            });
+            dpane::logo_here(&drawn.0, &workspace, dp::PEER, crate::ext_files::picture(&png(96, 96)));
+            settle();
+            drawn
+        }),
+        ("diplomacy-files-profile", |f| {
+            let drawn = our_dao(f, known(f));
+            drawn.0.global::<Diplomacy>().invoke_open_form(7, "".into());
+            settle();
+            drawn
+        }),
         ("consulate-empty", |f| Con { rows: Vec::new(), at: None, keys: false, ..Con::on(f) }.draw(f)),
         ("consulate-empty-with-key", |f| Con { rows: Vec::new(), at: None, ..Con::on(f) }.draw(f)),
         ("consulate-active-unselected", |f| Con { at: None, ..Con::on(f) }.draw(f)),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files of the records from outside (`docs/16_external_files.md`): their
+//! Files of the records from outside (`docs_archive/consulate/external_files.md`): their
 //! bounds, a name fit for a disk, and what the views say of them.
 
 use serde::{Deserialize, Serialize};

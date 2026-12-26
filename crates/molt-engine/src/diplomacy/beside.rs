@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What goes between two DAOs beside the signed statements
-//! (`docs/16_external_files.md`, "Between DAOs"): the pieces of a message's
+//! (`docs_archive/consulate/external_files.md`, "Between DAOs"): the pieces of a message's
 //! files, the question for those that stay away, what the builds can take, and
 //! the logo. All but the pieces may be lost: it is said again.
 

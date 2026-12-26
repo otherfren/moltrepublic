@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Files whose pieces come over a mailbox (`docs/16_external_files.md`,
+//! Files whose pieces come over a mailbox (`docs_archive/consulate/external_files.md`,
 //! "Between DAOs"). The seat that listens there writes them down as they come
 //! and keeps the fetch from the other seats off the file meanwhile. What stays
 //! away comes from the others, or the partner is asked.

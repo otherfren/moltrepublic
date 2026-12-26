@@ -62,6 +62,7 @@ pub(super) fn version(v: &str, role: Role, text: Option<&str>) -> VersionView {
         text: text.map(str::to_string),
         json: None,
         files: vec![],
+        awaited: false,
         decided: false,
         fetched: false,
         withheld: false,

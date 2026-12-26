@@ -358,7 +358,7 @@ pub fn vault_base_series(commitment: &str) -> [u8; MSG_ID_LEN] {
     id
 }
 
-/// **The key of a record's files** (`docs/16_external_files.md`):
+/// **The key of a record's files** (`docs_archive/consulate/external_files.md`):
 /// `R = HKDF-SHA256(ikm = the record's salt, info = "molt-ext-files-v1")`. Who has
 /// `R` opens the files and learns nothing of the salt.
 #[must_use]

@@ -161,6 +161,26 @@ export struct DiplomacyCheck {
     may-check-again: bool,
 }
 
+// A file of a request, an answer or a message.
+export struct ExtFileRow {
+    key: string, // what finds it again
+    name: string,
+    hidden: bool, // the name holds characters not shown
+    info: string, // type and size
+    state: string, // "" = it is here
+    no-room: bool,
+    moving: bool,
+    held: int, // kB
+    size: int,
+    check: string, // "" = a member's own
+    unseen: bool, // agents do not get it
+    kind: int, // a preview shows: 0 nothing · 1 an image · 2 text
+    asks: bool, // not without a question before
+    save: bool,
+    release: bool,
+    again: bool,
+}
+
 // A Diplomacy vote's own part ("" = hidden line).
 export struct DiplomacyCard {
     fingerprint: string, // computed by this seat
@@ -171,6 +191,7 @@ export struct DiplomacyCard {
     hidden: bool, // what is voted on holds characters not shown
     outside-hidden: bool, // so do the partner's words
     check: DiplomacyCheck, // of the name up for the vote
+    files: [ExtFileRow], // up for the vote
 }
 
 // A pending proposal on a gated surface, with its approval progress.
@@ -2583,6 +2604,37 @@ export global Strings {
     in property <string> cs-withdrawal;
     in property <string> cs-unseen;
     in property <string> cs-unseen-note;
+    in property <string> xf-files;
+    in property <string> xf-logo;
+    in property <string> xf-awaited;
+    in property <string> xf-preview;
+    in property <string> xf-save;
+    in property <string> xf-release;
+    in property <string> xf-show;
+    in property <string> xf-remove;
+    in property <string> xf-attach;
+    in property <string> xf-coming;
+    in property <string> xf-partner-old;
+    in property <string> xf-no-preview;
+    in property <string> xf-marks;
+    in property <string> xf-own-logo;
+    in property <string> xf-logo-waits;
+    in property <string> xf-logo-unfit;
+    in property <string> xf-room;
+    in property <string> xf-bytes-hint;
+    in property <string> xf-no-room;
+    in property <string> xf-under-way;
+    in property <string> xf-about-min;
+    in property <string> xf-about-h;
+    in property <string> xf-not-checkable;
+    in property <string> xf-expired;
+    in property <string> xf-of;
+    in property <string> xf-sum;
+    in property <string> xf-ask-body;
+    in property <string> xf-release-body;
+    in property <string> xf-saved;
+    in property <string> xf-failed;
+    in property <string> xf-exists;
     in property <string> cs-check-again;
     in property <string> cs-release-btn;
     in property <string> cs-release-title;
@@ -3457,6 +3509,10 @@ export global Consulate {
     in-out property <bool> cmp-hidden;
     in-out property <[ConsulateLine]> cmp-text;
     in-out property <[ConsulateLine]> cmp-json;
+    in-out property <[ExtFileRow]> files;
+    in-out property <[ExtFileRow]> version-files;
+    in-out property <[ExtFileRow]> sees-files;
+    in-out property <[ConsulateLine]> cmp-files;
     in-out property <string> version-text;
     in-out property <string> version-json;
     in-out property <bool> version-hidden-chars;
@@ -3569,6 +3625,48 @@ export global Consulate {
     callback confirm-release();
 }
 
+export struct ExtAttached {
+    key: string,
+    name: string,
+    info: string,
+    gone: bool, // the engine no longer has it
+}
+
+export global ExtFiles {
+    // ---- what goes with the open dialog's text ----
+    in-out property <[ExtAttached]> attached;
+    in-out property <string> sum;
+    in-out property <bool> over; // more than the key or partner takes
+    in-out property <bool> full;
+    in-out property <bool> gone;
+    in-out property <bool> coming;
+    in-out property <bool> no-files; // the partner's build takes none
+    in-out property <bool> addressed; // it is settled whom they go to
+    out property <bool> ready: !root.coming && !root.over && !root.gone && !(root.no-files && root.attached.length > 0);
+    // ---- the question before a file: 1 preview · 2 release ----
+    in-out property <int> ask;
+    in-out property <string> ask-title;
+    in-out property <string> ask-body;
+    // ---- 0 none · 1 loading · 2 image · 3 text · 4 nothing to show ----
+    in-out property <int> view;
+    in-out property <string> view-name;
+    in-out property <image> view-image;
+    in-out property <string> view-text;
+    in-out property <bool> view-marks;
+
+    callback attach();
+    callback detach(string);
+    callback retarget(); // the open dialog's recipient changed
+    callback ask-preview(ExtFileRow);
+    callback ask-release(ExtFileRow);
+    callback confirm-ask();
+    callback close-ask();
+    callback preview(ExtFileRow);
+    callback close-view();
+    callback save(ExtFileRow);
+    callback again(ExtFileRow);
+}
+
 // ---------------------------------------------------------------------------
 // Diplomacy: messages with partner DAOs, the address book and the DAO key.
 // ---------------------------------------------------------------------------
@@ -3592,6 +3690,8 @@ export struct DiplomacyContactRow {
     state: string,
     tone: int,
     check: DiplomacyCheck, // of its name and description
+    logo: image, // stands beside the name, never instead of it
+    has-logo: bool,
 }
 
 export struct DiplomacyPrint {
@@ -3730,6 +3830,7 @@ export global Diplomacy {
     in-out property <string> text;
     in-out property <string> json;
     in-out property <bool> hidden-chars; // text or json holds some not shown
+    in-out property <[ExtFileRow]> files;
     in-out property <bool> can-cancel;
     in-out property <[ProposalRow]> cards;
     // the chat channel opened from here: it offers the way back
@@ -3779,6 +3880,8 @@ export global Diplomacy {
     in-out property <string> profile-name;
     in-out property <string> profile-desc;
     in-out property <bool> profile-hidden-chars;
+    in-out property <bool> profile-logo; // partners see ours
+    in-out property <string> profile-logo-note; // why they do not yet
 
     // 0 nothing · 1 import a link · 2 propose a contact · 3 verify a new key · 4 limit
     // 5 end · 6 delete the history · 7 profile · 8 make the key · 9 renew it · 10 it is stolen
@@ -3799,6 +3902,7 @@ export global Diplomacy {
     in-out property <bool> form-voted; // a vote on the same contact is open
     in-out property <string> form-text;
     in-out property <string> form-json;
+    in-out property <bool> form-logo;
     in-out property <string> form-number;
     in-out property <int> form-pick;
     in-out property <[string]> form-names;

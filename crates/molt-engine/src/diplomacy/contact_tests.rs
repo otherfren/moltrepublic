@@ -1311,5 +1311,14 @@ async fn a_member_adds_a_file_and_the_partner_saves_it() {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         common::eventually("the logo", 420, || on(name, logo_here)).await;
+        let window = w.for_caller(crate::Caller::Window);
+        let peer = contacts(w).await.contacts[0].peer.clone();
+        let Reply::UploadBytes { bytes } = window.execute(Command::ReadPartnerLogo { peer }).await.expect("a logo") else { panic!("no bytes") };
+        assert!(crate::outside_image(&bytes, 64).is_some(), "{name}");
+        // what a preview reads
+        let Reply::DiplomacyList(v) = w.execute(list()).await.expect("a list") else { panic!("no list") };
+        let look = Command::ReadExternalFile { store: Book::Diplomacy, id: v.rows[0].id.clone(), version: None, sha256: file.sha256.clone(), cap: 65_536 };
+        let Reply::UploadBytes { bytes: seen } = window.execute(look).await.expect("read") else { panic!("no bytes") };
+        assert!(seen.len() == 60_000 && sha256_hex(&seen) == file.sha256, "{name}");
     }
 }

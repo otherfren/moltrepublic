@@ -32,6 +32,7 @@ mod diplomacy;
 mod controls_look;
 mod discussion;
 mod discussion_groups;
+mod ext_files;
 mod files;
 #[cfg(feature = "live-preview")]
 mod founding_charter;

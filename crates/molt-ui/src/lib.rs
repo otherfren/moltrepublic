@@ -67,6 +67,7 @@ mod chat_log;
 mod consulate;
 mod dialog;
 mod diplomacy;
+mod ext_files;
 mod download_status;
 mod i18n;
 mod images;

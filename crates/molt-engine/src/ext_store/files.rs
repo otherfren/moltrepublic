@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The files of a store's records (`docs/16_external_files.md`): which are
+//! The files of a store's records (`docs_archive/consulate/external_files.md`): which are
 //! needed, which are whole on this disk, and the room they take. A record holds
 //! all of its files or counts as not held.
 
@@ -1190,11 +1190,6 @@ impl State {
         let id = FileId::new(a.group, a.ours, f);
         let one = book.files.get(&id).filter(|x| x.whole)?;
         Some(BlobAt::new(&book.blobs, &one.name, sha256, f.size))
-    }
-
-    /// The same, opened at once.
-    pub(crate) fn ext_file_read<B: Rules>(&self, o: &Open<B>, root: &Hash, rec: &Hash, sha256: &str) -> Option<BlobReader> {
-        self.ext_file_at(o, root, rec, sha256)?.open().ok()
     }
 
     fn ext_files_beat_once<B: Rules>(&self, o: &mut Open<B>, clock: u64) {

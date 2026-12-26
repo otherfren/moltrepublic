@@ -1,8 +1,7 @@
 # Files in Consulate and Diplomacy, and the DAO logo
 
-**Status: PLAN, 2026-12-25, for v0.2.2. F1 to F5 are built ("As built" at the end); F6 is not.** Open entries "Files" of
-[Consulate](11_consulate_remainder.md) and "Files", "logo" of
-[Diplomacy](12_diplomacy_remainder.md).
+**Status: CURRENT SPECIFICATION, built 2026-12-26 for v0.2.2.** Part of
+[Consulate](consulate.md) and [Diplomacy](../diplomacy/diplomacy.md).
 
 ## What exists
 
@@ -141,18 +140,6 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
 - Shown re-encoded from a bounded decode (PNG, JPEG, WebP), never SVG, always beside the name
   and never instead of the number. A changed logo needs a new card, no vote of the partner.
 
-## Steps
-
-| | | Needs |
-|---|---|---|
-| F6 | window: attach, progress, preview, save, release of a file, logo | |
-
-F6: the published window state (`ui_state_shown`, `engine/check.rs`) must withhold file names from
-agents as it does texts.
-
-Tests first per rule. End to end: two DAOs
-over the test relay, one seat late, one restarted.
-
 ## As built (F1, F2)
 
 - **Records.** `FILES_MAX = 8`, 50 MB in all; records without files keep their bytes (pinned).
@@ -213,7 +200,7 @@ over the test relay, one seat late, one restarted.
   on is tried four times more, after 1, 5, 30 and 120 minutes.
 - **The logo waits for every seat.** v0.2.1 signs cards without one, so a card names it only once every seat reads such
   records, or two texts would be signed in turn. One that is out stays while the profile shows it. `logo_waits` in
-  `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files (F6).
+  `diplomacy_contacts` names the seats it waits for; the window shows them as it does for files.
 
 ## As built (F5)
 
@@ -223,7 +210,7 @@ over the test relay, one seat late, one restarted.
 - A member's file is opened off the actor and copied from what was opened.
 - Saving deletes nothing in the member's folder.
 
-For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
+All generic over the store (`Consulate`, `Diplomacy`):
 
 | Function | For |
 |---|---|
@@ -236,6 +223,26 @@ For the next steps, all generic over the store (`Consulate`, `Diplomacy`):
 | `ext_files_publish(store, record)` | hands on what became whole here another way, each file once |
 | `dip_message_with(peer, text, json, files, reply_to)` | a message with files, staged under the partner with `ours` |
 | `dip_takes_files(store, contact, now)` | whether that partner's builds take files |
-| `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor; F6 |
-| `dip_logo_unfit()` | our image fits no card; F6 |
+| `dip_logo_at(peer)`, `read_logo(at, file)` | the partner's logo; read and checked again off the actor |
+| `dip_logo_unfit()` | our image fits no card |
 | `file_plane::ext_files_key`, `ext_file_key`, `ext_file_series` | `R`, `K` and the series |
+
+## As built (F6), the window
+
+- One list (`ui/files.slint`, `molt-ui/src/ext_files.rs`) for a request, a version, what the client
+  sees, a message and its vote card. A line says name, type, size, state, check, and for one under
+  way how much is here and about how long it still takes (`FileView::secs_left`).
+- **Nothing opens by itself.** Bytes are read on Preview only, after a question that names the check's
+  state unless the check let the file through. PNG, JPEG and WebP up to 10 MB by
+  `molt_engine::outside_image`, plain text up to 64 KiB with hidden characters as `[U+...]`. The one
+  exception is a partner's logo, through the same decoder.
+- `ReadExternalFile` and `ReadPartnerLogo` are the window's alone: the check does not read what they
+  hand out as an image. An agent saves with `external_file_save` and reads `logo` of a contact as a flag.
+- Release and Check again act on the one file, for this seat. The window's published state and its
+  toasts name no file.
+- Saving offers the cleaned name, replaces nothing and opens nothing.
+- Attached files belong to the API key or partner they were taken in for. The engine keeps an upload
+  for an hour; after that the dialog asks to attach it again and keeps the text. Files alone may be sent.
+- A vote on a version or message stays shut until all its files are here, and says so.
+- The logo stands beside a partner's name, in the address book and its details. The profile says why
+  ours is not shown yet.

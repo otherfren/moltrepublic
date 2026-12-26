@@ -43,7 +43,7 @@ fn profile() -> serde_json::Value {
 }
 
 /// The window on Diplomacy › `view` in a fresh republic.
-fn screen_with(view: &str, lang: i32, f: Facts) -> (AppWindow, Shown) {
+pub(super) fn screen_with(view: &str, lang: i32, f: Facts) -> (AppWindow, Shown) {
     if !BACKEND.with(|b| b.replace(true)) {
         i_slint_backend_testing::init_no_event_loop();
     }
@@ -197,7 +197,7 @@ fn a_refusal_keeps_what_was_typed() {
     assert_eq!(g.get_form_claims().as_str(), "Calls itself Lighthouse");
     g.set_form_name("Tower".into());
     g.set_form_print("123".into());
-    match pane::form_command(&g) {
+    match pane::form_command(&ui) {
         Ok(Command::DiplomacyContactPropose { draft, fingerprint, name, relays, rev }) => {
             assert_eq!(rev, Some(0));
             assert_eq!((draft.as_str(), fingerprint.as_str(), name.as_deref()), ("d1", "123", Some("Tower")));
@@ -223,7 +223,7 @@ fn a_reply_goes_to_its_sender_and_names_the_message() {
     g.invoke_open_form(13, hex(3).into());
     assert_eq!(g.get_form_claims().as_str(), "Partner wrote: may we?");
     g.set_form_text("yes".into());
-    match pane::form_command(&g) {
+    match pane::form_command(&ui) {
         Ok(Command::DiplomacyMessage { peer, text, json: None, reply_to, .. }) => {
             assert_eq!((peer.as_str(), text.map(|t| t.0).as_deref(), reply_to), (PEER, Some("yes"), Some(hex(3))));
         }
@@ -235,7 +235,7 @@ fn a_reply_goes_to_its_sender_and_names_the_message() {
     g.invoke_open_form(13, "".into());
     assert_eq!(g.get_form_names().iter().map(|n| n.to_string()).collect::<Vec<_>>(), ["Harbour"]);
     g.set_form_text("hello".into());
-    assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacyMessage { reply_to: None, .. })));
+    assert!(matches!(pane::form_command(&ui), Ok(Command::DiplomacyMessage { reply_to: None, .. })));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn a_limit_is_a_number_in_range() {
     g.invoke_open_form(4, PEER.into());
     for (typed, want) in [("2000", Some(2_000_000)), ("1", None), ("50001", None), ("x", None), ("", None), ("9999999", None)] {
         g.set_form_number(typed.into());
-        let got = pane::form_command(&g).ok().map(|c| match c {
+        let got = pane::form_command(&ui).ok().map(|c| match c {
             Command::DiplomacyLimit { peer, bytes } if peer == PEER => bytes,
             other => panic!("{other:?}"),
         });
@@ -460,7 +460,7 @@ mod on_screen {
             let g = ui.global::<Diplomacy>();
             if open {
                 press(&ui, false, "Release for my agent");
-                let sent = pane::form_command(&g);
+                let sent = pane::form_command(&ui);
                 assert_eq!(g.get_form(), 17);
                 assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id, beside: None }) if *id == hex(79)), "{sent:?}");
             } else {
@@ -502,7 +502,7 @@ mod on_screen {
             let (ui, _shown) = screen("proposals", lang);
             let (yes, asked) = (ours(1, MessageState::Proposed, "y\u{200b}es"), inbound(8, "may we\u{200b}?"));
             let clean = ours(1, MessageState::Proposed, "yes");
-            for (said, want) in [(Said::of(&yes, None), 1), (Said::of(&clean, Some(&asked)), 1), (Said::of(&yes, Some(&asked)), 2), (Said::of(&clean, None), 0)] {
+            for (said, want) in [(Said::of(&crate::i18n::Lexicon::en(), &yes, None), 1), (Said::of(&crate::i18n::Lexicon::en(), &clean, Some(&asked)), 1), (Said::of(&crate::i18n::Lexicon::en(), &yes, Some(&asked)), 2), (Said::of(&crate::i18n::Lexicon::en(), &clean, None), 0)] {
                 let mut f = known();
                 f.said.insert(6, said);
                 crate::mirror::apply_surfaces(&ui, &voting(lang, f, vec![vote(6, message_op(1, Some(8)))]));
@@ -869,7 +869,7 @@ mod on_screen {
         assert_eq!(Handle::find_by_accessible_label(&ui, "Cannot be sent - connect anew").count(), 2);
         press(&ui, false, "Check connection…");
         assert!(shown(&ui, "Check connection - Harbour") && any(&ui, |l| l.contains("Unsent messages are cancelled")));
-        assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacySeparate { peer, history: History::Keep }) if peer == PEER));
+        assert!(matches!(pane::form_command(&ui), Ok(Command::DiplomacySeparate { peer, history: History::Keep }) if peer == PEER));
         g.invoke_close_form();
         pane::apply(&ui, &bundle(0, "w", standing(ContactState::Separated, StateCheck::Done)));
         ui.invoke_select_view("diplomacy".into(), "contacts".into());
@@ -1287,7 +1287,7 @@ let word = g.get_item().state;
         type_text(&ui, "hello");
         press(&ui, false, PROPOSE);
         assert!(log.borrow().is_empty() && g.get_form() == 13);
-        assert!(pane::form_command(&g).is_err());
+        assert!(pane::form_command(&ui).is_err());
         to(&ui, 2);
         press(&ui, false, PROPOSE);
         assert_eq!(log.take(), [(OTHER.to_string(), "hello".to_string(), None)]);
@@ -2377,8 +2377,7 @@ let word = g.get_item().state;
         assert!(shown(&ui, "Key not created"));
         assert!(shown(&ui, "This seat holds no share\n1 of 2 seats known to hold a share - 2 needed"));
         press(&ui, false, "New attempt by vote…");
-        let g = ui.global::<Diplomacy>();
-        assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacyKeyInit { reason: KeyReason::First })));
+        assert!(matches!(pane::form_command(&ui), Ok(Command::DiplomacyKeyInit { reason: KeyReason::First })));
     }
 
     #[test]
@@ -2430,14 +2429,14 @@ let word = g.get_item().state;
             assert_eq!(g.get_form(), form);
             assert!(shown(&ui, title), "{title}");
             g.set_form_number("2000".into());
-            assert!(pane::form_command(&g).is_ok(), "{title}");
+            assert!(pane::form_command(&ui).is_ok(), "{title}");
             ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
             settle();
             assert_eq!(g.get_form(), 0, "Esc closes {title}");
         }
         g.invoke_open_form(5, PEER.into());
         g.set_form_pick(1);
-        assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacySeparate { history: History::Delete, .. })));
+        assert!(matches!(pane::form_command(&ui), Ok(Command::DiplomacySeparate { history: History::Delete, .. })));
     }
 
     const ONE: &str = "wss://one.example";
@@ -2995,7 +2994,7 @@ fn a_partners_text_is_released_by_a_dialog() {
     let both = g.get_partner().check.id;
     g.invoke_open_form(17, both);
     assert_eq!(g.get_form(), 17);
-    let sent = pane::form_command(&g);
+    let sent = pane::form_command(&ui);
     assert!(matches!(sent, Ok(Command::CheckRelease { store: Book::Diplomacy, ref id, beside: Some(ref b) }) if (id, b) == (&hex(77), &hex(78))), "{sent:?}");
     f.book.as_mut().expect("a book").contacts[0].precheck = checked(CheckState::Released, &hex(77));
     pane::apply(&ui, &bundle(0, "w", f));
