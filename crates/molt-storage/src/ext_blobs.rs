@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::ext_store::Book;
@@ -42,6 +42,13 @@ const FOLDER: &str = "files";
 #[must_use]
 pub fn blob_pieces(size: u64) -> u32 {
     u32::try_from(size.div_ceil(PIECE_LEN)).unwrap_or(u32::MAX)
+}
+
+/// What a whole file of `size` bytes takes on the disk.
+#[must_use]
+pub fn blob_disk_len(size: u64) -> u64 {
+    let seals = u64::from(blob_pieces(size)).saturating_mul(SLOT_LEN - PIECE_LEN);
+    size.saturating_add(HEAD_LEN).saturating_add(seals)
 }
 
 fn piece_len(size: u64, index: u32) -> Option<usize> {
@@ -107,11 +114,34 @@ pub struct BlobFound {
     pub disk: u64,
 }
 
+/// The room given to one file that comes in. Its writer takes nothing more
+/// once it has [ended](Self::end).
+#[derive(Clone, Default)]
+pub struct Lease(Arc<AtomicBool>);
+
+impl Lease {
+    /// The room is given back.
+    pub fn end(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Somebody else may still write.
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
+    fn is_over(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// The files of one store. Every call blocks on the disk.
 #[derive(Clone)]
 pub struct ExtBlobs {
     root: Arc<BlobRoot>,
     book: Book,
+    lease: Lease,
 }
 
 struct Head {
@@ -134,11 +164,17 @@ impl StorageHandle {
     /// The files of `book`.
     #[must_use]
     pub fn ext_blobs(&self, book: Book) -> ExtBlobs {
-        ExtBlobs { root: self.blobs.clone(), book }
+        ExtBlobs { root: self.blobs.clone(), book, lease: Lease::default() }
     }
 }
 
 impl ExtBlobs {
+    /// The same, for the file `lease` is about.
+    #[must_use]
+    pub fn leased(&self, lease: &Lease) -> Self {
+        Self { lease: lease.clone(), ..self.clone() }
+    }
+
     fn dir(&self) -> PathBuf {
         self.root.dir.join(self.book.as_str()).join(FOLDER)
     }
@@ -163,13 +199,14 @@ impl ExtBlobs {
         hex::encode(hkdf32(&self.root.key[..], "molt-ext-blob-name", &of))
     }
 
-    /// Every file but those coming in, by name.
+    /// Every file but those coming in, by name. What is left unfinished beside
+    /// a whole one goes.
     ///
     /// # Errors
     /// The folder cannot be read.
     pub fn list(&self) -> io::Result<BTreeMap<String, BlobFound>> {
-        let mut out = BTreeMap::new();
-        let busy = self.root.busy();
+        let mut out: BTreeMap<String, BlobFound> = BTreeMap::new();
+        let mut parts = BTreeSet::new();
         let entries = match fs::read_dir(self.dir()) {
             Ok(e) => e,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
@@ -182,7 +219,7 @@ impl ExtBlobs {
                 continue;
             };
             let whole = kind == "whole";
-            if busy.get(&entry.path()) == Some(&Busy::Staged) {
+            if !whole && self.root.busy().get(&entry.path()) == Some(&Busy::Staged) {
                 continue;
             }
             let disk = match entry.metadata() {
@@ -190,9 +227,20 @@ impl ExtBlobs {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
+            if !whole {
+                parts.insert(name.to_string());
+            }
             let found = out.entry(name.to_string()).or_insert(BlobFound { whole, disk });
             if whole {
                 *found = BlobFound { whole, disk };
+            }
+        }
+        for name in parts.iter().filter(|n| out.get(*n).is_some_and(|f| f.whole)) {
+            let (busy, part) = (self.root.busy(), self.part(name));
+            if !busy.contains_key(&part) && self.whole(name).exists() {
+                if let Err(e) = fs::remove_file(&part) {
+                    tracing::warn!(file = %name, error = %e, "store_blob=left");
+                }
             }
         }
         Ok(out)
@@ -344,6 +392,31 @@ impl ExtBlobs {
         Ok(BlobReader { blobs: self.clone(), name: name.to_string(), file, head, next: 0, plain: Vec::new(), at: 0 })
     }
 
+    /// Whether the whole file `name` still is what its hash says; one that is
+    /// not is removed.
+    ///
+    /// # Errors
+    /// The disk fails.
+    pub fn verify(&self, name: &str, sha256: &str, size: u64) -> io::Result<bool> {
+        let is_gone = |e: &io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData);
+        let mut hash = Sha256::new();
+        let read = self.read(name, sha256, size).and_then(|mut r| {
+            (0..blob_pieces(size)).try_for_each(|i| {
+                hash.update(Zeroizing::new(r.piece(i)?).as_slice());
+                Ok(())
+            })
+        });
+        match read {
+            Ok(()) if hash.finalize().as_slice() == sha_of(sha256)? => Ok(true),
+            Ok(()) => {
+                self.drop_damaged(name, &bad("another content"));
+                Ok(false)
+            }
+            Err(e) if is_gone(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn drop_damaged(&self, name: &str, why: &io::Error) {
         if why.kind() == ErrorKind::InvalidData {
             tracing::error!(file = %name, error = %why, "store_blob=damaged");
@@ -492,9 +565,13 @@ impl BlobWriter {
     /// Takes the next bytes.
     ///
     /// # Errors
-    /// `InvalidData`: more than announced; or the disk fails.
+    /// `InvalidData`: more than announced; `TimedOut`: its room is gone; or the
+    /// disk fails.
     pub fn push(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         let part = self.part.part()?;
+        if part.blobs.lease.is_over() {
+            return Err(ErrorKind::TimedOut.into());
+        }
         self.hash.update(bytes);
         while !bytes.is_empty() {
             let len = piece_len(part.head.size, self.next).ok_or_else(|| bad("longer than announced"))?;

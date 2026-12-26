@@ -215,3 +215,43 @@ fn the_store_passes_them_by() {
         assert_eq!(mode(dir.join(format!("consulate/files/{name}.whole"))), 0o600);
     }
 }
+
+/// What a fetch began goes once the file came in another way; what somebody
+/// writes stays.
+#[test]
+fn nothing_unfinished_stays_beside_a_whole_file() {
+    let s = start_writer(make().ws);
+    let blobs = s.ext_blobs(B);
+    let b = bytes(BLOB_PIECE + 5);
+    let name = blobs.name("k", &sha(&b), size(&b));
+    let mut part = blobs.resume(&name, &sha(&b), size(&b)).expect("begin");
+    fill(&mut part, &b, &[0]);
+    let mut w = blobs.stage(size(&b)).expect("stage");
+    w.push(&b).expect("push");
+    assert_eq!(w.finish().expect("finish").keep("k").expect("keep"), name);
+    assert!(blobs.list().expect("list")[&name].whole && blobs.part(&name).exists());
+    drop(part);
+    assert!(blobs.list().expect("list")[&name].whole);
+    assert!(!blobs.part(&name).exists());
+}
+
+/// A file is damaged where any byte of it is, and its length is known before.
+#[test]
+fn a_whole_file_is_verified() {
+    use std::os::unix::fs::FileExt;
+    let s = start_writer(make().ws);
+    let blobs = s.ext_blobs(B);
+    for n in [1, BLOB_PIECE, 2 * BLOB_PIECE + 5] {
+        let b = bytes(n);
+        let mut w = blobs.stage(size(&b)).expect("stage");
+        w.push(&b).expect("push");
+        let name = w.finish().expect("finish").keep("k").expect("keep");
+        assert_eq!(blobs.list().expect("list")[&name].disk, blob_disk_len(size(&b)));
+        assert!(blobs.verify(&name, &sha(&b), size(&b)).expect("read"));
+        let f = OpenOptions::new().write(true).open(blobs.whole(&name)).expect("open");
+        f.write_all_at(&[0xAA; 2], blob_disk_len(size(&b)) - 2).expect("write");
+        assert!(!blobs.verify(&name, &sha(&b), size(&b)).expect("read"));
+        assert!(!blobs.whole(&name).exists());
+        assert!(!blobs.verify(&name, &sha(&b), size(&b)).expect("gone"));
+    }
+}

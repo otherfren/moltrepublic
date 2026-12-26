@@ -70,17 +70,19 @@ pub fn clean_file_name(name: &str) -> String {
     let last = shown.rsplit(['/', '\\']).next().unwrap_or_default();
     let safe: String = last.chars().map(|c| if matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
     let mut name = safe.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).trim_start().to_string();
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let port = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()));
+    if RESERVED.contains(&stem.as_str()) || port("com") || port("lpt") {
+        name.insert(0, '_');
+    }
     while name.len() > FILE_NAME_MAX {
         // the ending says what opens it
         let ext = name.rfind('.').filter(|at| *at > 0 && name.len() - at <= 16).unwrap_or(name.len());
         let Some((at, _)) = name[..ext].char_indices().next_back() else { break };
         name.replace_range(at..ext, "");
     }
-    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
-    let port = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()));
-    if RESERVED.contains(&stem.as_str()) || port("com") || port("lpt") {
-        name.insert(0, '_');
-    }
+    // the cut may leave a new end
+    name.truncate(name.trim_end_matches(['.', ' ']).len());
     if name.is_empty() { "file".to_string() } else { name }
 }
 

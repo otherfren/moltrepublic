@@ -251,7 +251,6 @@ const SPILL_MEMORY_MAX: usize = 64 * 1024 * 1024;
 /// A landed-but-unverified slice is never overwritten: a differing
 /// candidate for the same index waits here until its chunk decides.
 const SLICE_CANDIDATES_PER_INDEX: usize = 4;
-const SLICE_SIDE_MAX: usize = 32 * 1024 * 1024;
 /// A rootless fetch (no manifest root to check a top record against)
 /// keeps the distinct top records it saw besides its own, rotates to one
 /// when its own stalls, and disowns a top whose series assembles to other
@@ -995,18 +994,22 @@ fn hash_in(chunk: &[u8], index: u32, per: u32) -> Option<[u8; 32]> {
 /// The slices a fetch holds before their chunk is known: what sits in the
 /// sink (its hash) and the bounded alternatives that arrived for the same
 /// index - a landed slice is never overwritten, the chunk picks.
-#[derive(Default)]
 struct Unverified {
     landed: HashMap<u32, [u8; 32]>,
     side: HashMap<u32, Vec<Vec<u8>>>,
     side_bytes: usize,
+    side_max: usize,
 }
 
 impl Unverified {
+    fn new(side_max: usize) -> Self {
+        Self { landed: HashMap::new(), side: HashMap::new(), side_bytes: 0, side_max }
+    }
+
     fn offer_side(&mut self, index: u32, payload: &[u8]) {
         let cands = self.side.entry(index).or_default();
         if cands.len() >= SLICE_CANDIDATES_PER_INDEX
-            || self.side_bytes.saturating_add(payload.len()) > SLICE_SIDE_MAX
+            || self.side_bytes.saturating_add(payload.len()) > self.side_max
             || cands.iter().any(|c| c == payload)
         {
             return;
@@ -1075,7 +1078,12 @@ pub struct FetchOpts<'a> {
     /// Called with the missing ranges after every quiet slice: `true`
     /// keeps waiting, `false` ends the fetch. `None` = the one-shot.
     pub on_quiet: Option<&'a mut QuietHook>,
+    /// Bytes held in memory for slices that arrived beside a landed one.
+    pub side_max: usize,
 }
+
+/// [`FetchOpts::side_max`] unless a fetch needs a lower bound.
+pub const SIDE_MAX: usize = 32 * 1024 * 1024;
 
 /// What a resumable fetch does after a quiet slice, given the missing
 /// ranges: `true` keeps waiting.
@@ -1095,6 +1103,7 @@ pub async fn fetch_series_v2(
         quiet: quiet.unwrap_or(FETCH_QUIET),
         ceiling: Some(FETCH_CEILING),
         on_quiet: None,
+        side_max: SIDE_MAX,
     };
     fetch_series_v2_with(chan, key, start_stamp, expect, sink, opts).await
 }
@@ -1207,10 +1216,13 @@ pub async fn fetch_series_v2_with(
     let mut ask_top = false;
     let mut chunks: Vec<Option<Vec<u8>>> = vec![None; chunk_slots];
     let mut candidates = CandidateStore::new(sink.spill_path());
-    let mut pending = Unverified::default();
+    let mut pending = Unverified::new(opts.side_max);
     // a resumed job skips what it verified before
     let mut verified: HashSet<u32> = sink.held().into_iter().filter(|i| *i < count).collect();
     let per = u32::try_from(HASHES_PER_CHUNK).unwrap_or(u32::MAX);
+    // the last piece that brought something: other files' pieces on the
+    // channel hold no question up
+    let mut had = tokio::time::Instant::now();
     loop {
         let done = top.is_some()
             && chunks.iter().all(Option::is_some)
@@ -1261,7 +1273,7 @@ pub async fn fetch_series_v2_with(
                 tracing::debug!(rivals = rivals.len(), "file plane: rootless fetch restarts on another top record");
                 chunks = vec![None; chunk_slots];
                 verified.clear();
-                pending = Unverified::default();
+                pending = Unverified::new(opts.side_max);
                 candidates = CandidateStore::new(sink.spill_path());
                 mark = (usize::MAX, 0);
                 ask_top = false;
@@ -1274,7 +1286,12 @@ pub async fn fetch_series_v2_with(
             }
             continue;
         }
-        match sub.recv(opts.quiet).await {
+        let wait = match opts.on_quiet {
+            Some(_) => opts.quiet.saturating_sub(had.elapsed()),
+            None => opts.quiet,
+        };
+        let heard = if wait.is_zero() { GroupRecv::Idle } else { sub.recv(wait).await };
+        match heard {
             GroupRecv::Frame { content, .. } => {
                 // another file's piece, or a foreign group's: not ours to read
                 let Ok(plain) = open_outer(&[outer], &content) else {
@@ -1312,6 +1329,7 @@ pub async fn fetch_series_v2_with(
                         continue;
                     }
                     top_hash = hash;
+                    had = tokio::time::Instant::now();
                     // the chunks that waited for the record: the one whose
                     // hash it names wins, the rest were forgeries
                     for slot in 0..layout.chunks {
@@ -1341,10 +1359,16 @@ pub async fn fetch_series_v2_with(
                                 if let Some(entry) = chunks.get_mut(at) {
                                     *entry = Some(payload.to_vec());
                                 }
+                                had = tokio::time::Instant::now();
                             }
                         }
                         None => {
-                            if !candidates.push(slot, payload) {
+                            let before = candidates.total;
+                            if candidates.push(slot, payload) {
+                                if candidates.total != before {
+                                    had = tokio::time::Instant::now();
+                                }
+                            } else {
                                 tracing::debug!(slot, "file plane: manifest candidates full - dropping one");
                             }
                         }
@@ -1368,6 +1392,7 @@ pub async fn fetch_series_v2_with(
                                 .map_err(|e| NetError::Framing(format!("landing piece {index}: {e}")))?;
                             verified.insert(index);
                             sink.verified(index);
+                            had = tokio::time::Instant::now();
                         } else {
                             tracing::debug!(index, "file plane: dropping a slice that fails its manifest hash");
                         }
@@ -1380,6 +1405,7 @@ pub async fn fetch_series_v2_with(
                             sink.put(index, payload)
                                 .map_err(|e| NetError::Framing(format!("landing piece {index}: {e}")))?;
                             pending.landed.insert(index, have);
+                            had = tokio::time::Instant::now();
                         }
                     },
                 }
@@ -1409,6 +1435,7 @@ pub async fn fetch_series_v2_with(
                 }
                 let chunks_known: Vec<bool> = chunks.iter().map(Option::is_some).collect();
                 let missing = missing_ranges(&verified, &chunks_known, top.is_some() && !ask_top, layout);
+                had = tokio::time::Instant::now();
                 if !on_quiet(missing) {
                     return Err(NetError::Framing("the fetch was cancelled".to_string()));
                 }

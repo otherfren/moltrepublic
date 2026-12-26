@@ -492,6 +492,23 @@ fn a_device_without_block_v2_is_refused_a_restore() {
     assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
 }
 
+/// The same for a device that reads no files, while they may be here.
+#[test]
+fn a_device_without_files_is_refused_a_restore() {
+    use molt_core::chain::{BLOCK_V2_CAP, CONSULATE_CAP, CONSULATE_FEATURE};
+    for capable in [false, true] {
+        let b = plain(3);
+        let mut coord = genesis_seat("petra", &b, b.blocks.clone());
+        coord.recovery.tickets.insert("t".to_string(), "dora".to_string());
+        let vote = serde_json::json!({ "op": "set_features", "value": CONSULATE_FEATURE });
+        coord.chain.applied.entry(Surface::Organization).or_default().push((Some(99), vote));
+        let files = capable.then_some(molt_core::ext_store::EXT_FILES_CAP);
+        let caps = [BLOCK_V2_CAP, CONSULATE_CAP].into_iter().chain(files).map(String::from).collect();
+        recover_request(&mut coord, &b, caps);
+        assert_eq!(coord.session.notice.starts_with("recover-refused"), !capable, "{}", coord.session.notice);
+    }
+}
+
 /// Task marks (robo-scrum D1): once marks are live here, the request of a
 /// device without the capability is refused at the door; before, it is not.
 #[test]

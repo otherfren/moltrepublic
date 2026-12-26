@@ -227,17 +227,17 @@ fn uploads_that_break_off_leave_nothing() {
 fn a_full_shelf_and_an_older_seat_are_told_apart() {
     let mut w = World::at_the_door(300_000);
     let key = w.own_key();
-    w.st("a").session.settings.external_files_bytes = 4_000;
-    w.bring("a", &bytes(800, 1)).expect("room");
-    let e = w.begin(&key, "a", 101).err().expect("full");
+    w.st("a").session.settings.external_files_bytes = 400_000;
+    w.bring("a", &bytes(80_000, 1)).expect("room");
+    let e = w.begin(&key, "a", 10_001).err().expect("full");
     assert_eq!((e.code, e.code.http(), e.retry_after_seconds), (Code::NoRoom, 507, Some(3_600)));
-    w.bring("a", &bytes(100, 2)).expect("the rest");
+    w.bring("a", &bytes(10_000, 2)).expect("the rest");
     w.declare("c", &[]);
     let taken = |w: &mut World| w.call("a", ExternalAsk::Capabilities).expect("a report").body()["files"].clone();
     assert_eq!(taken(&mut w), json!({ "accepted": false, "max_bytes": 300_000, "max_files": 8 }));
     for e in [
         w.begin(&key, "a", 1).err().expect("refused"),
-        w.call("a", ask_with("one", None, vec![file("x", &bytes(100, 2))])).expect_err("refused"),
+        w.call("a", ask_with("one", None, vec![file("x", &bytes(10_000, 2))])).expect_err("refused"),
     ] {
         assert_eq!((e.code, e.message.as_str()), (Code::FilesUnavailable, "files are not taken yet"), "names nobody");
     }

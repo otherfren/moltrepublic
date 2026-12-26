@@ -339,7 +339,7 @@ async fn a_spent_publish_budget_holds_the_upload() {
 // ---------------------------------------------------------------------------
 
 use molt_net::file_plane::{
-    fetch_series_v2, fetch_series_v2_with, manifest_of_reader, publish_series_v2, seal_piece, FetchOpts,
+    fetch_series_v2, fetch_series_v2_with, manifest_of_reader, publish_series_v2, seal_piece, FetchOpts, SIDE_MAX,
     Manifest, SeriesExpect, PIECE_PAYLOAD_LEN,
 };
 
@@ -734,6 +734,7 @@ async fn fetch_rootless(
         quiet: Duration::from_millis(300),
         ceiling: Some(Duration::from_secs(30)),
         on_quiet: Some(on_quiet),
+        side_max: SIDE_MAX,
     };
     let m = fetch_series_v2_with(chan, &KEY, start, expect, &mut got, opts).await?;
     got.truncate(usize::try_from(m.size).expect("size"));
@@ -918,10 +919,35 @@ async fn a_resumable_fetch_waits_for_a_relay_that_is_not_up_yet() {
     };
     let mut keep = |_: Vec<(u32, u32)>| true;
     let mut got: Vec<u8> = Vec::new();
-    let opts = FetchOpts { quiet: Duration::from_millis(300), ceiling: Some(Duration::from_secs(30)), on_quiet: Some(&mut keep) };
+    let opts = FetchOpts { quiet: Duration::from_millis(300), ceiling: Some(Duration::from_secs(30)), on_quiet: Some(&mut keep), side_max: SIDE_MAX };
     let (fetched, ()) = tokio::join!(fetch_series_v2_with(&fetcher, &KEY, now - 120, &expect, &mut got, opts), restore);
     let m = fetched.expect("the fetch completes once the relay is up");
     assert_eq!(m, manifest);
     got.truncate(bytes.len());
     assert_eq!(got, bytes);
+}
+
+/// Pieces of other files that keep coming hold no question up: what counts is
+/// the last piece of this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_files_hold_no_question_up() {
+    let (_relay, url) = fast_relay().await;
+    let bytes = pattern(PIECE_PAYLOAD_LEN + 5);
+    let (_, expect, _) = expect_of(&bytes);
+    let chan = GroupChannel::new(dialer(), vec![url], SEED);
+    let other = seal_piece(&[9; 32], 0, 2, &pattern(PIECE_PAYLOAD_LEN)).expect("seal");
+    let others = async {
+        loop {
+            chan.publish_file_content_at(&other, unix_now()).await.expect("published");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let mut asked = |_: Vec<(u32, u32)>| false;
+    let mut got: Vec<u8> = Vec::new();
+    let opts = FetchOpts { quiet: Duration::from_millis(500), ceiling: Some(Duration::from_secs(8)), on_quiet: Some(&mut asked), side_max: SIDE_MAX };
+    let start = unix_now() - 60;
+    let fetch = fetch_series_v2_with(&chan, &KEY, start, &expect, &mut got, opts);
+    let ended = tokio::select! { r = fetch => r, () = others => unreachable!("endless") };
+    let why = ended.expect_err("nothing of it is there").to_string();
+    assert!(why.contains("cancelled"), "asked in time: {why}");
 }

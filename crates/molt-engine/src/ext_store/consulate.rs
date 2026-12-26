@@ -138,6 +138,15 @@ impl StoreRecord for ExtRecord {
         (!files.is_empty()).then_some(Attached { group, ours, salt, files })
     }
 
+    fn made_at(&self) -> Option<u64> {
+        match self {
+            Self::Intake(i) => Some(i.at),
+            Self::Content(c) => Some(c.at),
+            Self::Message(m) => Some(m.at),
+            _ => None,
+        }
+    }
+
     fn payer(&self) -> Option<&str> {
         match self {
             Self::Request(_) => None,
@@ -1041,8 +1050,7 @@ impl State {
             request: hex::encode(id),
             by: f.me.clone(),
             n: old.map_or(0, |m| m.n),
-            // of a closed one nobody asks any more
-            stored: e.life.closed.is_some() || is_held(o, e),
+            stored: is_held(o, e),
             ack: e.life.acked,
             closed: e.life.closed,
             released: e.life.released.clone(),

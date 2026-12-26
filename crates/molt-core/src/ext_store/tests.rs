@@ -772,6 +772,8 @@ fn a_file_name_is_fit_for_a_disk() {
     }
     let long = clean_file_name(&format!("{}.pdf", "\u{fc}".repeat(300)));
     assert!(long.len() <= FILE_NAME_MAX && long.ends_with(".pdf"), "{long}");
+    let device = clean_file_name(&format!("con.{}", "a".repeat(300)));
+    assert!(device.len() <= FILE_NAME_MAX && device.starts_with("_con."), "{}", device.len());
     let endless = clean_file_name(&"a.".repeat(400));
     assert!(!endless.is_empty() && endless.len() <= FILE_NAME_MAX);
 }

@@ -78,6 +78,10 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     fn attached<'a>(&'a self, _group: &'a str) -> Option<Attached<'a>> {
         None
     }
+    /// When its seat made it, by that seat's clock.
+    fn made_at(&self) -> Option<u64> {
+        None
+    }
     /// Where its room comes from when `payer` pays.
     fn room(&self, _payer: &str) -> Room {
         Room::All

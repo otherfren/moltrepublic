@@ -65,7 +65,7 @@ fn a_message_waits_for_its_files_at_every_seat() {
     let mut part = book.blobs.resume(&want.name, &want.id.sha256, size).expect("begin");
     part.put(0, b).expect("put");
     part.finish().expect("whole");
-    assert_eq!(book.landed(&want.id, 1, true).into_iter().collect::<Vec<_>>(), [hash_of(&c.id)]);
+    assert_eq!(book.landed(&want.id, 1, true, 0).into_iter().collect::<Vec<_>>(), [hash_of(&c.id)]);
     assert_eq!(other.dip_text_missing(&vote), None);
     a.seat().propose_payload(molt_core::Surface::Diplomacy, vote).expect("put up");
     assert_eq!(states(a.seat()), [(FileState::Here, size)]);
@@ -84,10 +84,10 @@ fn both_stores_share_the_room() {
     for (n, at) in st.roster().iter().filter(|n| **n != me).zip(1..) {
         st.cmd_net_mirror_decl(n, true, 0, now + at, vec![EXT_FILES_CAP.into()], 0, "").expect("heard");
     }
-    st.session.settings.external_files_bytes = 1_000;
-    for (group, size) in [("p", 200), ("q", 200), ("r", 200), ("s", 150)] {
+    st.session.settings.external_files_bytes = 100_000;
+    for (group, size) in [("p", 20_000), ("q", 20_000), ("r", 20_000), ("s", 15_000)] {
         st.ext_file_begin::<Diplomacy>(group, true, size).expect("room");
     }
-    assert_eq!(st.ext_file_begin::<Consulate>("k", false, 151).err(), Some(NotPut::Full("files")));
-    st.ext_file_begin::<Consulate>("k", false, 150).expect("the rest");
+    assert_eq!(st.ext_file_begin::<Consulate>("k", false, 15_001).err(), Some(NotPut::Full("files")));
+    st.ext_file_begin::<Consulate>("k", false, 15_000).expect("the rest");
 }

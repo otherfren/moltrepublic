@@ -17,11 +17,15 @@
 //! with it. That is the point — it is for driving flows, never for anything
 //! whose loss would matter.
 
-use nostr_relay_builder::MockRelay;
+use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
+use nostr_relay_builder::LocalRelay;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let relay = MockRelay::run().await?;
+    // files are a piece each: the default of 60 notes a minute holds them up
+    let limit = RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 };
+    let relay = LocalRelay::new(RelayBuilder::default().rate_limit(limit));
+    relay.run().await?;
     // stdout, one line, so a script can read it: the caller's next step is
     // pasting this into a node's relay pool
     println!("{}", relay.url().await);
