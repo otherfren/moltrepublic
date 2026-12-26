@@ -177,11 +177,11 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 | Call | |
 |---|---|
 | `GET /v1/bridge/bots` | the republic id, as everything the machine key signs contains it; its bots: state, limits, poll budget, context secret, hashes of open invitations |
-| `GET /v1/bridge/customers?after=` | released customers: id, context id, the chat id from the stored contact or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
+| `GET /v1/bridge/customers?bot=&after=` | `{"customers", "next"}`: released customers: id, context id, the chat id from the stored contact or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
 | `POST /v1/bridge/contacts` | names, "left the bot", the bot's own username for invitation links |
 | `POST /v1/bridge/redemptions` | see Admission |
-| `POST /v1/bridge/events` | up to 32, a result each: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
-| `GET /v1/bridge/actions?bot=&after=` | released replies before their end, by customer and sequence, without texts, at most 100 a page |
+| `POST /v1/bridge/events` | `{"events"}`, up to 32; `{"results"}`, one each in their order: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
+| `GET /v1/bridge/actions?bot=&after=` | `{"actions", "next"}`: released replies before their end, by customer and sequence, without texts, at most 100 a page |
 | `GET /v1/bridge/actions/{id}` | one with text, every report, and state, generation, hold and `until` of now; the call before each part, on a poll budget of its own |
 | `GET /v1/bridge/actions/{id}/files/{sha256}` | a file of a released reply; uploads for events by `POST /v1/files`. Each file is a part in `begun` |
 | `POST /v1/bridge/receipts` | the reports; a repeat is accepted, a contradiction kept and shown |
@@ -226,7 +226,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 
 - **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
   repositories, made from `BridgeAnswer::body` and `BridgeRefusal::body`. The signature is in the body, no header is signed. `GET .../bots`
-  names the budgets: a look at one action and a receipt count under `checks_per_min`, the rest under the key's `polls_per_min`.
+  names the budgets. `next` of a list is the `after` of the page that follows, `null` on the last. Counted: a look at one action and a receipt count under `checks_per_min`, the rest under the key's `polls_per_min`.
 - **Left for B4:** files (an event with one reads `file_missing`), poll budgets, a bridge key at `/v1/requests`, `capabilities`.
   **For B5:** the pre-check of events, and what becomes of a text that goes without
   having passed (`check/held.rs`). With the check on, an event wakes nobody until then.
