@@ -384,3 +384,13 @@ From `docs_archive/wiki/wiki_search.md`, executed.
 
 At 990x600 with the 21 px font the tab "Workspace chain history" ends right
 of the window (pictures `settings-files-room-*`).
+
+## A reopen forgets which messages are missing (2026-12-27)
+
+A seat holds messages above a gap in memory only. After a close and a
+reopen the held frames are not read again (their generation is spent), so
+`inbound_held` and `behind` are empty and health reads `ok` although
+messages are missing; only `chain_lag.silent` names the sender, once it is
+silent. The gap shows again when the sender is back. Fix direction: keep
+the known-but-missing range per sender with the accept window, additive,
+and show it as behind until it is closed or given up.
