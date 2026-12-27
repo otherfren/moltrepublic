@@ -2481,4 +2481,5 @@ and out of the last one.
 **Own re-key.** While the log is behind, the commit is in no log the outbox
 reads and the Welcome is not sent; the chain beat sends the owed Welcome
 and the same commit once the log is complete. The owed record refuses a
-second re-key of the seat meanwhile.
+second re-key of the seat meanwhile. The winner echo of a contest leaves
+out an own commit until the disk holds it (`MlsMember::commit_stored`).

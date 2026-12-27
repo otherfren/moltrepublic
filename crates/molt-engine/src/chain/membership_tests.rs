@@ -5389,3 +5389,35 @@ fn a_rebuilt_transport_claims_only_what_is_synced() {
     petra.flush_due_acks(now);
     assert_eq!(queued(&petra).claims.get("walter").map(|w| w.high), Some(7));
 }
+
+/// An own re-key that won a contest is not echoed before the disk holds it.
+#[test]
+fn an_own_winner_is_echoed_only_from_the_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, walter, mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let handle = coord.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().disk_full.store(true, SeqCst);
+    coord.coordinator_rekey("dora", 1);
+    let own = molt_net::commit_digest(&coord.recovery.rekey_welcomes[0].commit);
+    let at = walter.snapshot().expect("snapshot");
+    let loser = std::iter::repeat_with(|| {
+        let mut w = molt_net::MlsMember::restore(&at).expect("restore");
+        let dora = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora").key_package().expect("kp");
+        w.restore_member("dora", &dora).expect("re-key").0
+    })
+    .find(|c| molt_net::commit_digest(c) > own)
+    .expect("endless");
+    mls.lock().expect("mls").decrypt(&loser).expect("judged");
+    let echoes = || mls.lock().expect("mls").take_echoes().len();
+    assert_eq!(echoes(), 0, "not on disk");
+    coord.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(echoes(), 0, "still not");
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    coord.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(echoes(), 1);
+}

@@ -1256,6 +1256,8 @@ pub(crate) struct DeliveryState {
     pub(crate) logged: Option<u64>,
     /// The windows of a moment whose log is not synced yet: the next acks.
     pub(crate) ack_wait: Option<net::delivery::AckMoment>,
+    /// Own commits by log seq that are not on disk yet: no echo of them.
+    pub(crate) unstored_commits: Vec<(u64, [u8; 32])>,
     /// The log was behind the disk on the last beat.
     pub(crate) log_behind: bool,
     /// Own MLS generation marks read at open (§16), handed to the group

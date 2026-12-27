@@ -498,6 +498,9 @@ pub struct MlsMember {
     echoes: Vec<CommitEcho>,
     /// Own commits a contest rolled back, not taken yet; runtime-only.
     lost_own: Vec<[u8; 32]>,
+    /// Own re-keys the caller has not stored yet ([`Self::commit_stored`]):
+    /// no echo of them; runtime-only.
+    unstored: Vec<[u8; 32]>,
     /// Seats whose re-key a rewind rolled back after the caller took it
     /// ([`Self::take_rewound`]); runtime-only.
     rewound: Vec<String>,
@@ -637,6 +640,7 @@ impl MlsMember {
             judged: Vec::new(),
             echoes: Vec::new(),
             lost_own: Vec::new(),
+            unstored: Vec::new(),
             rewound: Vec::new(),
             moves: 0,
             own: OwnSends::default(),
@@ -779,6 +783,7 @@ impl MlsMember {
             .map_err(|e| MlsError::Mls(format!("merging restore commit: {e:?}")))?;
         self.retire_leaf_keys(leaves);
         self.rekeyed.push(member.to_string());
+        self.unstored.push(commit_digest(&commit_bytes));
         let welcome_bytes = welcome
             .to_bytes()
             .map_err(|e| MlsError::Wire(format!("serializing restore welcome: {e}")))?;
@@ -1364,9 +1369,21 @@ impl MlsMember {
         std::mem::take(&mut self.rekeyed)
     }
 
-    /// Take the winners of the contests decided since the last call.
+    /// Take the winners of the contests decided since the last call. An own
+    /// one not stored yet stays: others would follow into an epoch this
+    /// seat may lose.
     pub fn take_echoes(&mut self) -> Vec<CommitEcho> {
-        std::mem::take(&mut self.echoes)
+        let unstored = &self.unstored;
+        let (kept, out) = std::mem::take(&mut self.echoes)
+            .into_iter()
+            .partition(|e| unstored.contains(&commit_digest(&e.commit)));
+        self.echoes = kept;
+        out
+    }
+
+    /// The own re-key `digest` is on disk together with its epoch.
+    pub fn commit_stored(&mut self, digest: &[u8; 32]) {
+        self.unstored.retain(|d| d != digest);
     }
 
     /// A rewind rolled back the re-keys of `rolled_back`: one still listed
@@ -1403,6 +1420,7 @@ impl MlsMember {
             self.echoes.drain(..over);
         }
         if let Some(d) = lost_own {
+            self.commit_stored(&d);
             self.lost_own.push(d);
             let over = self.lost_own.len().saturating_sub(CONTEST_REPORTS_MAX);
             self.lost_own.drain(..over);
@@ -1628,6 +1646,7 @@ impl MlsMember {
             judged: Vec::new(),
             echoes: Vec::new(),
             lost_own: Vec::new(),
+            unstored: Vec::new(),
             rewound: Vec::new(),
             moves: 0,
             own,
@@ -3888,6 +3907,10 @@ mod tests {
         alice.decrypt(&commit_b).expect("alice takes bob's");
         bob.decrypt(&commit_a).expect("bob takes alice's");
         for (seat, own) in [(&mut alice, &commit_a), (&mut bob, &commit_b)] {
+            if own == winner {
+                assert!(seat.take_echoes().is_empty(), "{}: not before it is stored", seat.name());
+                seat.commit_stored(&commit_digest(own));
+            }
             assert_eq!(seat.take_echoes(), echo(winner), "{}: the winner, once", seat.name());
             let lost = if own == loser { vec![CommitKey::new(own).digest] } else { Vec::new() };
             assert_eq!(seat.take_lost_own(), lost, "{}", seat.name());

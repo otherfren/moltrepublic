@@ -725,7 +725,26 @@ impl State {
         let owed = self.recovery.rekey_welcomes.clone();
         // made last: the drain above may record, and a lost commit takes no seq
         let env = self.make_env(self.member(), commit);
-        Some(self.record_with_ratchet(env, snap, Some(owed)))
+        self.delivery.unstored_commits.push((env.seq, *digest));
+        let durable = self.record_with_ratchet(env, snap, Some(owed));
+        self.note_stored_commits(mls);
+        Some(durable)
+    }
+
+    /// An own commit may be echoed once the disk holds it: the writer syncs
+    /// it together with its epoch.
+    fn note_stored_commits(&mut self, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) {
+        if self.delivery.unstored_commits.is_empty() {
+            return;
+        }
+        let synced = self.active.as_ref().map_or(u64::MAX, |a| a.handle.synced_seq());
+        let Ok(mut m) = mls.lock() else { return };
+        self.delivery.unstored_commits.retain(|(seq, digest)| {
+            if *seq <= synced {
+                m.commit_stored(digest);
+            }
+            *seq > synced
+        });
     }
 
     fn record_with_ratchet(
@@ -2069,6 +2088,7 @@ impl State {
         let now = self.presence_now();
         if let Some(mls) = self.group_mls() {
             self.drain_rekeys(&mls);
+            self.note_stored_commits(&mls);
         }
         if let Some((member, seq)) = self.drop_seam.take_regress() {
             self.regress_window(&member, seq, now);
