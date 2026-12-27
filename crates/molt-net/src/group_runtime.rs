@@ -5729,14 +5729,34 @@ mod tests {
         }
     }
 
+    /// This thread's log, sure to hear every line. While there is one
+    /// subscriber alone, tracing asks the thread that first reaches a line
+    /// whether anybody listens, and keeps its no for all threads.
+    fn heard() -> (LogBuf, tracing::subscriber::DefaultGuard) {
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+        std::sync::LazyLock::force(&SECOND);
+        let buf = LogBuf::default();
+        let log = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
+        (buf, tracing::subscriber::set_default(log))
+    }
+
+    /// Red alone in its process without the second subscriber.
+    #[test]
+    fn a_line_another_thread_reached_first_is_heard() {
+        let line = || tracing::warn!("reached before");
+        let (buf, _guard) = heard();
+        std::thread::spawn(line).join().expect("ran");
+        line();
+        let logs = String::from_utf8_lossy(&buf.0.lock().expect("log buffer")).into_owned();
+        assert!(logs.contains("reached before"), "{logs}");
+    }
+
     /// A restored seat: a sheet acking seqs above its own log describes its
     /// previous incarnation. It proves nothing: the floor falls back to the
     /// start, so the outbox re-offers everything, with one WARN per episode.
     #[tokio::test]
     async fn a_sheet_acking_above_the_own_log_is_refused_and_rewinds_the_peer() {
-        let buf = LogBuf::default();
-        let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (buf, _guard) = heard();
         let log = crate::MemLog::default();
         let store = crate::MemStateStore::default();
         for seq in 1..=10u64 {
@@ -5812,9 +5832,7 @@ mod tests {
     /// back. The resend budget is untouched.
     #[tokio::test]
     async fn a_newer_sheet_below_the_floor_rewinds_once_per_episode() {
-        let buf = LogBuf::default();
-        let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (buf, _guard) = heard();
         let (log, store) = acked_through_ten().await;
         assert_eq!(petra_cursor(&store).await.acked_floor, 10);
         let budget = <crate::MemStateStore as StateStore>::load(&store).await.group.unwrap_or_default();
@@ -5980,9 +5998,7 @@ mod tests {
     /// no lower than the log reaches, and the gone positions are logged once.
     #[tokio::test]
     async fn a_rewind_below_the_compacted_log_counts_what_is_gone() {
-        let buf = LogBuf::default();
-        let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (buf, _guard) = heard();
         let log = crate::MemLog::default();
         let store = crate::MemStateStore::default();
         for seq in 6..=10u64 {
