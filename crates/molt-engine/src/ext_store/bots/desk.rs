@@ -16,7 +16,7 @@ use molt_core::{MoltError, ProposalState, Reply, SupersededKind, Surface};
 use molt_storage::identity_sign;
 use serde_json::Value;
 
-use super::{contents, hash_of, Bots};
+use super::{contents, hash_of, Bots, Entry};
 use crate::consulate::members::salt;
 use crate::ext_store::{NotPut, Open};
 use crate::State;
@@ -176,6 +176,15 @@ impl State {
             self.with_ext::<Bots, _>(|_, o| o.shelf.discard(&id));
         }
         put
+    }
+
+    /// Whether a bridge can write to `customer`: into a Teams chat only once
+    /// they wrote or it told of them.
+    pub(crate) fn bots_reaches(&self, customer: &str) -> bool {
+        let g = &self.chain.consulate.group;
+        let teams = consulate::bots::customer_of(g, customer).and_then(|(_, c)| consulate::bots::bot_of(g, &c.bot)).is_some_and(|b| b.provider == "teams");
+        let told = |e: &Entry| e.records().any(|h| !h.inert && matches!(h.rec, BotRecord::Contact(_) | BotRecord::Event(_)));
+        !teams || self.bots_open().is_some_and(|o| o.shelf.roots().any(|(_, e)| e.group == customer && told(e)))
     }
 
     /// Whether a reply of the same text and files is on its way to `customer`

@@ -1049,7 +1049,8 @@ fn spawn_actor(
             state.vote_unsynced = false;
             state.caller = env.caller;
             state.beside = env.beside;
-            let res = if !state.still_admits(env.caller, env.by.as_ref()) {
+            state.by = env.by;
+            let res = if !state.still_admits(env.caller, state.by.as_ref()) {
                 Err(MoltError::Engine(KEY_REVOKED.to_string()))
             } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) {
                 Err(MoltError::OtherWorkspace)
@@ -1059,6 +1060,7 @@ fn spawn_actor(
             state.note_check_settings();
             state.caller = Caller::Internal;
             state.beside = None;
+            state.by = None;
             state.note_active_workspace();
             state.publish_mcp_keys();
             state.publish_door();
@@ -2538,6 +2540,8 @@ pub(crate) struct State {
     pub(crate) check: check::verdict::Checks,
     /// Who gave the running command.
     pub(crate) caller: Caller,
+    /// The key it came with, for what runs later.
+    pub(crate) by: Option<Admission>,
 }
 
 impl State {
@@ -2811,6 +2815,7 @@ impl State {
             chat_operator: None,
             check: check::verdict::Checks::default(),
             caller: Caller::Internal,
+            by: None,
         }
     }
 

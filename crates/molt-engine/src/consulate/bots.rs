@@ -173,23 +173,27 @@ impl crate::State {
         let to = self.bot(bot)?;
         if let Some(Beside::List(list)) = self.beside.take().and_then(|s| s.take()) {
             if (&list.provider, &list.account) != (&to.provider, &to.account) {
-                return Err(malformed(format!("list: made for another bot, {} {}", list.provider, list.account)));
+                // no value of the file: the call log keeps a refusal
+                return Err(malformed("list: made for another bot".to_string()));
             }
             return self.bots_put_up_list(&to, hex::encode(random::<8>()?.as_slice()), &list);
+        }
+        if to.provider == "teams" {
+            return Err(malformed("a teams bot's people are typed, not imported".to_string()));
         }
         self.desk()?;
         let from = molt_storage::expand_tilde(&self.host_path(path)?);
         let engine = self.cmd_tx.upgrade().ok_or_else(|| MoltError::Engine("the engine is shutting down".to_string()))?;
         let reply = self.deferred_reply.take().ok_or_else(|| MoltError::Engine("no reply channel".to_string()))?;
         let again = Command::ConsulateCustomersImport { bot: to.bot, path: path.to_string() };
-        let (workspace, caller) = (self.session.active_workspace.clone(), self.caller);
+        let (workspace, caller, by) = (self.session.active_workspace.clone(), self.caller, self.by.clone());
         tokio::spawn(async move {
             let read = tokio::task::spawn_blocking(move || read_list(&from)).await;
             match read.unwrap_or_else(|e| Err(MoltError::Engine(format!("list: {e}")))) {
                 Ok(list) => {
                     let slot = Slot::default();
                     slot.put(Beside::List(Box::new(list)));
-                    let env = Envelope { beside: Some(slot), caller, ..Envelope::internal_in(workspace, again, reply) };
+                    let env = Envelope { beside: Some(slot), caller, by, ..Envelope::internal_in(workspace, again, reply) };
                     // a closed engine drops the reply with it
                     let _ = engine.send(env).await;
                 }
@@ -254,6 +258,9 @@ impl crate::State {
             return Err(refused(ConsulateRefusal::Malformed(format!("valid_secs: 1 to {REPLY_WAIT_MAX}"))));
         }
         if closes.is_empty() {
+            if !self.bots_reaches(customer) {
+                return Err(malformed("they have not written yet".to_string()));
+            }
             if let Some(why) = self.bots_said_before(customer, text.as_deref(), &files) {
                 return Err(refused(why));
             }

@@ -94,6 +94,7 @@ impl Town {
         let (reply, mut hear) = tokio::sync::oneshot::channel();
         let st = self.w.st("a");
         (st.cmd_tx, st.deferred_reply, st.caller) = (engine.downgrade(), Some(reply), by);
+        st.by = (by == Caller::Seat).then(|| crate::Admission::new("k", 0));
         let r = st.handle(Command::ConsulateCustomersImport { bot: bot.into(), path: path.into() });
         st.caller = Caller::Internal;
         if st.deferred_reply.take().is_some() {
@@ -102,7 +103,7 @@ impl Town {
         drop(engine);
         let Some(env) = self.w._rt.block_on(queue.recv()) else { return hear.try_recv().expect("an answer") };
         let st = self.w.st("a");
-        assert_eq!(env.caller, by);
+        assert_eq!((env.caller, env.by.is_some()), (by, by == Caller::Seat));
         (st.beside, st.caller) = (env.beside, env.caller);
         let r = st.handle(env.cmd);
         (st.beside, st.caller) = (None, Caller::Internal);
@@ -127,8 +128,11 @@ fn one_vote_lets_the_colleagues_in() {
     let rows = t.st("a").bridge_customers(&b.key, DESK, "").expect("told");
     let ann = rows.iter().find(|r| r.customer == who(ANN)).expect("told of her");
     assert_eq!((ann.context.as_ref(), ann.context_id.as_ref()), (None, None), "the bridge knows them by the id when they write");
+    let write = || Command::ConsulateReply { customer: who(ANN), closes: vec![], text: Some("hello".into()), files: vec![], valid_secs: None };
+    assert_eq!(no(&t.ask("a", Caller::Seat, write())), Why::Malformed("they have not written yet".into()));
     let hello = Event { bot: DESK.into(), customer: who(ANN), context_id: chat_of(ANN), ..b.event(1, 1, 1, "hello?") };
     assert_eq!(b.events(t.st("a"), vec![hello]), Ok(vec![EventResult::Stored]));
+    assert!(matches!(t.ask("a", Caller::Seat, write()), Ok(Told::Proposed { .. })), "now there is a conversation");
 }
 
 /// Every seat shows who is meant: the name the author gave and the id beside it,
@@ -188,9 +192,10 @@ fn a_seat_that_cannot_read_the_list_follows() {
     let names = ["a", "b", "c", "d"];
     let (mut t, _) = Town::working(&names, 2);
     assert_eq!(t.desk_at("a").too_old_for_lists, Vec::<String>::new(), "nobody said what they run");
-    t.w.st("a").note_seat_build(&"b".to_string(), "0.2.3");
-    t.w.st("a").note_seat_build(&"d".to_string(), "0.2.2");
-    assert_eq!(t.desk_at("a").too_old_for_lists, ["d"], "the proposer sees it before the vote");
+    for (seat, build) in [("b", "0.2.4"), ("c", "0.2.3"), ("d", "0.2.2")] {
+        t.w.st("a").note_seat_build(&seat.to_string(), build);
+    }
+    assert_eq!(t.desk_at("a").too_old_for_lists, ["c", "d"], "the proposer sees it before the vote");
     assert!(t.sees("a", Caller::Seat).bots.iter().all(|b| b.bot == DESK || b.too_old_for_lists.is_empty()), "other lists it reads");
 
     t.w.st("d").bots_door.v022 = true;
@@ -312,14 +317,18 @@ fn a_file_that_fits_no_bot_is_refused_before_the_vote() {
     write("forged.json", &serde_json::to_vec(&forged).expect("json"));
     write("large.json", &vec![b' '; 2 * 1024 * 1024 + 1]);
     for (bot, file, why) in [
-        (BOT, "other.json", "list: made for another bot, telegram 1002"),
-        (DESK, "list.json", "list: made for another bot, telegram 1001"),
+        (BOT, "other.json", "list: made for another bot"),
+        (DESK, "list.json", "a teams bot's people are typed, not imported"),
         (BOT, "no.json", "list: line 1: not a customer export"),
         (BOT, "forged.json", "list: digest: does not fit"),
         (BOT, "large.json", "list: at most 2097152 bytes"),
     ] {
         assert_eq!(no(&t.imports(Caller::Window, bot, &at(file))), Why::Malformed(why.into()), "{file}");
     }
+    let people = Export::of_people(ACCOUNT, &[line(ANN, "Ann")], &[1; 32], T0).expect("a list");
+    write("people.json", &serde_json::to_vec(&people).expect("json"));
+    let why = "a teams bot's people are typed, not imported".to_string();
+    assert_eq!(no(&t.imports(Caller::Window, DESK, &at("people.json"))), Why::Malformed(why));
     assert!(t.imports(Caller::Window, BOT, &at("none")).expect_err("no file").to_string().contains("not readable"));
     assert_eq!(no(&t.imports(Caller::Window, "00000000000000ff", &at("list.json"))), Why::Void(VoidReason::UnknownBot));
     assert!(t.sees("a", Caller::Seat).imports.is_empty());

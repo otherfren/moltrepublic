@@ -2713,7 +2713,7 @@ lexicon! {
     bo_add: "Add by address", "Mailkontakte";
     bo_add_body: "Only people who asked for mail. A typing mistake goes to a stranger.", "Nur wer Mails haben will. Ein Tippfehler geht an Fremde.";
     bo_addresses: "Addresses, one per line, at most 64", "Adressen, eine je Zeile, höchstens 64";
-    bo_people: "Add colleagues", "Kollegium aufnehmen";
+    bo_people: "Add colleagues", "Aufnehmen";
     bo_people_body: "Of the bot's own organisation only. The bot can only answer: they write first.", "Nur aus der Organisation des Bots. Der Bot kann nur antworten: Sie schreiben zuerst.";
     bo_people_rows: "User object ID and name, one person per line, at most 1024", "Benutzerobjekt-ID und Name, eine Person je Zeile, höchstens 1024";
     bo_too_old: "Too old to read the list, no vote from: {}", "Zu alt für die Liste, keine Stimme von: {}";

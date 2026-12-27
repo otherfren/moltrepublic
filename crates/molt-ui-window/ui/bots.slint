@@ -110,7 +110,7 @@ component BotCard inherits Rectangle {
             if root.b.mail: Act { form: 9; name: Strings.bo-add; of: root.b.id; }
             if root.b.team: Act { form: 10; name: Strings.bo-people; of: root.b.id; }
             // the bridge takes no mail in yet: nobody could send the code
-            if !root.b.mail: Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
+            if !root.b.mail && !root.b.team: Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
             Act { form: 3; name: Strings.bo-bridge; of: root.b.id; }
             AppButton {
                 label: Strings.cs-more + (Bots.more == root.b.id ? " ▾" : " ▸");
@@ -124,8 +124,12 @@ component BotCard inherits Rectangle {
             Act { form: 2; name: Strings.bo-rename; of: root.b.id; }
             if root.b.phase == 0: Act { form: 4; name: Strings.bo-pause; of: root.b.id; }
             if root.b.phase == 1: Act { form: 5; name: Strings.bo-resume; of: root.b.id; }
-            if !root.b.team: Act { form: 11; name: Strings.bo-import; of: root.b.id; }
             Act { form: 6; name: Strings.bo-end; of: root.b.id; }
+        }
+        if root.b.phase != 2 && Bots.more == root.b.id: HorizontalLayout {
+            alignment: start;
+            if root.b.team: Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
+            if !root.b.team: Act { form: 11; name: Strings.bo-import; of: root.b.id; }
         }
     }
 }

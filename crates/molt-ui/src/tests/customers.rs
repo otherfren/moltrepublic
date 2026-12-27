@@ -99,6 +99,21 @@ pub(super) fn bots(names: &[&str]) -> BotsView {
     BotsView { synced: true, bots: names.iter().enumerate().map(bot).collect(), invites: Vec::new(), imports: Vec::new() }
 }
 
+/// The card of a vote on a list says to which bot, and who.
+#[test]
+fn the_card_of_a_list_names_the_bot_and_the_people() {
+    use molt_core::consulate::bots::ImportSet;
+    use molt_core::consulate::desk::ImportStep;
+    let l = Lexicon::of(0);
+    let list = super::bots::list(ImportStep::Voting, true, &[("ann@example.org", false)]);
+    let set = ImportSet { import: list.import.clone(), bot: BOT.into(), digest: "0f".repeat(32), count: 1 };
+    let mut v = bots(&["Desk"]);
+    v.imports = vec![list];
+    let of = |v: Option<&BotsView>| crate::customers::import_notes(&l, v, &set);
+    assert_eq!(of(Some(&v)), ("To the bot Desk · Telegram · 1\nann@example.org".to_string(), false));
+    assert_eq!(of(None), ("To the bot #00000000\nThe list is not on this seat yet".to_string(), true));
+}
+
 pub(super) fn landed(list: Vec<CustomerItem>, one: Option<CustomerView>) -> Views {
     Views { bots: Some(bots(&["Desk"])), list: Some(list), synced: true, one: one.map(Ok) }
 }

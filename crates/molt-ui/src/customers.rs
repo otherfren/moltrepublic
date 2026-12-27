@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use molt_core::check::{CheckState, Checked};
-use molt_core::consulate::bots::CustomerState;
+use molt_core::consulate::bots::{CustomerState, ImportSet};
 use molt_core::consulate::bridge::DELETED;
 use molt_core::consulate::desk::{Answers, BotsView, CustomerItem, CustomerView, EventContent, EventView, ReplyView};
 use molt_core::consulate::door::Stop;
@@ -404,6 +404,14 @@ pub(crate) fn conversation(l: &Lexicon, v: &CustomerView, mail: bool) -> Vec<Ent
     out
 }
 
+/// To which bot the list of a card goes, and who is on it; whether that warns.
+pub(crate) fn import_notes(l: &Lexicon, v: Option<&BotsView>, i: &ImportSet) -> (String, bool) {
+    let bot = v.iter().flat_map(|v| &v.bots).find(|b| b.bot == i.bot).map_or_else(|| short(&i.bot), |b| crate::bots::whole_name(b));
+    let list = v.iter().flat_map(|v| &v.imports).find(|x| x.import == i.import);
+    let (who, warns) = list.map_or_else(|| (l.bo_im_away.to_string(), true), |x| crate::bots::listed(l, x));
+    (format!("{}\n{who}", fill(l.bo_im_to, &bot)), warns)
+}
+
 /// Writes onto the open cards what their bytes do not say: the people of a
 /// list, and what else goes to a reply's customer.
 pub(crate) async fn dress(w: &WalletHandle, l: &Lexicon, cards: &mut [ProposalRowData], open: &[ProposalView]) {
@@ -418,10 +426,7 @@ pub(crate) async fn dress(w: &WalletHandle, l: &Lexicon, cards: &mut [ProposalRo
                         _ => None,
                     };
                 }
-                let bot = lists.iter().flat_map(|v| &v.bots).find(|b| b.bot == i.bot).map_or_else(|| short(&i.bot), |b| one_line(&b.name));
-                let list = lists.iter().flat_map(|v| &v.imports).find(|v| v.import == i.import);
-                let (who, bad) = list.map_or_else(|| (l.bo_im_away.to_string(), true), |v| crate::bots::listed(l, v));
-                (format!("{}\n{who}", fill(l.bo_im_to, &bot)), bad)
+                import_notes(l, lists.as_ref(), &i)
             }
             Ok(ConsulateOp::Reply(r)) if r.closes.is_empty() => match w.execute(Command::ConsulateCustomer { customer: r.customer }).await {
                 Ok(Reply::ConsulateCustomer(v)) => (others(l, &v, &r.version), false),

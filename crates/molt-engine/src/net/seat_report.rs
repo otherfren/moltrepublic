@@ -47,7 +47,7 @@ pub(crate) fn answers_turn(build: &str) -> bool {
 }
 
 /// The first build that reads a list of people for a `teams` bot.
-const READS_TEAMS_LISTS_SINCE: (u64, u64, u64) = (0, 2, 3);
+const READS_TEAMS_LISTS_SINCE: (u64, u64, u64) = (0, 2, 4);
 
 /// The seats' own reports, as last heard.
 #[derive(Debug, Default)]

@@ -331,7 +331,7 @@ The simulated bridge of the tests: `tests/bots/bridge.rs`; its calls stand toget
   its `people` by name, of a `teams` bot with the user object id beside it. A name is the word of the list's author or of the customer: no proof.
   Names a bridge exported are `withheld` from a seat's key while the check is on; a Teams list is a member's own words. No Telegram chat id is shown.
 - **A context of another organisation** than the bot's makes a `teams` list wrong as a whole; the line is named.
-- **A list for a `teams` bot is read from v0.2.3 on.** An older seat passes it on and does not sign (`content awaited`), so the vote and each part need m
+- **A list for a `teams` bot is read from v0.2.4 on.** An older seat passes it on and does not sign (`content awaited`), so the vote and each part need m
   seats that read it. It follows the blocks and reads such lists after its update. `too_old_for_lists` names the seats that declared an older build.
 - **An import is one vote.** It binds the list by its digest, so its parts hold nothing new: seats draft and sign them by themselves, one missing part at a time,
   and no member is asked or woken for it. The seat that gave the list drafts at once, the others by turns, counted from when the part was due here.
@@ -491,7 +491,7 @@ files; the default stays 64 KiB.
 | `consulate_bot_edit {bot, name?, state?, machine?}` | vote: rename, pause, end, another bridge |
 | `consulate_invite_create {bot, valid_secs?, second_vote?, limits?}` | vote; seven days if nothing is said |
 | `consulate_customers_add {bot, addresses?, people?}` | vote on 1 to 64 mail contacts of an `email` bot, or on 1 to 1,024 people of a `teams` bot's organisation, one `<user object id> <name>` each |
-| `consulate_customers_import {bot, path}` | vote on the list `molt-bridge export` wrote for the same messenger and account, at most 2 MiB |
+| `consulate_customers_import {bot, path}` | vote on the list `molt-bridge export` wrote for the same messenger and account, at most 2 MiB; not for a `teams` bot, which has no way with an API key |
 | `consulate_invite_reveal {invitation}` | the code, once, on the proposer's seat after the vote |
 | `consulate_invite_end {invitation}` | vote |
 | `consulate_customers {bot?, after?, search?}`, `consulate_customer {customer}` | the list, with the number of all messages that wait; one, by their id or that of a message, with notes, messages, replies and delivery |
@@ -550,7 +550,8 @@ and reports; while that is unclear neither side sends.
 ## Limits
 
 - **1,024 customers that have not ended in the whole DAO**, over all bots, and as many on one list. A list beyond the room left is refused before the vote.
-- **The DAO cannot write first to a colleague on a list:** a reply names a message it answers. They write to the bot, and are in without a code.
+- **The DAO cannot write first to a colleague on a list:** the bridge has no Teams chat before they wrote. Until then a reply is refused before the vote.
+  They write to the bot, and are in without a code.
 - **Whoever was a customer once** comes in by no list, only by an invitation.
 
 ## Not here

@@ -115,6 +115,11 @@ fn provider_name(word: &str) -> &str {
     PROVIDERS.iter().find(|p| p.0 == word).map_or(word, |p| p.1)
 }
 
+/// Name, messenger and account: two bots may share a name.
+pub(crate) fn whole_name(b: &BotView) -> String {
+    format!("{} · {} · {}", one_line(&b.name), provider_name(&b.provider), one_line(&b.account))
+}
+
 fn state_word(l: &Lexicon, b: &BotView) -> (String, i32, i32) {
     match b.state {
         BotState::Ended => (l.bc_ended.into(), 0, 2),
