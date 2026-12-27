@@ -4474,18 +4474,17 @@ mod tests {
         sara.join_from_welcome(&welcome).expect("sara joins");
         let at = walter.epoch();
         let exporter_at = walter.exporter_secret().expect("exporter");
-        let (x, _) = walter
-            .restore_member("dora", &MlsMember::new(&key(34), "dora").expect("d").key_package().expect("kp"))
-            .expect("walter re-keys dora");
-        let sara_at = sara.snapshot().expect("snapshot");
-        let (sara, k_s) = (0..64)
-            .find_map(|_| {
-                let mut s = MlsMember::restore(&sara_at).expect("restore");
-                let kp = MlsMember::new(&key(34), "dora").expect("d").key_package().expect("kp");
-                let (k, _) = s.restore_member("dora", &kp).expect("sara re-keys dora");
-                (CommitKey::new(&k) < CommitKey::new(&x)).then_some((s, k))
-            })
-            .expect("a lower digest within 64 tries");
+        // drawn anew together until sara's is the lower one, every other time
+        let (walter_at, sara_at) = (walter.snapshot().expect("snapshot"), sara.snapshot().expect("snapshot"));
+        let draw = |at: &[u8]| {
+            let mut m = MlsMember::restore(at).expect("restore");
+            let kp = MlsMember::new(&key(34), "dora").expect("d").key_package().expect("kp");
+            let (commit, _) = m.restore_member("dora", &kp).expect("re-keys dora");
+            (m, commit)
+        };
+        let ((walter, x), (sara, k_s)) = std::iter::repeat_with(|| (draw(&walter_at), draw(&sara_at)))
+            .find(|(w, s)| CommitKey::new(&s.1) < CommitKey::new(&w.1))
+            .expect("endless");
         assert!(matches!(petra.decrypt(&x), Ok(crate::mls::MlsIncoming::Commit { .. })), "petra on X");
         assert_eq!(walter.epoch(), at + 1);
 
