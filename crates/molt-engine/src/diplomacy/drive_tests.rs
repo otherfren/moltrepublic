@@ -663,7 +663,31 @@ fn a_gap_without_a_relay_starts_the_listening_anew() {
             d.beat();
         }
         let now = d.seats[0].0.dao_heard();
-        assert_eq!((now == since, now.is_none()), (d.now < 1_800_000_004, d.now == 1_800_000_005), "at {}", d.now);
+        assert_eq!((now == since, now.is_none()), (false, deaf), "at {}", d.now);
+    }
+}
+
+/// Time counts while a relay is heard and its stored messages are read.
+#[test]
+fn a_deaf_or_reading_seat_does_not_listen() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    let st = &mut d.seats[0].0;
+    crate::net::delivery_tests::attach_group(st, "ws://127.0.0.1:9", false);
+    st.dao.sent = None;
+    let up = molt_net::group_runtime::GroupHealth { subscribed: true, ..Default::default() };
+    for (health, hears) in [
+        (up.clone(), true),
+        (molt_net::group_runtime::GroupHealth { deaf: Some("gone".to_string()), ..up.clone() }, false),
+        (molt_net::group_runtime::GroupHealth { catching_up: true, ..up.clone() }, false),
+        (molt_net::group_runtime::GroupHealth { replaying: true, ..up.clone() }, false),
+        (molt_net::group_runtime::GroupHealth::default(), false),
+        (up.clone(), true),
+    ] {
+        st.group_net.as_mut().expect("group").health = tokio::sync::watch::channel(health.clone()).1;
+        st.dao_tick();
+        assert_eq!(st.dao_heard().is_some(), hears, "{health:?}");
     }
 }
 

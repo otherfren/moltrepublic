@@ -57,8 +57,6 @@ pub(crate) struct DaoRt {
     heard: Heard,
     /// The last beat with a relay.
     heard_at: u64,
-    /// None was on the last beat.
-    cut: bool,
     /// This chain's height, and when each peer first claimed more than that.
     claimed: (u64, BTreeMap<String, u64>),
     level: Level,
@@ -694,15 +692,13 @@ impl State {
     /// The DAO key's beat.
     pub(crate) fn dao_tick(&mut self) {
         let now = self.dao_running();
-        let hears = self.dao_hears();
-        let cut = std::mem::replace(&mut self.dao.cut, !hears);
-        if hears {
+        if self.dao_hears() && !self.dao_reads_stored() {
             if self.dao.heard.since.is_some() {
                 self.dao.heard.secs += now.saturating_sub(self.dao.heard_at);
             }
             self.dao.heard.since.get_or_insert(now);
             self.dao.heard_at = now;
-        } else if cut {
+        } else {
             self.dao.heard.since = None;
         }
         self.dao_level(now);
@@ -1037,7 +1033,18 @@ impl State {
         if self.dao.sent.is_some() {
             return !self.dao.deaf;
         }
-        self.group_net.as_ref().is_some_and(|g| g.health.borrow().subscribed)
+        self.group_net.as_ref().is_some_and(|g| {
+            let h = g.health.borrow();
+            h.subscribed && h.deaf.is_none()
+        })
+    }
+
+    /// Stored messages are still coming in: what the peers told is not read.
+    fn dao_reads_stored(&self) -> bool {
+        self.group_net.as_ref().is_some_and(|g| {
+            let h = g.health.borrow();
+            h.catching_up || h.replaying
+        })
     }
 
     fn dao_room(&self) -> bool {

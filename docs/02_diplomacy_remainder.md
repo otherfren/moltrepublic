@@ -18,8 +18,10 @@
   after its close: 303 s until the step; with its clock moved ahead once
   after the reopen still over 200 s in one of two runs, cause unproven; with
   the clock moved every 20 s all runs pass. The time on a relay is counted
-  over cuts (`Heard`), the last minute of it in one piece; a seat that is
-  never connected for a minute still waits.
+  over cuts (`Heard`), the last minute of it in one piece; time in which
+  stored messages are still being read does not count. A seat that is never
+  connected for a minute still waits, and so does one whose relay never
+  finishes its replay.
 - **Telling partners of a pause or a switch-off.** Decided 2026-12-27: yes; being built.
   Medium use, small to medium effort.
   - Today a partner sees only an unconfirmed message. Paused, a DAO stores and
