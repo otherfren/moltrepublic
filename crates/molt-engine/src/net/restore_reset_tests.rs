@@ -1086,3 +1086,27 @@ fn a_nested_delivery_keeps_the_outer_frame_out() {
     assert!(walter.delivery.accepted_dirty, "petra's frame is still to be stored");
     walter.delivery.landing.pop();
 }
+
+/// An event made before another is logged before it, also when its record
+/// drains a re-key that applies held frames.
+#[test]
+fn a_rekey_drained_by_a_record_keeps_the_log_in_order() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    dora_after(&mut walter, 42, 43, line(43));
+    assert!(lines(&walter).is_empty(), "held behind a gap");
+    let (mut walter_mls, _petra_mls, dora2) = mls_group();
+    walter_mls.restore_member("dora", &dora2).expect("the re-key");
+    let _mls = super::delivery_tests::attach_dead_group_of(&mut walter, walter_mls);
+    walter.presence.clock_override = Some(T + 1_000);
+    let me = walter.member();
+    let env = walter.make_env(me, line(1));
+    let seq = env.seq;
+    walter.record(env);
+    assert_eq!(lines(&walter).len(), 2, "both lines are here");
+    assert!(handle.flush_blocking() && !handle.failed());
+    let log = rt.block_on(handle.read_log_from(seq)).expect("read");
+    assert_eq!(log.len(), usize::try_from(walter.next_seq - seq).expect("small"), "all of them");
+}

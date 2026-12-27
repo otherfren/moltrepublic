@@ -149,21 +149,20 @@ impl State {
         if let Some(net) = &self.net {
             net.publish(&env);
         }
-        // delivery guarantee §4.6: the debounced live ratchet persist rides
-        // RECORD (traffic-coupled), because the presence tick is a 30 s beat
-        // — a hard kill between ticks would otherwise regress the ratchet by
-        // a whole burst. Early-outs on the debounce; cheap in the hot path.
-        // Not inside a delivery: that frame is consumed but not logged yet,
-        // the 1 s delivery tick takes it.
-        if mls.is_none() && self.delivery.landing.is_empty() {
-            self.persist_mls_if_due(self.presence_now());
-        }
+        let plain = mls.is_none();
         let windows = if mls.is_some() { self.windows_with_ratchet() } else { None };
         let paired = windows.is_some();
         let Some(active) = &self.active else {
             return false;
         };
         let seq = env.seq;
+        #[cfg(test)]
+        {
+            // every seq taken reaches the writer, in order
+            let expected = self.delivery.logged.unwrap_or(seq);
+            assert_eq!(seq, expected, "the log misses a seq: {:?}", env.body);
+            self.delivery.logged = Some(seq + 1);
+        }
         let wake_real = self.net.as_ref().is_some_and(|n| n.is_real());
         // keep a copy to wake the real mesh with after the append consumes `env`
         let wake_env = wake_real.then(|| env.clone());
@@ -192,6 +191,16 @@ impl State {
         let failed = active.handle.failed();
         if paired && durable {
             self.windows_queued();
+        }
+        // delivery guarantee §4.6: the debounced live ratchet persist rides
+        // RECORD (traffic-coupled), because the presence tick is a 30 s beat
+        // — a hard kill between ticks would otherwise regress the ratchet by
+        // a whole burst. Early-outs on the debounce; cheap in the hot path.
+        // Not inside a delivery: that frame is consumed but not logged yet,
+        // the 1 s delivery tick takes it.
+        // After the append: the persist may drain a re-key, which records.
+        if plain && self.delivery.landing.is_empty() {
+            self.persist_mls_if_due(self.presence_now());
         }
         if failed {
             self.session.notice = "storage-failed".to_string();
@@ -1087,6 +1096,10 @@ impl State {
         self.delivery.accepted_saved_at = 0;
         self.delivery.mls_persisted_at = 0;
         self.delivery.ack_due.clear();
+        #[cfg(test)]
+        {
+            self.delivery.logged = None;
+        }
         self.delivery.last_own_ackable = 0;
         self.delivery.own_chain_seq = 0;
         self.delivery.own_marks.clear();

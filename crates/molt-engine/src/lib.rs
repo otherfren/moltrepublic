@@ -1250,6 +1250,9 @@ pub(crate) struct DeliveryState {
     /// `prev_seq`. Derived in `apply` (live records and the open replay),
     /// runtime-only, workspace scope.
     pub(crate) last_own_ackable: u64,
+    /// The seq the writer must be given next.
+    #[cfg(test)]
+    pub(crate) logged: Option<u64>,
     /// Own MLS generation marks read at open (§16), handed to the group
     /// that is armed first; workspace scope.
     pub(crate) own_marks: std::collections::BTreeMap<u64, u32>,

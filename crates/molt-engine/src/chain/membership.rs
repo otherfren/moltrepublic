@@ -1907,13 +1907,7 @@ impl State {
         // publishes it a few times now, the outbox re-offers it from here
         // for every laggard the guarantee later finds — at the same stamp,
         // so the resend keys like the original (`detached_reattach.md` §7)
-        let commit_env = self.make_env(
-            self.member(),
-            WorkspaceEvent::MlsCommit {
-                commit: hex::encode(&rekey.commit),
-                stamp: rekey.stamp,
-            },
-        );
+        let commit = WorkspaceEvent::MlsCommit { commit: hex::encode(&rekey.commit), stamp: rekey.stamp };
         let parked = self.drop_seam.parks_rekey();
         if parked {
             if let Some(group) = self.group_net.take() {
@@ -1929,7 +1923,7 @@ impl State {
         // re-sends the Welcome (§11, gap 1)
         #[cfg(test)]
         self.at_rekey(2, &rekey.commit);
-        match self.record_own_rekey(commit_env, &mls, &digest) {
+        match self.record_own_rekey(commit, &mls, &digest) {
             // lost before it was logged: the marker keeps the request
             None => return true,
             Some(false) => tracing::warn!(%member, "rekey_persist=unconfirmed"),

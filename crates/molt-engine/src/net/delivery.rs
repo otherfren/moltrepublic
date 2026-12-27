@@ -697,7 +697,7 @@ impl State {
     /// epoch by the state to be written: nothing is logged.
     pub(crate) fn record_own_rekey(
         &mut self,
-        env: EventEnvelope,
+        commit: WorkspaceEvent,
         mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
         digest: &[u8; 32],
     ) -> Option<bool> {
@@ -707,6 +707,8 @@ impl State {
             return None;
         }
         let owed = self.recovery.rekey_welcomes.clone();
+        // made last: the drain above may record, and a lost commit takes no seq
+        let env = self.make_env(self.member(), commit);
         Some(self.record_with_ratchet(env, snap, Some(owed)))
     }
 
