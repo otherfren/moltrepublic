@@ -46,6 +46,9 @@ pub(crate) fn answers_turn(build: &str) -> bool {
     build_at_least(build, ANSWERS_TURN_SINCE)
 }
 
+/// The first build that reads a list of people for a `teams` bot.
+const READS_TEAMS_LISTS_SINCE: (u64, u64, u64) = (0, 2, 3);
+
 /// The seats' own reports, as last heard.
 #[derive(Debug, Default)]
 pub(crate) struct SeatReports {
@@ -83,6 +86,12 @@ impl State {
     /// Whether `member` declared a build that answers a turn ask (D1).
     pub(crate) fn seat_answers_turn(&self, member: &str) -> bool {
         self.seat_reports.builds.get(member).is_some_and(|b| answers_turn(b))
+    }
+
+    /// Whether `member` declared a build that reads a list of people for a
+    /// `teams` bot; `None`: it declared nothing yet.
+    pub(crate) fn seat_reads_teams_lists(&self, member: &str) -> Option<bool> {
+        self.seat_reports.builds.get(member).map(|b| build_at_least(b, READS_TEAMS_LISTS_SINCE))
     }
 
     /// The seats on a build that keeps a hole from reading as accepted:

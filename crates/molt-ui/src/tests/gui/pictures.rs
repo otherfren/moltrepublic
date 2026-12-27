@@ -399,6 +399,26 @@ fn mail_contacts() {
     });
 }
 
+/// The first bot is of Teams, and a list of colleagues is put to the vote.
+fn colleagues() {
+    use molt_core::consulate::desk::{ImportPerson, ImportStep, ImportView};
+    crate::actions::bots::with(|st| {
+        let b = st.bots.as_mut().expect("bots");
+        (b.bots[0].provider, b.bots[0].too_old_for_lists) = ("teams".into(), vec!["bea".into()]);
+        b.invites.clear();
+        let one = |n: u8, name: &str| ImportPerson {
+            customer: format!("{n:064x}"),
+            id: Some(format!("0c0c0c0c-0000-4000-8000-{n:012x}")),
+            name: name.into(),
+            username: None,
+            known: false,
+            state: None,
+        };
+        let people = vec![one(10, "Ann Example"), one(11, "Bea Example")];
+        b.imports = vec![ImportView { people, ..super::super::bots::list(ImportStep::Voting, true, &[]) }];
+    });
+}
+
 fn bots_dialog(f: Frame, form: i32) -> Drawn {
     let drawn = bots_view(f);
     drawn.0.global::<crate::Bots>().invoke_open_form(form, if form == 1 { "" } else { cu::BOT }.into());
@@ -818,6 +838,23 @@ fn scenes() -> Vec<Scene> {
             settle();
             drawn
         }),
+        ("bots-people", |f| {
+            let drawn = bots_view(f);
+            colleagues();
+            crate::actions::bots::render(&drawn.0);
+            settle();
+            drawn
+        }),
+        ("bots-dialog-people", |f| {
+            let drawn = bots_view(f);
+            colleagues();
+            let g = drawn.0.global::<crate::Bots>();
+            g.invoke_open_form(10, cu::BOT.into());
+            g.set_form_addresses("0c0c0c0c-0000-4000-8000-00000000000a Ann Example".into());
+            settle();
+            drawn
+        }),
+        ("bots-dialog-import", |f| bots_dialog(f, 11)),
         ("bots-files-small", |f| bots_with(f, 65_536)),
         ("bots-dialog-new", |f| bots_dialog(f, 1)),
         ("bots-dialog-invite", |f| bots_dialog(f, 7)),

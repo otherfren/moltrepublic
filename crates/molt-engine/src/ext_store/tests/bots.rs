@@ -376,6 +376,7 @@ mod files;
 mod mail;
 mod member_files;
 mod order;
+mod people;
 
 /// Later than most tests, and as late as a seat signs.
 const NEVER: u64 = T0 + 30 * DAY;

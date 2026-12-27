@@ -3,7 +3,7 @@
 //! The members' side of the bots' book: a hold, a reply put to the vote, a
 //! list to take over, and the cards that follow what became of an event.
 
-use molt_core::consulate::bots::{BotSet, Closes, ImportSet, Imported, Reply as ReplyVote};
+use molt_core::consulate::bots::{BotSet, Closes, CustomerState, ImportSet, Imported, Reply as ReplyVote, CUSTOMERS_MAX};
 use molt_core::consulate::bridge::{context_id, customer_id};
 use molt_core::consulate::export::{Export, Exported};
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal};
@@ -215,9 +215,20 @@ impl State {
         self.propose_consulate(op)
     }
 
-    /// Puts mail contacts to the vote. Their addresses go to the members alone,
-    /// the chain gets the digest.
-    pub(crate) fn bots_add_contacts(&mut self, b: &BotSet, import: String, list: &Export) -> Result<Reply, MoltError> {
+    /// Which of `contexts` the DAO has already, ended ones too.
+    pub(crate) fn bots_known(&self, b: &BotSet, contexts: &[Option<String>]) -> Result<Vec<usize>, MoltError> {
+        let o = self.bots_open().ok_or(refused(ConsulateRefusal::StoreBehind))?;
+        let secret = self.bots_secret(o, &b.bot).ok_or(refused(ConsulateRefusal::ContentAwaited))?;
+        let known = |c: &String| {
+            let id = customer_id(&b.bot, &context_id(&secret, &b.provider, &b.account, c));
+            consulate::bots::customer_of(&self.chain.consulate.group, &id).is_some()
+        };
+        Ok(contexts.iter().enumerate().filter(|(_, c)| c.as_ref().is_some_and(known)).map(|(n, _)| n).collect())
+    }
+
+    /// Puts a list of customers to the vote. What it says goes to the members
+    /// alone, the chain gets the digest.
+    pub(crate) fn bots_put_up_list(&mut self, b: &BotSet, import: String, list: &Export) -> Result<Reply, MoltError> {
         self.desk()?;
         self.open_cap_gate()?;
         let count = u32::try_from(list.customers.len()).unwrap_or(u32::MAX);
@@ -236,13 +247,17 @@ impl State {
         if let Some(why) = self.bots_import_blocker(o, &f, &b.bot, &customers) {
             return Err(refused(why));
         }
+        // the chain would leave the last ones out without a word
+        let there = f.g.customers.values().filter(|(_, c)| c.state != CustomerState::Ended).count();
+        if there + customers.len() > CUSTOMERS_MAX {
+            return Err(refused(ConsulateRefusal::Void(consulate::VoidReason::TooManyCustomers)));
+        }
         self.bots_keep_list(&b.bot, list)?;
         self.propose_consulate(&op)
     }
 
     /// Gives the members the list `file` a bridge exported, so that they can
     /// compare the votes on it. Its digest.
-    // a command for a bridge's file is still to come (`docs/01_consulate_remainder.md`)
     #[cfg(test)]
     pub(crate) fn bots_put_list(&mut self, bot: &str, file: &[u8]) -> Result<String, MoltError> {
         let list = Export::read(file).map_err(|why| refused(ConsulateRefusal::Malformed(why)))?;

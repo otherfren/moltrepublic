@@ -84,6 +84,7 @@ impl State {
             name: b.name.clone(),
             state: b.state,
             machine: b.machine.clone(),
+            too_old_for_lists: self.too_old_for_lists(&b.provider),
             last_contact: self.bots_last_contact(b, &brought, f.now),
         });
         let open = f.g.invites.values().filter_map(|i| if let Fate::Open(i) = &i.fate { Some(i) } else { None });

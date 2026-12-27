@@ -2,7 +2,7 @@
 
 **Status: CURRENT SPECIFICATION, built 2026-12-27 for v0.2.2, marked work in progress like the
 [Consulate](consulate.md) it belongs to.** What is not built is in
-[the remainder](../../docs/01_consulate_remainder.md), so also the member's side of a [migration](#migration-of-a-bot-that-runs-with-an-api-key).
+[the remainder](../../docs/01_consulate_remainder.md).
 It replaces sections 3 and 4 of [the integration plan](bridge_integration_plan.md).
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an
@@ -35,7 +35,7 @@ vote with `consulate`. The list names what holds it back (`StatusView.consulate_
 | `bot_set` | bot (16 hex), rev, provider, account, context commitment, name, state `on`, `paused`, `ended`, machine: key id and public key, or none | Provider, account (Telegram: the numeric bot id) and commitment never change. One machine per bot. The record keeps every machine key it had, at most 32 with the present one, and the group when each was replaced. Another machine needs another API key. `ended` is final. A key with open requests or queue entries of its own cannot be named; a named one serves only the bridge calls |
 | `invite_set`, `invite_end` | invite (16 hex), bot, SHA-256 of a 256-bit code, until, second vote yes or no, limits | One use per invitation id. A code hash still known is void in another |
 | `customer_set` | customer, bot, rev, gen, state `active`, `blocked`, `ended`, limits, invite that let them in last | Rules below. Every set ends the holds of older revs. Leaving `active` ends the generation |
-| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration to a new bot and for mail contacts; 1,024 customers are 16 blocks, but one vote: seats sign the parts by themselves. A part naming anybody the DAO knows, of whatever bot, is void |
+| `import_set`, `import_admit` | import, bot, digest and count of a list; then import, bot, part and its 64 entries with state `active` or `blocked` | For migration to a new bot, for mail contacts and for colleagues; 1,024 customers are 16 blocks, but one vote: seats sign the parts by themselves. A part naming anybody the DAO knows, of whatever bot, is void |
 | `reply` | customer, gen, version, `closes` (0 to 32 events, each with its content digest), until (at most 30 days), `after` (deliveries it knows of) | Void if the generation is over or an event has its end, as far as the chain still knows it: the newest closings. A generation not begun is "not now", not "never". For a conflicting event the first valid reply decides which content counts |
 
 - **Context id** = `HMAC-SHA-256(context secret, provider ‖ account ‖ chat id)`, length-prefixed. The secret is 32 random
@@ -246,7 +246,7 @@ All on the engine's `State`; `key` is an API key whose secret was checked, signe
 | `GET /v1/bridge/actions`, `/{id}` | `bridge_actions(key, bot, after)`, `bridge_action(key, id)` |
 | `POST /v1/bridge/receipts` | `bridge_report(key, report)` |
 
-An import by a list of mail addresses begins with `consulate_customers_add`; one by a bridge's exported file has no command yet.
+An import by a list a member typed begins with `consulate_customers_add`, one by a bridge's exported file with `consulate_customers_import`.
 The simulated bridge of the tests: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
 
 - **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
@@ -327,7 +327,12 @@ The simulated bridge of the tests: `tests/bots/bridge.rs`; its calls stand toget
 - **A list is read once** and what came of it kept while its pieces are the same, also that it is none. For the customers' addresses only lists of `email` bots
   are read. One seat has room for 4 MiB and 1,024 lists for one bot at its own door, and twice that at the others; a list an import or an open card names does
   not count and always has room (the general bounds of the store stay). One refused for want of room is asked for again once it is named; until it is here the seat does not sign (`content awaited`).
-- **The card says who comes in blocked** and whom the DAO knows already: beside each address of a mail list, as two numbers for another messenger's.
+- **The card says who comes in**, how many and to which bot, who of them blocked and whom the DAO knows already. A mail list shows its addresses, any other
+  its `people` by name, of a `teams` bot with the user object id beside it. A name is the word of the list's author or of the customer: no proof.
+  Names a bridge exported are `withheld` from a seat's key while the check is on; a Teams list is a member's own words. No Telegram chat id is shown.
+- **A context of another organisation** than the bot's makes a `teams` list wrong as a whole; the line is named.
+- **A list for a `teams` bot is read from v0.2.3 on.** An older seat passes it on and does not sign (`content awaited`), so the vote and each part need m
+  seats that read it. It follows the blocks and reads such lists after its update. `too_old_for_lists` names the seats that declared an older build.
 - **An import is one vote.** It binds the list by its digest, so its parts hold nothing new: seats draft and sign them by themselves, one missing part at a time,
   and no member is asked or woken for it. The seat that gave the list drafts at once, the others by turns, counted from when the part was due here.
   Of two cards on the same part every seat signs the one with the lowest number. A part voted down is not drafted again.
@@ -481,11 +486,12 @@ files; the default stays 64 KiB.
 
 | Command | |
 |---|---|
-| `consulate_bots` | the bots, whether this seat holds the secret, the open invitations, the lists put to the vote or being taken in, of an email bot with every address |
+| `consulate_bots` | the bots, whether this seat holds the secret, the open invitations, the lists put to the vote or being taken in with everybody on them |
 | `consulate_bot_create {provider, account, name, machine?}` | vote; draws the context secret and gives it to the members with the card |
 | `consulate_bot_edit {bot, name?, state?, machine?}` | vote: rename, pause, end, another bridge |
 | `consulate_invite_create {bot, valid_secs?, second_vote?, limits?}` | vote; seven days if nothing is said |
-| `consulate_customers_add {bot, addresses}` | vote on 1 to 64 mail contacts of an `email` bot |
+| `consulate_customers_add {bot, addresses?, people?}` | vote on 1 to 64 mail contacts of an `email` bot, or on 1 to 1,024 people of a `teams` bot's organisation, one `<user object id> <name>` each |
+| `consulate_customers_import {bot, path}` | vote on the list `molt-bridge export` wrote for the same messenger and account, at most 2 MiB |
 | `consulate_invite_reveal {invitation}` | the code, once, on the proposer's seat after the vote |
 | `consulate_invite_end {invitation}` | vote |
 | `consulate_customers {bot?, after?, search?}`, `consulate_customer {customer}` | the list, with the number of all messages that wait; one, by their id or that of a message, with notes, messages, replies and delivery |
@@ -525,13 +531,12 @@ files; the default stays 64 KiB.
 
 ## Migration of a bot that runs with an API key
 
-Not possible yet: no member command puts the exported list to the vote (step 3). The bridge's side of steps 1, 2, 4 and 5 is
-in MoltBridge, the import itself in the engine.
+The bridge's side of steps 1, 2, 4 and 5 is in MoltBridge. The whole way has not run against real nodes yet.
 
 1. Back up the bridge. `molt-bridge switch --check` says whether build, store and DAO are ready; nothing is voted on before.
 2. `molt-bridge export` writes context, name and state of the customers, no texts or codes. From then on it admits nobody new; open
    invitations expire or are replaced.
-3. Members see the list as a withheld-until-checked store record; the votes bind its digest and set bot and machine. The old way goes on.
+3. Members create the bot with the machine, then `consulate_customers_import` puts the list to the vote, which binds its digest. The old way goes on.
 4. `molt-bridge switch`: sends nothing new to the old key but keeps what customers write, within the present limits and shown in `status`. Open
    requests of the old key end; an uncertain part stops the switch.
 5. It compares its customers with the DAO's. A difference stops it. Whoever was blocked since the export stays blocked at the
@@ -541,6 +546,12 @@ in MoltBridge, the import itself in the engine.
 
 Before step 6 going back means the old mode with the store as it is. After it, the backup only together with a comparison of offset, events
 and reports; while that is unclear neither side sends.
+
+## Limits
+
+- **1,024 customers that have not ended in the whole DAO**, over all bots, and as many on one list. A list beyond the room left is refused before the vote.
+- **The DAO cannot write first to a colleague on a list:** a reply names a message it answers. They write to the bot, and are in without a code.
+- **Whoever was a customer once** comes in by no list, only by an invitation.
 
 ## Not here
 

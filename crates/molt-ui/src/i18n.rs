@@ -2666,7 +2666,7 @@ lexicon! {
     bo_t_customer: "Change customer {}", "Kunden {} ändern";
     bo_t_block: "Block customer {}", "Kunden {} sperren";
     bo_t_leave: "End customer {}", "Kunden {} beenden";
-    bo_t_import: "Take over {} customers", "{} Kunden übernehmen";
+    bo_t_import: "Let in {} customers", "{} Kunden aufnehmen";
     bo_t_reply: "Reply to customer {}", "Antwort an Kunden {}";
     bo_n_machine: "Bridge: {}", "Bridge: {}";
     bo_n_until: "Valid until {}", "Gültig bis {}";
@@ -2713,7 +2713,16 @@ lexicon! {
     bo_add: "Add by address", "Mailkontakte";
     bo_add_body: "Only people who asked for mail. A typing mistake goes to a stranger.", "Nur wer Mails haben will. Ein Tippfehler geht an Fremde.";
     bo_addresses: "Addresses, one per line, at most 64", "Adressen, eine je Zeile, höchstens 64";
-    bo_lists: "Lists of addresses", "Adresslisten";
+    bo_people: "Add colleagues", "Kollegium aufnehmen";
+    bo_people_body: "Of the bot's own organisation only. The bot can only answer: they write first.", "Nur aus der Organisation des Bots. Der Bot kann nur antworten: Sie schreiben zuerst.";
+    bo_people_rows: "User object ID and name, one person per line, at most 1024", "Benutzerobjekt-ID und Name, eine Person je Zeile, höchstens 1024";
+    bo_too_old: "Too old to read the list, no vote from: {}", "Zu alt für die Liste, keine Stimme von: {}";
+    bo_import: "Take over customers", "Kunden übernehmen";
+    bo_import_body: "From the file that molt-bridge export wrote for the same account.", "Aus der Datei, die molt-bridge export für dasselbe Konto geschrieben hat.";
+    bo_import_path: "File on this machine", "Datei auf diesem Rechner";
+    bo_lists: "Lists of customers", "Kundenlisten";
+    bo_im_to: "To the bot {}", "Zum Bot {}";
+    bo_im_names: "The names are the list's own, no proof", "Die Namen stammen aus der Liste, kein Nachweis";
     bo_im_voting: "vote open", "Abstimmung offen";
     bo_im_open: "being let in", "werden aufgenommen";
     bo_im_stuck: "nobody more can come in, propose a new list without the known ones", "niemand kommt mehr hinzu, neue Liste ohne die bekannten vorschlagen";

@@ -57,6 +57,10 @@ pub struct BotView {
     /// When its present bridge was last heard of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_contact: Option<LastContact>,
+    /// The seats that said they run a build which cannot read a list for this
+    /// bot: they do not sign one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub too_old_for_lists: Vec<MemberId>,
 }
 
 /// An open invitation.
@@ -92,6 +96,33 @@ impl fmt::Debug for ImportAddress {
     /// Without the address.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImportAddress").field("known", &self.known).finish_non_exhaustive()
+    }
+}
+
+/// Somebody of a list for another messenger than `email`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPerson {
+    /// The customer they become.
+    pub customer: String,
+    /// Their user object id, of a `teams` bot; no other chat id is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// What the list's author calls them: no proof.
+    pub name: String,
+    /// The same, without `@`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The DAO has this customer already, ended ones included.
+    pub known: bool,
+    /// The state they come in with, unless it is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ImportState>,
+}
+
+impl fmt::Debug for ImportPerson {
+    /// Without id and names.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportPerson").field("customer", &self.customer).field("known", &self.known).finish_non_exhaustive()
     }
 }
 
@@ -138,6 +169,13 @@ pub struct ImportView {
     /// All of its addresses; none for another messenger than `email`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<ImportAddress>,
+    /// All of its people, by their names; none of an `email` bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<ImportPerson>,
+    /// The people are left out: a bridge's file has the names customers gave
+    /// themselves, and nothing checks those.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
 }
 
 /// The bots and the open invitations.

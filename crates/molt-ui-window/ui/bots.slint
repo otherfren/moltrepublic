@@ -108,6 +108,7 @@ component BotCard inherits Rectangle {
             alignment: start;
             spacing: 8px;
             if root.b.mail: Act { form: 9; name: Strings.bo-add; of: root.b.id; }
+            if root.b.team: Act { form: 10; name: Strings.bo-people; of: root.b.id; }
             // the bridge takes no mail in yet: nobody could send the code
             if !root.b.mail: Act { form: 7; name: Strings.bo-invite; of: root.b.id; }
             Act { form: 3; name: Strings.bo-bridge; of: root.b.id; }
@@ -123,6 +124,7 @@ component BotCard inherits Rectangle {
             Act { form: 2; name: Strings.bo-rename; of: root.b.id; }
             if root.b.phase == 0: Act { form: 4; name: Strings.bo-pause; of: root.b.id; }
             if root.b.phase == 1: Act { form: 5; name: Strings.bo-resume; of: root.b.id; }
+            if !root.b.team: Act { form: 11; name: Strings.bo-import; of: root.b.id; }
             Act { form: 6; name: Strings.bo-end; of: root.b.id; }
         }
     }
@@ -194,7 +196,7 @@ export component BotDialogs inherits Rectangle {
     callback copy(string);
     if Bots.form != 0: form := ConfirmModal {
         dialog-width: 520px;
-        child-focus: Bots.form == 1 || Bots.form == 2 || Bots.form == 9;
+        child-focus: Bots.form == 1 || Bots.form == 2 || Bots.form >= 9;
         title: Bots.form-title;
         body: Bots.form-about;
         confirm-label: Strings.cm-propose;
@@ -204,7 +206,8 @@ export component BotDialogs inherits Rectangle {
             && (!self.teams || Bots.form-tenant != "")
             && (Bots.form > 2 || Bots.form-name != "")
             && (Bots.form != 1 || Bots.form-account != "")
-            && (Bots.form != 9 || Bots.form-addresses != "")
+            && ((Bots.form != 9 && Bots.form != 10) || Bots.form-addresses != "")
+            && (Bots.form != 11 || Bots.form-path != "")
             && (!self.bridged || (Bots.form-pk != "" && Bots.form-keys.length > 0));
         dismissed => { Bots.close-form(); }
         confirmed => { Bots.confirm-form(); }
@@ -249,8 +252,14 @@ export component BotDialogs inherits Rectangle {
             if Bots.form-keys.length == 0: VaultNote { text: Strings.bo-no-key; preferred-width: 0px; }
         }
         if form.bridged: Field { label: Strings.bo-pk; hint: "molt-bridge identity"; value <=> Bots.form-pk; }
-        if Bots.form == 9: Labeled {
-            label: Strings.bo-addresses;
+        if Bots.form-warning != "": Line { text: Bots.form-warning; color: Theme.warn; }
+        if Bots.form == 11: Field { label: Strings.bo-import-path; hint: "/home/me/customers.json"; first: true; value <=> Bots.form-path; }
+        if Bots.form == 11: HorizontalLayout {
+            alignment: start;
+            AppButton { label: Strings.ol-pick; clicked => { Bots.pick-list(); } }
+        }
+        if Bots.form == 9 || Bots.form == 10: Labeled {
+            label: Bots.form == 9 ? Strings.bo-addresses : Strings.bo-people-rows;
             AppArea {
                 height: 160px;
                 preferred-width: 0px;

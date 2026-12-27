@@ -2923,7 +2923,16 @@ export global Strings {
     in property <string> bo-add;
     in property <string> bo-add-body;
     in property <string> bo-addresses;
+    in property <string> bo-people;
+    in property <string> bo-people-body;
+    in property <string> bo-people-rows;
+    in property <string> bo-too-old;
+    in property <string> bo-import;
+    in property <string> bo-import-body;
+    in property <string> bo-import-path;
     in property <string> bo-lists;
+    in property <string> bo-im-to;
+    in property <string> bo-im-names;
     in property <string> bo-im-voting;
     in property <string> bo-im-open;
     in property <string> bo-im-stuck;
@@ -3635,6 +3644,7 @@ export struct BotRow {
     invites: [BotInvite],
     imports: [BotImport],
     mail: bool, // customers come by their address
+    team: bool, // customers are people of an organisation
 }
 
 export global Bots {
@@ -3648,6 +3658,7 @@ export global Bots {
     // ---- the open dialog ----
     // 0 none · 1 new · 2 rename · 3 bridge · 4 pause · 5 resume · 6 end
     // 7 invite · 8 end an invitation · 9 add by address
+    // 10 add people · 11 take over a bridge's customers
     in-out property <int> form;
     in-out property <string> form-title;
     in-out property <string> form-about;
@@ -3659,7 +3670,9 @@ export global Bots {
     in-out property <[string]> form-keys;
     in-out property <int> form-key;
     in-out property <string> form-pk;
-    in-out property <string> form-addresses;
+    in-out property <string> form-addresses; // or the people
+    in-out property <string> form-path;
+    in-out property <string> form-warning;
     in-out property <string> form-days;
     in-out property <bool> form-second;
     in-out property <string> form-open;
@@ -3682,6 +3695,7 @@ export global Bots {
     callback close-code();
     callback new-key();
     callback raise(string); // the key whose limit is too low
+    callback pick-list();
 }
 
 export struct ConsulateRow {

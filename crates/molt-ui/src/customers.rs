@@ -404,7 +404,7 @@ pub(crate) fn conversation(l: &Lexicon, v: &CustomerView, mail: bool) -> Vec<Ent
     out
 }
 
-/// Writes onto the open cards what their bytes do not say: the addresses of a
+/// Writes onto the open cards what their bytes do not say: the people of a
 /// list, and what else goes to a reply's customer.
 pub(crate) async fn dress(w: &WalletHandle, l: &Lexicon, cards: &mut [ProposalRowData], open: &[ProposalView]) {
     let mut lists = None;
@@ -414,12 +414,14 @@ pub(crate) async fn dress(w: &WalletHandle, l: &Lexicon, cards: &mut [ProposalRo
             Ok(ConsulateOp::ImportSet(i)) => {
                 if lists.is_none() {
                     lists = match w.execute(Command::ConsulateBots).await {
-                        Ok(Reply::ConsulateBots(v)) => Some(v.imports),
+                        Ok(Reply::ConsulateBots(v)) => Some(*v),
                         _ => None,
                     };
                 }
-                let list = lists.iter().flatten().find(|v| v.import == i.import);
-                list.map_or_else(|| (l.bo_im_away.to_string(), true), |v| crate::bots::addresses(l, v))
+                let bot = lists.iter().flat_map(|v| &v.bots).find(|b| b.bot == i.bot).map_or_else(|| short(&i.bot), |b| one_line(&b.name));
+                let list = lists.iter().flat_map(|v| &v.imports).find(|v| v.import == i.import);
+                let (who, bad) = list.map_or_else(|| (l.bo_im_away.to_string(), true), |v| crate::bots::listed(l, v));
+                (format!("{}\n{who}", fill(l.bo_im_to, &bot)), bad)
             }
             Ok(ConsulateOp::Reply(r)) if r.closes.is_empty() => match w.execute(Command::ConsulateCustomer { customer: r.customer }).await {
                 Ok(Reply::ConsulateCustomer(v)) => (others(l, &v, &r.version), false),

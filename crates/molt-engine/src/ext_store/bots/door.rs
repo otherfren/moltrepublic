@@ -40,6 +40,9 @@ pub(crate) struct Door {
     pub(super) imports: BTreeMap<String, super::lists::Seen>,
     /// When each bridge called here last, by its API key.
     called: BTreeMap<String, u64>,
+    /// This seat reads lists as v0.2.2 does.
+    #[cfg(test)]
+    pub(crate) v022: bool,
 }
 
 /// A message that waits for the members.

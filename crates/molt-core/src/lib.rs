@@ -6975,13 +6975,26 @@ pub enum Command {
         #[serde(default)]
         limits: consulate::bots::CustomerLimits,
     },
-    /// Propose mail contacts of an `email` bot: 1 to 64 addresses in one vote,
-    /// after which the seats let them in by themselves.
+    /// Propose people as customers in one vote, after which the seats let them in
+    /// by themselves: 1 to 64 mail contacts of an `email` bot, or up to 1,024
+    /// people of a `teams` bot's own organisation.
     ConsulateCustomersAdd {
         /// The bot.
         bot: String,
         /// Their addresses.
+        #[serde(default)]
         addresses: Vec<String>,
+        /// A line each: [`consulate::export::person_of`].
+        #[serde(default)]
+        people: Vec<String>,
+    },
+    /// Propose the customers a bridge exported (`molt-bridge export`), as
+    /// [`Self::ConsulateCustomersAdd`].
+    ConsulateCustomersImport {
+        /// The bot, new and of the same account.
+        bot: String,
+        /// The file: a bare name in the download directory, or an absolute path.
+        path: String,
     },
     /// Show an invitation's code, once, on the seat that proposed it.
     ConsulateInviteReveal {

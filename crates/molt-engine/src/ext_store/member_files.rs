@@ -32,7 +32,7 @@ fn bad(why: impl Into<String>) -> MoltError {
 }
 
 /// The plain file at `path`, open, and its size.
-pub(super) fn plain_file(path: &Path) -> Result<(File, u64), MoltError> {
+pub(crate) fn plain_file(path: &Path) -> Result<(File, u64), MoltError> {
     let unread = |e: std::io::Error| bad(format!("file: not readable: {e}"));
     let none = || bad("file: no plain file");
     // before it is opened: a pipe would wait for its other end

@@ -63,6 +63,8 @@ pub(crate) enum Beside {
     /// To keep under this scope.
     Place(StagedBlob, String),
     Bytes(BlobAt),
+    /// The customers a bridge exported.
+    List(Box<molt_core::consulate::export::Export>),
     /// A download is under way: whether it may go on.
     Again,
 }

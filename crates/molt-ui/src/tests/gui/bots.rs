@@ -50,7 +50,9 @@ fn a_dialog_is_the_command() {
         (6, edit(None, Some(BotState::Ended), None)),
         (7, C::ConsulateInviteCreate { bot: BOT.into(), valid_secs: Some(604_800), second_vote: true, limits }),
         (8, C::ConsulateInviteEnd { invite: INVITE.into() }),
-        (9, C::ConsulateCustomersAdd { bot: BOT.into(), addresses: vec!["ann@example.org".into(), "bea@example.org".into(), "cleo@example.org".into()] }),
+        (9, C::ConsulateCustomersAdd { bot: BOT.into(), addresses: vec!["ann@example.org".into(), "bea@example.org".into(), "cleo@example.org".into()], people: vec![] }),
+        (10, C::ConsulateCustomersAdd { bot: BOT.into(), addresses: vec![], people: vec!["0c Ann, Example".into(), "".into(), "0d Bea".into()] }),
+        (11, C::ConsulateCustomersImport { bot: BOT.into(), path: "/tmp/customers.json".into() }),
     ];
     for (form, cmd) in want {
         g.invoke_open_form(form, match form { 1 => "", 8 => INVITE, _ => BOT }.into());
@@ -69,13 +71,19 @@ fn a_dialog_is_the_command() {
         if form == 9 {
             g.set_form_addresses(" ann@example.org\r\nbea@example.org; cleo@example.org,\n".into());
         }
+        if form == 10 {
+            g.set_form_addresses("0c Ann, Example\r\n\n0d Bea\n".into());
+        }
+        if form == 11 {
+            g.set_form_path(" /tmp/customers.json".into());
+        }
         if form == 7 {
             g.set_form_second(true);
             g.set_form_bytes("5000000".into());
         }
         assert_eq!(format!("{:?}", pane::form_command(&g)), format!("{:?}", Ok::<_, ()>(cmd)));
         g.invoke_close_form();
-        assert_eq!((g.get_form(), g.get_form_name().as_str(), g.get_form_addresses().as_str()), (0, "", ""));
+        assert_eq!((g.get_form(), g.get_form_name().as_str(), g.get_form_addresses().as_str(), g.get_form_path().as_str()), (0, "", "", ""));
     }
     g.invoke_open_form(1, "".into());
     g.set_form_name("Post".into());
@@ -165,4 +173,20 @@ fn the_views_come_with_the_feature() {
     assert_eq!(views(&b), ["requests", "customers", "bots", "keys", "proposals"]);
     let g = ui.global::<crate::Customers>();
     assert_eq!((g.get_open(), g.get_open_line().as_str()), (3, "Customers: 3 open"));
+}
+
+/// Who cannot read the list is named before the vote on it.
+#[test]
+fn the_dialog_names_the_seats_that_are_too_old() {
+    let (ui, _shown) = screen();
+    let g = ui.global::<Bots>();
+    let mut v = views();
+    let b = &mut v.bots.as_mut().expect("bots").bots[0];
+    (b.provider, b.too_old_for_lists) = ("teams".into(), vec!["bea".into(), "cy".into()]);
+    pane::land(&ui, &pane::ask(), v);
+    g.invoke_open_form(10, BOT.into());
+    assert_eq!(g.get_form_warning(), "Too old to read the list, no vote from: bea, cy");
+    g.invoke_close_form();
+    g.invoke_open_form(2, BOT.into());
+    assert_eq!(g.get_form_warning(), "");
 }

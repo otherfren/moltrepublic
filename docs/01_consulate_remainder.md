@@ -6,10 +6,10 @@
 
 ## Bots
 
-- **Moving a bot that runs with an API key.** The bridge exports its customers
-  and the seats can take such a list in, but no member command puts it to the
-  vote (`bots_put_list`, tests only). Needs that command over MCP and in the
-  window, then a run of the bridge's `switch` against real nodes.
+- **Moving a bot that runs with an API key** has not run as a whole: the
+  bridge's `export` and `switch` against real nodes.
+- **A listed colleague has no name** in the list of customers until they write
+  first; the name on the list is only shown with the vote.
 - **"New bot" in the window offers Telegram only.** The fields for email and
   Teams are there; `OFFERED` in `crates/molt-ui/src/bots.rs` goes to 2 with the
   MoltBridge release that sends mail, to 3 with the one that has Teams.

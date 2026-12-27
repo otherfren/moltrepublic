@@ -3602,7 +3602,8 @@ impl State {
             Command::ConsulateInviteCreate { bot, valid_secs, second_vote, limits } => {
                 self.cmd_consulate_invite_create(&bot, valid_secs, second_vote, limits)
             }
-            Command::ConsulateCustomersAdd { bot, addresses } => self.cmd_consulate_customers_add(&bot, &addresses),
+            Command::ConsulateCustomersAdd { bot, addresses, people } => self.cmd_consulate_customers_add(&bot, &addresses, &people),
+            Command::ConsulateCustomersImport { bot, path } => self.cmd_consulate_customers_import(&bot, &path),
             Command::ConsulateInviteReveal { invite } => self.cmd_consulate_invite_reveal(&invite),
             Command::ConsulateInviteEnd { invite } => self.cmd_consulate_invite_end(&invite),
             Command::ConsulateCustomers { bot, after, search } => {
@@ -3962,6 +3963,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateBotEdit { .. }
                 | Command::ConsulateInviteCreate { .. }
                 | Command::ConsulateCustomersAdd { .. }
+                | Command::ConsulateCustomersImport { .. }
                 | Command::ConsulateInviteEnd { .. }
                 | Command::ConsulateCustomerSet { .. }
                 | Command::ConsulateHold { .. }
