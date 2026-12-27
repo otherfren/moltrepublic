@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::bots::{BotState, Closes, CustomerLimits, CustomerState, Machine};
+use super::bots::{BotState, Closes, CustomerLimits, CustomerState, ImportState, Machine};
 use super::door::Stop;
 use crate::check::Checked;
 use crate::ext_store::bots::{DeliveryState, PartResult};
@@ -70,6 +70,9 @@ pub struct ImportAddress {
     pub address: String,
     /// The DAO has this customer already, ended ones included.
     pub known: bool,
+    /// The state they come in with, unless it is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ImportState>,
 }
 
 impl fmt::Debug for ImportAddress {
@@ -77,6 +80,12 @@ impl fmt::Debug for ImportAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImportAddress").field("known", &self.known).finish_non_exhaustive()
     }
+}
+
+// serde hands a skip test its field by reference
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_none(n: &u32) -> bool {
+    *n == 0
 }
 
 /// How far a list of customers is.
@@ -107,6 +116,12 @@ pub struct ImportView {
     pub card: Option<u64>,
     /// This seat holds the list.
     pub held: bool,
+    /// How many of them come in blocked.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub blocked: u32,
+    /// How many of them the DAO has already, ended ones too.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub known: u32,
     /// All of its addresses; none for another messenger than `email`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<ImportAddress>,

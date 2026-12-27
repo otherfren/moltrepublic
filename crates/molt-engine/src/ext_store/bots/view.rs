@@ -33,7 +33,7 @@ use crate::State;
 /// Customers on one page.
 const PAGE: usize = 100;
 
-fn count(n: usize) -> u32 {
+pub(super) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 

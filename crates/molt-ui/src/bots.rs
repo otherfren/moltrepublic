@@ -3,7 +3,7 @@
 //! from the engine's views to the rows. Pure; the window wiring is
 //! `actions/bots.rs`.
 
-use molt_core::consulate::bots::BotState;
+use molt_core::consulate::bots::{BotState, ImportState};
 use molt_core::consulate::desk::{BotView, BotsView, ImportStep, ImportView, InviteView};
 use molt_core::consulate::{KeyText, KeyView, KeysView};
 
@@ -126,16 +126,28 @@ fn invite(l: &Lexicon, i: &InviteView) -> Invite {
     Invite { id: i.invite.clone(), line: line.join(" · "), to_reveal: i.to_reveal }
 }
 
-/// Every address of a list, one per line, and whether one needs a look.
+/// Every address of a list, one per line, or how many need a look where none
+/// is shown; and whether one does.
 pub(crate) fn addresses(l: &Lexicon, i: &ImportView) -> (String, bool) {
     if !i.held {
         return (l.bo_im_away.into(), true);
     }
     let line = |a: &molt_core::consulate::desk::ImportAddress| {
         let address = one_line(&a.address);
-        if a.known { fill(l.bo_im_known, &address) } else { address }
+        match (a.known, a.state) {
+            (true, Some(ImportState::Blocked)) => fill(l.bo_im_known_blocked, &address),
+            (true, _) => fill(l.bo_im_known, &address),
+            (false, Some(ImportState::Blocked)) => fill(l.bo_im_blocked, &address),
+            (false, _) => address,
+        }
     };
-    (i.addresses.iter().map(line).collect::<Vec<_>>().join("\n"), i.addresses.iter().any(|a| a.known))
+    if i.addresses.is_empty() {
+        let counts = [(l.bo_im_blocked_n, i.blocked), (l.bo_im_known_n, i.known)];
+        let lines: Vec<String> = counts.iter().filter(|(_, n)| *n > 0).map(|(word, n)| fill(word, &n.to_string())).collect();
+        return (lines.join("\n"), !lines.is_empty());
+    }
+    let warns = i.addresses.iter().any(|a| a.known || a.state.is_some());
+    (i.addresses.iter().map(line).collect::<Vec<_>>().join("\n"), warns)
 }
 
 fn import(l: &Lexicon, i: &ImportView) -> Import {

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use molt_core::consulate::bots::{self, BotSet, BotState, CustomerState, ImportAdmit, ImportSet, Imported, CUSTOMERS_MAX, IMPORT_PART};
+use molt_core::consulate::bots::{self, BotSet, BotState, CustomerState, ImportAdmit, ImportSet, ImportState, Imported, CUSTOMERS_MAX, IMPORT_PART};
 use molt_core::consulate::bridge::{context_id, customer_id, is_typed_address};
 use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView};
 use molt_core::consulate::export::Export;
@@ -18,6 +18,7 @@ use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
 use super::ground::{Facts, Ground};
+use super::view::count;
 use super::{hash_of, Bots, Entry};
 use crate::ext_store::shelf::len64;
 use crate::ext_store::Open;
@@ -298,15 +299,18 @@ impl State {
 
     /// The lists put to the vote or being taken in, for the members.
     pub(super) fn imports_view(&self, o: &Open<Bots>, f: &Facts) -> Vec<ImportView> {
+        let is_known = |c: &Imported| f.g.customers.contains_key(&c.customer);
         let view = |set: &ImportSet, step: ImportStep, card: Option<u64>| {
             let l = self.bots_read_list(o, f, &hash_of(&list_root(&set.bot, &set.digest)));
             let mail = f.g.bots.get(&set.bot).is_some_and(|(_, b)| b.provider == "email");
             let addresses = l.iter().filter(|_| mail).flat_map(|l| l.customers.iter().filter_map(|c| {
                 let address = l.contexts.get(&c.customer)?.0.clone();
-                Some(ImportAddress { address, known: f.g.customers.contains_key(&c.customer) })
+                Some(ImportAddress { address, known: is_known(c), state: Some(c.state).filter(|s| *s != ImportState::Active) })
             }));
             let addresses = addresses.collect();
-            ImportView { import: set.import.clone(), bot: set.bot.clone(), count: set.count, step, card, held: l.is_some(), addresses }
+            let of = |is: &dyn Fn(&Imported) -> bool| l.as_ref().map_or(0, |l| count(l.customers.iter().filter(|c| is(c)).count()));
+            let (blocked, known) = (of(&|c| c.state == ImportState::Blocked), of(&is_known));
+            ImportView { import: set.import.clone(), bot: set.bot.clone(), count: set.count, step, card, held: l.is_some(), blocked, known, addresses }
         };
         let open = bots::imports(&self.chain.consulate.group);
         let open = open.iter().map(|set| {

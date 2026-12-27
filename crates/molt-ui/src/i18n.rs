@@ -2714,6 +2714,10 @@ lexicon! {
     bo_im_stuck: "nobody more can come in, propose a new list without the known ones", "niemand kommt mehr hinzu, neue Liste ohne die bekannten vorschlagen";
     bo_im_away: "The list is not on this seat yet", "Die Liste ist noch nicht bei diesem Sitz";
     bo_im_known: "{} (known already)", "{} (schon bekannt)";
+    bo_im_blocked: "{} (comes in blocked)", "{} (kommt gesperrt hinzu)";
+    bo_im_known_blocked: "{} (known already, comes in blocked)", "{} (schon bekannt, kommt gesperrt hinzu)";
+    bo_im_blocked_n: "come in blocked: {}", "kommen gesperrt hinzu: {}";
+    bo_im_known_n: "known already: {}", "schon bekannt: {}";
     bo_by_seats: "The seats sign by themselves", "Die Sitze signieren von selbst";
     bo_second: "Vote on letting them in too", "Auch über die Aufnahme abstimmen";
     bo_second_short: "second vote", "zweite Abstimmung";

@@ -62,7 +62,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_bots",
             command: "consulate_bots",
             scope: Scope::Seat,
-            description: "The messenger bots of the DAO (state, the bridge that runs each, whether this seat holds the context secret) and the open invitations. `imports`: the lists of customers, put to the vote (`voting`, with its `card`), being taken in (`open`) or at a dead end (`stuck`: propose the addresses that are not `known` anew); of an email bot with every address, as the members typed it: read them before you vote on an `import_set`. `rests`: nothing is taken in or begun now. `to_reveal`: this seat can show the code once (consulate_invite_reveal). Never a secret.",
+            description: "The messenger bots of the DAO (state, the bridge that runs each, whether this seat holds the context secret) and the open invitations. `imports`: the lists of customers, put to the vote (`voting`, with its `card`), being taken in (`open`) or at a dead end (`stuck`: propose the addresses that are not `known` anew); of an email bot with every address, as the members typed it: read them before you vote on an `import_set`. `state` names an address that comes in `blocked`; `blocked` and `known` count them, for another messenger too, whose chat ids nobody is shown. `rests`: nothing is taken in or begun now. `to_reveal`: this seat can show the code once (consulate_invite_reveal). Never a secret.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ConsulateBots),
         },

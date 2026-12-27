@@ -2,6 +2,7 @@
 //! The bots' rows, without a window.
 
 use molt_core::consulate::bots::{BotState, CustomerLimits, Machine};
+use molt_core::consulate::bots::ImportState;
 use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView, InviteView};
 use molt_core::consulate::KeysView;
 
@@ -62,8 +63,8 @@ fn a_bot_says_what_it_can_take() {
 }
 
 pub(super) fn list(step: ImportStep, held: bool, of: &[(&str, bool)]) -> ImportView {
-    let addresses = of.iter().filter(|_| held).map(|(a, known)| ImportAddress { address: (*a).into(), known: *known }).collect();
-    ImportView { import: "0e".repeat(8), bot: BOT.into(), count: 2, step, card: (step == ImportStep::Voting).then_some(7), held, addresses }
+    let addresses = of.iter().filter(|_| held).map(|(a, known)| ImportAddress { address: (*a).into(), known: *known, state: None }).collect();
+    ImportView { import: "0e".repeat(8), bot: BOT.into(), count: 2, step, card: (step == ImportStep::Voting).then_some(7), held, blocked: 0, known: 0, addresses }
 }
 
 /// Members vote on every address, so none is left out.
@@ -86,6 +87,27 @@ fn a_list_shows_every_address() {
         ("customers: 2 · being let in", all, false),
     ]);
     assert!(got[3].0.contains("without the known ones") && got[3].2, "{got:?}");
+}
+
+/// Who comes in blocked is named, and counted where no address is shown.
+#[test]
+fn a_list_shows_who_comes_in_blocked() {
+    let mut v = views();
+    let b = v.bots.as_mut().expect("bots");
+    let mut mail = list(ImportStep::Voting, true, &[("ann@example.org", false), ("bea@example.org", false), ("cy@example.org", true)]);
+    mail.addresses[1].state = Some(ImportState::Blocked);
+    mail.addresses[2].state = Some(ImportState::Blocked);
+    let plain = ImportView { addresses: vec![], ..mail.clone() };
+    b.imports = vec![mail, ImportView { blocked: 30, known: 2, ..plain.clone() }, plain];
+    let mut st = BotsUi { asked: 1, ..BotsUi::default() };
+    st.land(1, v);
+    let row = st.rows().remove(0);
+    let got: Vec<_> = row.imports.iter().map(|i| (i.addresses.as_str(), i.warns)).collect();
+    assert_eq!(got, [
+        ("ann@example.org\nbea@example.org (comes in blocked)\ncy@example.org (known already, comes in blocked)", true),
+        ("come in blocked: 30\nknown already: 2", true),
+        ("", false),
+    ]);
 }
 
 /// Whatever an agent can do with bots and customers the window can, and it

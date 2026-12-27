@@ -325,6 +325,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **A list is read once** and what came of it kept while its pieces are the same, also that it is none. For the customers' addresses only lists of `email` bots
   are read. One seat has room for 4 MiB and 1,024 lists for one bot at its own door, and twice that at the others; a list an import or an open card names does
   not count and always has room (the general bounds of the store stay). One refused for want of room is asked for again once it is named; until it is here the seat does not sign (`content awaited`).
+- **The card says who comes in blocked** and whom the DAO knows already: beside each address of a mail list, as two numbers for another messenger's.
 - **An import is one vote.** It binds the list by its digest, so its parts hold nothing new: seats draft and sign them by themselves, one missing part at a time,
   and no member is asked or woken for it. The seat that gave the list drafts at once, the others by turns, counted from when the part was due here.
   Of two cards on the same part every seat signs the one with the lowest number. A part voted down is not drafted again.

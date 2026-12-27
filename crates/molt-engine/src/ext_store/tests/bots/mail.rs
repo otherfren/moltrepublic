@@ -640,6 +640,7 @@ fn one_vote_takes_over_a_bots_customers() {
     t.talk();
     let v = t.import("a").expect("shown");
     assert!(v.held && v.addresses.is_empty(), "no member sees a chat id");
+    assert_eq!((v.blocked, v.known), (30, 0));
     t.signs("c", id.0);
     t.live(20);
     let group = &t.w.st("a").chain.consulate.group;
@@ -647,6 +648,27 @@ fn one_vote_takes_over_a_bots_customers() {
     let blocked = customers(group).values().filter(|(_, c)| c.state == CustomerState::Blocked).count();
     assert_eq!((customers(group).len(), blocked), (151, 30));
     assert_eq!(t.w.st("c").proposals.values().filter(|p| op_of(p) == "import_admit").count(), 3, "one card for each part");
+}
+
+/// A list says of each address whether it comes in blocked, and the voters read
+/// it.
+#[test]
+fn the_card_shows_who_comes_in_blocked() {
+    let (mut t, _) = Town::mailing(&ABC, 2);
+    let mut list = Export::of_addresses(OWN, &["ann@example.org".into(), "bea@example.org".into()], &[3; 32], T0).expect("a list");
+    list.customers[1].state = ImportState::Blocked;
+    list.digest = list.computed_digest();
+    t.w.st("b").bots_put_list(MAIL, &serde_json::to_vec(&list).expect("json")).expect("kept");
+    t.live(5);
+    let set = ImportSet { import: "00000000000000e1".into(), bot: MAIL.into(), digest: list.digest.clone(), count: 2 };
+    t.st("b").propose_consulate(&ConsulateOp::ImportSet(set)).expect("a card");
+    t.talk();
+    for name in ABC {
+        let v = t.import(name).expect("shown");
+        let got: Vec<_> = v.addresses.iter().map(|a| (a.address.as_str(), a.state)).collect();
+        assert_eq!(got, [("ann@example.org", None), ("bea@example.org", Some(ImportState::Blocked))], "{name}");
+        assert_eq!((v.blocked, v.known), (1, 0), "{name}");
+    }
 }
 
 /// A list `by` gave that no vote names; `sound`: its digest is right.
