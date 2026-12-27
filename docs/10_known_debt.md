@@ -394,3 +394,14 @@ messages are missing; only `chain_lag.silent` names the sender, once it is
 silent. The gap shows again when the sender is back. Fix direction: keep
 the known-but-missing range per sender with the accept window, additive,
 and show it as behind until it is closed or given up.
+
+## The first frame of an unheard sender sets its window (2026-12-27)
+
+A seat holding no accepted history with a sender takes that sender's first
+arriving frame as the baseline (`cmd_net_delivered`), since a rejoiner
+enters mid-stream. Relays replay newest first, so frames more than
+`ACCEPT_WINDOW_BITS` (1024) seqs below that first one read as already
+accepted and are not applied. It takes a seat that went away before it
+heard the member once, and more than 1024 of that member's log seqs since.
+Fix direction: set the baseline from what the seat is owed, not from
+arrival order.
