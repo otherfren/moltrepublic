@@ -246,7 +246,7 @@ impl State {
                 event: id.to_string(),
                 gen: said.gen,
                 at: said.at,
-                provider_event: said.provider_event.clone(),
+                provider_event: if self.reads_unchecked() { said.provider_event.clone() } else { String::new() },
                 edits: said.edits.clone(),
                 open: e.life.counts(),
                 conflict: false,
@@ -271,8 +271,9 @@ impl State {
         let mut results = a.delivery.results.clone();
         // nothing checks the messenger's words
         for x in results.values_mut().filter(|_| !self.reads_unchecked()) {
-            if let PartResult::Refused { reason } | PartResult::Uncertain { reason } = x {
-                reason.0.clear();
+            match x {
+                PartResult::Refused { reason } | PartResult::Uncertain { reason } => reason.0.clear(),
+                PartResult::Accepted { reference } => reference.clear(),
             }
         }
         if let Some(part) = a.doubt {

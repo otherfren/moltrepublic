@@ -392,10 +392,10 @@ mod tests {
         assert!(log.contains("c1") && !log.contains(mark), "{log}");
         let one = json!({
             "reply": "consulate_customer", "customer": "c1", "external": x,
-            "events": [{ "event": "e1", "contents": [{ "digest": "d", "external": x }] }],
-            "replies": [{ "reply": "r1", "text": mark, "results": { "0": { "result": "refused", "reason": mark } }, "files": [{ "name": mark }] }]
+            "events": [{ "event": "e1", "provider_event": "THEIR-EVENT", "contents": [{ "digest": "d", "external": x }] }],
+            "replies": [{ "reply": "r1", "text": mark, "results": { "0": { "result": "refused", "reason": mark }, "1": { "result": "accepted", "reference": "THEIR-MESSAGE" } }, "files": [{ "name": mark }] }]
         });
         let log = shown("consulate_customer", json!({ "customer": "c1" }), one.to_string());
-        assert!(log.contains("e1") && !log.contains(mark), "{log}");
+        assert!(log.contains("e1") && !log.contains(mark) && !log.contains("THEIR"), "{log}");
     }
 }

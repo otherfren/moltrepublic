@@ -296,6 +296,31 @@ fn a_messengers_reason_is_for_the_window() {
     }
 }
 
+/// The messenger's ids are its words as well: nothing checks them. The machine
+/// is told them back.
+#[test]
+fn a_messengers_ids_are_for_the_window() {
+    let (mut t, b) = Town::served();
+    t.w.st("a").session.settings.consulate_check = true;
+    let one = b.event(1, 1, 1, "hello");
+    let two = Event { provider_event: "e:1:100:2".into(), edits: Some(one.id()), ..b.event(1, 1, 2, "again") };
+    b.events(t.st("a"), vec![one.clone(), two.clone()]).expect("taken");
+    let id = t.decided(1, "hello", &[]);
+    t.gate();
+    b.report(t.st("a"), &id, begun(1)).expect("begun");
+    b.report(t.st("a"), &id, accepted(0)).expect("told");
+    for (by, shown) in [(Caller::Seat, false), (Caller::Internal, false), (Caller::Window, true)] {
+        let mut v = t.customer(by, 1);
+        let or = |s: &str| if shown { s.to_string() } else { String::new() };
+        let ids: Vec<_> = v.events.iter().map(|e| (e.provider_event.clone(), e.edits.clone())).collect();
+        assert_eq!(ids, [(or(&one.provider_event), None), (or(&two.provider_event), Some(one.id()))], "{by:?}");
+        let r = v.replies.remove(0);
+        assert_eq!(r.results.get(&0), Some(&molt_core::ext_store::bots::PartResult::Accepted { reference: or("40") }), "{by:?}");
+    }
+    let told = b.action(t.st("a"), &id).expect("an action");
+    assert_eq!(told.results.get(&0), Some(&molt_core::ext_store::bots::PartResult::Accepted { reference: "40".into() }));
+}
+
 /// A reply may quote anything of its customer: it is read, like the talk on
 /// its card, once all of theirs passed.
 #[test]

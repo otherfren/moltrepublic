@@ -90,6 +90,8 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("consulate_customer", "external"),
     ("consulate_customer", "text"),
     ("consulate_customer", "reason"),
+    ("consulate_customer", "reference"),
+    ("consulate_customer", "provider_event"),
     ("consulate_customer", "name"),
     ("consulate_customer", "mime"),
     ("external_file", "name"),

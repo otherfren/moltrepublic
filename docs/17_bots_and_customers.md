@@ -503,7 +503,7 @@ files; the default stays 64 KiB.
 - **The chat id is shown to no member:** the views name customers by their id, name, username and organisation. For a mail contact
   the address is the person: `address` shows it, outside `external` and unchecked, as the members typed and voted it themselves.
 - **While the check is on** a seat's key reads a name or message once it passed, a reply once all held of its customer did, and never the
-  messenger's reason; the window reads all of it.
+  messenger's reason or its ids of an event or a sent part, as nothing checks them; the window reads all of it. The MCP log has neither.
 - **A customer's text that went without having passed** (a rejected name replaced, a rejected message at the end of its retention) keeps the notes and
   replies written before that withheld from agents: they may quote it. Each names a `check_id`, and `check_release` with it, by a member or
   the seat's key, opens that one. What is written later is open. After a lost checks file all there were stay withheld so.

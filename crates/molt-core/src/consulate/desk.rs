@@ -251,9 +251,9 @@ pub struct EventView {
     pub gen: u32,
     /// The messenger's time, unix seconds.
     pub at: u64,
-    /// The messenger's id of it.
+    /// The messenger's id of it; empty for who may not read unchecked text.
     pub provider_event: String,
-    /// The messenger's id of the message it edits.
+    /// The id here of the message it edits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<String>,
     /// It waits for a reply or a discard.
