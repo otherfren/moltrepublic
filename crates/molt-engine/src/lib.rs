@@ -1284,6 +1284,11 @@ pub(crate) struct DeliveryState {
     /// The seq of this seat's newest own chain frame, the sheet's
     /// `chain_seq` (D2 Q1-B; 0 = none since open). Derived by `apply`.
     pub(crate) own_chain_seq: u64,
+    /// The senders whose frames are being applied and their windows before
+    /// them: marked accepted but not logged yet, they are no windows to
+    /// store. A re-key inside a delivery applies held frames, so they nest;
+    /// `None` = that window was reset meanwhile.
+    pub(crate) landing: Vec<Option<(MemberId, Option<molt_core::AcceptedWindow>)>>,
     /// A window reset not yet queued to the writer: no ratchet persist
     /// until it is.
     pub(crate) reset_unsaved: bool,
@@ -1294,6 +1299,9 @@ pub(crate) struct DeliveryState {
     /// Test seam: the cap of a build older than v0.1.4 (no chain link).
     #[cfg(test)]
     pub(crate) legacy_cap: bool,
+    /// Test seam: the windows are saved while a frame is being applied.
+    #[cfg(test)]
+    pub(crate) save_mid_delivery: bool,
     /// Test seam: the keepalive does not raise `last_own_ackable`.
     #[cfg(test)]
     pub(crate) keepalive_unowned: bool,

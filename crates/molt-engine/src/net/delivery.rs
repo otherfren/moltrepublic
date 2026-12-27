@@ -515,6 +515,10 @@ impl State {
     /// The window, its hold, its ack deadline and its repeat count - not
     /// the request/claim gates, which belong to the incarnation.
     fn forget_inbound(&mut self, member: &MemberId) {
+        // the window before the frame being applied is the forgotten one
+        for slot in &mut self.delivery.landing {
+            slot.take_if(|(m, _)| m == member);
+        }
         if self.delivery.accepted.remove(member).is_some() {
             self.delivery.accepted_dirty = true;
         }
@@ -552,11 +556,38 @@ impl State {
     pub(crate) fn save_accepted_now(&mut self) {
         self.delivery.accepted_dirty = true;
         let Some(active) = self.active.as_ref() else { return };
-        if !self.drop_seam.refuses_window_saves() && active.handle.save_accepted(self.delivery.accepted.clone()) {
-            self.delivery.accepted_dirty = false;
-            self.delivery.reset_unsaved = false;
-            self.delivery.accepted_saved_at = self.presence_now();
+        if !self.drop_seam.refuses_window_saves() && active.handle.save_accepted(self.storable_windows()) {
+            self.windows_queued();
         }
+    }
+
+    /// The windows without the frame being applied: a window on disk never
+    /// claims a message the log does not hold.
+    fn storable_windows(&self) -> molt_storage::AcceptedWindows {
+        let mut windows = self.delivery.accepted.clone();
+        for (from, before) in self.delivery.landing.iter().rev().flatten() {
+            match before {
+                Some(before) => windows.insert(from.clone(), before.clone()),
+                None => windows.remove(from),
+            };
+        }
+        windows
+    }
+
+    /// The windows a ratchet persist carries along in its write: the disk
+    /// never holds a ratchet that consumed frames its windows do not know.
+    pub(crate) fn windows_with_ratchet(&self) -> Option<molt_storage::AcceptedWindows> {
+        (!self.drop_seam.refuses_window_saves()).then(|| self.storable_windows())
+    }
+
+    /// The windows were handed to the writer.
+    pub(crate) fn windows_queued(&mut self) {
+        if self.drop_seam.refuses_window_saves() {
+            return;
+        }
+        self.delivery.accepted_dirty = !self.delivery.landing.is_empty();
+        self.delivery.reset_unsaved = false;
+        self.delivery.accepted_saved_at = self.presence_now();
     }
 
     /// Whether the live ratchet may be persisted: never while a window
@@ -943,7 +974,8 @@ impl State {
             let mls = group.mls.clone();
             let snap = self.ratchet_snapshot(&mls);
             if let (Some(snap), Some(active)) = (snap, self.active.as_ref()) {
-                if active.handle.merge_mls_async(snap) {
+                if active.handle.merge_mls_async(snap, self.windows_with_ratchet()) {
+                    self.windows_queued();
                     self.delivery.mls_persisted_at = now;
                     self.ratchet_queued();
                 }
@@ -966,8 +998,9 @@ impl State {
         if let Some(active) = self.active.as_ref() {
             // only a really-enqueued merge advances the debounce stamp — a
             // dropped one (writer backpressure) retries on the next beat
-            if active.handle.merge_mls_async(mls) {
+            if active.handle.merge_mls_async(mls, self.windows_with_ratchet()) {
                 tracing::debug!("live MLS ratchet persist (debounced)");
+                self.windows_queued();
                 self.delivery.mls_persisted_at = now;
                 self.delivery.mls_persisted_moves = Some(moves);
             }
@@ -1961,10 +1994,12 @@ impl State {
         for (from, block) in self.drop_seam.take_blocks() {
             self.receive_block_at(&from, None, block);
         }
+        // the ratchet's write carries the windows; the rest of the time
+        // they go alone
+        self.persist_mls_if_due(now);
         self.save_accepted_if_due(now);
         self.save_final_if_owed();
         self.save_link_coordinator_if_owed();
-        self.persist_mls_if_due(now);
         self.flush_due_acks(now);
         // N3: the final height moves without a block
         self.note_seat_restored_elsewhere();

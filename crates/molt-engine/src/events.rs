@@ -153,9 +153,13 @@ impl State {
         // RECORD (traffic-coupled), because the presence tick is a 30 s beat
         // — a hard kill between ticks would otherwise regress the ratchet by
         // a whole burst. Early-outs on the debounce; cheap in the hot path.
-        if mls.is_none() {
+        // Not inside a delivery: that frame is consumed but not logged yet,
+        // the 1 s delivery tick takes it.
+        if mls.is_none() && self.delivery.landing.is_empty() {
             self.persist_mls_if_due(self.presence_now());
         }
+        let windows = if mls.is_some() { self.windows_with_ratchet() } else { None };
+        let paired = windows.is_some();
         let Some(active) = &self.active else {
             return false;
         };
@@ -164,8 +168,8 @@ impl State {
         // keep a copy to wake the real mesh with after the append consumes `env`
         let wake_env = wake_real.then(|| env.clone());
         let durable = match (mls, welcomes) {
-            (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, w),
-            (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls),
+            (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, windows, w),
+            (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls, windows),
             (None, welcomes) => {
                 if !active.handle.append(env) {
                     self.session.notice = "storage-lagging".to_string();
@@ -185,7 +189,11 @@ impl State {
         if let Some(group) = &self.group_net {
             let _ = group.wakeup.send(seq);
         }
-        if active.handle.failed() {
+        let failed = active.handle.failed();
+        if paired && durable {
+            self.windows_queued();
+        }
+        if failed {
             self.session.notice = "storage-failed".to_string();
         } else if seq % SNAPSHOT_EVERY == 0 {
             self.snapshot_to_disk();

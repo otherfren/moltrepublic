@@ -344,7 +344,7 @@ epoch discards are now healed by the resend, not by a key archive).
   epoch 0, empty accepted) - behavior as today until ACKs flow.
 - Write paths as before: `SaveTransport` now merges `outbound`, `inbound`
   AND `accepted` (molt-storage/src/lib.rs:2479-2499); `MergeCrypto`
-  unchanged. Fire-and-forget semantics stay: a lost
+  carries them with the ratchet since §30. Fire-and-forget semantics stay: a lost
   window persist regresses `accepted` → the peer resends → the
   window deduplicates the rebuilt part; non-idempotent kind appliers
   could in theory apply twice within the regression window - accepted
@@ -2390,3 +2390,38 @@ a_frame_evicted_from_the_hold_comes_back_with_the_resend,
 an_echo_is_stamped_inside_the_current_window}`,
 `relay_flood_bound.rs::{events_outside_the_filter_are_not_queued,
 a_replay_past_the_byte_budget_waits_for_the_consumer}`.
+
+## 30. The ratchet and the accept windows are one write (v0.2.4)
+
+Saved apart (windows every 5 s, ratchet every 10 s), a hard kill in a
+burst could leave a ratchet on disk that had consumed frames its windows
+did not know: they no longer opened and came back only by gap asks, at
+most 64 per 10 s, from a sender that is online.
+
+**Rule.** On the Nostr runtime every write of the ratchet carries the windows of the same
+moment (`State::windows_with_ratchet`): the debounced persist, an own
+commit, an eviction, the clean close. The writer syncs the log first, so
+nothing on disk claims a message the log does not hold; if that sync
+fails, neither is written. A frame that is being applied is marked in the
+window before its message is logged, so it is left out of any window
+stored meanwhile (`DeliveryState::landing`, a stack: a re-key inside a
+delivery applies the old device's held frames), and the debounced persist
+waits for the next 1 s beat. The windows still go alone every 5 s when
+only they moved: a window ahead of the ratchet costs repeats, which it
+drops. §11's order holds: a reset the writer refused still holds the
+ratchet back.
+
+**What a kill can still cost.** A frame opened by the runtime and not yet
+handed to the engine (one at a time), and frames held behind a gap, which
+live in memory only (§10). Both are asked for again.
+
+**Cost** (dev build under load, median of 21 saves, snapshot / file /
+time): 3 members 15 KB / 53 KB / 12 ms; 30 members 43 KB / 153 KB /
+29 ms. A newest-first replay keeps one key per skipped frame: 4,900
+skipped frames of one sender make it 735 KB / 2.3 MB / 440 ms, until they
+arrive or the epoch ends. This is why the interval stays at 10 s.
+
+Pinned by `a_kill_around_the_ratchet_save_leaves_windows_ratchet_and_log_together`
+(molt-storage), `a_stored_ratchet_is_never_ahead_of_the_stored_windows` and
+`a_window_stored_mid_delivery_leaves_the_frame_out`
+(`crates/molt-engine/src/net/restore_reset_tests.rs`).

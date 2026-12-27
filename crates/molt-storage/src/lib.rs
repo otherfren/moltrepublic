@@ -4020,6 +4020,9 @@ struct WalletSeat {
     view: Option<molt_core::vault::SecretBytes>,
 }
 
+/// The receive-side accept windows, per sender.
+pub type AcceptedWindows = BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>;
+
 enum WriterMsg {
     Append(EventEnvelope),
     /// One envelope and the MLS snapshot that merged it, written and synced
@@ -4028,6 +4031,9 @@ enum WriterMsg {
     AppendWithMls {
         env: EventEnvelope,
         mls: Vec<u8>,
+        /// The windows of the moment `mls` was taken: a ratchet never
+        /// reaches the disk ahead of them.
+        accepted: Option<AcceptedWindows>,
         welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
         ack: mpsc::SyncSender<bool>,
     },
@@ -4060,7 +4066,7 @@ enum WriterMsg {
     /// message (not part of `SaveTransport`) because the ENGINE owns the
     /// windows while the SUPERVISOR owns the cursors — each overlays only
     /// its own fields, so neither clobbers the other.
-    SaveAccepted(std::collections::BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>),
+    SaveAccepted(AcceptedWindows),
     /// The engine's purse statuses and handed-over view key (wallet plan
     /// §7.8), its own message for the reason of `SaveAccepted`.
     SaveWalletSeat(WalletSeat),
@@ -4098,6 +4104,8 @@ enum WriterMsg {
     /// durable (a blocking clean-close persist).
     MergeCrypto {
         mls: Option<Vec<u8>>,
+        /// `Some` = the windows of the moment `mls` was taken, one write.
+        accepted: Option<AcceptedWindows>,
         smp_queues: Option<Vec<u8>>,
         /// `Some` replaces the persisted mesh links (dynamic mesh membership:
         /// a grown/re-keyed mesh must survive a reopen); `None` leaves them.
@@ -4247,6 +4255,9 @@ pub struct WriterSeam {
     pub stall: AtomicBool,
     /// The writer stops at once, dropping its queue.
     pub killed: AtomicBool,
+    /// The writer stops between the log's sync and the next write of
+    /// windows or ratchet.
+    pub kill_before_state: AtomicBool,
 }
 
 impl WriterSeam {
@@ -4435,10 +4446,7 @@ impl StorageHandle {
     /// crypto. Fire-and-forget like [`Self::save_transport_state`]: a lost
     /// save only regresses the windows, which resends + re-dedup absorb.
     /// `false` = not queued (writer full or gone): the caller keeps it dirty.
-    pub fn save_accepted(
-        &self,
-        accepted: std::collections::BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>,
-    ) -> bool {
+    pub fn save_accepted(&self, accepted: AcceptedWindows) -> bool {
         self.try_queue(WriterMsg::SaveAccepted(accepted), "accept-window save")
     }
 
@@ -4574,8 +4582,8 @@ impl StorageHandle {
     /// commit: the outbox reads the log through this writer, so the commit
     /// cannot leave before the epoch it moved to is on disk.
     #[must_use]
-    pub fn append_with_mls_blocking(&self, env: EventEnvelope, mls: Vec<u8>) -> bool {
-        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, welcomes: None, ack })
+    pub fn append_with_mls_blocking(&self, env: EventEnvelope, mls: Vec<u8>, accepted: Option<AcceptedWindows>) -> bool {
+        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, accepted, welcomes: None, ack })
     }
 
     /// [`Self::append_with_mls_blocking`] for an own re-key: the owed
@@ -4585,9 +4593,10 @@ impl StorageHandle {
         &self,
         env: EventEnvelope,
         mls: Vec<u8>,
+        accepted: Option<AcceptedWindows>,
         welcomes: Vec<molt_core::PendingRekeyWelcome>,
     ) -> bool {
-        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, welcomes: Some(welcomes), ack })
+        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, accepted, welcomes: Some(welcomes), ack })
     }
 
     /// Replace the owed re-key Welcomes and BLOCK until durable.
@@ -4597,16 +4606,17 @@ impl StorageHandle {
     }
 
     /// Fire-and-forget MLS-snapshot merge (delivery guarantee §4.6 / E6, the
-    /// debounced ratchet persist): merges ONLY the MLS blob, no seal, does
-    /// not wait for the fsync. `try_send`, never `send` — this rides the
-    /// engine actor's hot path (`record`), and a writer stalled in a
+    /// debounced ratchet persist): merges ONLY the MLS blob and the accept
+    /// windows taken with it, no seal, does not wait for the fsync.
+    /// `try_send`, never `send` — this rides the engine actor's hot path (`record`), and a writer stalled in a
     /// compaction round or a slow fsync must cost a dropped merge (the next
     /// debounce beat retries; a lost merge only widens the crash-regression
     /// window the resend heals), never a frozen actor (E7 review).
-    pub fn merge_mls_async(&self, mls: Vec<u8>) -> bool {
+    pub fn merge_mls_async(&self, mls: Vec<u8>, accepted: Option<AcceptedWindows>) -> bool {
         let (ack_tx, _ack_rx) = mpsc::sync_channel(1);
         let msg = WriterMsg::MergeCrypto {
             mls: Some(mls),
+            accepted,
             smp_queues: None,
             mesh: None,
             own_marks: None,
@@ -4626,7 +4636,7 @@ impl StorageHandle {
         if mls.is_none() && smp_queues.is_none() && mesh.is_none() {
             return true; // nothing asked for, nothing owed
         }
-        self.send_acked(|ack| WriterMsg::MergeCrypto { mls, smp_queues, mesh, own_marks: None, seal, ack })
+        self.send_acked(|ack| WriterMsg::MergeCrypto { mls, accepted: None, smp_queues, mesh, own_marks: None, seal, ack })
     }
 
     /// The clean close's merge of `mls` together with its exact own
@@ -4635,11 +4645,13 @@ impl StorageHandle {
     pub fn persist_close_crypto_blocking(
         &self,
         mls: Vec<u8>,
+        accepted: Option<AcceptedWindows>,
         smp_queues: Option<Vec<u8>>,
         own_marks: BTreeMap<u64, u32>,
     ) -> bool {
         self.send_acked(|ack| WriterMsg::MergeCrypto {
             mls: Some(mls),
+            accepted,
             smp_queues,
             mesh: None,
             own_marks: Some(own_marks),
@@ -5068,11 +5080,15 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     break;
                 }
                 match msg {
-                    Ok(WriterMsg::AppendWithMls { env, mls, welcomes, ack }) => {
-                        let ok = match ws.append(&env) {
+                    Ok(WriterMsg::AppendWithMls { env, mls, accepted, welcomes, ack }) => {
+                        // the messages the windows claim first
+                        let ok = match ws.sync().and_then(|()| ws.append(&env)) {
                             Ok(()) => {
                                 let mut ts = ws.read_transport_state();
                                 ts.mls = Some(mls);
+                                if let Some(a) = accepted {
+                                    ts.accepted = a;
+                                }
                                 if let Some(w) = welcomes {
                                     ts.rekey_welcomes = w;
                                 }
@@ -5212,7 +5228,12 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         } else {
                             let mut ts = ws.read_transport_state();
                             ts.accepted = accepted;
-                            if let Err(e) = ws.write_transport_state(&ts) {
+                            // never a window before the messages it claims
+                            let synced = ws.sync();
+                            if seam_w.kill_before_state.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if let Err(e) = synced.and_then(|()| ws.write_transport_state(&ts)) {
                                 fail(&failed_flag, "accept-window write", &e);
                             }
                         }
@@ -5360,8 +5381,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                         }
                     }
-                    Ok(WriterMsg::MergeCrypto { mls, smp_queues, mesh, own_marks, seal, ack }) => {
+                    Ok(WriterMsg::MergeCrypto { mls, accepted, smp_queues, mesh, own_marks, seal, ack }) => {
                         let mut ts = ws.read_transport_state();
+                        if let Some(a) = accepted {
+                            ts.accepted = a;
+                        }
                         if mls.is_some() {
                             ts.mls = mls;
                         }
@@ -5374,7 +5398,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         if let Some(mesh) = mesh {
                             ts.mesh = mesh;
                         }
-                        let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
+                        let synced = ws.sync();
+                        if seam_w.kill_before_state.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let ok = match synced.and_then(|()| ws.write_transport_state(&ts)) {
                             Ok(()) => true,
                             Err(e) => {
                                 fail(&failed_flag, "crypto merge write", &e);
@@ -7083,7 +7111,7 @@ mod tests {
             "…and neither is a ratchet snapshot"
         );
         assert!(
-            !handle.append_with_mls_blocking(founded(8), b"mls".to_vec()),
+            !handle.append_with_mls_blocking(founded(8), b"mls".to_vec(), None),
             "…nor a commit with its ratchet"
         );
     }
@@ -7099,12 +7127,47 @@ mod tests {
         let handle = start_writer(created);
         let mut env = founded(9);
         env.seq = 2;
-        assert!(handle.append_with_mls_blocking(env, b"epoch-2".to_vec()), "durable");
+        assert!(handle.append_with_mls_blocking(env, b"epoch-2".to_vec(), None), "durable");
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
         let read = rt.block_on(handle.read_log_from(2)).expect("read");
         assert_eq!(read.len(), 1, "the commit is in the log");
         let ts = peek_transport_state(&dir).unwrap_or_default();
         assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]), "with its ratchet");
+    }
+
+    /// Killed on either side of a save, the disk holds one state: windows
+    /// and ratchet both old or both new, and every message they claim.
+    #[test]
+    fn a_kill_around_the_ratchet_save_leaves_windows_ratchet_and_log_together() {
+        let windows = |high: u64| {
+            let mut w = molt_core::AcceptedWindow::default();
+            assert!(w.accept(high));
+            AcceptedWindows::from([("b".to_string(), w)])
+        };
+        for after_the_write in [false, true] {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+            let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+            let dir = created.dir().to_path_buf();
+            let handle = start_writer(created);
+            assert!(handle.merge_mls_async(b"old".to_vec(), Some(windows(1))));
+            assert!(handle.flush_blocking());
+            let seam = handle.__seam();
+            seam.kill_before_state.store(!after_the_write, Ordering::SeqCst);
+            let mut env = founded(9);
+            env.seq = 2;
+            assert!(handle.append(env));
+            assert!(handle.merge_mls_async(b"new".to_vec(), Some(windows(2))));
+            assert_eq!(handle.flush_blocking(), after_the_write, "the writer died where told");
+            seam.killed.store(true, Ordering::SeqCst);
+            let ts = peek_transport_state(&dir).unwrap_or_default();
+            let high = ts.accepted.get("b").map(|w| w.high);
+            let want = if after_the_write { (&b"new"[..], Some(2)) } else { (&b"old"[..], Some(1)) };
+            assert_eq!((ts.mls.as_deref().unwrap_or_default(), high), want);
+            let (_, path) = list_sorted(&dir.join("log"), ".mlog").pop().expect("segment");
+            let data = fs::read(path).expect("segment");
+            assert_eq!(split_frames(&data).0.len(), 2, "the message is in the log either way");
+        }
     }
 
     /// A log read that fails is an error, never an empty read, and it
@@ -7169,7 +7232,7 @@ mod tests {
         };
         let mut env = founded(9);
         env.seq = 2;
-        assert!(handle.append_rekey_blocking(env, b"epoch-2".to_vec(), vec![owed.clone()]), "durable");
+        assert!(handle.append_rekey_blocking(env, b"epoch-2".to_vec(), None, vec![owed.clone()]), "durable");
         let ts = peek_transport_state(&dir).unwrap_or_default();
         assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]));
         assert_eq!(ts.rekey_welcomes, vec![owed.clone()], "in the same step");
@@ -8833,7 +8896,7 @@ mod tests {
         assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(3, 256), (4, 256)])));
         handle.save_transport_state(TransportState::default());
         assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(1, 9), (2, 9), (5, 9)])));
-        assert!(handle.persist_close_crypto_blocking(b"mls".to_vec(), None, BTreeMap::from([(4, 7)])));
+        assert!(handle.persist_close_crypto_blocking(b"mls".to_vec(), None, None, BTreeMap::from([(4, 7)])));
         assert!(!handle.reserve_own_generations_blocking(BTreeMap::from([(4, 256)])), "sealed");
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");

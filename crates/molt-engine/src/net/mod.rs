@@ -917,7 +917,7 @@ impl State {
         if let Some(mls) = mls.filter(|_| ratchet_ok) {
             let snap = self.ratchet_close_snapshot(&mls);
             if let (Some(active), Some((snap, marks))) = (self.active.as_ref(), snap) {
-                if active.handle.persist_close_crypto_blocking(snap, None, marks) {
+                if active.handle.persist_close_crypto_blocking(snap, self.windows_with_ratchet(), None, marks) {
                     self.ratchet_queued();
                 } else {
                     tracing::error!("the group ratchet did not reach the disk on close");
@@ -1094,7 +1094,8 @@ impl State {
         // the stopped outbox may have advanced it since the last merge
         let snap = self.ratchet_snapshot(&mls);
         if let (Some(active), Some(snap)) = (self.active.as_ref(), snap) {
-            if active.handle.merge_mls_async(snap) {
+            if active.handle.merge_mls_async(snap, self.windows_with_ratchet()) {
+                self.windows_queued();
                 self.ratchet_queued();
             }
         }

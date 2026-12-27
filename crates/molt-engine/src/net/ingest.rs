@@ -95,9 +95,19 @@ impl State {
         }
     }
 
+    /// [`Self::land_gated`], with the frame kept out of every window stored
+    /// before it is logged.
+    pub(super) fn deliver_gated(&mut self, from: MemberId, envelope: EventEnvelope) -> Result<Reply, MoltError> {
+        let before = self.delivery.accepted.get(&from).cloned();
+        self.delivery.landing.push(Some((from.clone(), before)));
+        let reply = self.land_gated(from, envelope);
+        self.delivery.landing.pop();
+        reply
+    }
+
     /// The post-gate delivery body (the accept point + the kind match) —
     /// called for direct arrivals and for drained G7 park entries alike.
-    pub(super) fn deliver_gated(
+    fn land_gated(
         &mut self,
         from: MemberId,
         envelope: EventEnvelope,
@@ -123,6 +133,10 @@ impl State {
         // semantics, not transport loss — it still counts as accepted.
         self.seed_chain_high(&from);
         let fresh = self.accept_envelope(&from, envelope.seq);
+        #[cfg(test)]
+        if self.delivery.save_mid_delivery {
+            self.save_accepted_now();
+        }
         self.note_frame_heard(&from, envelope.ts);
         // fresh OR duplicate, the sender is owed a (debounced) ACK: a dup
         // usually means our previous ack was lost or lags, and re-acking is

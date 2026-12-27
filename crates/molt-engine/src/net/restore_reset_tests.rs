@@ -404,7 +404,7 @@ fn assert_disk_pair_moves_together(
     let persist = |st: &mut crate::State| {
         if let Some(snap) = st.ratchet_snapshot(mls) {
             if let Some(active) = st.active.as_ref() {
-                assert!(active.handle.merge_mls_async(snap));
+                assert!(active.handle.merge_mls_async(snap, st.windows_with_ratchet()));
             }
         }
     };
@@ -981,4 +981,108 @@ fn a_window_of_no_seat_gets_no_hold_at_open() {
     assert!(walter.inbound_held_from("dora"));
     assert!(!walter.inbound_held_from("erika"), "asked for without end");
     assert!(walter.delivery.accepted.contains_key("erika"), "the window itself stays");
+}
+
+/// petra's frames as she seals them: `seq` and the ciphertext.
+fn sealed(petra: &mut molt_net::MlsMember, seqs: std::ops::RangeInclusive<u64>) -> Vec<(u64, Vec<u8>)> {
+    seqs.map(|s| (s, petra.encrypt(format!("line {s}").as_bytes()).expect("seals"))).collect()
+}
+
+/// What the runtime does with a frame: open it, hand it to the engine.
+fn arrives(st: &mut crate::State, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>, frame: &(u64, Vec<u8>)) {
+    mls.lock().expect("mls").decrypt(&frame.1).expect("opens");
+    let mut body = line(frame.0);
+    if let WorkspaceEvent::Chat(m) = &mut body {
+        m.from = "petra".to_string();
+    }
+    let env = molt_core::EventEnvelope { prev_seq: frame.0 - 1, seq: frame.0, ts: T, by: "petra".to_string(), body };
+    st.cmd_net_delivered("petra".to_string(), env, None).expect("a wire delivery acks");
+}
+
+/// After a kill every frame is on one side: the stored windows hold it and
+/// the log has its message, or the stored ratchet still opens it.
+fn assert_no_frame_between(st: &crate::State, dir: &std::path::Path, frames: &[(u64, Vec<u8>)], rt: &tokio::runtime::Runtime) {
+    let handle = st.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking(), "drained");
+    let ts = molt_storage::peek_transport_state(dir).unwrap_or_default();
+    let mut ratchet = molt_net::MlsMember::restore(&ts.mls.expect("a ratchet on disk")).expect("restores");
+    let window = ts.accepted.get("petra").cloned().unwrap_or_default();
+    let logged: Vec<String> = rt
+        .block_on(handle.read_log_from(1))
+        .expect("read")
+        .into_iter()
+        .filter_map(|e| if let WorkspaceEvent::Chat(m) = e.body { Some(m.body) } else { None })
+        .collect();
+    for (seq, wire) in frames {
+        let held = window.is_accepted(*seq);
+        assert!(held || ratchet.decrypt(wire).is_ok(), "seq {seq}: consumed on disk and not in the window");
+        assert!(!held || logged.contains(&format!("line {seq}")), "seq {seq}: claimed and not in the log");
+    }
+}
+
+/// The stored ratchet carries the windows of its own moment: a kill any
+/// time after a burst began finds no frame consumed and unclaimed.
+#[test]
+fn a_stored_ratchet_is_never_ahead_of_the_stored_windows() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, dir) = stored_bystander("walter");
+    let (walter_mls, mut petra_mls, _dora2) = mls_group();
+    let frames = sealed(&mut petra_mls, 1..=60);
+    let mls = super::delivery_tests::attach_dead_group_of(&mut walter, walter_mls);
+    walter.presence.clock_override = Some(T);
+    for (i, frame) in frames.iter().enumerate() {
+        // twenty frames a second: both debounces fall into the burst
+        walter.presence.clock_override = Some(T + u64::try_from(i).expect("small") / 4);
+        arrives(&mut walter, &mls, frame);
+        if i % 4 == 3 {
+            walter.persist_mls_if_due(walter.presence_now());
+            walter.save_accepted_if_due(walter.presence_now());
+        }
+        if i > 0 && i % 7 == 0 {
+            assert_no_frame_between(&walter, &dir, &frames, &rt);
+        }
+    }
+}
+
+/// A save while a frame is being applied leaves that frame out: it is
+/// marked, and its message is not in the log yet.
+#[test]
+fn a_window_stored_mid_delivery_leaves_the_frame_out() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, dir) = stored_bystander("walter");
+    walter.delivery.save_mid_delivery = true;
+    dora_after(&mut walter, 40, 41, line(41));
+    let stored = |st: &crate::State| {
+        assert!(st.active.as_ref().expect("stored").handle.flush_blocking(), "drained");
+        molt_storage::peek_transport_state(&dir).unwrap_or_default().accepted.get("dora").map(|w| w.high)
+    };
+    assert_eq!(stored(&walter), Some(40), "claimed before it was logged");
+    assert!(walter.delivery.accepted_dirty, "still to be stored");
+    walter.delivery.save_mid_delivery = false;
+    walter.save_accepted_now();
+    assert_eq!(stored(&walter), Some(41));
+}
+
+/// A delivery inside a delivery (a re-key applies the old device's held
+/// frames) leaves the outer frame out of the stored window as well.
+#[test]
+fn a_nested_delivery_keeps_the_outer_frame_out() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, dir) = stored_bystander("walter");
+    let petra = "petra".to_string();
+    assert!(walter.accept_envelope(&petra, 5));
+    let before = walter.delivery.accepted.get(&petra).cloned();
+    walter.delivery.landing.push(Some((petra.clone(), before)));
+    assert!(walter.accept_envelope(&petra, 6));
+    dora_after(&mut walter, 40, 41, line(41));
+    walter.save_accepted_now();
+    assert!(walter.active.as_ref().expect("stored").handle.flush_blocking(), "drained");
+    let stored = molt_storage::peek_transport_state(&dir).unwrap_or_default().accepted;
+    let high = |m: &str| stored.get(m).map(|w| w.high);
+    assert_eq!((high("petra"), high("dora")), (Some(5), Some(41)));
+    assert!(walter.delivery.accepted_dirty, "petra's frame is still to be stored");
+    walter.delivery.landing.pop();
 }
