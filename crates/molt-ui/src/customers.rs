@@ -406,7 +406,7 @@ pub(crate) fn conversation(l: &Lexicon, v: &CustomerView, mail: bool) -> Vec<Ent
 
 /// To which bot the list of a card goes, and who is on it; whether that warns.
 pub(crate) fn import_notes(l: &Lexicon, v: Option<&BotsView>, i: &ImportSet) -> (String, bool) {
-    let bot = v.iter().flat_map(|v| &v.bots).find(|b| b.bot == i.bot).map_or_else(|| short(&i.bot), |b| crate::bots::whole_name(b));
+    let bot = v.iter().flat_map(|v| &v.bots).find(|b| b.bot == i.bot).map_or_else(|| short(&i.bot), crate::bots::whole_name);
     let list = v.iter().flat_map(|v| &v.imports).find(|x| x.import == i.import);
     let (who, warns) = list.map_or_else(|| (l.bo_im_away.to_string(), true), |x| crate::bots::listed(l, x));
     (format!("{}\n{who}", fill(l.bo_im_to, &bot)), warns)
