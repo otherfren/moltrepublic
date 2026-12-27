@@ -1396,6 +1396,7 @@ pub(crate) fn spawn_mirror_fetch<S: FetchJobStore>(
                 ceiling: None,
                 on_quiet: Some(&mut on_quiet),
                 side_max: molt_net::file_plane::SIDE_MAX,
+                tops: molt_net::file_plane::TopTurns::default(),
             };
             let manifest =
                 molt_net::file_plane::fetch_series_v2_with(&channel, &key, started_at, &expect, &mut sink, opts)
@@ -1595,6 +1596,7 @@ pub(crate) fn spawn_nostr_fetch_v2<S: FetchJobStore>(
                     ceiling: None,
                     on_quiet: Some(&mut on_quiet),
                     side_max: molt_net::file_plane::SIDE_MAX,
+                    tops: molt_net::file_plane::TopTurns::default(),
                 };
                 let fetch = molt_net::file_plane::fetch_series_v2_with(
                     &channel,
@@ -1783,6 +1785,7 @@ fn spawn_derived_series_fetch(
             ceiling: None,
             on_quiet: Some(&mut on_quiet),
             side_max: molt_net::file_plane::SIDE_MAX,
+            tops: molt_net::file_plane::TopTurns::default(),
         };
         let outcome = molt_net::file_plane::fetch_series_v2_with(
             &channel,

@@ -251,12 +251,12 @@ const SPILL_MEMORY_MAX: usize = 64 * 1024 * 1024;
 /// A landed-but-unverified slice is never overwritten: a differing
 /// candidate for the same index waits here until its chunk decides.
 const SLICE_CANDIDATES_PER_INDEX: usize = 4;
-/// A rootless fetch (no manifest root to check a top record against)
-/// keeps the distinct top records it saw besides its own, rotates to one
-/// when its own stalls, and disowns a top whose series assembles to other
-/// bytes than [`SeriesExpect::content`]: one forged record never owns it.
-const TOP_RIVALS_MAX: usize = 8;
+/// What a rootless fetch keeps of the top records it saw ([`TopTurns`]).
+const TOPS_KEPT_MAX: usize = 4_096;
+const TOPS_KEPT_BYTES: usize = 1 << 20;
 const TOPS_DISOWNED_MAX: usize = 4_096;
+/// So often a turn goes to a record that had one: its pieces may have come late.
+const TOP_AGAIN_EVERY: u32 = 4;
 /// Quiet slices without progress before a rootless fetch doubts its top.
 const TOP_STALL_QUIETS: u32 = 12;
 
@@ -1067,6 +1067,75 @@ impl Unverified {
     }
 }
 
+type Top = (TopRecord, [u8; 32]);
+
+/// The top records a rootless fetch (no manifest root to check one against)
+/// saw: each gets its turn in the order it was first seen, so later ones hold
+/// none up. A clone given to the next run of the same fetch goes on from here.
+#[derive(Clone, Default)]
+pub struct TopTurns(std::sync::Arc<std::sync::Mutex<Tops>>);
+
+#[derive(Default)]
+struct Tops {
+    untried: std::collections::VecDeque<Top>,
+    /// Longest ago first; the one in use is the last.
+    tried: std::collections::VecDeque<Top>,
+    /// Their series are another content.
+    disowned: HashSet<[u8; 32]>,
+    turns: u32,
+}
+
+impl TopTurns {
+    fn with<T>(&self, f: impl FnOnce(&mut Tops) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// `true`: a new one, which now waits for its turn. Without room it comes
+    /// again with the next replay.
+    fn offer(&self, top: Top) -> bool {
+        self.with(|t| {
+            let known = t.disowned.contains(&top.1) || t.untried.iter().chain(&t.tried).any(|(_, h)| *h == top.1);
+            let each = std::mem::size_of::<Top>() + 32 * top.0.chunk_hashes.len();
+            let most = TOPS_KEPT_MAX.min(TOPS_KEPT_BYTES / each).max(2);
+            if !known && t.untried.len() + t.tried.len() >= most && t.tried.len() > 1 {
+                t.tried.pop_front();
+            }
+            let takes = !known && t.untried.len() + t.tried.len() < most;
+            if takes {
+                t.untried.push_back(top);
+            }
+            takes
+        })
+    }
+
+    /// The one whose turn it is after `now`; `None`: there is no other.
+    fn next(&self, now: Option<&[u8; 32]>) -> Option<Top> {
+        self.with(|t| {
+            let others = t.tried.front().is_some_and(|(_, h)| Some(h) != now);
+            let again = others && (t.untried.is_empty() || t.turns % TOP_AGAIN_EVERY == TOP_AGAIN_EVERY - 1);
+            let top = if again { t.tried.pop_front() } else { t.untried.pop_front() }?;
+            t.turns = t.turns.wrapping_add(1);
+            t.tried.push_back(top.clone());
+            Some(top)
+        })
+    }
+
+    /// The series of `hash` is another content. `sure`: no piece of an earlier
+    /// run was in it, else it is the first to be tried again.
+    fn disown(&self, hash: &[u8; 32], sure: bool) {
+        self.with(|t| {
+            let at = t.tried.iter().position(|(_, h)| h == hash);
+            let top = at.and_then(|at| t.tried.remove(at));
+            if !sure {
+                t.untried.extend(top);
+                t.untried.rotate_right(usize::from(!t.untried.is_empty()));
+            } else if t.disowned.len() < TOPS_DISOWNED_MAX {
+                t.disowned.insert(*hash);
+            }
+        });
+    }
+}
+
 /// How a v2 fetch runs: the one-shot (a quiet window ends it, a ceiling
 /// stops a hostile trickle) or the resumable job of §3.2 (`on_quiet`
 /// decides after every quiet slice, the subscription re-places itself at
@@ -1081,6 +1150,8 @@ pub struct FetchOpts<'a> {
     pub on_quiet: Option<&'a mut QuietHook>,
     /// Bytes held in memory for slices that arrived beside a landed one.
     pub side_max: usize,
+    /// What earlier runs of this fetch learned of its top records.
+    pub tops: TopTurns,
 }
 
 /// [`FetchOpts::side_max`] unless a fetch needs a lower bound.
@@ -1105,6 +1176,7 @@ pub async fn fetch_series_v2(
         ceiling: Some(FETCH_CEILING),
         on_quiet: None,
         side_max: SIDE_MAX,
+        tops: TopTurns::default(),
     };
     fetch_series_v2_with(chan, key, start_stamp, expect, sink, opts).await
 }
@@ -1207,19 +1279,23 @@ pub async fn fetch_series_v2_with(
     let mut sub = first_fetch_sub(chan, start_stamp, opts.on_quiet.is_some(), deadline).await?;
     let mut top: Option<TopRecord> = None;
     let mut top_hash = [0u8; 32];
-    let mut rivals: std::collections::VecDeque<(TopRecord, [u8; 32])> = std::collections::VecDeque::new();
-    let mut disowned: HashSet<[u8; 32]> = HashSet::new();
+    if let Some((record, hash)) = root.is_none().then(|| opts.tops.next(None)).flatten() {
+        (top, top_hash) = (Some(record), hash);
+    }
     let content = expect.content.as_ref().map(|c| c.to_lowercase());
     let stall_after = opts.quiet.saturating_mul(TOP_STALL_QUIETS);
     let mut mark = (usize::MAX, 0usize);
     let mut moved = tokio::time::Instant::now();
     let mut doubt = false;
     let mut ask_top = false;
+    // no other record is left to try: the next new one is tried at once
+    let mut alone = false;
     let mut chunks: Vec<Option<Vec<u8>>> = vec![None; chunk_slots];
     let mut candidates = CandidateStore::new(sink.spill_path());
     let mut pending = Unverified::new(opts.side_max);
     // a resumed job skips what it verified before
     let mut verified: HashSet<u32> = sink.held().into_iter().filter(|i| *i < count).collect();
+    let mut resumed = !verified.is_empty();
     let per = u32::try_from(HASHES_PER_CHUNK).unwrap_or(u32::MAX);
     // the last piece that brought something: other files' pieces on the
     // channel hold no question up
@@ -1235,8 +1311,9 @@ pub async fn fetch_series_v2_with(
             });
         if wrong {
             tracing::debug!("file plane: a top record's series is not the committed content - disowned");
-            if disowned.len() < TOPS_DISOWNED_MAX {
-                disowned.insert(top_hash);
+            opts.tops.disown(&top_hash, !resumed);
+            if resumed {
+                return Err(NetError::Framing("pieces of an earlier run are another content".to_string()));
             }
             top = None;
             doubt = true;
@@ -1255,6 +1332,7 @@ pub async fn fetch_series_v2_with(
             if progress != mark {
                 mark = progress;
                 moved = tokio::time::Instant::now();
+                alone = false;
             } else if top.is_some() && moved.elapsed() >= stall_after {
                 doubt = true;
             }
@@ -1262,28 +1340,26 @@ pub async fn fetch_series_v2_with(
         if doubt {
             doubt = false;
             moved = tokio::time::Instant::now();
-            let next = rivals.pop_front();
+            // the holders may have the right one still to send
+            ask_top = true;
+            let next = opts.tops.next(top.as_ref().map(|_| &top_hash));
+            alone = next.is_none();
             if next.is_some() || top.is_none() {
-                if let Some(old) = top.take() {
-                    rivals.push_back((old, top_hash));
-                }
+                top = None;
                 if let Some((record, hash)) = next {
-                    top = Some(record);
-                    top_hash = hash;
+                    (top, top_hash) = (Some(record), hash);
                 }
-                tracing::debug!(rivals = rivals.len(), "file plane: rootless fetch restarts on another top record");
+                tracing::debug!("file plane: rootless fetch restarts on another top record");
                 chunks = vec![None; chunk_slots];
                 verified.clear();
                 pending = Unverified::new(opts.side_max);
                 candidates = CandidateStore::new(sink.spill_path());
-                mark = (usize::MAX, 0);
-                ask_top = false;
+                mark = (0, 0);
+                resumed = false;
                 match chan.subscribe_files_from(start_stamp, MAX_CATCHUP_WINDOWS).await {
                     Ok(fresh) => sub = fresh,
                     Err(e) => tracing::debug!(error = %e, "file plane: re-placing the fetch subscription failed"),
                 }
-            } else {
-                ask_top = true;
             }
             continue;
         }
@@ -1308,7 +1384,6 @@ pub async fn fetch_series_v2_with(
                     let hash = sha(payload);
                     if (top.is_some() && root.is_some())
                         || root.as_ref().is_some_and(|r| &hex::encode(hash) != r)
-                        || disowned.contains(&hash)
                     {
                         continue; // a record the root disowns is a forgery
                     }
@@ -1318,17 +1393,19 @@ pub async fn fetch_series_v2_with(
                     if record.count != count || record.size != expect.size {
                         continue;
                     }
-                    if top.is_some() {
-                        // rootless: a rival, tried once ours stalls
-                        if hash != top_hash && !rivals.iter().any(|(_, h)| *h == hash) {
-                            if rivals.len() >= TOP_RIVALS_MAX {
-                                rivals.pop_front();
-                            }
-                            rivals.push_back((record, hash));
-                            doubt |= ask_top;
+                    let mut mine = Some((record, hash));
+                    if root.is_none() {
+                        let new = mine.take().is_some_and(|m| opts.tops.offer(m));
+                        if top.is_some() {
+                            // tried once ours stalls
+                            doubt |= new && alone;
+                            continue;
                         }
-                        continue;
+                        mine = opts.tops.next(None);
                     }
+                    let Some((record, hash)) = mine else {
+                        continue;
+                    };
                     top_hash = hash;
                     had = tokio::time::Instant::now();
                     // the chunks that waited for the record: the one whose
@@ -1468,6 +1545,43 @@ mod tests {
         let refused = |transient| NetError::Refused { reason: "x".into(), shape: "busy", transient };
         assert!(transient_publish_error(&refused(true)));
         assert!(!transient_publish_error(&refused(false)));
+    }
+
+    /// Top records take turns in the order they came: new ones that never end
+    /// hold none up, one that had a turn gets another, and the room is bounded.
+    #[test]
+    fn top_records_take_turns() {
+        let top = |n: u32| (TopRecord { count: 1, size: 1, chunk_hashes: vec![[0; 32]] }, sha(&n.to_le_bytes()));
+        let turns = TopTurns::default();
+        assert!(turns.next(None).is_none());
+        for n in 0..5 {
+            assert!(turns.offer(top(n)) && !turns.offer(top(n)));
+        }
+        let (mut now, mut seen) = (None, Vec::new());
+        for n in 0..20 {
+            turns.offer(top(100 + n));
+            now = turns.next(now.as_ref()).map(|(_, h)| h);
+            seen.extend(now);
+        }
+        let had = |n: u32| seen.iter().filter(|h| **h == top(n).1).count();
+        assert!((0..5).all(|n| had(n) > 0) && had(0) > 1, "{:?}", (0..5).map(had).collect::<Vec<_>>());
+        // another run goes on, a disowned one stays away
+        let last = now.expect("a turn");
+        let next = turns.clone();
+        next.disown(&last, true);
+        assert!(next.next(None).is_some_and(|(_, h)| h != last));
+        for n in 0..2 * u32::try_from(TOPS_KEPT_MAX).expect("fits") {
+            turns.offer(top(1_000 + n));
+        }
+        assert!(turns.with(|t| t.untried.len() + t.tried.len()) <= TOPS_KEPT_MAX);
+        // the only one keeps its place, and one spoiled by an earlier run comes first
+        let one = TopTurns::default();
+        one.offer(top(1));
+        let (_, h) = one.next(None).expect("the one");
+        assert!(one.next(Some(&h)).is_none() && one.next(None).is_some());
+        one.offer(top(2));
+        one.disown(&h, false);
+        assert_eq!(one.next(None).map(|(_, h)| h), Some(h));
     }
 
     /// The id is deterministic (a re-publish dedups) and share-distinct.

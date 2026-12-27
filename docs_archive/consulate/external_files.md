@@ -164,12 +164,15 @@ field, the kind has one: v0.2.1 reads none of these and drops them.
   taken in. A fetch begins anew after 10 minutes without a piece, and when its record or the relays change; what is
   on the disk stays. After 90 s without a piece of this file a seat asks; whole holders answer, the first by name at
   the first want, the next at the second. Only the whole file with the right hash counts.
+  Other seats' lists of pieces (top records) get a turn each in the order they were first seen, over all attempts of a
+  run of the program, and every fourth turn goes to one that had its turn: no number of later ones holds the right one up.
+  A seat keeps 4,096 of them or 1 MiB a file.
 - **Turns** (`net/trickle.rs`): the wiki or vault base a seat waits for; vault payloads and pieces somebody asked for;
   whole files from outside; other whole series. Every fourth turn goes to the ones behind, so nothing starves. Within
   each, and when fetching, keys and partners take turns first, then the files of each. A request its client took back
   goes out no more and is not fetched; who asks still gets it.
 - **Memory:** a fetch or publish holds one piece and the manifest (32 bytes per piece), whatever the file's size. Hostile
-  members add at most 64 manifests (2.8 MB) and 2 MB of pieces per fetch. 50 MB from one seat to another in one
+  members add at most 64 manifests (2.8 MB), 2 MB of pieces and 1 MB of top records per fetch. 50 MB from one seat to another in one
   process: 28 MB more at the peak (2026-12-26).
 - **Door** (`engine/consulate/files.rs`, `mcp/external/files.rs`). `WalletHandle::consulate_call` gives an
   `Upload` or a `Download` beside the answer, both plain channels of bytes. An upload is bound to the key and

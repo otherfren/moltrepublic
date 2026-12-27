@@ -13,7 +13,7 @@ use std::time::Duration;
 use molt_core::ext_store::{Book, EXT_FILES_CAP};
 use molt_core::{Command, ExtSource, MessageId, PublishJob};
 use molt_net::ext_frames::Hash;
-use molt_net::file_plane::{ext_file_key, fetch_series_v2_with, FetchOpts, Manifest, PieceSink, SeriesExpect, FETCH_QUIET};
+use molt_net::file_plane::{ext_file_key, fetch_series_v2_with, FetchOpts, Manifest, PieceSink, SeriesExpect, TopTurns, FETCH_QUIET};
 use molt_net::ritual_net::GroupChannel;
 use molt_storage::ext_blobs::{BlobPart, ExtBlobs};
 use molt_daokey::seal::MAX_RANGES;
@@ -43,6 +43,8 @@ const RESUMES: u32 = 10;
 /// Without a new piece for so long a fetch asks, and again as often: the
 /// publisher sends one every 15 s or so.
 const ASK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 90 });
+/// With every piece here and a manifest that disowns some a fetch asks so often.
+const ASKS_MAX: u32 = 4;
 /// A seat answers for the same file at most so often.
 const ANSWER_SECS: u64 = if cfg!(test) { 2 } else { 60 };
 /// After this without a want its count starts anew.
@@ -113,6 +115,8 @@ pub(super) struct Carry {
     tried: BTreeMap<FileId, (u64, u64)>,
     /// The pieces of files that no fetch reads now, as the last one left them.
     known: BTreeMap<FileId, BTreeSet<u32>>,
+    /// The top records the fetches of a file saw: the next one goes on from them.
+    tops: BTreeMap<FileId, TopTurns>,
     /// The turn each key or partner had last.
     served: BTreeMap<String, u64>,
     turns: u64,
@@ -172,9 +176,10 @@ impl Carry {
         self.known.remove(id);
     }
 
-    /// Forgets the pieces of files that are not `missing`.
+    /// Forgets what it knows of files that are not `missing`.
     pub(super) fn forget(&mut self, missing: impl Fn(&FileId) -> bool) {
         self.known.retain(|id, _| missing(id));
+        self.tops.retain(|id, _| missing(id));
     }
 
     /// The fetches to start now, in turn by whose they are; of one key the file
@@ -272,16 +277,23 @@ impl PieceSink for Sink {
             Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(sum),
             _ => sum(),
         };
-        // the caller only asks when all pieces are here
-        self.stale.store(!self.held.is_empty(), Ordering::SeqCst);
-        Some(sum.unwrap_or_default())
+        // the caller only asks when all pieces are here; a fault of the disk
+        // tells nothing of the series, and the last step meets it again
+        self.stale.store(sum.is_some() && !self.held.is_empty(), Ordering::SeqCst);
+        sum
     }
+}
+
+/// Whether a part of the manifest below its top record is `missing`.
+fn lacks_manifest(missing: &[(u32, u32)], count: u32) -> bool {
+    let top = Manifest::layout_for(count).map_or(count, |l| l.top);
+    missing.iter().any(|(first, last)| *last >= count && *first < top)
 }
 
 /// The ranges to ask for. Until the manifest is here every piece counts as
 /// missing; those on the disk are only asked for again once it disowns them.
 fn to_ask(missing: Vec<(u32, u32)>, here: &BTreeSet<u32>, count: u32) -> Vec<(u32, u32)> {
-    if !missing.iter().any(|(_, last)| *last >= count) {
+    if !lacks_manifest(&missing, count) {
         return missing;
     }
     let mut out: Vec<(u32, u32)> = Vec::new();
@@ -316,6 +328,7 @@ struct Job {
     from: u64,
     scope: u64,
     ask: mpsc::Sender<Envelope>,
+    tops: TopTurns,
 }
 
 /// How long a seat takes over each piece it hands on.
@@ -338,7 +351,7 @@ async fn finish(part: BlobPart, seen: &Shared) -> Result<(), String> {
 }
 
 async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
-    let Job { channel, blobs, want, from, scope, ask } = job;
+    let Job { channel, blobs, want, from, scope, ask, tops } = job;
     let (id, series) = (want.id.clone(), want.series());
     let name = want.name.clone();
     let (sha256, size) = (id.sha256.clone(), id.size);
@@ -365,9 +378,11 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
     let mut sink = Sink { part: Mutex::new(part), held, seen: seen.clone(), stale: stale.clone() };
     let (mut quiet_since, mut had) = (Instant::now(), 0usize);
     let (gone, all) = (stale.clone(), usize::try_from(count).unwrap_or(usize::MAX));
-    let (enough, mut asked) = (Arc::new(AtomicBool::new(false)), false);
+    let (enough, mut asked) = (Arc::new(AtomicBool::new(false)), 0u32);
     let ends = enough.clone();
     let mut on_quiet = move |missing: Vec<(u32, u32)>| {
+        // a manifest may still disown a piece, and the right one be on its way
+        let asks = if lacks_manifest(&missing, count) { 1 } else { ASKS_MAX };
         let (have, ranges) = look(&seen, |s| (s.here.len(), to_ask(missing, &s.here, count)));
         if gone.load(Ordering::SeqCst) {
             return false;
@@ -376,17 +391,18 @@ async fn fetch(job: Job, seen: Shared) -> Result<(), String> {
             (had, quiet_since) = (have, Instant::now());
         } else if quiet_since.elapsed() >= ASK_EVERY && !ranges.is_empty() {
             // nobody who has a file whole sends its manifest: its hash decides
-            if have == all && std::mem::replace(&mut asked, true) {
+            if have == all && asked >= asks {
                 ends.store(true, Ordering::SeqCst);
                 return false;
             }
+            asked += u32::from(have == all);
             quiet_since = Instant::now();
             crate::try_send_internal(&ask, Command::NetPieceWantSend { id: series, ranges, generation: Some(scope) });
         }
         true
     };
     let expect = SeriesExpect { count, size: id.size, root: None, content: Some(id.sha256.clone()) };
-    let opts = FetchOpts { quiet: FETCH_QUIET.min(ASK_EVERY), ceiling: None, on_quiet: Some(&mut on_quiet), side_max: SIDE_MAX };
+    let opts = FetchOpts { quiet: FETCH_QUIET.min(ASK_EVERY), ceiling: None, on_quiet: Some(&mut on_quiet), side_max: SIDE_MAX, tops };
     let key = ext_file_key(&want.key, &hash_of(&id.sha256));
     let done = fetch_series_v2_with(&channel, &key, from, &expect, &mut sink, opts).await;
     let part = sink.part.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -464,7 +480,8 @@ impl State {
             let w = want.clone();
             tracing::info!(size = want.id.size, "store_file=fetching");
             let from = want.from.saturating_sub(SLACK_SECS);
-            let job = Job { channel, blobs: book.blobs.clone(), want, from, scope: self.net_scope, ask };
+            let tops = book.carry.tops.entry(w.id.clone()).or_default().clone();
+            let job = Job { channel, blobs: book.blobs.clone(), want, from, scope: self.net_scope, ask, tops };
             let theirs = seen.clone();
             let task = tokio::spawn(async move {
                 let done = fetch(job, theirs.clone()).await;

@@ -339,7 +339,7 @@ async fn a_spent_publish_budget_holds_the_upload() {
 // ---------------------------------------------------------------------------
 
 use molt_net::file_plane::{
-    fetch_series_v2, fetch_series_v2_with, manifest_of_reader, publish_series_v2, seal_piece, FetchOpts, SIDE_MAX,
+    fetch_series_v2, fetch_series_v2_with, manifest_of_reader, publish_series_v2, seal_piece, FetchOpts, TopTurns, SIDE_MAX,
     Manifest, SeriesExpect, PIECE_PAYLOAD_LEN,
 };
 
@@ -735,6 +735,7 @@ async fn fetch_rootless(
         ceiling: Some(Duration::from_secs(30)),
         on_quiet: Some(on_quiet),
         side_max: SIDE_MAX,
+        tops: TopTurns::default(),
     };
     let m = fetch_series_v2_with(chan, &KEY, start, expect, &mut got, opts).await?;
     got.truncate(usize::try_from(m.size).expect("size"));
@@ -919,7 +920,7 @@ async fn a_resumable_fetch_waits_for_a_relay_that_is_not_up_yet() {
     };
     let mut keep = |_: Vec<(u32, u32)>| true;
     let mut got: Vec<u8> = Vec::new();
-    let opts = FetchOpts { quiet: Duration::from_millis(300), ceiling: Some(Duration::from_secs(30)), on_quiet: Some(&mut keep), side_max: SIDE_MAX };
+    let opts = FetchOpts { quiet: Duration::from_millis(300), ceiling: Some(Duration::from_secs(30)), on_quiet: Some(&mut keep), side_max: SIDE_MAX, tops: TopTurns::default() };
     let (fetched, ()) = tokio::join!(fetch_series_v2_with(&fetcher, &KEY, now - 120, &expect, &mut got, opts), restore);
     let m = fetched.expect("the fetch completes once the relay is up");
     assert_eq!(m, manifest);
@@ -944,10 +945,59 @@ async fn other_files_hold_no_question_up() {
     };
     let mut asked = |_: Vec<(u32, u32)>| false;
     let mut got: Vec<u8> = Vec::new();
-    let opts = FetchOpts { quiet: Duration::from_millis(500), ceiling: Some(Duration::from_secs(8)), on_quiet: Some(&mut asked), side_max: SIDE_MAX };
+    let opts = FetchOpts { quiet: Duration::from_millis(500), ceiling: Some(Duration::from_secs(8)), on_quiet: Some(&mut asked), side_max: SIDE_MAX, tops: TopTurns::default() };
     let start = unix_now() - 60;
     let fetch = fetch_series_v2_with(&chan, &KEY, start, &expect, &mut got, opts);
     let ended = tokio::select! { r = fetch => r, () = others => unreachable!("endless") };
     let why = ended.expect_err("nothing of it is there").to_string();
     assert!(why.contains("cancelled"), "asked in time: {why}");
+}
+
+/// The `n`-th forged top record, right geometry and wrong chunk hashes.
+fn nth_forged_top(m: &Manifest, n: u8) -> String {
+    let layout = Manifest::layout_for(m.count).expect("layout");
+    let mut wrong = m.top_bytes();
+    wrong.truncate(wrong.len() - 32);
+    wrong.extend([n; 32]);
+    seal_piece(&KEY, layout.top, m.count, &wrong).expect("seal")
+}
+
+/// Rootless: however many other top records there are and wherever the honest
+/// one comes among them, it gets its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_top_record_of_a_rootless_fetch_gets_its_turn() {
+    const FORGED: u8 = 20;
+    let bytes = pattern(PIECE_PAYLOAD_LEN + 5);
+    let (manifest, _, _) = expect_of(&bytes);
+    let run = |newer: u8| {
+        let (bytes, manifest) = (bytes.clone(), manifest.clone());
+        async move {
+            let (_relay, url) = fast_relay().await;
+            let chan = GroupChannel::new(dialer(), vec![url], SEED);
+            let now = unix_now();
+            publish_pieces(&chan, &manifest, &bytes, now - 60, true).await;
+            for n in 0..FORGED {
+                // a relay replays the newest first
+                let stamp = if n < newer { now - 50 + u64::from(n) } else { now - 70 - u64::from(n) };
+                chan.publish_file_content_at(&nth_forged_top(&manifest, n), stamp).await.expect("top");
+            }
+            let wrong = seal_piece(&KEY, 0, manifest.count, &vec![9; PIECE_PAYLOAD_LEN]).expect("seal");
+            chan.publish_file_content_at(&wrong, now).await.expect("slice");
+            let mut keep = |_: Vec<(u32, u32)>| true;
+            let mut got: Vec<u8> = Vec::new();
+            let opts = FetchOpts {
+                quiet: Duration::from_millis(100),
+                ceiling: Some(Duration::from_secs(60)),
+                on_quiet: Some(&mut keep),
+                side_max: SIDE_MAX,
+                tops: TopTurns::default(),
+            };
+            let done = fetch_series_v2_with(&chan, &KEY, now - 120, &rootless(&manifest, &bytes), &mut got, opts).await;
+            got.truncate(bytes.len());
+            (newer, done.map(|m| m == manifest && got == bytes).map_err(|e| e.to_string()))
+        }
+    };
+    let (a, b, c, d) = tokio::join!(run(0), run(8), run(14), run(FORGED));
+    let got = [a, b, c, d];
+    assert!(got.iter().all(|(_, done)| *done == Ok(true)), "newer forged ones, outcome: {got:?}");
 }

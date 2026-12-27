@@ -317,6 +317,7 @@ fn a_seat_asks_for_what_it_misses() {
     let here = BTreeSet::from([0, 1, 4]);
     assert_eq!(to_ask(vec![(0, 7)], &here, 6), [(2, 3), (5, 7)]);
     assert_eq!(to_ask(vec![(1, 1)], &here, 6), [(1, 1)], "the manifest disowns it");
+    assert_eq!(to_ask(vec![(1, 1), (7, 7)], &here, 6), [(1, 1), (7, 7)], "asked for beside another top record");
 }
 
 struct Seat {
@@ -392,10 +393,19 @@ impl Seat {
         self.asks(w, chan, ask, Shared::default()).await
     }
 
-    async fn asks(&self, w: &Wanted, chan: &GroupChannel, ask: mpsc::Sender<Envelope>, seen: Shared) -> Result<(), String> {
+    /// The next fetch of a file whose earlier ones learned `tops`.
+    async fn goes_on(&self, w: &Wanted, chan: &GroupChannel, tops: &TopTurns) -> Result<(), String> {
+        let (ask, _asks) = mpsc::channel(64);
+        fetch(self.job(w, chan, ask, tops.clone()), Shared::default()).await
+    }
+
+    fn job(&self, w: &Wanted, chan: &GroupChannel, ask: mpsc::Sender<Envelope>, tops: TopTurns) -> Job {
         let from = crate::now_secs().saturating_sub(60);
-        let job = Job { channel: chan.clone(), blobs: self.book.blobs.clone(), want: w.clone(), from, scope: 1, ask };
-        fetch(job, seen).await
+        Job { channel: chan.clone(), blobs: self.book.blobs.clone(), want: w.clone(), from, scope: 1, ask, tops }
+    }
+
+    async fn asks(&self, w: &Wanted, chan: &GroupChannel, ask: mpsc::Sender<Envelope>, seen: Shared) -> Result<(), String> {
+        fetch(self.job(w, chan, ask, TopTurns::default()), seen).await
     }
 
     fn reads(&self, w: &Wanted) -> Option<Vec<u8>> {
@@ -592,4 +602,36 @@ async fn the_largest_file_takes_little_memory() {
     if outside.is_some() {
         assert!(peak < 40 << 20, "{peak} bytes for both seats");
     }
+}
+
+/// One seat's top records and a wrong piece, all newer than the honest series:
+/// a fetch that begins anew goes on with the ones it has not tried.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_file_comes_whatever_one_seat_sends() {
+    use molt_net::file_plane::seal_piece;
+    let (_relay, url) = common::relay().await;
+    let chan = channel(&url);
+    let b = bytes(PIECE_PAYLOAD_LEN + 5, 1);
+    let s = seat();
+    let w = s.wants(&b);
+    let key = ext_file_key(&w.key, &hash_of(&w.id.sha256));
+    let (manifest, _) = manifest_of_reader(b.as_slice()).expect("manifest");
+    publish(&chan, &w, &b).await;
+    let now = crate::now_secs();
+    for n in 1..=4u8 {
+        let mut top = manifest.top_bytes();
+        top.truncate(top.len() - 32);
+        top.extend([n; 32]);
+        let top = seal_piece(&key, 3, 2, &top).expect("seal");
+        chan.publish_file_content_at(&top, now + 10 + u64::from(n)).await.expect("top");
+    }
+    let wrong = seal_piece(&key, 0, 2, &bytes(PIECE_PAYLOAD_LEN, 2)).expect("seal");
+    chan.publish_file_content_at(&wrong, now + 20).await.expect("piece");
+    let (mut runs, tops) = (0, TopTurns::default());
+    while runs < 12 && s.reads(&w).is_none() {
+        runs += 1;
+        let done = tokio::time::timeout(WAIT, s.goes_on(&w, &chan, &tops)).await.expect("in time");
+        assert_eq!(done.is_ok(), s.reads(&w).is_some());
+    }
+    assert!(s.reads(&w) == Some(b), "after {runs} runs");
 }
