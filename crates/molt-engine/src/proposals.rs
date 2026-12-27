@@ -1894,6 +1894,12 @@ impl State {
         if self.retired.contains(&id) {
             return DeclineOutcome::Known;
         }
+        // D1: a non-empty hash must match the record's payload — an empty
+        // one (older sender) keeps the id-only semantics
+        if self.proposals.get(&id).is_some_and(|p| !hash.is_empty() && Self::decline_payload_hash(&p.payload) != hash) {
+            tracing::warn!(%id, %by, "dropping a decline whose payload hash does not match this record");
+            return DeclineOutcome::Known;
+        }
         if !self.newer_stance(id, by, ts, seq) {
             tracing::debug!(%id, %by, ts, "dropping an older decline than the stance applied");
             return DeclineOutcome::Known;
@@ -1947,12 +1953,6 @@ impl State {
             parked.push(ParkedDecline { member: by.to_string(), ts, seq, hash: hash.to_string(), since });
             return DeclineOutcome::Parked;
         };
-        // D1: a non-empty hash must match the record's payload — an empty
-        // one (older sender) keeps the id-only semantics
-        if !hash.is_empty() && Self::decline_payload_hash(&p.payload) != hash {
-            tracing::warn!(%id, %by, "dropping a decline whose payload hash does not match this record");
-            return DeclineOutcome::Known;
-        }
         if p.state != ProposalState::Proposed {
             return DeclineOutcome::Known;
         }

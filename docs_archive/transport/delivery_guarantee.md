@@ -1746,7 +1746,8 @@ per member, inside the id window; past that an approval is taken without a
 mark, a decline stays unacked. A refused vote that replaced no decline
 takes no mark. The snapshot keeps them (`parked_stances`, additive), the
 own log each mark taken. A signature relayed by another seat is no stance
-of its signer. A full
+of its signer, is logged once, and is not served again by a signer that
+declined since. A full
 park gives up declines that waited here over 7 days, by its own clock and
 never the voter's stamp: the voter serves its decline of an open card
 again. Only this seat's count and view follow from it: the signed bytes

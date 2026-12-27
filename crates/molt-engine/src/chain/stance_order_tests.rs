@@ -456,3 +456,59 @@ fn a_place_somebody_else_opened_is_no_free_one() {
     let _ = walter.register_decline(7, "dora", T, 900, "");
     assert_eq!(walter.chain.pending_declines.get(&7).map(Vec::len), Some(1), "one over the limit");
 }
+
+/// An older build logged a drained decline without its seq, behind an
+/// approval of the same second: the decline stands, as the log has it.
+#[test]
+fn an_older_logs_decline_without_a_seq_stands_in_log_order() {
+    let mut walter = early();
+    let keep = |st: &mut crate::State, by: &str, ts: u64, prev_seq: u64, body: WorkspaceEvent| {
+        let env = st.make_env_at(by.to_string(), ts, body);
+        st.apply(&molt_core::EventEnvelope { prev_seq, ..env });
+    };
+    keep(&mut walter, "dora", T, 10, signed(1));
+    let payload = json!({ "op": "add_note", "id": 7 });
+    keep(&mut walter, "petra", T, 20, WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Memory, payload });
+    keep(&mut walter, "dora", T, 0, decline("dora"));
+    assert_eq!(card(&walter).decliners, ["dora"]);
+}
+
+/// A seat that declined does not hand out its old signature, handed back
+/// to it by somebody else, as its own word.
+#[test]
+fn a_declining_seat_serves_no_signature_of_its_own() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = early();
+    the_card_lands(&mut walter);
+    walter.register_decline(7, "walter", T + 30, 0, "");
+    let change = walter.proposal_change(7).expect("the change");
+    let sig = molt_storage::identity_sign(b.key("walter"), &molt_core::approval_bytes(&b.republic_id, 1, &change));
+    let handed_back = WorkspaceEvent::Approved { id: ProposalId(7), by: "walter".to_string(), height: 1, sig };
+    from(&mut walter, "petra", 40, T + 40, handed_back);
+    let served = walter.open_governance_events();
+    let approves = |e: &WorkspaceEvent| matches!(e, WorkspaceEvent::Approved { by, .. } if by == "walter");
+    assert!(!served.iter().any(approves), "its own word for a card it declined");
+    assert!(served.iter().any(|e| matches!(e, WorkspaceEvent::Declined { .. })));
+}
+
+/// A signature passed on again and again is logged once.
+#[test]
+fn a_signature_passed_on_again_is_not_logged_again() {
+    let mut walter = early();
+    the_card_lands(&mut walter);
+    from(&mut walter, "petra", 40, T + 40, signed(1));
+    let logged = walter.next_seq;
+    from(&mut walter, "petra", 41, T + 41, signed(1));
+    assert_eq!(walter.next_seq, logged);
+}
+
+/// A decline of another payload under this id is no stance on this card.
+#[test]
+fn a_decline_of_another_payload_moves_no_mark() {
+    let mut walter = early();
+    the_card_lands(&mut walter);
+    let other = WorkspaceEvent::Declined { id: ProposalId(7), by: "dora".to_string(), hash: "00".repeat(32) };
+    from(&mut walter, "dora", 30, T + 30, other);
+    from(&mut walter, "dora", 25, T + 25, decline("dora"));
+    assert_eq!(card(&walter).decliners, ["dora"]);
+}

@@ -459,3 +459,33 @@ earliest (`ACK_DEBOUNCE_SECS`), without a look at the log writer, which
 normally syncs within 50 ms. If the writer stalls longer and the seat is
 killed, a message is lost that its sender no longer owes. Fix direction:
 ack only what the log has synced.
+
+## A signature waiting for its height is lost over a restart (2026-12-27)
+
+A vote for a later height waits in `parked_approvals` / `future_approvals`,
+in memory only; the log and the snapshot keep its stance without the
+signature. The voter signs again when its head moves and serves its open
+cards again once it saw this seat return; after a restart too short to be
+seen as a return, and with no new block, the vote is missing here. Fix
+direction: keep the waiting signatures in the snapshot, additive.
+
+## Waiting approvals have no age and no common bound (2026-12-27)
+
+An approval of a card not known yet keeps its mark in `early_approvals`, 64
+per member. Unlike a waiting decline it never ages, and the 1024 ids for
+all members do not count it. Past the 64 an approval counts without a mark.
+Fix direction: the decline park's age and id bound for both.
+
+## A decline of another payload replaces an early approval (2026-12-27)
+
+On a known card the payload hash is checked before the mark moves. On an
+unknown card it cannot be: a decline naming another payload replaces the
+member's waiting approval and is dropped when the card lands. Fix
+direction: keep both until the card shows which one counts.
+
+## A superseded wiki card can show another reason after a replay (2026-12-27)
+
+Declines that came before their wiki card are replayed before the wiki
+base is judged: live the card reads as superseded, after a hard kill as
+declined, with another time and name. It is rejected either way. Fix
+direction: judge both in one order.

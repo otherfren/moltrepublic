@@ -563,6 +563,13 @@ impl State {
                 if intent {
                     self.lock_note_intent(id.0, &by);
                 }
+                let collected = |st: &Self| {
+                    st.chain
+                        .pending_sigs
+                        .get(&id.0)
+                        .is_some_and(|p| p.height == height && p.sigs.iter().any(|a| a.member == by && a.sig == sig))
+                };
+                let passed_on_again = by != from && collected(self);
                 // A6: only the voter itself is told; a relayed vote is
                 // not its sender's to answer for
                 if self.receive_approval_via(&from, id.0, &by, height, &sig) && by == from {
@@ -592,7 +599,9 @@ impl State {
                 if landed && by == from {
                     self.clear_vote_refused_by(&from, height);
                 }
-                if landed {
+                if passed_on_again {
+                    // nothing new to keep
+                } else if landed {
                     self.keep_peer_event(
                         from.clone(),
                         envelope.ts,

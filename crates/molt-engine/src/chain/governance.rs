@@ -2512,6 +2512,7 @@ impl State {
     /// mesh-liveness-bound and their tickets are in-memory by design.
     pub(crate) fn open_governance_events(&self) -> Vec<WorkspaceEvent> {
         let mut events = Vec::new();
+        let me = self.member();
         let mut open: Vec<(&u64, &molt_core::ProposalRecord)> = self
             .proposals
             .iter()
@@ -2538,7 +2539,10 @@ impl State {
             if let Some(pending) = self.chain.pending_sigs.get(id) {
                 // L2: only VERIFIED signatures are re-served — junk a peer
                 // once gossiped must not be amplified to the next node
-                for a in pending.sigs.iter().filter(|a| pending.verified.contains(&a.member)) {
+                // and never the own one this seat's decline took back: a peer
+                // may have handed it in again, from here it would be our word
+                let taken_back = p.decliners.contains(&me);
+                for a in pending.sigs.iter().filter(|a| pending.verified.contains(&a.member) && !(taken_back && a.member == me)) {
                     events.push(WorkspaceEvent::Approved {
                         id: ProposalId(*id),
                         by: a.member.clone(),
@@ -2567,7 +2571,6 @@ impl State {
         // the OWN withdraw re-serves like the own declines below: a peer
         // that was closed while the proposer pulled back must still learn
         // the verdict (same retention gate as the rejected declines)
-        let me = self.member();
         let cutoff = self.chat_retention_cutoff();
         let mut own_withdrawn: Vec<u64> = self
             .proposals

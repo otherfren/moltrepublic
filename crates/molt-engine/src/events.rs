@@ -507,7 +507,13 @@ impl State {
                 // the proposal back, and the vote must still be standing.
                 // All in [`State::register_decline`]; the outcome is
                 // ignored here, replay must not ring frontends.
-                let wire_seq = if env.by == self.member() { 0 } else { env.prev_seq };
+                let wire_seq = match self.stance_mark(id.0, by) {
+                    _ if env.by == self.member() => 0,
+                    // logged without its seq by a build before v0.2.3: within
+                    // one second the log's order counts
+                    Some((ts, seq)) if env.prev_seq == 0 && ts == env.ts => seq.saturating_add(1),
+                    _ => env.prev_seq,
+                };
                 let _ = self.register_decline(id.0, by, env.ts, wire_seq, hash);
             }
             WorkspaceEvent::Applied { id } => {
