@@ -422,6 +422,9 @@ pub(crate) struct Meta {
     /// the disk: how often, and until when they rest.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) spoiled: BTreeMap<String, (u32, u64)>,
+    /// The partners this seat told of a switch-off, and of which one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) off_said: Option<(u32, BTreeSet<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

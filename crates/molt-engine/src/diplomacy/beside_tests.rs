@@ -1942,3 +1942,142 @@ fn a_word_that_did_not_go_out_is_said_again() {
     let peer = super::message_tests::peer(&mut b);
     assert!(b.d.seats.iter().any(|(st, _)| shown(st, &peer).as_ref() == Some(&good)));
 }
+
+/// The names in each word among `parcels`; a word on the switch comes alone.
+fn words(parcels: &[super::post::Parcel]) -> Vec<Vec<String>> {
+    use molt_daokey::seal::Enclosure;
+    let of = |p: &super::post::Parcel| {
+        let all: Vec<_> = p.envelopes.iter().map(|e| Enclosure::decode(e).expect("reads")).collect();
+        match all.as_slice() {
+            [Enclosure::Abilities { names, .. }] => names.lines().map(str::to_string).collect(),
+            other => panic!("{} envelopes", other.len()),
+        }
+    };
+    parcels.iter().map(of).collect()
+}
+
+fn said(d: &mut Dao) -> Option<molt_core::diplomacy::ModeValue> {
+    d.view().contacts[0].mode_said
+}
+
+#[test]
+fn a_partner_reads_that_we_are_paused_and_that_we_go_on() {
+    use molt_core::diplomacy::ModeValue;
+    use molt_core::ext_store::SAYS_PAUSED;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    vote_image(&mut a, &picture(64, image::ImageFormat::Png));
+    a.pass(60);
+    (a.aside.clear(), a.out.clear());
+    a.mode("paused");
+    a.pass(60);
+    assert_eq!(words(&a.aside), [[SAYS_PAUSED, EXT_FILES_CAP]], "one seat, once, the state and what it can take");
+    assert!(a.out.is_empty(), "nothing signed goes");
+    b.hear_aside(&mut a);
+    for (st, _) in &mut b.d.seats {
+        let Ok(Reply::DiplomacyContacts(v)) = st.cmd_diplomacy_contacts() else { panic!("no view") };
+        assert_eq!((v.contacts[0].mode_said, v.contacts[0].takes_files), (Some(ModeValue::Paused), true), "every seat");
+    }
+
+    // it is shown and holds nothing back
+    b.out.clear();
+    let sent = super::message_tests::say(&mut b, "still there");
+    b.pass(60);
+    assert!(b.out.iter().any(|p| super::contact_tests::said(p).iter().any(|s| matches!(s.said(), Said::Message { .. }))), "{sent}");
+
+    a.aside.clear();
+    a.mode("on");
+    a.pass(60);
+    b.hear_aside(&mut a);
+    assert_eq!((said(&mut b), b.view().contacts[0].takes_files), (None, true));
+}
+
+#[test]
+fn a_switch_off_is_said_once() {
+    use molt_core::diplomacy::ModeValue;
+    use molt_core::ext_store::SAYS_OFF;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    a.aside.clear();
+    a.d.all(|st| st.dip.post.beside.lost = 1);
+    a.mode("off");
+    a.pass(1_800);
+    assert_eq!(words(&a.aside), [[SAYS_OFF, EXT_FILES_CAP]], "also when a relay was away first");
+    b.hear_aside(&mut a);
+    assert_eq!(said(&mut b), Some(ModeValue::Off));
+    a.pass_by(9 * 86_400, 3_600, 2);
+    // as after a restart
+    a.d.all(|st| st.dip.post.beside = super::beside::Beside::default());
+    a.pass(120);
+    assert!(a.aside.iter().all(|p| words(std::slice::from_ref(p)) == [[SAYS_OFF, EXT_FILES_CAP]]));
+    assert!(a.aside.len() <= 2, "a seat that said it says it no more: {}", a.aside.len());
+    b.pass_by(31 * 86_400, 86_400, 2);
+    assert_eq!(said(&mut b), None, "an old word is not believed");
+}
+
+/// Also when our card has ended meanwhile: none is signed in a pause.
+#[test]
+fn a_long_pause_is_said_again() {
+    use molt_core::diplomacy::ModeValue;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    a.mode("paused");
+    for day in 0..80 {
+        a.pass_by(86_400, 21_600, 2);
+        b.pass_by(86_400, 21_600, 2);
+        a.hear(&mut b);
+        a.hear_aside(&mut b);
+        b.hear_aside(&mut a);
+        assert_eq!(said(&mut b), Some(ModeValue::Paused), "day {day}");
+    }
+}
+
+/// It leaves the DAO, so it waits like all that does, and says so.
+#[test]
+fn a_pause_is_said_when_its_vote_is_released() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = with_files();
+    a.aside.clear();
+    let rev = a.seat().diplomacy_mode().rev + 1;
+    let id = a.apply(json!({ "op": "mode", "rev": rev, "value": "paused", "off_rev": 0 }));
+    a.pass(300);
+    assert!(a.aside.is_empty(), "not final");
+    let waits = a.seat().effects_waiting();
+    assert!(waits.iter().any(|w| w.effect == molt_core::GatedEffect::DiplomacySend && w.id == id.to_string()), "{waits:?}");
+    a.pass(600);
+    assert_eq!(a.aside.len(), 1);
+    assert!(a.seat().effects_waiting().is_empty());
+}
+
+/// One on v0.2.2 says nothing of the switch, so it is not counted on.
+#[test]
+fn a_pause_is_said_though_an_older_seat_is_first() {
+    use molt_core::ext_store::SAYS_PAUSED;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = with_files();
+    let peer = super::message_tests::peer(&mut a);
+    let near = a.seat().roster();
+    let first = super::post::order(&format!("able/{peer}/{}", a.d.now / (3 * 86_400)), &near).remove(0);
+    let (now, i) = (a.d.now, a.d.seats.iter().position(|(st, _)| st.member() == first).expect("a seat"));
+    a.d.all(|st| {
+        if st.member() != first {
+            st.cmd_net_mirror_decl(&first, true, 0, now + 9, vec![EXT_FILES_CAP.to_string()], 0, "0.2.2").expect("heard");
+        }
+    });
+    a.aside.clear();
+    a.mode("paused");
+    for _ in 0..6 {
+        a.d.now += 10;
+        a.d.beat();
+        for (j, (st, _)) in a.d.seats.iter_mut().enumerate() {
+            let sent = std::mem::take(&mut st.dip.post.beside.out);
+            a.aside.extend(sent.into_iter().filter(|_| i != j));
+        }
+    }
+    assert_eq!(words(&a.aside), [[SAYS_PAUSED, EXT_FILES_CAP]]);
+}

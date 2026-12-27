@@ -169,6 +169,11 @@ pub const LOGO_MAX: u64 = 200_000;
 pub const ABILITIES_MAX: usize = 8;
 /// The longest name of one, bytes.
 pub const ABILITY_LEN_MAX: usize = 63;
+/// Named beside its abilities by a DAO whose switch is not on. The DAO key does
+/// not sign it: shown, and nothing rests on it.
+pub const SAYS_PAUSED: &str = "molt-dip-paused-v1";
+/// The same of one that is switched off.
+pub const SAYS_OFF: &str = "molt-dip-off-v1";
 
 /// Whose DAO key signed a receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

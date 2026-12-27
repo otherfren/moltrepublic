@@ -1417,11 +1417,17 @@ impl DiplomacyUi {
             _ => print(&l.dp_fp_new_of.replace("{a}", &(n + 1).to_string()).replace("{b}", &many.to_string()), f),
         }));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
-        let notes = match line_of(c) {
+        let said = match c.mode_said {
+            Some(ModeValue::Paused) => Some(l.dp_c_says_paused.to_string()),
+            Some(ModeValue::Off) => Some(l.dp_c_says_off.to_string()),
+            Some(ModeValue::On) | None => None,
+        };
+        let mut notes = match line_of(c) {
             Line::Dead => vec![l.dp_c_relink.to_string()],
             Line::Unsure => vec![l.dp_c_unsure_why.to_string()],
             Line::Open | Line::Checking => Vec::new(),
         };
+        notes.extend(said);
         let mut limit_notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
         limit_notes.extend(c.limit_theirs.iter().map(|b| {
             l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))

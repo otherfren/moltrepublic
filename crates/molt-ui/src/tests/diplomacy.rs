@@ -67,6 +67,7 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         knows_old_key: false,
         our_fingerprint: None,
         takes_files: false,
+        mode_said: None,
         logo: false,
         limit: Some(LIMIT_DEFAULT),
         limit_ours: None,
@@ -464,6 +465,25 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Number of its previous key", "Number of its new key"]);
     assert_eq!(c.limit_notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
     assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
+}
+
+/// Only a word: what can be done with the contact stays.
+#[test]
+fn a_partner_that_says_it_is_paused_or_off_is_shown_so() {
+    use molt_core::diplomacy::ModeValue;
+    let with = |said| {
+        let mut st = state(facts(vec![ContactView { mode_said: said, ..contact(PEER, "Harbour", ContactState::Active) }], vec![], vec![]));
+        st.chosen = PEER.into();
+        st.chosen().expect("chosen")
+    };
+    let none = with(None);
+    assert!(none.notes.is_empty());
+    for (said, note) in [(ModeValue::Paused, "Paused, by its own word"), (ModeValue::Off, "Switched off, by its own word")] {
+        let c = with(Some(said));
+        assert_eq!(c.notes, [note]);
+        assert_eq!((c.can_write, c.can_limit, c.can_end), (none.can_write, none.can_limit, none.can_end));
+        assert!(c.can_write);
+    }
 }
 
 #[test]
