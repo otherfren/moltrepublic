@@ -1741,9 +1741,12 @@ called by the approval arm `net/ingest.rs:519` and `register_decline`
 The mark also holds while the card is not known here (v0.2.3): a decline
 waits in the park and an approval in `early_approvals`, one stance per
 member and card, the newer replacing the older, and both move onto the
-card when it lands. At most 64 cards per member, inside the id window; past
-that an approval is taken without a mark. The snapshot keeps them
-(`parked_stances`, additive) and the own log what replaces a decline. A full
+card when it lands. At most 64 waiting declines and 64 waiting approvals
+per member, inside the id window; past that an approval is taken without a
+mark, a decline stays unacked. A refused vote that replaced no decline
+takes no mark. The snapshot keeps them (`parked_stances`, additive), the
+own log each mark taken. A signature relayed by another seat is no stance
+of its signer. A full
 park gives up declines that waited here over 7 days, by its own clock and
 never the voter's stamp: the voter serves its decline of an open card
 again. Only this seat's count and view follow from it: the signed bytes

@@ -417,8 +417,9 @@ impl State {
                     self.attribute_card(id.0, &env.by);
                 }
                 self.next_id = self.next_id.max(id.0.saturating_add(1));
-                let _ = self.register_parked_declines(id.0);
+                // the live order: a withdrawn card takes no declines
                 let _ = self.register_parked_withdrawal(id.0);
+                let _ = self.register_parked_declines(id.0);
                 if *surface == Surface::Memory {
                     // registration-time supersede check (replay twin of
                     // receive_proposed — shared_memory_real.md §4)
@@ -470,8 +471,11 @@ impl State {
                 }
                 // D2 replay twin of the live clears: the newest stance wins
                 // — an own log that recorded decline-then-approve must
-                // reconstruct the approve as the standing one
-                if let Some(p) = self.proposals.get_mut(&id.0) {
+                // reconstruct the approve as the standing one. Only the
+                // voter's own frame: a relayed signature may be older. No
+                // look at the mark: the live gate let no older frame in, and
+                // logs from before the marks count in their order
+                if let Some(p) = self.proposals.get_mut(&id.0).filter(|_| env.by == *by) {
                     if p.state == ProposalState::Proposed {
                         p.decliners.retain(|d| d != by);
                     }
@@ -553,8 +557,9 @@ impl State {
                 if let Some(consent) = consent {
                     self.note_restore_consent(id.0, member, consent);
                 }
-                let _ = self.register_parked_declines(id.0);
+                // the live order: a withdrawn card takes no declines
                 let _ = self.register_parked_withdrawal(id.0);
+                let _ = self.register_parked_declines(id.0);
             }
             // this node's OWN announcement: the series stamp survives a
             // restart through the replay, so a later want re-announces

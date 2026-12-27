@@ -537,7 +537,8 @@ impl State {
                 }
             }
             WorkspaceEvent::Approved { id, by, height, sig } if self.is_chain_governed() => {
-                let declined = by == from && self.stands_declined(id.0, &by);
+                let mark = (envelope.ts, envelope.seq);
+                let (before, declined) = (self.stance_mark(id.0, &by), by == from && self.stands_declined(id.0, &by));
                 if by == from && !self.newer_approval(id.0, &by, envelope.ts, envelope.seq) {
                     tracing::debug!(%from, id = id.0, "dropping an older approval than the stance applied");
                     return Ok(Reply::Ack);
@@ -565,6 +566,9 @@ impl State {
                 // A6: only the voter itself is told; a relayed vote is
                 // not its sender's to answer for
                 if self.receive_approval_via(&from, id.0, &by, height, &sig) && by == from {
+                    if !declined {
+                        self.restore_approval_mark(id.0, &by, before);
+                    }
                     self.tell_the_voter_it_was_dropped(id.0, &by, height);
                 }
                 if intent && sig.is_empty() {
@@ -595,9 +599,12 @@ impl State {
                         envelope.seq,
                         WorkspaceEvent::Approved { id, by: by.clone(), height, sig: sig.clone() },
                     );
-                } else if declined && !(intent && sig.is_empty()) {
+                } else if by == from
+                    && !(intent && sig.is_empty())
+                    && (declined || self.stance_stands(id.0, &by, mark))
+                {
                     // its signature waits for its height or is stale, but the
-                    // stance stands: a replay must not bring the decline back
+                    // stance stands: an older decline must not win in a replay
                     self.keep_peer_event(
                         from.clone(),
                         envelope.ts,
@@ -639,6 +646,7 @@ impl State {
                     crate::proposals::DeclineOutcome::Rejected
                         | crate::proposals::DeclineOutcome::Voice
                         | crate::proposals::DeclineOutcome::Parked
+                        | crate::proposals::DeclineOutcome::Restated
                 ) {
                     self.keep_peer_event(
                         from.clone(),

@@ -443,3 +443,19 @@ open, and come back only by gap asks, 64 per 10 s, from a sender that is
 online (about 900 frames: 150 s). Fix direction: save both in one step,
 and never the window before the message is in the log. No test covers a
 kill with the saved window far behind.
+
+## A replay starts the 7 days of a waiting decline again (2026-12-27)
+
+A decline whose card is not known gives its place up after 7 days here
+(`PARKED_DECLINE_MAX_SECS`). The snapshot keeps when it came, the own log
+does not: after a hard kill it counts from the replay, so a full park can
+drop a decline it had accepted. Fix direction: keep the local time of
+receipt in the log entry, additive, and judge by it in the replay.
+
+## An ack can leave before the message is on disk (2026-12-27)
+
+A frame is acked from the accept window in memory, 3 s later at the
+earliest (`ACK_DEBOUNCE_SECS`), without a look at the log writer, which
+normally syncs within 50 ms. If the writer stalls longer and the seat is
+killed, a message is lost that its sender no longer owes. Fix direction:
+ack only what the log has synced.

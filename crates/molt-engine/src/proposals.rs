@@ -73,6 +73,8 @@ pub(crate) enum DeclineOutcome {
     Rejected,
     /// Nothing new (duplicate voice, or the proposal is already terminal).
     Known,
+    /// A peer's standing voice against, served again with a newer stamp.
+    Restated,
     /// The proposal is unknown here — the voice parked for its arrival.
     Parked,
 }
@@ -1696,7 +1698,7 @@ impl State {
     /// point — an accepted-then-shed voice was ACKed, so the at-least-once
     /// guarantee was already spent and it never comes back. Implausible-id
     /// garbage stays accept-and-drop (it must not ride resend forever),
-    /// and an id already parked never sheds (the member dedup appends).
+    /// and a card the member already declined never sheds.
     pub(crate) fn decline_would_shed(&self, id: u64, by: &str) -> bool {
         if !self.is_chain_governed() || self.proposals.contains_key(&id) || self.retired.contains(&id) {
             return false;
@@ -1704,20 +1706,23 @@ impl State {
         if id > self.next_id.saturating_add(PARKED_DECLINE_ID_WINDOW) {
             return false; // garbage — accept and drop
         }
-        if self.chain.pending_declines.contains_key(&id) {
-            return false;
-        }
-        self.decline_park_full(by)
+        self.decline_park_full(id, by)
     }
 
     fn decline_still_waits(&self, id: u64, d: &ParkedDecline) -> bool {
         !self.gets_no_card(id) && d.since.saturating_add(PARKED_DECLINE_MAX_SECS) >= self.presence_now()
     }
 
-    fn decline_park_full(&self, by: &str) -> bool {
+    /// Whether `by` finds no place for a decline of `id`: the ids are
+    /// bounded, and each member's cards.
+    fn decline_park_full(&self, id: u64, by: &str) -> bool {
+        let here = self.chain.pending_declines.get(&id);
+        if here.is_some_and(|p| p.iter().any(|d| d.member == by)) {
+            return false;
+        }
         let ids = self.chain.pending_declines.iter();
         let live = |id: u64, d: &ParkedDecline| self.decline_still_waits(id, d);
-        ids.clone().filter(|(id, p)| p.iter().any(|d| live(**id, d))).count() >= PARKED_DECLINE_IDS_MAX
+        here.is_none() && ids.clone().filter(|(id, p)| p.iter().any(|d| live(**id, d))).count() >= PARKED_DECLINE_IDS_MAX
             || ids.filter(|(id, p)| p.iter().any(|d| d.member == by && live(**id, d))).count()
                 >= PARKED_DECLINES_PER_MEMBER_MAX
     }
@@ -1748,7 +1753,7 @@ impl State {
             return true;
         }
         let Some(p) = self.proposals.get_mut(&id) else {
-            return self.early_stance(id, by).is_none_or(|mark| (ts, seq) > mark);
+            return !self.early_stance(id, by).is_some_and(|mark| (ts, seq) <= mark);
         };
         // (stamp, wire seq): the seq orders two stances of one second; an
         // equal pair is the same frame again
@@ -1757,6 +1762,33 @@ impl State {
         }
         p.stances.insert(by.to_string(), (ts, seq));
         true
+    }
+
+    /// The mark [`Self::newer_stance`] compares with.
+    pub(crate) fn stance_mark(&self, id: u64, by: &str) -> Option<(u64, u64)> {
+        match self.proposals.get(&id) {
+            Some(p) => p.stances.get(by).copied(),
+            None => self.early_stance(id, by),
+        }
+    }
+
+    /// Whether `by`'s stance at `mark` counts for a card open or to come.
+    pub(crate) fn stance_stands(&self, id: u64, by: &str, mark: (u64, u64)) -> bool {
+        !self.proposals.get(&id).is_some_and(|p| p.state != ProposalState::Proposed) && self.stance_mark(id, by) == Some(mark)
+    }
+
+    /// Take back the mark of an approval that was refused and had replaced
+    /// no decline.
+    pub(crate) fn restore_approval_mark(&mut self, id: u64, by: &str, mark: Option<(u64, u64)>) {
+        let known = self.proposals.get_mut(&id).map(|p| &mut p.stances);
+        let Some(marks) = known.or_else(|| self.chain.early_approvals.get_mut(&id)) else { return };
+        match mark {
+            Some(mark) => marks.insert(by.to_string(), mark),
+            None => marks.remove(by),
+        };
+        if self.chain.early_approvals.get(&id).is_some_and(|m| m.is_empty()) {
+            self.chain.early_approvals.remove(&id);
+        }
     }
 
     /// The newest stance of `by` on a card not known yet.
@@ -1825,7 +1857,8 @@ impl State {
                 molt_core::ParkedStance { id, member: member.clone(), ts, seq, since, declined }
             })
             .collect();
-        all.sort_by(|a, b| (a.id, &a.member).cmp(&(b.id, &b.member)));
+        // stable: within a card the declines keep their order, the last one tips it
+        all.sort_by_key(|s| s.id);
         all
     }
 
@@ -1891,13 +1924,11 @@ impl State {
             // treat the id as taken, or a later local mint could collide
             // with the parked voice
             self.next_id = self.next_id.max(id.saturating_add(1));
-            if !self.chain.pending_declines.contains_key(&id) {
-                self.sweep_decline_park(by);
-                if self.decline_park_full(by) {
-                    tracing::warn!(%id, %by, "decline park full - dropping");
-                    return DeclineOutcome::Known;
-                }
+            if self.decline_park_full(id, by) {
+                tracing::warn!(%id, %by, "decline park full - dropping");
+                return DeclineOutcome::Known;
             }
+            self.sweep_decline_park(by);
             if let Some(m) = self.chain.early_approvals.get_mut(&id) {
                 m.remove(by);
                 if m.is_empty() {
@@ -1908,8 +1939,9 @@ impl State {
             let parked = self.chain.pending_declines.entry(id).or_default();
             // the same stance served again only moves its stamp
             if let Some(d) = parked.iter_mut().find(|d| d.member == by && d.hash == hash) {
+                let moved = (ts, seq) != (d.ts, d.seq);
                 (d.ts, d.seq) = (ts, seq);
-                return DeclineOutcome::Known;
+                return if moved && !is_own { DeclineOutcome::Restated } else { DeclineOutcome::Known };
             }
             parked.retain(|d| d.member != by);
             parked.push(ParkedDecline { member: by.to_string(), ts, seq, hash: hash.to_string(), since });
@@ -1921,8 +1953,11 @@ impl State {
             tracing::warn!(%id, %by, "dropping a decline whose payload hash does not match this record");
             return DeclineOutcome::Known;
         }
-        if p.state != ProposalState::Proposed || p.decliners.iter().any(|d| d == by) {
+        if p.state != ProposalState::Proposed {
             return DeclineOutcome::Known;
+        }
+        if p.decliners.iter().any(|d| d == by) {
+            return if is_own { DeclineOutcome::Known } else { DeclineOutcome::Restated };
         }
         // D2 (last vote counts, decided 2026-08-16): the decline RETRACTS
         // this member's collected signature — one member, one stance.
