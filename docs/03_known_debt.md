@@ -8,8 +8,7 @@ an item leaves in the change that closes it.
 
 1. Messages at risk: the first frame of an unheard sender; the accept
    window and the ratchet saved apart; a reopen forgets some of the
-   missing messages; failed resends of a released seq are not counted; an
-   older decline can win over a newer approval while the card is unknown.
+   missing messages; failed resends of a released seq are not counted.
 2. Small and visible: a fresh share's hold; signs the software renderer
    leaves blank; settings at a large font; replay-built state a snapshot
    does not carry.
@@ -424,19 +423,6 @@ the frontier stays below it. A restart starts the count over. Fix
 direction: count for `released` too, and note `resent` there
 (`cmd_net_gap_answered`).
 
-## A vote that outran its card is not dated (2026-12-27)
-
-`newer_stance` keeps a member's newest `(stamp, seq)` on the card. While the
-card is unknown there is nowhere to keep it: a decline parks without its
-seq, an approval collects its signature without its stamp. If a member
-declined, then approved, and both arrive newest first and before the card,
-the parked decline registers when the card lands and drops the newer
-signature. Only this seat's count and view are wrong; a sealed block still
-wins. The park (`pending_declines`) is not stored either, so a restart
-loses a parked vote that was already accepted. Fix direction: keep the
-newest stance per unknown card and member, compare on landing in both
-directions, and store it with the park, additive and bounded like it.
-
 ## The first frame of an unheard sender sets its window (2026-12-27)
 
 A seat holding no accepted history with a sender takes that sender's first
@@ -457,3 +443,49 @@ open, and come back only by gap asks, 64 per 10 s, from a sender that is
 online (about 900 frames: 150 s). Fix direction: save both in one step,
 and never the window before the message is in the log. No test covers a
 kill with the saved window far behind.
+
+## A replay starts the 7 days of a waiting decline again (2026-12-27)
+
+A decline whose card is not known gives its place up after 7 days here
+(`PARKED_DECLINE_MAX_SECS`). The snapshot keeps when it came, the own log
+does not: after a hard kill it counts from the replay, so a full park can
+drop a decline it had accepted. Fix direction: keep the local time of
+receipt in the log entry, additive, and judge by it in the replay.
+
+## An ack can leave before the message is on disk (2026-12-27)
+
+A frame is acked from the accept window in memory, 3 s later at the
+earliest (`ACK_DEBOUNCE_SECS`), without a look at the log writer, which
+normally syncs within 50 ms. If the writer stalls longer and the seat is
+killed, a message is lost that its sender no longer owes. Fix direction:
+ack only what the log has synced.
+
+## A signature waiting for its height is lost over a restart (2026-12-27)
+
+A vote for a later height waits in `parked_approvals` / `future_approvals`,
+in memory only; the log and the snapshot keep its stance without the
+signature. The voter signs again when its head moves and serves its open
+cards again once it saw this seat return; after a restart too short to be
+seen as a return, and with no new block, the vote is missing here. Fix
+direction: keep the waiting signatures in the snapshot, additive.
+
+## Waiting approvals have no age and no common bound (2026-12-27)
+
+An approval of a card not known yet keeps its mark in `early_approvals`, 64
+per member. Unlike a waiting decline it never ages, and the 1024 ids for
+all members do not count it. Past the 64 an approval counts without a mark.
+Fix direction: the decline park's age and id bound for both.
+
+## A decline of another payload replaces an early approval (2026-12-27)
+
+On a known card the payload hash is checked before the mark moves. On an
+unknown card it cannot be: a decline naming another payload replaces the
+member's waiting approval and is dropped when the card lands. Fix
+direction: keep both until the card shows which one counts.
+
+## A superseded wiki card can show another reason after a replay (2026-12-27)
+
+Declines that came before their wiki card are replayed before the wiki
+base is judged: live the card reads as superseded, after a hard kill as
+declined, with another time and name. It is rejected either way. Fix
+direction: judge both in one order.

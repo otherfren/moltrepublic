@@ -793,12 +793,26 @@ async fn a_vote_gives_every_seat_its_share() {
     };
     common::eventually("the lock is free", 10, || async { busy(true) }).await;
     c.execute(Command::OpenWorkspace { id }).await.expect("open");
-    common::eventually("a step waits for the store", 200, || async { on(SEATS[1], |st| st.dao_shape().1 > 0).await }).await;
+    // read back at its first step, it waits 300 s for the others to tell it
+    // more, and again after each cut: its clock goes ahead until it is through
+    let moved = std::cell::Cell::new(tokio::time::Instant::now());
+    let go_ahead = || async {
+        if moved.get().elapsed() > Duration::from_secs(20) {
+            moved.set(tokio::time::Instant::now());
+            on(SEATS[2], |st| st.dao.ahead += 400).await;
+        }
+    };
+    common::eventually("a step waits for the store", 200, || async {
+        go_ahead().await;
+        on(SEATS[1], |st| st.dao_shape().1 > 0).await
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(on(SEATS[1], |st| st.dao_shape().1).await > 0, "asked again, not given up");
     assert!(busy(false));
 
     common::eventually("the record", 400, || async {
+        go_ahead().await;
         on(SEATS[1], |st| st.proposals.values().any(|p| p.payload["op"] == "key_set")).await
     })
     .await;

@@ -2170,6 +2170,14 @@ impl State {
             .saturating_add(crate::proposals::PARKED_DECLINE_ID_WINDOW)
     }
 
+    /// Whether no open card comes under `id` any more: a retired or decided
+    /// one, or a chain change (a cut never has one).
+    pub(crate) fn gets_no_card(&self, id: u64) -> bool {
+        self.retired.contains(&id)
+            || self.chain.proposal_changes.contains_key(&id)
+            || self.chain.walk.as_ref().is_some_and(|w| w.seen.contains(&id))
+    }
+
     /// `by`'s open cards that `by` delivered itself, membership records
     /// included: what a receiver charges to `by`'s cap.
     pub(crate) fn open_cards_by(&self, by: &str) -> usize {
@@ -2504,6 +2512,7 @@ impl State {
     /// mesh-liveness-bound and their tickets are in-memory by design.
     pub(crate) fn open_governance_events(&self) -> Vec<WorkspaceEvent> {
         let mut events = Vec::new();
+        let me = self.member();
         let mut open: Vec<(&u64, &molt_core::ProposalRecord)> = self
             .proposals
             .iter()
@@ -2530,7 +2539,10 @@ impl State {
             if let Some(pending) = self.chain.pending_sigs.get(id) {
                 // L2: only VERIFIED signatures are re-served — junk a peer
                 // once gossiped must not be amplified to the next node
-                for a in pending.sigs.iter().filter(|a| pending.verified.contains(&a.member)) {
+                // and never the own one this seat's decline took back: a peer
+                // may have handed it in again, from here it would be our word
+                let taken_back = p.decliners.contains(&me);
+                for a in pending.sigs.iter().filter(|a| pending.verified.contains(&a.member) && !(taken_back && a.member == me)) {
                     events.push(WorkspaceEvent::Approved {
                         id: ProposalId(*id),
                         by: a.member.clone(),
@@ -2559,7 +2571,6 @@ impl State {
         // the OWN withdraw re-serves like the own declines below: a peer
         // that was closed while the proposer pulled back must still learn
         // the verdict (same retention gate as the rejected declines)
-        let me = self.member();
         let cutoff = self.chat_retention_cutoff();
         let mut own_withdrawn: Vec<u64> = self
             .proposals
@@ -2601,8 +2612,8 @@ impl State {
             .chain(self.chain.pending_declines.iter().filter_map(|(id, parked)| {
                 parked
                     .iter()
-                    .find(|(m, _, _)| m == &me)
-                    .map(|(_, _, h)| (*id, h.clone()))
+                    .find(|d| d.member == me)
+                    .map(|d| (*id, d.hash.clone()))
             }))
             .collect();
         declined.sort_unstable();

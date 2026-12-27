@@ -454,7 +454,7 @@ impl State {
                     // the parked voices this card is about to make real —
                     // read BEFORE the drain empties the park, so each can be
                     // kept in the log under its own seat below
-                    let parked: Vec<(MemberId, u64, String)> = self
+                    let parked: Vec<crate::proposals::ParkedDecline> = self
                         .chain
                         .pending_declines
                         .get(&id.0)
@@ -493,7 +493,7 @@ impl State {
                             WorkspaceEvent::Proposed { id, surface, payload },
                         );
                     }
-                    for (member, ts, hash) in parked {
+                    for crate::proposals::ParkedDecline { member, ts, seq, hash, .. } in parked {
                         let registered = self
                             .proposals
                             .get(&id.0)
@@ -502,7 +502,7 @@ impl State {
                             self.keep_peer_event(
                                 member.clone(),
                                 ts,
-                                0,
+                                seq,
                                 WorkspaceEvent::Declined { id, by: member, hash },
                             );
                         }
@@ -537,7 +537,9 @@ impl State {
                 }
             }
             WorkspaceEvent::Approved { id, by, height, sig } if self.is_chain_governed() => {
-                if by == from && !self.newer_stance(id.0, &by, envelope.ts, envelope.seq) {
+                let mark = (envelope.ts, envelope.seq);
+                let (before, declined) = (self.stance_mark(id.0, &by), by == from && self.stands_declined(id.0, &by));
+                if by == from && !self.newer_approval(id.0, &by, envelope.ts, envelope.seq) {
                     tracing::debug!(%from, id = id.0, "dropping an older approval than the stance applied");
                     return Ok(Reply::Ack);
                 }
@@ -561,9 +563,19 @@ impl State {
                 if intent {
                     self.lock_note_intent(id.0, &by);
                 }
+                let collected = |st: &Self| {
+                    st.chain
+                        .pending_sigs
+                        .get(&id.0)
+                        .is_some_and(|p| p.height == height && p.sigs.iter().any(|a| a.member == by && a.sig == sig))
+                };
+                let passed_on_again = by != from && collected(self);
                 // A6: only the voter itself is told; a relayed vote is
                 // not its sender's to answer for
                 if self.receive_approval_via(&from, id.0, &by, height, &sig) && by == from {
+                    if !declined {
+                        self.restore_approval_mark(id.0, &by, before);
+                    }
                     self.tell_the_voter_it_was_dropped(id.0, &by, height);
                 }
                 if intent && sig.is_empty() {
@@ -587,12 +599,26 @@ impl State {
                 if landed && by == from {
                     self.clear_vote_refused_by(&from, height);
                 }
-                if landed {
+                if passed_on_again {
+                    // nothing new to keep
+                } else if landed {
                     self.keep_peer_event(
                         from.clone(),
                         envelope.ts,
                         envelope.seq,
                         WorkspaceEvent::Approved { id, by: by.clone(), height, sig: sig.clone() },
+                    );
+                } else if by == from
+                    && !(intent && sig.is_empty())
+                    && (declined || self.stance_stands(id.0, &by, mark))
+                {
+                    // its signature waits for its height or is stale, but the
+                    // stance stands: an older decline must not win in a replay
+                    self.keep_peer_event(
+                        from.clone(),
+                        envelope.ts,
+                        envelope.seq,
+                        WorkspaceEvent::Approved { id, by: by.clone(), height, sig: String::new() },
                     );
                 }
                 self.emit(molt_core::Event::Approved {
@@ -622,11 +648,14 @@ impl State {
                 let outcome = self.register_decline(id.0, &from, envelope.ts, envelope.seq, &hash);
                 // R12: a registered voice belongs in the own log (at the
                 // WIRE stamp — `declined_at` is ts-derived and must replay
-                // to the same value); a parked or refused one does not.
+                // to the same value), and a parked one too: it is acked, and
+                // a reopen must park it again. A refused one does not.
                 if matches!(
                     outcome,
                     crate::proposals::DeclineOutcome::Rejected
                         | crate::proposals::DeclineOutcome::Voice
+                        | crate::proposals::DeclineOutcome::Parked
+                        | crate::proposals::DeclineOutcome::Restated
                 ) {
                     self.keep_peer_event(
                         from.clone(),

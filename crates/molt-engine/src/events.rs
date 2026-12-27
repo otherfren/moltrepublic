@@ -417,8 +417,9 @@ impl State {
                     self.attribute_card(id.0, &env.by);
                 }
                 self.next_id = self.next_id.max(id.0.saturating_add(1));
-                let _ = self.register_parked_declines(id.0);
+                // the live order: a withdrawn card takes no declines
                 let _ = self.register_parked_withdrawal(id.0);
+                let _ = self.register_parked_declines(id.0);
                 if *surface == Surface::Memory {
                     // registration-time supersede check (replay twin of
                     // receive_proposed — shared_memory_real.md §4)
@@ -466,12 +467,15 @@ impl State {
                 }
                 // the live arm's stance mark, rebuilt from the kept stamp and seq
                 if env.by == *by {
-                    let _ = self.newer_stance(id.0, by, env.ts, env.prev_seq);
+                    let _ = self.newer_approval(id.0, by, env.ts, env.prev_seq);
                 }
                 // D2 replay twin of the live clears: the newest stance wins
                 // — an own log that recorded decline-then-approve must
-                // reconstruct the approve as the standing one
-                if let Some(p) = self.proposals.get_mut(&id.0) {
+                // reconstruct the approve as the standing one. Only the
+                // voter's own frame: a relayed signature may be older. No
+                // look at the mark: the live gate let no older frame in, and
+                // logs from before the marks count in their order
+                if let Some(p) = self.proposals.get_mut(&id.0).filter(|_| env.by == *by) {
                     if p.state == ProposalState::Proposed {
                         p.decliners.retain(|d| d != by);
                     }
@@ -503,7 +507,13 @@ impl State {
                 // the proposal back, and the vote must still be standing.
                 // All in [`State::register_decline`]; the outcome is
                 // ignored here, replay must not ring frontends.
-                let wire_seq = if env.by == self.member() { 0 } else { env.prev_seq };
+                let wire_seq = match self.stance_mark(id.0, by) {
+                    _ if env.by == self.member() => 0,
+                    // logged without its seq by a build before v0.2.3: within
+                    // one second the log's order counts
+                    Some((ts, seq)) if env.prev_seq == 0 && ts == env.ts => seq.saturating_add(1),
+                    _ => env.prev_seq,
+                };
                 let _ = self.register_decline(id.0, by, env.ts, wire_seq, hash);
             }
             WorkspaceEvent::Applied { id } => {
@@ -553,8 +563,9 @@ impl State {
                 if let Some(consent) = consent {
                     self.note_restore_consent(id.0, member, consent);
                 }
-                let _ = self.register_parked_declines(id.0);
+                // the live order: a withdrawn card takes no declines
                 let _ = self.register_parked_withdrawal(id.0);
+                let _ = self.register_parked_declines(id.0);
             }
             // this node's OWN announcement: the series stamp survives a
             // restart through the replay, so a later want re-announces
@@ -810,6 +821,7 @@ impl State {
                 v.sort();
                 v
             },
+            parked_stances: self.parked_stances(),
             sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
             rekeyed_anchors: books.5.iter().cloned().collect(),
             rekeyed_before_join: self.recovery.rekeyed_before_join.clone().into_iter().collect(),
@@ -1002,6 +1014,7 @@ impl State {
         for (id, by, ts) in dump.parked_withdrawals.iter().take(crate::proposals::PARKED_DECLINE_IDS_MAX) {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
+        self.restore_parked_stances(dump.parked_stances);
         for (id, seat, consent) in &dump.restore_cards {
             self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));
         }
@@ -1195,6 +1208,7 @@ impl State {
         self.chain.split_noted.clear();
         self.delivery.last_group_ack = None;
         self.chain.pending_declines.clear();
+        self.chain.early_approvals.clear();
         self.chain.pending_withdrawals.clear();
         self.files.series.clear();
         self.files.pending.clear();

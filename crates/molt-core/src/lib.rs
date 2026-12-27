@@ -4203,6 +4203,10 @@ pub struct EngineStateDump {
     /// arrived yet: the card must arrive withdrawn after a restart too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_withdrawals: Vec<(u64, MemberId, u64)>,
+    /// The newest stance per member on cards that have not arrived yet: an
+    /// older one must not replace it when they do, a restart included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked_stances: Vec<ParkedStance>,
     /// `(card, change)` of each `Restored` block that sealed here above
     /// the last cut, oldest first: a fork that displaces one reopens that
     /// card after a restart too (C.10).
@@ -4313,6 +4317,27 @@ pub struct DumpedMergeStep {
     /// The anchors of the blocks that consumed a token it minted.
     #[serde(default)]
     pub consumed_by: Vec<String>,
+}
+
+/// A member's stance on a card not known yet
+/// ([`EngineStateDump::parked_stances`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkedStance {
+    /// The proposal.
+    pub id: u64,
+    /// Whose stance.
+    pub member: MemberId,
+    /// Its stamp.
+    pub ts: u64,
+    /// Its wire seq (0 = this seat's own).
+    #[serde(default)]
+    pub seq: u64,
+    /// When this seat took it in, by its own clock.
+    #[serde(default)]
+    pub since: u64,
+    /// A decline with the payload hash it named; absent = an approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<String>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot
