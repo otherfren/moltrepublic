@@ -59,7 +59,6 @@ fn any(rows: &Value, is: impl Fn(&Value) -> bool) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "CONSULATE_BOTS_READY is off: no build votes the bots in yet"]
 async fn a_customer_is_let_in_and_answered() {
     let relay = MockRelay::run().await.expect("relay");
     let tmp = tempfile::tempdir().expect("tmp");

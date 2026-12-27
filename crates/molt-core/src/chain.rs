@@ -491,7 +491,7 @@ pub const CONSULATE_BOTS_FEATURE: &str = "consulate-bots";
 pub const CONSULATE_BOTS_CAP: &str = "molt-consulate-bots-v1";
 /// As [`CONSULATE_READY`]. Set once admission, events, delivery and the
 /// members' commands work end to end, in a commit of its own.
-pub const CONSULATE_BOTS_READY: bool = false;
+pub const CONSULATE_BOTS_READY: bool = true;
 
 /// A lock ballot on the wire: ordered by round, then leader name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
