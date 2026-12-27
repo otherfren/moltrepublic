@@ -269,7 +269,8 @@ member.
 - It counts by the connection alone, whatever card it names: in a pause no card
   goes out. The other abilities still need the newest card.
 - After a change, and after a restart of the seat, it is said again ten minutes
-  later, in case the seat before had a clock ahead.
+  later, in case the seat before had a clock ahead. While the switch is on, the other
+  abilities are repeated with it, and in every fifth three-day period the logo.
 - A switch-off is said by whichever seat is first; two seats may both say it, and
   a restarted seat says it again. While one is under way to a partner, the seat
   starts no second one for the same vote.
