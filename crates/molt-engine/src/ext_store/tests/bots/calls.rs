@@ -9,7 +9,7 @@ use molt_core::Reply as Told;
 
 use super::*;
 
-fn call(t: &mut Town, key: &ConsulateKey, ask: ExternalAsk) -> Result<ExternalAnswer, ExternalError> {
+pub(super) fn call(t: &mut Town, key: &ConsulateKey, ask: ExternalAsk) -> Result<ExternalAnswer, ExternalError> {
     let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask, scope: None };
     match t.st("a").cmd_consulate_external(&call).expect("a reply") {
         Told::ConsulateExternal { result } => *result,

@@ -46,7 +46,7 @@ pub(crate) struct Ground {
     pub(super) held: BTreeMap<u64, u64>,
     /// The proposals above the anchor that began a customer's generation.
     pub(super) began: BTreeMap<String, u64>,
-    /// What holds for a customer without a limit of their own.
+    /// What holds for a customer without a limit of their own, but for the size.
     pub(super) limits: Limits,
 }
 

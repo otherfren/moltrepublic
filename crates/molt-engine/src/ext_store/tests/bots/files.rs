@@ -109,6 +109,47 @@ fn an_event_needs_its_file_first() {
     assert!(t.w.st("b").ext_sign_blocker(&vote).is_none());
 }
 
+/// The capabilities, an upload and an event go by one number: the size of the
+/// bot's key. Only a customer's own limit comes before it.
+#[test]
+fn one_size_holds_at_all_three_doors() {
+    let (mut t, b, key) = Town::with_files();
+    let rt = t.w._rt.handle().clone();
+    let _on = rt.enter();
+    let general = molt_core::consulate::settings_of(&t.w.st("a").chain.consulate.group).limits.bytes;
+    // the event's text is 3 bytes; a file not brought yet passed the size
+    let event = |t: &mut Town, size: u32| {
+        let f = ExtFile { size: size.into(), ..file("x", b"never brought") };
+        b.events(t.st("a"), vec![with(&b, 1, vec![f])]).expect("told")[0]
+    };
+    let agree = |t: &mut Town, max: u32| {
+        t.meet();
+        let Ok(ExternalAnswer::Capabilities(c)) = super::calls::call(t, &key, ExternalAsk::Capabilities) else { panic!("capabilities") };
+        assert_eq!(c.files.expect("files").max_bytes, u64::from(max));
+        let data = bytes(usize::try_from(max).expect("fits") + 1, 7);
+        t.bring(&key, "a", &data[1..]).expect("an upload");
+        assert_eq!(t.bring(&key, "a", &data).expect_err("one more").code, Code::TooLarge);
+        assert_eq!((event(t, max - 3), event(t, max - 2)), (E::FileMissing, E::TooLarge), "{max}");
+    };
+    agree(&mut t, general);
+    let set = molt_core::consulate::key_of(&t.w.st("a").chain.consulate.group, key.id()).expect("the bot's key");
+    let limits = molt_core::consulate::KeyLimits { bytes: Some(200_000), ..set.limits };
+    t.w.commit(val(ConsulateOp::KeySet(molt_core::consulate::KeySet { rev: set.rev + 1, limits, ..set })));
+    t.w.finalize();
+    t.run(5);
+    agree(&mut t, 200_000);
+
+    let data = bytes(90_000, 1);
+    t.bring(&key, "a", &data).expect("brought");
+    let send = |t: &mut Town, e: Event| b.events(t.st("a"), vec![e]);
+    assert_eq!(send(&mut t, with(&b, 2, vec![file("x", &data)])), Ok(vec![E::Stored]));
+    assert!(send(&mut t, b.event(1, 1, 3, &"x".repeat(65_537))).is_err(), "a text has its own bound");
+    let c = t.set(1);
+    let limits = CustomerLimits { bytes: Some(50_000), ..c.limits };
+    t.w.commit(val(ConsulateOp::CustomerSet(CustomerSet { rev: c.rev + 1, limits, ..c })));
+    assert_eq!(send(&mut t, with(&b, 4, vec![file("x", &data)])), Ok(vec![E::TooLarge]), "their own is lower");
+}
+
 /// A file counts for the bridge that brought it, and with the text for the
 /// size of the message.
 #[test]

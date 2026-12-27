@@ -211,7 +211,8 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 | `POST /v1/bridge/receipts` | the reports; a repeat is accepted, a contradiction kept and shown |
 
 `capabilities.bridge_protocols` names the versions; without a common one the call ends. Limits count per customer (open, per
-minute, per hour, size), a bound per bot keeps one bot from filling the store. Customers take turns like keys, API
+minute, per hour, size). Without one of their own the DAO's hold, for the size the one of the bot's key
+(`limits_of_key`, which the capabilities and `POST /v1/files` go by too); a text has at most 65,536 bytes whatever is voted. A bound per bot keeps one bot from filling the store. Customers take turns like keys, API
 clients keep their share.
 
 ## Delivery

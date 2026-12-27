@@ -121,7 +121,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                     "bot": { "type": "string", "description": BOT },
                     "valid_secs": { "type": "integer", "description": "how long it lets somebody in, 1..=31536000, default 604800" },
                     "second_vote": { "type": "boolean", "description": "the members vote on the admission too; default false" },
-                    "limits": limits("the customer's own; absent field = DAO default")
+                    "limits": limits("the customer's own; absent field = DAO default, for `bytes` the limit of the bot's API key")
                 },
                 "required": ["bot"]
             }),
@@ -215,7 +215,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "customer": { "type": "string", "description": CUSTOMER },
                     "state": { "type": "string", "enum": ["active", "blocked", "ended"], "description": "absent = unchanged" },
-                    "limits": limits("absent = unchanged; given, it replaces all: absent field = DAO default")
+                    "limits": limits("absent = unchanged; given, it replaces all: absent field = DAO default, for `bytes` the limit of the bot's API key")
                 },
                 "required": ["customer"]
             }),

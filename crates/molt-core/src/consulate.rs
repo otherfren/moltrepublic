@@ -704,6 +704,13 @@ pub fn settings_of(list: &[(u64, Value)]) -> Settings {
     }
 }
 
+/// The limits that hold for `key`: its own, else the DAO's. Whoever names or
+/// checks a key's limit asks here.
+#[must_use]
+pub fn limits_of_key(list: &[(u64, Value)], key: &str) -> Limits {
+    key_of(list, key).map(|k| k.limits).unwrap_or_default().over(&settings_of(list).limits)
+}
+
 /// The current record of a key that is not revoked.
 #[must_use]
 pub fn key_of(list: &[(u64, Value)], key: &str) -> Option<KeySet> {

@@ -126,8 +126,7 @@ impl State {
         };
         let republic = self.republic_id();
         let group = &self.chain.consulate.group;
-        let own = consulate::key_of(group, key).map(|k| k.limits).unwrap_or_default();
-        let polls_per_min = own.over(&consulate::settings_of(group).limits).polls_per_min;
+        let polls_per_min = consulate::limits_of_key(group, key).polls_per_min;
         let bots = bots
             .into_iter()
             .map(|b| BotRow {
@@ -349,7 +348,9 @@ impl State {
             return Some(EventResult::Held { until });
         }
         let limits = &f.g.limits;
-        let bytes = c.limits.bytes.unwrap_or(limits.bytes);
+        // as the capabilities say and the upload took it
+        let key = f.g.bots.get(&e.bot).and_then(|(_, b)| b.machine.as_ref()).map_or("", |m| m.key.as_str());
+        let bytes = c.limits.bytes.unwrap_or_else(|| consulate::limits_of_key(&self.chain.consulate.group, key).bytes);
         if whole_bytes(e.text.as_ref(), None, &e.files) > u64::from(bytes) {
             return Some(EventResult::TooLarge);
         }

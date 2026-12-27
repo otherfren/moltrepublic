@@ -13,7 +13,7 @@ use molt_core::consulate::client::{
 };
 use molt_core::consulate::bots::bots_of_key;
 use molt_core::consulate::door::{BridgeAnswer, BridgeAsk, BRIDGE_PROTOCOL, CHECKS_PER_MIN};
-use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
+use molt_core::consulate::{key_of, limits_of_key, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
 use molt_core::ext_store::{
     canonical_json, clean_file_name, content_digest, files_ok, Book, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtFile,
     ExtRecord, ExtText, Intake, Request, Role, CONTENT_MAX, FILES_BYTES_MAX, FILES_MAX, IDEM_MAX,
@@ -357,7 +357,7 @@ impl State {
             KeyMatch::Current => set.gen,
             KeyMatch::Previous => set.gen.saturating_sub(1),
         };
-        Ok(Caller { key, gen, limits: set.limits.over(&settings_of(group).limits) })
+        Ok(Caller { gen, limits: limits_of_key(group, key.id()), key })
     }
 
     /// The caller's own root `id`. Unknown and foreign give one answer.

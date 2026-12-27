@@ -111,7 +111,8 @@ impl BotSet {
     }
 }
 
-/// A customer's own limits; `None` is the DAO's.
+/// A customer's own limits; `None` is the DAO's, for `bytes` the one of the
+/// bot's key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomerLimits {

@@ -256,7 +256,7 @@ The DAO may combine the votes.
 | New requests per 60 minutes | 20 |
 | Status and result polls per 60 seconds | 60 |
 
-- Each field shows the effective value: "DAO default" or "own value".
+- Each field shows the effective value: "Default" or "own value".
 - An exact global limit cannot hold in a partition: two isolated instances
   cannot both accept and never exceed it together. Each checks its local view;
   rate limits are per instance with best-effort sharing.

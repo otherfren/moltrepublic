@@ -2751,7 +2751,7 @@ lexicon! {
     cs_l_polls: "Polls per minute", "Abfragen je Minute";
     cs_limits_line: "{o} open, {b} each · {m} per minute, {h} per hour · {p} polls per minute", "{o} offen, je {b} · {m} pro Minute, {h} pro Stunde · {p} Abfragen pro Minute";
     cs_keep_line: "closed requests stay {} h", "geschlossene Anfragen bleiben {} h";
-    cs_dao_default: "DAO default", "DAO-Standard";
+    cs_dao_default: "Default", "Standard";
     cs_own: "own value", "eigener Wert";
     cs_stopped: "Revocation up for a vote - stopped on this seat", "Sperrung in Abstimmung - auf diesem Sitz schon gesperrt";
     cs_overlap: "Old key works until {}", "Alter Schlüssel gilt bis {}";
