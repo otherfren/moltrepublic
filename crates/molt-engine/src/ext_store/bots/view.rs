@@ -72,6 +72,7 @@ impl State {
     /// [`molt_core::Command::ConsulateBots`].
     pub(crate) fn cmd_consulate_bots(&self) -> Result<Reply, MoltError> {
         let (o, f) = self.bots_desk()?;
+        let brought = Self::bots_brought(o);
         let there = |bot: &str| f.g.customers.values().filter(|(_, c)| c.bot == bot && c.state != CustomerState::Ended).count();
         let bots = f.g.bots.values().map(|(_, b)| BotView {
             rests: Self::bots_rest(&f, &b.bot),
@@ -83,6 +84,7 @@ impl State {
             name: b.name.clone(),
             state: b.state,
             machine: b.machine.clone(),
+            last_contact: self.bots_last_contact(b, &brought, f.now),
         });
         let open = f.g.invites.values().filter_map(|i| if let Fate::Open(i) = &i.fate { Some(i) } else { None });
         let invites = open.map(|i| InviteView {

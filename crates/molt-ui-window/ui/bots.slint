@@ -84,6 +84,7 @@ component BotCard inherits Rectangle {
         }
         Line { text: root.b.under; }
         if root.b.bridge != "": Line { text: Strings.bo-bridge + ": " + root.b.bridge; }
+        if root.b.contact != "": Line { text: root.b.contact; }
         if root.b.files != "": Line { text: root.b.files; color: root.b.raise != "" ? Theme.warn : Theme.dim; }
         if root.b.raise != "": HorizontalLayout {
             alignment: start;
@@ -198,10 +199,10 @@ export component BotDialogs inherits Rectangle {
         body: Bots.form-about;
         confirm-label: Strings.cm-propose;
         property <bool> bridged: Bots.form == 3 || (Bots.form == 1 && Bots.form-key > 0);
-        confirm-enabled: !Bots.busy && !Bots.form-bad
         property <bool> teams: Bots.form == 1 && Bots.form-provider == 2;
-            && (Bots.form > 2 || Bots.form-name != "")
+        confirm-enabled: !Bots.busy && !Bots.form-bad
             && (!self.teams || Bots.form-tenant != "")
+            && (Bots.form > 2 || Bots.form-name != "")
             && (Bots.form != 1 || Bots.form-account != "")
             && (Bots.form != 9 || Bots.form-addresses != "")
             && (!self.bridged || (Bots.form-pk != "" && Bots.form-keys.length > 0));

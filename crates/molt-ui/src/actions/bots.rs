@@ -74,6 +74,7 @@ fn to_row(old: Option<&BotRow>, r: Row) -> BotRow {
         tone: r.tone,
         phase: r.phase,
         bridge: r.bridge.into(),
+        contact: r.contact.into(),
         files: r.files.into(),
         raise: r.raise.into(),
         lacks: r.lacks.into(),

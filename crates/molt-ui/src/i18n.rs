@@ -2680,6 +2680,9 @@ lexicon! {
     bo_no_bridge: "No bridge yet", "Noch keine Bridge";
     bo_no_secret: "The bot's secret has not reached this seat yet", "Das Geheimnis des Bots ist noch nicht bei diesem Sitz";
     bo_customers: "customers: {}", "Kunden: {}";
+    bo_contact: "Last contact: {}", "Letzter Kontakt: {}";
+    bo_contact_other: "Last data from the bridge: {}", "Letzte Daten von der Bridge: {}";
+    bo_no_contact: "No contact yet", "Noch kein Kontakt";
     bo_files: "A message with its files: up to {}", "Eine Nachricht mit Dateien: bis {}";
     bo_files_small: "Files hardly fit: only {} per message", "Dateien passen kaum: nur {} je Nachricht";
     bo_raise: "Raise the limit", "Grenze anheben";
@@ -2689,11 +2692,11 @@ lexicon! {
     bo_name: "Name", "Name";
     bo_messenger: "Messenger", "Messenger";
     bo_account: "Account there, never a token", "Konto dort, nie ein Token";
+    bo_tenant: "Tenant ID of the organisation", "Mandanten-ID der Organisation";
+    bo_app: "Application ID of the bot, never its secret", "Anwendungs-ID des Bots, nie sein Geheimnis";
     bo_key: "API key of the bridge", "API-Schlüssel der Bridge";
     bo_later: "Later", "Später";
     bo_no_key: "There is no API key yet.", "Es gibt noch keinen API-Schlüssel.";
-    bo_tenant: "Tenant ID of the organisation", "Mandanten-ID der Organisation";
-    bo_app: "Application ID of the bot, never its secret", "Anwendungs-ID des Bots, nie sein Geheimnis";
     bo_pk: "Machine key of the bridge", "Maschinenschlüssel der Bridge";
     bo_bridge: "Bridge", "Bridge";
     bo_bridge_body: "Another machine needs a new API key. Revoke the old one as well.", "Eine andere Maschine braucht einen neuen API-Schlüssel. Den alten auch widerrufen.";

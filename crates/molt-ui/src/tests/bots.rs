@@ -3,7 +3,7 @@
 
 use molt_core::consulate::bots::{BotState, CustomerLimits, Machine};
 use molt_core::consulate::bots::ImportState;
-use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView, InviteView};
+use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView, InviteView, LastContact};
 use molt_core::consulate::KeysView;
 
 use super::customers::{bots, BOT};
@@ -60,6 +60,32 @@ fn a_bot_says_what_it_can_take() {
     assert_eq!((ended.phase, ended.files.as_str(), ended.lacks.as_str()), (2, "", ""));
     st.land(2, Views::default());
     assert!(st.failed && st.rows().len() == 2, "what was read stays");
+}
+
+/// When the bridge was last heard of: at this seat's door, or by the records
+/// it made.
+#[test]
+fn a_bot_says_when_its_bridge_called() {
+    let mut v = views();
+    let b = v.bots.as_mut().expect("bots");
+    b.bots[1].machine = b.bots[0].machine.clone();
+    let at = 1_798_200_000;
+    b.bots[0].last_contact = Some(LastContact { at, here: true });
+    b.bots[1].last_contact = Some(LastContact { at, here: false });
+    let mut st = BotsUi { asked: 1, ..BotsUi::default() };
+    st.land(1, v);
+    let when = crate::labels::stamp_label(at);
+    let said: Vec<String> = st.rows().into_iter().map(|r| r.contact).collect();
+    assert_eq!(said, [format!("Last contact: {when}"), format!("Last data from the bridge: {when}")]);
+    for b in st.bots.iter_mut().flat_map(|v| &mut v.bots) {
+        b.last_contact = None;
+    }
+    assert_eq!(st.rows()[0].contact, "No contact yet");
+    if let Some(v) = st.bots.as_mut() {
+        v.bots[0].machine = None;
+        v.bots[1].state = BotState::Ended;
+    }
+    assert!(st.rows().iter().all(|r| r.contact.is_empty()), "nobody to hear of");
 }
 
 pub(super) fn list(step: ImportStep, held: bool, of: &[(&str, bool)]) -> ImportView {

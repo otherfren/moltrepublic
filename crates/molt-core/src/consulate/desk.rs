@@ -23,6 +23,16 @@ pub const INVITE_MAX_SECS: u32 = 365 * 86_400;
 /// How long a reply may wait to be begun without a time of its own, seconds.
 pub const REPLY_DEFAULT_SECS: u32 = 7 * 86_400;
 
+/// When a bot's bridge was last heard of, as far as this seat knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastContact {
+    /// Unix seconds.
+    pub at: u64,
+    /// It called this seat's door. Else `at` is that of the newest thing it
+    /// signed: what it only asks at another seat's door nobody else hears.
+    pub here: bool,
+}
+
 /// A bot and how it stands here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotView {
@@ -44,6 +54,9 @@ pub struct BotView {
     pub has_secret: bool,
     /// Its customers that have not ended.
     pub customers: u32,
+    /// When its present bridge was last heard of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_contact: Option<LastContact>,
 }
 
 /// An open invitation.

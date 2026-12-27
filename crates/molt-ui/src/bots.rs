@@ -94,6 +94,8 @@ pub(crate) struct Row {
     /// 0 on, 1 paused, 2 ended.
     pub(crate) phase: i32,
     pub(crate) bridge: String,
+    /// When the bridge was last heard of.
+    pub(crate) contact: String,
     /// How large a message with its files may be now.
     pub(crate) files: String,
     /// The key whose limit leaves files no room.
@@ -222,6 +224,11 @@ impl BotsUi {
                 (Some(key), Some(m)) if !ended => format!("{key} · {}", short(&m.pk)),
                 _ => String::new(),
             };
+            let contact = match b.last_contact {
+                _ if ended || b.machine.is_none() => String::new(),
+                None => l.bo_no_contact.into(),
+                Some(c) => fill(if c.here { l.bo_contact } else { l.bo_contact_other }, &stamp_label(c.at)),
+            };
             let key = b.machine.as_ref().filter(|_| !ended).and_then(|m| self.key(&m.key));
             let small = key.filter(|k| k.effective.bytes < FILES_ROOM);
             let files = if small.is_some() { l.bo_files_small } else { l.bo_files };
@@ -234,6 +241,7 @@ impl BotsUi {
                 tone,
                 phase,
                 bridge,
+                contact,
                 files: key.map(|k| fill(files, &size(k.effective.bytes.into()))).unwrap_or_default(),
                 raise: small.map(|k| k.key.clone()).unwrap_or_default(),
                 lacks: if b.has_secret || ended { String::new() } else { l.bo_no_secret.into() },

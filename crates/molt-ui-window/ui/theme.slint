@@ -2890,6 +2890,9 @@ export global Strings {
     in property <string> bo-no-bridge;
     in property <string> bo-no-secret;
     in property <string> bo-customers;
+    in property <string> bo-contact;
+    in property <string> bo-contact-other;
+    in property <string> bo-no-contact;
     in property <string> bo-files;
     in property <string> bo-files-small;
     in property <string> bo-raise;
@@ -2899,11 +2902,11 @@ export global Strings {
     in property <string> bo-name;
     in property <string> bo-messenger;
     in property <string> bo-account;
+    in property <string> bo-tenant;
+    in property <string> bo-app;
     in property <string> bo-key;
     in property <string> bo-later;
     in property <string> bo-no-key;
-    in property <string> bo-tenant;
-    in property <string> bo-app;
     in property <string> bo-pk;
     in property <string> bo-bridge;
     in property <string> bo-bridge-body;
@@ -3625,6 +3628,7 @@ export struct BotRow {
     tone: int, // as ConsulateRow's
     phase: int, // 0 on · 1 paused · 2 ended
     bridge: string,
+    contact: string, // when the bridge was last heard of
     files: string,
     raise: string, // the key whose limit leaves files no room
     lacks: string,

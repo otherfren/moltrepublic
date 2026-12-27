@@ -93,6 +93,7 @@ pub(super) fn bots(names: &[&str]) -> BotsView {
         machine: None,
         has_secret: true,
         customers: 1,
+        last_contact: None,
     };
     BotsView { synced: true, bots: names.iter().enumerate().map(bot).collect(), invites: Vec::new(), imports: Vec::new() }
 }

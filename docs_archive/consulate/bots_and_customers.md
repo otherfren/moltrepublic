@@ -496,6 +496,10 @@ files; the default stays 64 KiB.
 | `consulate_discard {request}` | as for a request, with the event's id |
 | `consulate_thread {request}` | the same: the discussion of a message, by the event's id |
 
+- **A bot's last contact** (`last_contact` in `consulate_bots`) counts for its present bridge. The seat whose door the bridge calls knows each
+  call (`here`), in memory only. The others know when it last brought a contact, an event or a report: a bridge that only asks looks old there.
+- **"New bot" in the window** has fields for each messenger, for Teams the tenant and the application id, and offers the first
+  `OFFERED` of `PROVIDERS` (`molt-ui/src/bots.rs`): Telegram alone, until a MoltBridge release has the next. An agent may name any.
 - **A code is kept like an API key:** drawn and sealed in the keys file before its card goes out, erased when it was shown or the
   card cannot pass any more. 64 hex digits, what a `t.me` link can carry; the member puts in the bot's username.
 - **A bot's secret** is written right after its card opened, as the store takes it only then. If that fails the card is withdrawn.
