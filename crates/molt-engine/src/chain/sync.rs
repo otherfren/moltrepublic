@@ -2033,7 +2033,7 @@ impl State {
                     .then_some(molt_core::SilentMember { member, secs })
             })
             .collect();
-        molt_core::ChainLag { peers_ahead, silent }
+        molt_core::ChainLag { peers_ahead, silent, older: self.seats_too_old() }
     }
 
     /// A5: a seat's signature verified here for `height` - sealed or not.

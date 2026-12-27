@@ -291,6 +291,8 @@ pub(crate) struct OrgStats {
     /// The seat table (engine `StatusView.seats`), rendered.
     pub(crate) seats: Vec<SeatRowData>,
     pub(crate) builds_mixed: bool,
+    /// The seats whose build cannot follow (engine `ChainLag.older`).
+    pub(crate) builds_older: Vec<String>,
     /// The mixed-builds line naming who holds back the block format
     /// ("" = the plain line).
     pub(crate) builds_note: String,
@@ -614,9 +616,24 @@ pub(crate) fn block_format_row(lang: i32, governed: bool, on: bool, since: u64, 
     }
 }
 
-/// The mixed-builds line, naming the seat that holds back the block
-/// format while it is old ("" = the plain line).
-pub(crate) fn builds_note(lang: i32, mixed: bool, since: u64, wait: &str) -> String {
+/// The seats whose build cannot follow the DAO, as one line ("" = none).
+pub(crate) fn older_note(lang: i32, older: &[String]) -> String {
+    let seats = older.join(", ");
+    match (older.len(), lang == 1) {
+        (0, _) => String::new(),
+        (1, true) => format!("{seats} läuft mit älterem Build und kann nicht mehr folgen"),
+        (_, true) => format!("{seats} laufen mit älterem Build und können nicht mehr folgen"),
+        (1, false) => format!("{seats} runs an older build and can no longer follow"),
+        (_, false) => format!("{seats} run an older build and can no longer follow"),
+    }
+}
+
+/// The mixed-builds line, naming the seats that cannot follow, else the one
+/// that holds back the block format ("" = the plain line).
+pub(crate) fn builds_note(lang: i32, older: &[String], mixed: bool, since: u64, wait: &str) -> String {
+    if !older.is_empty() {
+        return older_note(lang, older);
+    }
     if !mixed || since > 0 {
         return String::new();
     }
@@ -1475,6 +1492,7 @@ pub(crate) async fn gather_surfaces(
                 // rendered once the language is known, below
                 seats: Vec::new(),
                 builds_mixed: false,
+                builds_older: s.chain_lag.older,
                 builds_note: String::new(),
                 bv2_state: 0,
                 bv2_text: String::new(),
@@ -1739,7 +1757,7 @@ pub(crate) async fn gather_surfaces(
         .map(|mut st| settle_unfinished(&mut st.unfinished_since, &flagged, unix_now()))
         .unwrap_or_default();
     mark_unfinished(&mut org_stats.seats, lang, &shown);
-    org_stats.builds_mixed = builds_mixed(&seat_src.0);
+    org_stats.builds_mixed = !org_stats.builds_older.is_empty() || builds_mixed(&seat_src.0);
     (org_stats.bv2_state, org_stats.bv2_text, org_stats.bv2_tip) =
         block_format_row(lang, org_stats.chain_governed, org_stats.bv2_on, org_stats.bv2_since, &org_stats.bv2_wait);
     org_stats.bv2_who = org_stats
@@ -1754,6 +1772,7 @@ pub(crate) async fn gather_surfaces(
         org_stats.final_kept.as_ref().map(|k| final_kept_line(lang, &k.peer, &k.height.to_string())).unwrap_or_default();
     org_stats.builds_note = builds_note(
         lang,
+        &org_stats.builds_older,
         org_stats.builds_mixed,
         u64::from(org_stats.bv2_on).max(org_stats.bv2_since),
         &org_stats.bv2_wait,

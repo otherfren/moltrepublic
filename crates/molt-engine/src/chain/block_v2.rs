@@ -16,6 +16,26 @@ pub(crate) fn older_device(member: &str) -> String {
 }
 
 impl State {
+    /// The seats whose last word on their build lacks what the DAO switched
+    /// on. One never heard is not named.
+    pub(crate) fn seats_too_old(&self) -> Vec<molt_core::MemberId> {
+        let me = self.member();
+        let old = |m: &molt_core::MemberId| self.build_too_old(|cap| self.seat_announced(m, cap) != Some(false));
+        self.roster().into_iter().filter(|m| *m != me && old(m)).collect()
+    }
+
+    /// Whether a build with only these capabilities cannot follow this chain.
+    pub(crate) fn build_too_old(&self, has: impl Fn(&str) -> bool) -> bool {
+        use molt_core::chain::{BLOCK_V2_CAP, CONSULATE_BOTS_CAP, CONSULATE_CAP, FINAL_HOLD_CAP, RANK_CAP, VAULT_ROTATION_CAP};
+        (self.block_v2_from().is_some() && !has(BLOCK_V2_CAP))
+            || (self.rank_enabled() && !has(RANK_CAP))
+            || (self.hold_enabled() && !has(FINAL_HOLD_CAP))
+            || (self.vault_rotation_enabled() && !has(VAULT_ROTATION_CAP))
+            || (self.consulate_enabled() && !has(CONSULATE_CAP))
+            || (self.diplomacy_enabled() && !has(molt_core::diplomacy::DIPLOMACY_CAP))
+            || (self.bots_enabled() && !has(CONSULATE_BOTS_CAP))
+    }
+
     /// A `Restored` card is open: its device's build is known only to the
     /// coordinator until the seal. A change with no card record holds
     /// nothing: nobody could see or decline it.

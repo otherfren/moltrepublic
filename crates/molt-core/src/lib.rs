@@ -11390,6 +11390,9 @@ pub struct ChainLag {
     pub peers_ahead: u64,
     /// Roster seats this node has not heard from lately.
     pub silent: Vec<SilentMember>,
+    /// Seats whose announced build cannot follow what the DAO switched on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<MemberId>,
 }
 
 /// One seat nobody has heard from (A5).

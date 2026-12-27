@@ -1406,18 +1406,22 @@ fn the_block_format_row_names_its_state_and_who_holds_it_back() {
     assert_eq!(block_format_row(0, true, false, 0, "").0, 3);
     assert_eq!(block_format_row(0, false, false, 0, "").0, 0);
     assert_eq!(
-        builds_note(0, true, 0, "bo runs an older build"),
+        builds_note(0, &[], true, 0, "bo runs an older build"),
         "Seats run different versions - bo holds back block format v2"
     );
-    assert_eq!(builds_note(0, true, 5, ""), "", "on: the plain line");
-    assert_eq!(builds_note(0, false, 0, "bo runs an older build"), "", "no mixed builds, no line");
+    assert_eq!(builds_note(0, &[], true, 5, ""), "", "on: the plain line");
+    assert_eq!(builds_note(0, &[], false, 0, "bo runs an older build"), "", "no mixed builds, no line");
+    let seats = |s: &[&str]| s.iter().map(ToString::to_string).collect::<Vec<_>>();
+    // on, and a seat that went back: it is named whatever else holds
+    assert_eq!(builds_note(0, &seats(&["bo"]), true, 5, ""), "bo runs an older build and can no longer follow");
+    assert_eq!(builds_note(1, &seats(&["bo", "cy"]), false, 5, ""), "bo, cy laufen mit älterem Build und können nicht mehr folgen");
     // an open restore names no seat
     assert_eq!(
         block_format_row(1, true, false, 0, "a restore is open"),
         (2, "v1 - wartet".to_string(), "eine Wiederherstellung ist offen".to_string())
     );
     assert_eq!(block_format_row(0, true, false, 0, "a restore is open").1, "v1 - waiting");
-    assert_eq!(builds_note(0, true, 0, "a restore is open"), "", "the plain line");
+    assert_eq!(builds_note(0, &[], true, 0, "a restore is open"), "", "the plain line");
 }
 
 /// On but the enabling block cut away: plain "new"; off: old, whatever

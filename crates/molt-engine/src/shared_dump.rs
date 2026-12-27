@@ -71,7 +71,7 @@ const STATUS: &[(&str, Keep)] = &[
     ("consulate_mode", Plain),
     ("diplomacy_mode", Plain),
     ("image_budget", Plain),
-    ("chain_lag", Of(&[("peers_ahead", Plain), ("silent", Of(&[("member", Plain), ("secs", Plain)]))])),
+    ("chain_lag", Of(&[("peers_ahead", Plain), ("silent", Of(&[("member", Plain), ("secs", Plain)])), ("older", Plain)])),
     (
         "chain_sync",
         Of(&[

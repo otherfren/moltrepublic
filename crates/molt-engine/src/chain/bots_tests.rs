@@ -155,6 +155,32 @@ fn enabling_waits_for_every_seat() {
     assert_eq!(plain.bots_not_ready(true).as_deref(), Some("b, c have not announced"));
 }
 
+/// A seat that went back to an older build once the bots are on is named
+/// until it announces a current one.
+#[test]
+fn a_seat_that_cannot_follow_the_bots_is_named() {
+    let older = |st: &crate::State| st.chain_lag().older;
+    let b = enabled();
+    let (mut a, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &SEATS);
+    let before = vec![BLOCK_V2_CAP.to_string(), CONSULATE_CAP.to_string()];
+    let current = [before.clone(), vec![CONSULATE_BOTS_CAP.to_string()]].concat();
+    let announce = |st: &mut crate::State, seat: &str, caps: &[String]| {
+        st.active.as_mut().expect("active").prefs.seat_caps.insert(seat.to_string(), caps.to_vec());
+    };
+    assert!(older(&a).is_empty(), "nobody announced yet: nothing is known");
+    announce(&mut a, "b", &current);
+    announce(&mut a, "c", &before);
+    assert_eq!(older(&a), ["c"]);
+    announce(&mut a, "c", &current);
+    assert!(older(&a).is_empty(), "gone with the update");
+
+    let mut off = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    off.commit_org(1, "set_features", CONSULATE_FEATURE, &BOTH);
+    let (mut a, _tmp, _dir) = crate::tests::stored_chain_signer(&off, "a", &SEATS);
+    announce(&mut a, "c", &before);
+    assert!(older(&a).is_empty(), "an older build follows a DAO without the bots");
+}
+
 /// The compiled switch decides what a seat announces.
 #[test]
 fn the_compiled_switch_decides() {

@@ -228,13 +228,7 @@ impl State {
         // a device that cannot follow the v2 identity would join the MLS
         // group and never follow the chain
         // nor the rank: it would compare blocks by identity alone
-        let older = (self.block_v2_from().is_some() && !caps.iter().any(|c| c == molt_core::chain::BLOCK_V2_CAP))
-            || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP))
-            || (self.hold_enabled() && !caps.iter().any(|c| c == molt_core::chain::FINAL_HOLD_CAP))
-            || (self.vault_rotation_enabled() && !caps.iter().any(|c| c == molt_core::chain::VAULT_ROTATION_CAP))
-            || (self.consulate_enabled() && !caps.iter().any(|c| c == molt_core::chain::CONSULATE_CAP))
-            || (self.diplomacy_enabled() && !caps.iter().any(|c| c == molt_core::diplomacy::DIPLOMACY_CAP))
-            || (self.bots_enabled() && !caps.iter().any(|c| c == molt_core::chain::CONSULATE_BOTS_CAP))
+        let older = self.build_too_old(|cap| caps.iter().any(|c| c == cap))
             || (self.restore_needs_marks(&member) && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP))
             || (self.restore_needs_files() && !caps.iter().any(|c| c == molt_core::ext_store::EXT_FILES_CAP));
         if older {
@@ -521,19 +515,13 @@ impl State {
     /// once the device runs a newer build. `true` = withheld; else the device's gate capabilities
     /// become the seat's.
     pub(crate) fn restore_unwelcomed(&mut self, member: &str, pending: &crate::chain::PendingRecovery) -> bool {
-        use molt_core::chain::{BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP};
+        use molt_core::chain::CHAIN_LOCK_CAP;
         let attempt = molt_net::invite::recover_attempt_id(&pending.key_package);
         let caps = self.recovery.rejoiner_caps.iter().find(|(a, _)| *a == attempt).map(|(_, c)| c.clone());
         let lacks = |cap: &str| !caps.as_ref().is_some_and(|c| c.iter().any(|c| c == cap));
         let why = if self.lock_enabled() && lacks(CHAIN_LOCK_CAP) {
             crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string()
-        } else if (self.block_v2_from().is_some() && lacks(BLOCK_V2_CAP))
-            || (self.rank_enabled() && lacks(RANK_CAP))
-            || (self.hold_enabled() && lacks(molt_core::chain::FINAL_HOLD_CAP))
-            || (self.vault_rotation_enabled() && lacks(molt_core::chain::VAULT_ROTATION_CAP))
-            || (self.consulate_enabled() && lacks(molt_core::chain::CONSULATE_CAP))
-            || (self.diplomacy_enabled() && lacks(molt_core::diplomacy::DIPLOMACY_CAP))
-            || (self.bots_enabled() && lacks(molt_core::chain::CONSULATE_BOTS_CAP))
+        } else if self.build_too_old(|cap| !lacks(cap))
             || (self.restore_needs_marks(member) && lacks(molt_core::board_marks::TASK_MARKS_CAP))
             || (self.restore_needs_files() && lacks(molt_core::ext_store::EXT_FILES_CAP))
         {
