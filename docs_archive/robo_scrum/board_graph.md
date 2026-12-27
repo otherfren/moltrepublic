@@ -4,7 +4,7 @@
 `robo_scrum_concept.md`; this plan is history.** It replaced the tabular
 board view and collapsed the model to one level (tasks only); the join
 conditional is derived by the view, priority is voted in the package.
-Open remainder: `docs/10_known_debt.md`, "Board graph remainder".
+Open remainder: `docs/03_known_debt.md`, "Board graph remainder".
 
 Superseded these parts of
 `docs_archive/robo_scrum/robo_scrum_concept.md`: §2 (hierarchy, the

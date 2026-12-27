@@ -1,7 +1,7 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
 **Status: EXECUTED (2026-12-12): every step, B0-B9, is built (§12); the
-gate and its numbers are §13. Leftovers are in `docs/10_known_debt.md`
+gate and its numbers are §13. Leftovers are in `docs/03_known_debt.md`
 ("Wiki meaning search remainder"). The release notes of v0.1.9 and
 v0.1.11 carry §6's line; the inlining check passes on the v0.2.0 window
 module. Kept for the design, the decisions
@@ -384,7 +384,7 @@ window build is needed only at release.
 Answered by the spike (§13.2): CPU latency per chunk, the tokenisation of
 these vocabularies, the RAM when quantised on load. Not looked up: a
 German number on a public benchmark (§13.2 has only the eval corpus's 20
-invented de queries); listed in `docs/10_known_debt.md`.
+invented de queries); listed in `docs/03_known_debt.md`.
 
 ## 11. MCP log (user, 2026-12-06)
 

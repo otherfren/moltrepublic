@@ -4,7 +4,7 @@
 `docs_archive/transport/delivery_guarantee.md` (§10, §11, §13, §14,
 §17-§25), `docs_archive/transport/relay_pool.md` (§5.3, §5.4) and
 `docs_archive/files/mirroring.md` §3.2. The residuals live in
-`docs/10_known_debt.md` ("Delivery hardening residuals").**
+`docs/03_known_debt.md` ("Delivery hardening residuals").**
 
 ## Observation (counts and shapes only)
 

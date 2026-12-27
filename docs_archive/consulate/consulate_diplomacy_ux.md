@@ -210,5 +210,5 @@ keyboard.
 
 **Scope boundary** - Files, renaming and relay editing were separate work, built
 since. Answer proofs stay open
-([Consulate remainder](../../docs/11_consulate_remainder.md)). Voting thresholds, the meaning of delivery confirmations and
+([Consulate remainder](../../docs/01_consulate_remainder.md)). Voting thresholds, the meaning of delivery confirmations and
 the permissions of agents are unchanged.

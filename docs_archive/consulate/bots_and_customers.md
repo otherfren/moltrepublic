@@ -2,7 +2,7 @@
 
 **Status: CURRENT SPECIFICATION, built 2026-12-27 for v0.2.2, marked work in progress like the
 [Consulate](consulate.md) it belongs to.** What is not built is in
-[the remainder](../../docs/11_consulate_remainder.md), so also the member's side of a [migration](#migration-of-a-bot-that-runs-with-an-api-key).
+[the remainder](../../docs/01_consulate_remainder.md), so also the member's side of a [migration](#migration-of-a-bot-that-runs-with-an-api-key).
 It replaces sections 3 and 4 of [the integration plan](bridge_integration_plan.md).
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an

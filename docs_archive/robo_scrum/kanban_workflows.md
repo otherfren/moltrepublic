@@ -911,7 +911,7 @@ TDD, red first, each step green on master before the next.
   same `today`), a checkpoint cut keeps the fold, `quest:<id>` link targets in
   the wiki (`molt_core::wiki_refs`, one parser) with backlinks on read,
   clippy 0 per crate, `scripts/check-doc-refs.py` clean; the doc moves to
-  `docs_archive/` and the `docs/10_known_debt.md` Story-14 entry is updated.
+  `docs_archive/` and the `docs/03_known_debt.md` Story-14 entry is updated.
   As built: a `quest:<hex>` link names a task by id or a unique prefix of
   8+ hex (`wiki_refs::quest_refs`); it is no wiki page edge. Every task
   read carries `referenced_by` (the pages linking it, from the wiki

@@ -1,6 +1,6 @@
 # The chain lock: fork-free sealing (B7)
 
-**Status (archived 2026-11-29): BUILT, dark (`CHAIN_LOCK_AVAILABLE = false`); open items carried in `docs/05_strict_order_mode.md`.**
+**Status (archived 2026-11-29): BUILT, dark (`CHAIN_LOCK_AVAILABLE = false`); open items carried in `docs/09_strict_order_mode.md`.**
 
 **Status before archiving: BUILT, dark, POSTPONED (user decision 2026-11-23): not
 available in release builds; six review rounds, open design decisions in

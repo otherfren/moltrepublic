@@ -364,7 +364,7 @@ older build, the restore gate.
   monotonic tick; effects = persist, send, seal, status. "Send only after
   persisted" is a core rule. The engine adapter translates and signs and
   decides nothing. A `stateright` `Actor` wraps the same core. Fits
-  `docs/09_engine_state_machines.md` (pure, clock-free modules).
+  `docs/08_engine_state_machines.md` (pure, clock-free modules).
 - **Model scope**, red first: n = 3/4/5 with majority m, two heights, two
   cards, three rounds; actions: approve, decline, withdraw, crash (keeps
   `Storage`), device loss + restore (new incarnation), import (same

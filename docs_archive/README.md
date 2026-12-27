@@ -83,10 +83,10 @@ numbered files of `docs/`.
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_completion_plan.md`
   (→ `rejoin/rejoin_v016.md`), `chain/chain_rescue_plan.md`
   (→ `chain/branch_choice_live.md`, shelved 2026-12-12), `transport/rekey_binding_plan.md`
-  (stage 1 built, stage 2 dropped; residuals in `docs/02_rejoin_v017.md`)
+  (stage 1 built, stage 2 dropped; residuals in `docs/04_rejoin_v017.md`)
 - Built and dark: `chain/chain_lock_design.md`,
   `chain/chain_lock_wiring_plan.md` (open items in
-  `docs/05_strict_order_mode.md`)
+  `docs/09_strict_order_mode.md`)
 - Executed: `chain/effect_gate_plan.md`, `chain/chain_divergence_plan.md`
 - Superseded or consumed: `transport/pending_rekey_plan.md`,
   `transport/pending_rekey_review_4.md`, `chain/merge_chain_design.md`,
@@ -98,13 +98,13 @@ numbered files of `docs/`.
 **Moved 2026-11-30 (the v0.1.6 cut).**
 
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_v016.md`
-  (→ `docs/02_rejoin_v017.md`; C.3 is `docs/01_c3_unanchored_device.md`)
+  (→ `docs/04_rejoin_v017.md`; C.3 is `docs/05_c3_unanchored_device.md`)
 
 **Moved 2026-12-06.**
 
 - Executed 2026-12-12: `wiki/wiki_search.md` (word search, agent tools,
   meaning search with the GUI, the MCP log; the gate numbers in its §13;
-  leftovers in `docs/10_known_debt.md`)
+  leftovers in `docs/03_known_debt.md`)
 
 **Moved 2026-12-13.**
 
@@ -114,7 +114,7 @@ numbered files of `docs/`.
 **Moved 2026-12-26.**
 
 - Partly executed, remainder in `docs/`: `chain/fallback_fork_plan.md`
-  (→ `docs/00_fallback_fork.md`)
+  (→ `docs/06_fallback_fork.md`)
 
 ## Rules
 

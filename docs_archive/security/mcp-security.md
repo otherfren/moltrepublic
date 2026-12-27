@@ -458,7 +458,7 @@ local. Unshared it is unredacted; a shared one is built from the lists of
   already in the graph via `image`/`png`.
 
 The redacted, requested package is separate and still a plan
-(`docs/08_diagnostics_request.md`).
+(`docs/07_diagnostics_request.md`).
 
 ## Co-equality audit: what the GUI can do vs. what a bot can do
 

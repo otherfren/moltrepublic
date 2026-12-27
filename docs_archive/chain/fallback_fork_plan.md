@@ -5,7 +5,7 @@ Q1 option B (`c9953444`, `9adeee88`, `3160e762`) and D3 (`ba13c6aa`) shipped
 in v0.1.7; the shipped behaviour is specified in
 `docs_archive/chain/persistent_chain.md` §7.2, §7.3, §7.7 and
 `docs_archive/transport/delivery_guarantee.md` §21. Where D2 deviates from
-the plan: "Built" under D2. Open, in `docs/00_fallback_fork.md`: the owner
+the plan: "Built" under D2. Open, in `docs/06_fallback_fork.md`: the owner
 question under D2 and `chain_compare` (W1).**
 
 Paths without a crate are under `crates/molt-engine/src/`. Seats are A,
@@ -33,7 +33,7 @@ B, C; line numbers are master `757a0743` plus the working tree above.
 
 - The transport-level silence and lateness between B and the others.
 - The branch choice going live (`docs_archive/chain/branch_choice_live.md`).
-- Strict Order Mode (`docs/05_strict_order_mode.md`), the only real cure
+- Strict Order Mode (`docs/09_strict_order_mode.md`), the only real cure
   for the residual race of D1.
 
 ## D1 - The fallback sealer waits for a real answer, not for a clock
@@ -184,7 +184,7 @@ sealable" and a moment later receive the signature it lacked (B's own
 B seals too. D1 narrows the window from "a clock ran out" to "a seat
 ahead changed its mind after answering", plus the presence door. Closing
 it needs a promise ("having answered, I yield the height"), which is
-Strict Order Mode's lock: `docs/05_strict_order_mode.md`. Mixed fleets:
+Strict Order Mode's lock: `docs/09_strict_order_mode.md`. Mixed fleets:
 a pre-D1 seat keeps sealing on the clock; the release note asks every
 seat to update.
 
@@ -590,7 +590,7 @@ Co-equality: no new `Command`; `evidence_adopt` stays a tool, one new
 
 ## Wish list W1: `chain_compare`
 
-Not built; its text moved to `docs/00_fallback_fork.md`.
+Not built; its text moved to `docs/06_fallback_fork.md`.
 
 ## Order
 

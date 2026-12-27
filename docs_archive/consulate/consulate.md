@@ -2,7 +2,7 @@
 
 **Status: PARTLY EXECUTED. Shipped in v0.2.0, marked work in progress; this is
 the current specification. What is not built is in
-[the remainder](../../docs/11_consulate_remainder.md). Built: the surface on the chain
+[the remainder](../../docs/01_consulate_remainder.md). Built: the surface on the chain
 (`core/consulate.rs`, `engine/chain/consulate.rs`), enabled by a vote
 once every seat's build has it; API keys, settings and the switch as votes
 (`engine/consulate/`, `mcp/consulate.rs`); ids and record types, key

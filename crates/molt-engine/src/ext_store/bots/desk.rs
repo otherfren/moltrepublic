@@ -242,7 +242,7 @@ impl State {
 
     /// Gives the members the list `file` a bridge exported, so that they can
     /// compare the votes on it. Its digest.
-    // a command for a bridge's file is still to come (`docs/11_consulate_remainder.md`)
+    // a command for a bridge's file is still to come (`docs/01_consulate_remainder.md`)
     #[cfg(test)]
     pub(crate) fn bots_put_list(&mut self, bot: &str, file: &[u8]) -> Result<String, MoltError> {
         let list = Export::read(file).map_err(|why| refused(ConsulateRefusal::Malformed(why)))?;

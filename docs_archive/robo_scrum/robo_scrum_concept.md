@@ -534,7 +534,7 @@ so its data may be lost - the chain may not:
 
 - Nothing in the model. Not in the model by decision: a wiki link to a
   task (tasks are short-lived, the link would go dead). The view's open
-  items are in `docs/10_known_debt.md`.
+  items are in `docs/03_known_debt.md`.
 
 ## 12. Reference models (researched 2026-11-17)
 

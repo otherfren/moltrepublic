@@ -3,7 +3,7 @@
 **Status: EXECUTED, 2026-12-22.** Stage 1 UI changes following review of
 v0.1.15. The findings below describe the previous interface. Spending
 remains unavailable. The participant walkthrough remains open in
-[known debt](../../docs/10_known_debt.md).
+[known debt](../../docs/03_known_debt.md).
 
 ## Starting point
 

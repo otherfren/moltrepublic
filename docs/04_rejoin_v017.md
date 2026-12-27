@@ -7,7 +7,7 @@ designs (§C) and decisions (§F) keep their numbers; read the archived
 section before starting an item.**
 
 Sizes are agent-hours from the source where it gives one. C.3 (gaps 3,
-15) is `docs/01_c3_unanchored_device.md`, with C.10's status flag for a
+15) is `docs/05_c3_unanchored_device.md`, with C.10's status flag for a
 returned restore card that then fails.
 
 ## Sealed, not yet re-keyed (C.7, C.2): residuals
@@ -119,7 +119,7 @@ than the compaction grace leaves a level seat without its open cards.
 **Gap 28 residual.** An ahead claim raised by a relayed block
 (`PeerClaim::Holds`) that its peer never re-reports needs R10's answer
 frame (a wire change). The hostile form is the height-claim freeze in
-`docs/10_known_debt.md`.
+`docs/03_known_debt.md`.
 
 **Parked: the lag guard (§C.9).** Branch `worktree-agent-a9076529ed30a58c4`,
 not merged; review says fix first (a HIGH: two seats can seal different
@@ -219,7 +219,7 @@ dialog's `last heard` reads the session `last_seen` while the gate uses
 
 **Gap 18 residuals.** `verify_wiki_export` does not apply the v1 cutoff;
 below the rank height and on a chain without the key a v1 consent still
-counts (`docs/10_known_debt.md`); a card dropped as spent still refuses
+counts (`docs/03_known_debt.md`); a card dropped as spent still refuses
 nothing.
 
 **Gap 22 residual.** Frames of peers still on a pre-join epoch but

@@ -4,7 +4,7 @@
 not approved, nothing built beyond the dark mode (re-checked 2026-12-26,
 changes on master in §0a). Scheduled (owner decision 2026-11-28) AFTER
 route 3 (`docs_archive/rejoin/rejoin_completion_plan.md` §D4), which shipped in
-v0.1.5 except C.3 (`docs/01_c3_unanchored_device.md`).
+v0.1.5 except C.3 (`docs/05_c3_unanchored_device.md`).
 The mode stays an OPTION per republic, never a replacement of today's
 model, and a republic can leave it again.**
 

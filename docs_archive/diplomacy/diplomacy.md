@@ -2,7 +2,7 @@
 
 **Status: PARTLY EXECUTED. Shipped in v0.2.0, marked work in progress; this is
 the current specification. What is not built is in
-[the remainder](../../docs/12_diplomacy_remainder.md). Built: the surface on
+[the remainder](../../docs/02_diplomacy_remainder.md). Built: the surface on
 the chain (`core/diplomacy.rs`, `engine/chain/diplomacy.rs`), enabled by a vote
 once every seat's build has it; the DAO key (`daokey/`,
 `storage/dao_key.rs`), how the seats make it and sign with it

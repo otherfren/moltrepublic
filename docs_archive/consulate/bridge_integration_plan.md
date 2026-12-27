@@ -4,7 +4,7 @@
 
 **Status: PARTLY EXECUTED, a plan and no specification.** Release A is built ([client guide](consulate.md#client-guide)). B and C are
 built as [bots and customers](bots_and_customers.md) describes, which differs from sections 3 and 4 here: a bridge is an API key a bot
-names, with no pairing. D, E and what is left of C are in [the remainder](../../docs/11_consulate_remainder.md).
+names, with no pairing. D, E and what is left of C are in [the remainder](../../docs/01_consulate_remainder.md).
 
 Members should be able to authorize a bot, decide which customers it serves and vote on the exact reply. After the vote, they should see whether the messenger accepted the reply and where a decision is still needed. Release A, whether an operator can tell how one node handles unchecked customer text, is built.
 

@@ -1,7 +1,7 @@
 # Finishing the rejoin: what is left for v0.1.6
 
 **Status: PARTLY EXECUTED (v0.1.6, 2026-11-30). Open items moved to
-`docs/02_rejoin_v017.md`; kept for the record of the residuals as v0.1.6
+`docs/04_rejoin_v017.md`; kept for the record of the residuals as v0.1.6
 left them.**
 
 Built in v0.1.6: C.7 option C (the same link heals a restore whose
@@ -37,7 +37,7 @@ Sizes are agent-hours from the source where it gives one.
 ## Restores that do not finish by themselves
 
 **C.3 (gaps 3, 15): a device the chain does not anchor.** The design draft
-is `docs/01_c3_unanchored_device.md` (six owner decisions open, OD1-OD6).
+is `docs/05_c3_unanchored_device.md` (six owner decisions open, OD1-OD6).
 Also open there: C.10's status flag for a returned restore card that then
 fails. About 35 h core, +10 for "keep this device", +4 for the one-leaf
 hardening. After: the owner's OD1-OD6.
@@ -138,7 +138,7 @@ Residuals, on the displaced shape (case 4):
     no group frame opened while live ones keep arriving, for one resend
     round (it also gives the device its R3 line); (b) an eviction commit
     justified by the chain's anchor (the C.3 draft,
-    `docs/01_c3_unanchored_device.md`).
+    `docs/05_c3_unanchored_device.md`).
   - The device says nothing (R3): `recovered:`, health ok, `mls_behind`
     false, its head one block short; it reads nothing and nothing reads
     it. Besides (a): the coordinator tells the run over its gift-wrap
@@ -292,7 +292,7 @@ show an older sighting than the gate used.
 
 **Gap 18 residuals.** `verify_wiki_export` does not apply the v1 cutoff; below
 the rank height and on a chain without the key a v1 consent still counts
-(`docs/10_known_debt.md`); a card dropped as spent still refuses nothing.
+(`docs/03_known_debt.md`); a card dropped as spent still refuses nothing.
 
 **Gap 22 residual.** Frames of peers still on a pre-join epoch but stamped
 after the join count as unreadable.
