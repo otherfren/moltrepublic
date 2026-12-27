@@ -47,6 +47,9 @@ fn events(n: u64, newest: u64, step: u64) -> Vec<nostr::Event> {
         .collect()
 }
 
+/// Stamp of the one new event in [`Script::CappedLate`]'s late page.
+const LATE_AT: u64 = 1_600_000_000;
+
 /// How a [`scripted_relay`] answers a REQ (newest first).
 #[derive(Clone, Copy)]
 enum Script {
@@ -68,6 +71,16 @@ enum Script {
     /// Capped; every REQ with an `until` gets signed events of another
     /// `h` and forged copies below it.
     CappedJunk(usize),
+    /// [`Script::CappedMute`], with live events going on beside it.
+    CappedMuteChatty(usize),
+    /// Capped; the third REQ of a connection gets a page of the subscription
+    /// left before it first, one event of it new.
+    CappedLate(usize),
+    /// Events under an id nobody asked for, without end.
+    Invented,
+    /// Small; after its EOSE the relay asks for AUTH and answers the REQ
+    /// placed again late.
+    LateAuth,
 }
 
 /// `n` events below `until` that must not count: another `h`, or a copy
@@ -124,13 +137,15 @@ async fn scripted_relay(mut store: Vec<nostr::Event>, script: Script) -> Scripte
                     return;
                 };
                 let mut open: std::collections::HashSet<String> = std::collections::HashSet::new();
+                let (mut placed, mut left) = (0usize, String::new());
                 while let Some(Ok(msg)) = ws.next().await {
                     let Ok(text) = msg.into_text() else { continue };
                     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
                         continue;
                     };
                     if parsed.get(0).and_then(|v| v.as_str()) == Some("CLOSE") {
-                        open.remove(parsed.get(1).and_then(|v| v.as_str()).unwrap_or_default());
+                        left = parsed.get(1).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                        open.remove(&left);
                         continue;
                     }
                     if parsed.get(0).and_then(|v| v.as_str()) != Some("REQ") {
@@ -146,7 +161,33 @@ async fn scripted_relay(mut store: Vec<nostr::Event>, script: Script) -> Scripte
                     let since = f.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
                     let until = f.get("until").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
                     let beside = open.iter().any(|o| *o != sub);
+                    placed += 1;
                     match script {
+                        Script::CappedMuteChatty(_) if beside => {
+                            let live = open.iter().next().cloned().unwrap_or_default();
+                            loop {
+                                let e = &events(1, Timestamp::now().as_secs(), 1)[0];
+                                if ws.send(Message::text(serde_json::json!(["EVENT", live, e]).to_string())).await.is_err() {
+                                    return;
+                                }
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                        }
+                        Script::CappedLate(k) if placed == 3 => {
+                            let mut late: Vec<nostr::Event> = store.iter().take(k - 1).cloned().collect();
+                            late.extend(events(1, LATE_AT, 1));
+                            for e in &late {
+                                let _ = ws.send(Message::text(serde_json::json!(["EVENT", left, e]).to_string())).await;
+                            }
+                        }
+                        Script::Invented => loop {
+                            for e in store.iter() {
+                                if ws.send(Message::text(serde_json::json!(["EVENT", "x", e]).to_string())).await.is_err() {
+                                    return;
+                                }
+                            }
+                        },
+                        Script::LateAuth if placed == 2 => tokio::time::sleep(Duration::from_millis(700)).await,
                         Script::CappedOneSub(_) if beside => {
                             let frame = serde_json::json!(["CLOSED", sub, "error: too many subscriptions"]).to_string();
                             let _ = ws.send(Message::text(frame)).await;
@@ -168,9 +209,10 @@ async fn scripted_relay(mut store: Vec<nostr::Event>, script: Script) -> Scripte
                         t >= since && t <= until
                     };
                     let (page, eose): (Vec<&nostr::Event>, bool) = match script {
-                        Script::Honest => (store.iter().filter(honest).collect(), true),
+                        Script::Honest | Script::Invented | Script::LateAuth => (store.iter().filter(honest).collect(), true),
                         Script::SamePage => (store.iter().collect(), false),
-                        Script::Capped(k) | Script::CappedOneSub(k) | Script::CappedMute(k) | Script::CappedJunk(k) => {
+                        Script::Capped(k) | Script::CappedOneSub(k) | Script::CappedMute(k) | Script::CappedJunk(k)
+                        | Script::CappedMuteChatty(k) | Script::CappedLate(k) => {
                             (store.iter().filter(honest).take(k).collect(), true)
                         }
                         Script::CappedSamePage(k) => (store.iter().take(k).collect(), true),
@@ -188,6 +230,10 @@ async fn scripted_relay(mut store: Vec<nostr::Event>, script: Script) -> Scripte
                     if eose {
                         let frame = serde_json::json!(["EOSE", sub]).to_string();
                         let _ = ws.send(Message::text(frame)).await;
+                        if matches!(script, Script::LateAuth) && placed == 1 {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            let _ = ws.send(Message::text(serde_json::json!(["AUTH", "c"]).to_string())).await;
+                        }
                     } else if matches!(script, Script::CutAfter(_)) {
                         return; // drop the connection mid-replay
                     }
@@ -392,7 +438,7 @@ async fn twelve_thousand_events_page_through_the_production_bound() {
         .with_history_bound(5_000)
         .with_backoff(Duration::from_millis(20), Duration::from_millis(200));
     let mut sub = rt.clone().subscribe(filter()).await.expect("subscribe");
-    let got: std::collections::HashSet<_> = drain(&mut sub).await.into_iter().collect();
+    let got: std::collections::HashSet<_> = read_whole(&mut sub).await.into_iter().collect();
     assert_eq!(got.len(), 12_000);
     assert!(store.iter().all(|e| got.contains(&e.id)));
     let reqs = relay.reqs.lock().expect("log").clone();
@@ -644,6 +690,24 @@ async fn a_replay_past_the_byte_budget_waits_for_the_consumer() {
     assert_eq!(drain(&mut sub).await.len(), 40);
 }
 
+/// Read until every relay ended its replay, its tail included, and the
+/// consumer took all of it.
+async fn read_whole(sub: &mut molt_net::relay_runtime::Subscription) -> Vec<nostr::EventId> {
+    let mut got = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !sub.read_whole() {
+        assert!(tokio::time::Instant::now() < end, "the replay never ended, {} read", got.len());
+        if let Some(e) = sub.recv(Duration::from_millis(20)).await {
+            got.push(e.id);
+        }
+    }
+    // what is queued behind the last event: the dropped walk
+    while let Some(e) = sub.recv(Duration::from_millis(20)).await {
+        got.push(e.id);
+    }
+    got
+}
+
 fn paged(url: &str) -> RelayRuntime {
     RelayRuntime::new(dialer(), vec![url.to_string()]).with_backoff(Duration::from_millis(20), Duration::from_millis(200))
 }
@@ -666,7 +730,7 @@ async fn a_relay_with_its_own_page_size_is_read_to_the_end() {
     let relay = scripted_relay(store.clone(), Script::Capped(500)).await;
     let rt = paged(&relay.url);
     let mut sub = rt.clone().subscribe(filter()).await.expect("subscribe");
-    let got = drain(&mut sub).await;
+    let got = read_whole(&mut sub).await;
     assert_eq!(missing(&store, &got), 0);
     assert_eq!(got.len(), store.len(), "each once");
     assert!(sub.synced(Duration::from_secs(2)).await);
@@ -695,13 +759,17 @@ async fn the_live_stream_stays_open_under_a_walk() {
     let mut sub = rt.clone().with_channel_capacity(10).subscribe(filter()).await.expect("subscribe");
     let live = events(3, now, 1);
     rt.publish(&live[0]).await.expect("during");
-    let mut got = drain(&mut sub).await;
+    let mut got = read_whole(&mut sub).await;
     assert!(sub.synced(Duration::from_secs(2)).await);
     for e in &live[1..] {
         rt.publish(e).await.expect("after");
     }
-    got.extend(drain(&mut sub).await);
-    assert_eq!((missing(&store, &got), missing(&live, &got)), (0, 0));
+    let end = tokio::time::Instant::now() + Duration::from_secs(30);
+    while missing(&live, &got) > 0 {
+        assert!(tokio::time::Instant::now() < end, "live events missing");
+        got.extend(sub.recv(Duration::from_millis(100)).await.map(|e| e.id));
+    }
+    assert_eq!(missing(&store, &got), 0);
 }
 
 /// More than a page inside one second: the rest of that second is lost,
@@ -716,7 +784,7 @@ async fn a_second_fuller_than_a_page_does_not_end_the_replay() {
     store.extend(below.clone());
     let relay = scripted_relay(store.clone(), Script::Capped(100)).await;
     let mut sub = paged(&relay.url).subscribe(filter()).await.expect("subscribe");
-    let got = drain(&mut sub).await;
+    let got = read_whole(&mut sub).await;
     assert_eq!(missing(&below, &got), 0, "below the dense second");
     assert_eq!(missing(&store, &got), 50, "one page of the dense second");
     assert!(sub.synced(Duration::from_secs(2)).await);
@@ -731,7 +799,7 @@ async fn a_relay_ignoring_until_ends_its_replay() {
     let relay = scripted_relay(store.clone(), Script::CappedSamePage(100)).await;
     let rt = paged(&relay.url);
     let mut sub = rt.clone().subscribe(filter()).await.expect("subscribe");
-    assert_eq!(drain(&mut sub).await.len(), 100);
+    assert_eq!(read_whole(&mut sub).await.len(), 100);
     assert!(sub.synced(Duration::from_secs(2)).await, "ended");
     assert!(!sub.replaying());
     assert_eq!(rt.health().await.get(&relay.url), Some(&RelayHealth::Up));
@@ -750,7 +818,7 @@ async fn junk_moves_no_page() {
     let store = events(100, now - 10, 10);
     let relay = scripted_relay(store.clone(), Script::CappedJunk(100)).await;
     let mut sub = paged(&relay.url).subscribe(filter()).await.expect("subscribe");
-    assert_eq!(drain(&mut sub).await.len(), 100);
+    assert_eq!(read_whole(&mut sub).await.len(), 100);
     assert!(sub.synced(Duration::from_secs(2)).await);
     assert_eq!(untils(&relay).len(), 2, "{:?}", untils(&relay));
 }
@@ -761,7 +829,7 @@ async fn a_small_replay_asks_once() {
     let now = Timestamp::now().as_secs();
     let relay = scripted_relay(events(49, now - 10, 10), Script::Capped(500)).await;
     let mut sub = paged(&relay.url).subscribe(filter()).await.expect("subscribe");
-    assert_eq!(drain(&mut sub).await.len(), 49);
+    assert_eq!(read_whole(&mut sub).await.len(), 49);
     assert!(sub.synced(Duration::from_secs(2)).await);
     assert_eq!(untils(&relay), [None]);
 }
@@ -776,14 +844,7 @@ async fn a_relay_taking_one_subscription_is_read_to_the_end() {
         let relay = scripted_relay(store.clone(), script).await;
         let rt = paged(&relay.url).with_sub_timing(Duration::from_millis(100), Duration::from_millis(600));
         let mut sub = rt.clone().subscribe(filter()).await.expect("subscribe");
-        let mut got = Vec::new();
-        let end = tokio::time::Instant::now() + Duration::from_secs(20);
-        while !sub.synced(Duration::from_millis(1)).await || sub.replaying() {
-            assert!(tokio::time::Instant::now() < end, "never ended: {:?}", untils(&relay));
-            if let Some(e) = sub.recv(Duration::from_millis(100)).await {
-                got.push(e.id);
-            }
-        }
+        let got = read_whole(&mut sub).await;
         assert_eq!(missing(&store, &got), 0);
         assert_eq!(rt.health().await.get(&relay.url), Some(&RelayHealth::Up));
         assert_eq!(rt.cursors().await.get(&relay.url), Some(&(now - 10)));
@@ -818,7 +879,7 @@ async fn a_walk_over_a_capped_relay_survives_a_kill() {
     let resumed = molt_net::relay_runtime::__walks_resumed(&url);
     let two = paged(&url).with_walks(book.clone(), "k");
     let mut sub = two.clone().subscribe(filter()).await.expect("resubscribe");
-    got.extend(drain(&mut sub).await);
+    got.extend(read_whole(&mut sub).await);
     assert_eq!(molt_net::relay_runtime::__walks_resumed(&url), resumed + 1);
     assert_eq!((missing(&store, &got), missing(&away, &got)), (0, 0));
     assert!(sub.synced(Duration::from_secs(2)).await);
@@ -833,7 +894,114 @@ async fn no_page_reaches_below_since() {
     let store = events(150, since, 0);
     let relay = scripted_relay(store, Script::Capped(100)).await;
     let mut sub = paged(&relay.url).subscribe(filter().since(Timestamp::from_secs(since))).await.expect("subscribe");
-    assert_eq!(drain(&mut sub).await.len(), 100);
+    assert_eq!(read_whole(&mut sub).await.len(), 100);
     assert!(sub.synced(Duration::from_secs(2)).await);
     assert_eq!(untils(&relay), [None, Some(since + 1), Some(since)]);
+}
+
+/// Live events beside an unanswered page do not keep it waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_events_do_not_answer_for_a_page() {
+    let now = Timestamp::now().as_secs();
+    let store = events(350, now - 10, 10);
+    let relay = scripted_relay(store.clone(), Script::CappedMuteChatty(100)).await;
+    let rt = paged(&relay.url).with_sub_timing(Duration::from_millis(100), Duration::from_millis(600));
+    let mut sub = rt.subscribe(filter()).await.expect("subscribe");
+    // the relay goes on forever: no drain behind the end
+    let mut got = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !sub.read_whole() {
+        assert!(tokio::time::Instant::now() < end, "never ended: {:?}", untils(&relay));
+        got.extend(sub.recv(Duration::from_millis(20)).await.map(|e| e.id));
+    }
+    assert_eq!(missing(&store, &got), 0);
+}
+
+/// Late events of a page already left count for no page, and still arrive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_events_of_a_left_page_count_for_none() {
+    let now = Timestamp::now().as_secs();
+    let store = events(450, now - 10, 10);
+    let relay = scripted_relay(store.clone(), Script::CappedLate(100)).await;
+    let rt = paged(&relay.url).with_history_bound(100);
+    let mut sub = rt.clone().subscribe(filter()).await.expect("subscribe");
+    let got = read_whole(&mut sub).await;
+    assert_eq!((missing(&store, &got), got.len()), (0, store.len() + 1));
+    assert_eq!(rt.down_reasons().await.get(&relay.url), None);
+    // the last page holds 54, so one more is asked; none is asked twice
+    let asked = untils(&relay);
+    assert!(asked.windows(2).all(|w| w[1] < w[0] || w[0].is_none()), "{asked:?}");
+    assert_eq!(asked.len(), 6, "{asked:?}");
+}
+
+/// A relay sending under ids nobody asked for is cut at the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_under_an_invented_id_are_bounded() {
+    let now = Timestamp::now().as_secs();
+    let relay = scripted_relay(events(10, now - 10, 10), Script::Invented).await;
+    let rt = paged(&relay.url).with_history_bound(100);
+    let _sub = rt.subscribe(filter()).await.expect("subscribe");
+    let end = tokio::time::Instant::now() + Duration::from_secs(20);
+    while untils(&relay).len() < 2 {
+        assert!(tokio::time::Instant::now() < end, "read on without end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A REQ placed again by AUTH opens the replay again, until its own end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_auth_after_the_replay_opens_it_again() {
+    let now = Timestamp::now().as_secs();
+    let store = events(5, now - 10, 10);
+    let relay = scripted_relay(store.clone(), Script::LateAuth).await;
+    let rt = paged(&relay.url).with_auth_keys(Some(Keys::generate()));
+    let mut sub = rt.subscribe(filter()).await.expect("subscribe");
+    assert_eq!(missing(&store, &read_whole(&mut sub).await), 0);
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while untils(&relay).len() < 2 {
+        assert!(tokio::time::Instant::now() < end, "never asked again");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!sub.read_whole(), "read whole before the relay answered");
+    read_whole(&mut sub).await;
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A skip is logged for a second that was cut, not for one the next page
+/// read whole.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_cut_second_is_logged_as_skipped() {
+    let at = Timestamp::now().as_secs() - 1_000;
+    // (events in the second, whether a page of 100 cuts it)
+    for (dense, cut) in [(60, false), (150, true)] {
+        let mut store = events(40, at + 1_000, 10);
+        store.extend(events(60, at + 1, 0));
+        store.extend(events(dense, at, 0));
+        store.extend(events(120, at - 10, 10));
+        let relay = scripted_relay(store.clone(), Script::Capped(100)).await;
+        let log = Log::default();
+        let sink = log.clone();
+        let shown = tracing_subscriber::fmt().with_ansi(false).with_writer(move || sink.clone()).finish();
+        let _guard = tracing::subscriber::set_default(shown);
+        let mut sub = paged(&relay.url).subscribe(filter()).await.expect("subscribe");
+        let got = read_whole(&mut sub).await;
+        assert_eq!(missing(&store, &got), if cut { 50 } else { 0 }, "{:?}", untils(&relay));
+        assert!(untils(&relay).contains(&Some(at)), "the case never arose: {:?}", untils(&relay));
+        let text = String::from_utf8(log.0.lock().expect("log").clone()).expect("utf8");
+        let skips: Vec<&str> = text.lines().filter(|l| l.contains("skipped one second")).collect();
+        assert_eq!(skips.len(), usize::from(cut), "{skips:?}");
+        assert!(skips.iter().all(|l| l.contains(&format!("second={at}"))), "{skips:?}");
+    }
 }

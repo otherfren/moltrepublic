@@ -987,14 +987,17 @@ struct Page {
     dense: Option<u64>,
     /// Part of the tail after a walk: not bounded, or it would page forever.
     tail: bool,
-    /// The REQ, or its last event.
+    /// Events of this session under any other id: a page already left, or
+    /// one the relay made up.
+    strays: usize,
+    /// The REQ, or the page's last event, plus the wait for the consumer.
     at: tokio::time::Instant,
 }
 
 impl Page {
     fn new(id: SubscriptionId, replay: &Replay) -> Self {
         let live = replay.until.is_none().then(|| id.clone());
-        Self { id, live, stored: 0, oldest: None, dense: None, tail: replay.tail, at: tokio::time::Instant::now() }
+        Self { id, live, stored: 0, oldest: None, dense: None, tail: replay.tail, strays: 0, at: tokio::time::Instant::now() }
     }
 
     /// Whether it is read beside the live subscription.
@@ -1492,7 +1495,14 @@ async fn read_session(
                 // session ends and the next page continues below the oldest
                 // event read, so a full relay is read whole (C6) and a relay
                 // replaying one page forever is caught by its progress
-                if replaying && (of_page || page.live.as_ref() != Some(&*subscription_id)) {
+                if replaying && !of_page && page.live.as_ref() != Some(&*subscription_id) {
+                    page.strays += 1;
+                    if shared.history_bound.is_some_and(|bound| page.strays > bound) {
+                        tracing::warn!(relay = %url, got = page.strays, "relay sends under foreign subscription ids");
+                        return SessionEnd::Died;
+                    }
+                }
+                if replaying && of_page {
                     page.stored += 1;
                     page.at = tokio::time::Instant::now();
                     if !page.tail && shared.history_bound.is_some_and(|bound| page.stored > bound) {
@@ -1557,6 +1567,7 @@ async fn read_session(
                     advance_cursor(shared, url, stamp).await;
                 }
                 let fresh = shared.dedup.lock().await.fresh(event.id);
+                let parked = tokio::time::Instant::now();
                 if fresh {
                     // waits for the consumer like a full channel does
                     let (free, all) = &shared.room;
@@ -1570,7 +1581,7 @@ async fn read_session(
                     shared.replay.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 // the wait for the consumer is not the relay's silence
-                page.at = tokio::time::Instant::now();
+                page.at += parked.elapsed();
             }
             Ok(RelayMessage::EndOfStoredEvents(id)) => {
                 tracing::debug!(relay = %url, counted = !*eose_counted, got = page.stored, until = ?replay.until, "relay sent EOSE");
@@ -1590,7 +1601,8 @@ async fn read_session(
                     match next_page(page.oldest, replay.until) {
                         NextPage::Below(next) => Some(next),
                         NextPage::Skip(next) => {
-                            page.dense = page.oldest;
+                            // asked for that second itself and not below it
+                            page.dense = page.oldest.filter(|o| replay.until == Some(*o));
                             Some(next)
                         }
                         NextPage::Nothing => None,
@@ -1648,6 +1660,7 @@ async fn read_session(
                 }
                 // the re-placed REQ replays from scratch: so does the count
                 replaying = true;
+                shared.replay.begin(url);
                 page.restart();
             }
             // the relay's verdict on OUR auth event: a rejection would

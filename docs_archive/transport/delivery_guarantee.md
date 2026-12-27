@@ -1983,11 +1983,24 @@ Now:
 - A page that stays inside one second: that second is asked once more,
   then the one below. If older events follow, the rest of that second was
   skipped (`relay replay skipped one second`).
+- Only events under the page's own id count for it, and only they keep it
+  from reading as unanswered. Events under an id that is neither the
+  page's nor the live one are still delivered; more of them than the bound
+  end the session, and the walk resumes.
 - A relay whose pages come back newer than `until` ignores it: the replay
   ends as read (`relay ignores until`).
 - A page asked beside the live subscription and refused, or unanswered for
   the idle bound: the walk goes on alone after a reconnect; in the tail it
   ends there.
+
+Known limits; the sender's re-offer and the gap asks bring the rest:
+
+- A relay whose page is smaller than 50 is not recognised. None is known.
+- A relay that takes one subscription per connection: a tail longer than
+  its page is not read to the end. The tail re-reads 48 h, so asking on
+  over a reconnect would page it after every reconnect.
+- A cut second that is the oldest one is not logged: its page looks like
+  a complete one.
 
 Every subscription reads through this one loop: group (live, recent,
 catch-up), ritual and recovery inboxes, files, Diplomacy lane.
@@ -1995,6 +2008,11 @@ Pins: `relay_flood_bound`
 `a_relay_with_its_own_page_size_is_read_to_the_end`,
 `the_live_stream_stays_open_under_a_walk`,
 `a_second_fuller_than_a_page_does_not_end_the_replay`,
+`only_a_cut_second_is_logged_as_skipped`,
+`live_events_do_not_answer_for_a_page`,
+`late_events_of_a_left_page_count_for_none`,
+`events_under_an_invented_id_are_bounded`,
+`an_auth_after_the_replay_opens_it_again`,
 `a_relay_ignoring_until_ends_its_replay`, `junk_moves_no_page`,
 `a_small_replay_asks_once`, `no_page_reaches_below_since`,
 `a_relay_taking_one_subscription_is_read_to_the_end`,

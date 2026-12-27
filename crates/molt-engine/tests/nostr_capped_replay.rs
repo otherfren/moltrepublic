@@ -15,7 +15,7 @@ use molt_engine::WalletHandle;
 use nostr_relay_builder::prelude::*;
 use nostr_relay_builder::{LocalRelay, RelayBuilder};
 
-const MISSED: usize = 1_300;
+const MISSED: u64 = 1_300;
 const PAGE: usize = 500;
 
 async fn say(w: &WalletHandle, body: &str) {
@@ -59,6 +59,10 @@ async fn a_backlog_over_the_relays_page_lands_whole_with_the_sender_away() {
     b.execute(Command::CloseWorkspace).await.expect("close b");
     drop(b);
 
+    let ws_a = read_session(&a).await.active_workspace.clone();
+    let dir_a = molt_storage::find_workspace_dir(&tmp.path().join("founder"), &ws_a).expect("a's dir");
+    let published = || molt_storage::peek_transport_state(&dir_a).unwrap_or_default().group.map_or(0, |g| g.log_seq);
+    let before = published();
     let want: Vec<String> = (0..MISSED).map(|i| format!("m{i}")).collect();
     for (i, body) in want.iter().enumerate() {
         // no second may hold more than a page
@@ -67,18 +71,12 @@ async fn a_backlog_over_the_relays_page_lands_whole_with_the_sender_away() {
         }
         say(&a, body).await;
     }
-    let frames = || async {
-        db.query(Filter::new().kind(Kind::Custom(molt_net::kinds::KIND_GROUP))).await.expect("query").len()
-    };
+    // as many log entries published as chats were sent; the close publishes
+    // the few of its own that lie between them
     let deadline = Instant::now() + Duration::from_secs(120);
-    let mut last = (0, Instant::now());
-    while last.0 < MISSED || last.1.elapsed() < Duration::from_secs(3) {
-        assert!(Instant::now() < deadline, "never published: {} frames", last.0);
+    while published() < before + MISSED {
+        assert!(Instant::now() < deadline, "never published: {} of {MISSED}", published() - before);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let n = frames().await;
-        if n != last.0 {
-            last = (n, Instant::now());
-        }
     }
     a.execute(Command::CloseWorkspace).await.expect("the sender goes");
     let mut per_second = std::collections::HashMap::<u64, usize>::new();
