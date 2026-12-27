@@ -300,8 +300,9 @@ fn every_vote_has_a_title_in_both_languages() {
     }
     assert!(seen.contains("Take back the message to Harbour"), "{seen:?}");
     assert_eq!(op_title(0, &serde_json::json!({"op": "set_name", "value": "a"}), &group), None);
-    let (off, bad) = op_notes(0, &all[6], &group);
-    assert!(bad && off == "Undelivered messages are cancelled");
+    let notes = |v| op_notes(0, v, &group);
+    assert_eq!(notes(&all[5]), ("Paused - no message goes out\nPartners are told".to_string(), false));
+    assert_eq!(notes(&all[6]), ("Undelivered messages are cancelled\nPartners are told".to_string(), true));
 }
 
 /// What the vote changes, not only what it leaves.
