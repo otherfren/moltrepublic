@@ -121,6 +121,7 @@ impl State {
                 }
             }
             BotRecord::Reply(r) => self.place_reply(o, &f, r, local),
+            BotRecord::List(l) if !o.shelf.holds(&o.shelf.name(rec)) && !self.list_has_room(o, l, local) => Err(Verdict::Full("lists")),
             BotRecord::List(l) => Self::bots_open_or_add(o, &f, rec, (&l.by, &l.bot, 0), local),
             BotRecord::Memory(m) => Self::bots_open_or_add(o, &f, rec, (&m.by, "", 0), local),
             BotRecord::Event(_) | BotRecord::Intake(_) | BotRecord::Report(_) | BotRecord::Mark(_) => {

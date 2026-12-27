@@ -18,7 +18,9 @@ mod files;
 mod ground;
 mod judge;
 mod lists;
-pub(crate) use lists::Listed;
+pub(crate) use lists::ListRead;
+#[cfg(test)]
+pub(crate) use lists::LISTS_PARSED;
 mod named;
 mod place;
 mod release;
@@ -476,5 +478,7 @@ impl Rules for Bots {
         for id in lifted {
             o.shelf.unbury(&id);
         }
+        // a vote names it now: there is room
+        o.full.retain(|(id, _), _| !lists.contains(&hex::encode(id)));
     }
 }

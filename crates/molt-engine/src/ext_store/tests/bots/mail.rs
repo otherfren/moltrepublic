@@ -11,6 +11,7 @@ use molt_core::wake::WakeAction;
 use molt_core::{Command, ProposalId, Reply as Told};
 
 use super::bridge::Bridge;
+use super::super::super::bots::LISTS_PARSED;
 use super::desk::no;
 use super::*;
 use crate::check::Caller;
@@ -18,6 +19,9 @@ use crate::check::Caller;
 const MAIL: &str = "00000000000000b7";
 const OWN: &str = "noreply@example.org";
 const KEPT: [u8; 32] = [9; 32];
+/// What a seat may give of lists for one bot, and what the others take of it.
+const OWN_BYTES: usize = 4 * 1024 * 1024;
+const TAKEN_BYTES: usize = 2 * OWN_BYTES;
 
 fn who(address: &str) -> String {
     customer_id(MAIL, &context_id(&KEPT, "email", OWN, address))
@@ -643,4 +647,117 @@ fn one_vote_takes_over_a_bots_customers() {
     let blocked = customers(group).values().filter(|(_, c)| c.state == CustomerState::Blocked).count();
     assert_eq!((customers(group).len(), blocked), (151, 30));
     assert_eq!(t.w.st("c").proposals.values().filter(|p| op_of(p) == "import_admit").count(), 3, "one card for each part");
+}
+
+/// A list `by` gave that no vote names; `sound`: its digest is right.
+fn loose(t: &Town, by: &str, n: u32, of: &str, sound: bool) -> BotRecord {
+    let salt = [n.to_be_bytes(); 8].concat().try_into().expect("32");
+    let mut list = Export::of_addresses(OWN, &[of.to_string()], &salt, T0).expect("a list");
+    if !sound {
+        list.digest = hex::encode([n.to_be_bytes(); 8].concat());
+    }
+    let json = x(&serde_json::to_string(&list).expect("json"));
+    piece(t, by, MAIL, &list.digest, (0, 1), json)
+}
+
+fn piece(t: &Town, by: &str, bot: &str, digest: &str, (part, parts): (u32, u32), json: ExtText) -> BotRecord {
+    let mut l = ListPart { bot: bot.into(), digest: digest.into(), part, parts, json, by: by.into(), sig: String::new() };
+    l.sig = t.w.sign(by, &l.signed_bytes(&t.w.rid()));
+    BotRecord::List(l)
+}
+
+/// The most pieces one list has, each as long as it may be.
+fn heavy(t: &Town, by: &str, n: u8) -> Vec<BotRecord> {
+    (0..32).map(|part| piece(t, by, MAIL, &hex::encode([n; 32]), (part, 32), x(&"x".repeat(65_536)))).collect()
+}
+
+impl Town {
+    /// How many lists `name` puts together for one look at everything.
+    fn parsed_by_a_look(&mut self, b: &Bridge, name: &str) -> usize {
+        LISTS_PARSED.set(0);
+        let all = Command::ConsulateCustomers { bot: None, after: None, search: String::new() };
+        self.ask(name, Caller::Seat, all).expect("the customers");
+        self.ask(name, Caller::Seat, Command::ConsulateCustomer { customer: person(1) }).expect("one");
+        self.told(b, name);
+        LISTS_PARSED.get()
+    }
+
+    /// The pieces of `by` that `name` holds, and their lists.
+    fn holds_of(&mut self, name: &str, by: &str) -> (usize, usize) {
+        let of = |e: &super::super::super::bots::Entry| e.records().filter(|h| matches!(&h.rec, BotRecord::List(l) if l.by == by)).count();
+        let held: Vec<usize> = self.open(name).shelf.roots().map(|(_, e)| of(e)).filter(|n| *n > 0).collect();
+        (held.iter().sum(), held.len())
+    }
+}
+
+/// A look at the customers puts no list together that was read before, a bad
+/// one neither, and none of a bot whose bridge brings the names along.
+#[test]
+fn a_list_is_read_once() {
+    let (mut t, b) = Town::mailing(&ABC, 2);
+    let mut all: Vec<BotRecord> = (0..40).map(|n| loose(&t, "b", n, "ann@example.org", n % 2 == 0)).collect();
+    let chats = super::door::export(3, 1);
+    all.push(piece(&t, "b", BOT, &chats.digest, (0, 1), x(&serde_json::to_string(&chats).expect("json"))));
+    LISTS_PARSED.set(0);
+    t.send("b", "c", &all);
+    t.run(62);
+    assert_eq!(t.holds_of("c", "b"), (41, 41));
+    assert!(LISTS_PARSED.get() <= 3 * 40, "each once at each seat: {}", LISTS_PARSED.get());
+    assert_eq!(t.parsed_by_a_look(&b, "c"), 0);
+    t.run(62);
+    assert_eq!(t.parsed_by_a_look(&b, "c"), 0);
+}
+
+/// One seat has so much room for the lists of a bot, and a little more at the
+/// others; a list a vote names always has a place.
+#[test]
+fn a_seats_lists_have_a_bound() {
+    let (mut t, _) = Town::mailing(&ABC, 2);
+    let mut put = 0;
+    let why = loop {
+        let more = heavy(&t, "b", put);
+        match t.put("b", more) {
+            Ok(()) => put += 1,
+            Err(why) => break why,
+        }
+        assert!(put < 9, "no bound");
+    };
+    assert!(matches!(why, NotPut::Full(_)), "{why}");
+    assert!(usize::from(put) * 32 * 65_536 <= OWN_BYTES && put > 0, "{put}");
+    let again = heavy(&t, "b", 0);
+    assert!(t.put("b", again).is_ok(), "it is here");
+    for n in 0..6 {
+        let more = heavy(&t, "b", 100 + n);
+        t.send("b", "c", &more);
+        t.skip(40);
+    }
+    let pieces = t.holds_of("c", "b").0;
+    assert!(pieces * 65_536 <= TAKEN_BYTES && pieces * 65_536 >= OWN_BYTES, "{pieces}");
+    let late = heavy(&t, "b", 200);
+    t.send("b", "c", &late);
+    assert_eq!(t.holds_of("c", "b").0, pieces);
+    assert!(!t.open("c").full.is_empty());
+    let named = hex::encode([200; 32]);
+    t.w.commit(val(ConsulateOp::ImportSet(ImportSet { import: "00000000000000e1".into(), bot: MAIL.into(), digest: named, count: 1 })));
+    t.run(3);
+    assert!(t.open("c").full.keys().all(|(id, _)| *id != hash_of(&list_root(MAIL, &hex::encode([200; 32])))), "it is asked for again");
+    t.skip(40);
+    t.send("b", "c", &late);
+    assert_eq!(t.holds_of("c", "b").0, pieces + 32);
+    // another seat's room is its own
+    let one = loose(&t, "a", 1, "ann@example.org", true);
+    t.send("a", "c", &[one]);
+    assert_eq!(t.holds_of("c", "a"), (1, 1));
+}
+
+/// Many small ones count as well.
+#[test]
+fn a_seat_gives_so_many_lists() {
+    let (mut t, _) = Town::mailing(&ABC, 2);
+    let all: Vec<BotRecord> = (0..2_060).map(|n| loose(&t, "b", n, "ann@example.org", false)).collect();
+    for some in all.chunks(400) {
+        t.send("b", "c", some);
+        t.skip(40);
+    }
+    assert_eq!(t.holds_of("c", "b"), (2_048, 2_048));
 }

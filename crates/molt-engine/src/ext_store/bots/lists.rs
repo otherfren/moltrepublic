@@ -3,15 +3,15 @@
 //! The lists of customers to take over, a bridge's or mail addresses a member
 //! typed: what they say, and what of them still comes in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use molt_core::consulate::bots::{self, BotState, CustomerState, ImportAdmit, ImportSet, Imported, CUSTOMERS_MAX, IMPORT_PART};
+use molt_core::consulate::bots::{self, BotSet, BotState, CustomerState, ImportAdmit, ImportSet, Imported, CUSTOMERS_MAX, IMPORT_PART};
 use molt_core::consulate::bridge::{context_id, customer_id, is_typed_address};
 use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal, ModeValue, VoidReason};
-use molt_core::ext_store::bots::{customer_root, list_root, BotRecord};
+use molt_core::ext_store::bots::{customer_root, list_root, BotRecord, ListPart};
 use molt_core::ext_store::ExtText;
 use molt_core::{ProposalState, Surface};
 use molt_net::ext_frames::Hash;
@@ -19,18 +19,25 @@ use serde_json::Value;
 
 use super::ground::{Facts, Ground};
 use super::{hash_of, Bots, Entry};
+use crate::ext_store::shelf::len64;
 use crate::ext_store::Open;
 use crate::State;
 
-/// Lists kept as read; more are read anew.
-const READ_MAX: usize = 16;
+/// What one seat may have here of lists for one bot that no vote names: bytes
+/// and number. Its own door takes half, so what that takes fits everywhere.
+const LOOSE_MAX: (u64, usize) = (8 * 1024 * 1024, 2_048);
 /// How long an import whose list is not here may still go on.
 const LIST_WAIT_SECS: u64 = 86_400;
 
+/// What came of reading a list, for as long as it has these pieces.
+pub(crate) struct ListRead {
+    pieces: Vec<Hash>,
+    /// `None`: they are no list, or not all of one.
+    list: Option<Arc<Listed>>,
+}
+
 /// A list as the chain and the bridge name its customers.
 pub(crate) struct Listed {
-    /// The pieces it was read from.
-    pieces: Vec<Hash>,
     pub(super) customers: Vec<Imported>,
     contexts: BTreeMap<String, ExtText>,
     /// Its bot is the one it was made for, and a card can show what it says.
@@ -68,13 +75,17 @@ pub(super) fn listed_context(lists: &[Arc<Listed>], customer: &str) -> Option<Ex
 }
 
 impl State {
-    /// The list with `digest`, put together from the pieces one member gave.
-    fn bots_export(&self, o: &Open<Bots>, e: &Entry, digest: &str) -> Option<Export> {
+    /// The list with `digest`, put together from the pieces one member gave;
+    /// `Err`: the disk does not give them now.
+    fn bots_export(&self, o: &Open<Bots>, e: &Entry, digest: &str) -> Result<Option<Export>, ()> {
         let pieces: Vec<_> = e.records().filter_map(|h| if let BotRecord::List(l) = &h.rec { Some((l, h.hash)) } else { None }).collect();
         let mut seats: Vec<&str> = pieces.iter().map(|(l, _)| l.by.as_str()).collect();
         seats.sort_unstable();
         seats.dedup();
-        seats.into_iter().find_map(|by| {
+        #[cfg(test)]
+        LISTS_PARSED.with(|n| n.set(n.get() + 1));
+        let mut unread = false;
+        let found = seats.into_iter().find_map(|by| {
             let mut theirs: Vec<_> = pieces.iter().filter(|(l, _)| l.by == by).collect();
             theirs.sort_by_key(|(l, _)| l.part);
             let whole = theirs.iter().enumerate().all(|(n, (l, _))| {
@@ -83,11 +94,15 @@ impl State {
             let mut json = String::new();
             for (_, hash) in theirs.iter().filter(|_| whole) {
                 // the index has a cut one
-                let BotRecord::List(l) = self.bots_full(o, hash)? else { return None };
+                let Some(BotRecord::List(l)) = self.bots_full(o, hash) else {
+                    unread = true;
+                    return None;
+                };
                 json.push_str(&l.json.0);
             }
             Export::read(json.as_bytes()).ok().filter(|x| x.digest == digest)
-        })
+        });
+        if found.is_none() && unread { Err(()) } else { Ok(found) }
     }
 
     /// The list under root `id`; `None`: not all of it, or not the bot's
@@ -97,27 +112,49 @@ impl State {
         let (bot, digest) = e.records().find_map(|h| if let BotRecord::List(l) = &h.rec { Some((&l.bot, &l.digest)) } else { None })?;
         let mut pieces: Vec<Hash> = e.records().map(|h| h.hash).collect();
         pieces.sort_unstable();
-        if let Some(l) = self.bots_lists_read.borrow().get(id).filter(|l| l.pieces == pieces) {
-            return Some(l.clone());
+        if let Some(r) = self.bots_lists_read.borrow().get(id).filter(|r| r.pieces == pieces) {
+            return r.list.clone();
         }
         let secret = self.bots_secret(o, bot)?;
         let (_, b) = f.g.bots.get(bot)?;
-        let list = self.bots_export(o, e, digest)?;
+        let list = self.bots_export(o, e, digest).ok()?;
+        let list = list.map(|list| Arc::new(Self::bots_names(bot, b, &secret, list)));
+        self.bots_lists_read.borrow_mut().insert(*id, ListRead { pieces, list: list.clone() });
+        list
+    }
+
+    /// `list` as bot `bot` names its customers.
+    fn bots_names(bot: &str, b: &BotSet, secret: &[u8; 32], list: Export) -> Listed {
         let (mut customers, mut contexts) = (Vec::new(), BTreeMap::new());
         for c in list.customers {
-            let customer = customer_id(bot, &context_id(&secret, &b.provider, &b.account, &c.context.0));
+            let customer = customer_id(bot, &context_id(secret, &b.provider, &b.account, &c.context.0));
             customers.push(Imported { customer: customer.clone(), state: c.state });
             contexts.insert(customer, c.context);
         }
         let shows = |c: &ExtText| b.provider != "email" || (is_typed_address(&c.0) && c.0 != b.account);
         let sound = list.provider == b.provider && list.account == b.account && contexts.values().all(shows);
-        let l = Arc::new(Listed { pieces, customers, contexts, sound });
-        let mut read = self.bots_lists_read.borrow_mut();
-        if read.len() >= READ_MAX {
-            read.clear();
+        Listed { customers, contexts, sound }
+    }
+
+    /// Whether there is room for piece `l`. A list a vote names has it always:
+    /// the seats must be able to compare it, whatever came first.
+    pub(super) fn list_has_room(&self, o: &Open<Bots>, l: &ListPart, local: bool) -> bool {
+        let half = |n| if local { n / 2 } else { n };
+        let fits = |named: &BTreeSet<Hash>| {
+            let (mut bytes, mut lists) = (len64(l.json.0.len()), BTreeSet::from([hash_of(&list_root(&l.bot, &l.digest))]));
+            for (id, e) in o.shelf.roots().filter(|(id, e)| e.group == l.bot && !named.contains(*id)) {
+                for h in e.records().filter(|h| matches!(&h.rec, BotRecord::List(p) if p.by == l.by)) {
+                    bytes += h.disk();
+                    lists.insert(*id);
+                }
+            }
+            bytes <= half(LOOSE_MAX.0) && len64(lists.len()) <= half(len64(LOOSE_MAX.1))
+        };
+        if fits(&BTreeSet::new()) {
+            return true;
         }
-        read.insert(*id, l.clone());
-        Some(l)
+        let named: BTreeSet<Hash> = self.lists_named().iter().map(|r| hash_of(r)).collect();
+        named.contains(&hash_of(&list_root(&l.bot, &l.digest))) || fits(&named)
     }
 
     /// The customers of a list as the chain names them, in its order.
@@ -151,7 +188,7 @@ impl State {
 
     /// The lowest part of an import that is missing and that the chain would
     /// take.
-    fn next_part(&self, f: &Facts, set: &ImportSet, parts: &std::collections::BTreeSet<u32>, l: &Listed) -> Option<ImportAdmit> {
+    fn next_part(&self, f: &Facts, set: &ImportSet, parts: &BTreeSet<u32>, l: &Listed) -> Option<ImportAdmit> {
         let there = f.g.customers.values().filter(|(_, c)| c.state != CustomerState::Ended).count();
         if l.customers.len() != usize::try_from(set.count).ok()? {
             return None;
@@ -233,10 +270,12 @@ impl State {
         self.bots_lists_read.borrow_mut().retain(|id, _| o.is_some_and(|o| o.shelf.root(id).is_some()));
     }
 
-    /// Every list that can be read here.
+    /// Every list of mail addresses that can be read here. The other
+    /// messengers' bridges bring the chat ids along.
     pub(super) fn bots_all_lists(&self, o: &Open<Bots>, f: &Facts) -> Vec<Arc<Listed>> {
         let is_list = |e: &Entry| matches!(e.records().next().map(|h| &h.rec), Some(BotRecord::List(_)));
-        o.shelf.roots().filter(|(_, e)| is_list(e)).filter_map(|(id, _)| self.bots_read_list(o, f, id)).collect()
+        let mail = |e: &Entry| f.g.bots.get(&e.group).is_some_and(|(_, b)| b.provider == "email");
+        o.shelf.roots().filter(|(_, e)| mail(e) && is_list(e)).filter_map(|(id, _)| self.bots_read_list(o, f, id)).collect()
     }
 
     /// Whether list `id` names somebody who is a customer and of whom the
@@ -307,6 +346,12 @@ impl State {
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a list was put together and read.
+    pub(crate) static LISTS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

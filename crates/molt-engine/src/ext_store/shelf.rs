@@ -208,6 +208,13 @@ pub(crate) struct Held<R> {
     cost: Load,
 }
 
+impl<R> Held<R> {
+    /// The bytes of its file.
+    pub(crate) fn disk(&self) -> u64 {
+        self.cost.disk
+    }
+}
+
 /// What a seat uses of the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Load {

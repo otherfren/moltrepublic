@@ -200,7 +200,7 @@ Present listener, loopback only, the bridge's API key. An ordinary key gets `403
 | Call | |
 |---|---|
 | `GET /v1/bridge/bots` | the republic id, as everything the machine key signs contains it; the call budgets; its bots: state, account, machine key, context secret, hashes of open invitations |
-| `GET /v1/bridge/customers?bot=&after=` | `{"customers", "next"}`: released customers: id, context id, the chat id from the stored contact, else from a list that names them, or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
+| `GET /v1/bridge/customers?bot=&after=` | `{"customers", "next"}`: released customers: id, context id, the chat id from the stored contact, else, for mail, from a list that names them, or `null`, `generation`, state, hold; the ended ones too that the chain still knows; pages, a full list after a gap |
 | `POST /v1/bridge/contacts` | names, "left the bot", the bot's own username for invitation links |
 | `POST /v1/bridge/redemptions` | see Admission |
 | `POST /v1/bridge/events` | `{"events"}`, up to 32; `{"results"}`, one each in their order: `stored`, `duplicate`, `conflict`, `limit` with a delay, `held`, `paused`, `unknown_customer`, `stale_generation`, `file_missing`, `after_earlier` (an earlier one of this customer was not stored) |
@@ -322,6 +322,9 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **An import's list** is a record of its own (`list`, in pieces of 64 KiB, signed by the member who gave it). Seats sign the import and each part only
   against it. It goes a day after no import and no card names it: a displaced block may need it again. The list of an `email` bot stays also while it names a
   customer who has not ended and of whom the bridge has not told, as nobody else could tell the address.
+- **A list is read once** and what came of it kept while its pieces are the same, also that it is none. For the customers' addresses only lists of `email` bots
+  are read. One seat has room for 4 MiB and 1,024 lists for one bot at its own door, and twice that at the others; a list an import or an open card names does
+  not count and always has room (the general bounds of the store stay). One refused for want of room is asked for again once it is named; until it is here the seat does not sign (`content awaited`).
 - **An import is one vote.** It binds the list by its digest, so its parts hold nothing new: seats draft and sign them by themselves, one missing part at a time,
   and no member is asked or woken for it. The seat that gave the list drafts at once, the others by turns, counted from when the part was due here.
   Of two cards on the same part every seat signs the one with the lowest number. A part voted down is not drafted again.
