@@ -24,7 +24,10 @@ use nostr_relay_builder::prelude::*;
 use nostr_relay_builder::{LocalRelay, RelayBuilder};
 
 const BURST: usize = 2_000;
-const QUARTER: u64 = 500;
+/// Accepted and saved before the kill: what is accepted but not saved comes
+/// back by gap asks only, 64 per 10 s, and is not this test's subject.
+/// Not covered here: a kill while the saved window is far behind.
+const SAVED: u64 = 900;
 
 /// The pinned first resend round; the tail must land well before it.
 const ROUND: Duration = Duration::from_secs(600);
@@ -93,20 +96,22 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
             }
         })
     };
-    // killed once the seat acked a quarter of the burst, reading (and so
-    // receipting) all the while
+    let ws = read_session(&b).await.active_workspace.clone();
+    let root_b = tmp.path().join("member");
+    let dir_b = molt_storage::find_workspace_dir(&root_b, &ws).expect("b's dir");
+    let saved = || molt_storage::peek_transport_state(&dir_b).unwrap_or_default().accepted.get("petra").map_or(0, |w| w.high);
+    // killed with most of the first half saved, reading (and so receipting)
+    // all the while
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         let _ = bodies(&b).await;
         let f = floor();
-        if f >= floor0 + QUARTER {
+        if f > floor0 && saved() >= SAVED {
             break;
         }
-        assert!(Instant::now() < deadline, "the burst never reached the seat: floor {f}");
+        assert!(Instant::now() < deadline, "the burst never reached the seat: floor {f}, saved {}", saved());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let ws = read_session(&b).await.active_workspace.clone();
-    let root_b = tmp.path().join("member");
     hard_kill(b, &root_b, &ws).await;
     killed.send(()).expect("the burst waits");
     burst.await.expect("the burst");

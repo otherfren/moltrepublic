@@ -405,3 +405,13 @@ accepted and are not applied. It takes a seat that went away before it
 heard the member once, and more than 1024 of that member's log seqs since.
 Fix direction: set the baseline from what the seat is owed, not from
 arrival order.
+
+## The accept window and the ratchet are saved apart (2026-12-27)
+
+The accept window is saved every 5 s (`ACCEPT_SAVE_SECS`), the MLS ratchet
+every 10 s (`MLS_PERSIST_SECS`). After a hard kill in a burst the ratchet
+on disk can be ahead of the window: the frames between them no longer
+open, and come back only by gap asks, 64 per 10 s, from a sender that is
+online (about 900 frames: 150 s). Fix direction: save both in one step,
+and never the window before the message is in the log. No test covers a
+kill with the saved window far behind.
