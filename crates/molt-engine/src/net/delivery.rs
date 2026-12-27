@@ -451,6 +451,13 @@ impl SenderHold {
     }
 }
 
+/// The windows and the newest own chain frame once the log held `seq`.
+pub(crate) struct AckMoment {
+    seq: u64,
+    windows: molt_storage::AcceptedWindows,
+    chain_seq: u64,
+}
+
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
 /// every sheet, and a duplicate burst must not republish an unchanged one.
 pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &molt_net::group_ack::GroupAck) -> bool {
@@ -522,6 +529,8 @@ impl State {
         if self.delivery.accepted.remove(member).is_some() {
             self.delivery.accepted_dirty = true;
         }
+        // a waiting ack still claims the old window; the others' come anew
+        self.delivery.ack_wait = None;
         // any pending ack deadline refers to the OLD window — drop it too
         self.delivery.ack_due.remove(member);
         // held successors chain into the OLD incarnation's seq space; the
@@ -1918,21 +1927,62 @@ impl State {
     /// The sheet is FULL STATE, so an unchanged one is not republished: on a
     /// quiet republic the steady state is zero frames.
     fn flush_group_ack(&mut self, due: &[MemberId]) {
-        for m in due {
-            self.delivery.ack_due.remove(m);
-        }
-        let Some(ack) = self.next_group_ack(due) else { return };
+        let Some(moment) = self.ack_moment() else { return };
+        self.settle_ack_due(due, &moment);
+        let Some(ack) = self.group_ack_of(due, &moment) else { return };
         if let Some(group) = self.group_net.as_ref() {
             group.handle.publish_ack(ack.clone());
             self.delivery.last_group_ack = Some(ack);
         }
     }
 
+    /// What an ack may claim now: only messages the log has synced. While
+    /// newer ones are on their way to the disk, the windows of this moment
+    /// wait for them, and no newer moment takes their place.
+    fn ack_moment(&mut self) -> Option<AckMoment> {
+        let seq = self.next_seq.saturating_sub(1);
+        let synced = self.active.as_ref().map_or(seq, |a| a.handle.synced_seq());
+        if synced < seq {
+            if let Some(waiting) = self.delivery.ack_wait.take() {
+                if waiting.seq <= synced {
+                    return Some(waiting);
+                }
+                self.delivery.ack_wait = Some(waiting);
+                return None;
+            }
+        }
+        let now = AckMoment { seq, windows: self.storable_windows(), chain_seq: self.delivery.own_chain_seq };
+        if synced < seq {
+            self.delivery.ack_wait = Some(now);
+            return None;
+        }
+        self.delivery.ack_wait = None;
+        Some(now)
+    }
+
+    /// `due` is answered; who sent more since `moment` is owed another ack.
+    fn settle_ack_due(&mut self, due: &[MemberId], moment: &AckMoment) {
+        let again = self.presence_now() + ACK_DEBOUNCE_SECS;
+        for m in due {
+            if self.delivery.accepted.get(m) == moment.windows.get(m) {
+                self.delivery.ack_due.remove(m);
+            } else {
+                self.delivery.ack_due.insert(m.clone(), again);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_group_ack(&mut self, due: &[MemberId]) -> Option<molt_net::group_ack::GroupAck> {
+        let moment = self.ack_moment()?;
+        self.group_ack_of(due, &moment)
+    }
+
     /// The sheet to publish now, `None` = say nothing. Every subject we
     /// owe, plus everyone the last sheet already spoke about - dropping a
     /// subject would read as "no longer accepting", and the receiver would
     /// keep resending what we hold.
-    pub(crate) fn next_group_ack(&self, due: &[MemberId]) -> Option<molt_net::group_ack::GroupAck> {
+    fn group_ack_of(&self, due: &[MemberId], moment: &AckMoment) -> Option<molt_net::group_ack::GroupAck> {
         let mut claims: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow> =
             std::collections::BTreeMap::new();
         let subjects: Vec<MemberId> = due
@@ -1946,11 +1996,11 @@ impl State {
             )
             .collect();
         for m in subjects {
-            if let Some(win) = self.delivery.accepted.get(&m) {
+            if let Some(win) = moment.windows.get(&m) {
                 claims.insert(m, win.for_sheet());
             }
         }
-        let chain_seq = self.delivery.own_chain_seq;
+        let chain_seq = moment.chain_seq;
         if claims.is_empty() && chain_seq == 0 {
             return None;
         }
@@ -2124,9 +2174,10 @@ impl State {
                 net.mesh().iter().filter_map(PeerLink::from_mesh).collect();
             (transport, group, peers)
         };
+        let Some(moment) = self.ack_moment() else { return };
+        self.settle_ack_due(&due, &moment);
         for member in due {
-            self.delivery.ack_due.remove(&member);
-            let Some(window) = self.delivery.accepted.get(&member) else {
+            let Some(window) = moment.windows.get(&member) else {
                 continue; // nothing ever accepted — nothing to report
             };
             let Some(peer) = peers.iter().find(|p| p.member == member) else {

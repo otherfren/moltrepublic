@@ -1101,6 +1101,7 @@ impl State {
             self.delivery.logged = None;
         }
         self.delivery.log_behind = false;
+        self.delivery.ack_wait = None;
         self.delivery.last_own_ackable = 0;
         self.delivery.own_chain_seq = 0;
         self.delivery.own_marks.clear();

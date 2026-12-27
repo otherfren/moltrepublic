@@ -33,7 +33,7 @@ use crate::{Envelope, State};
 
 mod decision_line;
 pub(crate) use decision_line::DecisionLines;
-mod delivery;
+pub(crate) mod delivery;
 #[cfg(test)]
 pub(crate) use delivery::{GAP_FALLBACK_SECS, GAP_PASS_GRACE_SECS};
 pub(crate) use delivery::{is_chain_frame, DupEpisode, SenderHold};

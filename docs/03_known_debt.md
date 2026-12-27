@@ -442,13 +442,11 @@ does not: after a hard kill it counts from the replay, so a full park can
 drop a decline it had accepted. Fix direction: keep the local time of
 receipt in the log entry, additive, and judge by it in the replay.
 
-## An ack can leave before the message is on disk (2026-12-27)
+## A parked reaction is lost by a hard kill (2026-12-27)
 
-A frame is acked from the accept window in memory, 3 s later at the
-earliest (`ACK_DEBOUNCE_SECS`), without a look at the log writer, which
-normally syncs within 50 ms. If the writer stalls longer and the seat is
-killed, a message is lost that its sender no longer owes. Fix direction:
-ack only what the log has synced.
+A reaction, deletion or receipt that comes before its message waits in
+memory (`ParkedRefs`), accepted and acked. A hard kill before the message
+comes loses it. Fix direction: log it, or accept it only once applied.
 
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 

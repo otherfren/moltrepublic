@@ -2457,3 +2457,10 @@ It tries at every message that needs the log, and once a second.
   peers' frames stop until a restart, which starts from a whole state.
 - The notice `storage-failed` stands until the log is complete. Other
   failed writes stay flagged until a restart, as before.
+
+**Acks.** A sheet claims only what the log has synced. The writer reports
+its newest synced seq. When an ack is due and newer events are still on
+their way to the disk, the storable windows and the own chain seq of that
+moment wait for it (`AckMoment`) and no newer moment takes their place, so
+steady traffic delays an ack by about one 1 s beat and never starves it. A
+window reset throws the waiting sheet away.

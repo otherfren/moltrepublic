@@ -1150,3 +1150,56 @@ fn a_full_backlog_takes_no_frame() {
         assert_eq!((taken, walter.delivery.ack_due.contains_key("dora"), lines(&walter).len()), (!full, !full, usize::from(!full)));
     }
 }
+
+/// An ack claims only what the log has synced, also while more keeps coming.
+#[test]
+fn an_ack_waits_for_the_disk_and_not_for_a_pause() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    let dora = ["dora".to_string()];
+    dora_after(&mut walter, 40, 41, line(41));
+    assert!(handle.flush_blocking());
+    let claimed = |st: &mut crate::State| st.next_group_ack(&dora).and_then(|a| a.claims.get("dora").map(|w| w.high));
+    assert_eq!(claimed(&mut walter), Some(41));
+    let synced = handle.synced_seq();
+    seam_of(&walter).disk_full.store(true, SeqCst);
+    dora_after(&mut walter, 41, 42, line(42));
+    assert_eq!(claimed(&mut walter), None, "not on disk");
+    seam_of(&walter).disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    assert!(handle.synced_seq() > synced);
+    // the writer stands still again behind a newer frame
+    seam_of(&walter).disk_full.store(true, SeqCst);
+    dora_after(&mut walter, 42, 43, line(43));
+    assert_eq!(claimed(&mut walter), Some(42), "the moment that is synced");
+    assert_eq!(claimed(&mut walter), None);
+    seam_of(&walter).disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    assert_eq!(claimed(&mut walter), Some(43));
+}
+
+/// A reset of the window throws the waiting ack away: it claims the old one.
+#[test]
+fn a_reset_window_leaves_no_old_ack_waiting() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    let dora = ["dora".to_string()];
+    assert!(handle.flush_blocking());
+    seam_of(&walter).disk_full.store(true, SeqCst);
+    dora_after(&mut walter, 40, 41, line(41));
+    assert!(walter.next_group_ack(&dora).is_none());
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    seam_of(&walter).disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    // one more is on its way, so only a waiting moment could answer
+    seam_of(&walter).disk_full.store(true, SeqCst);
+    dora_after(&mut walter, 0, 1, line(1));
+    let sheet = walter.next_group_ack(&dora);
+    assert!(sheet.is_none(), "{sheet:?}");
+}
