@@ -8,7 +8,8 @@ an item leaves in the change that closes it.
 
 1. Messages at risk: the first frame of an unheard sender; the accept
    window and the ratchet saved apart; a reopen forgets some of the
-   missing messages; failed resends of a released seq are not counted.
+   missing messages; failed resends of a released seq are not counted; an
+   older decline can win over a newer approval while the card is unknown.
 2. Small and visible: a fresh share's hold; signs the software renderer
    leaves blank; settings at a large font; replay-built state a snapshot
    does not carry.
@@ -422,6 +423,19 @@ answered and asked for again but not counted, so the seq stays owed and
 the frontier stays below it. A restart starts the count over. Fix
 direction: count for `released` too, and note `resent` there
 (`cmd_net_gap_answered`).
+
+## A vote that outran its card is not dated (2026-12-27)
+
+`newer_stance` keeps a member's newest `(stamp, seq)` on the card. While the
+card is unknown there is nowhere to keep it: a decline parks without its
+seq, an approval collects its signature without its stamp. If a member
+declined, then approved, and both arrive newest first and before the card,
+the parked decline registers when the card lands and drops the newer
+signature. Only this seat's count and view are wrong; a sealed block still
+wins. The park (`pending_declines`) is not stored either, so a restart
+loses a parked vote that was already accepted. Fix direction: keep the
+newest stance per unknown card and member, compare on landing in both
+directions, and store it with the park, additive and bounded like it.
 
 ## The first frame of an unheard sender sets its window (2026-12-27)
 
