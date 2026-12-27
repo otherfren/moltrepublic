@@ -1,8 +1,9 @@
-# Bots, customers and delivery: design for releases B and C
+# Bots, customers and delivery
 
-**Status: DESIGN, 2026-12-25, for v0.2.2, reviewed twice and settled. PARTLY EXECUTED: B1 to B5 are built
-and switched off (`CONSULATE_BOTS_READY`); C1 is built but for one line, C2 and C3 are not.** Fills sections 3 and 4
-of [the integration plan](15_consulate_bridge_integration.md); where the two differ, this one holds.
+**Status: CURRENT SPECIFICATION, built 2026-12-27 for v0.2.2, marked work in progress like the
+[Consulate](consulate.md) it belongs to.** What is not built is in
+[the remainder](../../docs/11_consulate_remainder.md), so also the member's side of a [migration](#migration-of-a-bot-that-runs-with-an-api-key).
+It replaces sections 3 and 4 of [the integration plan](bridge_integration_plan.md).
 Decided by the owner: invitations and blocks need a vote, one member may hold a customer at once;
 API clients stay as they are; members see everything the messenger tells about a customer; an
 uncertain Telegram send is never repeated by itself; agents over MCP and the window have the same rights.
@@ -103,7 +104,7 @@ What the bridge derives and signs: `molt-core/src/consulate/bridge.rs`, vectors 
 
 | Record | Signed by | Holds | Kept |
 |---|---|---|---|
-| `bot_secret` | member | the context secret | as long as the bot, then one retention period |
+| `secret` | member | the context secret | as long as the bot, then one retention period |
 | `contact` | machine key | customer, context, name, username, `home` (the organisation, only where the messenger proves it), reachable yes or no; newest wins | while `active` or `blocked`, then one retention period |
 | `note` | member | description of a customer | with the contact |
 | `redemption` | machine key | operation id, invite, code, context, the generation it asks for | 30 days |
@@ -232,7 +233,7 @@ clients keep their share.
 
 ### As built (`engine/ext_store/bots/{release,admit,door,deliver,desk}.rs`, answers in `molt-core/src/consulate/door.rs`)
 
-**For B4,** all on the engine's `State`; `key` is an API key whose secret was checked, signed bodies come as `ByMachine<_>`:
+All on the engine's `State`; `key` is an API key whose secret was checked, signed bodies come as `ByMachine<_>`:
 
 | Call | Function |
 |---|---|
@@ -244,8 +245,8 @@ clients keep their share.
 | `GET /v1/bridge/actions`, `/{id}` | `bridge_actions(key, bot, after)`, `bridge_action(key, id)` |
 | `POST /v1/bridge/receipts` | `bridge_report(key, report)` |
 
-**For the import (C2):** `bots_put_list(bot, file)`, without a command so far. A list of mail addresses has one: `consulate_customers_add`.
-The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
+An import by a list of mail addresses begins with `consulate_customers_add`; one by a bridge's exported file has no command yet.
+The simulated bridge of the tests: `tests/bots/bridge.rs`; its calls stand together at the end of the file.
 
 - **The JSON** of every call, answer and refusal with its status: `crates/molt-core/tests/bridge_calls_v1.json`, the same file in both
   repositories, made from `BridgeAnswer::body` and `BridgeRefusal::body`. The signature is in the body, no header is signed. `GET .../bots`
@@ -256,7 +257,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
   signed it, whichever bot of the key that machine runs. Where the key's bots have several machines it stays with the key too, until its hour is over. The bytes stay where the upload put them: in this book a file's name on disk does not depend on who pays, each machine that names it pays for its own claim, and it goes with the last one. An event is taken in once its files are here whole and every seat's build reads files, else `file_missing`; no seat signs a reply
   before it has the files of both. `GET .../files/{sha256}` gives a reply's file while the action has no `stop`; one under way goes on while seats are waited for. A key has `polls_per_min` files a minute beside its calls.
 - **Members** see a begun reply without its majority in `read_actions` as `waiting_for_seats {reply, have, need, since, why_here?}`. It wakes nobody.
-- **The pre-check** covers customers' messages, files and names ([Consulate](../docs_archive/consulate/consulate.md), "Pre-check").
+- **The pre-check** covers customers' messages, files and names ([Consulate](consulate.md), "Pre-check").
 - **Members' files:** `external_file_add` with store `bots` takes one in for a `customer`, whose bot pays for it, and
   `consulate_reply` names it in `files`, with or without a text; an action of files alone has `text` null and no `stop`. The parts of `begun` are the text's first, then one per file in the order of `files`, with its `sha256`.
   A messenger that sends a reply as one message names one part for all of it, files included, with the digest `whole_part` of the shared vectors.
@@ -335,7 +336,7 @@ The simulated bridge for the tests of both: `tests/bots/bridge.rs`; its calls st
 - **The list for the members** (`read_actions`) has each customer's events in the messenger's order and the customers by turns.
 - **Cards** on a reply, an event or an admission close with what they are about, and open again when that end was displaced.
 
-### A part leaves only after what a majority knows (engine built; the window comes with B5)
+### A part leaves only after what a majority knows
 
 **Why.** If `begun` counted once the door's own seat has it and bridge and door were lost together right then, a newly named machine would find
 nothing begun and send the same part again.
@@ -460,8 +461,6 @@ the co-equality test.
 | Requests | as today. A customer's message is no row there; "For me" leads to the customers with open messages |
 | Delivery | decided, released, begun, accepted per part, uncertain, with reason. By email "handed to the mail server", never "delivered" |
 
-**Open:** a bot's last contact in the list.
-
 Names, usernames and edits are outside text: withheld until the check passed.
 
 A mail to a bot proves nobody. Never act on it alone: ask first by a voted reply, whose answer comes from the real address. In the first version
@@ -521,6 +520,9 @@ files; the default stays 64 KiB.
 
 ## Migration of a bot that runs with an API key
 
+Not possible yet: no member command puts the exported list to the vote (step 3). The bridge's side of steps 1, 2, 4 and 5 is
+in MoltBridge, the import itself in the engine.
+
 1. Back up the bridge. `molt-bridge switch --check` says whether build, store and DAO are ready; nothing is voted on before.
 2. `molt-bridge export` writes context, name and state of the customers, no texts or codes. From then on it admits nobody new; open
    invitations expire or are replaced.
@@ -537,24 +539,5 @@ and reports; while that is unclear neither side sends.
 
 ## Not here
 
-Takeover by a second machine (release D) needs its own security design: with Telegram a machine that
+Takeover by a second machine needs its own security design ([the plan](bridge_integration_plan.md), section 5): with Telegram a machine that
 lost its authority can still send as long as its bot token is valid. Groups, buttons, reactions.
-
-## Steps
-
-| | |
-|---|---|
-| B1 | BUILT 2026-12-25. Core: feature, operations, fold, checks, byte pins; random folds against a model |
-| B2 | BUILT 2026-12-25. Store records, retention, order, hold, what a seat does not sign by its store |
-| B3 | BUILT 2026-12-26. Engine: admission, limits, events, actions, reports, holds, the wake |
-| B4 | BUILT 2026-12-26. External calls and files, shared examples in both repositories |
-| B5 | member MCP: commands BUILT 2026-12-26. pre-check BUILT 2026-12-26. files in a reply BUILT 2026-12-26 |
-| C1 | window: BUILT 2026-12-26, but for a bot's last contact |
-| C2 | bridge side in moltbridge; migration |
-| C3 | real nodes with a simulated messenger; access review; Codex rounds |
-
-**Must be red first:** two doors redeem one code; one chat, two invitations; one event at two doors, also with two contents;
-a machine change between `begun` and `accepted`; an old generation after a block, a return and a restore; block while a part
-is under way; a hold first heard of after its end; a reply displaced before and after `begun`; a bridge key asking for
-another machine's bot; a chain without the feature hashes byte for byte as in v0.2.1; a seat on v0.2.1 keeps the feature from
-being enabled.

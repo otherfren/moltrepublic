@@ -15,9 +15,8 @@ the client's call to the released result, with the members' commands and tools
 (`engine/wake/external.rs`); the clients' listener with REST and MCP
 (`mcp/external/`, `[consulate]` in the config); the pane (`ui/consulate.rs`,
 `ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`, shared parts in
-`ui-window/ui/communication.slint`). Bots and customers: the chain part is built and
-switched off (`core/consulate/bots.rs`), see
-[the plan](../../docs/17_bots_and_customers.md).**
+`ui-window/ui/communication.slint`). Bots and their customers have a
+[specification of their own](bots_and_customers.md).**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any
@@ -525,7 +524,7 @@ GET /v1/capabilities
 | `configured` | this node can start a checker by itself: checker key, check command, seat key and an open MCP port are there, exactly when a request here does not read `not_set_up`. `false` does not mean that nothing is checked: a checker may connect on its own |
 | `withholding_enforced` | this field alone says whether unchecked text is held back: agents here get no text that has not passed. `false`: a member of this seat switched the check off |
 | `last_observed_run` | `ok`: the checker gave a word, whichever; `unavailable`: it ended or ran out of time without one; `unknown`: nothing seen |
-| `bridge_protocols` | `molt-bridge-v1` in a republic with bots (work in progress, no build turns them on), else empty |
+| `bridge_protocols` | `molt-bridge-v1` in a republic with bots (work in progress), else empty |
 | `files` | absent: this version takes none. `accepted`: `false` while a seat of the DAO runs a version without files. `max_bytes`: text, JSON and files of one request together for your key. `max_files`: files per request |
 
 - `last_observed_run` is what this node saw since it opened the DAO and since

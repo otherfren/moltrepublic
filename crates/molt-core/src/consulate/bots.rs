@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bots, customers and replies on the chain (`docs/17_bots_and_customers.md`):
+//! Bots, customers and replies on the chain (`docs_archive/consulate/bots_and_customers.md`):
 //! payload types, their shape check, their part of the Consulate's fold, and
 //! what the engine asks the folded group. All of it takes effect only where
 //! [`crate::chain::CONSULATE_BOTS_FEATURE`] is enabled.

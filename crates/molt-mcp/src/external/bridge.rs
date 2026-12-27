@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The routes of a bridge (`docs/17_bots_and_customers.md`, "Calls of a
+//! The routes of a bridge (`docs_archive/consulate/bots_and_customers.md`, "Calls of a
 //! bridge"). What each answers is in `molt_core::consulate::door`.
 
 use bytes::Bytes;

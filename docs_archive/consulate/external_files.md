@@ -88,7 +88,7 @@ Built: [Consulate](../docs_archive/consulate/consulate.md), "MCP and REST" and t
   the model.
 - The receipt follows rule 1: each seat signs only for files on its own disk.
 
-- **A bridge** ([bots](17_bots_and_customers.md)) uses `/v1/files` too, and its events carry files like requests. An event that
+- **A bridge** ([bots](bots_and_customers.md)) uses `/v1/files` too, and its events carry files like requests. An event that
   names a file no longer staged gets `file_missing` and the bridge uploads again. Each file is a delivery part of its own.
 
 ### Layouts (F4)

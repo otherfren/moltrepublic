@@ -6931,7 +6931,7 @@ pub enum Command {
         /// It is in its place.
         kept: bool,
     },
-    /// The bots and the open invitations (`docs/17_bots_and_customers.md`).
+    /// The bots and the open invitations (`docs_archive/consulate/bots_and_customers.md`).
     ConsulateBots,
     /// Propose a bot. Its context secret is drawn here and given to the
     /// members with the card.

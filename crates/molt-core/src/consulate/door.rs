@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a bridge is told at the door (`docs/17_bots_and_customers.md`, "Calls
+//! What a bridge is told at the door (`docs_archive/consulate/bots_and_customers.md`, "Calls
 //! of a bridge"). Every word here is part of the contract with it.
 
 use std::collections::BTreeMap;

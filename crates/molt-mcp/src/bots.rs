@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The member tools for bots and their customers
-//! (`docs/17_bots_and_customers.md`). All on the seat key.
+//! (`docs_archive/consulate/bots_and_customers.md`). All on the seat key.
 
 use molt_core::consulate::bots::{BotState, CustomerLimits, CustomerState, Machine};
 use molt_core::consulate::bridge::TEXT_MAX;

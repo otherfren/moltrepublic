@@ -2,7 +2,9 @@
 
 **Plan dated 25 December 2026** · Draft for MoltRepublic `63d6f202` and MoltBridge `f603ff0`
 
-**Status: OPEN WORK.** Ordered 2026-12-25. Release A is built; design of B and C: [bots and customers](17_bots_and_customers.md).
+**Status: PARTLY EXECUTED, a plan and no specification.** Release A is built ([client guide](consulate.md#client-guide)). B and C are
+built as [bots and customers](bots_and_customers.md) describes, which differs from sections 3 and 4 here: a bridge is an API key a bot
+names, with no pairing. D, E and what is left of C are in [the remainder](../../docs/11_consulate_remainder.md).
 
 Members should be able to authorize a bot, decide which customers it serves and vote on the exact reply. After the vote, they should see whether the messenger accepted the reply and where a decision is still needed. Release A, whether an operator can tell how one node handles unchecked customer text, is built.
 
@@ -22,17 +24,17 @@ This plan covers the MoltRepublic work required by the [MoltBridge roadmap](http
 
 ### Existing constraints
 
-- The [external contract](../crates/molt-core/src/consulate/client.rs) covers keys, requests, results, messages, the queue and confirmations. The [engine](../crates/molt-engine/src/consulate/client.rs) includes the key in the request ID. In paired mode the customer event must retain its identity when the authenticating machine changes.
-- The [REST routes](../crates/molt-mcp/src/external/rest.rs) use the existing local listener. Keep loopback as the default. Before adding remote endpoints, agree how to authenticate the transport and verify the DAO identity.
-- The [text pre-check](../docs_archive/consulate/client_text_precheck.md) protects designated agent read paths. A human member may have different rights in the window.
-- The [Vault](../docs_archive/vault/vault_threshold_disclosure.md) supports elected members as readers. An active machine needs separate time-limited permissions.
+- The [external contract](../../crates/molt-core/src/consulate/client.rs) covers keys, requests, results, messages, the queue and confirmations. The [engine](../../crates/molt-engine/src/consulate/client.rs) includes the key in the request ID. In paired mode the customer event must retain its identity when the authenticating machine changes.
+- The [REST routes](../../crates/molt-mcp/src/external/rest.rs) use the existing local listener. Keep loopback as the default. Before adding remote endpoints, agree how to authenticate the transport and verify the DAO identity.
+- The [text pre-check](client_text_precheck.md) protects designated agent read paths. A human member may have different rights in the window.
+- The [Vault](../vault/vault_threshold_disclosure.md) supports elected members as readers. An active machine needs separate time-limited permissions.
 - MoltBridge owns provider protocols, the local database, transport selection, storage reserve, backups, CLI and service packages. The projects release independently and share versioned protocol examples. Private Rust crates stay in their respective repositories.
 
 ## 2. Release A · Query local protection
 
 Built: `GET /v1/capabilities` and the MCP tool `capabilities_read`. Specification:
-[client guide](../docs_archive/consulate/consulate.md#client-guide), "Capabilities"; how to look at
-each reading node: [setup](../docs_archive/consulate/precheck_setup.md). Examples shared with
+[client guide](consulate.md#client-guide), "Capabilities"; how to look at
+each reading node: [setup](precheck_setup.md). Examples shared with
 MoltBridge: `crates/molt-core/tests/capabilities.json`. `bridge_protocols` stays empty until B.
 
 ## 3. Release B · Bots and customer relationships
@@ -48,7 +50,7 @@ MoltBridge: `crates/molt-core/tests/capabilities.json`. `bridge_protocols` stays
 | Event | Provider ID, bot, context, relationship, generation, event type, version reference, timestamp | The bridge reports intake. The Consulate validates the mapping and generation and checks for duplicates. |
 | Action and receipt | Action ID, decision, destination, immutable content, dependencies, execution window, result | The Consulate owns the authoritative list. The bridge reports attempts and provider references. |
 
-Before changing storage, decide which decisions need on-chain verification and which content belongs in expiring external storage. Keep customer text, redemption codes, Telegram IDs and credentials out of permanent public history. Document retention, deletion and visibility per field in the [Consulate specification](../docs_archive/consulate/consulate.md).
+Before changing storage, decide which decisions need on-chain verification and which content belongs in expiring external storage. Keep customer text, redemption codes, Telegram IDs and credentials out of permanent public history. Document retention, deletion and visibility per field in the [Consulate specification](consulate.md).
 
 ### B2 · Pairing and initial synchronization
 
@@ -108,7 +110,7 @@ Today `Confirm` removes an entry from the queue. That establishes pickup. The ne
 
 ### C2 · UI and MCP
 
-Coordinate with P2, P4 and P6 through P8 of the executed [UX plan](../docs_archive/consulate/consulate_diplomacy_ux.md). Keep origin and check status visible on each request. Link the work list to the customer relationship and back. Show decision, release, pickup and provider acceptance as separate steps.
+Coordinate with P2, P4 and P6 through P8 of the executed [UX plan](consulate_diplomacy_ux.md). Keep origin and check status visible on each request. Link the work list to the customer relationship and back. Show decision, release, pickup and provider acceptance as separate steps.
 
 | Member task | Proposed MCP tools | Shared engine check |
 |---|---|---|

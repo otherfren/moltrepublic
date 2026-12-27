@@ -112,7 +112,9 @@ elected reader), `robo_scrum/robo_scrum_concept.md` (the gated board: boards
 of tasks in a voted order, time conditionals, marks, the task graph, agent wakes),
 `chain/wallet_treasury_design.md` (the treasury: Stage 1 Monero purse,
 founded by an m-of-n DKG, receive and watch only), `consulate/consulate.md`
-(requests from external clients, work in progress), `diplomacy/diplomacy.md`
+(requests from external clients, work in progress) with
+`consulate/bots_and_customers.md` (messenger bots, their customers and the
+delivery of replies by a bridge), `diplomacy/diplomacy.md`
 (messages between DAOs and the DAO key, work in progress),
 `build/reproducible-builds.md`, and the ADRs under `adr/`.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the store holds of bots and their customers
-//! (`docs/17_bots_and_customers.md`), a book of its own: a bot that floods
+//! (`docs_archive/consulate/bots_and_customers.md`), a book of its own: a bot that floods
 //! takes no room from the API clients, and no list of requests has to know
 //! these records. What a machine key signs is in [`crate::consulate::bridge`].
 

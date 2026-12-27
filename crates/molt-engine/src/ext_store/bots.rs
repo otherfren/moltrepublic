@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The bots' book (`docs/17_bots_and_customers.md`): what may come in of
+//! The bots' book (`docs_archive/consulate/bots_and_customers.md`): what may come in of
 //! customers, their messages, the replies and their delivery, and when it
 //! closes and goes.
 

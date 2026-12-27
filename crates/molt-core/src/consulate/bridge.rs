@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a bridge and a DAO derive alike, and what a machine key signs
-//! (`docs/17_bots_and_customers.md`). Shared vectors:
+//! (`docs_archive/consulate/bots_and_customers.md`). Shared vectors:
 //! `crates/molt-core/tests/bridge_vectors_v1.json`.
 //!
 //! ```text

@@ -208,8 +208,7 @@ keyboard.
 | P9 | Conversations are a view of their own; the inbox stays the first one. P10 is on by default where its columns fit. |
 | All | Pictures are drawn by [ui-pictures.sh](../../scripts/ui-pictures.sh) at 1440 x 900 and 990 x 600, 100 % and 150 %. They are not in the repo. |
 
-**Scope boundary** - Files and answer proofs
-([Consulate remainder](../../docs/11_consulate_remainder.md)), renaming and relay
-editing ([Diplomacy remainder](../../docs/12_diplomacy_remainder.md)) stay
-separate work. Voting thresholds, the meaning of delivery confirmations and
+**Scope boundary** - Files, renaming and relay editing were separate work, built
+since. Answer proofs stay open
+([Consulate remainder](../../docs/11_consulate_remainder.md)). Voting thresholds, the meaning of delivery confirmations and
 the permissions of agents are unchanged.

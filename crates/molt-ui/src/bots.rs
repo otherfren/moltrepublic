@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The bots and their invitations on screen (`docs/17_bots_and_customers.md`):
+//! The bots and their invitations on screen (`docs_archive/consulate/bots_and_customers.md`):
 //! from the engine's views to the rows. Pure; the window wiring is
 //! `actions/bots.rs`.
 

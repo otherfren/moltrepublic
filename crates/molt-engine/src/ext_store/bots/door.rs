@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The bridge's door (`docs/17_bots_and_customers.md`, "Calls of a bridge").
+//! The bridge's door (`docs_archive/consulate/bots_and_customers.md`, "Calls of a bridge").
 //! `key` is an API key whose secret was checked.
 
 use std::collections::{BTreeMap, BTreeSet};

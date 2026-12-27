@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The members' commands on bots and customers
-//! (`docs/17_bots_and_customers.md`): each opens an ordinary card, but for the
+//! (`docs_archive/consulate/bots_and_customers.md`): each opens an ordinary card, but for the
 //! hold, which one member may do at once.
 
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerLimits, CustomerSet, CustomerState, InviteEnd, InviteSet, Machine};
