@@ -551,16 +551,24 @@ fn two_coordinators_taking_each_others_epoch_come_to_an_end() {
     let rt = runtime();
     let _guard = rt.enter();
     let plays: u64 = std::env::var("MOLT_REKEY_PLAYS").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
+    // which commit wins is chance: more plays until the case was there
+    let enough = |seed: u64, met: bool| seed > plays && (met || seed > plays + 300);
     let (mut again, mut said) = (0, 0);
-    for seed in 1..=plays {
+    let mut seed = 1;
+    while !enough(seed, again > 0) {
         let (rekeys, lost) = a_play(seed, false);
         assert!(rekeys <= 4 * 4, "seed {seed}: {rekeys} re-keys for four restores");
         again += rekeys - 4;
         said += lost;
+        seed += 1;
     }
     assert!(again > 0, "the plays never crossed: {again}");
     assert_eq!(said, 0, "a hold that outlasts the way leaves nobody behind");
-    let said: usize = (1..=plays).map(|seed| a_play(1_000 + seed, true).1).sum();
+    let (mut seed, mut said) = (1, 0);
+    while !enough(seed, said > 0) {
+        said += a_play(1_000 + seed, true).1;
+        seed += 1;
+    }
     assert!(said > 0, "no Welcome ever left too early");
 }
 
