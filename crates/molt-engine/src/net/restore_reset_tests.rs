@@ -851,17 +851,23 @@ fn resync_right_after_a_restart_meets_the_running_refetch() {
 }
 
 /// Finding 5: an older sender whose start is gone re-offers what it still
-/// has; the second arrival after the restart proves its round.
+/// has; once it left the asks unanswered, a repeat proves its round.
 #[test]
 fn a_start_an_older_sender_lost_ends_after_a_restart() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
     let mut walter = owing_after_a_restart();
-    let again = || WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() };
+    super::delivery_tests::attach_dead_group(&mut walter, false);
     dora_after(&mut walter, 21, 22, line(22));
-    dora_after(&mut walter, 20, 21, again());
-    tick(&mut walter, 10);
-    assert_eq!(window(&walter).frontier, 0, "one arrival may be the stored frame read again");
-    dora_after(&mut walter, 20, 21, again());
-    tick(&mut walter, 11 + crate::net::GAP_PASS_GRACE_SECS);
+    dora_after(&mut walter, 20, 21, withdrawn());
+    dora_after(&mut walter, 20, 21, withdrawn());
+    for s in 0..70 {
+        tick(&mut walter, s);
+    }
+    assert_eq!(window(&walter).frontier, 0, "repeats before the asks went unanswered prove nothing, then or later");
+    dora_after(&mut walter, 20, 21, withdrawn());
+    tick(&mut walter, 70);
+    tick(&mut walter, 71 + crate::net::GAP_PASS_GRACE_SECS);
     assert_eq!(window(&walter).frontier, 22, "the round passed below 21");
     assert_eq!(lines(&walter), [22]);
 }
@@ -898,4 +904,81 @@ fn a_baseline_after_giving_up_owes_nothing_below_it() {
         assert!(row(&walter).is_none(), "restarted={again}: {:?}", row(&walter));
         assert_eq!((window(&walter).frontier, window(&walter).links.len()), (22, 0), "restarted={again}");
     }
+}
+
+fn withdrawn() -> WorkspaceEvent {
+    WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() }
+}
+
+/// Repeats dora sent for other seats' asks prove no resend round: the
+/// frontier stays below what she never offered, and it still lands.
+#[test]
+fn repeats_for_other_seats_skip_nothing_after_a_restart() {
+    let mut walter = owing_after_a_restart();
+    for _ in 0..2 {
+        dora_after(&mut walter, 20, 21, withdrawn());
+    }
+    tick(&mut walter, 1);
+    tick(&mut walter, 2 + crate::net::GAP_PASS_GRACE_SECS);
+    assert_eq!(window(&walter).frontier, 0, "skipped what was never offered");
+    walter.cmd_net_gap_listed(&"dora".to_string(), &"walter".to_string(), 0, 21, (1..=21).collect());
+    tick(&mut walter, 20);
+    for seq in 1..=20 {
+        dora_after(&mut walter, seq - 1, seq, line(seq));
+    }
+    assert_eq!(lines(&walter), (1..=20).collect::<Vec<u64>>());
+    assert_eq!(window(&walter).frontier, 21);
+}
+
+/// Giving up with nothing accepted keeps what still waits: here a line
+/// behind a decline the full park refuses.
+#[test]
+fn giving_up_keeps_what_is_still_held() {
+    let (mut walter, _block) = bystander();
+    at(&mut walter, 0);
+    let decline = |id: u64| WorkspaceEvent::Declined { id: ProposalId(id), by: "dora".to_string(), hash: String::new() };
+    for (id, _) in (500..).zip(0..crate::proposals::PARKED_DECLINES_PER_MEMBER_MAX) {
+        let _ = walter.register_decline(id, "dora", T, 0, "");
+    }
+    assert!(walter.decline_would_shed(900, "dora"), "the park is full");
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    dora_after(&mut walter, 1_999, 2_000, decline(900));
+    dora_after(&mut walter, 2_000, 2_001, line(2_001));
+    walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
+    assert_eq!(lines(&walter), Vec::<u64>::new(), "behind the refused decline");
+    assert_eq!(row(&walter).map(|r| (r.held, r.from_start)), Some((1, false)), "still held, and shown");
+    dora_after(&mut walter, 2_001, 2_002, line(2_002));
+    assert_eq!(lines(&walter), Vec::<u64>::new(), "no baseline over what waits");
+    tick(&mut walter, 1);
+    tick(&mut walter, 2 + super::delivery::GAP_FALLBACK_SECS);
+    assert_eq!(lines(&walter), [2_001, 2_002]);
+}
+
+/// A reset window that took only an unowed frame names no predecessor; it
+/// asks for the listing all the same.
+#[test]
+fn a_start_behind_an_unowed_frame_is_asked_for() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _block) = bystander();
+    at(&mut walter, 0);
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    dora_after(&mut walter, 20, 21, WorkspaceEvent::MlsCommit { commit: String::new(), stamp: 0 });
+    restart(&mut walter);
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    for s in 0..12 {
+        tick(&mut walter, s);
+    }
+    assert!(walter.listing_asked_for_test("dora").is_some(), "nobody asks");
+}
+
+/// A stored window of somebody who is no seat (any more) starts nothing.
+#[test]
+fn a_window_of_no_seat_gets_no_hold_at_open() {
+    let mut walter = owing_after_a_restart();
+    let stored = window(&walter);
+    walter.resume_windows([("erika".to_string(), stored.clone()), ("dora".to_string(), stored)].into());
+    assert!(walter.inbound_held_from("dora"));
+    assert!(!walter.inbound_held_from("erika"), "asked for without end");
+    assert!(walter.delivery.accepted.contains_key("erika"), "the window itself stays");
 }

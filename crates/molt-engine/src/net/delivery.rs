@@ -233,6 +233,12 @@ impl SenderHold {
         for prev in hold.ahead.keys().copied().filter(|p| !w.is_accepted(*p)).collect::<Vec<_>>() {
             hold.note_missing(prev, now);
         }
+        // whether the sender answers is not stored: a repeat proves its
+        // round only once our asks went unanswered as long as from one that does
+        if w.high > 0 && (from_start || !hold.missing.is_empty()) {
+            hold.answers = true;
+            hold.answered_at = Some(now);
+        }
         hold
     }
 
@@ -827,7 +833,8 @@ impl State {
             // the re-fetch is over, for the next restart too
             if let Some(w) = self.delivery.accepted.get_mut(&member) {
                 w.proof = molt_core::RestoreProof::Current;
-                if w.high == 0 {
+                let waits = self.delivery.inbound.get(&member).is_some_and(|h| !h.held.is_empty());
+                if w.high == 0 && !waits {
                     // still nothing accepted: the next frame is the baseline
                     *w = molt_core::AcceptedWindow { proof: w.proof, ..Default::default() };
                     self.delivery.inbound.remove(&member);
@@ -1018,7 +1025,7 @@ impl State {
         // rejoiner enters mid-stream): its first envelope is the baseline.
         let window = self.delivery.accepted.get(&from);
         // a window reset for a restore owes the new incarnation from its start
-        let has_history = window.is_some_and(|w| w.high > 0 || refetching(w));
+        let has_history = window.is_some_and(|w| w.high > 0 || w.frontier > 0 || refetching(w));
         let is_dup = window.is_some_and(|w| w.is_accepted(envelope.seq));
         let prev_missing = envelope.prev_seq != 0
             && has_history
@@ -1448,7 +1455,10 @@ impl State {
                 }
             }
             // anything known above the frontier: ask for the listing of it
-            let above = !hold.ahead.is_empty() || !hold.held.is_empty() || !hold.missing.is_empty();
+            let above = !hold.ahead.is_empty()
+                || !hold.held.is_empty()
+                || !hold.missing.is_empty()
+                || (hold.from_start && window.high > hold.frontier);
             if !above && hold.listing.is_none() {
                 hold.unanswered = 0;
             }
@@ -1672,13 +1682,15 @@ impl State {
     }
 
     /// Take over the stored windows at open, and with them every debt they
-    /// name; a window that names none is not asked about.
+    /// name; a window that names none, or belongs to no seat, is not asked
+    /// about.
     pub(crate) fn resume_windows(&mut self, windows: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow>) {
         self.delivery.accepted = windows;
         let now = self.presence_now();
-        let owing: Vec<MemberId> =
-            self.delivery.accepted.iter().filter(|(_, w)| refetching(w) || !w.links.is_empty()).map(|(m, _)| m.clone()).collect();
-        for m in owing {
+        for m in self.roster() {
+            if !self.delivery.accepted.get(&m).is_some_and(|w| refetching(w) || !w.links.is_empty()) {
+                continue;
+            }
             self.open_hold(&m, now);
         }
     }

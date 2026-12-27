@@ -407,6 +407,11 @@ and `behind` are empty and health reads `ok` until the sender is heard
 again; only `chain_lag.silent` names it, once it is silent. Fix direction:
 keep the highest seq known per sender with the accept window, additive,
 and show the sender as behind until it is reached or given up.
+- The 60 s order bound of a missing seq (`GAP_FALLBACK_SECS`) starts over at
+  a restart: neither its start nor a release already given is stored.
+- After a restart the stand-in predecessor of an envelope with `prev_seq` 0
+  (its seq - 1) counts as missing, and holds chat behind it up to 60 s; the
+  stored link does not tell it from a named one.
 
 ## Failed resends of a released seq are not counted (2026-12-27)
 

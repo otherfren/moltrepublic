@@ -1003,10 +1003,19 @@ linked predecessor that never came as missing. So the order behind the
 gap, the asks, the status row, `resync_seat` and a restore's settle go on
 as before the restart. The re-fetch ends once (`proof` reads `current`
 again), also when the operator ends it. A window that names no debt gets
-no hold and nothing is asked about it; the open probe (§13) stays off.
+no hold and nothing is asked about it, nor does the window of somebody who
+is no seat; the open probe (§13) stays off. A re-fetch with `high` above
+its frontier asks for the listing also without a link (an unowed frame
+leaves none).
 A frame the window already holds counts as received in this session from
-its first arrival on, so the second one proves an older sender's round -
+its first arrival on, so a later one can prove an older sender's round -
 without that, a start such a sender had lost was asked for without end.
+Whether the sender answers wants is not stored, so such a hold starts as
+if it did: repeats, which may be resends for other seats, prove a round
+only after 3 unanswered listing asks and 60 s (§10(c)).
+`resync_seat` with nothing accepted yet makes the next frame the baseline,
+unless frames are still held (behind a decline the full D7 park refused):
+those keep their hold and their order.
 
 `status.inbound_held` shows the seat with `from_start`
 (waiting for its history). No new rule drops it on a timer; two §10 rules
