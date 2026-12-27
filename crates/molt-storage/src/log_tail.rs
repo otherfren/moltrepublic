@@ -171,6 +171,10 @@ pub(crate) struct LogTail {
     cursors: Option<Box<TransportState>>,
     merge: Option<Merge>,
     snapshot: Option<WorkspaceSnapshot>,
+    /// The last failed write of the kept state and of the snapshot; `None` =
+    /// it may be written now.
+    state_failed: Option<Instant>,
+    snapshot_failed: Option<Instant>,
 }
 
 impl LogTail {
@@ -314,19 +318,24 @@ impl LogTail {
 
     /// One write for all that waits; what fails stays.
     fn write_state(&mut self, ws: &mut OpenedWorkspace, failed: &AtomicBool) {
-        if self.owes_state() {
+        let rests = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < RETRY);
+        if self.owes_state() && !rests(self.state_failed) {
             let mut ts = ws.read_transport_state();
             self.overlay(&mut ts);
             match ws.write_transport_state(&ts) {
                 Ok(()) => (self.cursors, self.merge) = (None, None),
-                Err(e) => self.unwritten(failed, "transport.state write", &e),
+                Err(e) => {
+                    self.state_failed = Some(Instant::now());
+                    self.unwritten(failed, "transport.state write", &e);
+                }
             }
         }
-        if let Some(snap) = self.snapshot.take() {
+        if let Some(snap) = self.snapshot.take_if(|_| !rests(self.snapshot_failed)) {
             match ws.write_snapshot(&snap) {
                 // the older snapshots and the log still open it
                 Ok(()) | Err(StorageError::TooLarge { .. }) => {}
                 Err(e) => {
+                    self.snapshot_failed = Some(Instant::now());
                     self.unwritten(failed, "snapshot", &e);
                     self.snapshot = Some(snap);
                 }
@@ -346,12 +355,19 @@ impl LogTail {
         }
     }
 
+    /// Somebody waits for the answer: the next settle tries all of it.
+    pub(crate) fn hurry(&mut self) {
+        (self.state_failed, self.snapshot_failed) = (None, None);
+    }
+
     pub(crate) fn keep_merge(&mut self, newer: Merge) {
+        self.state_failed = None;
         self.merge.get_or_insert_with(Merge::default).take(newer);
     }
 
     pub(crate) fn keep_snapshot(&mut self, snap: WorkspaceSnapshot) {
         self.snapshot = Some(snap);
+        self.snapshot_failed = None;
     }
 
     /// Whether the snapshot kept last is written.
@@ -373,6 +389,7 @@ impl LogTail {
             }
         }
         self.cursors = Some(state);
+        self.state_failed = None;
     }
 
     /// `ts` with everything that waits for the log.

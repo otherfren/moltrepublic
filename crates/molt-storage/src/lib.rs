@@ -5233,6 +5233,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             let mut crypto_sealed = false;
             let mut read_failures = ReadFailures::default();
             let end = |ws: &mut OpenedWorkspace, log: &mut log_tail::LogTail| {
+                log.hurry();
                 if !log.settle(ws, &state_w, &failed_flag) {
                     if let Err(e) = log.give_up(ws) {
                         fail(&failed_flag, "log cut", &e);
@@ -5546,6 +5547,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Flush(ack)) => {
+                        log.hurry();
                         let ok = log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(ok);
                     }
@@ -7528,15 +7530,19 @@ mod tests {
     #[test]
     fn the_backlog_counts_what_no_fsync_covered() {
         let (handle, seam, _dir, _tmp) = fresh_writer();
-        seam.fsync_fails.store(true, Ordering::SeqCst);
-        let mls = vec![7; 6 * 1024 * 1024];
-        for seq in 2..5 {
-            assert!(!handle.append_with_mls_blocking(at_seq(seq), mls.clone(), None));
+        seam.disk_full.store(true, Ordering::SeqCst);
+        let text = "x".repeat(64 * 1024);
+        for seq in 2..302 {
+            let id = molt_core::MessageId([1; 16]);
+            let body = WorkspaceEvent::Chat(molt_core::ChatMessage::text(id, "a", text.clone(), 9));
+            handle.append(EventEnvelope { body, ..at_seq(seq) });
         }
+        assert!(!handle.flush_blocking());
         assert!(handle.log_full());
+        seam.still_fit.store(60, Ordering::SeqCst);
         assert!(!handle.flush_blocking());
         assert!(handle.log_full(), "a retry that failed made no room");
-        seam.fsync_fails.store(false, Ordering::SeqCst);
+        seam.disk_full.store(false, Ordering::SeqCst);
         assert!(handle.flush_blocking());
         assert!(!handle.log_full());
     }
@@ -7561,6 +7567,21 @@ mod tests {
             assert!(Instant::now() < until, "never tried again");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A state the disk refuses is tried once a second, not per message.
+    #[test]
+    fn a_refused_state_is_not_tried_with_every_message() {
+        let (handle, seam, _dir, _tmp) = fresh_writer();
+        seam.state_fails.store(1000, Ordering::SeqCst);
+        handle.save_accepted(window_to(1));
+        for seq in 2..8 {
+            handle.append(at_seq(seq));
+            std::thread::sleep(GROUP_COMMIT + Duration::from_millis(20));
+        }
+        let tries = 1000 - seam.state_fails.load(Ordering::SeqCst);
+        assert!((1..=2).contains(&tries), "{tries}");
+        assert_eq!(handle.synced_seq(), 7);
     }
 
     /// The final ratchet waits until the close is decided.
