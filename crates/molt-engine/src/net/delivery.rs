@@ -427,6 +427,23 @@ pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &mo
     last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.chain_seq == next.chain_seq)
 }
 
+/// Whether the sender's stream is owed from its start and none of it
+/// settled yet. A stored window says so by links without a frontier; an
+/// unowed frame leaves no link, so a reset window needs none.
+fn owed_from_start(w: &molt_core::AcceptedWindow) -> bool {
+    let reset = w.proof.is_reset();
+    (reset && w.high == 0) || (w.frontier == 0 && (reset || !w.links.is_empty()))
+}
+
+/// Where the frontier of a stored window stands: untracked reads as `high`.
+fn hold_start(w: &molt_core::AcceptedWindow) -> u64 {
+    if w.frontier > 0 || owed_from_start(w) {
+        w.frontier
+    } else {
+        w.high
+    }
+}
+
 /// Whether an envelope's effect depends on its sender's earlier envelopes:
 /// the chat stream (arrival is display order; a reaction toggles) and a
 /// member's stances (newest wins). A withdrawal is terminal and parks on
@@ -983,13 +1000,13 @@ impl State {
         // rejoiner enters mid-stream): its first envelope is the baseline.
         let window = self.delivery.accepted.get(&from);
         // a window reset for a restore owes the new incarnation from its start
-        let from_start = window.is_some_and(|w| w.high == 0 && w.proof.is_reset());
+        let from_start = window.is_some_and(owed_from_start);
         let has_history = window.is_some_and(|w| w.high > 0) || from_start;
         let is_dup = window.is_some_and(|w| w.is_accepted(envelope.seq));
         let prev_missing = envelope.prev_seq != 0
             && has_history
             && !window.is_some_and(|w| w.is_accepted(envelope.prev_seq));
-        let start = window.map_or(0, |w| if w.frontier > 0 { w.frontier } else { w.high });
+        let start = window.map_or(0, hold_start);
         let links = window.map(|w| w.links.clone()).unwrap_or_default();
         if !has_history {
             return self.deliver_gated(from, envelope);
@@ -1646,7 +1663,7 @@ impl State {
 
     /// Arm the open probe once per session for every sender this seat holds
     /// history with; a runtime rebuild keeps the holds, so it re-arms none.
-    fn open_probes(&mut self, me: &MemberId) {
+    pub(super) fn open_probes(&mut self, me: &MemberId) {
         let fresh: Vec<MemberId> = self
             .delivery
             .accepted
@@ -1657,8 +1674,9 @@ impl State {
         for m in fresh {
             self.delivery.probed.insert(m.clone());
             let Some(w) = self.delivery.accepted.get(&m) else { continue };
-            let (start, links) = (if w.frontier > 0 { w.frontier } else { w.high }, w.links.clone());
-            self.delivery.inbound.entry(m).or_insert_with(|| SenderHold::new(start, links)).probe = true;
+            let (from_start, start, links) = (owed_from_start(w), hold_start(w), w.links.clone());
+            let hold = || SenderHold { from_start, ..SenderHold::new(start, links) };
+            self.delivery.inbound.entry(m).or_insert_with(hold).probe = true;
         }
     }
 

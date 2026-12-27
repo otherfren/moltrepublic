@@ -645,7 +645,8 @@ unseen owed seq loses it silently.
   at or below C is accepted or proven unfillable. It is persisted with the
   window (`AcceptedWindow.frontier`, and `links` - the `(prev_seq, seq)`
   pairs accepted above it - both receiver-local, stripped from every ack
-  sheet; `0` = legacy, read as `high`). **Nothing is accepted above C +
+  sheet; `0` = legacy, read as `high`, unless the start is still owed,
+  §11). **Nothing is accepted above C +
   1024 without a chain link over an accepted prev**: an envelope whose
   `prev_seq` is an accepted seq of that sender passes at any height - its
   `prev_seq` names the sender's previous OWN ackable event, so nothing
@@ -990,7 +991,10 @@ is owed a second re-fetch answers so.
 **A reset window owes the stream from its start.** An empty reset window
 is history at seq 0: the frontier starts at 0, a later envelope waits
 behind its missing predecessors, and the gap asks fetch them - however
-long that takes. `status.inbound_held` shows the seat with `from_start`
+long that takes, over a restart too: a stored window with `frontier` 0
+that holds links, or that a reset made, starts at 0 again, not at its
+`high` (since v0.2.3; v0.1.2 to v0.2.2 started at `high` and claimed the
+missing start as accepted). `status.inbound_held` shows the seat with `from_start`
 (waiting for its history). No new rule drops it on a timer; two §10 rules
 from v0.1.1 apply to it as to any hold and DO decide a loss by a fixed
 time: a sender's resend round that passed (5 s grace, then the frontier

@@ -647,3 +647,85 @@ fn a_moved_chain_seq_sends_a_sheet() {
     assert_eq!(moved.chain_seq, seq);
     assert_eq!(moved.claims, first.claims);
 }
+
+fn dora_after(st: &mut crate::State, prev_seq: u64, seq: u64, body: WorkspaceEvent) {
+    let env = molt_core::EventEnvelope { prev_seq, seq, ts: T, by: "dora".to_string(), body };
+    st.cmd_net_delivered("dora".to_string(), env, None).expect("a wire delivery acks");
+}
+
+fn line(seq: u64) -> WorkspaceEvent {
+    let mut id = [0u8; 16];
+    id[..8].copy_from_slice(&seq.to_le_bytes());
+    WorkspaceEvent::Chat(molt_core::ChatMessage::text(MessageId(id), "dora", format!("line {seq}"), T))
+}
+
+/// A restart: the window as its stored bytes give it back, nothing held.
+fn restarted(st: &mut crate::State, proof: RestoreProof) {
+    let mut w: AcceptedWindow =
+        serde_json::from_slice(&serde_json::to_vec(&window(st)).expect("json")).expect("a stored window");
+    w.proof = proof;
+    st.delivery.accepted.insert("dora".to_string(), w);
+    st.delivery.inbound.clear();
+    st.delivery.seen_high.clear();
+    st.delivery.chain_high.clear();
+    st.delivery.probed.clear();
+}
+
+/// A stream owed from its start whose first frames are missing over a
+/// restart still owes them: not one is claimed, all of them land.
+fn the_start_stays_owed_over_a_restart(proof: RestoreProof, first: WorkspaceEvent, probe: bool) {
+    const AT: u64 = 21;
+    const TOP: u64 = 1_500;
+    let (mut walter, _block) = bystander();
+    walter.presence.clock_override = Some(T);
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    // the next owed frame shares an unowed one's predecessor
+    let prev = |seq: u64, unowed: bool| if unowed && seq == AT + 1 { AT - 1 } else { seq - 1 };
+    let unowed = molt_core::unowed_on_the_wire(&first);
+    dora_after(&mut walter, AT - 1, AT, first);
+    assert!(window(&walter).is_accepted(AT), "taken at once, it waits for nothing");
+    assert_eq!(window(&walter).frontier, 0);
+    restarted(&mut walter, proof);
+    if probe {
+        let me = walter.member();
+        walter.open_probes(&me);
+    }
+    for seq in AT + 1..=TOP {
+        dora_after(&mut walter, prev(seq, unowed), seq, line(seq));
+    }
+    let claimed: Vec<u64> = (1..AT).filter(|s| window(&walter).for_sheet().is_accepted(*s)).collect();
+    assert_eq!(claimed, Vec::<u64>::new(), "claimed and never here ({proof:?})");
+    // the sender's resend, bottom up
+    for seq in (1..=TOP).filter(|s| *s != AT) {
+        dora_after(&mut walter, prev(seq, unowed), seq, line(seq));
+    }
+    let mut lines: Vec<u64> =
+        walter.chat.iter().filter_map(|m| m.body.strip_prefix("line ")?.parse().ok()).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, (1..=TOP).filter(|s| *s != AT).collect::<Vec<u64>>(), "every line once ({proof:?})");
+}
+
+#[test]
+fn a_reset_window_still_owes_its_start_after_a_restart() {
+    for proof in [RestoreProof::Merge, RestoreProof::Operator] {
+        for probe in [false, true] {
+            let withdrawn = WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() };
+            the_start_stays_owed_over_a_restart(proof, withdrawn, probe);
+        }
+    }
+}
+
+/// The links alone say it, whatever the window's proof.
+#[test]
+fn a_window_with_links_and_no_frontier_owes_its_start() {
+    let withdrawn = WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() };
+    the_start_stays_owed_over_a_restart(RestoreProof::Current, withdrawn, false);
+}
+
+/// An unowed frame leaves no link; the reset window still knows.
+#[test]
+fn a_reset_window_whose_first_frame_was_unowed_owes_its_start() {
+    let unowed = WorkspaceEvent::MlsCommit { commit: String::new(), stamp: 0 };
+    assert!(molt_core::unowed_on_the_wire(&unowed));
+    the_start_stays_owed_over_a_restart(RestoreProof::Merge, unowed, false);
+}

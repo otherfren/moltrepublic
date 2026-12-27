@@ -406,6 +406,10 @@ messages are missing; only `chain_lag.silent` names the sender, once it is
 silent. The gap shows again when the sender is back. Fix direction: keep
 the known-but-missing range per sender with the accept window, additive,
 and show it as behind until it is closed or given up.
+The order goes with it: the stored `links` name the missing predecessor,
+the rebuilt hold does not mark it missing, so a chat line after the gap
+shows before the lines in the gap. Fix direction: mark the unaccepted
+predecessors of the stored links as missing when the hold is built.
 
 ## The first frame of an unheard sender sets its window (2026-12-27)
 
