@@ -2882,7 +2882,8 @@ lexicon! {
     dp_history: "History", "Verlauf";
     dp_history_with: "History with {}", "Verlauf mit {}";
     dp_take_back: "Propose taking back", "Rücknahme vorschlagen";
-    dp_paused: "Paused - nothing is sent", "Pausiert - nichts wird gesendet";
+    dp_paused: "Paused - no message goes out", "Pausiert - keine Nachricht geht hinaus";
+    dp_partners_told: "Partners are told", "Die Partner erfahren es";
     dp_gone: "No longer here", "Nicht mehr hier";
     dp_waits_final: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
     dp_open: "Open", "Öffnen";

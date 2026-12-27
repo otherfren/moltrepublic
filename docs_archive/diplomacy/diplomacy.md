@@ -266,11 +266,14 @@ member.
   nothing.
 - It is believed for 30 days, so the word on a switch-off ends then. The next
   word without the name takes it back.
-- After a switch-off each seat says it at most once per partner; another seat
-  only when the first is gone.
-- A partner on v0.2.2 stores the name, shows nothing and keeps the
+- It names the newest card the partner said it has: no card goes out in a pause.
+- After a change it is said once more ten minutes later, in case the seat before
+  had a clock ahead.
+- After a switch-off a seat that reached the partner says it no more, unless it
+  was killed before it noted that; another seat only when the first is gone.
+- A partner on v0.2.2 or v0.2.3 stores the name, shows nothing and keeps the
   other abilities; v0.2.1 drops the word whole. Of our own seats only those from
-  v0.2.3 on say it.
+  v0.2.4 on say it.
 
 ### DAO key
 

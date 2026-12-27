@@ -777,7 +777,7 @@ fn the_way_to_the_first_partner_is_derived_from_what_is_there() {
     }
     assert_eq!(at(&f, 3), (1, false, "link".into()));
     f.mode = Some(ModeValue::Paused);
-    assert_eq!(steps(&f)[3].1, "Paused - nothing is sent");
+    assert_eq!(steps(&f)[3].1, "Paused - no message goes out");
     f.mode = Some(ModeValue::Off);
     assert!(steps(&f).is_empty());
     assert!(steps(&Facts::default()).is_empty(), "nothing is known yet");

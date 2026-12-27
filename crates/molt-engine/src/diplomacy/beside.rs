@@ -60,10 +60,22 @@ const LOGO_TURNS: u64 = 5;
 struct Told {
     /// The number of the switch's last vote.
     switch: u32,
+    /// Said once more after a change, when no clock ahead hides it.
+    again: bool,
+    /// The number of the card it was said under.
+    under: u32,
     turn: u64,
     names: Vec<String>,
     card: String,
     theirs: Option<Vec<String>>,
+}
+
+/// A word that did not go out.
+#[derive(Clone, Copy)]
+struct Unsaid {
+    switch: u32,
+    times: u32,
+    until: u64,
 }
 
 /// The question for the pieces of one message.
@@ -127,7 +139,9 @@ pub(super) struct Beside {
     /// What is being said to a partner now, and what was before.
     saying: BTreeMap<String, (Option<Told>, Attempting)>,
     /// How often in a row it did not go out, and until when it rests.
-    unsaid: BTreeMap<String, (u32, u64)>,
+    unsaid: BTreeMap<String, Unsaid>,
+    /// The switch's last vote this seat saw released, and when, if in this run.
+    switched: Option<(u32, Option<u64>)>,
     /// By message; and when its files went out unasked, from this seat.
     lacks: BTreeMap<Hash, Lack>,
     wants: BTreeMap<Hash, Wants>,
@@ -158,6 +172,9 @@ pub(super) struct Beside {
     /// So many words are lost on the way there.
     #[cfg(test)]
     pub(super) lost: usize,
+    /// No relay takes anything.
+    #[cfg(test)]
+    pub(super) away: bool,
 }
 
 #[cfg(test)]
@@ -206,8 +223,9 @@ impl Beside {
                 said.extend(self.told.get(&peer).map(|t| t.switch).map(|rev| (peer, rev)));
                 continue;
             }
-            let times = self.unsaid.get(&peer).map_or(0, |(n, _)| *n);
-            self.unsaid.insert(peer.clone(), (times.saturating_add(1), passed.saturating_add(pause(&peer, times))));
+            let switch = self.told.get(&peer).map_or(0, |t| t.switch);
+            let times = self.unsaid.get(&peer).filter(|u| u.switch == switch).map_or(0, |u| u.times);
+            self.unsaid.insert(peer.clone(), Unsaid { switch, times: times.saturating_add(1), until: passed.saturating_add(pause(&peer, times)) });
             match before {
                 Some(b) => self.told.insert(peer, b),
                 None => self.told.remove(&peer),
@@ -541,12 +559,20 @@ impl State {
         b.wants.retain(|_, w| passed.saturating_sub(w.heard) < 2 * AGAIN_SECS);
         let said = b.settle(passed);
         self.dip_note_off_said(said);
+        self.dip_note_known_cards();
+        let switch = self.dip_switch();
+        if let Some(rev) = switch.as_ref().map(|m| m.rev) {
+            let b = &mut self.dip.post.beside;
+            if b.switched.map(|(r, _)| r) != Some(rev) {
+                b.switched = Some((rev, b.switched.map(|_| passed)));
+            }
+        }
         let Some(o) = self.dip.ext.open.as_ref() else { return };
         let hearers = self.dip_hearers(o, now);
         let peers: BTreeSet<&String> = hearers.iter().map(|(c, _)| &c.peer).collect();
         let stopped: Vec<String> = self.dip.post.beside.loads.keys().filter(|p| !peers.contains(p)).cloned().collect();
         let mut out = Vec::new();
-        if let Some(switch) = self.dip_switch() {
+        if let Some(switch) = switch {
             for (c, theirs) in &self.dip_audience(o, now) {
                 out.extend(self.dip_word(o, c, theirs, &switch, now));
             }
@@ -591,6 +617,26 @@ impl State {
         self.dip_renew_logos(&hearers);
     }
 
+    /// Remembers under which card each partner knows us: in a pause none newer
+    /// reaches it, and the store drops the old ones.
+    fn dip_note_known_cards(&mut self) {
+        let Some(o) = self.dip.ext.open.as_ref() else { return };
+        let g = self.dip_group();
+        let mut known = o.shelf.meta.known_cards.clone();
+        known.retain(|p, _| g.peer(p).is_some_and(|p| p.is_live()));
+        for (_, c) in &g.contacts {
+            let Some((key, rev)) = self.dip_card_known(o, c) else { continue };
+            // the newer card may be dropped before an older one
+            if known.get(&c.peer).is_none_or(|(k, r)| *k != key || *r < rev) {
+                known.insert(c.peer.clone(), (key, rev));
+            }
+        }
+        if let Some(o) = self.dip.ext.open.as_mut().filter(|o| o.shelf.meta.known_cards != known) {
+            o.shelf.meta.known_cards = known;
+            o.shelf.touch();
+        }
+    }
+
     /// Remembers whom the last word before we went off has reached.
     fn dip_note_off_said(&mut self, said: Vec<(String, u32)>) {
         let m = self.diplomacy_mode();
@@ -609,8 +655,11 @@ impl State {
         if is_off && o.shelf.meta.off_said.as_ref().is_some_and(|(rev, to)| *rev == switch.rev && to.contains(&c.peer)) {
             return None;
         }
-        // no card is signed in a long pause, and the last one still names us
+        // no card goes out in a pause: the partner reads the word under the last it has
         let card = if is_on { self.dip_own_card(o, now) } else { self.dip_own_cards(o).next() }?;
+        let known = o.shelf.meta.known_cards.get(&c.peer).filter(|(key, _)| !is_on && *key == card.pk);
+        let under = known.map_or(card.card.rev, |(_, rev)| *rev);
+        let since = self.dip.post.beside.switched.and_then(|(rev, at)| at.filter(|_| rev == switch.rev));
         let before = self.dip.post.beside.told.get(&c.peer);
         let says = match switch.value {
             ModeValue::On => None,
@@ -620,13 +669,15 @@ impl State {
         let e = o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(&c.peer)));
         let told = Told {
             switch: switch.rev,
+            again: !is_off && since.map_or(true, |at| self.dip_running().saturating_sub(at) > ABLE_AHEAD_SECS),
+            under,
             turn: if is_off { 0 } else { now / ABLE_SECS },
             names: says.into_iter().chain(self.ext_files_unready().is_none().then_some(EXT_FILES_CAP)).map(str::to_string).collect(),
             // the logo that goes with a card waits until we are on
             card: if is_on { card.digest.clone() } else { before.map(|b| b.card.clone()).unwrap_or_default() },
             theirs: e.and_then(abilities).map(|a| a.names.clone()),
         };
-        let rests = self.dip.post.beside.unsaid.get(&c.peer).is_some_and(|(_, until)| self.dip_running() < *until);
+        let rests = self.dip.post.beside.unsaid.get(&c.peer).is_some_and(|u| u.switch == switch.rev && self.dip_running() < u.until);
         if before == Some(&told) || rests {
             return None;
         }
@@ -638,7 +689,7 @@ impl State {
         }
         let mut say = vec![Enclosure::Abilities {
             conn: hash_of(&self.dip_conn(o, c)?),
-            card: card.card.rev,
+            card: under,
             at: u32::try_from(now).ok()?,
             names: told.names.join("\n"),
         }];
@@ -817,6 +868,9 @@ impl State {
         #[cfg(test)]
         if self.dip.post.out.is_some() {
             let b = &mut self.dip.post.beside;
+            if b.away {
+                return Some(Attempting::done(false));
+            }
             let went = b.lost == 0 || parcel.envelopes.len() < 2;
             if went {
                 b.out.push(parcel);

@@ -700,6 +700,17 @@ impl State {
         self.dip_own_cards(o).find(|c| now < c.card.inbox_not_after)
     }
 
+    /// Our key and the number of the newest card `c` said it has, while both
+    /// are still here.
+    pub(super) fn dip_card_known(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<(String, u32)> {
+        let ix = o.shelf.index();
+        let mut heard = ix.own_about(&c.nonce).rev().filter_map(|r| ix.own(r)).filter(|t| t.said.to() == Some(c.pk.as_str()) && is_acknowledged(o, &t.digest));
+        heard.find_map(|t| {
+            let Said::Confirm { card, .. } = t.said.said() else { return None };
+            self.dip_own_cards(o).find(|k| k.digest == *card).map(|k| (k.pk, k.card.rev))
+        })
+    }
+
     /// Whether a new card is to be signed: the signed one says something
     /// else than the chain and the store do.
     fn dip_card_due(&self, o: &Open<Diplomacy>, now: u64) -> bool {

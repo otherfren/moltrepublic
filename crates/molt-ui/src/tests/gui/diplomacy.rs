@@ -1169,7 +1169,7 @@ let word = g.get_item().state;
         for view in ["inbox", "contacts"] {
             let (ui, _shown) = screen_with(view, 0, f.clone());
             let other = "No relay connected - nothing is signed";
-            assert!(shown(&ui, "Paused - nothing is sent") && !shown(&ui, other));
+            assert!(shown(&ui, "Paused - no message goes out") && !shown(&ui, other));
             press(&ui, false, "More reasons: 1");
             assert!(shown(&ui, other));
             press(&ui, false, "Fewer");
@@ -2209,7 +2209,7 @@ let word = g.get_item().state;
         let mut paused = known();
         paused.mode = Some(ModeValue::Paused);
         let alone = facts(vec![contact(PEER, "Harbour", ContactState::Separated)], vec![], vec![profile()]);
-        for (f, why) in [(paused, "Paused - nothing is sent"), (alone, "No active partner")] {
+        for (f, why) in [(paused, "Paused - no message goes out"), (alone, "No active partner")] {
             let (ui, _shown) = screen_with("outbox", 0, f);
             let g = ui.global::<Diplomacy>();
             land(&ui, Views { list: Some(MessagesView { total: 0, ..page(vec![], 0, 1) }), ..Views::default() });
@@ -2608,7 +2608,7 @@ let word = g.get_item().state;
         ui.window().set_size(slint::PhysicalSize::new(1400, 1500));
         press(&ui, true, "Harbour");
         for (f, why, name) in [
-            (paused, "Paused - nothing is sent", false),
+            (paused, "Paused - no message goes out", false),
             (book(|b| b.synced = false), "Still catching up - entries can be missing", false),
             (book(|b| b.contacts[0].cards.clear()), "The partner's card is not here yet", false),
             (book(|b| b.contacts[0].state = ContactState::Separated), "Ended by us", false),

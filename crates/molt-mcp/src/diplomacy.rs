@@ -102,7 +102,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "diplomacy_mode",
             command: "diplomacy_mode",
             scope: Scope::Seat,
-            description: "Propose switching Diplomacy: paused signs and sends nothing but still takes mail in; off takes none.",
+            description: "Propose switching Diplomacy: paused signs nothing and sends no message but still takes mail in; off takes none. Partners are told of both, by an unsigned word without a reason.",
             schema: || json!({
                 "type": "object",
                 "properties": { "value": { "type": "string", "enum": ["on", "paused", "off"] } },

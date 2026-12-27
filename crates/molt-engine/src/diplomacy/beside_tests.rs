@@ -2001,10 +2001,14 @@ fn a_switch_off_is_said_once() {
     let _guard = rt.enter();
     let (mut a, mut b) = with_files();
     a.aside.clear();
-    a.d.all(|st| st.dip.post.beside.lost = 1);
+    a.d.all(|st| st.dip.post.beside.away = true);
     a.mode("off");
+    a.pass(600);
+    assert!(a.aside.is_empty());
+    a.d.all(|st| st.dip.post.beside.away = false);
     a.pass(1_800);
     assert_eq!(words(&a.aside), [[SAYS_OFF, EXT_FILES_CAP]], "also when a relay was away first");
+    b.pass(2_400);
     b.hear_aside(&mut a);
     assert_eq!(said(&mut b), Some(ModeValue::Off));
     a.pass_by(9 * 86_400, 3_600, 2);
@@ -2017,13 +2021,105 @@ fn a_switch_off_is_said_once() {
     assert_eq!(said(&mut b), None, "an old word is not believed");
 }
 
-/// Also when our card has ended meanwhile: none is signed in a pause.
+/// Our DAO decides on another description: the next card.
+fn describe(a: &mut Dao, desc: &str) {
+    a.seat().cmd_diplomacy_profile("Ada".into(), desc.into(), None).expect("put up");
+    let put = a.seat().proposals.values().filter(|p| p.payload["op"] == "profile").max_by_key(|p| p.payload["rev"].as_u64()).expect("a card").payload.clone();
+    a.decide(put);
+}
+
+fn card_of_ours(a: &mut Dao) -> u32 {
+    let now = a.d.now;
+    let st = a.seat();
+    st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), now).expect("a card").card.rev
+}
+
+/// The partner has only the card before the newest one, and is told under that.
+#[test]
+fn a_pause_is_said_under_the_card_the_partner_has() {
+    use molt_core::diplomacy::ModeValue;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let first = card_of_ours(&mut a);
+    a.pass(1_200);
+    describe(&mut a, "bakes");
+    a.pass(300);
+    assert!(card_of_ours(&mut a) > first, "signed");
+    b.pass(1_500);
+    // it never got there
+    (a.out.clear(), a.aside.clear());
+    a.mode("paused");
+    a.pass(60);
+    b.hear_aside(&mut a);
+    assert_eq!(said(&mut b), Some(ModeValue::Paused));
+}
+
+/// A word of a pause that comes after its end by a clock ahead does not stay.
+#[test]
+fn going_on_is_said_again_when_a_clock_was_ahead() {
+    use molt_core::diplomacy::ModeValue;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let peer = b.seat().dip_contacts()[0].1.peer.clone();
+    let card = card_of_ours(&mut a);
+    a.mode("paused");
+    a.pass(60);
+    a.aside.clear();
+    // as a seat of `a` with a clock five minutes ahead said it
+    let mut r = PartnerAbilities {
+        peer, card, at: u32::try_from(b.d.now + 300).expect("fits"), names: vec![molt_core::ext_store::SAYS_PAUSED.into(), EXT_FILES_CAP.into()],
+        via: b.seat().member(), sig: String::new(),
+    };
+    let me = r.via.clone();
+    let rid = b.seat().republic_id();
+    r.sig = identity_sign(b.d.b.key(&me), &r.signed_bytes(&rid));
+    b.seat().ext_put::<Diplomacy>(vec![DipRecord::Abilities(r)]).expect("taken");
+    b.pass(20);
+    a.mode("on");
+    a.pass(60);
+    b.hear_aside(&mut a);
+    assert_eq!(said(&mut b), Some(ModeValue::Paused), "the older word lost");
+    a.pass(900);
+    b.pass(900);
+    b.hear_aside(&mut a);
+    assert_eq!(said(&mut b), None);
+}
+
+/// What rested after a failure before says nothing of a new vote.
+#[test]
+fn a_new_vote_on_the_switch_is_said_at_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = with_files();
+    a.d.all(|st| st.dip.post.beside.away = true);
+    a.mode("paused");
+    a.pass(1_800);
+    a.aside.clear();
+    a.d.all(|st| st.dip.post.beside.away = false);
+    a.mode("on");
+    a.pass(20);
+    assert_eq!(words(&a.aside), [[EXT_FILES_CAP]]);
+}
+
+/// Also when our cards have ended meanwhile: none is signed in a pause.
 #[test]
 fn a_long_pause_is_said_again() {
     use molt_core::diplomacy::ModeValue;
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = with_files();
+    let first = card_of_ours(&mut a);
+    a.pass(1_200);
+    describe(&mut a, "bakes");
+    for _ in 0..3 {
+        a.pass(300);
+        b.hear(&mut a);
+        b.pass(120);
+        a.hear(&mut b);
+    }
+    assert!(card_of_ours(&mut a) > first);
     a.mode("paused");
     for day in 0..80 {
         a.pass_by(86_400, 21_600, 2);
@@ -2053,7 +2149,7 @@ fn a_pause_is_said_when_its_vote_is_released() {
     assert!(a.seat().effects_waiting().is_empty());
 }
 
-/// One on v0.2.2 says nothing of the switch, so it is not counted on.
+/// One on v0.2.3 says nothing of the switch, so it is not counted on.
 #[test]
 fn a_pause_is_said_though_an_older_seat_is_first() {
     use molt_core::ext_store::SAYS_PAUSED;
@@ -2066,7 +2162,7 @@ fn a_pause_is_said_though_an_older_seat_is_first() {
     let (now, i) = (a.d.now, a.d.seats.iter().position(|(st, _)| st.member() == first).expect("a seat"));
     a.d.all(|st| {
         if st.member() != first {
-            st.cmd_net_mirror_decl(&first, true, 0, now + 9, vec![EXT_FILES_CAP.to_string()], 0, "0.2.2").expect("heard");
+            st.cmd_net_mirror_decl(&first, true, 0, now + 9, vec![EXT_FILES_CAP.to_string()], 0, "0.2.3").expect("heard");
         }
     });
     a.aside.clear();
