@@ -994,7 +994,21 @@ behind its missing predecessors, and the gap asks fetch them - however
 long that takes, over a restart too: a stored window with `frontier` 0
 that holds links, or that a reset made, starts at 0 again, not at its
 `high` (since v0.2.3; v0.1.2 to v0.2.2 started at `high` and claimed the
-missing start as accepted). `status.inbound_held` shows the seat with `from_start`
+missing start as accepted).
+
+*A restart takes the debts over (v0.2.3).* At open every window that
+names one - a reset proof nothing ended yet, or links above its frontier -
+gets its hold back (`SenderHold::of_window`): `from_start`, and each
+linked predecessor that never came as missing. So the order behind the
+gap, the asks, the status row, `resync_seat` and a restore's settle go on
+as before the restart. The re-fetch ends once (`proof` reads `current`
+again), also when the operator ends it. A window that names no debt gets
+no hold and nothing is asked about it; the open probe (§13) stays off.
+A frame the window already holds counts as received in this session from
+its first arrival on, so the second one proves an older sender's round -
+without that, a start such a sender had lost was asked for without end.
+
+`status.inbound_held` shows the seat with `from_start`
 (waiting for its history). No new rule drops it on a timer; two §10 rules
 from v0.1.1 apply to it as to any hold and DO decide a loss by a fixed
 time: a sender's resend round that passed (5 s grace, then the frontier

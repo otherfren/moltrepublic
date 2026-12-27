@@ -223,6 +223,30 @@ impl SenderHold {
         hold
     }
 
+    /// The hold a stored window stands for: its frontier (untracked reads
+    /// as `high`, unless the start is owed), and the predecessors its links
+    /// name but never got.
+    fn of_window(w: &molt_core::AcceptedWindow, now: u64) -> SenderHold {
+        let from_start = refetching(w);
+        let start = if w.frontier > 0 || from_start { w.frontier } else { w.high };
+        let mut hold = SenderHold { from_start, ..SenderHold::new(start, w.links.clone()) };
+        for prev in hold.ahead.keys().copied().filter(|p| !w.is_accepted(*p)).collect::<Vec<_>>() {
+            hold.note_missing(prev, now);
+        }
+        hold
+    }
+
+    /// Track `seq` as received in this session.
+    fn note_session(&mut self, seq: u64) {
+        if seq > self.frontier {
+            self.session.insert(seq);
+        }
+        // a sender naming endless far-ahead seqs keeps only its lowest
+        while self.session.len() > SESSION_MAX {
+            self.session.pop_last();
+        }
+    }
+
     /// What ends this hold, once its re-fetch holds frames and stopped
     /// moving.
     fn remedy(&self, now: u64) -> &'static str {
@@ -427,21 +451,10 @@ pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &mo
     last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.chain_seq == next.chain_seq)
 }
 
-/// Whether the sender's stream is owed from its start and none of it
-/// settled yet. A stored window says so by links without a frontier; an
-/// unowed frame leaves no link, so a reset window needs none.
-fn owed_from_start(w: &molt_core::AcceptedWindow) -> bool {
-    let reset = w.proof.is_reset();
-    (reset && w.high == 0) || (w.frontier == 0 && (reset || !w.links.is_empty()))
-}
-
-/// Where the frontier of a stored window stands: untracked reads as `high`.
-fn hold_start(w: &molt_core::AcceptedWindow) -> u64 {
-    if w.frontier > 0 || owed_from_start(w) {
-        w.frontier
-    } else {
-        w.high
-    }
+/// Whether a stream owed from its start is still being fetched: a reset
+/// nothing ended yet, or links without a frontier.
+fn refetching(w: &molt_core::AcceptedWindow) -> bool {
+    w.proof.is_reset() || (w.frontier == 0 && !w.links.is_empty())
 }
 
 /// Whether an envelope's effect depends on its sender's earlier envelopes:
@@ -811,10 +824,14 @@ impl State {
             if let Some(to) = to {
                 self.give_up_through(&member, to, "operator");
             }
-            // still nothing accepted: no longer owed from the start, the next
-            // frame is the baseline
-            if let Some(w) = self.delivery.accepted.get_mut(&member).filter(|w| w.high == 0) {
+            // the re-fetch is over, for the next restart too
+            if let Some(w) = self.delivery.accepted.get_mut(&member) {
                 w.proof = molt_core::RestoreProof::Current;
+                if w.high == 0 {
+                    // still nothing accepted: the next frame is the baseline
+                    *w = molt_core::AcceptedWindow { proof: w.proof, ..Default::default() };
+                    self.delivery.inbound.remove(&member);
+                }
                 self.save_accepted_now();
             }
             self.emit_session(crate::SessionScope::Full);
@@ -828,17 +845,18 @@ impl State {
         Ok(Reply::Ack)
     }
 
-    /// A reset window still filling: nothing accepted yet, or a gap still
-    /// asked for.
+    /// A reset window still filling: its start not reached yet, or a gap
+    /// still asked for.
     pub(crate) fn resync_running(&self, member: &str) -> bool {
         let Some(w) = self.delivery.accepted.get(member) else { return false };
         w.proof.is_reset()
             && (w.high == 0
+                || w.frontier == 0
                 || self
                     .delivery
                     .inbound
                     .get(member)
-                    .is_some_and(|h| !h.held.is_empty() || !h.missing.is_empty() || h.listing.is_some()))
+                    .is_some_and(|h| !h.held.is_empty() || !h.missing.is_empty() || !h.ahead.is_empty() || h.listing.is_some()))
     }
 
     /// `member`'s repeat count once it warned, else 0.
@@ -1000,26 +1018,22 @@ impl State {
         // rejoiner enters mid-stream): its first envelope is the baseline.
         let window = self.delivery.accepted.get(&from);
         // a window reset for a restore owes the new incarnation from its start
-        let from_start = window.is_some_and(owed_from_start);
-        let has_history = window.is_some_and(|w| w.high > 0) || from_start;
+        let has_history = window.is_some_and(|w| w.high > 0 || refetching(w));
         let is_dup = window.is_some_and(|w| w.is_accepted(envelope.seq));
         let prev_missing = envelope.prev_seq != 0
             && has_history
             && !window.is_some_and(|w| w.is_accepted(envelope.prev_seq));
-        let start = window.map_or(0, hold_start);
-        let links = window.map(|w| w.links.clone()).unwrap_or_default();
         if !has_history {
             return self.deliver_gated(from, envelope);
         }
         let now = self.presence_now();
-        let hold = self.delivery.inbound.entry(from.clone()).or_insert_with(|| SenderHold {
-            from_start,
-            ..SenderHold::new(start, links)
-        });
+        self.open_hold(&from, now);
+        let hold = self.delivery.inbound.entry(from.clone()).or_default();
         let told = hold.gap.told.remove(&envelope.seq).is_some();
         if is_dup || hold.held.contains_key(&envelope.seq) {
             hold.gap.repeat += u32::from(told);
             hold.passed(envelope.seq, now);
+            hold.note_session(envelope.seq);
             if is_dup {
                 return self.deliver_gated(from, envelope);
             }
@@ -1027,11 +1041,7 @@ impl State {
             return Ok(Reply::Ack);
         }
         hold.missing.remove(&envelope.seq);
-        hold.session.insert(envelope.seq);
-        // a sender naming endless far-ahead seqs keeps only its lowest
-        while hold.session.len() > SESSION_MAX {
-            hold.session.pop_last();
-        }
+        hold.note_session(envelope.seq);
         if prev_missing {
             hold.note_missing(envelope.prev_seq, now);
         }
@@ -1661,6 +1671,28 @@ impl State {
         self.apply_ready(from, "listed");
     }
 
+    /// Take over the stored windows at open, and with them every debt they
+    /// name; a window that names none is not asked about.
+    pub(crate) fn resume_windows(&mut self, windows: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow>) {
+        self.delivery.accepted = windows;
+        let now = self.presence_now();
+        let owing: Vec<MemberId> =
+            self.delivery.accepted.iter().filter(|(_, w)| refetching(w) || !w.links.is_empty()).map(|(m, _)| m.clone()).collect();
+        for m in owing {
+            self.open_hold(&m, now);
+        }
+    }
+
+    /// `member`'s hold, built from its window unless this session has one.
+    fn open_hold(&mut self, member: &MemberId, now: u64) {
+        if self.delivery.inbound.contains_key(member) {
+            return;
+        }
+        if let Some(w) = self.delivery.accepted.get(member) {
+            self.delivery.inbound.insert(member.clone(), SenderHold::of_window(w, now));
+        }
+    }
+
     /// Arm the open probe once per session for every sender this seat holds
     /// history with; a runtime rebuild keeps the holds, so it re-arms none.
     pub(super) fn open_probes(&mut self, me: &MemberId) {
@@ -1673,10 +1705,10 @@ impl State {
             .collect();
         for m in fresh {
             self.delivery.probed.insert(m.clone());
-            let Some(w) = self.delivery.accepted.get(&m) else { continue };
-            let (from_start, start, links) = (owed_from_start(w), hold_start(w), w.links.clone());
-            let hold = || SenderHold { from_start, ..SenderHold::new(start, links) };
-            self.delivery.inbound.entry(m).or_insert_with(hold).probe = true;
+            self.open_hold(&m, self.presence_now());
+            if let Some(hold) = self.delivery.inbound.get_mut(&m) {
+                hold.probe = true;
+            }
         }
     }
 
@@ -1748,6 +1780,11 @@ impl State {
     }
 
     #[cfg(test)]
+    pub(crate) fn listing_asked_for_test(&self, member: &str) -> Option<u64> {
+        self.delivery.inbound.get(member).and_then(|h| h.listing_asked_at)
+    }
+
+    #[cfg(test)]
     pub(crate) fn listing_through_for_test(&self, member: &str) -> Option<u64> {
         self.delivery.inbound.get(member).and_then(|h| h.listing.as_ref()).map(|l| l.through)
     }
@@ -1786,7 +1823,13 @@ impl State {
             .delivery
             .inbound
             .iter()
-            .filter(|(_, h)| !h.held.is_empty() || !h.missing.is_empty() || !h.ahead.is_empty() || h.owed_since.is_some())
+            .filter(|(_, h)| {
+                !h.held.is_empty()
+                    || !h.missing.is_empty()
+                    || !h.ahead.is_empty()
+                    || h.owed_since.is_some()
+                    || (h.from_start && h.frontier == 0)
+            })
             .map(|(m, h)| molt_core::InboundHeld {
                 member: m.clone(),
                 missing_seq: h.missing.keys().next().copied().unwrap_or(h.frontier.saturating_add(1)),

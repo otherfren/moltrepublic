@@ -7,8 +7,8 @@ an item leaves in the change that closes it.
 **Order (2026-12-27): useful and small first.**
 
 1. Messages at risk: the first frame of an unheard sender; the accept
-   window and the ratchet saved apart; a reopen forgets which messages
-   are missing.
+   window and the ratchet saved apart; a reopen forgets some of the
+   missing messages; failed resends of a released seq are not counted.
 2. Small and visible: a fresh share's hold; signs the software renderer
    leaves blank; settings at a large font; replay-built state a snapshot
    does not carry.
@@ -397,19 +397,26 @@ From `docs_archive/wiki/wiki_search.md`, executed.
 At 990x600 with the 21 px font the tab "Workspace chain history" ends right
 of the window (pictures `settings-files-room-*`).
 
-## A reopen forgets which messages are missing (2026-12-27)
+## A reopen forgets some of the missing messages (2026-12-27)
 
 A seat holds messages above a gap in memory only. After a close and a
-reopen the held frames are not read again (their generation is spent), so
-`inbound_held` and `behind` are empty and health reads `ok` although
-messages are missing; only `chain_lag.silent` names the sender, once it is
-silent. The gap shows again when the sender is back. Fix direction: keep
-the known-but-missing range per sender with the accept window, additive,
-and show it as behind until it is closed or given up.
-The order goes with it: the stored `links` name the missing predecessor,
-the rebuilt hold does not mark it missing, so a chat line after the gap
-shows before the lines in the gap. Fix direction: mark the unaccepted
-predecessors of the stored links as missing when the hold is built.
+reopen the held frames are not read again (their generation is spent).
+Since v0.2.3 a gap below an accepted frame survives, since the window's
+links name it. A gap that only held frames showed does not: `inbound_held`
+and `behind` are empty and health reads `ok` until the sender is heard
+again; only `chain_lag.silent` names it, once it is silent. Fix direction:
+keep the highest seq known per sender with the accept window, additive,
+and show the sender as behind until it is reached or given up.
+
+## Failed resends of a released seq are not counted (2026-12-27)
+
+A listed seq is given up after three resends that did not land
+(`LISTED_TRIES`). The count runs over `hold.missing` only. After 60 s
+(`GAP_FALLBACK_SECS`) the seq moves to `hold.released`, where resends are
+answered and asked for again but not counted, so the seq stays owed and
+the frontier stays below it. A restart starts the count over. Fix
+direction: count for `released` too, and note `resent` there
+(`cmd_net_gap_answered`).
 
 ## The first frame of an unheard sender sets its window (2026-12-27)
 
