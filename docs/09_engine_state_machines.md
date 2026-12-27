@@ -370,13 +370,9 @@ Dropped: `chain/projection.rs` (a fold, not a decision under faults;
 
 ## 7. Order relative to other open work
 
-| open work | rule |
-|---|---|
-| lock wiring (`docs_archive/chain/chain_lock_wiring_plan.md`) | merged, dark: no longer in the way |
-| delivery rework | merged (v0.1.1 to v0.1.11): S0's seam may touch `net/delivery.rs`, S7 may start |
-| rescue (`docs_archive/chain/chain_rescue_plan.md`) | built, its branch choice dark: no longer in the way |
-| Robo-Scrum (`docs_archive/robo_scrum/robo_scrum_plan.md`) | built: no longer in the way |
-| C.3 (`docs/01_c3_unanchored_device.md`), Strict Order Mode (`docs/05_strict_order_mode.md`) | not built; they touch the same files as S5 (C.3) and S2-S6 (the mode) |
+C.3 (`docs/01_c3_unanchored_device.md`) and Strict Order Mode
+(`docs/05_strict_order_mode.md`) are not built; they touch the same files
+as S5 (C.3) and S2-S6 (the mode).
 
 ## 8. Risks
 
