@@ -793,6 +793,9 @@ async fn a_vote_gives_every_seat_its_share() {
     };
     common::eventually("the lock is free", 10, || async { busy(true) }).await;
     c.execute(Command::OpenWorkspace { id }).await.expect("open");
+    // read back at its first step, it waits 300 s for the others to tell it more
+    common::eventually("the run is read back", 60, || async { on(SEATS[2], |st| st.dao_shape().0 == 1).await }).await;
+    on(SEATS[2], |st| st.dao.ahead = 400).await;
     common::eventually("a step waits for the store", 200, || async { on(SEATS[1], |st| st.dao_shape().1 > 0).await }).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(on(SEATS[1], |st| st.dao_shape().1).await > 0, "asked again, not given up");
