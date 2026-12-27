@@ -530,6 +530,8 @@ both verified red-without/green-with).
   rustc peak 20.1 GiB RSS, generated module 81.1 MB.
   2026-12-25 (v0.2.1, alone): 49m42s, generated module 92.0 MB; beside the
   window tests it ran out of memory.
+  2026-12-27 (v0.2.2): the window from a trial build of the same version was
+  reused; the other crates and the final link took 44m07s with `-j 6`.
   That cost is paid ONLY when
   a `.slint` file changes; GUI-logic edits (`molt-ui`) rebuild in ~2 s at <1 GiB.
   A SIGKILL during the window compile is the kernel OOM-killer. Three things
