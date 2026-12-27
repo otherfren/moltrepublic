@@ -1738,6 +1738,17 @@ the outcome: each member's stance on a card carries a `(stamp, wire seq)`
 mark, and an older one is dropped (`newer_stance`, `proposals.rs:1569`,
 called by the approval arm `net/ingest.rs:519` and `register_decline`
 `proposals.rs:1594`); arrival order does not decide.
+The mark also holds while the card is not known here (v0.2.3): a decline
+waits in the park and an approval in `early_approvals`, one stance per
+member and card, the newer replacing the older, and both move onto the
+card when it lands. At most 64 cards per member, inside the id window; past
+that an approval is taken without a mark. The snapshot keeps them
+(`parked_stances`, additive) and the own log what replaces a decline. A full
+park gives up declines that waited here over 7 days, by its own clock and
+never the voter's stamp: the voter serves its decline of an open card
+again. Only this seat's count and view follow from it: the signed bytes
+and the check of a block know no stance. Pins:
+`chain/stance_order_tests.rs`.
 
 **Residuals.** A seat on v0.1.5 or older, or one not
 heard since the open, whose floor stands more than 640 positions below

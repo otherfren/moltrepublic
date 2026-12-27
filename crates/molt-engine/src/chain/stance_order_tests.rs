@@ -132,3 +132,172 @@ fn stances_of_one_second_converge_in_every_order() {
     let c = card(&replayed);
     assert_eq!((c.state, c.decliners.clone(), c.stances.clone()), cards[0].clone());
 }
+
+/// [`seat`] before the card: walter knows nothing of 7 yet.
+fn early() -> crate::State {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer("walter", &b, b.blocks.clone());
+    walter.identity_sk = Some(b.key("walter").clone());
+    walter.presence.clock_override = Some(T);
+    walter
+}
+
+/// What the own log of a stored seat holds after `act`, replayed.
+fn killed_after(act: impl Fn(&mut crate::State)) -> crate::State {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    let (mut walter, _tmp, _dir) = crate::tests::support::stored_chain_signer(&Builder::new(&seats, 2), "walter", &seats);
+    walter.presence.clock_override = Some(T);
+    act(&mut walter);
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    let log = rt.block_on(handle.read_log_from(1)).expect("read");
+    let mut again = early();
+    for env in log.iter().filter(|e| matches!(e.body, WorkspaceEvent::Approved { .. } | WorkspaceEvent::Declined { .. })) {
+        again.apply(env);
+    }
+    again
+}
+
+fn the_card_lands(st: &mut crate::State) {
+    let body = WorkspaceEvent::Proposed {
+        id: ProposalId(7),
+        surface: Surface::Memory,
+        payload: json!({ "op": "add_note", "id": 7 }),
+    };
+    from(st, "petra", 20, T + 20, body);
+}
+
+/// A clean close and reopen: the snapshot's bytes and nothing else.
+fn reopened(st: &crate::State) -> crate::State {
+    let bytes = serde_json::to_vec(&st.dump()).expect("json");
+    let mut again = early();
+    again.restore_dump(serde_json::from_slice(&bytes).expect("a snapshot"));
+    again
+}
+
+/// Both of dora's stances before the card, in both arrival orders, with a
+/// restart after either: the newer one stands.
+#[test]
+fn the_newest_stance_wins_before_the_card_is_known() {
+    let first_decline = [(10, decline("dora")), (11, approve("dora"))];
+    let first_approve = [(10, approve("dora")), (11, decline("dora"))];
+    for (stances, declined) in [(first_decline, false), (first_approve, true)] {
+        for newest_first in [false, true] {
+            for restart_after in 0..=2 {
+                let mut walter = early();
+                let mut frames = stances.to_vec();
+                if newest_first {
+                    frames.reverse();
+                }
+                for (n, (seq, body)) in frames.into_iter().enumerate() {
+                    from(&mut walter, "dora", seq, T + seq, body);
+                    if n + 1 == restart_after {
+                        walter = reopened(&walter);
+                    }
+                }
+                the_card_lands(&mut walter);
+                let case = format!("declined={declined} newest_first={newest_first} restart_after={restart_after}");
+                assert_eq!(card(&walter).decliners, if declined { vec!["dora"] } else { vec![] }, "{case}");
+                assert_eq!(card(&walter).stances.get("dora"), Some(&(T + 11, 11)), "{case}");
+                // and the older one again, now that the card is here
+                walter.reset_peer_accept_window(&"dora".to_string());
+                let (seq, older) = stances[0].clone();
+                from(&mut walter, "dora", seq, T + seq, older);
+                assert_eq!(card(&walter).decliners.is_empty(), !declined, "{case}: re-delivered");
+            }
+        }
+    }
+}
+
+/// A newer approval's signature survives the older decline and counts.
+#[test]
+fn an_older_decline_drops_no_newer_signature() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer("walter", &b, b.blocks.clone());
+    let change = molt_core::ChainChange::Applied {
+        proposal_id: 7,
+        surface: Surface::Memory,
+        payload: json!({ "op": "add_note", "id": 7 }),
+    };
+    let sig = molt_storage::identity_sign(b.key("dora"), &molt_core::approval_bytes(&b.republic_id, 1, &change));
+    let signed = WorkspaceEvent::Approved { id: ProposalId(7), by: "dora".to_string(), height: 1, sig };
+    from(&mut walter, "dora", 11, T + 11, signed);
+    from(&mut walter, "dora", 10, T + 10, decline("dora"));
+    the_card_lands(&mut walter);
+    assert_eq!(walter.chain_approval_count(7), 1);
+}
+
+/// A hard kill: the own log alone brings the newer stance back, also of an
+/// approval whose signature waits for a later height.
+#[test]
+fn the_stance_replays_from_the_own_log() {
+    let mut again = killed_after(|st| from(st, "dora", 10, T + 10, decline("dora")));
+    from(&mut again, "dora", 9, T + 9, approve("dora"));
+    the_card_lands(&mut again);
+    assert_eq!(card(&again).decliners, ["dora"]);
+
+    let ahead = WorkspaceEvent::Approved { id: ProposalId(7), by: "dora".to_string(), height: 3, sig: "00".repeat(64) };
+    let mut again = killed_after(|st| {
+        from(st, "dora", 10, T + 10, decline("dora"));
+        from(st, "dora", 11, T + 11, ahead.clone());
+    });
+    the_card_lands(&mut again);
+    assert!(card(&again).decliners.is_empty(), "the replaced decline is back");
+}
+
+/// Declines whose card never comes do not fill the park for good. What
+/// counts is how long they waited here: a voter's old stamps free nothing,
+/// neither its own places nor another's.
+#[test]
+fn a_full_park_gives_up_what_waited_long() {
+    let mut walter = early();
+    let cap = crate::proposals::PARKED_DECLINES_PER_MEMBER_MAX as u64;
+    let _ = walter.register_decline(99, "petra", 1, 1, "");
+    for id in 100..100 + cap {
+        let _ = walter.register_decline(id, "dora", 1, id, "");
+    }
+    assert!(walter.decline_would_shed(7, "dora"), "old stamps made room");
+    from(&mut walter, "dora", 900, T + 900, decline("dora"));
+    assert!(!walter.delivery.accepted.get("dora").is_some_and(|w| w.is_accepted(900)), "shed and acked");
+    assert_eq!(walter.chain.pending_declines.len() as u64, cap + 1, "nothing was pushed out");
+
+    let mut later = reopened(&walter);
+    assert!(later.decline_would_shed(7, "dora"), "a restart made room");
+    later.presence.clock_override = Some(T + crate::proposals::PARKED_DECLINE_MAX_SECS + 1);
+    assert!(!later.decline_would_shed(7, "dora"), "full for good");
+    from(&mut later, "dora", 901, T + 901, decline("dora"));
+    the_card_lands(&mut later);
+    assert_eq!(card(&later).decliners, ["dora"]);
+}
+
+/// What is kept for unknown cards is bounded per member and by the id
+/// window, and only for seats; a card that came takes its marks along.
+#[test]
+fn stances_for_unknown_cards_are_bounded() {
+    let mut walter = early();
+    let cap = crate::proposals::PARKED_DECLINES_PER_MEMBER_MAX;
+    let at = |id: u64| WorkspaceEvent::Approved { id: ProposalId(id), by: "dora".to_string(), height: 1, sig: String::new() };
+    for (seq, id) in (1..).zip(7..).take(cap + 10) {
+        from(&mut walter, "dora", seq, T + seq, at(id));
+    }
+    from(&mut walter, "dora", 900, T + 900, at(u64::MAX));
+    assert_eq!(walter.chain.early_approvals.values().map(std::collections::BTreeMap::len).sum::<usize>(), cap);
+    the_card_lands(&mut walter);
+    assert_eq!(walter.chain.early_approvals.values().map(std::collections::BTreeMap::len).sum::<usize>(), cap - 1);
+    assert_eq!(card(&walter).stances.get("dora"), Some(&(T + 1, 1)));
+}
+
+/// A snapshot of an older build names no parked stances and opens.
+#[test]
+fn a_snapshot_without_parked_stances_opens() {
+    let mut walter = early();
+    let bare = serde_json::to_value(walter.dump()).expect("json");
+    assert!(bare.get("parked_stances").is_none(), "absent while nothing is parked");
+    from(&mut walter, "dora", 10, T + 10, decline("dora"));
+    assert!(serde_json::to_value(walter.dump()).expect("json").get("parked_stances").is_some());
+    let mut again = early();
+    again.restore_dump(serde_json::from_value(bare).expect("an older snapshot"));
+    the_card_lands(&mut again);
+    assert!(card(&again).decliners.is_empty());
+}

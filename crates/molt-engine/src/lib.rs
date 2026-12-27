@@ -1620,12 +1620,16 @@ pub(crate) struct ChainProjection {
     /// A6: when each voter was last told its vote was dropped.
     pub(crate) refused_at: HashMap<MemberId, u64>,
     /// Declines waiting for their proposal (keyed by proposal id, one entry
-    /// per member with the decline's ts): a decline travels on a different
+    /// per member): a decline travels on a different
     /// sender's G7 chain than its proposal, and an own-log decline replays
     /// before a re-served foreign proposal returns — parked votes register
     /// the moment the proposal is known ([`State::register_decline`]).
-    /// Ephemeral and bounded, like the signature collection above.
-    pub(crate) pending_declines: HashMap<u64, Vec<(MemberId, u64, String)>>,
+    /// Bounded; in the snapshot and the own log.
+    pub(crate) pending_declines: HashMap<u64, Vec<proposals::ParkedDecline>>,
+    /// The newest approval per member of a card not known yet, as `(stamp,
+    /// wire seq)`: its decline twin is the park above. Moves onto the card
+    /// (`ProposalRecord::stances`) when it lands.
+    pub(crate) early_approvals: BTreeMap<u64, BTreeMap<MemberId, (u64, u64)>>,
     /// Parked withdraws whose proposal is not known yet (one slot per id —
     /// a withdraw has exactly one legitimate author), the decline park's
     /// sibling. Drained by `receive_proposed`.

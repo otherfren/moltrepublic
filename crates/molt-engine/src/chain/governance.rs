@@ -2170,6 +2170,14 @@ impl State {
             .saturating_add(crate::proposals::PARKED_DECLINE_ID_WINDOW)
     }
 
+    /// Whether no open card comes under `id` any more: a retired or decided
+    /// one, or a chain change (a cut never has one).
+    pub(crate) fn gets_no_card(&self, id: u64) -> bool {
+        self.retired.contains(&id)
+            || self.chain.proposal_changes.contains_key(&id)
+            || self.chain.walk.as_ref().is_some_and(|w| w.seen.contains(&id))
+    }
+
     /// `by`'s open cards that `by` delivered itself, membership records
     /// included: what a receiver charges to `by`'s cap.
     pub(crate) fn open_cards_by(&self, by: &str) -> usize {
@@ -2601,8 +2609,8 @@ impl State {
             .chain(self.chain.pending_declines.iter().filter_map(|(id, parked)| {
                 parked
                     .iter()
-                    .find(|(m, _, _)| m == &me)
-                    .map(|(_, _, h)| (*id, h.clone()))
+                    .find(|d| d.member == me)
+                    .map(|d| (*id, d.hash.clone()))
             }))
             .collect();
         declined.sort_unstable();

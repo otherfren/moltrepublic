@@ -36,6 +36,24 @@ pub(crate) const PARKED_DECLINE_IDS_MAX: usize = 1024;
 /// so a shed voice would be gone for good — review 2026-08-09).
 pub(crate) const PARKED_DECLINES_PER_MEMBER_MAX: usize = 64;
 
+/// A full park gives up what waited here longer than this, by this seat's
+/// clock and never the voter's stamp. The voter serves its decline of an
+/// open card again.
+pub(crate) const PARKED_DECLINE_MAX_SECS: u64 = 7 * 86_400;
+
+/// A decline whose card is not known yet.
+#[derive(Debug, Clone)]
+pub(crate) struct ParkedDecline {
+    pub(crate) member: molt_core::MemberId,
+    pub(crate) ts: u64,
+    /// The wire seq (0 = this seat's own).
+    pub(crate) seq: u64,
+    /// The payload hash it names.
+    pub(crate) hash: String,
+    /// When this seat parked it.
+    pub(crate) since: u64,
+}
+
 /// How far beyond the highest known proposal id a decline may point and
 /// still park: a real decline references an id some proposer minted and
 /// gossiped, so anything far past `next_id` is garbage — and bounding it
@@ -1689,13 +1707,34 @@ impl State {
         if self.chain.pending_declines.contains_key(&id) {
             return false;
         }
-        let member_parked = self
-            .chain.pending_declines
-            .values()
-            .filter(|p| p.iter().any(|(m, _, _)| m == by))
-            .count();
-        self.chain.pending_declines.len() >= PARKED_DECLINE_IDS_MAX
-            || member_parked >= PARKED_DECLINES_PER_MEMBER_MAX
+        self.decline_park_full(by)
+    }
+
+    fn decline_still_waits(&self, id: u64, d: &ParkedDecline) -> bool {
+        !self.gets_no_card(id) && d.since.saturating_add(PARKED_DECLINE_MAX_SECS) >= self.presence_now()
+    }
+
+    fn decline_park_full(&self, by: &str) -> bool {
+        let ids = self.chain.pending_declines.iter();
+        let live = |id: u64, d: &ParkedDecline| self.decline_still_waits(id, d);
+        ids.clone().filter(|(id, p)| p.iter().any(|d| live(**id, d))).count() >= PARKED_DECLINE_IDS_MAX
+            || ids.filter(|(id, p)| p.iter().any(|d| d.member == by && live(**id, d))).count()
+                >= PARKED_DECLINES_PER_MEMBER_MAX
+    }
+
+    /// Drop what [`Self::decline_park_full`] does not count, once the raw
+    /// park is at a bound.
+    fn sweep_decline_park(&mut self, by: &str) {
+        let mine = self.chain.pending_declines.values().filter(|p| p.iter().any(|d| d.member == by)).count();
+        if self.chain.pending_declines.len() < PARKED_DECLINE_IDS_MAX && mine < PARKED_DECLINES_PER_MEMBER_MAX {
+            return;
+        }
+        let mut all = std::mem::take(&mut self.chain.pending_declines);
+        all.retain(|id, p| {
+            p.retain(|d| self.decline_still_waits(*id, d));
+            !p.is_empty()
+        });
+        self.chain.pending_declines = all;
     }
 
     /// Whether `by`'s stance on card `id` at `(ts, seq)` - its stamp and its
@@ -1708,7 +1747,9 @@ impl State {
         if by == self.member() {
             return true;
         }
-        let Some(p) = self.proposals.get_mut(&id) else { return true };
+        let Some(p) = self.proposals.get_mut(&id) else {
+            return self.early_stance(id, by).is_none_or(|mark| (ts, seq) > mark);
+        };
         // (stamp, wire seq): the seq orders two stances of one second; an
         // equal pair is the same frame again
         if p.stances.get(by).is_some_and(|mark| (ts, seq) <= *mark) {
@@ -1716,6 +1757,97 @@ impl State {
         }
         p.stances.insert(by.to_string(), (ts, seq));
         true
+    }
+
+    /// The newest stance of `by` on a card not known yet.
+    fn early_stance(&self, id: u64, by: &str) -> Option<(u64, u64)> {
+        let parked = self.chain.pending_declines.get(&id).and_then(|p| p.iter().find(|d| d.member == by));
+        let declined = parked.map(|d| (d.ts, d.seq));
+        declined.max(self.chain.early_approvals.get(&id).and_then(|m| m.get(by)).copied())
+    }
+
+    /// [`Self::newer_stance`] of an approval; on a card not known yet it is
+    /// kept, and replaces the member's parked decline.
+    pub(crate) fn newer_approval(&mut self, id: u64, by: &str, ts: u64, seq: u64) -> bool {
+        if !self.newer_stance(id, by, ts, seq) {
+            return false;
+        }
+        if self.proposals.contains_key(&id) {
+            return true;
+        }
+        if let Some(parked) = self.chain.pending_declines.get_mut(&id) {
+            parked.retain(|d| d.member != by);
+            if parked.is_empty() {
+                self.chain.pending_declines.remove(&id);
+            }
+        }
+        if by != self.member()
+            && self.plausible_wire_id(id)
+            && !self.gets_no_card(id)
+            && self.roster().iter().any(|m| m == by)
+            && self.early_approval_room(id, by)
+        {
+            self.chain.early_approvals.entry(id).or_default().insert(by.to_string(), (ts, seq));
+        }
+        true
+    }
+
+    /// Whether `by` stands as declining `id`, its card known or not.
+    pub(crate) fn stands_declined(&self, id: u64, by: &str) -> bool {
+        self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed && p.decliners.iter().any(|d| d == by))
+            || self.chain.pending_declines.get(&id).is_some_and(|p| p.iter().any(|d| d.member == by))
+    }
+
+    fn early_approval_room(&mut self, id: u64, by: &str) -> bool {
+        if self.chain.early_approvals.get(&id).is_some_and(|m| m.contains_key(by)) {
+            return true;
+        }
+        let kept = |st: &State| st.chain.early_approvals.values().filter(|m| m.contains_key(by)).count();
+        if kept(self) >= PARKED_DECLINES_PER_MEMBER_MAX {
+            let mut all = std::mem::take(&mut self.chain.early_approvals);
+            all.retain(|id, _| !self.gets_no_card(*id));
+            self.chain.early_approvals = all;
+        }
+        kept(self) < PARKED_DECLINES_PER_MEMBER_MAX
+    }
+
+    /// The stances on cards not known yet, for the snapshot.
+    pub(crate) fn parked_stances(&self) -> Vec<molt_core::ParkedStance> {
+        let declines = self.chain.pending_declines.iter().flat_map(|(id, p)| {
+            p.iter().map(|d| (*id, &d.member, d.ts, d.seq, d.since, Some(d.hash.clone())))
+        });
+        let approvals = self.chain.early_approvals.iter().flat_map(|(id, m)| {
+            m.iter().map(|(member, (ts, seq))| (*id, member, *ts, *seq, 0, None))
+        });
+        let mut all: Vec<_> = declines
+            .chain(approvals)
+            .map(|(id, member, ts, seq, since, declined)| {
+                molt_core::ParkedStance { id, member: member.clone(), ts, seq, since, declined }
+            })
+            .collect();
+        all.sort_by(|a, b| (a.id, &a.member).cmp(&(b.id, &b.member)));
+        all
+    }
+
+    /// The snapshot's twin of [`Self::parked_stances`].
+    pub(crate) fn restore_parked_stances(&mut self, stances: Vec<molt_core::ParkedStance>) {
+        for s in stances {
+            if self.proposals.contains_key(&s.id) {
+                continue;
+            }
+            match s.declined {
+                Some(hash) => {
+                    let _ = self.register_decline(s.id, &s.member, s.ts, s.seq, &hash);
+                    let parked = self.chain.pending_declines.get_mut(&s.id);
+                    if let Some(d) = parked.and_then(|p| p.iter_mut().find(|d| d.member == s.member)) {
+                        d.since = s.since;
+                    }
+                }
+                None => {
+                    let _ = self.newer_approval(s.id, &s.member, s.ts, s.seq);
+                }
+            }
+        }
     }
 
     pub(crate) fn register_decline(
@@ -1759,22 +1891,28 @@ impl State {
             // treat the id as taken, or a later local mint could collide
             // with the parked voice
             self.next_id = self.next_id.max(id.saturating_add(1));
-            let member_parked = self
-                .chain.pending_declines
-                .values()
-                .filter(|p| p.iter().any(|(m, _, _)| m == by))
-                .count();
-            if !self.chain.pending_declines.contains_key(&id)
-                && (self.chain.pending_declines.len() >= PARKED_DECLINE_IDS_MAX
-                    || member_parked >= PARKED_DECLINES_PER_MEMBER_MAX)
-            {
-                tracing::warn!(%id, %by, "decline park full - dropping");
+            if !self.chain.pending_declines.contains_key(&id) {
+                self.sweep_decline_park(by);
+                if self.decline_park_full(by) {
+                    tracing::warn!(%id, %by, "decline park full - dropping");
+                    return DeclineOutcome::Known;
+                }
+            }
+            if let Some(m) = self.chain.early_approvals.get_mut(&id) {
+                m.remove(by);
+                if m.is_empty() {
+                    self.chain.early_approvals.remove(&id);
+                }
+            }
+            let since = self.presence_now();
+            let parked = self.chain.pending_declines.entry(id).or_default();
+            // the same stance served again only moves its stamp
+            if let Some(d) = parked.iter_mut().find(|d| d.member == by && d.hash == hash) {
+                (d.ts, d.seq) = (ts, seq);
                 return DeclineOutcome::Known;
             }
-            let parked = self.chain.pending_declines.entry(id).or_default();
-            if !parked.iter().any(|(m, _, _)| m == by) {
-                parked.push((by.to_string(), ts, hash.to_string()));
-            }
+            parked.retain(|d| d.member != by);
+            parked.push(ParkedDecline { member: by.to_string(), ts, seq, hash: hash.to_string(), since });
             return DeclineOutcome::Parked;
         };
         // D1: a non-empty hash must match the record's payload — an empty
@@ -1831,11 +1969,14 @@ impl State {
     /// the park entry is consumed.
     pub(crate) fn register_parked_declines(&mut self, id: u64) -> ParkDrain {
         let mut drain = ParkDrain { voices: Vec::new(), rejected: false };
+        for (by, (ts, seq)) in self.chain.early_approvals.remove(&id).unwrap_or_default() {
+            let _ = self.newer_stance(id, &by, ts, seq);
+        }
         let Some(parked) = self.chain.pending_declines.remove(&id) else {
             return drain;
         };
-        for (by, ts, hash) in parked {
-            match self.register_decline(id, &by, ts, 0, &hash) {
+        for ParkedDecline { member: by, ts, seq, hash, .. } in parked {
+            match self.register_decline(id, &by, ts, seq, &hash) {
                 DeclineOutcome::Rejected => {
                     drain.voices.push(by);
                     drain.rejected = true;

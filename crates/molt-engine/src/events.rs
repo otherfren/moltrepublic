@@ -466,7 +466,7 @@ impl State {
                 }
                 // the live arm's stance mark, rebuilt from the kept stamp and seq
                 if env.by == *by {
-                    let _ = self.newer_stance(id.0, by, env.ts, env.prev_seq);
+                    let _ = self.newer_approval(id.0, by, env.ts, env.prev_seq);
                 }
                 // D2 replay twin of the live clears: the newest stance wins
                 // — an own log that recorded decline-then-approve must
@@ -810,6 +810,7 @@ impl State {
                 v.sort();
                 v
             },
+            parked_stances: self.parked_stances(),
             sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
             rekeyed_anchors: books.5.iter().cloned().collect(),
             rekeyed_before_join: self.recovery.rekeyed_before_join.clone().into_iter().collect(),
@@ -1002,6 +1003,7 @@ impl State {
         for (id, by, ts) in dump.parked_withdrawals.iter().take(crate::proposals::PARKED_DECLINE_IDS_MAX) {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
+        self.restore_parked_stances(dump.parked_stances);
         for (id, seat, consent) in &dump.restore_cards {
             self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));
         }
@@ -1195,6 +1197,7 @@ impl State {
         self.chain.split_noted.clear();
         self.delivery.last_group_ack = None;
         self.chain.pending_declines.clear();
+        self.chain.early_approvals.clear();
         self.chain.pending_withdrawals.clear();
         self.files.series.clear();
         self.files.pending.clear();
