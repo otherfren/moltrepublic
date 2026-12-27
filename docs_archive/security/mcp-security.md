@@ -125,8 +125,8 @@ never reads one back, and a read-only client never sees a secret at all.
 * The read set is the WIKI and the SHARED FILES, nothing else (product
   decision 2026-09-04): `wiki_list`, `wiki_get`, `wiki_search`, `wiki_links`,
   `wiki_neighbors`, `wiki_props`, `wiki_changes`, `wiki_health`,
-  `wiki_resolve`, `wiki_read`, `wiki_read_many`, `read_uploads`. The
-  agent options of `wiki_search` and the two section reads answer
+  `wiki_resolve`, `wiki_read`, `wiki_read_many`, `read_uploads`,
+  `resolve_upload`. The agent options of `wiki_search` and the two section reads answer
   `agent search is off: [wiki] agent_search` until the seat switches
   them on (`docs_archive/wiki/wiki_search.md` §5); the switch is the
   seat's, never the read key's. A tool is seat-scope unless that list names
@@ -302,6 +302,10 @@ allowed:
   back serves no autonomous action. `patch_settings` sets them blind
   (`set_node_posture` the first four); a wholesale `save_settings` (whose
   payload cannot carry them) keeps the stored values.
+* **An API key's secret and an invitation's code** are shown once
+  (`consulate_key_reveal`, `consulate_invite_reveal`), on the seat that
+  proposed them and after the vote; showing erases them there. Seat scope,
+  like every tool for bots and customers, and the MCP log keeps neither.
 * **The purse's daemon** (`[wallet]`) has one door, `patch_settings`: a
   wholesale save keeps it, a new URL starts unconfirmed, and naming
   `wallet_daemon_confirmed` for a non-onion daemon is its exposure
@@ -344,7 +348,7 @@ Consequences worth knowing before opening the port:
   Recorded at `dispatch_tool`, the one place every transport's call
   passes, AFTER redaction (`molt-mcp/src/call_log.rs`):
   - arguments are walked against the tool's own schema: a declared
-    field named by a rule reads `[redacted]` (the four stored secrets,
+    field named by a rule reads `[redacted]` (the five stored secrets,
     `secret_key`, `token`, `seed`, `phrase`, `passphrase`, `invite`,
     `secret`, `link` for every tool; `vault_seal` `text`); a field the
     schema does not declare keeps its name only; a free-form object the
