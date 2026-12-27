@@ -94,6 +94,40 @@ fn a_bot_is_set_up_by_one_vote() {
     assert_eq!(no(&t.ask("a", Caller::Seat, change(edit(&bot)))), Why::Void(VoidReason::BotEnded));
 }
 
+/// The door a bridge calls knows when it called, the other seats when it last
+/// brought something; a new bridge starts without a contact.
+#[test]
+fn a_bot_says_when_its_bridge_was_last_heard_of() {
+    use molt_core::consulate::desk::LastContact;
+    let (mut t, b) = Town::served();
+    let last = |t: &mut Town, name: &str| t.bots(name).bots.into_iter().find(|b| b.bot == BOT).expect("it").last_contact;
+    assert_eq!((last(&mut t, "a"), last(&mut t, "b")), (None, None));
+    b.events(t.st("a"), vec![b.event(1, 1, 1, "hello?")]).expect("told");
+    let brought = t.w.now;
+    t.live(100);
+    b.actions(t.st("a"));
+    let called = t.w.now;
+    t.live(5);
+    assert_eq!(last(&mut t, "a"), Some(LastContact { at: called, here: true }));
+    assert_eq!(last(&mut t, "b"), Some(LastContact { at: brought, here: false }), "a mere question reaches one door");
+    // nothing of it is on the disk
+    t.w.st("a").bots_door = Default::default();
+    assert_eq!(last(&mut t, "a"), Some(LastContact { at: brought, here: false }));
+    // a bridge's clock ahead of ours tells no time to come
+    let at_ms = (t.w.now + 300) * 1_000;
+    let c = Contact { bot: BOT.into(), customer: person(1), context: x("1"), at_ms, reachable: true, name: x(""), username: None, home: None };
+    b.contact(t.st("c"), c).expect("told");
+    let now = t.w.now;
+    assert_eq!(last(&mut t, "c"), Some(LastContact { at: now, here: true }));
+    t.live(5);
+    let now = t.w.now;
+    assert_eq!(last(&mut t, "b"), Some(LastContact { at: now, here: false }));
+
+    let other = Machine { key: t.another_key(), pk: derive_identity_key(&[2; 32], "machine").1 };
+    t.voted(change((BOT.into(), None, None, Some(other))));
+    assert_eq!((last(&mut t, "a"), last(&mut t, "b")), (None, None));
+}
+
 /// The code of an invitation is shown once, at the seat that proposed it,
 /// after the vote; it lets its customer in. One voted down is erased.
 #[test]

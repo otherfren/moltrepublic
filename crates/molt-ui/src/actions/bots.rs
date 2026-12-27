@@ -9,8 +9,9 @@ use molt_core::{Command, MoltError, Reply};
 use slint::{ComponentHandle, Model};
 
 use crate::app::Ctx;
-use crate::bots::{BotsUi, Code, Row, Views, OFFERED, PROVIDERS};
+use crate::bots::{BotsUi, Code, Row, Views, OFFERED, PROVIDERS, TEAMS};
 use crate::consulate::number;
+use crate::customers::fill;
 use crate::dialog::Sent;
 use crate::i18n::error_toast;
 use crate::models::{patch_nested, sync_rows, sync_strings};
@@ -26,6 +27,8 @@ const END: i32 = 6;
 const INVITE: i32 = 7;
 const INVITE_END: i32 = 8;
 const ADD: i32 = 9;
+const PEOPLE: i32 = 10;
+const IMPORT: i32 = 11;
 /// How long an invitation lets somebody in, if nobody says.
 const DAYS: &str = "7";
 /// Suggested for a bridge's key: a message with its files.
@@ -74,12 +77,14 @@ fn to_row(old: Option<&BotRow>, r: Row) -> BotRow {
         tone: r.tone,
         phase: r.phase,
         bridge: r.bridge.into(),
+        contact: r.contact.into(),
         files: r.files.into(),
         raise: r.raise.into(),
         lacks: r.lacks.into(),
         invites: patch_nested(old.map(|o| &o.invites), invites, PartialEq::eq),
         imports: patch_nested(old.map(|o| &o.imports), imports, PartialEq::eq),
         mail: r.mail,
+        team: r.team,
     }
 }
 
@@ -128,7 +133,7 @@ fn draft(g: &Bots<'_>) -> Vec<String> {
     let mut out = vec![g.get_form().to_string(), g.get_form_provider().to_string(), g.get_form_key().to_string(), g.get_form_second().to_string()];
     let fields = [
         g.get_form_name(), g.get_form_account(), g.get_form_pk(), g.get_form_days(), g.get_form_open(), g.get_form_bytes(), g.get_form_min(),
-        g.get_form_hour(), g.get_form_addresses(),
+        g.get_form_hour(), g.get_form_addresses(), g.get_form_tenant(), g.get_form_path(),
     ];
     out.extend(fields.iter().map(ToString::to_string));
     out
@@ -141,7 +146,7 @@ fn close_form(ui: &AppWindow) {
     });
     let g = ui.global::<Bots>();
     g.set_form(0);
-    for clear in [Bots::set_form_name, Bots::set_form_account, Bots::set_form_pk, Bots::set_form_addresses] {
+    for clear in [Bots::set_form_name, Bots::set_form_account, Bots::set_form_pk, Bots::set_form_addresses, Bots::set_form_tenant, Bots::set_form_path] {
         clear(&g, "".into());
     }
     render(ui);
@@ -167,6 +172,8 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
             INVITE => (l.bo_invite, l.bo_invite_body.into()),
             INVITE_END => (l.bo_invite_end, String::new()),
             ADD => (l.bo_add, l.bo_add_body.into()),
+            PEOPLE => (l.bo_people, l.bo_people_body.into()),
+            IMPORT => (l.bo_import, l.bo_import_body.into()),
             _ => return false,
         };
         if bot.is_none() && !matches!(form, CREATE | INVITE_END) {
@@ -174,6 +181,8 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, id: &str) {
         }
         g.set_form_title(if name.is_empty() { title.into() } else { format!("{title}: {name}").into() });
         g.set_form_about(body.into());
+        let old = bot.as_ref().filter(|_| form == PEOPLE).map(|b| b.too_old_for_lists.join(", ")).filter(|o| !o.is_empty());
+        g.set_form_warning(old.map(|o| fill(l.bo_too_old, &o)).unwrap_or_default().into());
         g.set_form_name(name.into());
         let (mut names, mut ids) = st.key_choice();
         if form == CREATE {
@@ -217,7 +226,10 @@ pub(crate) fn form_command(g: &Bots<'_>) -> Result<Command, ()> {
     Ok(match g.get_form() {
         CREATE => {
             let provider = usize::try_from(g.get_form_provider()).ok().and_then(|i| PROVIDERS.get(i)).ok_or(())?.0;
-            let (account, name) = (g.get_form_account().trim().to_string(), g.get_form_name().to_string());
+            let (mut account, name) = (g.get_form_account().trim().to_string(), g.get_form_name().to_string());
+            if provider == TEAMS {
+                account = format!("{}/{account}", g.get_form_tenant().trim()).to_ascii_lowercase();
+            }
             Command::ConsulateBotCreate { provider: provider.into(), account, name, machine }
         }
         RENAME => edit(Some(g.get_form_name().to_string()), None, None),
@@ -239,8 +251,11 @@ pub(crate) fn form_command(g: &Bots<'_>) -> Result<Command, ()> {
         ADD => {
             let text = g.get_form_addresses();
             let addresses = text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')).filter(|a| !a.is_empty());
-            Command::ConsulateCustomersAdd { bot, addresses: addresses.map(Into::into).collect() }
+            Command::ConsulateCustomersAdd { bot, addresses: addresses.map(Into::into).collect(), people: Vec::new() }
         }
+        // the engine names a wrong line by its number: none is left out here
+        PEOPLE => Command::ConsulateCustomersAdd { bot, addresses: Vec::new(), people: g.get_form_addresses().lines().map(Into::into).collect() },
+        IMPORT => Command::ConsulateCustomersImport { bot, path: g.get_form_path().trim().to_string() },
         _ => return Err(()),
     })
 }
@@ -415,6 +430,20 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 if let Some(ui) = weak.upgrade() {
                     settled(&ui, &out, res);
                     ui.global::<Bots>().invoke_refresh();
+                }
+            });
+        });
+    });
+    let cx = ctx.clone();
+    g.on_pick_list(move || {
+        let weak = cx.weak.clone();
+        let Some(seq) = weak.upgrade().map(|ui| ui.get_pick_seq()) else { return };
+        cx.rt.spawn(async move {
+            let Some(file) = rfd::AsyncFileDialog::new().add_filter("JSON", &["json"]).pick_file().await else { return };
+            let path = file.path().display().to_string();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(g) = crate::app::picked_for(&weak, seq).as_ref().map(|ui| ui.global::<Bots>()).filter(|g| g.get_form() == IMPORT) {
+                    g.set_form_path(path.into());
                 }
             });
         });

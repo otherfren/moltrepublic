@@ -111,5 +111,58 @@ fn a_list_of_addresses_is_an_export() {
     assert!(typed(&[]).is_err());
     let many: Vec<String> = (0..65).map(|n| format!("a{n}@b.org")).collect();
     assert!(typed(&many.iter().map(String::as_str).collect::<Vec<_>>()).is_err(), "one part at most");
-    assert_eq!(redone(|l| l.provider = "teams".into()).expect_err("another"), "provider: unknown");
+    assert!(redone(|l| l.provider = "teams".into()).is_err(), "another messenger's ids");
+}
+
+const TENANT: &str = "0a0a0a0a-0000-4000-8000-000000000001";
+const ANN: &str = "0c0c0c0c-0000-4000-8000-00000000000a";
+const BEA: &str = "0c0c0c0c-0000-4000-8000-00000000000b";
+
+fn people(lines: &[&str]) -> Result<Export, String> {
+    let lines: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+    Export::of_people(&format!("{TENANT}/0b0b0b0b-0000-4000-8000-000000000002"), &lines, &[7; 32], 1_798_200_000)
+}
+
+/// Colleagues a member typed: the id, then the name, as a table gives them.
+#[test]
+fn a_list_of_people_is_an_export() {
+    let list = people(&[&format!("{BEA},\"Bea Example\""), "", &format!(" {} \tAnn, Example ", ANN.to_uppercase())]).expect("a list");
+    let who: Vec<_> = list.customers.iter().map(|c| (c.context.0.clone(), c.name.0.as_str())).collect();
+    assert_eq!(who, [(format!("{TENANT}/{ANN}"), "Ann, Example"), (format!("{TENANT}/{BEA}"), "Bea Example")]);
+    assert_eq!((list.provider.as_str(), list.customers.iter().all(|c| c.state == ImportState::Active)), ("teams", true));
+    assert_eq!(Export::read(&serde_json::to_vec(&list).expect("json")), Ok(list));
+    assert_eq!(people(&[&format!("{TENANT}/{ANN} Ann")]).expect("the long form").customers[0].context.0, format!("{TENANT}/{ANN}"));
+}
+
+/// One wrong line refuses the whole list and is named.
+#[test]
+fn a_wrong_line_is_named() {
+    let ann = format!("{ANN} Ann");
+    let other = "0d0d0d0d-0000-4000-8000-000000000003";
+    for (line, why) in [
+        (format!("{other}/{BEA} Bea"), "of another organisation than the bot"),
+        ("Bea Example".to_string(), "begins with no user object id"),
+        (BEA.to_string(), "no name"),
+        (format!("{BEA} B\u{7}a"), "no plain name"),
+        (format!("{BEA} {}", "é".repeat(513)), "no plain name"),
+        (format!("{ANN} Another"), "the same person twice"),
+    ] {
+        assert_eq!(people(&[&ann, "", &line]).expect_err(&line), format!("line 3: {why}"));
+    }
+    assert_eq!(people(&["", " "]).expect_err("nobody"), "people: 1 to 1024");
+    let many = |n: u32| (0..n).map(|i| format!("0c0c0c0c-0000-4000-8000-{i:012x} P{i}")).collect::<Vec<_>>();
+    let of = |n| people(&many(n).iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(of(1_024).is_ok());
+    assert_eq!(of(1_025).expect_err("one more"), "people: 1 to 1024");
+    // whoever made the file
+    let mut list = people(&[&ann]).expect("a list");
+    list.customers[0].context.0 = format!("{other}/{ANN}");
+    list.digest = list.computed_digest();
+    assert_eq!(list.check().expect_err("another"), "customer 1: of another organisation than the bot");
+}
+
+/// Teams ids go into the digest as every other does.
+#[test]
+fn the_digest_of_a_teams_list_is_pinned() {
+    assert_eq!(people(&[&format!("{ANN} Ann")]).expect("a list").digest, "e760405c03b6661258be4ffc554a7d65aa8a534549ff5e973aebf9966f1ba77a");
 }

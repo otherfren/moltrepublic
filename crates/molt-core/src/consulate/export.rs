@@ -10,7 +10,7 @@
 //! customer = L(context) L(state) L(reachable) L(name) L(username or "")
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -68,6 +68,41 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ExtText>, D::Error>
     Option::deserialize(d)
 }
 
+const OTHER_TENANT: &str = "of another organisation than the bot";
+
+fn same_tenant(account: &str, context: &str) -> bool {
+    account.split_once('/').zip(context.split_once('/')).is_some_and(|((a, _), (b, _))| a == b)
+}
+
+/// Whom a line of a list for the `teams` bot of `account` names: the user object
+/// id, with or without `<tenant id>/` before it, then the name, a blank, comma or
+/// semicolon between them. The chat id and the name.
+///
+/// # Errors
+/// What is wrong with it.
+pub fn person_of(account: &str, line: &str) -> Result<(String, String), &'static str> {
+    let between = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"');
+    let line = line.trim_matches(between);
+    let (id, name) = line.split_once(between).unwrap_or((line, ""));
+    let id = id.to_ascii_lowercase();
+    let tenant = account.split('/').next().unwrap_or_default();
+    let context = if id.contains('/') { id } else { format!("{tenant}/{id}") };
+    if check_context("teams", &context).is_err() {
+        return Err("begins with no user object id");
+    }
+    if !same_tenant(account, &context) {
+        return Err(OTHER_TENANT);
+    }
+    let name = name.trim_matches(between);
+    if name.is_empty() {
+        return Err("no name");
+    }
+    if name.len() > NAME_MAX || name.chars().any(char::is_control) {
+        return Err("no plain name");
+    }
+    Ok((context, name.to_string()))
+}
+
 impl Export {
     /// The list of mail contacts a member typed for the bot's own address
     /// `account`: small letters, by their bytes, each once.
@@ -89,14 +124,38 @@ impl Export {
             }
             all.insert(a);
         }
-        let one = |a| Exported { context: ExtText(a), state: ImportState::Active, reachable: true, name: ExtText(String::new()), username: None };
+        Self::typed("email", account, all.into_iter().map(|a| (a, String::new())), salt, made_at)
+    }
+
+    /// The list of people a member typed for the `teams` bot of `account`, one
+    /// line each: [`person_of`]. A blank line counts, and says nothing.
+    ///
+    /// # Errors
+    /// The first fault, one line; it names the line, not the person.
+    pub fn of_people(account: &str, lines: &[String], salt: &[u8; 32], made_at: u64) -> Result<Self, String> {
+        let mut all = BTreeMap::new();
+        for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+            let fault = |what: &str| format!("line {}: {what}", i + 1);
+            let (context, name) = person_of(account, line).map_err(fault)?;
+            if all.insert(context, name).is_some() {
+                return Err(fault("the same person twice"));
+            }
+        }
+        if !(1..=CUSTOMERS_MAX).contains(&all.len()) {
+            return Err(format!("people: 1 to {CUSTOMERS_MAX}"));
+        }
+        Self::typed("teams", account, all.into_iter(), salt, made_at)
+    }
+
+    fn typed(provider: &str, account: &str, who: impl Iterator<Item = (String, String)>, salt: &[u8; 32], made_at: u64) -> Result<Self, String> {
+        let one = |(context, name)| Exported { context: ExtText(context), state: ImportState::Active, reachable: true, name: ExtText(name), username: None };
         let mut list = Self {
             format: FORMAT.to_string(),
             salt: hex::encode(salt),
-            provider: "email".to_string(),
+            provider: provider.to_string(),
             account: account.to_string(),
             made_at,
-            customers: all.into_iter().map(one).collect(),
+            customers: who.map(one).collect(),
             digest: String::new(),
         };
         list.digest = list.computed_digest();
@@ -123,7 +182,7 @@ impl Export {
             return Err("format: unknown".to_string());
         }
         hex_field("salt", &self.salt, 64)?;
-        if !matches!(self.provider.as_str(), "telegram" | "email") {
+        if !matches!(self.provider.as_str(), "telegram" | "email" | "teams") {
             return Err("provider: unknown".to_string());
         }
         check_account(&self.provider, &self.account)?;
@@ -134,6 +193,9 @@ impl Export {
             let fault = |what: &str| Err(format!("customer {}: {what}", i + 1));
             if check_context(&self.provider, &c.context.0).is_err() {
                 return fault("context");
+            }
+            if self.provider == "teams" && !same_tenant(&self.account, &c.context.0) {
+                return fault(OTHER_TENANT);
             }
             if i > 0 && self.customers[i - 1].context.0.as_bytes() >= c.context.0.as_bytes() {
                 return fault("order");

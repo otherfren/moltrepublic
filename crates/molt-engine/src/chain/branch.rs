@@ -64,6 +64,7 @@ pub(crate) fn stopped_when_abandoned(cmd: &molt_core::Command) -> bool {
             | Command::ConsulateBotEdit { .. }
             | Command::ConsulateInviteCreate { .. }
             | Command::ConsulateCustomersAdd { .. }
+            | Command::ConsulateCustomersImport { .. }
             | Command::ConsulateInviteEnd { .. }
             | Command::ConsulateCustomerSet { .. }
             | Command::ConsulateHold { .. }

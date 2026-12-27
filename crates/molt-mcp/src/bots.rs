@@ -62,7 +62,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_bots",
             command: "consulate_bots",
             scope: Scope::Seat,
-            description: "The messenger bots of the DAO (state, the bridge that runs each, whether this seat holds the context secret) and the open invitations. `imports`: the lists of customers, put to the vote (`voting`, with its `card`), being taken in (`open`) or at a dead end (`stuck`: propose the addresses that are not `known` anew); of an email bot with every address, as the members typed it: read them before you vote on an `import_set`. `state` names an address that comes in `blocked`; `blocked` and `known` count them, for another messenger too, whose chat ids nobody is shown. `rests`: nothing is taken in or begun now. `to_reveal`: this seat can show the code once (consulate_invite_reveal). Never a secret.",
+            description: "The messenger bots of the DAO (state, the bridge that runs each, whether this seat holds the context secret) and the open invitations. `last_contact`: when the bridge was last heard of (unix seconds); `here`: it called this seat; else only the last thing it brought to any seat is known, and it may be up although that is old. `imports`: the lists of customers, put to the vote (`voting`, with its `card`), being taken in (`open`) or at a dead end (`stuck`: propose who is not `known` anew), with everybody on them: read them before you vote on an `import_set`. `addresses`: of an email bot. `people`: of any other, by the name the list gives, which is no proof; of a teams bot with the user object `id`, which is what counts. `withheld`: names customers gave themselves are kept from you while the check is on. `state` names who comes in `blocked`; `blocked` and `known` count them. `too_old_for_lists`: seats whose build cannot read a list for this bot, so they do not vote on one. `rests`: nothing is taken in or begun now. `to_reveal`: this seat can show the code once (consulate_invite_reveal). Never a secret.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ConsulateBots),
         },
@@ -70,7 +70,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_bot_create",
             command: "consulate_bot_create",
             scope: Scope::Seat,
-            description: "Propose a messenger bot. Provider and account never change afterwards. A bridge that runs it needs an API key of its own (consulate_key_create; its `bytes` limits a message with its files, 64 KiB if nothing is said, 5000000 leaves room for files) without open requests, and names its machine key; both can follow later (consulate_bot_edit). Every other machine later needs a new API key. `waiting for the other members' data` for a minute or so after the vote that turned the bots on: the seats compare first, nothing is wrong.",
+            description: "Propose a messenger bot. Provider and account never change afterwards. Your release of MoltBridge must have that messenger. A bridge that runs it needs an API key of its own (consulate_key_create; its `bytes` limits a message with its files, 64 KiB if nothing is said, 5000000 leaves room for files) without open requests, and names its machine key; both can follow later (consulate_bot_edit). Every other machine later needs a new API key. `waiting for the other members' data` for a minute or so after the vote that turned the bots on: the seats compare first, nothing is wrong.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -136,19 +136,38 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_customers_add",
             command: "consulate_customers_add",
             scope: Scope::Seat,
-            description: "Propose mail contacts of an `email` bot. One vote on the whole list: once it passed, the seats let them in by themselves. Nobody checks that an address is right or that its owner wants mail, and a typing mistake goes to a stranger: name only people who asked for it, and put nothing private into the first mail. The voters read every address in `imports` of consulate_bots. An address the DAO had before is refused, ended ones too; after an objection use `blocked`, not `ended`.",
+            description: "Propose customers of a bot by one vote on the whole list: mail contacts of an `email` bot (`addresses`), or colleagues for a `teams` bot (`people`) who then need no invitation. Once it passed, the seats let them in by themselves. The voters read everybody in `imports` of consulate_bots. Nobody checks a name or an address: list only people you know to be right. A typing mistake in an address goes to a stranger, so put nothing private into the first mail. Colleagues must be of the bot's own organisation and must write first: the bot can only answer. Refused: somebody the DAO had before, ended ones too (after an objection use `blocked`, not `ended`), and more than 1024 customers in the DAO. `too_old_for_lists` in consulate_bots: seats that cannot read a list of people and do not vote on it.",
             schema: || json!({
                 "type": "object",
                 "properties": {
                     "bot": { "type": "string", "description": BOT },
-                    "addresses": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 64, "description": "the full addresses; a domain in another script as xn--.." }
+                    "addresses": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 64, "description": "the full addresses; a domain in another script as xn--.." },
+                    "people": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 1024, "description": "one each: `<user object id> <name>`, or `<tenant id>/<user object id> <name>`; a fault names the place, from 1" }
                 },
-                "required": ["bot", "addresses"]
+                "required": ["bot"]
             }),
-            build: |args| Ok(Command::ConsulateCustomersAdd {
-                bot: str_arg(args, "bot")?,
-                addresses: opt(args, "addresses", from_value)?.ok_or("`addresses` is required")?,
+            build: |args| {
+                let (addresses, people) = (opt(args, "addresses", from_value)?, opt(args, "people", from_value)?);
+                if addresses.is_none() == people.is_none() {
+                    return Err("one of `addresses` and `people` is required".into());
+                }
+                Ok(Command::ConsulateCustomersAdd { bot: str_arg(args, "bot")?, addresses: addresses.unwrap_or_default(), people: people.unwrap_or_default() })
+            },
+        },
+        ToolDef {
+            name: "consulate_customers_import",
+            command: "consulate_customers_import",
+            scope: Scope::Seat,
+            description: "Propose the customers a bridge exported (`molt-bridge export`) for a bot of the same messenger and account, by one vote on the whole list: a bot that ran with an API key moves to one run by a machine. Blocked customers come in blocked. The voters see them in `imports` of consulate_bots.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": BOT },
+                    "path": { "type": "string", "description": "the file on this node's machine: an absolute path, or a bare name in the download directory" }
+                },
+                "required": ["bot", "path"]
             }),
+            build: |args| Ok(Command::ConsulateCustomersImport { bot: str_arg(args, "bot")?, path: str_arg(args, "path")? }),
         },
         ToolDef {
             name: "consulate_invite_reveal",
@@ -374,10 +393,17 @@ mod tests {
         }
         let log = shown("consulate_bot_edit", json!({ "bot": "n1", "machine": mark }), json!({ "error": format!("not {mark}") }).to_string());
         assert!(!log.contains(mark), "{log}");
-        let log = shown("consulate_customers_add", json!({ "bot": "b1", "addresses": [mark] }), json!({ "error": "no" }).to_string());
-        assert!(log.contains("b1") && !log.contains(mark), "{log}");
+        for (tool, field, value) in [
+            ("consulate_customers_add", "addresses", json!([mark])),
+            ("consulate_customers_add", "people", json!([mark])),
+            ("consulate_customers_import", "path", json!(mark)),
+        ] {
+            let log = shown(tool, json!({ "bot": "b1", field: value }), json!({ "error": "no" }).to_string());
+            assert!(log.contains("b1") && !log.contains(mark), "{log}");
+        }
         for (tool, body) in [
             ("consulate_bots", json!({ "reply": "consulate_bots", "bots": [], "imports": [{ "import": "i1", "addresses": [{ "address": mark, "known": false }] }] })),
+            ("consulate_bots", json!({ "reply": "consulate_bots", "bots": [], "imports": [{ "import": "i1", "people": [{ "customer": "c", "name": mark, "username": mark, "id": mark }] }] })),
             ("consulate_customers", json!({ "reply": "consulate_customers", "rows": [{ "customer": "i1", "address": mark }] })),
             ("consulate_customer", json!({ "reply": "consulate_customer", "customer": "i1", "address": mark })),
         ] {

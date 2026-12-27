@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::bots::{BotSet, BotState, CustomerSet, CustomerState};
 use molt_core::consulate::bridge::{context_id, Contact, Event, Redemption};
+use molt_core::consulate::desk::LastContact;
 use molt_core::consulate::door::{
     AdmissionState, BotRow, BridgeBots, BridgeRefusal, ContactResult, CustomerRow, EventResult, InviteRow, AHEAD_MS, CHECKS_PER_MIN, EVENTS_MAX, PAGE_MAX,
 };
@@ -37,6 +38,11 @@ pub(crate) struct Door {
     pub(super) took: BTreeSet<Hash>,
     /// The open imports by their ids.
     pub(super) imports: BTreeMap<String, super::lists::Seen>,
+    /// When each bridge called here last, by its API key.
+    called: BTreeMap<String, u64>,
+    /// This seat reads lists as v0.2.2 does.
+    #[cfg(test)]
+    pub(crate) v022: bool,
 }
 
 /// A message that waits for the members.
@@ -68,8 +74,42 @@ impl State {
         if bots.is_empty() {
             return Err(BridgeRefusal::NoBridge);
         }
+        self.bridge_called(key);
         self.bridge_ready()?;
         Ok(bots)
+    }
+
+    pub(super) fn bridge_called(&mut self, key: &str) {
+        self.bots_door.called.insert(key.to_string(), self.presence_now());
+    }
+
+    /// The time of the newest thing each machine signed, by its key.
+    pub(super) fn bots_brought(o: &Open<Bots>) -> BTreeMap<String, u64> {
+        let mut last: BTreeMap<String, u64> = BTreeMap::new();
+        for (_, e) in o.shelf.roots() {
+            let recs: Vec<&BotRecord> = e.records().map(|h| &h.rec).collect();
+            // an event's own time is the messenger's
+            let came = intakes(&recs).map(|i| i.at.min(e.life.since)).max();
+            for r in recs {
+                let (pk, at) = match r {
+                    BotRecord::Contact(c) => (&c.pk, Some(c.said.at_ms / 1_000)),
+                    BotRecord::Report(r) => (&r.pk, Some(r.said.at)),
+                    BotRecord::Event(x) => (&x.event.pk, came),
+                    _ => continue,
+                };
+                let last = last.entry(pk.clone()).or_default();
+                *last = (*last).max(at.unwrap_or(0));
+            }
+        }
+        last
+    }
+
+    /// When the present bridge of `b` was last heard of.
+    pub(super) fn bots_last_contact(&self, b: &BotSet, brought: &BTreeMap<String, u64>, now: u64) -> Option<LastContact> {
+        let m = b.machine.as_ref()?;
+        let here = self.bots_door.called.get(&m.key).map(|at| LastContact { at: *at, here: true });
+        let there = brought.get(&m.pk).filter(|at| **at > 0).map(|at| LastContact { at: (*at).min(now), here: false });
+        [there, here].into_iter().flatten().max_by_key(|c| c.at)
     }
 
     pub(super) fn bridge_ready(&mut self) -> Told<()> {

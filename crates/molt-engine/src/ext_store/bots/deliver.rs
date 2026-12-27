@@ -367,6 +367,9 @@ impl State {
     fn bridge_reported(&mut self, key: &str, m: ByMachine<Report>) -> Told<ReportResult> {
         let group = &self.chain.consulate.group;
         let runs = molt_core::consulate::bots::bots_of_key(group, key).iter().any(|b| b.bot == m.said.bot);
+        if runs {
+            self.bridge_called(key);
+        }
         self.bridge_ready()?;
         // the same for a bot nobody knows
         m.said.check().map_err(|why| BridgeRefusal::Malformed { why })?;

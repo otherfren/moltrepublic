@@ -608,8 +608,9 @@ fn every_button_that_acts_on_an_id_names_its_target() {
 /// nothing that could change under the focus.
 #[test]
 fn every_button_of_the_two_panes_names_its_target() {
-    const FREE: [&str; 27] = [
+    const FREE: [&str; 28] = [
         "Bots.new-key()",
+        "Bots.pick-list()",
         "Bots.open-form(1, \"\")",
         "Customers.go()",
         "Customers.select(\"\")",

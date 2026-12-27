@@ -4,22 +4,45 @@
 //! (`docs_archive/consulate/bots_and_customers.md`): each opens an ordinary card, but for the
 //! hold, which one member may do at once.
 
+use std::io::Read;
+
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerLimits, CustomerSet, CustomerState, InviteEnd, InviteSet, Machine};
 use molt_core::consulate::bridge::{code_hash, context_commitment};
 use molt_core::consulate::desk::{Answers, INVITE_DEFAULT_SECS, INVITE_MAX_SECS, REPLY_DEFAULT_SECS};
 use molt_core::consulate::door::REPLY_WAIT_MAX;
-use molt_core::consulate::export::Export;
+use molt_core::consulate::export::{person_of, Export};
 use molt_core::consulate::{ConsulateOp, ConsulateRefusal, KeyText, VoidReason};
 use molt_core::ext_store::ExtFile;
-use molt_core::{MoltError, Reply};
+use molt_core::{Command, MoltError, Reply};
 use zeroize::Zeroizing;
 
+use super::files::{Beside, Slot};
 use super::{next, refused};
+use crate::ext_store::member_files::plain_file;
+use crate::Envelope;
+
+/// The largest file of a list: what fits in a list's records.
+const LIST_BYTES_MAX: u64 = 2 * 1024 * 1024;
 
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, MoltError> {
     let mut b = Zeroizing::new([0u8; N]);
     getrandom::getrandom(b.as_mut_slice()).map_err(|e| MoltError::Engine(format!("os rng: {e}")))?;
     Ok(b)
+}
+
+/// The list in the file at `path`.
+fn read_list(path: &std::path::Path) -> Result<Export, MoltError> {
+    let (from, size) = plain_file(path)?;
+    if size > LIST_BYTES_MAX {
+        return Err(malformed(format!("list: at most {LIST_BYTES_MAX} bytes")));
+    }
+    let mut json = Vec::new();
+    from.take(LIST_BYTES_MAX).read_to_end(&mut json).map_err(|e| malformed(format!("list: not readable: {e}")))?;
+    Export::read(&json).map_err(|why| malformed(format!("list: {why}")))
+}
+
+fn malformed(why: String) -> MoltError {
+    refused(ConsulateRefusal::Malformed(why))
 }
 
 fn void(why: VoidReason) -> MoltError {
@@ -119,14 +142,65 @@ impl crate::State {
     }
 
     /// [`molt_core::Command::ConsulateCustomersAdd`].
-    pub(crate) fn cmd_consulate_customers_add(&mut self, bot: &str, addresses: &[String]) -> Result<Reply, MoltError> {
+    pub(crate) fn cmd_consulate_customers_add(&mut self, bot: &str, addresses: &[String], people: &[String]) -> Result<Reply, MoltError> {
         let bot = self.bot(bot)?;
-        let malformed = |why: String| refused(ConsulateRefusal::Malformed(why));
-        if bot.provider != "email" {
+        if !addresses.is_empty() && bot.provider != "email" {
             return Err(malformed("addresses: only for an email bot".to_string()));
         }
-        let list = Export::of_addresses(&bot.account, addresses, &*random::<32>()?, self.presence_now()).map_err(malformed)?;
-        self.bots_add_contacts(&bot, hex::encode(random::<8>()?.as_slice()), &list)
+        if !people.is_empty() && bot.provider != "teams" {
+            return Err(malformed("people: only for a teams bot".to_string()));
+        }
+        let (salt, now) = (random::<32>()?, self.presence_now());
+        let list = match bot.provider.as_str() {
+            "email" => Export::of_addresses(&bot.account, addresses, &salt, now),
+            "teams" => Export::of_people(&bot.account, people, &salt, now),
+            _ => Err("this messenger takes no typed list".to_string()),
+        };
+        let list = list.map_err(malformed)?;
+        if bot.provider == "teams" {
+            let contexts: Vec<_> = people.iter().map(|l| person_of(&bot.account, l).ok().map(|p| p.0)).collect();
+            let known: Vec<String> = self.bots_known(&bot, &contexts)?.iter().map(|n| (n + 1).to_string()).collect();
+            if !known.is_empty() {
+                return Err(malformed(format!("known already, leave out line {}", known.join(", "))));
+            }
+        }
+        self.bots_put_up_list(&bot, hex::encode(random::<8>()?.as_slice()), &list)
+    }
+
+    /// [`molt_core::Command::ConsulateCustomersImport`]. The file is read off the
+    /// actor; the command then comes again with what it says beside it.
+    pub(crate) fn cmd_consulate_customers_import(&mut self, bot: &str, path: &str) -> Result<Reply, MoltError> {
+        let to = self.bot(bot)?;
+        if let Some(Beside::List(list)) = self.beside.take().and_then(|s| s.take()) {
+            if (&list.provider, &list.account) != (&to.provider, &to.account) {
+                // no value of the file: the call log keeps a refusal
+                return Err(malformed("list: made for another bot".to_string()));
+            }
+            return self.bots_put_up_list(&to, hex::encode(random::<8>()?.as_slice()), &list);
+        }
+        if to.provider == "teams" {
+            return Err(malformed("a teams bot's people are typed, not imported".to_string()));
+        }
+        self.desk()?;
+        let from = molt_storage::expand_tilde(&self.host_path(path)?);
+        let engine = self.cmd_tx.upgrade().ok_or_else(|| MoltError::Engine("the engine is shutting down".to_string()))?;
+        let reply = self.deferred_reply.take().ok_or_else(|| MoltError::Engine("no reply channel".to_string()))?;
+        let again = Command::ConsulateCustomersImport { bot: to.bot, path: path.to_string() };
+        let (workspace, caller, by) = (self.session.active_workspace.clone(), self.caller, self.by.clone());
+        tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || read_list(&from)).await;
+            match read.unwrap_or_else(|e| Err(MoltError::Engine(format!("list: {e}")))) {
+                Ok(list) => {
+                    let slot = Slot::default();
+                    slot.put(Beside::List(Box::new(list)));
+                    let env = Envelope { beside: Some(slot), caller, by, ..Envelope::internal_in(workspace, again, reply) };
+                    // a closed engine drops the reply with it
+                    let _ = engine.send(env).await;
+                }
+                Err(e) => drop(reply.send(Err(e))),
+            }
+        });
+        Ok(Reply::Ack)
     }
 
     /// [`molt_core::Command::ConsulateInviteEnd`].
@@ -184,6 +258,9 @@ impl crate::State {
             return Err(refused(ConsulateRefusal::Malformed(format!("valid_secs: 1 to {REPLY_WAIT_MAX}"))));
         }
         if closes.is_empty() {
+            if !self.bots_reaches(customer) {
+                return Err(malformed("they have not written yet".to_string()));
+            }
             if let Some(why) = self.bots_said_before(customer, text.as_deref(), &files) {
                 return Err(refused(why));
             }

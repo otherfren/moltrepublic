@@ -3,7 +3,7 @@
 
 use molt_core::consulate::bots::{BotState, CustomerLimits, Machine};
 use molt_core::consulate::bots::ImportState;
-use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView, InviteView};
+use molt_core::consulate::desk::{ImportAddress, ImportPerson, ImportStep, ImportView, InviteView, LastContact};
 use molt_core::consulate::KeysView;
 
 use super::customers::{bots, BOT};
@@ -62,9 +62,35 @@ fn a_bot_says_what_it_can_take() {
     assert!(st.failed && st.rows().len() == 2, "what was read stays");
 }
 
+/// When the bridge was last heard of: at this seat's door, or by the records
+/// it made.
+#[test]
+fn a_bot_says_when_its_bridge_called() {
+    let mut v = views();
+    let b = v.bots.as_mut().expect("bots");
+    b.bots[1].machine = b.bots[0].machine.clone();
+    let at = 1_798_200_000;
+    b.bots[0].last_contact = Some(LastContact { at, here: true });
+    b.bots[1].last_contact = Some(LastContact { at, here: false });
+    let mut st = BotsUi { asked: 1, ..BotsUi::default() };
+    st.land(1, v);
+    let when = crate::labels::stamp_label(at);
+    let said: Vec<String> = st.rows().into_iter().map(|r| r.contact).collect();
+    assert_eq!(said, [format!("Last contact: {when}"), format!("Last data from the bridge: {when}")]);
+    for b in st.bots.iter_mut().flat_map(|v| &mut v.bots) {
+        b.last_contact = None;
+    }
+    assert_eq!(st.rows()[0].contact, "No contact yet");
+    if let Some(v) = st.bots.as_mut() {
+        v.bots[0].machine = None;
+        v.bots[1].state = BotState::Ended;
+    }
+    assert!(st.rows().iter().all(|r| r.contact.is_empty()), "nobody to hear of");
+}
+
 pub(super) fn list(step: ImportStep, held: bool, of: &[(&str, bool)]) -> ImportView {
     let addresses = of.iter().filter(|_| held).map(|(a, known)| ImportAddress { address: (*a).into(), known: *known, state: None }).collect();
-    ImportView { import: "0e".repeat(8), bot: BOT.into(), count: 2, step, card: (step == ImportStep::Voting).then_some(7), held, blocked: 0, known: 0, addresses }
+    ImportView { import: "0e".repeat(8), bot: BOT.into(), count: 2, step, card: (step == ImportStep::Voting).then_some(7), held, blocked: 0, known: 0, addresses, people: vec![], withheld: false }
 }
 
 /// Members vote on every address, so none is left out.
@@ -108,6 +134,29 @@ fn a_list_shows_who_comes_in_blocked() {
         ("come in blocked: 30\nknown already: 2", true),
         ("", false),
     ]);
+}
+
+/// Of people the voters see the name and, beside it, the id that counts.
+#[test]
+fn a_list_of_people_shows_name_and_id() {
+    let id = "0c0c0c0c-0000-4000-8000-00000000000a";
+    let ann = ImportPerson { customer: "0d".repeat(8), id: Some(id.into()), name: "Ann\nExample".into(), username: None, known: false, state: None };
+    let zoe = ImportPerson { id: None, name: "Zoe".into(), username: Some("zoe_example".into()), state: Some(ImportState::Blocked), ..ann.clone() };
+    let mut v = views();
+    let b = v.bots.as_mut().expect("bots");
+    b.bots[0].provider = "teams".into();
+    let of = |people| ImportView { people, ..list(ImportStep::Voting, true, &[]) };
+    b.imports = vec![of(vec![ann]), of(vec![zoe])];
+    let mut st = BotsUi { asked: 1, ..BotsUi::default() };
+    st.land(1, v);
+    let row = st.rows().remove(0);
+    let got: Vec<_> = row.imports.iter().map(|i| (i.addresses.as_str(), i.warns)).collect();
+    let nameless = crate::consulate::short(&"0d".repeat(8));
+    assert_eq!(got, [
+        (format!("The names are the list's own, no proof\n{id} · Ann Example").as_str(), false),
+        (format!("The names are the list's own, no proof\n{nameless} · Zoe · @zoe_example (comes in blocked)").as_str(), true),
+    ]);
+    assert!(row.team && !row.mail && !st.rows()[1].team);
 }
 
 /// Whatever an agent can do with bots and customers the window can, and it

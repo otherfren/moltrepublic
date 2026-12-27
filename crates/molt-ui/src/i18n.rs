@@ -2666,7 +2666,7 @@ lexicon! {
     bo_t_customer: "Change customer {}", "Kunden {} ändern";
     bo_t_block: "Block customer {}", "Kunden {} sperren";
     bo_t_leave: "End customer {}", "Kunden {} beenden";
-    bo_t_import: "Take over {} customers", "{} Kunden übernehmen";
+    bo_t_import: "Let in {} customers", "{} Kunden aufnehmen";
     bo_t_reply: "Reply to customer {}", "Antwort an Kunden {}";
     bo_n_machine: "Bridge: {}", "Bridge: {}";
     bo_n_until: "Valid until {}", "Gültig bis {}";
@@ -2680,6 +2680,9 @@ lexicon! {
     bo_no_bridge: "No bridge yet", "Noch keine Bridge";
     bo_no_secret: "The bot's secret has not reached this seat yet", "Das Geheimnis des Bots ist noch nicht bei diesem Sitz";
     bo_customers: "customers: {}", "Kunden: {}";
+    bo_contact: "Last contact: {}", "Letzter Kontakt: {}";
+    bo_contact_other: "Last data from the bridge: {}", "Letzte Daten von der Bridge: {}";
+    bo_no_contact: "No contact yet", "Noch kein Kontakt";
     bo_files: "A message with its files: up to {}", "Eine Nachricht mit Dateien: bis {}";
     bo_files_small: "Files hardly fit: only {} per message", "Dateien passen kaum: nur {} je Nachricht";
     bo_raise: "Raise the limit", "Grenze anheben";
@@ -2689,6 +2692,8 @@ lexicon! {
     bo_name: "Name", "Name";
     bo_messenger: "Messenger", "Messenger";
     bo_account: "Account there, never a token", "Konto dort, nie ein Token";
+    bo_tenant: "Tenant ID of the organisation", "Mandanten-ID der Organisation";
+    bo_app: "Application ID of the bot, never its secret", "Anwendungs-ID des Bots, nie sein Geheimnis";
     bo_key: "API key of the bridge", "API-Schlüssel der Bridge";
     bo_later: "Later", "Später";
     bo_no_key: "There is no API key yet.", "Es gibt noch keinen API-Schlüssel.";
@@ -2708,7 +2713,16 @@ lexicon! {
     bo_add: "Add by address", "Mailkontakte";
     bo_add_body: "Only people who asked for mail. A typing mistake goes to a stranger.", "Nur wer Mails haben will. Ein Tippfehler geht an Fremde.";
     bo_addresses: "Addresses, one per line, at most 64", "Adressen, eine je Zeile, höchstens 64";
-    bo_lists: "Lists of addresses", "Adresslisten";
+    bo_people: "Add colleagues", "Aufnehmen";
+    bo_people_body: "Of the bot's own organisation only. The bot can only answer: they write first.", "Nur aus der Organisation des Bots. Der Bot kann nur antworten: Sie schreiben zuerst.";
+    bo_people_rows: "User object ID and name, one person per line, at most 1024", "Benutzerobjekt-ID und Name, eine Person je Zeile, höchstens 1024";
+    bo_too_old: "Too old to read the list, no vote from: {}", "Zu alt für die Liste, keine Stimme von: {}";
+    bo_import: "Take over customers", "Kunden übernehmen";
+    bo_import_body: "From the file that molt-bridge export wrote for the same account.", "Aus der Datei, die molt-bridge export für dasselbe Konto geschrieben hat.";
+    bo_import_path: "File on this machine", "Datei auf diesem Rechner";
+    bo_lists: "Lists of customers", "Kundenlisten";
+    bo_im_to: "To the bot {}", "Zum Bot {}";
+    bo_im_names: "The names are the list's own, no proof", "Die Namen stammen aus der Liste, kein Nachweis";
     bo_im_voting: "vote open", "Abstimmung offen";
     bo_im_open: "being let in", "werden aufgenommen";
     bo_im_stuck: "nobody more can come in, propose a new list without the known ones", "niemand kommt mehr hinzu, neue Liste ohne die bekannten vorschlagen";

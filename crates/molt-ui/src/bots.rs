@@ -19,7 +19,10 @@ pub(crate) const PROVIDERS: [(&str, &str); 3] = [("telegram", "Telegram"), ("ema
 
 pub(crate) const MAIL: &str = "email";
 
-/// How many of them a released bridge runs: the dialog offers these.
+pub(crate) const TEAMS: &str = "teams";
+
+/// How many of them a released bridge runs: the dialog offers these. 2 with a
+/// MoltBridge that sends mail, 3 with one that has Teams.
 pub(crate) const OFFERED: usize = 1;
 
 /// A limit below this leaves hardly a file room.
@@ -70,7 +73,7 @@ pub(crate) struct Invite {
     pub(crate) to_reveal: bool,
 }
 
-/// Mail contacts put to the vote or being let in.
+/// A list of customers put to the vote or being let in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Import {
     pub(crate) id: String,
@@ -91,6 +94,8 @@ pub(crate) struct Row {
     /// 0 on, 1 paused, 2 ended.
     pub(crate) phase: i32,
     pub(crate) bridge: String,
+    /// When the bridge was last heard of.
+    pub(crate) contact: String,
     /// How large a message with its files may be now.
     pub(crate) files: String,
     /// The key whose limit leaves files no room.
@@ -101,11 +106,18 @@ pub(crate) struct Row {
     pub(crate) imports: Vec<Import>,
     /// Customers come by their address.
     pub(crate) mail: bool,
+    /// They are people of an organisation.
+    pub(crate) team: bool,
 }
 
 /// A messenger's name, or its word.
 fn provider_name(word: &str) -> &str {
     PROVIDERS.iter().find(|p| p.0 == word).map_or(word, |p| p.1)
+}
+
+/// Name, messenger and account: two bots may share a name.
+pub(crate) fn whole_name(b: &BotView) -> String {
+    format!("{} · {} · {}", one_line(&b.name), provider_name(&b.provider), one_line(&b.account))
 }
 
 fn state_word(l: &Lexicon, b: &BotView) -> (String, i32, i32) {
@@ -126,28 +138,36 @@ fn invite(l: &Lexicon, i: &InviteView) -> Invite {
     Invite { id: i.invite.clone(), line: line.join(" · "), to_reveal: i.to_reveal }
 }
 
-/// Every address of a list, one per line, or how many need a look where none
-/// is shown; and whether one does.
-pub(crate) fn addresses(l: &Lexicon, i: &ImportView) -> (String, bool) {
+/// Everybody of a list, one per line, or how many need a look where nobody is
+/// shown; and whether somebody does.
+pub(crate) fn listed(l: &Lexicon, i: &ImportView) -> (String, bool) {
     if !i.held {
         return (l.bo_im_away.into(), true);
     }
-    let line = |a: &molt_core::consulate::desk::ImportAddress| {
-        let address = one_line(&a.address);
-        match (a.known, a.state) {
-            (true, Some(ImportState::Blocked)) => fill(l.bo_im_known_blocked, &address),
-            (true, _) => fill(l.bo_im_known, &address),
-            (false, Some(ImportState::Blocked)) => fill(l.bo_im_blocked, &address),
-            (false, _) => address,
-        }
+    let line = |who: &str, known: bool, state: Option<ImportState>| match (known, state) {
+        (true, Some(ImportState::Blocked)) => fill(l.bo_im_known_blocked, who),
+        (true, _) => fill(l.bo_im_known, who),
+        (false, Some(ImportState::Blocked)) => fill(l.bo_im_blocked, who),
+        (false, _) => who.to_string(),
     };
-    if i.addresses.is_empty() {
+    if i.addresses.is_empty() && i.people.is_empty() {
         let counts = [(l.bo_im_blocked_n, i.blocked), (l.bo_im_known_n, i.known)];
         let lines: Vec<String> = counts.iter().filter(|(_, n)| *n > 0).map(|(word, n)| fill(word, &n.to_string())).collect();
         return (lines.join("\n"), !lines.is_empty());
     }
-    let warns = i.addresses.iter().any(|a| a.known || a.state.is_some());
-    (i.addresses.iter().map(line).collect::<Vec<_>>().join("\n"), warns)
+    let warns = i.addresses.iter().any(|a| a.known || a.state.is_some()) || i.people.iter().any(|p| p.known || p.state.is_some());
+    let mut lines: Vec<String> = i.addresses.iter().map(|a| line(&one_line(&a.address), a.known, a.state)).collect();
+    if !i.people.is_empty() {
+        lines.push(l.bo_im_names.into());
+    }
+    // the id first: a name could end in another one
+    lines.extend(i.people.iter().map(|p| {
+        let id = p.id.clone().unwrap_or_else(|| short(&p.customer));
+        let user = p.username.as_ref().map(|u| format!("@{}", one_line(u)));
+        let who: Vec<String> = [Some(id), Some(one_line(&p.name)), user].into_iter().flatten().filter(|w| !w.is_empty()).collect();
+        line(&who.join(" · "), p.known, p.state)
+    }));
+    (lines.join("\n"), warns)
 }
 
 fn import(l: &Lexicon, i: &ImportView) -> Import {
@@ -156,7 +176,7 @@ fn import(l: &Lexicon, i: &ImportView) -> Import {
         ImportStep::Open => l.bo_im_open,
         ImportStep::Stuck => l.bo_im_stuck,
     };
-    let (addresses, warns) = addresses(l, i);
+    let (addresses, warns) = listed(l, i);
     // one being let in names those who are in already
     let warns = warns && !(i.held && i.step == ImportStep::Open);
     Import { id: i.import.clone(), line: format!("{} · {step}", fill(l.bo_customers, &i.count.to_string())), addresses, warns }
@@ -219,6 +239,11 @@ impl BotsUi {
                 (Some(key), Some(m)) if !ended => format!("{key} · {}", short(&m.pk)),
                 _ => String::new(),
             };
+            let contact = match b.last_contact {
+                _ if ended || b.machine.is_none() => String::new(),
+                None => l.bo_no_contact.into(),
+                Some(c) => fill(if c.here { l.bo_contact } else { l.bo_contact_other }, &stamp_label(c.at)),
+            };
             let key = b.machine.as_ref().filter(|_| !ended).and_then(|m| self.key(&m.key));
             let small = key.filter(|k| k.effective.bytes < FILES_ROOM);
             let files = if small.is_some() { l.bo_files_small } else { l.bo_files };
@@ -231,11 +256,13 @@ impl BotsUi {
                 tone,
                 phase,
                 bridge,
+                contact,
                 files: key.map(|k| fill(files, &size(k.effective.bytes.into()))).unwrap_or_default(),
                 raise: small.map(|k| k.key.clone()).unwrap_or_default(),
                 lacks: if b.has_secret || ended { String::new() } else { l.bo_no_secret.into() },
                 imports: v.imports.iter().filter(|i| i.bot == b.bot).map(|i| import(&l, i)).collect(),
                 mail: b.provider == MAIL,
+                team: b.provider == TEAMS,
                 invites: v.invites.iter().filter(|i| i.bot == b.bot).map(|i| invite(&l, i)).collect(),
             }
         };

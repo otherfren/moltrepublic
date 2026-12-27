@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The lists of customers to take over, a bridge's or mail addresses a member
-//! typed: what they say, and what of them still comes in.
+//! The lists of customers to take over, a bridge's or what a member typed: what
+//! they say, and what of them still comes in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerState, ImportAdmit, ImportSet, ImportState, Imported, CUSTOMERS_MAX, IMPORT_PART};
 use molt_core::consulate::bridge::{context_id, customer_id, is_typed_address};
-use molt_core::consulate::desk::{ImportAddress, ImportStep, ImportView};
+use molt_core::consulate::desk::{ImportAddress, ImportPerson, ImportStep, ImportView};
 use molt_core::consulate::export::Export;
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal, ModeValue, VoidReason};
 use molt_core::ext_store::bots::{customer_root, list_root, BotRecord, ListPart};
 use molt_core::ext_store::ExtText;
-use molt_core::{ProposalState, Surface};
+use molt_core::{MemberId, ProposalState, Surface};
 use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
@@ -41,6 +41,8 @@ pub(crate) struct ListRead {
 pub(crate) struct Listed {
     pub(super) customers: Vec<Imported>,
     contexts: BTreeMap<String, ExtText>,
+    /// What its author calls them, and their username.
+    names: BTreeMap<String, (String, Option<String>)>,
     /// Its bot is the one it was made for, and a card can show what it says.
     sound: bool,
 }
@@ -101,7 +103,10 @@ impl State {
                 };
                 json.push_str(&l.json.0);
             }
-            Export::read(json.as_bytes()).ok().filter(|x| x.digest == digest)
+            let list = Export::read(json.as_bytes()).ok().filter(|x| x.digest == digest);
+            #[cfg(test)]
+            let list = list.filter(|x| !(self.bots_door.v022 && x.provider == "teams"));
+            list
         });
         if found.is_none() && unread { Err(()) } else { Ok(found) }
     }
@@ -126,15 +131,16 @@ impl State {
 
     /// `list` as bot `bot` names its customers.
     fn bots_names(bot: &str, b: &BotSet, secret: &[u8; 32], list: Export) -> Listed {
-        let (mut customers, mut contexts) = (Vec::new(), BTreeMap::new());
+        let (mut customers, mut contexts, mut names) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
         for c in list.customers {
             let customer = customer_id(bot, &context_id(secret, &b.provider, &b.account, &c.context.0));
             customers.push(Imported { customer: customer.clone(), state: c.state });
+            names.insert(customer.clone(), (c.name.0, c.username.map(|u| u.0)));
             contexts.insert(customer, c.context);
         }
         let shows = |c: &ExtText| b.provider != "email" || (is_typed_address(&c.0) && c.0 != b.account);
         let sound = list.provider == b.provider && list.account == b.account && contexts.values().all(shows);
-        Listed { customers, contexts, sound }
+        Listed { customers, contexts, names, sound }
     }
 
     /// Whether there is room for piece `l`. A list a vote names has it always:
@@ -206,6 +212,13 @@ impl State {
         // the same list may have come under another import before
         let its = |card: &u64| self.proposals.get(card).map_or(true, |p| p.payload.get("import").and_then(Value::as_str) == Some(&set.import));
         e.and_then(|e| e.life.decided).as_ref().is_some_and(its)
+    }
+
+    /// The seats whose declared build reads no list for a bot of `provider`.
+    pub(super) fn too_old_for_lists(&self, provider: &str) -> Vec<MemberId> {
+        let me = self.member();
+        let old = |m: &MemberId| *m != me && self.seat_reads_teams_lists(m) == Some(false);
+        if provider == "teams" { self.roster().into_iter().filter(old).collect() } else { Vec::new() }
     }
 
     /// Notes since when each open import is here, and its part that is due.
@@ -308,9 +321,22 @@ impl State {
                 Some(ImportAddress { address, known: is_known(c), state: Some(c.state).filter(|s| *s != ImportState::Active) })
             }));
             let addresses = addresses.collect();
+            let teams = f.g.bots.get(&set.bot).is_some_and(|(_, b)| b.provider == "teams");
+            // a member typed those; what a bridge exported, customers named themselves
+            let shown = teams || self.reads_unchecked();
+            let person = |l: &Listed, c: &Imported| {
+                let (name, username) = l.names.get(&c.customer).cloned().unwrap_or_default();
+                let id = l.contexts.get(&c.customer).filter(|_| teams).map(|x| x.0.split('/').next_back().unwrap_or_default().to_string());
+                let state = Some(c.state).filter(|s| *s != ImportState::Active);
+                ImportPerson { customer: c.customer.clone(), id, name, username, known: is_known(c), state }
+            };
+            let listed = l.iter().filter(|_| !mail);
+            let mut people: Vec<ImportPerson> = listed.clone().filter(|_| shown).flat_map(|l| l.customers.iter().map(|c| person(l, c))).collect();
+            people.sort_by_cached_key(|p| (p.name.to_lowercase(), p.customer.clone()));
+            let withheld = !shown && listed.count() > 0;
             let of = |is: &dyn Fn(&Imported) -> bool| l.as_ref().map_or(0, |l| count(l.customers.iter().filter(|c| is(c)).count()));
             let (blocked, known) = (of(&|c| c.state == ImportState::Blocked), of(&is_known));
-            ImportView { import: set.import.clone(), bot: set.bot.clone(), count: set.count, step, card, held: l.is_some(), blocked, known, addresses }
+            ImportView { import: set.import.clone(), bot: set.bot.clone(), count: set.count, step, card, held: l.is_some(), blocked, known, addresses, people, withheld }
         };
         let open = bots::imports(&self.chain.consulate.group);
         let open = open.iter().map(|set| {

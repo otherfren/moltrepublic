@@ -28,7 +28,7 @@ fn who(address: &str) -> String {
 }
 
 fn add(all: &[&str]) -> Command {
-    Command::ConsulateCustomersAdd { bot: MAIL.into(), addresses: all.iter().map(|a| (*a).to_string()).collect() }
+    Command::ConsulateCustomersAdd { bot: MAIL.into(), addresses: all.iter().map(|a| (*a).to_string()).collect(), people: vec![] }
 }
 
 fn op_of(p: &ProposalRecord) -> &str {
@@ -161,9 +161,9 @@ fn a_wrong_address_is_refused_before_the_vote() {
     assert_eq!(refused(&mut t, &["ann@example.org", "a,b@example.org"]), Why::Malformed("address 2: no plain mail address".into()));
     assert_eq!(refused(&mut t, &[OWN]), Why::Malformed("address 1: the bot's own".into()));
     assert!(matches!(refused(&mut t, &[]), Why::Malformed(_)));
-    let other = Command::ConsulateCustomersAdd { bot: BOT.into(), addresses: vec!["ann@example.org".into()] };
+    let other = Command::ConsulateCustomersAdd { bot: BOT.into(), addresses: vec!["ann@example.org".into()], people: vec![] };
     assert!(matches!(no(&t.ask("a", Caller::Window, other)), Why::Malformed(_)), "a telegram bot has no addresses");
-    let none = Command::ConsulateCustomersAdd { bot: "00000000000000ff".into(), addresses: vec!["ann@example.org".into()] };
+    let none = Command::ConsulateCustomersAdd { bot: "00000000000000ff".into(), addresses: vec!["ann@example.org".into()], people: vec![] };
     assert_eq!(no(&t.ask("a", Caller::Window, none)), Why::Void(VoidReason::UnknownBot));
     assert!(t.w.st("a").proposals.values().all(|p| op_of(p) != "import_set"));
     assert!(t.open("a").shelf.roots().all(|(_, e)| !e.records().any(|h| matches!(h.rec, BotRecord::List(_)))));
