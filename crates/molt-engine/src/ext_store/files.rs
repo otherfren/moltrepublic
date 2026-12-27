@@ -1038,8 +1038,9 @@ impl FileBook {
         Some(if self.is_mailed(id) { mailed } else { left.saturating_mul(PIECE_SECS) })
     }
 
-    /// How `a`'s files stand here; `named`: with their names and types.
-    fn views(&self, a: &Attached<'_>, named: bool) -> Vec<FileView> {
+    /// How `a`'s files stand here; `named`: with their names and types;
+    /// `unsettled`: records came this book has not heard of.
+    fn views(&self, a: &Attached<'_>, named: bool, unsettled: bool) -> Vec<FileView> {
         let ids: Vec<FileId> = a.files.iter().map(|f| FileId::new(a.group, a.ours, f)).collect();
         let last = ids.iter().filter_map(|id| self.files.get(id)?.moved).max();
         let comes = last.is_some_and(|at| self.clock.saturating_sub(at) < STALL_SECS);
@@ -1051,6 +1052,8 @@ impl FileBook {
             let state = match here {
                 Some(x) if x.whole => FileState::Here,
                 Some(x) if self.is_paid(x) => FileState::UnderWay,
+                // the room is shared out with the next beat
+                _ if unsettled || self.retry => FileState::UnderWay,
                 _ => FileState::NoRoom,
             };
             let held = match state {
@@ -1169,7 +1172,7 @@ impl State {
         open: bool,
     ) -> Vec<FileView> {
         let Some((a, book)) = rec.attached(&e.group).zip(o.files.as_ref()) else { return Vec::new() };
-        let mut views = book.views(&a, !withheld);
+        let mut views = book.views(&a, !withheld, o.shelf.has_refiled());
         if withheld {
             views.iter_mut().for_each(|v| v.sha256.clear());
         }

@@ -347,6 +347,22 @@ fn a_seat_without_room_says_so() {
     assert_eq!(w.stored("a", &two, "b"), Some(true));
 }
 
+/// Until the room is shared out nobody is told there is none.
+#[test]
+fn a_file_just_heard_of_is_under_way() {
+    let mut w = World::with_files(&["a", "b", "c"]);
+    let x = bytes(6_000, 1);
+    let id = w.submit_files("a", "one", &[("x", &x)]);
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        w.beat_with(|_, _, _| true);
+        if let Ok(Reply::ConsulateItem(v)) = w.st("b").handle(Command::ConsulateRead { id: id.clone() }) {
+            seen.extend(v.row.external.expect("a request").files.iter().map(|f| f.state));
+        }
+    }
+    assert!(!seen.is_empty() && !seen.contains(&FileState::NoRoom), "{seen:?}");
+}
+
 /// A file that goes bad on the disk is missed, and the seat takes its word back.
 #[test]
 fn a_lost_file_is_missed() {

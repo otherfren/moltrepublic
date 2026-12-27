@@ -625,6 +625,10 @@ where
         }
     }
 
+    pub(super) fn has_refiled(&self) -> bool {
+        !self.refiled.is_empty()
+    }
+
     /// The roots whose files may be others than at the last call.
     pub(super) fn take_filed(&mut self) -> BTreeSet<Hash> {
         std::mem::take(&mut self.refiled)
