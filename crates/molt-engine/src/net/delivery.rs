@@ -529,8 +529,15 @@ impl State {
         if self.delivery.accepted.remove(member).is_some() {
             self.delivery.accepted_dirty = true;
         }
-        // a waiting ack still claims the old window; the others' come anew
+        // no ack made before now may claim the old window: not the waiting
+        // one, not one queued, and the next is no repeat of the last
         self.delivery.ack_wait = None;
+        if let Some(last) = self.delivery.last_group_ack.as_mut() {
+            last.claims.remove(member);
+        }
+        if let Some(group) = self.group_net.as_ref() {
+            group.handle.retract_claim(member);
+        }
         // any pending ack deadline refers to the OLD window — drop it too
         self.delivery.ack_due.remove(member);
         // held successors chain into the OLD incarnation's seq space; the
@@ -1060,6 +1067,11 @@ impl State {
         }
         if envelope.seq == 0 || envelope.seq.max(envelope.prev_seq) > STREAM_POS_MAX {
             tracing::warn!(%from, seq = envelope.seq, prev_seq = envelope.prev_seq, "delivery=refused_position");
+            return Ok(Reply::Ack);
+        }
+        // the disk takes nothing: no trace of the frame, it is offered again
+        if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
+            tracing::debug!(%from, seq = envelope.seq, "log=full");
             return Ok(Reply::Ack);
         }
         self.note_restored_seat_spoke(&from);
@@ -1936,6 +1948,24 @@ impl State {
         }
     }
 
+    /// A (re)started seat speaks once: peers holding a tail for it re-offer
+    /// only to a seat they hear (delivery guarantee §4.4). What the log has
+    /// not synced follows with the next beat.
+    pub(crate) fn first_group_ack(&mut self) -> molt_net::group_ack::GroupAck {
+        let Some(moment) = self.ack_moment() else {
+            self.delivery.last_group_ack = None;
+            let now = self.presence_now();
+            for m in self.delivery.accepted.keys() {
+                self.delivery.ack_due.insert(m.clone(), now);
+            }
+            return molt_net::group_ack::GroupAck::new(self.member(), std::collections::BTreeMap::new());
+        };
+        let sheet = moment.windows.iter().map(|(m, w)| (m.clone(), w.for_sheet())).collect();
+        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), sheet);
+        ack.chain_seq = moment.chain_seq;
+        ack
+    }
+
     /// What an ack may claim now: only messages the log has synced. While
     /// newer ones are on their way to the disk, the windows of this moment
     /// wait for them, and no newer moment takes their place.
@@ -2127,28 +2157,25 @@ impl State {
     }
 
     pub(crate) fn flush_due_acks(&mut self, now: u64) {
-        if self.group_net.is_some() && self.chain_seq_moved() {
-            self.flush_group_ack(&[]);
-        }
-        if self.delivery.ack_due.is_empty() {
-            return;
-        }
         let due: Vec<MemberId> = self
             .delivery.ack_due
             .iter()
             .filter(|(_, at)| **at <= now)
             .map(|(m, _)| m.clone())
             .collect();
-        if due.is_empty() {
-            return;
-        }
         // N5.3: a Nostr workspace acks over the group channel — ONE 445 for
         // the whole republic. Read FIRST, because everything below is a
         // queue-mesh concept and the mesh branch would otherwise drop these
         // deadlines on the floor, which is how the guarantee was silently
         // 100% off over broadcast.
         if self.group_net.is_some() {
-            self.flush_group_ack(&due);
+            // one try with all that is due: a second would spend the moment
+            if !due.is_empty() || self.chain_seq_moved() {
+                self.flush_group_ack(&due);
+            }
+            return;
+        }
+        if due.is_empty() {
             return;
         }
         let (transport, group, peers) = {

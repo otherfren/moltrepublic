@@ -1219,12 +1219,7 @@ impl State {
             ),
         );
         trickle.set_paused(muted);
-        // a (re)started seat speaks once: peers holding a tail for it
-        // re-offer only to a seat they hear (delivery guarantee §4.4)
-        let sheet = self.delivery.accepted.iter().map(|(m, w)| (m.clone(), w.for_sheet())).collect();
-        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), sheet);
-        ack.chain_seq = self.delivery.own_chain_seq;
-        handle.publish_ack(ack);
+        handle.publish_ack(self.first_group_ack());
         Some(crate::GroupNet {
             handle,
             mls: mls_arc,
@@ -1348,7 +1343,7 @@ impl State {
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
-mod delivery_tests;
+pub(crate) mod delivery_tests;
 #[cfg(test)]
 pub(crate) use delivery_tests::attach_group;
 #[cfg(test)]

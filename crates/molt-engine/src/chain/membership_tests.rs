@@ -5360,3 +5360,32 @@ fn the_outbox_wakes_when_the_log_grew() {
     assert!(woken.has_changed().expect("open"));
     assert_eq!(*woken.borrow_and_update(), seq);
 }
+
+/// A rebuilt transport claims only what the disk holds, too; the rest
+/// follows once it does.
+#[test]
+fn a_rebuilt_transport_claims_only_what_is_synced() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut petra, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let handle = petra.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().disk_full.store(true, SeqCst);
+    let env = petra.make_env("walter".to_string(), WorkspaceEvent::chain_request(1, Vec::new()));
+    petra.record(env);
+    let mut window = molt_core::AcceptedWindow::default();
+    assert!(window.accept(7));
+    petra.delivery.accepted.insert("walter".to_string(), window);
+    petra.rebuild_group_net_for_test();
+    let queued = |st: &crate::State| st.group_net.as_ref().expect("group").handle.__queued_ack().expect("a sheet");
+    assert!(queued(&petra).claims.is_empty(), "it only speaks");
+    let now = petra.presence_now();
+    petra.flush_due_acks(now);
+    assert!(queued(&petra).claims.is_empty(), "still not on disk");
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    petra.flush_due_acks(now);
+    assert_eq!(queued(&petra).claims.get("walter").map(|w| w.high), Some(7));
+}

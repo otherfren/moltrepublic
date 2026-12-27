@@ -1145,9 +1145,11 @@ fn a_full_backlog_takes_no_frame() {
     assert!(handle.flush_blocking());
     for full in [true, false] {
         handle.__set_log_full(full);
+        walter.delivery.inbound.clear();
         dora_after(&mut walter, 40, 41, line(41));
         let taken = walter.delivery.accepted.get("dora").is_some_and(|w| w.is_accepted(41));
         assert_eq!((taken, walter.delivery.ack_due.contains_key("dora"), lines(&walter).len()), (!full, !full, usize::from(!full)));
+        assert_eq!(walter.delivery.inbound.contains_key("dora"), !full, "no trace of a refused frame");
     }
 }
 
@@ -1202,4 +1204,51 @@ fn a_reset_window_leaves_no_old_ack_waiting() {
     dora_after(&mut walter, 0, 1, line(1));
     let sheet = walter.next_group_ack(&dora);
     assert!(sheet.is_none(), "{sheet:?}");
+}
+
+/// A sender the last sheet did not name gets its ack, however steadily this
+/// seat's own chain frames keep the disk one message behind.
+#[test]
+fn chain_traffic_does_not_starve_a_new_senders_ack() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    let me = walter.member();
+    dora_after(&mut walter, 40, 41, line(41));
+    let now = walter.presence_now() + 60;
+    for _ in 0..4 {
+        seam_of(&walter).disk_full.store(false, SeqCst);
+        assert!(handle.flush_blocking());
+        seam_of(&walter).disk_full.store(true, SeqCst);
+        let request = walter.make_env(me.clone(), WorkspaceEvent::chain_request(1, Vec::new()));
+        walter.record(request);
+        walter.flush_due_acks(now);
+    }
+    let last = walter.delivery.last_group_ack.as_ref().expect("a sheet");
+    assert_eq!(last.claims.get("dora").map(|w| w.high), Some(41));
+}
+
+/// After a reset nothing of the old window is claimed any more, not by a
+/// sheet already queued either, and the next one is no repeat of the last.
+#[test]
+fn a_reset_window_leaves_the_queued_sheet() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    dora_after(&mut walter, 40, 41, line(41));
+    assert!(walter.active.as_ref().expect("stored").handle.flush_blocking());
+    let now = walter.presence_now() + 60;
+    walter.flush_due_acks(now);
+    let claims = |st: &crate::State| {
+        let queued = st.group_net.as_ref().expect("group").handle.__queued_ack().expect("a sheet");
+        let last = st.delivery.last_group_ack.as_ref().expect("a sheet");
+        (queued.claims.contains_key("dora"), last.claims.contains_key("dora"))
+    };
+    assert_eq!(claims(&walter), (true, true));
+    walter.rekey_reset("dora");
+    assert_eq!(claims(&walter), (false, false));
 }

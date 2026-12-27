@@ -2459,7 +2459,7 @@ It tries at every message that needs the log, and once a second.
 - A rewrite of the active segment that failed half-way (compaction) leaves
   the log behind until the segment is open again.
 - Past 16 MiB of unsynced appends (`BACKLOG_MAX`) no peer's frame is taken:
-  not marked, not acked, so the sender offers it again. The seat's own
+  not marked, not acked, no trace kept, so the sender offers it again. The seat's own
   events are never dropped and not bounded.
 - An append out of order is a fault of the engine, not of the disk, and no
   retry mends it. The writer refuses it and all after it, stores what came
@@ -2472,8 +2472,11 @@ It tries at every message that needs the log, and once a second.
 its newest synced seq. When an ack is due and newer events are still on
 their way to the disk, the storable windows and the own chain seq of that
 moment wait for it (`AckMoment`) and no newer moment takes their place, so
-steady traffic delays an ack by about one 1 s beat and never starves it. A
-window reset throws the waiting sheet away.
+steady traffic delays an ack by about one 1 s beat and never starves it:
+one try per beat, with everybody who is due. A rebuilt transport's first
+sheet follows the same rule and is empty while the log lags. A window reset
+throws the waiting sheet away and takes the member out of the queued one
+and out of the last one.
 
 **Own re-key.** While the log is behind, the commit is in no log the outbox
 reads and the Welcome is not sent; the chain beat sends the owed Welcome

@@ -654,6 +654,23 @@ impl GroupHandle {
         }
     }
 
+    /// Test seam: the sheet queued last.
+    #[doc(hidden)]
+    pub fn __queued_ack(&self) -> Option<crate::group_ack::GroupAck> {
+        self.acks.borrow().clone()
+    }
+
+    /// `member`'s window was reset: a sheet still queued must not claim the
+    /// old one.
+    pub fn retract_claim(&self, member: &MemberId) {
+        self.acks.send_if_modified(|sheet| {
+            if let Some(ack) = sheet {
+                ack.claims.remove(member);
+            }
+            false
+        });
+    }
+
     /// The last verdict muted this seat: every publish is dropped.
     fn muted(&self) -> bool {
         self.reach.borrow().muted
