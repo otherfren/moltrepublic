@@ -179,7 +179,7 @@ impl World {
         let records = &self.nodes;
         let env = Env {
             now: self.now,
-            heard: self.heard,
+            heard: Heard { since: self.heard, secs: self.heard.map_or(0, |at| self.now - at) },
             run: &|vote, nonce| self.chain.diplomacy_run(vote.init, vote.gen, nonce),
             sign: &|m| hex::decode(molt_storage::identity_sign(&sk, m)).expect("hex").try_into().expect("64 bytes"),
             verify: &|seat, m, sig| {

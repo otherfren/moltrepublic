@@ -17,7 +17,7 @@ use molt_net::dip_frames::DipFrame;
 use molt_storage::{identity_sign, identity_verify, DaoKeyLoss, DaoPin, DaoStage, StorageError, StorageHandle};
 use zeroize::Zeroizing;
 
-use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, KeyRuns, Out, Past, Vote, Why};
+use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, Heard, KeyRuns, Out, Past, Vote, Why};
 use super::book::Diplomacy;
 use super::contact::refused;
 use super::sign::{Pins, SignEnv, SignOut, Signer, Statement, JOBS_MAX};
@@ -54,8 +54,9 @@ pub(crate) struct DaoRt {
     retry_at: u64,
     /// The last try to read the key store failed.
     unread: bool,
-    /// Since when a relay is connected.
-    heard: Option<u64>,
+    heard: Heard,
+    /// The last beat with a relay.
+    heard_at: u64,
     /// None was on the last beat.
     cut: bool,
     /// This chain's height, and when each peer first claimed more than that.
@@ -696,9 +697,13 @@ impl State {
         let hears = self.dao_hears();
         let cut = std::mem::replace(&mut self.dao.cut, !hears);
         if hears {
-            self.dao.heard.get_or_insert(now);
+            if self.dao.heard.since.is_some() {
+                self.dao.heard.secs += now.saturating_sub(self.dao.heard_at);
+            }
+            self.dao.heard.since.get_or_insert(now);
+            self.dao.heard_at = now;
         } else if cut {
-            self.dao.heard = None;
+            self.dao.heard.since = None;
         }
         self.dao_level(now);
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
@@ -1092,7 +1097,7 @@ impl State {
     }
 
     pub(super) fn dao_heard(&self) -> Option<u64> {
-        self.dao.heard
+        self.dao.heard.since
     }
 
     /// The `n`th of the frames of `len` bytes this seat says for a test.

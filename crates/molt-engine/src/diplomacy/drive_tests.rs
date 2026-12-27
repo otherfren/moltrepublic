@@ -667,6 +667,57 @@ fn a_gap_without_a_relay_starts_the_listening_anew() {
     }
 }
 
+/// The first seat runs, the third stays away, and the second starts with no
+/// part: nobody tells it all there is.
+fn a_seat_that_listens() -> Desk {
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.pass(400);
+    d.away = vec![1, 2];
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.seats.iter().map(|(st, _)| st.dao_shape().0).collect::<Vec<_>>(), [1, 0, 0]);
+    d.away = vec![2];
+    d.reopen_seat(1);
+    d
+}
+
+/// Four minutes on a relay, one without, and again: the seat joins the run of
+/// the others all the same.
+#[test]
+fn short_cuts_do_not_hold_a_run_up_for_good() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for (cuts, minutes) in [(false, 4..7), (true, 5..8)] {
+        let mut d = a_seat_that_listens();
+        let joined = (0..60).find(|i| {
+            d.seats[1].0.dao.deaf = cuts && i % 5 == 4;
+            for _ in 0..6 {
+                d.pass(10);
+            }
+            d.seats[1].0.dao_shape().0 == 1
+        });
+        assert!(joined.is_some_and(|i| minutes.contains(&i)), "cuts {cuts}: minute {joined:?}");
+    }
+}
+
+/// What came during a cut is read before the seat goes on.
+#[test]
+fn a_seat_listens_for_a_minute_after_a_cut() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = a_seat_that_listens();
+    let mut on = |deaf: bool, tens: u32| {
+        d.seats[1].0.dao.deaf = deaf;
+        for _ in 0..tens {
+            d.pass(10);
+        }
+        d.seats[1].0.dao_shape().0
+    };
+    // the time without a relay does not count, however long
+    assert_eq!([on(false, 29), on(true, 60), on(false, 5), on(false, 4)], [0, 0, 0, 1]);
+}
+
 /// Nothing is signed beside a chain that others say is longer, or in an open
 /// fork; one seat's word for it lasts ten minutes at most.
 #[test]
@@ -794,7 +845,7 @@ async fn a_vote_gives_every_seat_its_share() {
     common::eventually("the lock is free", 10, || async { busy(true) }).await;
     c.execute(Command::OpenWorkspace { id }).await.expect("open");
     // read back at its first step, it waits 300 s for the others to tell it
-    // more, and again after each cut: its clock goes ahead until it is through
+    // more, a minute of it after each cut: its clock goes ahead until it is through
     let moved = std::cell::Cell::new(tokio::time::Instant::now());
     let go_ahead = || async {
         if moved.get().elapsed() > Duration::from_secs(20) {
