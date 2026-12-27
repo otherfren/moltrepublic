@@ -987,8 +987,8 @@ struct Page {
     dense: Option<u64>,
     /// Part of the tail after a walk: not bounded, or it would page forever.
     tail: bool,
-    /// Events of this session under any other id: a page already left, or
-    /// one the relay made up.
+    /// Events since this page's REQ under any other id: a page already
+    /// left, or one the relay made up.
     strays: usize,
     /// The REQ, or the page's last event, plus the wait for the consumer.
     at: tokio::time::Instant,
@@ -1023,6 +1023,7 @@ impl Page {
 
     fn restart(&mut self) {
         self.stored = 0;
+        self.strays = 0;
         self.oldest = None;
         self.at = tokio::time::Instant::now();
     }
@@ -1438,6 +1439,7 @@ async fn end_replay(
     if let Some(live) = page.live.clone() {
         page.leave(ws).await.map_err(|_| SessionEnd::Died)?;
         page.id = live;
+        page.tail = false;
         shared.replay.end(url);
         shared.replay.ended(url);
         return Ok(true);
@@ -1469,8 +1471,8 @@ async fn read_session(
     shared.replay.begin(url);
     let mut page = Page::new(ws.subscription().cloned().unwrap_or_else(SubscriptionId::generate), replay);
     loop {
-        // no answer to a page asked beside the live subscription
-        if replaying && page.beside() && page.at.elapsed() >= idle_bound {
+        // no answer to a page, though the relay answers our pings
+        if replaying && (page.beside() || page.live.is_none()) && page.at.elapsed() >= idle_bound {
             tracing::warn!(relay = %url, until = ?replay.until, "relay left a replay page unanswered");
             if !page.tail {
                 return SessionEnd::Died;

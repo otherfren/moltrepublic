@@ -1986,7 +1986,9 @@ Now:
 - Only events under the page's own id count for it, and only they keep it
   from reading as unanswered. Events under an id that is neither the
   page's nor the live one are still delivered; more of them than the bound
-  end the session, and the walk resumes.
+  during one page end the session, and the walk resumes.
+- A page of a walk that has no live subscription and stays unanswered for
+  the idle bound ends the session too, pings answered or not.
 - A relay whose pages come back newer than `until` ignores it: the replay
   ends as read (`relay ignores until`).
 - A page asked beside the live subscription and refused, or unanswered for
@@ -2013,6 +2015,8 @@ Pins: `relay_flood_bound`
 `late_events_of_a_left_page_count_for_none`,
 `events_under_an_invented_id_are_bounded`,
 `an_auth_after_the_replay_opens_it_again`,
+`an_auth_after_the_tail_replays_within_the_bound`,
+`an_unanswered_page_of_a_resumed_walk_is_asked_again`,
 `a_relay_ignoring_until_ends_its_replay`, `junk_moves_no_page`,
 `a_small_replay_asks_once`, `no_page_reaches_below_since`,
 `a_relay_taking_one_subscription_is_read_to_the_end`,
