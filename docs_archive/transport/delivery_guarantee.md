@@ -2464,3 +2464,8 @@ their way to the disk, the storable windows and the own chain seq of that
 moment wait for it (`AckMoment`) and no newer moment takes their place, so
 steady traffic delays an ack by about one 1 s beat and never starves it. A
 window reset throws the waiting sheet away.
+
+**Own re-key.** While the log is behind, the commit is in no log the outbox
+reads and the Welcome is not sent; the chain beat sends the owed Welcome
+and the same commit once the log is complete. The owed record refuses a
+second re-key of the seat meanwhile.

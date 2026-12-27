@@ -1923,12 +1923,11 @@ impl State {
         // re-sends the Welcome (§11, gap 1)
         #[cfg(test)]
         self.at_rekey(2, &rekey.commit);
-        match self.record_own_rekey(commit, &mls, &digest) {
+        let durable = match self.record_own_rekey(commit, &mls, &digest) {
             // lost before it was logged: the marker keeps the request
             None => return true,
-            Some(false) => tracing::warn!(%member, "rekey_persist=unconfirmed"),
-            Some(true) => {}
-        }
+            Some(durable) => durable,
+        };
         self.snapshot_to_disk();
         #[cfg(test)]
         self.at_rekey(3, &rekey.commit);
@@ -1940,7 +1939,10 @@ impl State {
             }
             !moot
         });
-        if !parked {
+        if !durable {
+            // the beat sends commit and Welcome once the log holds them
+            tracing::warn!(%member, "rekey_persist=unconfirmed");
+        } else if !parked {
             let task = crate::nostr_ritual::spawn_rekey_delivery(
                 channel,
                 net,

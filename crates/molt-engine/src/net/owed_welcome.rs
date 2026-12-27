@@ -368,6 +368,10 @@ impl State {
         }
         self.drop_dead_welcomes();
         self.drop_superseded_welcomes();
+        // an own commit may still wait for the disk
+        if self.active.as_ref().is_some_and(|a| a.handle.log_behind()) {
+            return;
+        }
         // N3: held, not dropped - a displaced restore sends them again
         if self.recovery.owed_wait_since.is_some() || self.seat_restored_elsewhere() {
             return;

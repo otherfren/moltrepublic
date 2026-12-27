@@ -448,6 +448,16 @@ A reaction, deletion or receipt that comes before its message waits in
 memory (`ParkedRefs`), accepted and acked. A hard kill before the message
 comes loses it. Fix direction: log it, or accept it only once applied.
 
+## An own re-key can be logged without its epoch (2026-12-27)
+
+Two ways: a kill between the commit's frame and `transport.state`, written
+in that order in one writer step; or a window reset the full writer queue
+refused twice, which holds the ratchet back while the commit is logged.
+After the next start the outbox sends the commit, the others move on, and
+this seat stays an epoch behind: no peer sends it its own commit back. It
+needs a restore. Fix direction: at open, an own `MlsCommit` past the stored
+epoch is not sent and its re-key is made anew.
+
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 
 A vote for a later height waits in `parked_approvals` / `future_approvals`,

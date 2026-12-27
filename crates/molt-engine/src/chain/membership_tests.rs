@@ -3507,6 +3507,38 @@ fn an_owed_welcome_ends_only_on_positive_evidence() {
     }
 }
 
+/// A re-key the disk did not take leaves this seat only once it did, and it
+/// is the same commit.
+#[test]
+fn a_rekey_waits_for_the_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, dir) = rekeying_coordinator(&b);
+    let handle = coord.active.as_ref().expect("stored").handle.clone();
+    let commits = || {
+        let log = rt.block_on(handle.read_log_from(1)).expect("read");
+        log.iter().filter(|e| matches!(e.body, WorkspaceEvent::MlsCommit { .. })).count()
+    };
+    assert!(handle.flush_blocking());
+    handle.__seam().disk_full.store(true, SeqCst);
+    coord.coordinator_rekey("dora", 1);
+    let epoch = mls.lock().expect("mls").epoch();
+    for _ in 0..2 {
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing goes out");
+        assert_eq!((commits(), owed_on_disk(&dir).len()), (0, 0), "nor from the log");
+        coord.respawn_owed_welcomes();
+    }
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    assert_eq!((commits(), owed_on_disk(&dir).len()), (1, 1));
+    coord.respawn_owed_welcomes();
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "sent now");
+    assert_eq!(coord.recovery.rekey_deliveries[0].rekey.commit, owed_on_disk(&dir)[0].commit);
+    assert_eq!(mls.lock().expect("mls").epoch(), epoch, "no second commit");
+}
+
 /// The reopen as `session.rs` does it: the owed list from disk.
 fn reopen(coord: &mut crate::State, dir: &std::path::Path) {
     coord.recovery.rekey_deliveries.clear();
