@@ -72,7 +72,7 @@ its unique id. It never sees the republic's id, members, threshold or charter.
 ### 1.8 Logo and external description
 
 Name and description for partners are decided by consensus. The charter text
-stays internal. A profile with `logo` shows the DAO's image (PNG, JPEG or WebP, 200 KB) once no seat is on v0.2.1 any more; the window does not show a partner's yet.
+stays internal. A profile with `logo` shows the DAO's image (PNG, JPEG or WebP, 200 KB) once no seat is on v0.2.1 any more; the window shows a partner's in the list and on its page.
 
 ### 1.9 One-sided termination
 

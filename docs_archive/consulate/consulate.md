@@ -162,7 +162,7 @@ Requests therefore need a third class of state, shared with Diplomacy.
 | Key records, limits, retention period, pause | block |
 | Answer or discard decision | block: request id, salted content hash |
 | Request, answer content, withdrawal | consulate store (deletable, own catch-up) |
-| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members over MCP; the window cannot yet ([plan](../../docs/16_external_files.md)) |
+| Files | sealed beside the store, up to `external_files_bytes` (2 GiB); every seat holds them; clients bring and take them at the door, members over MCP or in the window ([spec](external_files.md)) |
 | Discussion | chat, expiry tied to the request |
 | Usage counters | local |
 
