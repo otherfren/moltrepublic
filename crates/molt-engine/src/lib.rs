@@ -1159,7 +1159,8 @@ pub(crate) struct GroupNet {
     /// on a clean close, and a snapshot→restore round trip here would reuse
     /// sender generations (which are replay-rejected and silently lost).
     pub(crate) mls: std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
-    pub(crate) wakeup: tokio::sync::watch::Sender<u64>,
+    /// Sent by the storage writer when the synced log grew.
+    pub(crate) _wakeup: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     /// What the runtime reports about the channel — folded into
     /// `session.net_health` on the presence beat (`apply_group_health`).
     pub(crate) health: tokio::sync::watch::Receiver<molt_net::group_runtime::GroupHealth>,

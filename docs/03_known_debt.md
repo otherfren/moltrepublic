@@ -458,6 +458,21 @@ this seat stays an epoch behind: no peer sends it its own commit back. It
 needs a restore. Fix direction: at open, an own `MlsCommit` past the stored
 epoch is not sent and its re-key is made anew.
 
+## A re-key the disk never takes holds up other restores (2026-12-28)
+
+While the log is behind, the owed Welcome stays `held`, and
+`holds_other_welcome` makes every other seat's restore wait. On a disk that
+never recovers that lasts until a restart. Fix direction: after a time, go
+back to the last stored group state and plan the restore anew; dropping the
+held record alone would be unsafe.
+
+## The engine waits without a limit for the storage writer (2026-12-28)
+
+`append` on a full queue and every `*_blocking` call block the actor. A
+file system call that hangs stops the whole engine; a disk that answers
+with an error does not. Fix direction: a queue with a backlog state, and
+results that come back as messages.
+
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 
 A vote for a later height waits in `parked_approvals` / `future_approvals`,

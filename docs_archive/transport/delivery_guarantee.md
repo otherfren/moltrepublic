@@ -2441,14 +2441,24 @@ the last good fsync and writes everything since then again, in order: a
 later fsync that succeeds says nothing of the pages an earlier one lost.
 It tries at every message that needs the log, and once a second.
 
-- Until the log is complete, windows, live ratchet, cursors and snapshot
-  wait in the writer, the newest of each. Blocking callers get `false`.
-  Compaction does not run, and a close does not seal; it tries once more
-  and then ends, with the older, whole state on disk.
+- Until the log is complete, windows, ratchet, cursors and snapshot wait
+  in the writer, merged into one pending state: the newer replaces the
+  older before anything is written. One function (`LogTail::settle`) syncs
+  the log, publishes its synced seq and writes that state; every writer arm
+  goes through it. A state write that fails is kept and tried again on the
+  same 1 s beat. Blocking callers get `false`. Compaction does not run.
+- The final ratchet of a close waits like any other. The close tries once
+  more; then it cuts off what no fsync covered and syncs the cut, so the
+  older, whole state is what opens.
+- A read of the log shows only what is synced, at no fsync of its own, and
+  the writer wakes the outbox when the synced log grew. An own message
+  leaves up to one group commit (50 ms) later than before.
 - An own commit waits together with its ratchet, windows and owed
-  Welcomes. If the state write fails, the commit is cut out of the log
-  again.
-- Past 16 MiB of waiting appends (`BACKLOG_MAX`) no peer's frame is taken:
+  Welcomes. It is synced before its state is written; if that write fails,
+  the commit is cut out of the log again.
+- A rewrite of the active segment that failed half-way (compaction) leaves
+  the log behind until the segment is open again.
+- Past 16 MiB of unsynced appends (`BACKLOG_MAX`) no peer's frame is taken:
   not marked, not acked, so the sender offers it again. The seat's own
   events are never dropped and not bounded.
 - An append out of order is a fault of the engine, not of the disk, and no

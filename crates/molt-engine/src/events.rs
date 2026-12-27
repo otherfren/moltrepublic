@@ -143,9 +143,8 @@ impl State {
         if env.by == self.member() && is_vote(&env.body) {
             self.vote_unsynced = true;
         }
-        // the demo mesh mirrors + wakes now; a real mesh's outbox is the storage
-        // log, so it must be woken AFTER the append below (else its log read
-        // could race ahead of the write and miss this event)
+        // the demo mesh mirrors + wakes now; every other outbox reads the
+        // storage log and is woken by its writer once the event is synced
         if let Some(net) = &self.net {
             net.publish(&env);
         }
@@ -163,9 +162,6 @@ impl State {
             assert_eq!(seq, expected, "the log misses a seq: {:?}", env.body);
             self.delivery.logged = Some(seq + 1);
         }
-        let wake_real = self.net.as_ref().is_some_and(|n| n.is_real());
-        // keep a copy to wake the real mesh with after the append consumes `env`
-        let wake_env = wake_real.then(|| env.clone());
         let durable = match (mls, welcomes) {
             (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, windows, w),
             (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls, windows),
@@ -180,14 +176,6 @@ impl State {
                 false
             }
         };
-        if let (Some(net), Some(env)) = (&self.net, &wake_env) {
-            net.wake_appended(env);
-        }
-        // …and the group runtime's outbox, which reads the same storage log
-        // (the watch coalesces, so this never blocks the append path)
-        if let Some(group) = &self.group_net {
-            let _ = group.wakeup.send(seq);
-        }
         let failed = active.handle.failed();
         if paired && durable {
             self.windows_queued();

@@ -5333,3 +5333,30 @@ fn a_welcomes_rekeyed_list_keeps_one_anchor_per_other_seat() {
     ]);
     assert_eq!(kept.into_iter().collect::<Vec<_>>(), vec![("dora".to_string(), key(4))]);
 }
+
+/// The outbox is woken by what reached the disk, not by what was queued:
+/// a message the disk took late leaves without a further one.
+#[test]
+fn the_outbox_wakes_when_the_log_grew() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut petra, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let handle = petra.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    let mut woken = petra.group_net.as_ref().expect("group")._wakeup.subscribe();
+    woken.mark_unchanged();
+    handle.__seam().disk_full.store(true, SeqCst);
+    let me = petra.member();
+    let one = molt_core::ChatMessage::text(molt_core::MessageId([1; 16]), "petra", "one".to_string(), 1_751_000_000);
+    let env = petra.make_env(me, molt_core::WorkspaceEvent::Chat(one));
+    let seq = env.seq;
+    petra.record(env);
+    assert!(!handle.flush_blocking());
+    assert!(!woken.has_changed().expect("open"), "nothing new to read");
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    assert!(woken.has_changed().expect("open"));
+    assert_eq!(*woken.borrow_and_update(), seq);
+}

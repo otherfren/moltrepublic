@@ -101,7 +101,7 @@ pub(crate) fn attach_group(st: &mut crate::State, url: &str, replaying: bool) {
     st.group_net = Some(crate::GroupNet {
         handle,
         mls,
-        wakeup: wake,
+        _wakeup: std::sync::Arc::new(wake),
         health: health_rx,
         trickle,
         lockout: crate::net::LockOut::default(),

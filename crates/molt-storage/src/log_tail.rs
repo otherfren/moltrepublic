@@ -5,11 +5,13 @@
 //! one is cut off and written again, in order. What builds on the log
 //! (windows, ratchet, cursors, a snapshot) waits here until it is complete.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use molt_core::{EventEnvelope, PendingRekeyWelcome, TransportState, WorkspaceSnapshot};
+use molt_core::{EventEnvelope, MeshLink, PendingRekeyWelcome, TransportState, WorkspaceSnapshot};
+use tokio::sync::watch;
 
 use crate::{merge_cursors, AcceptedWindows, OpenedWorkspace, StorageError};
 
@@ -29,6 +31,24 @@ pub(crate) struct LogState {
     pub(crate) full: AtomicBool,
     /// The newest seq an fsync covered.
     pub(crate) synced: AtomicU64,
+    /// Who sleeps until the log grew; a dropped one leaves by itself.
+    wakes: Mutex<Vec<Weak<watch::Sender<u64>>>>,
+}
+
+impl LogState {
+    pub(crate) fn wake(&self, sleeper: &Arc<watch::Sender<u64>>) {
+        self.wakes.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(sleeper));
+    }
+
+    fn grew(&self, synced: u64) {
+        self.wakes.lock().unwrap_or_else(PoisonError::into_inner).retain(|w| match w.upgrade() {
+            Some(w) => {
+                w.send_replace(synced);
+                true
+            }
+            None => false,
+        });
+    }
 }
 
 /// One step of the log.
@@ -70,6 +90,9 @@ impl Entry {
         // the messages the windows claim first
         ws.sync()?;
         ws.append(&c.env)?;
+        // the commit first: a state in its epoch without it could not send it
+        let before = (ws.synced_len, ws.synced_next);
+        ws.sync()?;
         let mut ts = ws.read_transport_state();
         ts.mls = Some(c.mls.clone());
         if let Some(a) = &c.accepted {
@@ -78,16 +101,62 @@ impl Entry {
         if let Some(w) = &c.welcomes {
             ts.rekey_welcomes = w.clone();
         }
-        ws.write_transport_state(&ts).inspect_err(|_| ws.torn = true)
+        ws.write_transport_state(&ts).inspect_err(|_| {
+            (ws.synced_len, ws.synced_next, ws.torn) = (before.0, before.1, true);
+            if let Err(e) = ws.cut_unsynced() {
+                tracing::error!(error = %e, "log=uncut");
+            }
+        })
     }
 }
 
-/// A ratchet and the windows taken with it.
-pub(crate) type Merge = (Vec<u8>, Option<AcceptedWindows>);
+/// What a crypto merge replaces; an absent field stays.
+#[derive(Default)]
+pub(crate) struct Merge {
+    pub(crate) mls: Option<Vec<u8>>,
+    pub(crate) accepted: Option<AcceptedWindows>,
+    pub(crate) smp_queues: Option<Vec<u8>>,
+    pub(crate) mesh: Option<Vec<MeshLink>>,
+    pub(crate) own_marks: Option<BTreeMap<u64, u32>>,
+}
+
+impl Merge {
+    /// `newer` laid over this one.
+    fn take(&mut self, newer: Merge) {
+        fn lay<T>(old: &mut Option<T>, new: Option<T>) {
+            if new.is_some() {
+                *old = new;
+            }
+        }
+        lay(&mut self.mls, newer.mls);
+        lay(&mut self.accepted, newer.accepted);
+        lay(&mut self.smp_queues, newer.smp_queues);
+        lay(&mut self.mesh, newer.mesh);
+        lay(&mut self.own_marks, newer.own_marks);
+    }
+
+    fn overlay(&self, ts: &mut TransportState) {
+        if self.mls.is_some() {
+            ts.mls.clone_from(&self.mls);
+        }
+        if let Some(a) = &self.accepted {
+            ts.accepted.clone_from(a);
+        }
+        if self.smp_queues.is_some() {
+            ts.smp_queues.clone_from(&self.smp_queues);
+        }
+        if let Some(mesh) = &self.mesh {
+            ts.mesh.clone_from(mesh);
+        }
+        if let Some(marks) = &self.own_marks {
+            ts.own_marks.clone_from(marks);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct LogTail {
-    /// Written, not covered by an fsync.
+    /// Written, not covered by an fsync. Empty while the log is behind.
     unsynced: VecDeque<Entry>,
     /// Not written, or cut off again.
     waiting: VecDeque<(Entry, usize)>,
@@ -98,16 +167,25 @@ pub(crate) struct LogTail {
     broken: bool,
     tried: Option<Instant>,
     said: Option<Instant>,
-    /// The newest of each kind that waits for the log.
-    pub(crate) cursors: Option<Box<TransportState>>,
-    pub(crate) merge: Option<Merge>,
-    pub(crate) accepted: Option<AcceptedWindows>,
-    pub(crate) snapshot: Option<WorkspaceSnapshot>,
+    /// The newest of each kind that waits for the log, or for its write.
+    cursors: Option<Box<TransportState>>,
+    merge: Option<Merge>,
+    snapshot: Option<WorkspaceSnapshot>,
 }
 
 impl LogTail {
     pub(crate) fn is_behind(&self, ws: &OpenedWorkspace) -> bool {
         ws.torn || self.broken || !self.waiting.is_empty()
+    }
+
+    /// State that still has to be written.
+    pub(crate) fn owes_state(&self) -> bool {
+        self.cursors.is_some() || self.merge.is_some()
+    }
+
+    /// Anything to try again without a new message.
+    pub(crate) fn owes(&self, ws: &OpenedWorkspace) -> bool {
+        self.is_behind(ws) || self.owes_state() || self.snapshot.is_some()
     }
 
     /// Whether the next try is due.
@@ -120,7 +198,7 @@ impl LogTail {
     }
 
     /// Append `entry` behind all that waits; `false` = it waits too.
-    pub(crate) fn push(&mut self, ws: &mut OpenedWorkspace, state: &LogState, entry: Entry) -> bool {
+    pub(crate) fn push(&mut self, ws: &mut OpenedWorkspace, state: &LogState, mut entry: Entry) -> bool {
         let (got, next) = (entry.env().seq, self.waiting.back().map_or(ws.next_seq, |(e, _)| e.env().seq.saturating_add(1)));
         if self.broken || got != next {
             if !std::mem::replace(&mut self.broken, true) {
@@ -129,20 +207,25 @@ impl LogTail {
             self.publish(ws, state);
             return false;
         }
-        if let Entry::Commit(c) = &entry {
-            // older than the commit's own
-            self.merge = None;
-            if c.accepted.is_some() {
-                self.accepted = None;
-            }
+        if let (Entry::Commit(c), Some(old)) = (&mut entry, &mut self.merge) {
+            // the kept ratchet is older than the commit's own
+            old.mls = None;
+            let kept = old.accepted.take();
+            c.accepted = c.accepted.take().or(kept);
         }
         if !self.is_behind(ws) {
             match entry.write(ws) {
                 Ok(()) => {
-                    self.unsynced.push_back(entry);
+                    // a commit is synced by its own write
+                    if entry.env().seq >= ws.synced_next {
+                        self.unsynced.push_back(entry);
+                    }
                     return true;
                 }
-                Err(e) => self.failed(&e),
+                Err(e) => {
+                    self.requeue(ws);
+                    self.failed(&e);
+                }
             }
         }
         let size = entry.size();
@@ -152,39 +235,47 @@ impl LogTail {
         false
     }
 
-    /// Write what waits and sync; `true` = the log is complete on disk.
-    pub(crate) fn settle(&mut self, ws: &mut OpenedWorkspace, state: &LogState) -> bool {
+    /// Write what waits and sync, then the state that waited for it;
+    /// `true` = the log is complete on disk.
+    pub(crate) fn settle(&mut self, ws: &mut OpenedWorkspace, state: &LogState, failed: &AtomicBool) -> bool {
+        let done = self.settle_log(ws, state);
+        if done {
+            self.write_state(ws, failed);
+        }
+        done
+    }
+
+    /// [`Self::settle`] without the state.
+    pub(crate) fn settle_log(&mut self, ws: &mut OpenedWorkspace, state: &LogState) -> bool {
         let was = self.is_behind(ws);
         let done = self.try_settle(ws);
         match &done {
-            Ok(()) if was || self.said.is_some() => {
+            Ok(()) if was => {
                 self.said = None;
                 tracing::info!(seq = ws.synced_next.saturating_sub(1), "log=complete");
             }
             Ok(()) => {}
-            Err(e) => self.failed(e),
+            Err(e) => {
+                self.requeue(ws);
+                self.failed(e);
+            }
         }
         self.publish(ws, state);
         done.is_ok()
     }
 
     fn try_settle(&mut self, ws: &mut OpenedWorkspace) -> Result<(), StorageError> {
-        // a rotation synced these
-        while self.unsynced.front().is_some_and(|e| e.env().seq < ws.synced_next) {
-            self.unsynced.pop_front();
-        }
         if ws.torn {
             ws.cut_unsynced()?;
         }
-        if ws.next_seq == ws.synced_next {
-            while let Some(e) = self.unsynced.pop_back() {
-                let size = e.size();
-                self.bytes = self.bytes.saturating_add(size);
-                self.waiting.push_front((e, size));
-            }
-        }
         while let Some((e, _)) = self.waiting.front() {
-            e.write(ws)?;
+            if let Err(err) = e.write(ws) {
+                // what came before it need not wait
+                if !ws.torn {
+                    let _ = ws.sync();
+                }
+                return Err(err);
+            }
             if let Some((e, size)) = self.waiting.pop_front() {
                 self.bytes = self.bytes.saturating_sub(size);
                 self.unsynced.push_back(e);
@@ -196,6 +287,76 @@ impl LogTail {
             return Err(StorageError::Corrupt("append out of order".to_string()));
         }
         Ok(())
+    }
+
+    /// After a failure: what no fsync covered waits again.
+    fn requeue(&mut self, ws: &OpenedWorkspace) {
+        while let Some(e) = self.unsynced.pop_back() {
+            if e.env().seq < ws.synced_next {
+                self.unsynced.clear();
+                return;
+            }
+            let size = e.size();
+            self.bytes = self.bytes.saturating_add(size);
+            self.waiting.push_front((e, size));
+        }
+    }
+
+    /// The writer ends: what no fsync covered leaves the file, or the next
+    /// start would read it without the state it belongs to.
+    pub(crate) fn give_up(&self, ws: &mut OpenedWorkspace) -> Result<(), StorageError> {
+        if self.is_behind(ws) {
+            tracing::error!(lost = self.owed(), "log=incomplete at the close");
+            ws.cut_unsynced()?;
+        }
+        Ok(())
+    }
+
+    /// One write for all that waits; what fails stays.
+    fn write_state(&mut self, ws: &mut OpenedWorkspace, failed: &AtomicBool) {
+        if self.owes_state() {
+            let mut ts = ws.read_transport_state();
+            self.overlay(&mut ts);
+            match ws.write_transport_state(&ts) {
+                Ok(()) => (self.cursors, self.merge) = (None, None),
+                Err(e) => self.unwritten(failed, "transport.state write", &e),
+            }
+        }
+        if let Some(snap) = self.snapshot.take() {
+            match ws.write_snapshot(&snap) {
+                // the older snapshots and the log still open it
+                Ok(()) | Err(StorageError::TooLarge { .. }) => {}
+                Err(e) => {
+                    self.unwritten(failed, "snapshot", &e);
+                    self.snapshot = Some(snap);
+                }
+            }
+        }
+        if !self.owes_state() && self.snapshot.is_none() {
+            self.said = None;
+        }
+    }
+
+    fn unwritten(&mut self, failed: &AtomicBool, what: &str, e: &StorageError) {
+        self.tried = Some(Instant::now());
+        failed.store(true, Ordering::Relaxed);
+        if self.said.map_or(true, |at| at.elapsed() >= SAY_AGAIN) {
+            self.said = Some(Instant::now());
+            tracing::error!(error = %e, "storage writer: {what} failed");
+        }
+    }
+
+    pub(crate) fn keep_merge(&mut self, newer: Merge) {
+        self.merge.get_or_insert_with(Merge::default).take(newer);
+    }
+
+    pub(crate) fn keep_snapshot(&mut self, snap: WorkspaceSnapshot) {
+        self.snapshot = Some(snap);
+    }
+
+    /// Whether the snapshot kept last is written.
+    pub(crate) fn snapshot_written(&self) -> bool {
+        self.snapshot.is_none()
     }
 
     /// Keep the supervisor's newest clone; what an older one alone carried
@@ -219,14 +380,8 @@ impl LogTail {
         if let Some(state) = &self.cursors {
             merge_cursors(ts, (**state).clone());
         }
-        if let Some((mls, accepted)) = &self.merge {
-            ts.mls = Some(mls.clone());
-            if let Some(a) = accepted {
-                ts.accepted = a.clone();
-            }
-        }
-        if let Some(a) = &self.accepted {
-            ts.accepted = a.clone();
+        if let Some(merge) = &self.merge {
+            merge.overlay(ts);
         }
     }
 
@@ -242,7 +397,10 @@ impl LogTail {
         let behind = self.is_behind(ws);
         state.behind.store(behind, Ordering::SeqCst);
         state.full.store(self.broken || self.bytes > BACKLOG_MAX, Ordering::SeqCst);
-        state.synced.store(ws.synced_next.saturating_sub(1), Ordering::SeqCst);
+        let synced = ws.synced_next.saturating_sub(1);
+        if state.synced.swap(synced, Ordering::SeqCst) != synced {
+            state.grew(synced);
+        }
     }
 
     /// Give the newest owed Welcomes to a commit that waits with older ones.

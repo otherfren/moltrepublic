@@ -750,7 +750,8 @@ type CloseCrypto = (Option<Vec<u8>>, Option<Vec<u8>>);
 /// stops once every sender is gone; its supervisor holds only a weak one).
 pub(crate) struct NetRuntime {
     feed: NetFeed,
-    wakeup: watch::Sender<u64>,
+    /// Sent by [`Self::publish`], or by the storage writer (a real mesh).
+    wakeup: Arc<watch::Sender<u64>>,
     _supervisor: SupervisorHandle,
     _peer_keepalives: Vec<mpsc::Sender<Envelope>>,
     /// The mesh this runtime was built for; a different context rebuilds.
@@ -852,22 +853,13 @@ impl NetRuntime {
 
     /// Publish one recorded envelope. The demo mesh mirrors it into its in-memory
     /// feed and wakes the supervisor now; a real mesh does nothing here — its
-    /// outbox already read the storage log, so [`State::record`] wakes it after
-    /// the append (never blocks — the watch coalesces).
+    /// outbox reads the storage log, whose writer wakes it (never blocks — the watch coalesces).
     pub(crate) fn publish(&self, env: &EventEnvelope) {
         if !self.wants(env) {
             return;
         }
         if let NetFeed::Demo(feed) = &self.feed {
             feed.push(env.clone());
-            let _ = self.wakeup.send(env.seq);
-        }
-    }
-
-    /// Wake a real mesh's supervisor for a just-appended envelope (called after
-    /// the storage append so the log-backed outbox read sees it).
-    pub(crate) fn wake_appended(&self, env: &EventEnvelope) {
-        if self.wants(env) {
             let _ = self.wakeup.send(env.seq);
         }
     }
@@ -1197,6 +1189,8 @@ impl State {
         let feed = StorageLog::new(active.handle.clone());
         let store = FileStateStore::new(active.handle.clone());
         let (wakeup, wakeup_rx) = watch::channel(0u64);
+        let wakeup = Arc::new(wakeup);
+        active.handle.wake_on_growth(&wakeup);
         let (health_tx, health) = watch::channel(molt_net::group_runtime::GroupHealth::default());
         let file_channel = channel.clone();
         let file_store = store.clone();
@@ -1234,7 +1228,7 @@ impl State {
         Some(crate::GroupNet {
             handle,
             mls: mls_arc,
-            wakeup,
+            _wakeup: wakeup,
             health,
             trickle,
             lockout: crate::net::LockOut::default(),
@@ -1273,6 +1267,8 @@ impl State {
         self.net_generation += 1;
         let generation = self.net_generation;
         let (wakeup, wakeup_rx) = watch::channel(0u64);
+        let wakeup = Arc::new(wakeup);
+        active.handle.wake_on_growth(&wakeup);
         let mut seed = [0u8; 8];
         let _ = getrandom::getrandom(&mut seed);
         // keep a transport clone (shares the credential Arc) to export on close

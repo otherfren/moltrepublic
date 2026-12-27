@@ -167,7 +167,7 @@ impl State {
 
         Ok(NetRuntime {
             feed: NetFeed::Demo(feed),
-            wakeup,
+            wakeup: std::sync::Arc::new(wakeup),
             _supervisor: supervisor,
             _peer_keepalives: peer_keepalives,
             context,
@@ -225,7 +225,7 @@ fn spawn_demo_peer(
     );
     let net = NetRuntime {
         feed: NetFeed::Demo(feed),
-        wakeup,
+        wakeup: std::sync::Arc::new(wakeup),
         _supervisor: supervisor,
         _peer_keepalives: Vec::new(),
         context: (name.clone(), String::new()),
