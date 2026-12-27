@@ -156,16 +156,81 @@ fn is_whole(job: &PublishJob) -> bool {
     Manifest::layout_for(job.count).is_some_and(|l| whole_series_ranges(l) == job.ranges)
 }
 
+/// `ranges` up to `top`, sorted, each piece once.
+#[must_use]
+pub fn merged_ranges(ranges: &[(u32, u32)], top: u32) -> Vec<(u32, u32)> {
+    let mut sorted: Vec<(u32, u32)> = ranges.iter().copied().filter(|(lo, hi)| lo <= hi && *hi <= top).collect();
+    sorted.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (lo, hi) in sorted {
+        match out.last_mut() {
+            Some((_, last)) if lo <= last.saturating_add(1) => *last = hi.max(*last),
+            _ => out.push((lo, hi)),
+        }
+    }
+    out
+}
+
+/// Appends to `out` what of `ranges` it does not have, in the order given.
+fn add_new(out: &mut Vec<(u32, u32)>, ranges: &[(u32, u32)]) {
+    for &(mut lo, hi) in ranges {
+        let mut have: Vec<(u32, u32)> = out.iter().copied().filter(|(a, b)| *a <= hi && *b >= lo).collect();
+        have.sort_unstable();
+        for (a, b) in have {
+            if lo < a {
+                out.push((lo, a - 1));
+            }
+            lo = lo.max(b.saturating_add(1));
+        }
+        if lo <= hi {
+            out.push((lo, hi));
+        }
+    }
+}
+
+/// What `job` still has to send, each piece once, in its order.
+fn waiting(job: &PublishJob) -> Vec<(u32, u32)> {
+    let mut sent = job.next;
+    let mut rest = Vec::new();
+    for (lo, hi) in job.ranges.iter().copied().filter(|(lo, hi)| lo <= hi) {
+        let from = lo.saturating_add(sent);
+        sent = sent.saturating_sub((hi - lo).saturating_add(1));
+        if from <= hi {
+            rest.push((from, hi));
+        }
+    }
+    let mut out = Vec::new();
+    add_new(&mut out, &rest);
+    out
+}
+
+/// Jobs of an earlier build may name pieces more than once.
+fn merge_stored(state: &mut TransportState) -> bool {
+    let mut changed = false;
+    for job in &mut state.file_jobs.publish {
+        let mut once = Vec::new();
+        add_new(&mut once, &job.ranges);
+        if job_total(&once) != job_total(&job.ranges) {
+            (job.ranges, job.next, changed) = (waiting(job), 0, true);
+        }
+    }
+    changed
+}
+
 /// Queue `job`: one entry per series - a whole-series job replaces or
-/// absorbs a range job, range jobs merge (new ranges appended). `false` =
-/// nothing new was queued.
-pub fn enqueue_publish(state: &mut TransportState, job: PublishJob) -> bool {
+/// absorbs a range job, range jobs merge: what waits stays ahead, and no
+/// piece waits twice. `false` = nothing new was queued.
+pub fn enqueue_publish(state: &mut TransportState, mut job: PublishJob) -> bool {
     let Some(existing) = state
         .file_jobs
         .publish
         .iter_mut()
         .find(|j| j.series == job.series)
     else {
+        if !is_whole(&job) {
+            job.ranges = waiting(&job);
+            job.next = 0;
+        }
         state.file_jobs.publish.push(job);
         return true;
     };
@@ -180,15 +245,13 @@ pub fn enqueue_publish(state: &mut TransportState, job: PublishJob) -> bool {
         *existing = job;
         return true;
     }
-    let fresh: Vec<(u32, u32)> = job
-        .ranges
-        .into_iter()
-        .filter(|r| !existing.ranges.contains(r))
-        .collect();
-    if fresh.is_empty() || existing.ranges.len() + fresh.len() > MAX_JOB_RANGES {
+    let old = waiting(existing);
+    let mut all = old.clone();
+    add_new(&mut all, &job.ranges);
+    if all.len() == old.len() || all.len() > MAX_JOB_RANGES {
         return false;
     }
-    existing.ranges.extend(fresh);
+    (existing.ranges, existing.next) = (all, 0);
     true
 }
 
@@ -255,6 +318,7 @@ async fn trickle_loop<S: StateStore>(
     let mut backoff = 0u32;
     let mut order = Order::default();
     let mut turn = Turn::default();
+    store.update(merge_stored).await;
     loop {
         let mut delay = cfg.interval.saturating_mul(1u32 << backoff.min(6));
         if turn.fast && backoff == 0 {

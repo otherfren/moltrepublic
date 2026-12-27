@@ -88,14 +88,10 @@ fn fetch_job(
     }
 }
 
-/// A want's ranges bounded to the series' layout.
+/// A want's ranges bounded to the series' layout, each piece once.
 pub(crate) fn bounded_want_ranges(ranges: &[(u32, u32)], top: u32) -> Vec<(u32, u32)> {
-    ranges
-        .iter()
-        .copied()
-        .filter(|(lo, hi)| lo <= hi && *hi <= top)
-        .take(molt_net::piece_want::PIECE_WANT_MAX_RANGES)
-        .collect()
+    let most = ranges.len().min(molt_net::piece_want::PIECE_WANT_MAX_RANGES);
+    molt_net::trickle::merged_ranges(ranges.get(..most).unwrap_or_default(), top)
 }
 
 impl State {

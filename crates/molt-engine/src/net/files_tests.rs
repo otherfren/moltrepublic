@@ -101,3 +101,10 @@ fn a_seats_want_for_one_series_rests_between_answers() {
     assert!(st.want_heard(&ada, a, true), "the earliest honest repeat is taken up");
     assert_eq!(st.files.wants_heard.len(), 1, "what rested is forgotten");
 }
+
+/// Each piece of a want counts once, however its ranges lie.
+#[test]
+fn a_wants_ranges_are_sorted_and_merged() {
+    assert_eq!(crate::net::files::bounded_want_ranges(&[(0, 9); 64], 9), [(0, 9)]);
+    assert_eq!(crate::net::files::bounded_want_ranges(&[(7, 9), (0, 2), (2, 4), (5, 5), (3, 3), (8, 12), (6, 2)], 9), [(0, 5), (7, 9)]);
+}

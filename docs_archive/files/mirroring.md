@@ -153,8 +153,8 @@ never restarts). Fed by two sources:
 2. `PieceWanted { id, ranges }` (`\x00molt-pwant-v1`, authenticated by
    the MLS credential like the poke, ≤ 64 ranges): in M2 ONLY the sharer
    answers, with exactly the ranges asked, bounded to the series' layout;
-   holder election is M4. A range job merges into a queued range job; a
-   whole-series job absorbs it.
+   holder election is M4. A range job merges into a queued range job: what
+   waits stays ahead, no piece waits twice. A whole-series job absorbs it.
 
 Either want of one seat for one series is taken up at most once per 30 s
 (`WANT_REST_SECS`, v0.2.0); an asker's own repeat comes later than that.

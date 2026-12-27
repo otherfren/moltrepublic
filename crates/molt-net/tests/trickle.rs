@@ -600,3 +600,54 @@ async fn a_wanted_base_range_goes_at_the_faster_pace_and_a_file_does_not() {
     assert!(spread(&seen) >= interval, "a file left its pace: {:?}", spread(&seen));
     handle.shutdown().await;
 }
+
+/// However often and in whatever ranges pieces are asked for, a job holds
+/// each of the series once: what waits keeps its place, the rest follows.
+#[test]
+fn a_job_never_holds_more_pieces_than_its_series() {
+    use molt_net::trickle::{index_at, job_total};
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (path, m) = three_pieces(&tmp);
+    let of = |s: &molt_core::TransportState| {
+        let j = &s.file_jobs.publish[0];
+        (j.next..).map_while(|p| index_at(&j.ranges, p)).collect::<Vec<u32>>()
+    };
+    let mut s = molt_core::TransportState::default();
+    assert!(enqueue_publish(&mut s, job(&path, &m, vec![(0, 4); 64])));
+    assert_eq!(of(&s), [0, 1, 2, 3, 4]);
+    s.file_jobs.publish[0].next = 2;
+    assert!(!enqueue_publish(&mut s, job(&path, &m, vec![(2, 4), (3, 3)])), "all of it waits");
+    for ranges in [vec![(1, 4)], vec![(0, 3), (0, 4)], vec![(4, 4), (0, 0), (0, 1)]] {
+        enqueue_publish(&mut s, job(&path, &m, ranges));
+        assert!(job_total(&s.file_jobs.publish[0].ranges) <= 5);
+    }
+    assert_eq!(of(&s), [2, 3, 4, 1, 0]);
+}
+
+/// A job an earlier build left on the disk with pieces named twice goes out
+/// once from where it stood.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_job_is_merged_when_the_sender_starts() {
+    let relay = MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (path, m) = three_pieces(&tmp);
+    let store = MemStateStore::new();
+    let mut old = job(&path, &m, vec![(0, 2), (1, 2), (0, 1), (0, 2)]);
+    old.next = 1;
+    store
+        .update(|s| {
+            s.file_jobs.publish.push(old);
+            true
+        })
+        .await;
+    let chan = GroupChannel::new(dialer(), vec![url.clone()], SEED);
+    let (_busy_tx, busy) = tokio::sync::watch::channel(false);
+    let clock = Arc::new(AtomicU64::new(unix_now()));
+    let handle = spawn_trickle(chan, store.clone(), busy, config(Duration::from_millis(20), clock));
+    handle.wake();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(store.load().await.file_jobs.publish.is_empty());
+    assert_eq!(store.load().await.file_jobs.sent_bytes, 3 * PIECE_WIRE_BYTES);
+    handle.shutdown().await;
+}
