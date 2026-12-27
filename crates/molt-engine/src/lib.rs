@@ -1253,6 +1253,8 @@ pub(crate) struct DeliveryState {
     /// The seq the writer must be given next.
     #[cfg(test)]
     pub(crate) logged: Option<u64>,
+    /// The log was behind the disk on the last beat.
+    pub(crate) log_behind: bool,
     /// Own MLS generation marks read at open (§16), handed to the group
     /// that is armed first; workspace scope.
     pub(crate) own_marks: std::collections::BTreeMap<u64, u32>,

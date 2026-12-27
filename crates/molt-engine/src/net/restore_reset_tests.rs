@@ -1110,3 +1110,43 @@ fn a_rekey_drained_by_a_record_keeps_the_log_in_order() {
     let log = rt.block_on(handle.read_log_from(seq)).expect("read");
     assert_eq!(log.len(), usize::try_from(walter.next_seq - seq).expect("small"), "all of them");
 }
+
+fn seam_of(st: &crate::State) -> std::sync::Arc<molt_storage::WriterSeam> {
+    st.active.as_ref().expect("stored").handle.__seam()
+}
+
+/// The seat says that its disk takes nothing, and that it is over.
+#[test]
+fn a_full_disk_is_said_until_it_is_over() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    seam_of(&walter).disk_full.store(true, SeqCst);
+    dora_after(&mut walter, 40, 41, line(41));
+    assert!(!handle.flush_blocking());
+    walter.note_log_state();
+    assert_eq!(walter.session.notice, "storage-failed");
+    seam_of(&walter).disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    walter.note_log_state();
+    assert_eq!(walter.session.notice, "");
+}
+
+/// Past the bound a peer's frame is neither taken nor acked: it comes again.
+#[test]
+fn a_full_backlog_takes_no_frame() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    walter.delivery.ack_due.clear();
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    for full in [true, false] {
+        handle.__set_log_full(full);
+        dora_after(&mut walter, 40, 41, line(41));
+        let taken = walter.delivery.accepted.get("dora").is_some_and(|w| w.is_accepted(41));
+        assert_eq!((taken, walter.delivery.ack_due.contains_key("dora"), lines(&walter).len()), (!full, !full, usize::from(!full)));
+    }
+}

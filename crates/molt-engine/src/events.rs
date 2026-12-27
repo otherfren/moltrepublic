@@ -159,7 +159,7 @@ impl State {
         #[cfg(test)]
         {
             // every seq taken reaches the writer, in order
-            let expected = self.delivery.logged.unwrap_or(seq);
+            let expected = self.delivery.logged.unwrap_or(active.handle.synced_seq() + 1);
             assert_eq!(seq, expected, "the log misses a seq: {:?}", env.body);
             self.delivery.logged = Some(seq + 1);
         }
@@ -1100,6 +1100,7 @@ impl State {
         {
             self.delivery.logged = None;
         }
+        self.delivery.log_behind = false;
         self.delivery.last_own_ackable = 0;
         self.delivery.own_chain_seq = 0;
         self.delivery.own_marks.clear();

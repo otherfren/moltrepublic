@@ -113,6 +113,7 @@ pub(crate) fn attach_storage(st: &mut crate::State, files: &[(&str, &[u8])]) -> 
         ws.write_vault_payload(secret_id, bytes).expect("payload");
     }
     let dir = ws.dir().to_path_buf();
+    st.next_seq = ws.next_seq;
     st.active = Some(crate::ActiveStorage {
         id: "w-vault".to_string(),
         dir,

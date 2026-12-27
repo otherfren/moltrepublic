@@ -1996,6 +1996,7 @@ impl State {
         for (from, block) in self.drop_seam.take_blocks() {
             self.receive_block_at(&from, None, block);
         }
+        self.note_log_state();
         // the ratchet's write carries the windows; the rest of the time
         // they go alone
         self.persist_mls_if_due(now);
@@ -2038,6 +2039,20 @@ impl State {
         self.wallet_run_tick(now);
         self.effects_tick();
         Ok(Reply::Ack)
+    }
+
+    /// The notice of a log that is behind stands until it is complete.
+    pub(crate) fn note_log_state(&mut self) {
+        let Some((behind, failed)) = self.active.as_ref().map(|a| (a.handle.log_behind(), a.handle.failed())) else { return };
+        if std::mem::replace(&mut self.delivery.log_behind, behind) == behind {
+            return;
+        }
+        if behind {
+            self.session.notice = "storage-failed".to_string();
+        } else if !failed && self.session.notice == "storage-failed" {
+            self.session.notice.clear();
+        }
+        self.emit_session(crate::SessionScope::Full);
     }
 
     /// Send every delivery ACK that has come due (§4.3): one control frame

@@ -1685,6 +1685,7 @@ fn the_v2_capability_survives_a_reopen() {
     let ws = crate::tests::support::reopen(&dir);
     let mut back = chain_signer("petra", &b, b.blocks.clone());
     assert!(back.consent_anchor_for("dora").is_none(), "no prefs, no capability");
+    back.next_seq = ws.next_seq;
     back.active = Some(crate::ActiveStorage {
         id: "w-store".to_string(),
         dir: dir.clone(),
@@ -2693,6 +2694,7 @@ fn a_restore_once_marks_are_live_does_not_welcome_a_device_without_them() {
         let mut coord = chain_signer("petra", &b, b.blocks.clone());
         let (mut stored, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "petra", &["petra", "walter", "dora"]);
         coord.active = stored.active.take();
+        coord.next_seq = stored.next_seq;
         coord.marks_live = live;
         if announced {
             coord.cmd_net_mirror_decl(&"walter".to_string(), true, 0, 1_700_000_000, vec![cap.to_string()], 0, "").expect("declared");

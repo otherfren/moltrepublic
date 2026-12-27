@@ -2401,8 +2401,8 @@ most 64 per 10 s, from a sender that is online.
 **Rule.** On the Nostr runtime every write of the ratchet carries the windows of the same
 moment (`State::windows_with_ratchet`): the debounced persist, an own
 commit, an eviction, the clean close. The writer syncs the log first, so
-nothing on disk claims a message the log does not hold; if that sync
-fails, neither is written. A frame that is being applied is marked in the
+nothing on disk claims a message the log does not hold; while the log is
+behind, neither is written (§31). A frame that is being applied is marked in the
 window before its message is logged, so it is left out of any window
 stored meanwhile (`DeliveryState::landing`, a stack: a re-key inside a
 delivery applies the old device's held frames), and the debounced persist
@@ -2413,7 +2413,10 @@ ratchet back.
 
 **What a kill can still cost.** A frame opened by the runtime and not yet
 handed to the engine (one at a time), and frames held behind a gap, which
-live in memory only (§10). Both are asked for again.
+live in memory only (§10). Both are asked for again. The third: a frame
+whose delivery re-keys a seat. The ratchet stored with that re-key has
+consumed it and the windows leave it out, so a kill before its message is
+logged leaves it to the sender's resend.
 
 **Cost** (dev build under load, median of 21 saves, snapshot / file /
 time): 3 members 15 KB / 53 KB / 12 ms; 30 members 43 KB / 153 KB /
@@ -2425,3 +2428,32 @@ Pinned by `a_kill_around_the_ratchet_save_leaves_windows_ratchet_and_log_togethe
 (molt-storage), `a_stored_ratchet_is_never_ahead_of_the_stored_windows` and
 `a_window_stored_mid_delivery_leaves_the_frame_out`
 (`crates/molt-engine/src/net/restore_reset_tests.rs`).
+
+## 31. Nothing passes the log (v0.2.4)
+
+A message whose append or fsync failed (a full disk) used to be gone, and
+no later one could be appended before a restart, while windows and ratchet
+were saved on.
+
+**Rule.** A frame counts once an fsync covered it. After a failed write or
+fsync the writer (`molt-storage/src/log_tail.rs`) cuts the segment back to
+the last good fsync and writes everything since then again, in order: a
+later fsync that succeeds says nothing of the pages an earlier one lost.
+It tries at every message that needs the log, and once a second.
+
+- Until the log is complete, windows, live ratchet, cursors and snapshot
+  wait in the writer, the newest of each. Blocking callers get `false`.
+  Compaction does not run, and a close does not seal; it tries once more
+  and then ends, with the older, whole state on disk.
+- An own commit waits together with its ratchet, windows and owed
+  Welcomes. If the state write fails, the commit is cut out of the log
+  again.
+- Past 16 MiB of waiting appends (`BACKLOG_MAX`) no peer's frame is taken:
+  not marked, not acked, so the sender offers it again. The seat's own
+  events are never dropped and not bounded.
+- An append out of order is a fault of the engine, not of the disk, and no
+  retry mends it. The writer refuses it and all after it, stores what came
+  before, and says `log=out_of_order` once. Windows, ratchet, acks and
+  peers' frames stop until a restart, which starts from a whole state.
+- The notice `storage-failed` stands until the log is complete. Other
+  failed writes stay flagged until a restart, as before.

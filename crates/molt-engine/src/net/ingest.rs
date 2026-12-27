@@ -112,6 +112,11 @@ impl State {
         from: MemberId,
         envelope: EventEnvelope,
     ) -> Result<Reply, MoltError> {
+        // the disk takes nothing: unmarked and unacked, the sender offers it again
+        if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
+            tracing::debug!(%from, seq = envelope.seq, "log=full");
+            return Ok(Reply::Ack);
+        }
         // D7: a decline the FULL park would shed must stay UNACKED — past
         // the accept below the at-least-once guarantee is spent on it and
         // the voice is gone for good; left unmarked, the sender's resend
