@@ -331,7 +331,7 @@ The simulated bridge of the tests: `tests/bots/bridge.rs`; its calls stand toget
   its `people` by name, of a `teams` bot with the user object id beside it. A name is the word of the list's author or of the customer: no proof.
   Names a bridge exported are `withheld` from a seat's key while the check is on; a Teams list is a member's own words. No Telegram chat id is shown.
 - **A context of another organisation** than the bot's makes a `teams` list wrong as a whole; the line is named.
-- **A list for a `teams` bot is read from v0.2.4 on.** An older seat passes it on and does not sign (`content awaited`), so the vote and each part need m
+- **A list for a `teams` bot is read from v0.2.3 on.** An older seat passes it on and does not sign (`content awaited`), so the vote and each part need m
   seats that read it. It follows the blocks and reads such lists after its update. `too_old_for_lists` names the seats that declared an older build.
 - **An import is one vote.** It binds the list by its digest, so its parts hold nothing new: seats draft and sign them by themselves, one missing part at a time,
   and no member is asked or woken for it. The seat that gave the list drafts at once, the others by turns, counted from when the part was due here.

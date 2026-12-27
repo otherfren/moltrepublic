@@ -192,7 +192,7 @@ fn a_seat_that_cannot_read_the_list_follows() {
     let names = ["a", "b", "c", "d"];
     let (mut t, _) = Town::working(&names, 2);
     assert_eq!(t.desk_at("a").too_old_for_lists, Vec::<String>::new(), "nobody said what they run");
-    for (seat, build) in [("b", "0.2.4"), ("c", "0.2.3"), ("d", "0.2.2")] {
+    for (seat, build) in [("b", "0.2.3"), ("c", "0.2.2"), ("d", "0.2.1")] {
         t.w.st("a").note_seat_build(&seat.to_string(), build);
     }
     assert_eq!(t.desk_at("a").too_old_for_lists, ["c", "d"], "the proposer sees it before the vote");
