@@ -263,6 +263,8 @@ pub(crate) struct OrgStats {
     pub(crate) vault_enable: molt_core::vault::VaultEnable,
     /// Engine `StatusView.vault_rotation_wait`.
     pub(crate) rotation_wait: String,
+    /// Engine `StatusView.consulate_bots_wait`.
+    pub(crate) bots_wait: String,
     /// The features an open vote would turn on.
     pub(crate) feature_votes: Vec<String>,
     /// The Consulate's switch; `None` = not enabled.
@@ -1471,6 +1473,7 @@ pub(crate) async fn gather_surfaces(
                 features: s.features,
                 vault_enable: s.vault_enable,
                 rotation_wait: s.vault_rotation_wait,
+                bots_wait: s.consulate_bots_wait,
                 feature_votes: Vec::new(),
                 consulate_mode: s.consulate_mode,
                 diplomacy_mode: s.diplomacy_mode,

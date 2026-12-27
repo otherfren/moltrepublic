@@ -79,6 +79,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let g = ui.global::<Consulate>();
     let mode = b.org_stats.consulate_mode;
     g.set_offered(molt_core::chain::CONSULATE_READY);
+    g.set_bots_offered(molt_core::chain::CONSULATE_BOTS_READY);
     if with(|st| st.session.as_ref().is_some_and(|s| *s != b.workspace)) {
         return;
     }
@@ -1275,6 +1276,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     wire_local(ui);
     let g = ui.global::<Consulate>();
     g.set_offered(molt_core::chain::CONSULATE_READY);
+    g.set_bots_offered(molt_core::chain::CONSULATE_BOTS_READY);
     let cx = ctx.clone();
     g.on_refresh(move || {
         let (a, cx) = (ask(), cx.clone());

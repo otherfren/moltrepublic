@@ -5680,6 +5680,10 @@ impl State {
                 true => self.vault_rotation_not_ready().unwrap_or_default(),
                 false => String::new(),
             },
+            consulate_bots_wait: match self.is_chain_governed() && !self.bots_enabled() {
+                true => self.bots_not_ready(true).unwrap_or_default(),
+                false => String::new(),
+            },
             consulate_mode: self.consulate_enabled().then(|| self.consulate_mode().value),
             diplomacy_mode: self.diplomacy_enabled().then(|| self.diplomacy_mode().value),
             // the honest downscale target a frontend fits a picture to

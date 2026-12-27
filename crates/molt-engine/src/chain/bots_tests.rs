@@ -143,6 +143,7 @@ fn enabling_waits_for_every_seat() {
     refused(&mut a, "b, c run an older build");
     announce(&mut a, "b", &newer);
     refused(&mut a, "c runs an older build");
+    assert_eq!(a.status().consulate_bots_wait, "c runs an older build", "the window says it before the vote");
     a.active.as_mut().expect("active").prefs.seat_caps.remove("c");
     refused(&mut a, "c has not announced");
     announce(&mut a, "c", &newer);

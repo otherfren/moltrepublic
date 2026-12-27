@@ -2857,7 +2857,7 @@ component FeatureLine inherits Rectangle {
     in property <string> about;
     in property <string> why;
     // 0 off · 1 active · 2 in a vote · 3 not possible · 4 update available ·
-    // 5 paused · 6 needs the Vault · 7 switched off by a vote
+    // 5 paused · 6 needs the Vault · 7 switched off by a vote · 8 needs the Consulate
     in property <int> state;
     in property <bool> wip;
     in property <bool> box; // it can be picked
@@ -2878,10 +2878,11 @@ component FeatureLine inherits Rectangle {
         : root.state == 4 ? Strings.feat-st-update
         : root.state == 5 ? Strings.cs-h-paused
         : root.state == 6 ? Strings.feat-st-needs-vault
+        : root.state == 8 ? Strings.feat-st-needs-consulate
         : Strings.feat-st-off;
     property <color> tone: root.state == 1 ? Theme.good
         : root.state == 2 || root.state == 4 ? Theme.accent
-        : root.state == 5 || root.state == 6 ? Theme.warn
+        : root.state == 5 || root.state == 6 || root.state == 8 ? Theme.warn
         : Theme.faint;
     accessible-role: list-item;
     accessible-label: root.name;
@@ -3036,6 +3037,7 @@ export component FeatureTable inherits Rectangle {
     in-out property <bool> vault;
     in-out property <bool> rotation; // the Vault's update
     in-out property <bool> consulate;
+    in-out property <bool> bots;
     in-out property <bool> diplomacy;
     in-out property <bool> wallet;
     // FeatureLine.state of each
@@ -3043,16 +3045,22 @@ export component FeatureTable inherits Rectangle {
     in property <int> quests-state;
     in property <int> vault-state;
     in property <int> consulate-state;
+    in property <int> bots-state;
     in property <int> diplomacy-state;
     in property <int> wallet-state;
     in property <string> vault-why;
     in property <string> wallet-why;
     in property <bool> consulate-shown;
+    in property <bool> bots-shown;
+    in property <string> bots-why;
     in property <bool> diplomacy-shown;
     // a vote can still turn the Vault on, so the Consulate stands on it
     in property <bool> vault-possible;
     in property <string> no-vault-why; // why there can be none
     callback acted(string);
+    // it can go into a vote
+    property <bool> consulate-free: !root.founding && root.consulate-state == 0 && !(root.vault-possible && root.vault-state == 2);
+    property <bool> consulate-on: root.consulate-state == 1 || root.consulate-state == 5 || root.consulate-state == 7;
     property <bool> narrow;
     function fit() { root.narrow = root.width < 600px * Theme.ui-scale; }
     property <length> fitting: 600px * Theme.ui-scale;
@@ -3132,7 +3140,7 @@ export component FeatureTable inherits Rectangle {
             box: root.editable && root.vault-state == 0;
             checked <=> root.vault;
             // what needs it does not go without it
-            toggled(on) => { if (!on && root.vault-possible && !root.founding) { root.consulate = false; } }
+            toggled(on) => { if (!on && root.vault-possible && !root.founding) { root.consulate = false; root.bots = false; } }
             action: root.act(root.vault-state);
             acted => { root.acted("vault"); }
         }
@@ -3161,11 +3169,39 @@ export component FeatureTable inherits Rectangle {
                 : "";
             state: !root.founding && root.consulate-state == 0 && root.vault-possible ? 6 : root.consulate-state;
             // the vote that brings the Vault goes first
-            box: root.editable && !root.founding && root.consulate-state == 0 && !(root.vault-possible && root.vault-state == 2);
+            box: root.editable && root.consulate-free;
             checked <=> root.consulate;
-            toggled(on) => { if (on && root.vault-possible) { root.vault = true; } }
+            toggled(on) => {
+                if (!on) {
+                    root.bots = false;
+                } else if (root.vault-possible) {
+                    root.vault = true;
+                }
+            }
             action: root.act(root.consulate-state);
             acted => { root.acted("consulate"); }
+        }
+        if root.bots-shown: FeatureLine {
+            narrow: root.narrow;
+            picking: root.editable;
+            nested: true;
+            name: Strings.feat-bots;
+            about: Strings.feat-d-bots;
+            wip: true;
+            why: root.bots-state == 0 ? root.bots-why : "";
+            state: root.bots-state == 0 && !root.consulate-on ? 8 : root.bots-state;
+            box: root.editable && root.bots-state == 0 && root.bots-why == "" && (root.consulate-on || root.consulate-free);
+            checked <=> root.bots;
+            toggled(on) => {
+                if (on && !root.consulate-on) {
+                    root.consulate = true;
+                    if (root.vault-possible) {
+                        root.vault = true;
+                    }
+                }
+            }
+            action: root.act(root.bots-state);
+            acted => { root.acted("bots"); }
         }
         if root.diplomacy-shown: FeatureLine {
             narrow: root.narrow;

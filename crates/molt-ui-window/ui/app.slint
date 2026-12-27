@@ -891,6 +891,7 @@ component OrgSettingsCard inherits DetailGroup {
 // The feature table over a DAO that exists.
 component OrgFeatures inherits FeatureTable {
     consulate-shown: Consulate.offered || Consulate.mode != 0;
+    bots-shown: self.bots-state == 1 || Consulate.bots-offered;
     diplomacy-shown: Diplomacy.offered || Diplomacy.mode != 0;
 }
 
@@ -2841,6 +2842,8 @@ export component AppWindow inherits Window {
     in property <string> org-utc-now;
     in property <bool> org-feat-quests;
     in property <bool> org-feat-vault;
+    in property <bool> org-feat-bots;
+    in property <string> org-bots-wait; // why their vote cannot be put up yet
     in property <bool> org-rotation-available;
     in property <bool> org-rotation-on;
     // StatusView.vault_enable: 0 on, 1 offer, 2 needs a newer republic, 3 bounds
@@ -2865,6 +2868,7 @@ export component AppWindow inherits Window {
     property <string> of-vault-why: root.of-vault-state == 4 ? root.org-rotation-wait : root.of-no-vault;
     property <int> of-consulate-state: Consulate.mode == 1 ? 1 : Consulate.mode == 2 ? 5 : Consulate.mode == 3 ? 7
         : root.org-feat-votes.consulate ? 2 : 0;
+    property <int> of-bots-state: root.org-feat-bots ? 1 : root.org-feat-votes.bots ? 2 : 0;
     property <int> of-diplomacy-state: Diplomacy.mode == 1 ? 1 : Diplomacy.mode == 2 ? 5 : Diplomacy.mode == 3 ? 7
         : root.org-feat-votes.diplomacy ? 2 : 0;
     // the purse (W4): its own set-up vote, never a set_features key
@@ -2887,6 +2891,7 @@ export component AppWindow inherits Window {
     property <bool> of-rotation-draft;
     property <bool> of-wallet-draft;
     property <bool> of-consulate-draft;
+    property <bool> of-bots-draft;
     property <bool> of-diplomacy-draft;
     in-out property <bool> org-relays-modal-open: false;
     // R6 pool-edit modal: the draft as ROWS plus the space-joined payload
@@ -7458,6 +7463,7 @@ export component AppWindow inherits Window {
                                                     root.of-rotation-draft = false;
                                                     root.of-wallet-draft = false;
                                                     root.of-consulate-draft = false;
+                                                    root.of-bots-draft = false;
                                                     root.of-diplomacy-draft = false;
                                                     root.org-features-modal-open = true;
                                                 }
@@ -7469,6 +7475,8 @@ export component AppWindow inherits Window {
                                             vault-state: root.of-vault-state;
                                             vault-why: root.of-vault-why;
                                             consulate-state: root.of-consulate-state;
+                                            bots-state: root.of-bots-state;
+                                            bots-why: root.org-bots-wait;
                                             diplomacy-state: root.of-diplomacy-state;
                                             wallet-state: root.of-wallet-state;
                                             wallet-why: root.of-wallet-why;
@@ -12396,7 +12404,9 @@ export component AppWindow inherits Window {
         property <bool> consulate: root.of-consulate-draft && root.of-consulate-state == 0
             && (root.org-vault-enable != 1 || self.vault);
         property <bool> diplomacy: root.of-diplomacy-draft && root.of-diplomacy-state == 0;
-        property <bool> set: self.memory || self.quests || self.rotation || self.vault || self.consulate || self.diplomacy;
+        property <bool> bots: root.of-bots-draft && root.of-bots-state == 0 && root.org-bots-wait == ""
+            && (Consulate.mode != 0 || self.consulate);
+        property <bool> set: self.memory || self.quests || self.rotation || self.vault || self.consulate || self.bots || self.diplomacy;
         confirm-enabled: self.set || self.purse;
         dismissed => {
             root.org-features-modal-open = false;
@@ -12415,6 +12425,7 @@ export component AppWindow inherits Window {
                     + (self.rotation ? " vault-rotation" : "")
                     + (self.vault ? " vault" : "")
                     + (self.consulate || Consulate.mode != 0 ? " consulate" : "")
+                    + (self.bots ? " consulate-bots" : "")
                     + (self.diplomacy || Diplomacy.mode != 0 ? " diplomacy" : ""));
             }
         }
@@ -12427,6 +12438,7 @@ export component AppWindow inherits Window {
                 vault <=> root.of-vault-draft;
                 rotation <=> root.of-rotation-draft;
                 consulate <=> root.of-consulate-draft;
+                bots <=> root.of-bots-draft;
                 diplomacy <=> root.of-diplomacy-draft;
                 wallet <=> root.of-wallet-draft;
                 memory-state: root.of-memory-state;
@@ -12434,6 +12446,8 @@ export component AppWindow inherits Window {
                 vault-state: root.of-vault-state;
                 vault-why: root.of-vault-why;
                 consulate-state: root.of-consulate-state;
+                bots-state: root.of-bots-state;
+                bots-why: root.org-bots-wait;
                 diplomacy-state: root.of-diplomacy-state;
                 wallet-state: root.of-wallet-state;
                 wallet-why: root.of-wallet-why;

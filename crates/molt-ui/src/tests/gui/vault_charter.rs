@@ -483,6 +483,89 @@ fn the_consulate_brings_the_vault_along() {
     assert!(checks_in(&modal(&ui), "Consulate").is_empty());
 }
 
+/// The bots stand on the Consulate: alone once it is on, else both go in
+/// one vote, and the Vault where one is possible.
+#[test]
+fn the_bots_are_voted_in_with_or_after_the_consulate() {
+    let (ui, _shown, got) = org_modal(FEW);
+    let c = ui.global::<crate::Consulate>();
+    c.set_offered(true);
+    settle();
+    let row = || line_in(&modal(&ui), "Bots");
+    let tick = |name: &str| {
+        click(&ui, &checks_in(&modal(&ui), name).remove(0));
+        settle();
+    };
+    let on = |name: &str| has_text(&line_in(&modal(&ui), name).expect("row"), "✓");
+    assert!(row().is_none(), "a build without them offers none");
+    c.set_bots_offered(true);
+    settle();
+    assert_eq!(status(&row().expect("row")), "needs the Consulate");
+    tick("Bots");
+    assert!(on("Bots") && on("Consulate"));
+    tick("Consulate");
+    assert!(!on("Bots") && !on("Consulate"), "not without it");
+    tick("Bots");
+    confirm(&ui);
+    assert_eq!(got.borrow()[0], ("set_features".to_string(), " consulate consulate-bots".to_string()));
+
+    // the Consulate's own vote goes first
+    ui.set_org_feat_votes(crate::FeatureVotes { consulate: true, ..Default::default() });
+    ui.set_org_features_modal_open(true);
+    settle();
+    assert!(checks_in(&modal(&ui), "Bots").is_empty());
+    ui.set_org_feat_votes(crate::FeatureVotes::default());
+    c.set_mode(1);
+    settle();
+    assert_eq!(status(&row().expect("row")), "off");
+    assert!(on("Bots"), "still picked");
+    confirm(&ui);
+    assert_eq!(got.borrow()[1].1, " consulate consulate-bots");
+    ui.set_org_feat_votes(crate::FeatureVotes { bots: true, ..Default::default() });
+    ui.set_org_features_modal_open(true);
+    settle();
+    assert_eq!(status(&row().expect("row")), "in a vote");
+    assert!(checks_in(&modal(&ui), "Bots").is_empty(), "one vote is enough");
+    ui.set_org_feat_votes(crate::FeatureVotes::default());
+    ui.set_org_feat_bots(true);
+    settle();
+    assert_eq!(status(&row().expect("row")), "active");
+
+    let (ui, _shown, got) = org_modal(OFFER);
+    let c = ui.global::<crate::Consulate>();
+    c.set_offered(true);
+    c.set_bots_offered(true);
+    settle();
+    let tick = |name: &str| {
+        click(&ui, &checks_in(&modal(&ui), name).remove(0));
+        settle();
+    };
+    tick("Bots");
+    tick("Vault");
+    assert!(!has_text(&line_in(&modal(&ui), "Bots").expect("row"), "✓"), "the Vault takes both back");
+    tick("Bots");
+    confirm(&ui);
+    assert_eq!(got.borrow()[0].1, " vault consulate consulate-bots");
+}
+
+/// The row names what holds the bots back, in place of the box.
+#[test]
+fn the_bots_row_names_what_is_missing() {
+    let (ui, _shown, _got) = org_modal(FEW);
+    let c = ui.global::<crate::Consulate>();
+    c.set_offered(true);
+    c.set_bots_offered(true);
+    c.set_mode(1);
+    ui.set_org_bots_wait("waits: bob runs an older build".into());
+    settle();
+    let row = || line_in(&modal(&ui), "Bots").expect("row");
+    assert!(has_text(&row(), "waits: bob runs an older build"));
+    assert!(checks_in(&modal(&ui), "Bots").is_empty());
+    ui.set_org_bots_wait("".into());
+    settle();
+    assert_eq!(checks_in(&modal(&ui), "Bots").len(), 1);
+}
+
 /// Without a possible vault it goes alone and says why; one that runs
 /// without a possible one names the offer.
 #[test]

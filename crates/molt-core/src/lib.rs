@@ -10847,6 +10847,9 @@ pub struct StatusView {
     /// of the proposal says it.
     #[serde(skip)]
     pub vault_rotation_wait: String,
+    /// The same for `consulate-bots`, voted with or after the Consulate.
+    #[serde(skip)]
+    pub consulate_bots_wait: String,
     /// The Consulate's switch; absent while the charter has not enabled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consulate_mode: Option<consulate::ModeValue>,

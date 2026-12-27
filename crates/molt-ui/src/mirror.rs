@@ -1855,6 +1855,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     ui.set_org_feat_memory(feat_on("memory"));
     ui.set_org_feat_quests(feat_on("quests"));
     ui.set_org_feat_vault(feat_on("vault"));
+    ui.set_org_feat_bots(feat_on(molt_core::chain::CONSULATE_BOTS_FEATURE));
     let rotation_on = feat_on(molt_core::chain::VAULT_ROTATION_FEATURE);
     ui.set_org_rotation_on(rotation_on);
     ui.set_org_rotation_available(
@@ -1864,12 +1865,13 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
             && b.org_stats.vault_enable == molt_core::vault::VaultEnable::On
             && b.org_stats.rotation_wait.is_empty(),
     );
-    let wait = b.org_stats.rotation_wait.as_str();
-    ui.set_org_rotation_wait(match (wait, b.lang) {
-        ("", _) => "".into(),
+    let waits = |why: &str| match (why, b.lang) {
+        ("", _) => slint::SharedString::default(),
         (why, 1) => format!("wartet: {}", crate::i18n::refusal_de(why)).into(),
         (why, _) => format!("waits: {why}").into(),
-    });
+    };
+    ui.set_org_rotation_wait(waits(&b.org_stats.rotation_wait));
+    ui.set_org_bots_wait(waits(&b.org_stats.bots_wait));
     ui.set_org_feat_block_v2(feat_on(molt_core::chain::BLOCK_V2_FEATURE));
     let voted = |key: &str| b.org_stats.feature_votes.iter().any(|f| f == key);
     ui.set_org_feat_votes(crate::FeatureVotes {
@@ -1878,6 +1880,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
         vault: voted("vault"),
         rotation: voted(molt_core::chain::VAULT_ROTATION_FEATURE),
         consulate: voted(molt_core::chain::CONSULATE_FEATURE),
+        bots: voted(molt_core::chain::CONSULATE_BOTS_FEATURE),
         diplomacy: voted(molt_core::diplomacy::DIPLOMACY_FEATURE),
     });
     ui.set_org_vault_enable(match b.org_stats.vault_enable {

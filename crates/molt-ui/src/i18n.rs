@@ -1360,6 +1360,7 @@ lexicon! {
     feat_st_no: "not possible", "nicht möglich";
     feat_st_update: "update available", "Update verfügbar";
     feat_st_needs_vault: "needs the Vault", "braucht den Vault";
+    feat_st_needs_consulate: "needs the Consulate", "braucht das Konsulat";
     feat_to_vote: "To the vote", "Zur Abstimmung";
     feat_later: "after the founding, by vote", "nach der Gründung, per Abstimmung";
     feat_with_vault: "The Vault is in the same vote", "Der Vault steht in derselben Abstimmung";
@@ -2420,6 +2421,8 @@ lexicon! {
     // the Consulate
     feat_consulate: "Consulate", "Konsulat";
     feat_d_consulate: "requests of outside clients, answered by the DAO", "Anfragen von außen, die die DAO beantwortet";
+    feat_bots: "Bots", "Bots";
+    feat_d_bots: "customers write over a messenger, the DAO votes on each reply", "Kunden schreiben über einen Messenger, die DAO stimmt über jede Antwort ab";
     cs_title_requests: "Requests", "Anfragen";
     cs_title_keys: "API keys", "API-Schlüssel";
     cs_waiting: "Waiting", "Wartend";

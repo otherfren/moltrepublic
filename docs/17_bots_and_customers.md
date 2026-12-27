@@ -26,6 +26,8 @@ Redemptions, contacts, events and reports carry its signature; no member and no 
 New feature `consulate-bots`, needs `consulate`, voted, refused until every seat declares
 `molt-consulate-bots-v1`; a restore checks it like the others. A chain without it folds and hashes as today. No existing
 layout changes.
+Over MCP it goes in the value of `set_features`, in the window in the feature list under Organization; it may be in one
+vote with `consulate`. The list names what holds it back (`StatusView.consulate_bots_wait`, a seat that is too old).
 
 | Operation | Fields | Rule |
 |---|---|---|

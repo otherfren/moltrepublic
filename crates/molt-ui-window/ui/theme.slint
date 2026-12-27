@@ -2057,6 +2057,7 @@ export global Strings {
     in property <string> feat-st-no;
     in property <string> feat-st-update;
     in property <string> feat-st-needs-vault;
+    in property <string> feat-st-needs-consulate;
     in property <string> feat-to-vote;
     in property <string> feat-later;
     in property <string> feat-with-vault;
@@ -2570,6 +2571,8 @@ export global Strings {
     // the Consulate
     in property <string> feat-consulate;
     in property <string> feat-d-consulate;
+    in property <string> feat-bots;
+    in property <string> feat-d-bots;
     in property <string> cs-title-requests;
     in property <string> cs-title-keys;
     in property <string> cs-waiting;
@@ -3724,6 +3727,7 @@ export struct FeatureVotes {
     vault: bool,
     rotation: bool,
     consulate: bool,
+    bots: bool,
     diplomacy: bool,
 }
 
@@ -3753,6 +3757,7 @@ export struct ConsulateKeyEntry {
 export global Consulate {
     // this build offers the feature in the feature lists
     in-out property <bool> offered;
+    in-out property <bool> bots-offered;
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;
