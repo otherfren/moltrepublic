@@ -4,6 +4,18 @@ Status: **OPEN WORK.** The surviving deferred items whose home documents
 were executed and archived. One entry per item, with its fix direction;
 an item leaves in the change that closes it.
 
+**Order (2026-12-27): useful and small first.**
+
+1. Messages at risk: the first frame of an unheard sender; the accept
+   window and the ratchet saved apart; a reopen forgets which messages
+   are missing.
+2. Small and visible: a fresh share's hold; signs the software renderer
+   leaves blank; settings at a large font; replay-built state a snapshot
+   does not carry.
+3. Useful, more work: one member's height claim can freeze every seat's
+   votes; a relay a member rejoined over cannot be voted out.
+4. The rest, in no order.
+
 ## Replay-built state a snapshot does not carry (2026-11-13)
 
 Found with the lost-votes fix (a snapshot covers the frames the tail

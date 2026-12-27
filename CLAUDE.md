@@ -83,7 +83,8 @@ user could mistake for real.
 
 - **`docs/`** — open work ONLY (rule since 2026-08-16). If it is here, it is
   a plan (or part of one) that is not built yet. One level of numbered files
-  (`NN_name.md`), the number being the PRIORITY (since 2026-11-29); the
+  (`NN_name.md`), the number being the PRIORITY (since 2026-11-29; useful and
+  little work comes first); the
   folder listing is the index, no README. A partly built plan goes to the
   archive (status PARTLY EXECUTED) and leaves a REMAINDER file here holding
   only its open items. A doc leaves for the archive in

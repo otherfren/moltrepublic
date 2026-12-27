@@ -8,7 +8,7 @@
 A read-only diagnostic: `(height, hash)` samples in (pasted from another
 seat's `status.seats[].head_hash` or its `branch_status`), the first
 height where this chain differs out, plus the held range. It does not
-belong in `docs/07_diagnostics_request.md`: that plan is a consent flow
+belong in `docs/05_diagnostics_request.md`: that plan is a consent flow
 for a log package sent between seats, while this needs no other seat and
 no consent.
 

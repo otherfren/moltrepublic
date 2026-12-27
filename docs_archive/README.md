@@ -83,7 +83,7 @@ numbered files of `docs/`.
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_completion_plan.md`
   (→ `rejoin/rejoin_v016.md`), `chain/chain_rescue_plan.md`
   (→ `chain/branch_choice_live.md`, shelved 2026-12-12), `transport/rekey_binding_plan.md`
-  (stage 1 built, stage 2 dropped; residuals in `docs/04_rejoin_v017.md`)
+  (stage 1 built, stage 2 dropped; residuals in `docs/06_rejoin_v017.md`)
 - Built and dark: `chain/chain_lock_design.md`,
   `chain/chain_lock_wiring_plan.md` (open items in
   `docs/09_strict_order_mode.md`)
@@ -98,7 +98,7 @@ numbered files of `docs/`.
 **Moved 2026-11-30 (the v0.1.6 cut).**
 
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_v016.md`
-  (→ `docs/04_rejoin_v017.md`; C.3 is `docs/05_c3_unanchored_device.md`)
+  (→ `docs/06_rejoin_v017.md`; C.3 is `docs/07_c3_unanchored_device.md`)
 
 **Moved 2026-12-06.**
 
@@ -114,7 +114,7 @@ numbered files of `docs/`.
 **Moved 2026-12-26.**
 
 - Partly executed, remainder in `docs/`: `chain/fallback_fork_plan.md`
-  (→ `docs/06_fallback_fork.md`)
+  (→ `docs/04_fallback_fork.md`)
 
 ## Rules
 

@@ -1,6 +1,6 @@
 # Finishing the rejoin
 
-**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below, C.2 and C.7 (option C only) in v0.1.6; every open item, with its gap id, moved to `docs_archive/rejoin/rejoin_v016.md` (itself PARTLY EXECUTED in v0.1.6; open now: `docs/04_rejoin_v017.md`). Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
+**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below, C.2 and C.7 (option C only) in v0.1.6; every open item, with its gap id, moved to `docs_archive/rejoin/rejoin_v016.md` (itself PARTLY EXECUTED in v0.1.6; open now: `docs/06_rejoin_v017.md`). Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
 
 **Status before archiving: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
 decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the chain route
@@ -350,7 +350,7 @@ whatever leaf the seat holds, found by credential
 (`crates/molt-net/src/mls.rs`, `restore_member`), pinned by
 `a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf`. No wire
 change, so mixed versions behave alike. Residuals:
-`docs/04_rejoin_v017.md`.
+`docs/06_rejoin_v017.md`.
 
 **C.10 A displaced restore is proposed again (Q11 and Q12, decided
 2026-11-28).** The re-key into the group keeps running before the
@@ -648,7 +648,7 @@ dark; 5f is closed by lane 2.
 | finality (rescue Q7) | not about coming back |
 | wiki search (`docs_archive/wiki/wiki_search.md`), Robo-Scrum | after this release |
 | chat history, own upload bytes, mirrored pieces, wallet key part for a restored device | by design (§A) |
-| diagnostics on request (`docs/07_diagnostics_request.md`) | design first |
+| diagnostics on request (`docs/05_diagnostics_request.md`) | design first |
 | draining a clean close (gap 20) | built and merged 2026-11-28 (`cc9febf1`) |
 
 ## F. Open questions

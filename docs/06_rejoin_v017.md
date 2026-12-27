@@ -7,7 +7,7 @@ designs (§C) and decisions (§F) keep their numbers; read the archived
 section before starting an item.**
 
 Sizes are agent-hours from the source where it gives one. C.3 (gaps 3,
-15) is `docs/05_c3_unanchored_device.md`, with C.10's status flag for a
+15) is `docs/07_c3_unanchored_device.md`, with C.10's status flag for a
 returned restore card that then fails.
 
 ## Sealed, not yet re-keyed (C.7, C.2): residuals

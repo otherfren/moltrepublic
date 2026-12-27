@@ -5,7 +5,7 @@ Q1 option B (`c9953444`, `9adeee88`, `3160e762`) and D3 (`ba13c6aa`) shipped
 in v0.1.7; the shipped behaviour is specified in
 `docs_archive/chain/persistent_chain.md` §7.2, §7.3, §7.7 and
 `docs_archive/transport/delivery_guarantee.md` §21. Where D2 deviates from
-the plan: "Built" under D2. Open, in `docs/06_fallback_fork.md`: the owner
+the plan: "Built" under D2. Open, in `docs/04_fallback_fork.md`: the owner
 question under D2 and `chain_compare` (W1).**
 
 Paths without a crate are under `crates/molt-engine/src/`. Seats are A,
@@ -590,7 +590,7 @@ Co-equality: no new `Command`; `evidence_adopt` stays a tool, one new
 
 ## Wish list W1: `chain_compare`
 
-Not built; its text moved to `docs/06_fallback_fork.md`.
+Not built; its text moved to `docs/04_fallback_fork.md`.
 
 ## Order
 

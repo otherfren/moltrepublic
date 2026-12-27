@@ -370,7 +370,7 @@ Dropped: `chain/projection.rs` (a fold, not a decision under faults;
 
 ## 7. Order relative to other open work
 
-C.3 (`docs/05_c3_unanchored_device.md`) and Strict Order Mode
+C.3 (`docs/07_c3_unanchored_device.md`) and Strict Order Mode
 (`docs/09_strict_order_mode.md`) are not built; they touch the same files
 as S5 (C.3) and S2-S6 (the mode).
 

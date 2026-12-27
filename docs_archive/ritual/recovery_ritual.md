@@ -365,7 +365,7 @@ reachable: the old leaf leaves within seconds of the seal.
   `restore-rekey-lost`, the survivors `restore_unfinished`, the stranded
   device `mls_behind` (`delivery_guarantee.md` §11); it never runs the
   link again by itself. Open candidate: an eviction commit justified by
-  the chain's anchor (`docs/05_c3_unanchored_device.md`).
+  the chain's anchor (`docs/07_c3_unanchored_device.md`).
 - *Never a silent wait.* A repeated request or Ready of the run a
   sealed restore holds or re-keyed for is answered with the sealed
   report, and a re-keyed run whose Welcome a relay took but lost gets it
@@ -437,7 +437,7 @@ after its catch-up, which re-serves the open cards. Limits:
   name.
 
 Keystone: `crates/molt-engine/tests/two_restores.rs`; the displaced
-shape's open points: `docs/04_rejoin_v017.md`, gap 17.
+shape's open points: `docs/06_rejoin_v017.md`, gap 17.
 
 **A withdrawal is sticky (D1, 2026-11-22).** A seat that registered the
 proposer's `Withdrawn` drops the card's change and every held approval
