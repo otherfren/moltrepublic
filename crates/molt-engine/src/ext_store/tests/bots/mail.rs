@@ -480,7 +480,10 @@ fn a_switch_during_an_import_lets_no_part_in() {
     let before = customers(&t.w.st("a").chain.consulate.group).len();
     t.w.commit(vote.clone());
     let parts = |t: &mut Town| open_import(&t.w.st("a").chain.consulate.group, BOT).map(|(_, parts)| parts.len());
-    while parts(&mut t) == Some(0) {
+    for _ in 0..600 {
+        if parts(&mut t) != Some(0) {
+            break;
+        }
         t.live(1);
     }
     assert_eq!(parts(&mut t), Some(1), "halfway");
