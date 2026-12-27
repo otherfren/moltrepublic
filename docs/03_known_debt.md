@@ -7,8 +7,9 @@ an item leaves in the change that closes it.
 **Order (2026-12-27): useful and small first.**
 
 1. Messages at risk: the first frame of an unheard sender; the accept
-   window and the ratchet saved apart; a reopen forgets which messages
-   are missing.
+   window and the ratchet saved apart; a reopen forgets some of the
+   missing messages; failed resends of a released seq are not counted; an
+   older decline can win over a newer approval while the card is unknown.
 2. Small and visible: a fresh share's hold; signs the software renderer
    leaves blank; settings at a large font; replay-built state a snapshot
    does not carry.
@@ -397,15 +398,44 @@ From `docs_archive/wiki/wiki_search.md`, executed.
 At 990x600 with the 21 px font the tab "Workspace chain history" ends right
 of the window (pictures `settings-files-room-*`).
 
-## A reopen forgets which messages are missing (2026-12-27)
+## A reopen forgets some of the missing messages (2026-12-27)
 
 A seat holds messages above a gap in memory only. After a close and a
-reopen the held frames are not read again (their generation is spent), so
-`inbound_held` and `behind` are empty and health reads `ok` although
-messages are missing; only `chain_lag.silent` names the sender, once it is
-silent. The gap shows again when the sender is back. Fix direction: keep
-the known-but-missing range per sender with the accept window, additive,
-and show it as behind until it is closed or given up.
+reopen the held frames are not read again (their generation is spent).
+Since v0.2.3 a gap below an accepted frame survives, since the window's
+links name it. A gap that only held frames showed does not: `inbound_held`
+and `behind` are empty and health reads `ok` until the sender is heard
+again; only `chain_lag.silent` names it, once it is silent. Fix direction:
+keep the highest seq known per sender with the accept window, additive,
+and show the sender as behind until it is reached or given up.
+- The 60 s order bound of a missing seq (`GAP_FALLBACK_SECS`) starts over at
+  a restart: neither its start nor a release already given is stored.
+- After a restart the stand-in predecessor of an envelope with `prev_seq` 0
+  (its seq - 1) counts as missing, and holds chat behind it up to 60 s; the
+  stored link does not tell it from a named one.
+
+## Failed resends of a released seq are not counted (2026-12-27)
+
+A listed seq is given up after three resends that did not land
+(`LISTED_TRIES`). The count runs over `hold.missing` only. After 60 s
+(`GAP_FALLBACK_SECS`) the seq moves to `hold.released`, where resends are
+answered and asked for again but not counted, so the seq stays owed and
+the frontier stays below it. A restart starts the count over. Fix
+direction: count for `released` too, and note `resent` there
+(`cmd_net_gap_answered`).
+
+## A vote that outran its card is not dated (2026-12-27)
+
+`newer_stance` keeps a member's newest `(stamp, seq)` on the card. While the
+card is unknown there is nowhere to keep it: a decline parks without its
+seq, an approval collects its signature without its stamp. If a member
+declined, then approved, and both arrive newest first and before the card,
+the parked decline registers when the card lands and drops the newer
+signature. Only this seat's count and view are wrong; a sealed block still
+wins. The park (`pending_declines`) is not stored either, so a restart
+loses a parked vote that was already accepted. Fix direction: keep the
+newest stance per unknown card and member, compare on landing in both
+directions, and store it with the park, additive and bounded like it.
 
 ## The first frame of an unheard sender sets its window (2026-12-27)
 

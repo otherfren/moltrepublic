@@ -1637,7 +1637,7 @@ impl State {
         // (open_stored_workspace already reset the workspace-scoped state, so
         // this load survives). An old transport.state reads as empty — every
         // arriving envelope is fresh, exactly the pre-guarantee behavior.
-        self.delivery.accepted = transport_state.accepted.clone();
+        self.resume_windows(transport_state.accepted.clone());
         self.delivery.own_marks = transport_state.own_marks.clone();
         self.delivery.accepted_dirty = false;
         self.delivery.accepted_saved_at = 0;

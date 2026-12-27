@@ -645,7 +645,8 @@ unseen owed seq loses it silently.
   at or below C is accepted or proven unfillable. It is persisted with the
   window (`AcceptedWindow.frontier`, and `links` - the `(prev_seq, seq)`
   pairs accepted above it - both receiver-local, stripped from every ack
-  sheet; `0` = legacy, read as `high`). **Nothing is accepted above C +
+  sheet; `0` = legacy, read as `high`, unless the start is still owed,
+  §11). **Nothing is accepted above C +
   1024 without a chain link over an accepted prev**: an envelope whose
   `prev_seq` is an accepted seq of that sender passes at any height - its
   `prev_seq` names the sender's previous OWN ackable event, so nothing
@@ -990,7 +991,33 @@ is owed a second re-fetch answers so.
 **A reset window owes the stream from its start.** An empty reset window
 is history at seq 0: the frontier starts at 0, a later envelope waits
 behind its missing predecessors, and the gap asks fetch them - however
-long that takes. `status.inbound_held` shows the seat with `from_start`
+long that takes, over a restart too: a stored window with `frontier` 0
+that holds links, or that a reset made, starts at 0 again, not at its
+`high` (since v0.2.3; v0.1.2 to v0.2.2 started at `high` and claimed the
+missing start as accepted).
+
+*A restart takes the debts over (v0.2.3).* At open every window that
+names one - a reset proof nothing ended yet, or links above its frontier -
+gets its hold back (`SenderHold::of_window`): `from_start`, and each
+linked predecessor that never came as missing. So the order behind the
+gap, the asks, the status row, `resync_seat` and a restore's settle go on
+as before the restart. The re-fetch ends once (`proof` reads `current`
+again), also when the operator ends it. A window that names no debt gets
+no hold and nothing is asked about it, nor does the window of somebody who
+is no seat; the open probe (§13) stays off. A re-fetch with `high` above
+its frontier asks for the listing also without a link (an unowed frame
+leaves none).
+A frame the window already holds counts as received in this session from
+its first arrival on, so a later one can prove an older sender's round -
+without that, a start such a sender had lost was asked for without end.
+Whether the sender answers wants is not stored, so such a hold starts as
+if it did: repeats, which may be resends for other seats, prove a round
+only after 3 unanswered listing asks and 60 s (§10(c)).
+`resync_seat` with nothing accepted yet makes the next frame the baseline,
+unless frames are still held (behind a decline the full D7 park refused):
+those keep their hold and their order.
+
+`status.inbound_held` shows the seat with `from_start`
 (waiting for its history). No new rule drops it on a timer; two §10 rules
 from v0.1.1 apply to it as to any hold and DO decide a loss by a fixed
 time: a sender's resend round that passed (5 s grace, then the frontier

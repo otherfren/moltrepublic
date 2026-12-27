@@ -647,3 +647,338 @@ fn a_moved_chain_seq_sends_a_sheet() {
     assert_eq!(moved.chain_seq, seq);
     assert_eq!(moved.claims, first.claims);
 }
+
+fn dora_after(st: &mut crate::State, prev_seq: u64, seq: u64, body: WorkspaceEvent) {
+    let env = molt_core::EventEnvelope { prev_seq, seq, ts: T, by: "dora".to_string(), body };
+    st.cmd_net_delivered("dora".to_string(), env, None).expect("a wire delivery acks");
+}
+
+fn line(seq: u64) -> WorkspaceEvent {
+    let mut id = [0u8; 16];
+    id[..8].copy_from_slice(&seq.to_le_bytes());
+    WorkspaceEvent::Chat(molt_core::ChatMessage::text(MessageId(id), "dora", format!("line {seq}"), T))
+}
+
+/// A restart: the window as its stored bytes give it back, nothing held.
+fn restarted(st: &mut crate::State, proof: RestoreProof) {
+    let mut w: AcceptedWindow =
+        serde_json::from_slice(&serde_json::to_vec(&window(st)).expect("json")).expect("a stored window");
+    w.proof = proof;
+    let mut windows = st.delivery.accepted.clone();
+    windows.insert("dora".to_string(), w);
+    st.delivery.inbound.clear();
+    st.delivery.seen_high.clear();
+    st.delivery.chain_high.clear();
+    st.delivery.probed.clear();
+    st.resume_windows(windows);
+}
+
+fn restart(st: &mut crate::State) {
+    let proof = window(st).proof;
+    restarted(st, proof);
+}
+
+/// The lines in the order they were applied.
+fn lines(st: &crate::State) -> Vec<u64> {
+    st.chat.iter().filter_map(|m| m.body.strip_prefix("line ")?.parse().ok()).collect()
+}
+
+/// A stream owed from its start whose first frames are missing over a
+/// restart still owes them: not one is claimed, all of them land.
+fn the_start_stays_owed_over_a_restart(proof: RestoreProof, first: WorkspaceEvent, probe: bool) {
+    const AT: u64 = 21;
+    const TOP: u64 = 1_500;
+    let (mut walter, _block) = bystander();
+    walter.presence.clock_override = Some(T);
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    // the next owed frame shares an unowed one's predecessor
+    let prev = |seq: u64, unowed: bool| if unowed && seq == AT + 1 { AT - 1 } else { seq - 1 };
+    let unowed = molt_core::unowed_on_the_wire(&first);
+    dora_after(&mut walter, AT - 1, AT, first);
+    assert!(window(&walter).is_accepted(AT), "taken at once, it waits for nothing");
+    assert_eq!(window(&walter).frontier, 0);
+    restarted(&mut walter, proof);
+    if probe {
+        let me = walter.member();
+        walter.open_probes(&me);
+    }
+    for seq in AT + 1..=TOP {
+        dora_after(&mut walter, prev(seq, unowed), seq, line(seq));
+    }
+    let claimed: Vec<u64> = (1..AT).filter(|s| window(&walter).for_sheet().is_accepted(*s)).collect();
+    assert_eq!(claimed, Vec::<u64>::new(), "claimed and never here ({proof:?})");
+    // the sender's resend, bottom up
+    for seq in (1..=TOP).filter(|s| *s != AT) {
+        dora_after(&mut walter, prev(seq, unowed), seq, line(seq));
+    }
+    assert_eq!(lines(&walter), (1..=TOP).filter(|s| *s != AT).collect::<Vec<u64>>(), "every line once, in order ({proof:?})");
+}
+
+#[test]
+fn a_reset_window_still_owes_its_start_after_a_restart() {
+    for proof in [RestoreProof::Merge, RestoreProof::Operator] {
+        for probe in [false, true] {
+            let withdrawn = WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() };
+            the_start_stays_owed_over_a_restart(proof, withdrawn, probe);
+        }
+    }
+}
+
+/// The links alone say it, whatever the window's proof.
+#[test]
+fn a_window_with_links_and_no_frontier_owes_its_start() {
+    let withdrawn = WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() };
+    the_start_stays_owed_over_a_restart(RestoreProof::Current, withdrawn, false);
+}
+
+/// An unowed frame leaves no link; the reset window still knows.
+#[test]
+fn a_reset_window_whose_first_frame_was_unowed_owes_its_start() {
+    let unowed = WorkspaceEvent::MlsCommit { commit: String::new(), stamp: 0 };
+    assert!(molt_core::unowed_on_the_wire(&unowed));
+    the_start_stays_owed_over_a_restart(RestoreProof::Merge, unowed, false);
+}
+
+/// Dora restored: 21 taken, 1..=20 missing, then a restart.
+fn owing_after_a_restart() -> crate::State {
+    let (mut walter, _block) = bystander();
+    at(&mut walter, 0);
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    dora_after(&mut walter, 20, 21, WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() });
+    restart(&mut walter);
+    walter
+}
+
+fn at(st: &mut crate::State, secs: u64) {
+    st.presence.clock_override = Some(T + secs);
+}
+
+fn tick(st: &mut crate::State, secs: u64) {
+    at(st, secs);
+    st.inbound_gap_tick(T + secs);
+}
+
+fn row(st: &crate::State) -> Option<molt_core::InboundHeld> {
+    st.inbound_held_view().into_iter().find(|r| r.member == "dora")
+}
+
+/// Finding 1: the re-fetch stays one over a second restart, and it ends.
+#[test]
+fn a_refetch_survives_two_restarts_and_ends() {
+    let mut walter = owing_after_a_restart();
+    for seq in 1..=5 {
+        dora_after(&mut walter, seq - 1, seq, line(seq));
+    }
+    assert_eq!((window(&walter).frontier, window(&walter).high), (5, 21));
+    restart(&mut walter);
+    let r = row(&walter).expect("the debt shows");
+    assert!(r.from_start && r.missing_seq == 20 && r.frontier == 5, "{r:?}");
+    assert!(walter.resync_running("dora"));
+    dora_after(&mut walter, 21, 22, line(22));
+    tick(&mut walter, 1);
+    tick(&mut walter, 1 + super::delivery::REMEDY_AFTER_SECS);
+    assert!(walter.cmd_resync_seat("dora".to_string(), false).is_err(), "still running");
+    for seq in 6..=20 {
+        dora_after(&mut walter, seq - 1, seq, line(seq));
+    }
+    tick(&mut walter, 3_000);
+    assert_eq!((window(&walter).frontier, window(&walter).proof), (22, RestoreProof::Current), "over");
+    assert!(row(&walter).is_none() && !walter.resync_running("dora"));
+}
+
+/// Finding 2: a debt the window names is asked for although the sender
+/// stays quiet; it shows, and it holds a restore back.
+#[test]
+fn a_known_debt_is_asked_for_after_a_restart() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut walter = owing_after_a_restart();
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    assert!(walter.inbound_held_from("dora"), "a restore settles behind the gap");
+    for s in [0, 3, 6, 9, 12] {
+        tick(&mut walter, s);
+    }
+    assert!(walter.listing_asked_for_test("dora").is_some(), "nobody asks");
+    assert!(walter.behind_peers().contains(&"dora".to_string()));
+}
+
+/// Nothing known to be missing, nothing asked: the open probe stays off.
+#[test]
+fn a_healthy_window_asks_for_nothing_at_open() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    for proof in [RestoreProof::Unknown, RestoreProof::Current, RestoreProof::Merge] {
+        let (mut walter, _block) = bystander();
+        walter.save_accepted_now();
+        restarted(&mut walter, proof);
+        super::delivery_tests::attach_dead_group(&mut walter, false);
+        for s in 0..90 {
+            tick(&mut walter, s);
+        }
+        assert!(walter.listing_asked_for_test("dora").is_none(), "{proof:?}");
+        assert!(row(&walter).is_none() && walter.behind_peers().is_empty(), "{proof:?}");
+        dora_after(&mut walter, 40, 41, line(41));
+        assert_eq!(lines(&walter), [41], "{proof:?}");
+    }
+}
+
+/// Finding 3: what follows the gap waits for it, as before the restart.
+#[test]
+fn the_order_behind_a_known_gap_survives_a_restart() {
+    let mut walter = owing_after_a_restart();
+    dora_after(&mut walter, 21, 22, line(22));
+    assert_eq!(lines(&walter), Vec::<u64>::new(), "shown before what it follows");
+    for seq in 1..=20 {
+        dora_after(&mut walter, seq - 1, seq, line(seq));
+    }
+    assert_eq!(lines(&walter), (1..=20).chain([22]).collect::<Vec<u64>>());
+}
+
+/// Finding 4: right after a restart the operator meets the running
+/// re-fetch: no second one, and giving up ends it where it stands.
+#[test]
+fn resync_right_after_a_restart_meets_the_running_refetch() {
+    let mut walter = owing_after_a_restart();
+    let again = walter.cmd_resync_seat("dora".to_string(), false).expect_err("running");
+    assert!(again.to_string().contains("resync_seat ends the wait"), "{again}");
+    walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
+    let w = window(&walter);
+    assert_eq!((w.high, w.frontier, w.proof), (21, 21, RestoreProof::Current), "what was accepted stays");
+    restart(&mut walter);
+    assert!(row(&walter).is_none() && !walter.resync_running("dora"), "given up for good");
+    dora_after(&mut walter, 21, 22, line(22));
+    assert_eq!(lines(&walter), [22]);
+}
+
+/// Finding 5: an older sender whose start is gone re-offers what it still
+/// has; once it left the asks unanswered, a repeat proves its round.
+#[test]
+fn a_start_an_older_sender_lost_ends_after_a_restart() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut walter = owing_after_a_restart();
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    dora_after(&mut walter, 21, 22, line(22));
+    dora_after(&mut walter, 20, 21, withdrawn());
+    dora_after(&mut walter, 20, 21, withdrawn());
+    for s in 0..70 {
+        tick(&mut walter, s);
+    }
+    assert_eq!(window(&walter).frontier, 0, "repeats before the asks went unanswered prove nothing, then or later");
+    dora_after(&mut walter, 20, 21, withdrawn());
+    tick(&mut walter, 70);
+    tick(&mut walter, 71 + crate::net::GAP_PASS_GRACE_SECS);
+    assert_eq!(window(&walter).frontier, 22, "the round passed below 21");
+    assert_eq!(lines(&walter), [22]);
+}
+
+/// The same with a sender that says nothing at all: what is held names the
+/// operator's way out.
+#[test]
+fn a_silent_senders_lost_start_names_the_remedy_after_a_restart() {
+    let mut walter = owing_after_a_restart();
+    dora_after(&mut walter, 1_499, 1_500, line(1_500));
+    tick(&mut walter, 1);
+    tick(&mut walter, 2 + super::delivery::REMEDY_AFTER_SECS);
+    assert_eq!(row(&walter).expect("a row").remedy, "resync_seat");
+    walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
+    assert_eq!(lines(&walter), [1_500]);
+}
+
+/// Finding 7: given up with nothing accepted, the next frame is the
+/// baseline, and no restart turns what lies below into a debt again.
+#[test]
+fn a_baseline_after_giving_up_owes_nothing_below_it() {
+    let (mut walter, _block) = bystander();
+    at(&mut walter, 0);
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    walter.note_missing_for_test("dora", 3);
+    tick(&mut walter, 1);
+    walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
+    dora_after(&mut walter, 20, 21, line(21));
+    dora_after(&mut walter, 21, 22, line(22));
+    for again in [false, true] {
+        if again {
+            restart(&mut walter);
+        }
+        assert!(row(&walter).is_none(), "restarted={again}: {:?}", row(&walter));
+        assert_eq!((window(&walter).frontier, window(&walter).links.len()), (22, 0), "restarted={again}");
+    }
+}
+
+fn withdrawn() -> WorkspaceEvent {
+    WorkspaceEvent::Withdrawn { id: ProposalId(7), by: "dora".to_string() }
+}
+
+/// Repeats dora sent for other seats' asks prove no resend round: the
+/// frontier stays below what she never offered, and it still lands.
+#[test]
+fn repeats_for_other_seats_skip_nothing_after_a_restart() {
+    let mut walter = owing_after_a_restart();
+    for _ in 0..2 {
+        dora_after(&mut walter, 20, 21, withdrawn());
+    }
+    tick(&mut walter, 1);
+    tick(&mut walter, 2 + crate::net::GAP_PASS_GRACE_SECS);
+    assert_eq!(window(&walter).frontier, 0, "skipped what was never offered");
+    walter.cmd_net_gap_listed(&"dora".to_string(), &"walter".to_string(), 0, 21, (1..=21).collect());
+    tick(&mut walter, 20);
+    for seq in 1..=20 {
+        dora_after(&mut walter, seq - 1, seq, line(seq));
+    }
+    assert_eq!(lines(&walter), (1..=20).collect::<Vec<u64>>());
+    assert_eq!(window(&walter).frontier, 21);
+}
+
+/// Giving up with nothing accepted keeps what still waits: here a line
+/// behind a decline the full park refuses.
+#[test]
+fn giving_up_keeps_what_is_still_held() {
+    let (mut walter, _block) = bystander();
+    at(&mut walter, 0);
+    let decline = |id: u64| WorkspaceEvent::Declined { id: ProposalId(id), by: "dora".to_string(), hash: String::new() };
+    for (id, _) in (500..).zip(0..crate::proposals::PARKED_DECLINES_PER_MEMBER_MAX) {
+        let _ = walter.register_decline(id, "dora", T, 0, "");
+    }
+    assert!(walter.decline_would_shed(900, "dora"), "the park is full");
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    dora_after(&mut walter, 1_999, 2_000, decline(900));
+    dora_after(&mut walter, 2_000, 2_001, line(2_001));
+    walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
+    assert_eq!(lines(&walter), Vec::<u64>::new(), "behind the refused decline");
+    assert_eq!(row(&walter).map(|r| (r.held, r.from_start)), Some((1, false)), "still held, and shown");
+    dora_after(&mut walter, 2_001, 2_002, line(2_002));
+    assert_eq!(lines(&walter), Vec::<u64>::new(), "no baseline over what waits");
+    tick(&mut walter, 1);
+    tick(&mut walter, 2 + super::delivery::GAP_FALLBACK_SECS);
+    assert_eq!(lines(&walter), [2_001, 2_002]);
+}
+
+/// A reset window that took only an unowed frame names no predecessor; it
+/// asks for the listing all the same.
+#[test]
+fn a_start_behind_an_unowed_frame_is_asked_for() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _block) = bystander();
+    at(&mut walter, 0);
+    walter.cmd_net_peer_rekeyed("dora".to_string(), None).expect("ack");
+    dora_after(&mut walter, 20, 21, WorkspaceEvent::MlsCommit { commit: String::new(), stamp: 0 });
+    restart(&mut walter);
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    for s in 0..12 {
+        tick(&mut walter, s);
+    }
+    assert!(walter.listing_asked_for_test("dora").is_some(), "nobody asks");
+}
+
+/// A stored window of somebody who is no seat (any more) starts nothing.
+#[test]
+fn a_window_of_no_seat_gets_no_hold_at_open() {
+    let mut walter = owing_after_a_restart();
+    let stored = window(&walter);
+    walter.resume_windows([("erika".to_string(), stored.clone()), ("dora".to_string(), stored)].into());
+    assert!(walter.inbound_held_from("dora"));
+    assert!(!walter.inbound_held_from("erika"), "asked for without end");
+    assert!(walter.delivery.accepted.contains_key("erika"), "the window itself stays");
+}
