@@ -78,7 +78,8 @@ fn a_dialog_is_the_command() {
         assert_eq!((g.get_form(), g.get_form_name().as_str(), g.get_form_addresses().as_str()), (0, "", ""));
     }
     g.invoke_open_form(1, "".into());
-    (g.set_form_name("Post".into()), g.set_form_account("1".into()));
+    g.set_form_name("Post".into());
+    g.set_form_account("1".into());
     assert!(matches!(pane::form_command(&g), Ok(C::ConsulateBotCreate { machine: None, .. })), "the bridge can follow later");
 }
 
