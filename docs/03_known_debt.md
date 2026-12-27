@@ -10,7 +10,7 @@ an item leaves in the change that closes it.
    window and the ratchet saved apart; a reopen forgets some of the
    missing messages; failed resends of a released seq are not counted.
 2. Small and visible: a fresh share's hold; signs the software renderer
-   leaves blank; settings at a large font; replay-built state a snapshot
+   leaves blank; replay-built state a snapshot
    does not carry.
 3. Useful, more work: one member's height claim can freeze every seat's
    votes; a relay a member rejoined over cannot be voted out.
@@ -391,11 +391,6 @@ From `docs_archive/wiki/wiki_search.md`, executed.
   view only: the engine's test model is a `cfg(test)` pin out of reach of
   molt-ui, and no GUI test loads a real model. Fix direction: a
   test-only pin behind a feature molt-ui's tests can enable.
-
-## Settings at a large font (2026-12-26)
-
-At 990x600 with the 21 px font the tab "Workspace chain history" ends right
-of the window (pictures `settings-files-room-*`).
 
 ## A reopen forgets some of the missing messages (2026-12-27)
 

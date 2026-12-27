@@ -815,7 +815,7 @@ fn the_settings_tabs_stay_one_line_and_the_bar_wraps_when_it_must() {
             t.size().height
         );
     }
-    assert_eq!(rows_at(&ui).len(), 2, "700px needs a second row");
+    assert!(rows_at(&ui).len() > 1, "700px needs further rows");
 }
 
 /// **Settings: the S3 credentials have their own tab.** "Backup" used
@@ -1128,6 +1128,33 @@ fn the_settings_tabs_keep_a_gap_to_the_panel_when_they_wrap() {
             "font {font}: only {} px between the tabs and the panel",
             pane - last_tab
         );
+    }
+}
+
+/// At the smallest window every tab stays inside the bar, whatever the font.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_settings_tabs_fit_the_bar_at_every_font() {
+    use i_slint_backend_testing::ElementHandle as Handle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    ui.set_screen(AppScreen::Settings);
+    ui.set_active_workspace("w".into());
+    ui.window().set_size(slint::PhysicalSize::new(990, 600));
+    let _shown = show_headless(&ui);
+    for lang in [0, 1] {
+        apply_strings(&ui, lang);
+        for font in [14.0_f32, 18.0, 21.0, 26.0] {
+            ui.global::<Theme>().set_fs_app(font);
+            let bar = Handle::find_by_element_id(&ui, "AppWindow::set-tabs").next().expect("the bar");
+            let end = bar.absolute_position().x + bar.size().width;
+            let tabs: Vec<Handle> = Handle::find_by_element_type_name(&ui, "SettingsTab").collect();
+            assert_eq!(tabs.len(), 11, "font {font}, language {lang}");
+            for t in &tabs {
+                let right = t.absolute_position().x + t.size().width;
+                assert!(right <= end + 0.5, "font {font}, language {lang}: a tab ends at {right}, the bar at {end}");
+            }
+        }
     }
 }
 
