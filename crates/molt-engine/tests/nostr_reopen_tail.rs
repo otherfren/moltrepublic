@@ -31,7 +31,7 @@ const ROUND: Duration = Duration::from_secs(600);
 
 async fn store_relay() -> (LocalRelay, String) {
     let db = std::sync::Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
-    let relay = LocalRelay::new(RelayBuilder::default().database(db).rate_limit(
+    let relay = LocalRelay::new(RelayBuilder::default().database(db).default_filter_limit(100_000).rate_limit(
         nostr_relay_builder::builder::RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 },
     ));
     relay.run().await.expect("relay runs");
@@ -78,10 +78,17 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     let floor0 = floor();
     let want: Vec<String> = (0..BURST).map(|i| format!("t{i}")).collect();
     let sender = a.clone();
+    // the second half waits for the kill, so its last frame cannot have
+    // been accepted before
+    let (killed, wait) = tokio::sync::oneshot::channel::<()>();
     let burst = {
         let want = want.clone();
         tokio::spawn(async move {
-            for body in &want {
+            let mut wait = Some(wait);
+            for (i, body) in want.iter().enumerate() {
+                if i == BURST / 2 {
+                    wait.take().expect("once").await.expect("killed");
+                }
                 say(&sender, body).await;
             }
         })
@@ -101,6 +108,7 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     let ws = read_session(&b).await.active_workspace.clone();
     let root_b = tmp.path().join("member");
     hard_kill(b, &root_b, &ws).await;
+    killed.send(()).expect("the burst waits");
     burst.await.expect("the burst");
 
     let b = engine(&root_b);
@@ -111,8 +119,8 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     let reopened = Instant::now();
     b.execute(Command::OpenWorkspace { id: ws }).await.expect("reopen");
 
-    // half the pinned round: no resend round can bring it
-    let within = ROUND / 2;
+    // far below the pinned round, and below what asking for a burst takes
+    let within = Duration::from_secs(60);
     loop {
         let have = bodies(&b).await;
         let missing: Vec<&String> = want.iter().filter(|m| !have.contains(m)).collect();
