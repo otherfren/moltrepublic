@@ -1969,7 +1969,8 @@ fn a_partner_reads_that_we_are_paused_and_that_we_go_on() {
     let (mut a, mut b) = with_files();
     vote_image(&mut a, &picture(64, image::ImageFormat::Png));
     a.pass(60);
-    (a.aside.clear(), a.out.clear());
+    a.aside.clear();
+    a.out.clear();
     a.mode("paused");
     a.pass(60);
     assert_eq!(words(&a.aside), [[SAYS_PAUSED, EXT_FILES_CAP]], "one seat, once, the state and what it can take");
@@ -1994,7 +1995,7 @@ fn a_partner_reads_that_we_are_paused_and_that_we_go_on() {
 }
 
 #[test]
-fn a_switch_off_is_said_once() {
+fn a_switch_off_is_said_and_said_again() {
     use molt_core::diplomacy::ModeValue;
     use molt_core::ext_store::SAYS_OFF;
     let rt = runtime();
@@ -2003,22 +2004,44 @@ fn a_switch_off_is_said_once() {
     a.aside.clear();
     a.d.all(|st| st.dip.post.beside.away = true);
     a.mode("off");
-    a.pass(600);
+    a.pass(300);
     assert!(a.aside.is_empty());
     a.d.all(|st| st.dip.post.beside.away = false);
-    a.pass(1_800);
-    assert_eq!(words(&a.aside), [[SAYS_OFF, EXT_FILES_CAP]], "also when a relay was away first");
+    a.pass(2_100);
+    assert_eq!(words(&a.aside), [[SAYS_OFF, EXT_FILES_CAP]; 2], "also when a relay was away first");
     b.pass(2_400);
     b.hear_aside(&mut a);
     assert_eq!(said(&mut b), Some(ModeValue::Off));
     a.pass_by(9 * 86_400, 3_600, 2);
-    // as after a restart
-    a.d.all(|st| st.dip.post.beside = super::beside::Beside::default());
-    a.pass(120);
-    assert!(a.aside.iter().all(|p| words(std::slice::from_ref(p)) == [[SAYS_OFF, EXT_FILES_CAP]]));
-    assert!(a.aside.len() <= 2, "a seat that said it says it no more: {}", a.aside.len());
+    assert!(a.aside.is_empty(), "and then no more");
     b.pass_by(31 * 86_400, 86_400, 2);
     assert_eq!(said(&mut b), None, "an old word is not believed");
+}
+
+/// A word still on its way is not cut off by the next one.
+#[test]
+fn a_switch_off_under_way_is_not_said_beside_itself() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = with_files();
+    let peer = super::message_tests::peer(&mut a);
+    a.aside.clear();
+    a.d.all(|st| st.dip.post.beside.hangs = true);
+    a.mode("off");
+    a.pass(60);
+    assert_eq!(a.aside.len(), 1);
+    // another seat's news of the partner
+    let card = {
+        let st = a.seat();
+        let o = st.dip.ext.open.as_ref().expect("open");
+        super::contact::card_of(o, &st.dip_contacts()[0].1.pk).expect("a card").card.rev
+    };
+    let (via, rid) = (a.seat().member(), a.seat().republic_id());
+    let mut r = PartnerAbilities { peer, card, at: u32::try_from(a.d.now).expect("fits"), names: Vec::new(), via: via.clone(), sig: String::new() };
+    r.sig = identity_sign(a.d.b.key(&via), &r.signed_bytes(&rid));
+    a.d.all(|st| st.ext_put::<Diplomacy>(vec![DipRecord::Abilities(r.clone())]).expect("taken"));
+    a.pass(60);
+    assert_eq!(a.aside.len(), 1);
 }
 
 /// Our DAO decides on another description: the next card.
@@ -2034,9 +2057,10 @@ fn card_of_ours(a: &mut Dao) -> u32 {
     st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), now).expect("a card").card.rev
 }
 
-/// The partner has only the card before the newest one, and is told under that.
+/// Our newest card never got there: the pause is read all the same, and what
+/// the partner knew of our builds stays.
 #[test]
-fn a_pause_is_said_under_the_card_the_partner_has() {
+fn a_pause_is_read_without_our_newest_card() {
     use molt_core::diplomacy::ModeValue;
     let rt = runtime();
     let _guard = rt.enter();
@@ -2047,44 +2071,108 @@ fn a_pause_is_said_under_the_card_the_partner_has() {
     a.pass(300);
     assert!(card_of_ours(&mut a) > first, "signed");
     b.pass(1_500);
-    // it never got there
-    (a.out.clear(), a.aside.clear());
+    a.out.clear();
+    a.aside.clear();
+    a.mode("paused");
+    a.pass(60);
+    b.hear_aside(&mut a);
+    assert_eq!((said(&mut b), b.view().contacts[0].takes_files), (Some(ModeValue::Paused), true));
+    a.mode("on");
+    a.pass(60);
+    b.pass(60);
+    b.hear_aside(&mut a);
+    assert_eq!((said(&mut b), b.view().contacts[0].takes_files), (None, true));
+}
+
+/// The partner has our newest card, and we never heard so.
+#[test]
+fn a_pause_is_read_though_the_answer_to_our_card_was_lost() {
+    use molt_core::diplomacy::ModeValue;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
+    let first = card_of_ours(&mut a);
+    a.pass(1_200);
+    describe(&mut a, "bakes");
+    a.pass(300);
+    assert!(card_of_ours(&mut a) > first, "signed");
+    b.pass(1_500);
+    b.hear(&mut a);
+    a.aside.clear();
     a.mode("paused");
     a.pass(60);
     b.hear_aside(&mut a);
     assert_eq!(said(&mut b), Some(ModeValue::Paused));
 }
 
-/// A word of a pause that comes after its end by a clock ahead does not stay.
+/// No card of the new key is signed in a pause.
 #[test]
-fn going_on_is_said_again_when_a_clock_was_ahead() {
+fn a_pause_is_said_after_a_new_key() {
     use molt_core::diplomacy::ModeValue;
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = with_files();
-    let peer = b.seat().dip_contacts()[0].1.peer.clone();
-    let card = card_of_ours(&mut a);
+    a.mode("paused");
+    a.pass(60);
+    super::rekey_tests::renew(&mut a, 2);
+    let st = a.seat();
+    assert!(st.dip_own_cards(st.dip.ext.open.as_ref().expect("open")).next().is_none());
+    a.aside.clear();
+    a.pass_by(4 * 86_400, 21_600, 2);
+    b.pass_by(a.d.now - b.d.now, 21_600, 2);
+    b.hear_aside(&mut a);
+    assert_eq!(said(&mut b), Some(ModeValue::Paused));
+}
+
+/// `b` has heard from a seat of `a` with a clock five minutes ahead.
+fn hear_ahead(a: &mut Dao, b: &mut Dao, names: &[&str]) {
+    let (peer, card, via) = (super::message_tests::peer(b), card_of_ours(a), b.seat().member());
+    let names = names.iter().map(|n| (*n).to_string()).collect();
+    let mut r = PartnerAbilities { peer, card, at: u32::try_from(b.d.now + 300).expect("fits"), names, via: via.clone(), sig: String::new() };
+    let rid = b.seat().republic_id();
+    r.sig = identity_sign(b.d.b.key(&via), &r.signed_bytes(&rid));
+    b.seat().ext_put::<Diplomacy>(vec![DipRecord::Abilities(r)]).expect("taken");
+    b.pass(20);
+}
+
+/// The change to `value` is hidden by a word before it, and is seen after ten
+/// minutes.
+fn seen_later(value: &str, restarts: bool) {
+    use molt_core::diplomacy::ModeValue;
+    use molt_core::ext_store::SAYS_PAUSED;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = with_files();
     a.mode("paused");
     a.pass(60);
     a.aside.clear();
-    // as a seat of `a` with a clock five minutes ahead said it
-    let mut r = PartnerAbilities {
-        peer, card, at: u32::try_from(b.d.now + 300).expect("fits"), names: vec![molt_core::ext_store::SAYS_PAUSED.into(), EXT_FILES_CAP.into()],
-        via: b.seat().member(), sig: String::new(),
-    };
-    let me = r.via.clone();
-    let rid = b.seat().republic_id();
-    r.sig = identity_sign(b.d.b.key(&me), &r.signed_bytes(&rid));
-    b.seat().ext_put::<Diplomacy>(vec![DipRecord::Abilities(r)]).expect("taken");
-    b.pass(20);
-    a.mode("on");
+    hear_ahead(&mut a, &mut b, &[SAYS_PAUSED, EXT_FILES_CAP]);
+    a.mode(value);
+    if restarts {
+        a.d.all(|st| st.dip.post.beside = super::beside::Beside::default());
+    }
     a.pass(60);
     b.hear_aside(&mut a);
     assert_eq!(said(&mut b), Some(ModeValue::Paused), "the older word lost");
     a.pass(900);
     b.pass(900);
     b.hear_aside(&mut a);
-    assert_eq!(said(&mut b), None);
+    assert_eq!(said(&mut b), (value == "off").then_some(ModeValue::Off));
+}
+
+#[test]
+fn going_on_is_said_again_when_a_clock_was_ahead() {
+    seen_later("on", false);
+}
+
+#[test]
+fn going_on_is_said_again_after_a_restart() {
+    seen_later("on", true);
+}
+
+#[test]
+fn a_switch_off_is_seen_though_a_clock_was_ahead() {
+    seen_later("off", false);
 }
 
 /// What rested after a failure before says nothing of a new vote.

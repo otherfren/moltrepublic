@@ -248,7 +248,7 @@ without a GUI, with the same rights and consensus rules.
 | Messages from partners | stored, receipt | stored, receipt | dropped, no receipt |
 | Contact card, confirmations, limits | sent | held | held |
 | Notice of a separation | sent | sent | sent |
-| Word to partners on the switch | - | at once, then every 3 days | once |
+| Word to partners on the switch | - | at once, then every 3 days | at once, again after 10 minutes |
 | Contacts and key | stay | stay | stay |
 | Votes that count | all | all | switch, separation, stolen key |
 
@@ -266,11 +266,15 @@ member.
   nothing.
 - It is believed for 30 days, so the word on a switch-off ends then. The next
   word without the name takes it back.
-- It names the newest card the partner said it has: no card goes out in a pause.
-- After a change it is said once more ten minutes later, in case the seat before
-  had a clock ahead.
-- After a switch-off a seat that reached the partner says it no more, unless it
-  was killed before it noted that; another seat only when the first is gone.
+- It counts by the connection alone, whatever card it names: in a pause no card
+  goes out. The other abilities still need the newest card.
+- After a change, and after a restart of the seat, it is said again ten minutes
+  later, in case the seat before had a clock ahead.
+- A switch-off is said by whichever seat is first; two seats may both say it, and
+  a restarted seat says it again. While one is under way to a partner, the seat
+  starts no second one for the same vote.
+- **Known limit:** when both DAOs are paused for months, the cards to receive with
+  run out, and neither hears of the other's pause any more.
 - A partner on v0.2.2 or v0.2.3 stores the name, shows nothing and keeps the
   other abilities; v0.2.1 drops the word whole. Of our own seats only those from
   v0.2.4 on say it.

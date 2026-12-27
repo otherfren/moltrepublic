@@ -62,8 +62,6 @@ struct Told {
     switch: u32,
     /// Said once more after a change, when no clock ahead hides it.
     again: bool,
-    /// The number of the card it was said under.
-    under: u32,
     turn: u64,
     names: Vec<String>,
     card: String,
@@ -140,8 +138,8 @@ pub(super) struct Beside {
     saying: BTreeMap<String, (Option<Told>, Attempting)>,
     /// How often in a row it did not go out, and until when it rests.
     unsaid: BTreeMap<String, Unsaid>,
-    /// The switch's last vote this seat saw released, and when, if in this run.
-    switched: Option<(u32, Option<u64>)>,
+    /// The switch's last vote this seat saw released, and when in this run.
+    switched: Option<(u32, u64)>,
     /// By message; and when its files went out unasked, from this seat.
     lacks: BTreeMap<Hash, Lack>,
     wants: BTreeMap<Hash, Wants>,
@@ -175,6 +173,9 @@ pub(super) struct Beside {
     /// No relay takes anything.
     #[cfg(test)]
     pub(super) away: bool,
+    /// What is said stays under way.
+    #[cfg(test)]
+    pub(super) hangs: bool,
 }
 
 #[cfg(test)]
@@ -212,15 +213,12 @@ impl Beside {
 
 impl Beside {
     /// What did not go out counts as not said, and is due again after a pause.
-    /// Whom a word reached under which vote on the switch.
-    fn settle(&mut self, passed: u64) -> Vec<(String, u32)> {
-        let mut said = Vec::new();
+    fn settle(&mut self, passed: u64) {
         let over: Vec<String> = self.saying.iter().filter(|(_, (_, a))| a.is_over()).map(|(p, _)| p.clone()).collect();
         for peer in over {
             let Some((before, task)) = self.saying.remove(&peer) else { continue };
             if task.went() {
                 self.unsaid.remove(&peer);
-                said.extend(self.told.get(&peer).map(|t| t.switch).map(|rev| (peer, rev)));
                 continue;
             }
             let switch = self.told.get(&peer).map_or(0, |t| t.switch);
@@ -231,7 +229,6 @@ impl Beside {
                 None => self.told.remove(&peer),
             };
         }
-        said
     }
 }
 
@@ -484,19 +481,21 @@ impl State {
         profile_of(&self.chain.diplomacy.group).is_some_and(|p| p.logo)
     }
 
-    /// What this partner said of itself lately, under its newest card.
+    /// What this partner said of itself lately.
     fn dip_word_of<'a>(&self, o: &'a Open<Diplomacy>, c: &Contact, now: u64) -> Option<&'a PartnerAbilities> {
         let e = o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(&c.peer)));
-        let rev = card_of(o, &c.pk).map(|s| s.card.rev);
-        e.and_then(abilities).filter(|a| Some(a.card) == rev && now < u64::from(a.at).saturating_add(ABLE_LAST_SECS))
+        e.and_then(abilities).filter(|a| now < u64::from(a.at).saturating_add(ABLE_LAST_SECS))
     }
 
-    /// Whether this partner said lately that its builds take files.
+    /// Whether this partner said lately, under its newest card, that its builds
+    /// take files.
     pub(crate) fn dip_takes_files(&self, o: &Open<Diplomacy>, c: &Contact, now: u64) -> bool {
-        self.dip_word_of(o, c, now).is_some_and(|a| a.names.iter().any(|n| n == EXT_FILES_CAP))
+        let rev = card_of(o, &c.pk).map(|s| s.card.rev);
+        self.dip_word_of(o, c, now).is_some_and(|a| Some(a.card) == rev && a.names.iter().any(|n| n == EXT_FILES_CAP))
     }
 
-    /// Whether it said lately that it is paused or off. Only shown.
+    /// Whether it said lately that it is paused or off, under whatever card.
+    /// Only shown.
     pub(super) fn dip_mode_said(&self, o: &Open<Diplomacy>, c: &Contact, now: u64) -> Option<ModeValue> {
         let a = self.dip_word_of(o, c, now)?;
         let says = |name: &str| a.names.iter().any(|n| n == name);
@@ -557,14 +556,12 @@ impl State {
         b.small.retain(|(_, a)| !a.is_over());
         b.loads.retain(|_, (_, a, _)| !a.is_over());
         b.wants.retain(|_, w| passed.saturating_sub(w.heard) < 2 * AGAIN_SECS);
-        let said = b.settle(passed);
-        self.dip_note_off_said(said);
-        self.dip_note_known_cards();
+        b.settle(passed);
         let switch = self.dip_switch();
         if let Some(rev) = switch.as_ref().map(|m| m.rev) {
             let b = &mut self.dip.post.beside;
             if b.switched.map(|(r, _)| r) != Some(rev) {
-                b.switched = Some((rev, b.switched.map(|_| passed)));
+                b.switched = Some((rev, passed));
             }
         }
         let Some(o) = self.dip.ext.open.as_ref() else { return };
@@ -617,49 +614,14 @@ impl State {
         self.dip_renew_logos(&hearers);
     }
 
-    /// Remembers under which card each partner knows us: in a pause none newer
-    /// reaches it, and the store drops the old ones.
-    fn dip_note_known_cards(&mut self) {
-        let Some(o) = self.dip.ext.open.as_ref() else { return };
-        let g = self.dip_group();
-        let mut known = o.shelf.meta.known_cards.clone();
-        known.retain(|p, _| g.peer(p).is_some_and(|p| p.is_live()));
-        for (_, c) in &g.contacts {
-            let Some((key, rev)) = self.dip_card_known(o, c) else { continue };
-            // the newer card may be dropped before an older one
-            if known.get(&c.peer).is_none_or(|(k, r)| *k != key || *r < rev) {
-                known.insert(c.peer.clone(), (key, rev));
-            }
-        }
-        if let Some(o) = self.dip.ext.open.as_mut().filter(|o| o.shelf.meta.known_cards != known) {
-            o.shelf.meta.known_cards = known;
-            o.shelf.touch();
-        }
-    }
-
-    /// Remembers whom the last word before we went off has reached.
-    fn dip_note_off_said(&mut self, said: Vec<(String, u32)>) {
-        let m = self.diplomacy_mode();
-        let said: BTreeSet<String> = said.into_iter().filter(|(_, rev)| *rev == m.rev && m.value == ModeValue::Off).map(|(p, _)| p).collect();
-        let Some(o) = self.dip.ext.open.as_mut().filter(|_| !said.is_empty()) else { return };
-        let before = o.shelf.meta.off_said.take().filter(|(rev, _)| *rev == m.rev).map(|(_, to)| to).unwrap_or_default();
-        o.shelf.meta.off_said = Some((m.rev, before.into_iter().chain(said).collect()));
-        o.shelf.touch();
-    }
-
     /// What our builds can take, and whether we are paused or off, for this
     /// partner: said by one seat, every three days and when something about it
-    /// changes on either side; once a seat after a switch-off.
+    /// changes on either side; after a switch-off only then and once more.
     fn dip_word(&self, o: &Open<Diplomacy>, c: &Contact, theirs: &Signed, switch: &Mode, now: u64) -> Option<(Parcel, Told)> {
         let (is_on, is_off) = (switch.value == ModeValue::On, switch.value == ModeValue::Off);
-        if is_off && o.shelf.meta.off_said.as_ref().is_some_and(|(rev, to)| *rev == switch.rev && to.contains(&c.peer)) {
-            return None;
-        }
-        // no card goes out in a pause: the partner reads the word under the last it has
-        let card = if is_on { self.dip_own_card(o, now) } else { self.dip_own_cards(o).next() }?;
-        let known = o.shelf.meta.known_cards.get(&c.peer).filter(|(key, _)| !is_on && *key == card.pk);
-        let under = known.map_or(card.card.rev, |(_, rev)| *rev);
-        let since = self.dip.post.beside.switched.and_then(|(rev, at)| at.filter(|_| rev == switch.rev));
+        // none may be there in a pause: the word on the switch needs none
+        let card = if is_on { Some(self.dip_own_card(o, now)?) } else { self.dip_own_cards(o).next() };
+        let since = self.dip.post.beside.switched.filter(|(rev, _)| *rev == switch.rev).map(|(_, at)| at);
         let before = self.dip.post.beside.told.get(&c.peer);
         let says = match switch.value {
             ModeValue::On => None,
@@ -669,16 +631,16 @@ impl State {
         let e = o.shelf.root(&hash_of(&molt_core::ext_store::beside_root(&c.peer)));
         let told = Told {
             switch: switch.rev,
-            again: !is_off && since.map_or(true, |at| self.dip_running().saturating_sub(at) > ABLE_AHEAD_SECS),
-            under,
+            again: switch.rev > 0 && since.is_some_and(|at| self.dip_running().saturating_sub(at) > ABLE_AHEAD_SECS),
             turn: if is_off { 0 } else { now / ABLE_SECS },
             names: says.into_iter().chain(self.ext_files_unready().is_none().then_some(EXT_FILES_CAP)).map(str::to_string).collect(),
             // the logo that goes with a card waits until we are on
-            card: if is_on { card.digest.clone() } else { before.map(|b| b.card.clone()).unwrap_or_default() },
+            card: card.as_ref().filter(|_| is_on).map(|c| &c.digest).or(before.map(|b| &b.card)).cloned().unwrap_or_default(),
             theirs: e.and_then(abilities).map(|a| a.names.clone()),
         };
         let rests = self.dip.post.beside.unsaid.get(&c.peer).is_some_and(|u| u.switch == switch.rev && self.dip_running() < u.until);
-        if before == Some(&told) || rests {
+        let under_way = self.dip.post.beside.saying.get(&c.peer).is_some_and(|(_, a)| !a.is_over()) && before.is_some_and(|b| b.switch == switch.rev);
+        if before == Some(&told) || rests || under_way {
             return None;
         }
         let mut near = self.dip_near(&c.relays);
@@ -689,11 +651,11 @@ impl State {
         }
         let mut say = vec![Enclosure::Abilities {
             conn: hash_of(&self.dip_conn(o, c)?),
-            card: under,
+            card: card.as_ref().map_or(0, |c| c.card.rev),
             at: u32::try_from(now).ok()?,
             names: told.names.join("\n"),
         }];
-        if let Some(hash) = card.card.logo.filter(|_| is_on).filter(|_| before.map_or(true, |b| b.card != told.card) || told.turn % LOGO_TURNS == 0) {
+        if let Some(hash) = card.and_then(|c| c.card.logo).filter(|_| is_on).filter(|_| before.map_or(true, |b| b.card != told.card) || told.turn % LOGO_TURNS == 0) {
             let bytes = self.dip_image().and_then(|(_, v)| crate::proposals::image_bytes(v)).filter(|b| sha256(b) == hash);
             say.extend(bytes.map(Enclosure::Logo));
         }
@@ -877,7 +839,7 @@ impl State {
             } else {
                 b.lost -= 1;
             }
-            return Some(Attempting::done(went));
+            return Some(if b.hangs { Attempting::endless() } else { Attempting::done(went) });
         }
         self.dip_spawn(parcel, None)
     }
@@ -921,9 +883,29 @@ impl State {
         }
     }
 
+    /// What a word under another card than the newest here says of the switch
+    /// counts, and of the rest only what that card's word said too.
+    fn dip_switch_said(&self, peer: &str, rev: u32, word: &(u32, u32, Vec<String>)) -> Option<(u32, u32, Vec<String>)> {
+        let is_switch = |n: &String| n == SAYS_PAUSED || n == SAYS_OFF;
+        let e = self.dip.ext.open.as_ref()?.shelf.root(&hash_of(&molt_core::ext_store::beside_root(peer)));
+        let held = e.and_then(abilities);
+        let was = held.map(|a| a.names.as_slice()).unwrap_or_default();
+        if held.is_some_and(|a| a.at >= word.1) || !word.2.iter().chain(was).any(is_switch) {
+            return None;
+        }
+        let stays = |n: &String| is_switch(n) || held.is_some_and(|a| a.card == rev && a.names.contains(n));
+        Some((rev, word.1, word.2.iter().filter(|n| stays(n)).cloned().collect()))
+    }
+
     fn dip_put_abilities(&mut self, peer: &str, word: (u32, u32, Vec<String>)) {
         let Some(o) = self.dip.ext.open.as_ref() else { return };
         let known = self.dip_beside(o, peer).ok().map(|(_, known)| known.card.rev);
+        if let Some(rev) = known.filter(|rev| word.0 != *rev) {
+            if let Some(said) = self.dip_switch_said(peer, rev, &word) {
+                self.dip_put_abilities(peer, said);
+            }
+        }
+        let Some(o) = self.dip.ext.open.as_ref() else { return };
         if known.map_or(true, |rev| word.0 > rev) {
             // the card comes another way, and maybe later
             return self.dip.post.beside.keep_word(peer, word);
