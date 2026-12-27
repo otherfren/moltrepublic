@@ -1958,9 +1958,48 @@ the inbox through `StateStore::update` when the book ticks.
 | event | walk |
 |---|---|
 | a page hits the bound, and the consumer took that page | stored: `until` of the next page, `newest` so far, the cursor it ran under |
+| an EOSE that is not the end (below), and the consumer took that page | stored the same way |
 | final EOSE, stuck, relay withdrawn, once the consumer took what came before | dropped |
 | subscribe | resumed if `key` matches, `since` equals the relay's current cursor and `until <= newest + 1`; otherwise dropped, page 1 |
 | subscribe | walks of relays outside the pool dropped |
+
+**An EOSE is not the end (v0.2.2).** A relay answers a REQ with at most
+its own page (strfry 500, eventstore's SQL backends 100) and says EOSE all
+the same. Before, that EOSE ended the replay: a seat with a longer
+backlog kept the newest page, moved its cursor past the rest, and got it
+only through gap asks (64 seqs per 10 s) from a sender that was online.
+Now:
+
+- A replay ends at the EOSE of a page with fewer than 50 stored events
+  (`TRUSTED_EOSE_BELOW`), or of one that brings nothing older. Otherwise
+  the next page is asked with `until` = oldest + 1 s, by the same rule
+  (`next_page`) as a page cut at the bound.
+- It is asked on the same connection beside the live subscription, which
+  stays open, so such a walk needs no tail. Only a walk that began without
+  one (cut at the bound, resumed, reconnected) is followed by the tail;
+  the tail is paged the same way and unbounded.
+- Progress is strictly downwards and counts verified events of the asked
+  filter only; no page asks below the REQ's own `since`.
+- A page that stays inside one second: that second is asked once more,
+  then the one below. If older events follow, the rest of that second was
+  skipped (`relay replay skipped one second`).
+- A relay whose pages come back newer than `until` ignores it: the replay
+  ends as read (`relay ignores until`).
+- A page asked beside the live subscription and refused, or unanswered for
+  the idle bound: the walk goes on alone after a reconnect; in the tail it
+  ends there.
+
+Every subscription reads through this one loop: group (live, recent,
+catch-up), ritual and recovery inboxes, files, Diplomacy lane.
+Pins: `relay_flood_bound`
+`a_relay_with_its_own_page_size_is_read_to_the_end`,
+`the_live_stream_stays_open_under_a_walk`,
+`a_second_fuller_than_a_page_does_not_end_the_replay`,
+`a_relay_ignoring_until_ends_its_replay`, `junk_moves_no_page`,
+`a_small_replay_asks_once`, `no_page_reaches_below_since`,
+`a_relay_taking_one_subscription_is_read_to_the_end`,
+`a_walk_over_a_capped_relay_survives_a_kill`;
+`molt-engine/tests/nostr_capped_replay.rs`.
 
 The book moves only behind the consumer: a page's walk rides the fan-in
 channel after that page's events and lands in the book when

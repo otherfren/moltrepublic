@@ -429,7 +429,9 @@ re-placement said `Deaf`, so a node whose only relay went away read `ok`
 silently dropped flow only at the idle bound (150 s, keepalive 45 s). A
 relay `Down` only between two replay pages (`replay_bound`, until the next
 page's connect resolves) counts as up here, so a one-relay pool does not
-read deaf at every page. Pins:
+read deaf at every page. A page the relay itself ended is followed by the
+next one on the same connection (`delivery_guarantee.md` §23): the relay
+stays `Up`. Pins:
 `group_runtime::tests::a_standing_subscription_that_loses_its_only_relay_reads_deaf`,
 `tests/relay_flood_bound.rs::a_lone_relay_between_replay_pages_does_not_read_deaf`.
 

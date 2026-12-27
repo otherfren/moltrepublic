@@ -925,11 +925,16 @@ async fn connect_and_req(shared: &SubShared, url: &str, replay: &Replay) -> Resu
 /// read again by this subscription.
 const MAX_STUCK_ROUNDS: u32 = 3;
 
+/// A stored answer smaller than this is the whole replay: no relay in use
+/// answers a REQ without `limit` with fewer (eventstore's SQL backends 100,
+/// strfry 500), so a small replay costs no second REQ.
+const TRUSTED_EOSE_BELOW: usize = 50;
+
 /// Seconds a page's `until` reaches past the oldest event read, so a relay
 /// treating `until` as exclusive still repeats that second (dedup absorbs it).
 const PAGE_OVERLAP: u64 = 1;
 
-/// One relay's stored replay, carried across sessions until its EOSE: the
+/// One relay's stored replay, carried across sessions until its end: the
 /// cursor stays put meanwhile, since relays replay newest first and a cut
 /// replay would otherwise resume past what it never read (C7).
 #[derive(Debug, Default)]
@@ -943,6 +948,94 @@ struct Replay {
     tail: bool,
 }
 
+/// Where a replay goes on after a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextPage {
+    /// Moved back in time: on with this `until`.
+    Below(u64),
+    /// A page inside one second: on with this `until`, below that second.
+    Skip(u64),
+    /// Nothing verified, or nothing left below.
+    Nothing,
+    /// The page came back newer than its `until`: the relay ignores it.
+    Ignored,
+}
+
+/// The one paging rule; every step is strictly downwards.
+fn next_page(oldest: Option<u64>, until: Option<u64>) -> NextPage {
+    let Some(oldest) = oldest else { return NextPage::Nothing };
+    let next = oldest.saturating_add(PAGE_OVERLAP);
+    match until {
+        Some(prev) if oldest > prev => NextPage::Ignored,
+        Some(0) => NextPage::Nothing,
+        Some(prev) if next >= prev => NextPage::Skip(prev - 1),
+        _ => NextPage::Below(next),
+    }
+}
+
+/// The page a session is reading.
+struct Page {
+    /// Its subscription; an EOSE of another one says nothing about it.
+    id: SubscriptionId,
+    /// The open-ended subscription of this session, if one is placed: it
+    /// carries what is published while the pages below it are read.
+    live: Option<SubscriptionId>,
+    /// Stored events so far, and the oldest verified one.
+    stored: usize,
+    oldest: Option<u64>,
+    /// The second a page did not get below.
+    dense: Option<u64>,
+    /// Part of the tail after a walk: not bounded, or it would page forever.
+    tail: bool,
+    /// The REQ, or its last event.
+    at: tokio::time::Instant,
+}
+
+impl Page {
+    fn new(id: SubscriptionId, replay: &Replay) -> Self {
+        let live = replay.until.is_none().then(|| id.clone());
+        Self { id, live, stored: 0, oldest: None, dense: None, tail: replay.tail, at: tokio::time::Instant::now() }
+    }
+
+    /// Whether it is read beside the live subscription.
+    fn beside(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| *l != self.id)
+    }
+
+    /// Ask for `replay`'s next page on the same connection, under a new id.
+    async fn turn(&mut self, shared: &SubShared, url: &str, ws: &mut RelayWs, replay: &Replay) -> Result<(), NetError> {
+        self.leave(ws).await?;
+        self.id = SubscriptionId::generate();
+        self.restart();
+        place_req(shared, url, ws, &self.id, replay).await
+    }
+
+    /// Close the page's subscription unless it is the live one.
+    async fn leave(&mut self, ws: &mut RelayWs) -> Result<(), NetError> {
+        if self.live.as_ref() != Some(&self.id) {
+            ws.send(ClientMessage::close(self.id.clone())).await?;
+        }
+        Ok(())
+    }
+
+    fn restart(&mut self) {
+        self.stored = 0;
+        self.oldest = None;
+        self.at = tokio::time::Instant::now();
+    }
+}
+
+/// The `since` of a REQ to `url`. The resume cursor applies to an
+/// OPEN-ENDED subscription only: a caller that fixed its own time window (a
+/// multi-window catch-up) must not have it narrowed on a reconnect (review T5).
+async fn since_of(shared: &SubShared, url: &str) -> Option<nostr::Timestamp> {
+    if shared.filter.since.is_some() {
+        return shared.filter.since;
+    }
+    let cursor = shared.cursors.lock().await.get(url).copied()?;
+    Some(nostr::Timestamp::from_secs(cursor.saturating_sub(CURSOR_OVERLAP)))
+}
+
 /// Place (or re-place, after a NIP-42 handshake) the subscription REQ.
 async fn place_req(
     shared: &SubShared,
@@ -952,16 +1045,8 @@ async fn place_req(
     replay: &Replay,
 ) -> Result<(), NetError> {
     let mut relay_filter = shared.filter.clone();
-    let cursor = shared.cursors.lock().await.get(url).copied();
-    if let Some(cursor) = cursor {
-        if relay_filter.since.is_none() {
-            // the resume cursor applies to an OPEN-ENDED subscription only:
-            // a caller that fixed its own time window (a multi-window
-            // catch-up) must not have it narrowed on a reconnect (review T5)
-            relay_filter = relay_filter.since(nostr::Timestamp::from_secs(
-                cursor.saturating_sub(CURSOR_OVERLAP),
-            ));
-        }
+    if let Some(since) = since_of(shared, url).await {
+        relay_filter = relay_filter.since(since);
     }
     if let Some(until) = replay.until {
         let until = relay_filter.until.map_or(until, |u| u.as_secs().min(until));
@@ -1324,6 +1409,46 @@ enum SessionEnd {
     Stuck,
 }
 
+/// The stored replay is read: the cursor moves, the walk is dropped. `true`
+/// with the live subscription open; otherwise the tail is placed first.
+async fn end_replay(
+    shared: &SubShared,
+    url: &str,
+    ws: &mut RelayWs,
+    eose_counted: &mut bool,
+    replay: &mut Replay,
+    page: &mut Page,
+) -> Result<bool, SessionEnd> {
+    if let Some(newest) = replay.newest {
+        advance_cursor(shared, url, newest).await;
+    }
+    *replay = Replay::default();
+    if !record_walk(shared, url, replay).await {
+        return Err(SessionEnd::ConsumerGone);
+    }
+    shared.down_reasons.lock().await.remove(url);
+    if !*eose_counted {
+        *eose_counted = true;
+        shared.eose_tx.send_modify(|n| *n += 1);
+    }
+    page.dense = None;
+    if let Some(live) = page.live.clone() {
+        page.leave(ws).await.map_err(|_| SessionEnd::Died)?;
+        page.id = live;
+        shared.replay.end(url);
+        shared.replay.ended(url);
+        return Ok(true);
+    }
+    // the pages carried an `until`, so no live event can arrive: place the
+    // REQ from the cursor on
+    replay.tail = true;
+    page.tail = true;
+    page.turn(shared, url, ws, replay).await.map_err(|_| SessionEnd::Died)?;
+    page.live = Some(page.id.clone());
+    ws.set_subscription(page.id.clone());
+    Ok(false)
+}
+
 /// Drain one session; `replay` carries the stored replay across sessions.
 async fn read_session(
     shared: &SubShared,
@@ -1335,14 +1460,23 @@ async fn read_session(
     let (keepalive, idle_bound) = shared.sub_timing;
     let mut last_ping = tokio::time::Instant::now();
     let mut pending_auth: Option<nostr::EventId> = None;
-    // the stored replay runs until EOSE; after it the stream is live group
-    // traffic, bounded by the group itself, and never counted
+    // the stored replay runs until its last page's EOSE; after it the stream
+    // is live group traffic, bounded by the group itself, and never counted
     let mut replaying = true;
     shared.replay.begin(url);
-    // stored events of this page, and the oldest verified one
-    let mut stored_seen: usize = 0;
-    let mut page_oldest: Option<u64> = None;
+    let mut page = Page::new(ws.subscription().cloned().unwrap_or_else(SubscriptionId::generate), replay);
     loop {
+        // no answer to a page asked beside the live subscription
+        if replaying && page.beside() && page.at.elapsed() >= idle_bound {
+            tracing::warn!(relay = %url, until = ?replay.until, "relay left a replay page unanswered");
+            if !page.tail {
+                return SessionEnd::Died;
+            }
+            match end_replay(shared, url, &mut ws, eose_counted, replay, &mut page).await {
+                Ok(over) => replaying = !over,
+                Err(end) => return end,
+            }
+        }
         // keepalive: a flow silently dropped by a NAT/middlebox otherwise
         // reads as a healthy-but-quiet connection until the idle bound
         if last_ping.elapsed() >= keepalive {
@@ -1352,48 +1486,39 @@ async fn read_session(
             last_ping = tokio::time::Instant::now();
         }
         match ws.recv(keepalive.min(idle_bound)).await {
-            Ok(RelayMessage::Event { event, .. }) => {
+            Ok(RelayMessage::Event { event, subscription_id }) => {
+                let of_page = *subscription_id == page.id;
                 // one REQ may replay at most the bound (buzz B3): past it the
                 // session ends and the next page continues below the oldest
                 // event read, so a full relay is read whole (C6) and a relay
                 // replaying one page forever is caught by its progress
-                // the tail after a paged replay is not bounded: it re-reads
-                // the overlap (NIP-59 back-dated wraps, resent commits), and
-                // bounding it would page it forever
-                if replaying && !replay.tail {
-                    stored_seen += 1;
-                    if shared.history_bound.is_some_and(|bound| stored_seen > bound) {
-                        let next = page_oldest.map(|o| o.saturating_add(PAGE_OVERLAP));
-                        let progress = match (next, replay.until) {
-                            (Some(next), Some(prev)) => next < prev,
-                            (Some(_), None) => true,
-                            (None, _) => false,
-                        };
-                        // events newer than the page's `until`: the relay
-                        // ignores it, and paging can never move
-                        let ignores_until = matches!((page_oldest, replay.until), (Some(o), Some(u)) if o > u);
-                        if !progress && !ignores_until {
-                            if let Some(prev) = replay.until.filter(|p| *p > 0) {
+                if replaying && (of_page || page.live.as_ref() != Some(&*subscription_id)) {
+                    page.stored += 1;
+                    page.at = tokio::time::Instant::now();
+                    if !page.tail && shared.history_bound.is_some_and(|bound| page.stored > bound) {
+                        let next = match next_page(page.oldest, replay.until) {
+                            NextPage::Below(next) => next,
+                            NextPage::Skip(next) => {
                                 // more than a page in one second: skip the
                                 // rest of that second rather than stall on it
-                                tracing::warn!(relay = %url, second = prev, "relay replay skipped one second");
-                                replay.until = Some(prev - 1);
+                                tracing::warn!(relay = %url, second = next + 1, "relay replay skipped one second");
+                                replay.until = Some(next);
                                 return SessionEnd::Paged;
                             }
-                        }
-                        if !progress || ignores_until {
-                            tracing::warn!(
-                                relay = %url, reason = RelayDownReason::ReplayStuck.as_str(),
-                                got = stored_seen, until = ?replay.until, "relay replay stuck"
-                            );
-                            *replay = Replay { tail: replay.tail, ..Replay::default() };
-                            return SessionEnd::Stuck;
-                        }
+                            NextPage::Nothing | NextPage::Ignored => {
+                                tracing::warn!(
+                                    relay = %url, reason = RelayDownReason::ReplayStuck.as_str(),
+                                    got = page.stored, until = ?replay.until, "relay replay stuck"
+                                );
+                                *replay = Replay::default();
+                                return SessionEnd::Stuck;
+                            }
+                        };
                         tracing::info!(
                             relay = %url, reason = RelayDownReason::ReplayBound.as_str(),
-                            got = stored_seen, until = ?next, "relay replay paged"
+                            got = page.stored, until = next, "relay replay paged"
                         );
-                        replay.until = next;
+                        replay.until = Some(next);
                         return SessionEnd::Paged;
                     }
                 }
@@ -1425,7 +1550,9 @@ async fn read_session(
                 let stamp = created.min(now);
                 if replaying {
                     replay.newest = Some(replay.newest.map_or(stamp, |n| n.max(stamp)));
-                    page_oldest = Some(page_oldest.map_or(created, |o| o.min(created)));
+                    if of_page {
+                        page.oldest = Some(page.oldest.map_or(created, |o| o.min(created)));
+                    }
                 } else {
                     advance_cursor(shared, url, stamp).await;
                 }
@@ -1442,42 +1569,52 @@ async fn read_session(
                     }
                     shared.replay.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
+                // the wait for the consumer is not the relay's silence
+                page.at = tokio::time::Instant::now();
             }
-            Ok(RelayMessage::EndOfStoredEvents(_)) => {
-                tracing::debug!(relay = %url, counted = !*eose_counted, "relay sent EOSE");
+            Ok(RelayMessage::EndOfStoredEvents(id)) => {
+                tracing::debug!(relay = %url, counted = !*eose_counted, got = page.stored, until = ?replay.until, "relay sent EOSE");
                 count_answer(shared, answer_counted);
-                if !replaying {
+                if !replaying || *id != page.id {
                     continue;
                 }
-                replaying = false;
-                if let Some(newest) = replay.newest {
-                    advance_cursor(shared, url, newest).await;
+                if let Some(second) = page.dense.filter(|d| page.oldest.is_some_and(|o| o < *d)) {
+                    tracing::warn!(relay = %url, second, "relay replay skipped one second");
+                    page.dense = None;
                 }
-                let paged = replay.until.is_some();
-                *replay = Replay::default();
-                if !record_walk(shared, url, replay).await {
-                    return SessionEnd::ConsumerGone;
-                }
-                shared.down_reasons.lock().await.remove(url);
-                if !*eose_counted {
-                    *eose_counted = true;
-                    shared.eose_tx.send_modify(|n| *n += 1);
-                }
-                if !paged {
-                    shared.replay.end(url);
-                    shared.replay.ended(url);
-                }
-                if paged {
-                    // the pages carried an `until`, so no live event can
-                    // arrive: re-place the REQ from the cursor on
-                    replay.tail = true;
-                    let sub_id = ws.subscription().cloned().unwrap_or_else(SubscriptionId::generate);
-                    if place_req(shared, url, &mut ws, &sub_id, replay).await.is_err() {
+                // a relay caps a REQ at its own page size and says EOSE all
+                // the same: only a page that brings nothing older is the end
+                let next = if page.stored < TRUSTED_EOSE_BELOW {
+                    None
+                } else {
+                    match next_page(page.oldest, replay.until) {
+                        NextPage::Below(next) => Some(next),
+                        NextPage::Skip(next) => {
+                            page.dense = page.oldest;
+                            Some(next)
+                        }
+                        NextPage::Nothing => None,
+                        NextPage::Ignored => {
+                            tracing::warn!(relay = %url, until = ?replay.until, "relay ignores until - replay ends here");
+                            None
+                        }
+                    }
+                };
+                let since = since_of(shared, url).await.map_or(0, |s| s.as_secs());
+                if let Some(next) = next.filter(|n| *n >= since) {
+                    replay.until = Some(next);
+                    replay.tail = false;
+                    if !record_walk(shared, url, replay).await {
+                        return SessionEnd::ConsumerGone;
+                    }
+                    if page.turn(shared, url, &mut ws, replay).await.is_err() {
                         return SessionEnd::Died;
                     }
-                    replaying = true;
-                    stored_seen = 0;
-                    page_oldest = None;
+                    continue;
+                }
+                match end_replay(shared, url, &mut ws, eose_counted, replay, &mut page).await {
+                    Ok(over) => replaying = !over,
+                    Err(end) => return end,
                 }
             }
             Ok(RelayMessage::Auth { challenge }) => {
@@ -1498,14 +1635,20 @@ async fn read_session(
                     return SessionEnd::Died;
                 }
                 pending_auth = Some(auth_id);
-                let sub_id = ws.subscription().cloned().unwrap_or_else(SubscriptionId::generate);
-                if place_req(shared, url, &mut ws, &sub_id, replay).await.is_err() {
+                if page.beside() {
+                    if page.leave(&mut ws).await.is_err() {
+                        return SessionEnd::Died;
+                    }
+                    page.id = page.live.clone().unwrap_or(page.id);
+                    replay.until = None;
+                    page.dense = None;
+                }
+                if place_req(shared, url, &mut ws, &page.id, replay).await.is_err() {
                     return SessionEnd::Died;
                 }
                 // the re-placed REQ replays from scratch: so does the count
                 replaying = true;
-                stored_seen = 0;
-                page_oldest = None;
+                page.restart();
             }
             // the relay's verdict on OUR auth event: a rejection would
             // otherwise leave a connected-but-never-syncing session with no
@@ -1527,7 +1670,10 @@ async fn read_session(
             // but useless connection: treat it as session death so the
             // supervisor backs off and retries instead of parking until
             // the idle bound (review finding).
-            Ok(RelayMessage::Closed { message, .. }) => {
+            Ok(RelayMessage::Closed { message, subscription_id }) => {
+                if *subscription_id != page.id && page.live.as_ref() != Some(&*subscription_id) {
+                    continue; // a page already left
+                }
                 if !message.starts_with("auth-required:") {
                     let refusal = crate::relay_refusal::classify(&message);
                     // an empty reason is a served ids-filter ending, no refusal
@@ -1535,6 +1681,15 @@ async fn read_session(
                         tracing::warn!(relay = %url, shape = refusal.shape, reason = %relay_reason(&message), "relay closed the subscription");
                     } else {
                         tracing::debug!(relay = %url, shape = refusal.shape, reason = %relay_reason(&message), "relay closed the subscription");
+                    }
+                    // a relay taking one subscription would refuse the tail's
+                    // page after every reconnect
+                    if replaying && page.beside() && page.tail && *subscription_id == page.id {
+                        match end_replay(shared, url, &mut ws, eose_counted, replay, &mut page).await {
+                            Ok(over) => replaying = !over,
+                            Err(end) => return end,
+                        }
+                        continue;
                     }
                     return SessionEnd::Died;
                 }
