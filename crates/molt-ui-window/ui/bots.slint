@@ -199,7 +199,9 @@ export component BotDialogs inherits Rectangle {
         confirm-label: Strings.cm-propose;
         property <bool> bridged: Bots.form == 3 || (Bots.form == 1 && Bots.form-key > 0);
         confirm-enabled: !Bots.busy && !Bots.form-bad
+        property <bool> teams: Bots.form == 1 && Bots.form-provider == 2;
             && (Bots.form > 2 || Bots.form-name != "")
+            && (!self.teams || Bots.form-tenant != "")
             && (Bots.form != 1 || Bots.form-account != "")
             && (Bots.form != 9 || Bots.form-addresses != "")
             && (!self.bridged || (Bots.form-pk != "" && Bots.form-keys.length > 0));
@@ -220,7 +222,17 @@ export component BotDialogs inherits Rectangle {
                 current-index <=> Bots.form-provider;
             }
         }
-        if Bots.form == 1: Field {
+        if form.teams: Field {
+            label: Strings.bo-tenant;
+            hint: "00000000-0000-0000-0000-000000000000";
+            value <=> Bots.form-tenant;
+        }
+        if form.teams: Field {
+            label: Strings.bo-app;
+            hint: "00000000-0000-0000-0000-000000000000";
+            value <=> Bots.form-account;
+        }
+        if Bots.form == 1 && !form.teams: Field {
             label: Strings.bo-account;
             hint: Bots.form-provider == 0 ? "1234567890" : "desk@example.org";
             value <=> Bots.form-account;

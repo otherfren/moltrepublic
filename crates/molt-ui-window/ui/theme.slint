@@ -2902,6 +2902,8 @@ export global Strings {
     in property <string> bo-key;
     in property <string> bo-later;
     in property <string> bo-no-key;
+    in property <string> bo-tenant;
+    in property <string> bo-app;
     in property <string> bo-pk;
     in property <string> bo-bridge;
     in property <string> bo-bridge-body;
@@ -3646,8 +3648,9 @@ export global Bots {
     in-out property <string> form-title;
     in-out property <string> form-about;
     in-out property <string> form-name;
-    in-out property <string> form-account;
-    in-out property <int> form-provider;
+    in-out property <string> form-account; // of Teams the app id
+    in-out property <string> form-tenant; // of Teams
+    in-out property <int> form-provider; // a place in `PROVIDERS`: 0 telegram · 1 email · 2 teams
     in-out property <[string]> form-providers;
     in-out property <[string]> form-keys;
     in-out property <int> form-key;

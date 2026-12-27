@@ -9,7 +9,7 @@ use molt_core::{Command, MoltError, Reply};
 use slint::{ComponentHandle, Model};
 
 use crate::app::Ctx;
-use crate::bots::{BotsUi, Code, Row, Views, OFFERED, PROVIDERS};
+use crate::bots::{BotsUi, Code, Row, Views, OFFERED, PROVIDERS, TEAMS};
 use crate::consulate::number;
 use crate::dialog::Sent;
 use crate::i18n::error_toast;
@@ -128,7 +128,7 @@ fn draft(g: &Bots<'_>) -> Vec<String> {
     let mut out = vec![g.get_form().to_string(), g.get_form_provider().to_string(), g.get_form_key().to_string(), g.get_form_second().to_string()];
     let fields = [
         g.get_form_name(), g.get_form_account(), g.get_form_pk(), g.get_form_days(), g.get_form_open(), g.get_form_bytes(), g.get_form_min(),
-        g.get_form_hour(), g.get_form_addresses(),
+        g.get_form_hour(), g.get_form_addresses(), g.get_form_tenant(),
     ];
     out.extend(fields.iter().map(ToString::to_string));
     out
@@ -141,7 +141,7 @@ fn close_form(ui: &AppWindow) {
     });
     let g = ui.global::<Bots>();
     g.set_form(0);
-    for clear in [Bots::set_form_name, Bots::set_form_account, Bots::set_form_pk, Bots::set_form_addresses] {
+    for clear in [Bots::set_form_name, Bots::set_form_account, Bots::set_form_pk, Bots::set_form_addresses, Bots::set_form_tenant] {
         clear(&g, "".into());
     }
     render(ui);
@@ -217,7 +217,10 @@ pub(crate) fn form_command(g: &Bots<'_>) -> Result<Command, ()> {
     Ok(match g.get_form() {
         CREATE => {
             let provider = usize::try_from(g.get_form_provider()).ok().and_then(|i| PROVIDERS.get(i)).ok_or(())?.0;
-            let (account, name) = (g.get_form_account().trim().to_string(), g.get_form_name().to_string());
+            let (mut account, name) = (g.get_form_account().trim().to_string(), g.get_form_name().to_string());
+            if provider == TEAMS {
+                account = format!("{}/{account}", g.get_form_tenant().trim()).to_ascii_lowercase();
+            }
             Command::ConsulateBotCreate { provider: provider.into(), account, name, machine }
         }
         RENAME => edit(Some(g.get_form_name().to_string()), None, None),

@@ -70,7 +70,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "consulate_bot_create",
             command: "consulate_bot_create",
             scope: Scope::Seat,
-            description: "Propose a messenger bot. Provider and account never change afterwards. A bridge that runs it needs an API key of its own (consulate_key_create; its `bytes` limits a message with its files, 64 KiB if nothing is said, 5000000 leaves room for files) without open requests, and names its machine key; both can follow later (consulate_bot_edit). Every other machine later needs a new API key. `waiting for the other members' data` for a minute or so after the vote that turned the bots on: the seats compare first, nothing is wrong.",
+            description: "Propose a messenger bot. Provider and account never change afterwards. Your release of MoltBridge must have that messenger. A bridge that runs it needs an API key of its own (consulate_key_create; its `bytes` limits a message with its files, 64 KiB if nothing is said, 5000000 leaves room for files) without open requests, and names its machine key; both can follow later (consulate_bot_edit). Every other machine later needs a new API key. `waiting for the other members' data` for a minute or so after the vote that turned the bots on: the seats compare first, nothing is wrong.",
             schema: || json!({
                 "type": "object",
                 "properties": {

@@ -2692,6 +2692,8 @@ lexicon! {
     bo_key: "API key of the bridge", "API-Schlüssel der Bridge";
     bo_later: "Later", "Später";
     bo_no_key: "There is no API key yet.", "Es gibt noch keinen API-Schlüssel.";
+    bo_tenant: "Tenant ID of the organisation", "Mandanten-ID der Organisation";
+    bo_app: "Application ID of the bot, never its secret", "Anwendungs-ID des Bots, nie sein Geheimnis";
     bo_pk: "Machine key of the bridge", "Maschinenschlüssel der Bridge";
     bo_bridge: "Bridge", "Bridge";
     bo_bridge_body: "Another machine needs a new API key. Revoke the old one as well.", "Eine andere Maschine braucht einen neuen API-Schlüssel. Den alten auch widerrufen.";

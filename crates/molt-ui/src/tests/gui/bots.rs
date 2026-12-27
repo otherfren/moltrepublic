@@ -83,6 +83,37 @@ fn a_dialog_is_the_command() {
     assert!(matches!(pane::form_command(&g), Ok(C::ConsulateBotCreate { machine: None, .. })), "the bridge can follow later");
 }
 
+/// A Teams bot is named by its organisation and its app; every seat knows the
+/// messenger, the dialog offers it once a bridge runs it.
+#[test]
+fn a_teams_bot_is_its_tenant_and_its_app() {
+    let (ui, _shown) = screen();
+    let g = ui.global::<Bots>();
+    g.invoke_open_form(1, "".into());
+    let all: Vec<slint::SharedString> = crate::bots::PROVIDERS.iter().map(|p| p.1.into()).collect();
+    g.set_form_providers(ModelRc::new(VecModel::from(all)));
+    g.set_form_name("Desk".into());
+    let fields = |n: usize| {
+        #[cfg(feature = "live-preview")]
+        {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+            assert_eq!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppField").count(), n);
+        }
+        #[cfg(not(feature = "live-preview"))]
+        let _ = n;
+    };
+    fields(2);
+    g.set_form_provider(2);
+    fields(3);
+    let (tenant, app) = ("0a0a0a0a-0000-4000-8000-000000000001", "0b0b0b0b-0000-4000-8000-000000000002");
+    g.set_form_tenant(format!(" {}\n", tenant.to_uppercase()).into());
+    g.set_form_account(format!("{app} ").into());
+    let Ok(C::ConsulateBotCreate { provider, account, .. }) = pane::form_command(&g) else { panic!("a command") };
+    assert_eq!((provider.as_str(), account), ("teams", format!("{tenant}/{app}")));
+    g.invoke_close_form();
+    assert_eq!(g.get_form_tenant().as_str(), "");
+}
+
 /// A code is shown until its dialog is closed, one at a time, and in its own
 /// republic only.
 #[test]

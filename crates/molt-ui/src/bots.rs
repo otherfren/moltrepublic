@@ -19,7 +19,10 @@ pub(crate) const PROVIDERS: [(&str, &str); 3] = [("telegram", "Telegram"), ("ema
 
 pub(crate) const MAIL: &str = "email";
 
-/// How many of them a released bridge runs: the dialog offers these.
+pub(crate) const TEAMS: &str = "teams";
+
+/// How many of them a released bridge runs: the dialog offers these. 2 with a
+/// MoltBridge that sends mail, 3 with one that has Teams.
 pub(crate) const OFFERED: usize = 1;
 
 /// A limit below this leaves hardly a file room.
