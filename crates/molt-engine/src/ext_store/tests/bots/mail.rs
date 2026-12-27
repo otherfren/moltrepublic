@@ -452,7 +452,6 @@ fn a_displaced_vote_lets_nobody_in() {
     t.w.st("c").cmd_approve(ProposalId(id), None).expect("signs");
     t.talk();
     assert!(open_import(&t.w.st("a").chain.consulate.group, MAIL).is_some());
-    let set = t.w.st("a").chain.blocks.last().expect("a block").clone();
     let part = {
         let now = t.w.now + 1;
         t.w.st("a").bots_admit(now);
@@ -464,7 +463,69 @@ fn a_displaced_vote_lets_nobody_in() {
         assert!(!s.st.admits_by_itself(&part), "{}", s.name);
     }
     assert!(!t.has("a", "ann@example.org"));
-    drop(set);
+}
+
+/// A switch drops the vote on a list whose parts came in halfway: no part is
+/// put up, signed or applied any more, not even by a member's own yes. The
+/// same vote on the other branch lets all of them in, each once.
+#[test]
+fn a_switch_during_an_import_lets_no_part_in() {
+    let (mut t, _) = Town::served();
+    let list = super::door::export(150, 10);
+    t.w.st("b").bots_put_list(BOT, &serde_json::to_vec(&list).expect("json")).expect("kept");
+    t.live(5);
+    let import = "00000000000000e1".to_string();
+    let vote = val(ConsulateOp::ImportSet(ImportSet { import, bot: BOT.into(), digest: list.digest.clone(), count: 150 }));
+    let without = t.w.st("a").chain.blocks.clone();
+    let before = customers(&t.w.st("a").chain.consulate.group).len();
+    t.w.commit(vote.clone());
+    let parts = |t: &mut Town| open_import(&t.w.st("a").chain.consulate.group, BOT).map(|(_, parts)| parts.len());
+    while parts(&mut t) == Some(0) {
+        t.live(1);
+    }
+    assert_eq!(parts(&mut t), Some(1), "halfway");
+    // the second is put up and has one signature
+    let now = t.w.now + 1;
+    t.w.st("b").bots_admit(now);
+    let is_open = |p: &ProposalRecord| op_of(p) == "import_admit" && p.state == ProposalState::Proposed;
+    let (card, part) = t.w.st("b").proposals.iter().find(|(_, p)| is_open(p)).map(|(id, p)| (*id, p.payload.clone())).expect("put up");
+    let keys = ["a", "c"].map(|name| t.w.st(name).identity_sk.take());
+    t.talk();
+    for (name, key) in ["a", "c"].into_iter().zip(keys) {
+        t.w.st(name).identity_sk = key;
+        assert!(t.w.st(name).proposals.get(&card).is_some_and(is_open), "{name} has the card");
+    }
+    assert_eq!(parts(&mut t), Some(1), "one signature is not enough");
+
+    t.displace(&without);
+    let count = |t: &mut Town, name: &str| customers(&t.w.st(name).chain.consulate.group).len();
+    for name in ABC {
+        assert!(open_import(&t.w.st(name).chain.consulate.group, BOT).is_none(), "{name}");
+        assert_eq!(count(&mut t, name), before, "{name}: the first part went with the vote");
+        assert!(!t.w.st(name).admits_by_itself(&part), "{name}");
+    }
+    for name in ["a", "c"] {
+        assert!(t.w.st(name).cmd_approve(ProposalId(card), None).is_err(), "{name}: a member's yes changes nothing");
+    }
+    t.live(200);
+    for name in ABC {
+        assert_eq!(count(&mut t, name), before, "{name}");
+        let open: Vec<u64> = t.w.st(name).proposals.iter().filter(|(_, p)| is_open(p)).map(|(id, _)| *id).collect();
+        assert_eq!(open, [card], "{name}: no other part is put up, and this one asks for a no");
+    }
+    // sealed all the same, it lets nobody in
+    t.w.commit(part);
+    t.live(3);
+    for name in ABC {
+        assert_eq!(count(&mut t, name), before, "{name}");
+    }
+
+    t.w.commit(vote);
+    t.live(200);
+    for name in ABC {
+        assert!(open_import(&t.w.st(name).chain.consulate.group, BOT).is_none(), "{name}");
+        assert_eq!(count(&mut t, name), before + 150, "{name}");
+    }
 }
 
 /// The block that let them in is displaced after the list was no longer named:
