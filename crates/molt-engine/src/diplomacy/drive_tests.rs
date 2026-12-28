@@ -858,8 +858,9 @@ pub(super) async fn found_as(root: &Path, url: &str, names: &[&'static str; 3]) 
     seats
 }
 
-/// The vote, the runs, the record and its final block, with one seat closed
-/// in between and one whose store is busy: each ends with its share.
+/// The vote, the runs, the record and its final block, with one seat closed in
+/// its first step and one whose store is busy: each ends with its share, and
+/// the seat closed holds nobody up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_vote_gives_every_seat_its_share() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -869,48 +870,30 @@ async fn a_vote_gives_every_seat_its_share() {
     for s in SEATS {
         on(s, |st| st.dao.ahead = 400).await;
     }
-    let init = json!({ "op": "key_init", "gen": 1, "reason": "first" });
-    on(SEATS[0], move |st| st.propose_payload(Surface::Diplomacy, init).map(drop)).await.expect("put up");
-    common::approve_op(b, "key_init").await;
-    common::eventually("every seat deals", 120, || async {
-        let mut all = true;
-        for s in SEATS {
-            all &= on(s, |st| st.dao_shape() == (1, 0)).await;
-        }
-        all
-    })
-    .await;
-    let id = common::read_session(c).await.active_workspace.clone();
-    c.execute(Command::CloseWorkspace).await.expect("close");
-
-    // the second seat's store is held by somebody else
+    // the second seat's store is held by somebody else, so no run gets past its first step
+    on(SEATS[1], |st| st.active.as_ref().expect("open").handle.end_dao_run_blocking([9; 32], true)).await.expect("a store");
     let lock = std::fs::File::options().write(true).open(store_dir(&tmp.path().join(SEATS[1])).join("LOCK")).expect("lock file");
     let busy = |on: bool| {
         let op = if on { rustix::fs::FlockOperation::NonBlockingLockExclusive } else { rustix::fs::FlockOperation::Unlock };
         rustix::fs::flock(&lock, op).is_ok()
     };
     common::eventually("the lock is free", 10, || async { busy(true) }).await;
-    c.execute(Command::OpenWorkspace { id }).await.expect("open");
-    // read back at its first step, it waits 300 s for the others to tell it
-    // more, a minute of it after each cut: its clock goes ahead until it is through
-    let moved = std::cell::Cell::new(tokio::time::Instant::now());
-    let go_ahead = || async {
-        if moved.get().elapsed() > Duration::from_secs(20) {
-            moved.set(tokio::time::Instant::now());
-            on(SEATS[2], |st| st.dao.ahead += 400).await;
-        }
-    };
-    common::eventually("a step waits for the store", 200, || async {
-        go_ahead().await;
-        on(SEATS[1], |st| st.dao_shape().1 > 0).await
+    let init = json!({ "op": "key_init", "gen": 1, "reason": "first" });
+    on(SEATS[0], move |st| st.propose_payload(Surface::Diplomacy, init).map(drop)).await.expect("put up");
+    common::approve_op(b, "key_init").await;
+    common::eventually("the others deal, a step waits for the store", 120, || async {
+        let dealt = on(SEATS[0], |st| st.dao_shape()).await == (1, 0) && on(SEATS[2], |st| st.dao_shape()).await == (1, 0);
+        dealt && on(SEATS[1], |st| st.dao_shape().1).await > 0
     })
     .await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(on(SEATS[1], |st| st.dao_shape().1).await > 0, "asked again, not given up");
+    let id = common::read_session(c).await.active_workspace.clone();
+    c.execute(Command::CloseWorkspace).await.expect("close");
+    c.execute(Command::OpenWorkspace { id }).await.expect("open");
     assert!(busy(false));
 
-    common::eventually("the record", 400, || async {
-        go_ahead().await;
+    common::eventually("the record", 200, || async {
         on(SEATS[1], |st| st.proposals.values().any(|p| p.payload["op"] == "key_set")).await
     })
     .await;
