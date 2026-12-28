@@ -190,7 +190,7 @@ impl State {
         }
         let (o, f) = self.bridge_facts()?;
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| c.bot == bot && id.as_str() > after);
-        let lists = self.bots_all_lists(o, &f);
+        let lists = self.bots_all_lists(o, &f, &["email"]);
         let row = |(id, _): (&String, _)| {
             let Served::Is(c) = self.bots_served(o, &f, id) else { return None };
             let e = o.shelf.root(&hash_of(&customer_root(id)));

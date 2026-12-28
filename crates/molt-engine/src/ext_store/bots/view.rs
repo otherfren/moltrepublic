@@ -23,7 +23,7 @@ use crate::consulate::thread::half_of;
 use crate::ext_store::shelf::RootLife;
 
 use super::ground::{Facts, Fate};
-use super::lists::{listed_context, Listed};
+use super::lists::{listed_context, listed_name, Listed};
 use super::release::Served;
 use super::texts::client;
 use super::{contents, hash_of, kind_of, Bots, Entry, Kind};
@@ -59,6 +59,9 @@ pub(super) struct Quotes {
 
 /// How many messages of a customer wait, and when the last one came here.
 type Load = BTreeMap<String, (u32, u64)>;
+
+/// The bots whose lists tell a member who somebody is.
+const LISTS_READ: [&str; 2] = ["email", "teams"];
 
 impl State {
     pub(super) fn bots_desk(&self) -> Result<(&Open<Bots>, Facts), MoltError> {
@@ -121,12 +124,14 @@ impl State {
         let checked = self.name_checked(&c.customer, contact);
         // the members typed it themselves, so nothing checks it
         let typed = c.invite.is_none() && f.g.bots.get(&c.bot).is_some_and(|(_, b)| b.provider == "email");
+        let colleague = f.g.bots.get(&c.bot).is_some_and(|(_, b)| b.provider == "teams");
         let context = || contact.map(|c| c.context.clone()).or_else(|| listed_context(lists, &c.customer));
         let address = raw(if typed { context() } else { None });
         let (open, last) = load.get(&c.customer).copied().unwrap_or_default();
         CustomerItem {
             customer: c.customer.clone(),
             address,
+            listed_name: if colleague && contact.is_none() { listed_name(lists, &c.customer) } else { None },
             bot: c.bot.clone(),
             gen: c.gen,
             state: c.state,
@@ -154,7 +159,7 @@ impl State {
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| bot.map_or(true, |b| c.bot == b) && after.map_or(true, |a| id.as_str() > a));
         let open = f.g.customers.keys().filter_map(|id| load.get(id)).map(|l| l.0).sum();
         let needle = search.trim().to_lowercase();
-        let lists = self.bots_all_lists(o, &f);
+        let lists = self.bots_all_lists(o, &f, &LISTS_READ);
         let theirs = theirs.map(|(_, (_, c))| self.customer_item(o, &f, c, &load, &lists)).filter(|r| needle.is_empty() || self.customer_found(o, r, &needle));
         let mut rows: Vec<CustomerItem> = theirs.take(PAGE + 1).collect();
         let more = rows.len() > PAGE;
@@ -166,7 +171,7 @@ impl State {
     /// What this caller is not shown is not searched either.
     fn customer_found(&self, o: &Open<Bots>, r: &CustomerItem, needle: &str) -> bool {
         let names = r.external.iter().flat_map(|x| [x.name.as_deref(), x.username.as_deref(), x.home.as_deref()]).flatten();
-        let mut it = names.chain(r.address.as_deref()).chain([r.customer.as_str()]);
+        let mut it = names.chain(r.address.as_deref()).chain(r.listed_name.as_deref()).chain([r.customer.as_str()]);
         let has = |t: &str| t.to_lowercase().contains(needle);
         // the index holds the beginning of a long one
         let long = |hash, n: &Note| n.text.0.ends_with('…') && matches!(self.bots_full(o, hash), Some(BotRecord::Note(n)) if has(&n.text.0));
@@ -226,7 +231,7 @@ impl State {
         }
         events.sort_by(|a, b| a.0.cmp(&b.0));
         replies.sort_by(|a, b| (a.at, &a.reply).cmp(&(b.at, &b.reply)));
-        let row = self.customer_item(o, &f, c, &Self::bots_load(o), &self.bots_all_lists(o, &f));
+        let row = self.customer_item(o, &f, c, &Self::bots_load(o), &self.bots_all_lists(o, &f, &LISTS_READ));
         let events = events.into_iter().filter_map(|(_, e)| e).collect();
         Ok(Reply::ConsulateCustomer(Box::new(CustomerView { row, notes: self.notes_view(o, customer), events, replies })))
     }

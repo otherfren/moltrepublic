@@ -323,9 +323,10 @@ The simulated bridge of the tests: `tests/bots/bridge.rs`; its calls stand toget
 - **A reply** is signed only while its `until` is ahead, by at most 30 days.
 - **An import's list** is a record of its own (`list`, in pieces of 64 KiB, signed by the member who gave it). Seats sign the import and each part only
   against it. It goes a day after no import and no card names it: a displaced block may need it again. The list of an `email` bot stays also while it names a
-  customer who has not ended and of whom the bridge has not told, as nobody else could tell the address.
+  customer who has not ended and of whom the bridge has not told, as nobody else could tell the address. So does that of a `teams` bot
+  from v0.2.5 on: the customers' list shows its name (`listed_name`) until they write.
 - **A list is read once** and what came of it kept while its pieces are the same, also that it is none. For the customers' addresses only lists of `email` bots
-  are read. One seat has room for 4 MiB and 1,024 lists for one bot at its own door, and twice that at the others; a list an import or an open card names does
+  are read, for their names those of `teams` bots too. One seat has room for 4 MiB and 1,024 lists for one bot at its own door, and twice that at the others; a list an import or an open card names does
   not count and always has room (the general bounds of the store stay). One refused for want of room is asked for again once it is named; until it is here the seat does not sign (`content awaited`).
 - **The card says who comes in**, how many and to which bot, who of them blocked and whom the DAO knows already. A mail list shows its addresses, any other
   its `people` by name, of a `teams` bot with the user object id beside it. A name is the word of the list's author or of the customer: no proof.

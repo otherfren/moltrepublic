@@ -89,6 +89,8 @@ const REDACT_ANSWER: &[(&str, &str)] = &[
     ("consulate_bots", "people"),
     ("consulate_customers", "address"),
     ("consulate_customer", "address"),
+    ("consulate_customers", "listed_name"),
+    ("consulate_customer", "listed_name"),
     ("consulate_customers", "external"),
     ("consulate_customer", "external"),
     ("consulate_customer", "text"),

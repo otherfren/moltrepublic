@@ -229,6 +229,10 @@ pub struct CustomerItem {
     /// The mail address the members voted in; no text from outside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// What the voted list calls a colleague who has not written yet; no text
+    /// from outside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_name: Option<String>,
     /// The bot they are a customer of.
     pub bot: String,
     /// Their generation.

@@ -47,6 +47,11 @@ pub(crate) struct Listed {
     sound: bool,
 }
 
+/// What the members voted to call `customer` of a `teams` bot.
+pub(super) fn listed_name(lists: &[Arc<Listed>], customer: &str) -> Option<String> {
+    lists.iter().find_map(|l| l.names.get(customer).map(|(name, _)| name.clone()))
+}
+
 /// An open import as this seat first saw it, and the part that is due.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Seen {
@@ -284,19 +289,18 @@ impl State {
         self.bots_lists_read.borrow_mut().retain(|id, _| o.is_some_and(|o| o.shelf.root(id).is_some()));
     }
 
-    /// Every list of mail addresses that can be read here. The other
-    /// messengers' bridges bring the chat ids along.
-    pub(super) fn bots_all_lists(&self, o: &Open<Bots>, f: &Facts) -> Vec<Arc<Listed>> {
+    /// Every list for bots of `providers` that can be read here.
+    pub(super) fn bots_all_lists(&self, o: &Open<Bots>, f: &Facts, providers: &[&str]) -> Vec<Arc<Listed>> {
         let is_list = |e: &Entry| matches!(e.records().next().map(|h| &h.rec), Some(BotRecord::List(_)));
-        let mail = |e: &Entry| f.g.bots.get(&e.group).is_some_and(|(_, b)| b.provider == "email");
-        o.shelf.roots().filter(|(_, e)| mail(e) && is_list(e)).filter_map(|(id, _)| self.bots_read_list(o, f, id)).collect()
+        let theirs = |e: &Entry| f.g.bots.get(&e.group).is_some_and(|(_, b)| providers.contains(&b.provider.as_str()));
+        o.shelf.roots().filter(|(_, e)| theirs(e) && is_list(e)).filter_map(|(id, _)| self.bots_read_list(o, f, id)).collect()
     }
 
     /// Whether list `id` names somebody who is a customer and of whom the
-    /// bridge has not told: nobody else could say the address. The other
-    /// messengers' bridges bring theirs along.
+    /// bridge has not told: nobody else could say the address, or the name of a
+    /// colleague. The other messengers' bridges bring theirs along.
     pub(super) fn list_is_needed(&self, o: &Open<Bots>, f: &Facts, id: &Hash, bot: &str) -> bool {
-        if !f.g.bots.get(bot).is_some_and(|(_, b)| b.provider == "email" && b.state != BotState::Ended) {
+        if !f.g.bots.get(bot).is_some_and(|(_, b)| matches!(b.provider.as_str(), "email" | "teams") && b.state != BotState::Ended) {
             return false;
         }
         if self.bots_secret(o, bot).is_none() {

@@ -183,13 +183,14 @@ fn handle(name: &str) -> String {
     if name.contains('@') { name.to_string() } else { format!("@{name}") }
 }
 
-/// What a customer is called: their name, their username, the address the
-/// members gave, or their id.
+/// What a customer is called: their name, their username, the name or
+/// address the members gave, or their id.
 pub(crate) fn name_of(c: &CustomerItem) -> String {
     let said = c.external.as_ref();
     let one = |t: Option<&String>| t.map(|t| one_line(t)).filter(|t| !t.is_empty());
     one(said.and_then(|e| e.name.as_ref()))
         .or_else(|| one(said.and_then(|e| e.username.as_ref())).map(|u| handle(&u)))
+        .or_else(|| one(c.listed_name.as_ref()))
         .or_else(|| one(c.address.as_ref()))
         .unwrap_or_else(|| short(&c.customer))
 }

@@ -5,9 +5,10 @@
 
 use molt_core::consulate::bots::{customers, ImportState};
 use molt_core::consulate::desk::{BotView, BotsView, ImportPerson, ImportStep, ImportView};
-use molt_core::consulate::door::{EventResult, ReportResult};
+use molt_core::consulate::door::{ContactResult, EventResult, ReportResult};
 use molt_core::consulate::export::{Export, Exported, FORMAT};
 use molt_core::consulate::VoidReason;
+use molt_core::ext_store::bots::list_root;
 use molt_core::{Command, MoltError, ProposalId, Reply as Told};
 
 use super::bridge::Bridge;
@@ -133,6 +134,49 @@ fn one_vote_lets_the_colleagues_in() {
     let hello = Event { bot: DESK.into(), customer: who(ANN), context_id: chat_of(ANN), ..b.event(1, 1, 1, "hello?") };
     assert_eq!(b.events(t.st("a"), vec![hello]), Ok(vec![EventResult::Stored]));
     assert!(matches!(t.ask("a", Caller::Seat, write()), Ok(Told::Proposed { .. })), "now there is a conversation");
+}
+
+/// A colleague has the name of the voted list until the bridge tells of them,
+/// however long that takes; the bridge hears nothing of it.
+#[test]
+fn a_listed_colleague_has_a_name_before_they_write() {
+    let (mut t, b) = Town::working(&ABC, 2);
+    let id = t.put_up(&[line(ANN, "Ann Example"), line(BEA, "Bea Example")]);
+    let digest = t.w.st("a").proposals[&id].payload["digest"].as_str().expect("its digest").to_string();
+    let root = list_root(DESK, &digest);
+    t.yes("c", id).expect("signs");
+    t.live(20);
+    t.w.finalize();
+    for _ in 0..3 {
+        t.skip(DAY);
+        t.run(62);
+    }
+    t.w.st("c").session.settings.consulate_check = true;
+    let found = |t: &mut Town, name: &str, by: Caller, search: &str| {
+        let ask = Command::ConsulateCustomers { bot: Some(DESK.into()), after: None, search: search.into() };
+        let Ok(Told::ConsulateCustomers(v)) = t.ask(name, by, ask) else { panic!("the customers") };
+        v.rows.into_iter().map(|r| (r.customer, r.listed_name)).collect::<Vec<_>>()
+    };
+    let ann = (who(ANN), Some("Ann Example".to_string()));
+    for (name, by) in [("a", Caller::Window), ("b", Caller::Seat), ("c", Caller::Seat)] {
+        assert_eq!(found(&mut t, name, by, "").len(), 2);
+        assert_eq!(found(&mut t, name, by, "ann ex"), std::slice::from_ref(&ann), "{name}");
+    }
+    t.gate();
+    let rows = t.st("a").bridge_customers(&b.key, DESK, "").expect("told");
+    assert!(rows.iter().all(|r| r.context.is_none()), "the bridge brings the chat along");
+
+    for n in [ANN, BEA] {
+        let context = x(&format!("{TENANT}/{}", oid(n)));
+        let c = b.sign(Contact { bot: DESK.into(), customer: who(n), context, at_ms: 1, reachable: true, name: x("Said"), username: None, home: None });
+        assert_eq!(t.st("a").bridge_contact(&b.key, c), Ok(ContactResult::Stored));
+    }
+    t.live(3);
+    assert_eq!(found(&mut t, "b", Caller::Window, "ann ex"), [], "their own word replaces the list");
+    t.run(62);
+    t.skip(DAY + 100);
+    t.run(62);
+    assert_eq!(t.tomb("b", &root), Some(End::List), "and the list goes");
 }
 
 /// Every seat shows who is meant: the name the author gave and the id beside it,

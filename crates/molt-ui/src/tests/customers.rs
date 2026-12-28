@@ -26,6 +26,7 @@ pub(super) fn outside(text: Option<&str>) -> Outside {
 pub(super) fn customer(n: u64, name: &str) -> CustomerItem {
     CustomerItem {
         address: None,
+        listed_name: None,
         customer: format!("{n:016x}"),
         bot: BOT.into(),
         gen: 1,
@@ -338,6 +339,15 @@ fn a_mail_contact_goes_by_the_address() {
     c.external = Some(Outside { name: Some("Ann".into()), ..outside(None) });
     let row = st.row(&st.lex(), &c, 0);
     assert_eq!((row.name.as_str(), row.under.as_str(), row.outside), ("Ann", "ann@example.org · Desk", true));
+}
+
+/// A colleague is who the voted list says until they write.
+#[test]
+fn a_listed_colleague_goes_by_the_name_on_the_list() {
+    let st = CustomersUi { bots: Some(bots(&["Desk"])), ..CustomersUi::default() };
+    let c = CustomerItem { external: None, listed_name: Some("Ann Example".into()), ..customer(1, "") };
+    let row = st.row(&st.lex(), &c, 0);
+    assert_eq!((row.name.as_str(), row.under.as_str(), row.outside), ("Ann Example", "Desk", false));
 }
 
 /// The same may go out twice in other words: a voter is told of the others.
