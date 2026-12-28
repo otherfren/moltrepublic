@@ -547,7 +547,9 @@ pub struct GroupHandle {
     /// The latest claim sheet awaiting publication. FULL STATE, so a newer
     /// sheet supersedes an unsent one by construction — no queue to drain and
     /// no coalescing logic to get wrong.
-    acks: watch::Sender<Option<crate::group_ack::GroupAck>>,
+    acks: watch::Sender<Option<QueuedAck>>,
+    /// A sheet did not leave.
+    ack_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Control frames awaiting publication (pokes, piece wants). An mpsc,
     /// NOT a watch: they are events, not state — two nudges at two members
     /// must both go out, so a newer one may never supersede an unsent one.
@@ -647,11 +649,35 @@ impl GroupHandle {
     ///
     /// Synchronous and non-blocking: the engine actor never awaits, and the
     /// sheet is full state, so dropping an unsent one in favour of a newer one
-    /// loses nothing.
-    pub fn publish_ack(&self, ack: crate::group_ack::GroupAck) {
+    /// loses nothing. It leaves only while the group stands `on` the branch
+    /// its windows were read at: a re-key resets one of them.
+    pub fn publish_ack(&self, ack: crate::group_ack::GroupAck, on: crate::GroupBranch) {
         if !self.muted() {
-            let _ = self.acks.send(Some(ack));
+            let _ = self.acks.send(Some((ack, on)));
         }
+    }
+
+    /// Whether a sheet did not leave since the last call: the next one goes
+    /// out although it says the same.
+    pub fn take_ack_lost(&self) -> bool {
+        self.ack_lost.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Test seam: the sheet queued last.
+    #[doc(hidden)]
+    pub fn __queued_ack(&self) -> Option<crate::group_ack::GroupAck> {
+        self.acks.borrow().as_ref().map(|(ack, _)| ack.clone())
+    }
+
+    /// `member`'s window was reset: a sheet still queued must not claim the
+    /// old one.
+    pub fn retract_claim(&self, member: &MemberId) {
+        self.acks.send_if_modified(|sheet| {
+            if let Some((ack, _)) = sheet {
+                ack.claims.remove(member);
+            }
+            false
+        });
     }
 
     /// The last verdict muted this seat: every publish is dropped.
@@ -1026,10 +1052,12 @@ where
     // chain runs three attempts up to the retry cap. Head-of-line blocking the
     // guarantee's own feedback behind the traffic it is meant to prove is how
     // a stall becomes permanent.
+    let ack_lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ack = tokio::spawn(ack_loop(
         channel.clone(),
         mls.clone(),
         acks_rx,
+        ack_lost.clone(),
         stop_rx.clone(),
     ));
     // a FOURTH task, for the same reason the ack has its own: a nudge must
@@ -1093,6 +1121,7 @@ where
         stop,
         drain,
         acks,
+        ack_lost,
         controls,
         bulk: std::sync::Arc::new(tokio::sync::Semaphore::new(BULK_QUEUED)),
         controls_failed,
@@ -1554,13 +1583,19 @@ async fn refuse_ack_ahead<L: OutboxLog, S: StateStore>(log: &L, store: &S, from:
     tracing::warn!(%from, window_high, own_high, "ack_ahead");
 }
 
+type QueuedAck = (crate::group_ack::GroupAck, crate::GroupBranch);
+
 /// Publish claim sheets as they are handed over.
 async fn ack_loop(
     channel: GroupChannel,
     mls: MlsChannel,
-    mut rx: watch::Receiver<Option<crate::group_ack::GroupAck>>,
+    mut rx: watch::Receiver<Option<QueuedAck>>,
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     mut stop: watch::Receiver<bool>,
 ) {
+    // a sheet no relay took: the SAME bytes until it says something new, or
+    // every try would spend an own generation
+    let mut kept: Option<(QueuedAck, crate::supervisor::GroupFrame)> = None;
     loop {
         tokio::select! {
             r = rx.changed() => {
@@ -1570,23 +1605,27 @@ async fn ack_loop(
             }
             _ = stop.changed() => return,
         }
-        let Some(ack) = rx.borrow_and_update().clone() else {
+        let Some((ack, on)) = rx.borrow_and_update().clone() else {
             continue;
         };
-        let Some(frame) = mls.group_control_frame(&ack.to_frame()) else {
+        let again = kept.take().filter(|((was, at), _)| *at == on && was.says_the_same(&ack) && mls.stands_on(on));
+        let framed = again.map(|(_, frame)| frame).or_else(|| mls.group_control_frame_on(&ack.to_frame(), on));
+        let Some(frame) = framed else {
             if mls.evicted() {
                 return;
             }
-            if mls.reserve_refused() {
+            lost.store(true, std::sync::atomic::Ordering::SeqCst);
+            if mls.reserve_refused() || !mls.stands_on(on) {
                 continue;
             }
             tracing::error!("framing a group ack failed — skipped");
             continue;
         };
-        // ONE publish, no retry chain: the sheet is full state, so the next
-        // one supersedes this one anyway and a retry would only duplicate
-        // what the next beat already carries.
+        // ONE publish, no retry chain: the sheet is full state, and the
+        // engine queues the next one, by then maybe a newer
         if let Err(e) = channel.publish_frame(&frame.exporter, &frame.ciphertext).await {
+            kept = Some(((ack, on), frame));
+            lost.store(true, std::sync::atomic::Ordering::SeqCst);
             tracing::warn!(error = %e, "publishing a group ack failed");
         }
     }
@@ -4540,9 +4579,16 @@ mod tests {
     struct BehindPair {
         walter: GroupHandle,
         walter_log: crate::MemLog,
+        store: crate::MemStateStore,
         wake: watch::Sender<u64>,
         health: watch::Receiver<GroupHealth>,
         petra: std::sync::Arc<std::sync::Mutex<crate::mls::MlsMember>>,
+    }
+
+    impl BehindPair {
+        fn branch(&self) -> crate::GroupBranch {
+            self.petra.lock().expect("petra").branch()
+        }
     }
 
     fn behind_pair(url: &str) -> BehindPair {
@@ -4564,6 +4610,7 @@ mod tests {
         let mut petra = petra;
         petra.join_from_welcome(&welcome).expect("petra joins");
         let walter_log = crate::MemLog::default();
+        let store = crate::MemStateStore::default();
         let (wake, wake_rx) = watch::channel(0u64);
         let (health_tx, health) = watch::channel(GroupHealth::default());
         let walter = spawn_group(
@@ -4573,12 +4620,12 @@ mod tests {
                 .joined_at(joined_at)
                 .with_resend(std::time::Duration::from_millis(resend_ms), std::time::Duration::from_secs(5)),
             walter_log.clone(),
-            crate::MemStateStore::default(),
+            store.clone(),
             NullSink,
             wake_rx,
             health_tx,
         );
-        BehindPair { walter, walter_log, wake, health, petra: std::sync::Arc::new(std::sync::Mutex::new(petra)) }
+        BehindPair { walter, walter_log, store, wake, health, petra: std::sync::Arc::new(std::sync::Mutex::new(petra)) }
     }
 
     fn spawn_petra(
@@ -4627,7 +4674,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         walter_sends(&pair, 1);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), pair.branch());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         petra_rt.shutdown().await;
         let zoe_kp = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[53; 32]), "zoe")
@@ -4672,6 +4719,84 @@ mod tests {
         pair.walter.shutdown().await;
     }
 
+    /// A sheet leaves only on the branch its windows were read at, and one
+    /// that did not leave is told, also when no relay took it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sheet_that_did_not_leave_is_told() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        let pause = || tokio::time::sleep(std::time::Duration::from_secs(2));
+        pause().await;
+        let before = pair.branch();
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), before);
+        pause().await;
+        assert!(!petra_rt.take_ack_lost(), "it left");
+        let zoe = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[53; 32]), "zoe").expect("zoe");
+        pair.petra.lock().expect("petra").restore_member("zoe", &zoe.key_package().expect("kp")).expect("re-key");
+        petra_rt.publish_ack(sheet_at(1_001, 1..=1), before);
+        pause().await;
+        assert!(petra_rt.take_ack_lost(), "read before the re-key");
+        assert!(!petra_rt.take_ack_lost(), "told once");
+        petra_rt.shutdown().await;
+        let (petra_rt, _pw) = spawn_petra("ws://127.0.0.1:9", &pair.petra);
+        petra_rt.publish_ack(sheet_at(1_002, 1..=1), pair.branch());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !petra_rt.take_ack_lost() {
+            assert!(tokio::time::Instant::now() < deadline, "no relay took it");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        petra_rt.shutdown().await;
+        pair.walter.shutdown().await;
+    }
+
+    /// A sheet said again while no relay takes it costs one own generation,
+    /// a changed one another; it leaves with the first try a relay takes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sheet_said_again_is_not_encrypted_again() {
+        let (url, up, _relay) = flaky_relay().await;
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        let sent = || pair.petra.lock().expect("petra").own_generation();
+        let before = sent();
+        let say = |at: u64, through: u64| {
+            petra_rt.publish_ack(sheet_at(at, 1..=through), pair.branch());
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+            let rt = &petra_rt;
+            async move {
+                while !rt.take_ack_lost() {
+                    assert!(tokio::time::Instant::now() < deadline, "never told");
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        };
+        for at in 0..20 {
+            say(1_000 + at, 1).await;
+        }
+        assert_eq!(sent() - before, 1);
+        say(1_020, 2).await;
+        assert_eq!(sent() - before, 2);
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        // walter listens again, or he would not see it live
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        walter_sends(&pair, 1);
+        walter_sends(&pair, 2);
+        petra_rt.publish_ack(sheet_at(1_021, 1..=2), pair.branch());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        while pair.store.load().await.outbound.get("petra").map_or(0, |c| c.acked_floor) < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "walter never read it");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(!petra_rt.take_ack_lost(), "it left");
+        assert_eq!(sent() - before, 2);
+        petra_rt.publish_ack(sheet_at(1_022, 1..=2), pair.branch());
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(sent() - before, 3, "one that left is not sent twice");
+        petra_rt.shutdown().await;
+        pair.walter.shutdown().await;
+    }
+
     /// **A quiet seat is no lag** (gap 12, both halves): petra acked walter
     /// at this epoch and went away; a frame stands unreadable, but walter
     /// sent nothing since, so nothing of his goes unacked.
@@ -4684,7 +4809,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         walter_sends(&pair, 1);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), pair.branch());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         petra_rt.shutdown().await;
         let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
@@ -4707,7 +4832,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         walter_sends(&pair, 1);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), pair.branch());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         petra_rt.shutdown().await;
         if own_unacked {
@@ -4751,7 +4876,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         walter_sends(&pair, 1);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), pair.branch());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         petra_rt.shutdown().await;
         let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
@@ -4760,7 +4885,7 @@ mod tests {
         behind_is(&pair.health, true, 15, "unacked with a peer heard before: behind").await;
         let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        petra_rt.publish_ack(sheet_at(2_000, 1..=2));
+        petra_rt.publish_ack(sheet_at(2_000, 1..=2), pair.branch());
         behind_is(&pair.health, false, 20, "petra's ack never cleared it").await;
         petra_rt.shutdown().await;
         pair.walter.shutdown().await;
@@ -4780,7 +4905,7 @@ mod tests {
         let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
         chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the first junk frame");
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), pair.branch());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         petra_rt.shutdown().await;
         assert!(!pair.health.borrow().mls_behind, "petra acked");
@@ -4801,7 +4926,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         walter_sends(&pair, 1);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1), pair.branch());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         petra_rt.shutdown().await;
         let chat = MlsChannel::from_shared(pair.petra.clone())
@@ -9014,6 +9139,7 @@ mod tests {
         sender: GroupHandle,
         store: crate::MemStateStore,
         peers: Vec<(GroupHandle, Arrivals)>,
+        branch: crate::GroupBranch,
         _keep: (nostr_relay_builder::LocalRelay, Vec<watch::Sender<u64>>),
     }
 
@@ -9033,6 +9159,7 @@ mod tests {
             for m in &mut joined {
                 m.join_from_welcome(&welcome).expect("joins");
             }
+            let branch = joined[0].branch();
             let (relay, url) = roomy_relay().await;
             let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
             let log = crate::MemLog::default();
@@ -9084,7 +9211,7 @@ mod tests {
                 h,
             );
             tokio::time::sleep(Duration::from_millis(400)).await;
-            Lagging { who: who.to_string(), n, sender, store, peers, _keep: (relay, wakes) }
+            Lagging { who: who.to_string(), n, sender, store, peers, branch, _keep: (relay, wakes) }
         }
 
         /// Peer `i` (`name`) claims every own seq of the sender but `holes`.
@@ -9104,7 +9231,7 @@ mod tests {
                 ack.at = at;
             }
             let stamp = ack.at;
-            self.peers[i].0.publish_ack(ack);
+            self.peers[i].0.publish_ack(ack, self.branch);
             stamp
         }
 
@@ -9189,7 +9316,7 @@ mod tests {
         lag.claim(0, "petra", &[30, 60]);
         lag.floor_is("petra", 29).await;
         lag.peers[0].1.until("the holes never arrived", 30, |s| s.contains(&30) && s.contains(&60)).await;
-        lag.peers[0].0.publish_ack(crate::group_ack::GroupAck::new("petra".into(), std::collections::BTreeMap::new()));
+        lag.peers[0].0.publish_ack(crate::group_ack::GroupAck::new("petra".into(), std::collections::BTreeMap::new()), lag.branch);
         lag.peers[0].1.until("the whole tail never came back", 30, |s| (30..=120).all(|q| s.contains(&q))).await;
         lag.shutdown().await;
     }

@@ -1475,8 +1475,7 @@ impl State {
         // from the same approval gossip themselves — but a node whose disk
         // did not take it must not spread it as republic history: after a
         // crash it would be asking the group for the very block it
-        // announced. The writer's failed flag turns the next record into
-        // the operator's storage-failed notice.
+        // announced.
         if !durable {
             tracing::error!(
                 height = block.height,
@@ -1530,35 +1529,49 @@ impl State {
         if let Some(base) = self.chain.pool_adopt_base.take() {
             self.adopt_ratified_relays(&base);
         }
-        #[cfg(test)]
-        CHAIN_PERSISTS.with(|c| c.set(c.get() + 1));
-        #[cfg(test)]
-        if self.chain.lock.fail_chain_writes {
-            self.chain.unsaved = true;
-            return false;
-        }
-        let Some(active) = &self.active else {
-            self.chain.lock.durable_head = self.chain.head.as_ref().map_or(0, |h| h.height);
-            return true;
-        };
-        let durable = active
-            .handle
-            .persist_chain_blocking(self.chain.checkpoint_blob.clone(), self.chain.blocks.clone());
+        let durable = self.write_chain();
+        let was_unsaved = self.chain.unsaved;
         self.chain.unsaved = !durable;
         if durable {
             // B-F1: the lock may now forget what this chain covers
             self.chain.lock.durable_head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        }
-        if !durable {
-            // The writer also raises its `failed` flag, which the next
-            // `record` turns into the operator's "storage-failed" notice.
-            // Named here as well because THIS is the write whose loss
-            // matters most: the chain is the republic's agreed history, and
-            // a block that never reached the disk is one this node will ask
-            // for again after a crash.
+        } else if !was_unsaved {
             tracing::error!("the chain did not reach the disk - it is only in memory");
         }
+        if was_unsaved != self.chain.unsaved {
+            self.note_log_state();
+        }
         durable
+    }
+
+    fn write_chain(&self) -> bool {
+        #[cfg(test)]
+        CHAIN_PERSISTS.with(|c| c.set(c.get() + 1));
+        #[cfg(test)]
+        if self.chain.lock.fail_chain_writes {
+            return false;
+        }
+        self.active.as_ref().map_or(true, |a| {
+            a.handle.persist_chain_blocking(self.chain.checkpoint_blob.clone(), self.chain.blocks.clone())
+        })
+    }
+
+    /// Retry the current files before F. A close gets one last try even just after a beat.
+    pub(crate) fn save_chain_if_owed(&mut self, closing: bool) {
+        if self.active.is_none() || !(self.chain.unsaved || self.chain.branch.unsaved) {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        if !closing && self.chain.last_save_retry.is_some_and(|at| now.duration_since(at).as_secs() == 0) {
+            return;
+        }
+        self.chain.last_save_retry = Some(now);
+        if self.chain.unsaved {
+            self.persist_chain_now();
+        }
+        if self.chain.branch.unsaved {
+            self.persist_branch();
+        }
     }
 
     /// Verify a block as the extension of our chain, append it, and re-project

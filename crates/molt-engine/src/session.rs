@@ -1901,7 +1901,11 @@ impl State {
         let consulate_keys = opened.read_ext_keys(molt_core::ext_store::Book::Consulate);
         // B7: the lock's promises, loaded before the transport starts
         let chain_lock = opened.read_chain_lock().map_err(|e| e.to_string());
-        let branch_state = opened.read_branch_state().map_err(|e| e.to_string());
+        // a damaged one opens empty; one that may be whole is not written over
+        let branch_state = match opened.read_branch_state() {
+            Err(molt_storage::StorageError::Io(e)) => return Err(MoltError::Storage(format!("branch.state: {e}"))),
+            read => read.map_err(|e| e.to_string()),
+        };
         // point of no return: swap the actor state to the new workspace
         self.close_active_storage();
         self.reset_workspace_state();
@@ -2279,6 +2283,7 @@ impl State {
         }
         self.genesis_unheard.clear();
         self.dropped_noted.clear();
+        self.save_chain_if_owed(true);
         // WP4a F8: the clean close is the second compaction trigger — the
         // snapshot and the delivery cursors are freshest exactly here. It
         // runs BEFORE the close so its trimmed snapshot is the one the
@@ -2292,8 +2297,14 @@ impl State {
             // close is synchronous (acked by the writer thread), so the
             // flushed log + closing snapshot are on disk — the moment the
             // list entry's size is exact
+            let handle = active.handle.clone();
             active.handle.close(Some(snap));
             self.set_entry_size(&active.id, &active.dir);
+            if self.chain.unsaved || self.chain.branch.unsaved || handle.failed() {
+                self.session.notice = "storage-failed".to_string();
+            } else if self.delivery.storage_behind && self.session.notice == "storage-failed" {
+                self.session.notice.clear();
+            }
             self.reset_workspace_state();
         }
     }
@@ -2895,9 +2906,11 @@ impl State {
             self.session.notice = "storage-failed".to_string();
             return;
         };
-        let mut prefs = molt_storage::read_prefs(&dir);
-        prefs.s3_backup = enabled;
-        if let Err(e) = molt_storage::write_prefs(&dir, &prefs) {
+        let written = molt_storage::load_prefs(&dir).and_then(|mut prefs| {
+            prefs.s3_backup = enabled;
+            molt_storage::write_prefs(&dir, &prefs)
+        });
+        if let Err(e) = written {
             tracing::warn!(error = %e, "persisting backup pref failed");
             self.session.notice = "storage-failed".to_string();
         }
@@ -2921,9 +2934,11 @@ impl State {
             tracing::warn!(id, "simulated-members pref not persisted: directory missing");
             return;
         };
-        let mut prefs = molt_storage::read_prefs(&dir);
-        prefs.simulated_members = simulated;
-        if let Err(e) = molt_storage::write_prefs(&dir, &prefs) {
+        let written = molt_storage::load_prefs(&dir).and_then(|mut prefs| {
+            prefs.simulated_members = simulated;
+            molt_storage::write_prefs(&dir, &prefs)
+        });
+        if let Err(e) = written {
             tracing::warn!(error = %e, "persisting simulated-members pref failed");
         }
     }

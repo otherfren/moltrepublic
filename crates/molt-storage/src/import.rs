@@ -519,7 +519,7 @@ impl ImportStaging {
         // node's stamp must not survive the import: the restored node would
         // claim an upload it never made, and the ticker would skip the
         // fresh first backup of the imported content.
-        let mut prefs = crate::read_prefs(&self.dir);
+        let mut prefs = crate::load_prefs(&self.dir)?;
         let mut changed = prefs.last_backup.take().is_some();
         // a mark claims an upload of THIS content from THIS device
         changed |= prefs.backup_mark.take().is_some();
@@ -585,11 +585,10 @@ impl ImportStaging {
             // backup never carries transport.state), so that single field
             // is carried over instead of being trashed with the old dir.
             if let Some(sk) = identity_sk {
-                let nostr_sk = existing
-                    .as_deref()
-                    .and_then(|dir| {
-                        crate::read_transport_state_at(dir, &self.workspace_key, &id).nostr_sk
-                    });
+                let nostr_sk = match existing.as_deref() {
+                    Some(dir) => crate::read_transport_state_at(dir, &self.workspace_key, &id)?.nostr_sk,
+                    None => None,
+                };
                 let state = molt_core::TransportState {
                     identity_sk: Some(sk.to_bytes().to_vec()),
                     nostr_sk,
@@ -1480,6 +1479,24 @@ mod tests {
         assert!(ts.mls.is_none(), "no MLS ratchet is ever imported");
         assert!(ts.mesh.is_empty(), "no mesh links are ever imported");
         assert!(ts.smp_queues.is_none(), "no queue credentials are ever imported");
+    }
+
+    /// A replaced dir whose state cannot be read now is not replaced.
+    #[test]
+    fn a_replace_waits_for_a_state_it_can_read() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (root, dir, seed, id) = make_ws(tmp.path());
+        let (ws, _) = crate::open_workspace(&dir).expect("open");
+        ws.write_transport_state(&molt_core::TransportState::default()).expect("transport.state");
+        drop(ws);
+        let blob = blob_of(&root, &dir, &ExportKey::passphrase(PASS));
+        let state = dir.join("transport.state");
+        std::fs::remove_file(&state).expect("away");
+        std::fs::create_dir(&state).expect("in its place");
+        let staging = import_stage(&root, &blob, PASS).expect("stage");
+        let (sk, _pk) = crate::derive_identity_key(&seed, &id);
+        assert!(matches!(staging.commit(&root, true, Some(&sk)), Err(StorageError::Io(_))));
+        assert!(state.exists(), "the old dir stays");
     }
 
     /// §4.3 collision: a same-id import refuses by default; an explicit

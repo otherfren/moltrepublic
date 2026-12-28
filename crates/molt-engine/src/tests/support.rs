@@ -478,6 +478,7 @@ pub(crate) fn reopen_chain_signer(
     let consulate_keys = opened.read_ext_keys(molt_core::ext_store::Book::Consulate);
     let mut back = plain_state();
     back.replay_loaded(loaded.snapshot, &loaded.tail, &b.blocks);
+    back.next_seq = opened.next_seq;
     back.active = Some(crate::ActiveStorage {
         id: "w-store".to_string(),
         dir: dir.to_path_buf(),

@@ -267,6 +267,8 @@ fn a_rekey_lost_before_its_welcome_left_runs_again_by_itself() {
         assert_eq!(dora.exporter_secret().expect("dora"), p.kate.exporter_secret().expect("kate"), "point {point}");
         assert_eq!(p.petra.exporter(), p.kate.exporter_secret().expect("kate"), "point {point}");
         assert!(!p.petra.st.session.notice.starts_with("restore-rekey-lost:"), "nothing for a person to do");
+        // the lost commit left no gap in the log
+        p.petra.on_disk();
     }
 }
 

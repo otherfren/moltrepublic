@@ -118,6 +118,9 @@ async fn persisted_outbox_feeds_a_real_engine_and_survives_restart() {
     let dir_a = ws_a.dir().to_path_buf();
     let handle_a = molt_storage::start_writer(ws_a);
     let (wake_a, wake_a_rx) = watch::channel(0u64);
+    // reads show only what is synced, so the writer wakes the outbox too
+    let wake_a = std::sync::Arc::new(wake_a);
+    handle_a.wake_on_growth(&wake_a);
     let sup_a = supervisor::spawn(
         hub.transport(),
         NetConfig::fast("ada".to_string(), links_ada.clone(), 11),
@@ -167,6 +170,8 @@ async fn persisted_outbox_feeds_a_real_engine_and_survives_restart() {
     assert_eq!(ws_a2.next_seq, 4);
     let handle_a2 = molt_storage::start_writer(ws_a2);
     let (wake_a2, wake_a2_rx) = watch::channel(0u64);
+    let wake_a2 = std::sync::Arc::new(wake_a2);
+    handle_a2.wake_on_growth(&wake_a2);
     let _sup_a2 = supervisor::spawn(
         hub.transport(),
         NetConfig::fast("ada".to_string(), links_ada, 11),

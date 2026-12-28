@@ -2882,7 +2882,8 @@ lexicon! {
     dp_history: "History", "Verlauf";
     dp_history_with: "History with {}", "Verlauf mit {}";
     dp_take_back: "Propose taking back", "Rücknahme vorschlagen";
-    dp_paused: "Paused - nothing is sent", "Pausiert - nichts wird gesendet";
+    dp_paused: "Paused - no message goes out", "Pausiert - keine Nachricht geht hinaus";
+    dp_partners_told: "Partners are told", "Die Partner erfahren es";
     dp_gone: "No longer here", "Nicht mehr hier";
     dp_waits_final: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
     dp_open: "Open", "Öffnen";
@@ -3048,6 +3049,8 @@ lexicon! {
     dp_c_checking: "Connection is being checked", "Verbindung wird überprüft";
     dp_c_unsure: "Connection uncertain", "Verbindung unklar";
     dp_c_unsure_why: "This seat cannot tell whether the connection still works.", "Dieser Sitz kann nicht sagen, ob die Verbindung noch funktioniert.";
+    dp_c_says_paused: "Paused, by its own word", "Pausiert, nach eigener Angabe";
+    dp_c_says_off: "Switched off, by its own word", "Abgeschaltet, nach eigener Angabe";
     dp_check_conn: "Check connection", "Verbindung prüfen";
     dp_check_body: "The partner does not know our new key: nothing reaches it. This proposes to end the connection. Unsent messages are cancelled. Then connect anew with a new link.", "Der Partner kennt unseren neuen Schlüssel nicht: nichts erreicht ihn. Das schlägt vor, die Verbindung zu beenden. Nicht gesendete Nachrichten werden abgebrochen. Danach mit neuem Link neu verbinden.";
     dp_end_propose: "Propose to end it", "Trennung vorschlagen";

@@ -863,6 +863,7 @@ mod tests {
         let (mut st, _) = seat_with_purse("a", &records[..1]);
         let (mut stored, _tmp, _) = crate::tests::support::stored_chain_signer(&b, "a", &["a", "b", "c"]);
         st.active = stored.active.take();
+        st.next_seq = stored.next_seq;
         assert!(!st.wallet_view().connecting, "no node set");
         st.session.settings.wallet_daemon_url = "http://127.0.0.1:18081".to_string();
         assert!(st.wallet_view().connecting);

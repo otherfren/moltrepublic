@@ -218,6 +218,9 @@ pub(crate) struct Envelope {
     pub(crate) by: Option<Admission>,
     /// The only workspace it may run in.
     pub(crate) workspace: Option<WorkspaceId>,
+    /// The only open storage it may write to. Not `workspace`: a sealed
+    /// founding or join runs its group before it is the session's workspace.
+    pub(crate) storage: Option<WorkspaceId>,
     pub(crate) beside: Option<consulate::files::Slot>,
 }
 
@@ -242,7 +245,7 @@ pub const KEY_REVOKED: &str = "unauthorized: key revoked";
 impl Envelope {
     /// One of the engine's own.
     pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
-        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, beside: None }
+        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, storage: None, beside: None }
     }
 
     /// The rest of a command that went off the actor, for the workspace it was
@@ -399,7 +402,7 @@ impl WalletHandle {
     pub(crate) async fn send(&self, cmd: Command, beside: Option<consulate::files::Slot>) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), beside })
+            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), storage: None, beside })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -1052,7 +1055,7 @@ fn spawn_actor(
             state.by = env.by;
             let res = if !state.still_admits(env.caller, state.by.as_ref()) {
                 Err(MoltError::Engine(KEY_REVOKED.to_string()))
-            } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) {
+            } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) || !state.may_store(env.storage.as_ref()) {
                 Err(MoltError::OtherWorkspace)
             } else {
                 state.handle(env.cmd)
@@ -1159,7 +1162,8 @@ pub(crate) struct GroupNet {
     /// on a clean close, and a snapshot→restore round trip here would reuse
     /// sender generations (which are replay-rejected and silently lost).
     pub(crate) mls: std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
-    pub(crate) wakeup: tokio::sync::watch::Sender<u64>,
+    /// Sent by the storage writer when the synced log grew.
+    pub(crate) _wakeup: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     /// What the runtime reports about the channel — folded into
     /// `session.net_health` on the presence beat (`apply_group_health`).
     pub(crate) health: tokio::sync::watch::Receiver<molt_net::group_runtime::GroupHealth>,
@@ -1230,6 +1234,8 @@ pub(crate) struct DeliveryState {
     /// The last broadcast claim sheet published, so an unchanged one is not
     /// republished — full state means silence is the correct steady state.
     pub(crate) last_group_ack: Option<molt_net::group_ack::GroupAck>,
+    /// It did not leave: an equal one goes out all the same.
+    pub(crate) ack_lost: bool,
     /// Per SENDER: which of that sender's log seqs this engine has accepted
     /// (delivery guarantee §4.2 — the envelope-level dedup twin of the mesh
     /// ACK payload). Loaded from `transport.state` at open, mutated on every
@@ -1250,6 +1256,15 @@ pub(crate) struct DeliveryState {
     /// `prev_seq`. Derived in `apply` (live records and the open replay),
     /// runtime-only, workspace scope.
     pub(crate) last_own_ackable: u64,
+    /// The seq the writer must be given next.
+    #[cfg(test)]
+    pub(crate) logged: Option<u64>,
+    /// The windows of a moment whose log is not synced yet: the next acks.
+    pub(crate) ack_wait: Option<net::delivery::AckMoment>,
+    /// Own commits by log seq that are not on disk yet: no echo of them.
+    pub(crate) unstored_commits: Vec<(u64, [u8; 32])>,
+    /// The log or a workspace file was still unwritten at the last check.
+    pub(crate) storage_behind: bool,
     /// Own MLS generation marks read at open (§16), handed to the group
     /// that is armed first; workspace scope.
     pub(crate) own_marks: std::collections::BTreeMap<u64, u32>,
@@ -1284,6 +1299,11 @@ pub(crate) struct DeliveryState {
     /// The seq of this seat's newest own chain frame, the sheet's
     /// `chain_seq` (D2 Q1-B; 0 = none since open). Derived by `apply`.
     pub(crate) own_chain_seq: u64,
+    /// The senders whose frames are being applied and their windows before
+    /// them: marked accepted but not logged yet, they are no windows to
+    /// store. A re-key inside a delivery applies held frames, so they nest;
+    /// `None` = that window was reset meanwhile.
+    pub(crate) landing: Vec<Option<(MemberId, Option<molt_core::AcceptedWindow>)>>,
     /// A window reset not yet queued to the writer: no ratchet persist
     /// until it is.
     pub(crate) reset_unsaved: bool,
@@ -1294,6 +1314,9 @@ pub(crate) struct DeliveryState {
     /// Test seam: the cap of a build older than v0.1.4 (no chain link).
     #[cfg(test)]
     pub(crate) legacy_cap: bool,
+    /// Test seam: the windows are saved while a frame is being applied.
+    #[cfg(test)]
+    pub(crate) save_mid_delivery: bool,
     /// Test seam: the keepalive does not raise `last_own_ackable`.
     #[cfg(test)]
     pub(crate) keepalive_unowned: bool,
@@ -1787,6 +1810,8 @@ pub(crate) struct ChainProjection {
     pub(crate) wait_asked_at: u64,
     /// The last chain write failed: `R` may name a block not on disk.
     pub(crate) unsaved: bool,
+    /// Queued delivery beats can arrive together.
+    pub(crate) last_save_retry: Option<tokio::time::Instant>,
     /// The latest fork decision (S1 diagnostics).
     pub(crate) last_fork: Option<molt_core::ForkDecision>,
     /// WP2: the head+1 at which each own standing signature was last

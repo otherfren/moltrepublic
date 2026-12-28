@@ -67,6 +67,7 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         knows_old_key: false,
         our_fingerprint: None,
         takes_files: false,
+        mode_said: None,
         logo: false,
         limit: Some(LIMIT_DEFAULT),
         limit_ours: None,
@@ -299,8 +300,9 @@ fn every_vote_has_a_title_in_both_languages() {
     }
     assert!(seen.contains("Take back the message to Harbour"), "{seen:?}");
     assert_eq!(op_title(0, &serde_json::json!({"op": "set_name", "value": "a"}), &group), None);
-    let (off, bad) = op_notes(0, &all[6], &group);
-    assert!(bad && off == "Undelivered messages are cancelled");
+    let notes = |v| op_notes(0, v, &group);
+    assert_eq!(notes(&all[5]), ("Paused - no message goes out\nPartners are told".to_string(), false));
+    assert_eq!(notes(&all[6]), ("Undelivered messages are cancelled\nPartners are told".to_string(), true));
 }
 
 /// What the vote changes, not only what it leaves.
@@ -464,6 +466,25 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Number of its previous key", "Number of its new key"]);
     assert_eq!(c.limit_notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
     assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
+}
+
+/// Only a word: what can be done with the contact stays.
+#[test]
+fn a_partner_that_says_it_is_paused_or_off_is_shown_so() {
+    use molt_core::diplomacy::ModeValue;
+    let with = |said| {
+        let mut st = state(facts(vec![ContactView { mode_said: said, ..contact(PEER, "Harbour", ContactState::Active) }], vec![], vec![]));
+        st.chosen = PEER.into();
+        st.chosen().expect("chosen")
+    };
+    let none = with(None);
+    assert!(none.notes.is_empty());
+    for (said, note) in [(ModeValue::Paused, "Paused, by its own word"), (ModeValue::Off, "Switched off, by its own word")] {
+        let c = with(Some(said));
+        assert_eq!(c.notes, [note]);
+        assert_eq!((c.can_write, c.can_limit, c.can_end), (none.can_write, none.can_limit, none.can_end));
+        assert!(c.can_write);
+    }
 }
 
 #[test]
@@ -757,7 +778,7 @@ fn the_way_to_the_first_partner_is_derived_from_what_is_there() {
     }
     assert_eq!(at(&f, 3), (1, false, "link".into()));
     f.mode = Some(ModeValue::Paused);
-    assert_eq!(steps(&f)[3].1, "Paused - nothing is sent");
+    assert_eq!(steps(&f)[3].1, "Paused - no message goes out");
     f.mode = Some(ModeValue::Off);
     assert!(steps(&f).is_empty());
     assert!(steps(&Facts::default()).is_empty(), "nothing is known yet");

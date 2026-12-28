@@ -107,6 +107,9 @@ impl State {
                 let r = &mut self.recovery;
                 (r.rekey_welcomes, r.relinkable, r.relink_spent, r.rekeys_lost) = before;
                 forget_task(self);
+                // one of the two may be in place all the same
+                self.snapshot_to_disk();
+                self.persist_owed_welcomes();
                 tracing::warn!(%member, marked, "welcome_release=unconfirmed");
                 return Err(MoltError::Recover("welcome release not on disk".to_string()));
             }
@@ -368,6 +371,10 @@ impl State {
         }
         self.drop_dead_welcomes();
         self.drop_superseded_welcomes();
+        // an own commit may still wait for the disk
+        if self.active.as_ref().is_some_and(|a| a.handle.log_behind()) {
+            return;
+        }
         // N3: held, not dropped - a displaced restore sends them again
         if self.recovery.owed_wait_since.is_some() || self.seat_restored_elsewhere() {
             return;

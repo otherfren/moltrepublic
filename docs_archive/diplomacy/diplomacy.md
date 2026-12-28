@@ -216,8 +216,8 @@ without a GUI, with the same rights and consensus rules.
 - A message's size is checked when it is proposed. A lower limit applies to later
   proposals; receivers accept messages decided under the one before.
 - A second reply to the same message is allowed; members are warned.
-- Partners are not told of a pause or a switch-off. They see an unconfirmed
-  message.
+- Partners are told of a pause and of a switch-off (decided 2026-12-27; before,
+  they saw only an unconfirmed message). See [Switch](#switch).
 - A partner's new key needs our vote, even when its old key vouches for it.
 
 ## Rules as built
@@ -248,11 +248,37 @@ without a GUI, with the same rights and consensus rules.
 | Messages from partners | stored, receipt | stored, receipt | dropped, no receipt |
 | Contact card, confirmations, limits | sent | held | held |
 | Notice of a separation | sent | sent | sent |
+| Word to partners on the switch | - | at once, then every 3 days | at once, again after 10 minutes |
 | Contacts and key | stay | stay | stay |
 | Votes that count | all | all | switch, separation, stolen key |
 
 A stricter mode counts at once, a looser one for sending only when its vote is
 released like a message (1.4).
+
+**The word to partners** goes once that vote is released, and until then stands
+in `effects_waiting`. It is one more name among the
+[abilities](../consulate/external_files.md#between-daos):
+`molt-dip-paused-v1` or `molt-dip-off-v1`. It gives the state, no reason and no
+member.
+
+- The DAO key does not sign it, so one dishonest seat could claim a pause. The
+  partner shows it as "by its own word" (`mode_said`); it holds back and cancels
+  nothing.
+- It is believed for 30 days, so the word on a switch-off ends then. The next
+  word without the name takes it back.
+- It counts by the connection alone, whatever card it names: in a pause no card
+  goes out. The other abilities still need the newest card.
+- After a change, and after a restart of the seat, it is said again ten minutes
+  later, in case the seat before had a clock ahead. While the switch is on, the other
+  abilities are repeated with it, and in every fifth three-day period the logo.
+- A switch-off is said by whichever seat is first; two seats may both say it, and
+  a restarted seat says it again. While one is under way to a partner, the seat
+  starts no second one for the same vote.
+- **Known limit:** when both DAOs are paused for months, the cards to receive with
+  run out, and neither hears of the other's pause any more.
+- A partner on v0.2.2 or v0.2.3 stores the name, shows nothing and keeps the
+  other abilities; v0.2.1 drops the word whole. Of our own seats only those from
+  v0.2.4 on say it.
 
 ### DAO key
 

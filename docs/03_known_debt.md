@@ -6,9 +6,9 @@ an item leaves in the change that closes it.
 
 **Order (2026-12-27): useful and small first.**
 
-1. Messages at risk: the first frame of an unheard sender; the accept
-   window and the ratchet saved apart; a reopen forgets some of the
-   missing messages; failed resends of a released seq are not counted.
+1. Messages at risk: the first frame of an unheard sender; a reopen
+   forgets some of the missing messages; failed resends of a released seq
+   are not counted.
 2. Small and visible: a fresh share's hold; signs the software renderer
    leaves blank; settings at a large font; replay-built state a snapshot
    does not carry.
@@ -434,16 +434,6 @@ heard the member once, and more than 1024 of that member's log seqs since.
 Fix direction: set the baseline from what the seat is owed, not from
 arrival order.
 
-## The accept window and the ratchet are saved apart (2026-12-27)
-
-The accept window is saved every 5 s (`ACCEPT_SAVE_SECS`), the MLS ratchet
-every 10 s (`MLS_PERSIST_SECS`). After a hard kill in a burst the ratchet
-on disk can be ahead of the window: the frames between them no longer
-open, and come back only by gap asks, 64 per 10 s, from a sender that is
-online (about 900 frames: 150 s). Fix direction: save both in one step,
-and never the window before the message is in the log. No test covers a
-kill with the saved window far behind.
-
 ## A replay starts the 7 days of a waiting decline again (2026-12-27)
 
 A decline whose card is not known gives its place up after 7 days here
@@ -452,13 +442,75 @@ does not: after a hard kill it counts from the replay, so a full park can
 drop a decline it had accepted. Fix direction: keep the local time of
 receipt in the log entry, additive, and judge by it in the replay.
 
-## An ack can leave before the message is on disk (2026-12-27)
+## A parked reaction is lost by a hard kill (2026-12-27)
 
-A frame is acked from the accept window in memory, 3 s later at the
-earliest (`ACK_DEBOUNCE_SECS`), without a look at the log writer, which
-normally syncs within 50 ms. If the writer stalls longer and the seat is
-killed, a message is lost that its sender no longer owes. Fix direction:
-ack only what the log has synced.
+A reaction, deletion or receipt that comes before its message waits in
+memory (`ParkedRefs`), accepted and acked. A hard kill before the message
+comes loses it. Fix direction: log it, or accept it only once applied.
+
+## An own re-key can be logged without its epoch (2026-12-27)
+
+Two ways: a kill between the commit's frame and `transport.state`, written
+in that order in one writer step; or a window reset the full writer queue
+refused twice, which holds the ratchet back while the commit is logged.
+After the next start the outbox sends the commit, the others move on, and
+this seat stays an epoch behind: no peer sends it its own commit back. It
+needs a restore. Fix direction: at open, an own `MlsCommit` past the stored
+epoch is not sent and its re-key is made anew.
+
+## A re-key the disk never takes holds up other restores (2026-12-28)
+
+While the log is behind, the owed Welcome stays `held`, and
+`holds_other_welcome` makes every other seat's restore wait. On a disk that
+never recovers that lasts until a restart. Fix direction: after a time, go
+back to the last stored group state and plan the restore anew; dropping the
+held record alone would be unsafe.
+
+## Failed writes beside the log (2026-12-28)
+
+The log writer already retries cursors, windows, ratchet and snapshot
+(`delivery_guarantee.md` §31). Check the remaining paths separately.
+
+- **Chain lock.** Failed steps roll back. `lock_amnesia_over` ignores
+  the write result. Check it before clearing the import flag.
+- **Transport state.** The engine counts a queued update as saved for
+  `final_reached`, `link_coordinator`, seat stop, wallet seat and announcement,
+  vault status and answers, and fetch and mirror jobs. Keep failed updates
+  for retry in the writer arms in `molt-storage/src/lib.rs`.
+- **Preferences and display.** A failed write of prefs, name, logo or
+  avatar waits for another change. Open rebuilds the images. Retry the rest.
+- **Board wakes.** `check_tick` retries the day's count via
+  `board_wakes_unwritten`. Check coverage of other wakes and close.
+- **Board and wiki drafts, wallet scan.** A failure only logs a warning.
+  The engine treats a queued scan as saved. Keep the latest draft or scan
+  pending until written.
+- **Wallet keys.** Check that callers act on failed writes.
+- **Wiki and vault bases, vault payloads.** Removals ignore the writer's
+  answer. Keep failed removals pending.
+- **Vault epoch, consulate keys and DAO key files.** Trace failure handling
+  through the callers. The first two already return a result.
+
+## The engine waits without a limit for the storage writer (2026-12-28)
+
+`append` on a full queue and every `*_blocking` call block the actor. A
+file system call that hangs stops the whole engine; a disk that answers
+with an error does not. Fix direction: a queue with a backlog state, and
+results that come back as messages.
+
+## A cut between two beats counts as heard (2026-12-28)
+
+The last minute of a key run's wait has to be in one piece. `dao_tick` looks
+once a second, and the group's health follows its relays by up to one receive
+slice (5 s). Every relay gone and back within that shows no gap. Fix
+direction: the transport counts its interruptions, and a changed count starts
+the minute anew.
+
+## A full log drops the old device's held messages at a re-key (2026-12-28)
+
+A re-key applies what was held back of the seat's old device before its
+window is reset. Over the backlog bound (`BACKLOG_MAX`) that landing is
+refused, and nobody offers those messages again: the old device is gone.
+Fix direction: let these pass the bound; the hold is bounded itself.
 
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 

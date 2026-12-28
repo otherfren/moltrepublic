@@ -852,6 +852,12 @@ impl State {
         self.dip_mode() != ModeValue::On || self.dip_mute()
     }
 
+    /// The switch as partners may hear of it: once its vote is released.
+    pub(super) fn dip_switch(&self) -> Option<Mode> {
+        let is_due = self.dip_group().modes.last().map_or(true, |(id, _)| self.dip_gate(*id) == Gate::Due);
+        (is_due && !self.dip_mute()).then(|| self.diplomacy_mode())
+    }
+
     /// Whether a message may go to `c`: both decided and nobody took it back.
     pub(super) fn dip_open(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
         self.dip_link(o, c).active && !self.dip_ended_by_partner(o, c)
@@ -988,13 +994,15 @@ impl State {
 
     /// The decisions a partner hears of, the undelivered ones among the
     /// messages, and which of them count in every mode: an end of a connection,
-    /// and a looser mode.
+    /// and the switch.
     pub(super) fn dip_decisions(&self) -> Vec<(u64, bool)> {
         let g = self.dip_group();
         let done = |id: &str| self.dip.ext.open.as_ref().is_some_and(|o| is_delivered(o, id));
         let messages = g.messages.iter().filter(|d| !d.cancelled && !done(&d.message.id)).map(|d| (d.id, false));
         let last = self.dip_strictest(|id| matches!(self.dip_applied(id).0, AppliedAt::Held(h) if self.is_final(h)));
-        let modes = g.modes.iter().filter(|_| last != self.diplomacy_mode().value).map(|(id, _)| *id);
+        let is_looser = last != self.diplomacy_mode().value;
+        let is_told = |id: &u64, m: &Mode| m.value != ModeValue::On && !g.contacts.is_empty() && g.modes.last().is_some_and(|(l, _)| l == id);
+        let modes = g.modes.iter().filter(|(id, m)| is_looser || is_told(id, m)).map(|(id, _)| *id);
         let ends = g.ended.iter().map(|e| e.id).chain(modes).map(|id| (id, true));
         let limits = g.limits.iter().map(|(id, _)| (*id, false));
         g.contacts.iter().map(|(id, _)| (*id, false)).chain(limits).chain(ends).chain(messages).collect()
@@ -1205,6 +1213,7 @@ impl State {
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
                 takes_files: live && o.is_some_and(|o| self.dip_takes_files(o, &c, now)),
+                mode_said: o.filter(|_| live).and_then(|o| self.dip_mode_said(o, &c, now)),
                 logo: self.dip_logo_at(&c.peer).is_some(),
                 external: card.map(|s| outside(&s.card, of_card.withheld)),
                 peer: c.peer,

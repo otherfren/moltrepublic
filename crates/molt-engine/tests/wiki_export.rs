@@ -385,7 +385,8 @@ async fn the_schema_file_is_exported_and_verified() {
     propose_wiki(&a, &both).await;
     approve_op(&b, "wiki_patch").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while wiki_docs(&a).await < 2 {
+    // b too, or it would vote on the first card again below
+    while wiki_docs(&a).await < 2 || wiki_docs(&b).await < 2 {
         assert!(tokio::time::Instant::now() < deadline, "the patch never committed");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

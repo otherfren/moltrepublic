@@ -53,6 +53,7 @@ pub mod export;
 pub mod ext_blobs;
 pub mod ext_files;
 pub mod import;
+mod log_tail;
 mod segkeys;
 mod vault_epoch;
 pub use dao_key::{dao_step_digest, DaoKeyLoss, DaoKeys, DaoPin, DaoSecret, DaoSlot, DaoStage, PINS_MAX as DAO_PINS_MAX, SLOTS_MAX as DAO_SLOTS_MAX};
@@ -62,7 +63,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -304,6 +305,9 @@ pub enum StorageError {
     /// The workspace is locked by another opener.
     #[error("workspace is busy (held by pid {0})")]
     Busy(String),
+    /// The file is replaced, but its folder did not sync.
+    #[error("the folder did not sync: {0}")]
+    InPlace(std::io::Error),
     /// Structural damage that is not a recoverable torn tail.
     #[error("corrupt: {0}")]
     Corrupt(String),
@@ -1143,10 +1147,10 @@ fn write_atomic(ws_dir: &Path, rel: &str, bytes: &[u8], mode_600: bool) -> Resul
     // FAILED barrier is an error, not a swallowed success — the chain
     // commit's durability promise rests on it (review 2026-08-25 S9)
     if FAIL_SYNC.with(|f| f.replace(false)) {
-        return Err(StorageError::Corrupt("the folder did not sync".to_string()));
+        return Err(StorageError::InPlace(std::io::ErrorKind::Other.into()));
     }
     if let Some(parent) = target.parent() {
-        File::open(parent)?.sync_all()?;
+        File::open(parent).and_then(|d| d.sync_all()).map_err(StorageError::InPlace)?;
     }
     Ok(())
 }
@@ -1240,13 +1244,23 @@ pub fn write_restored_stub(
     Ok(dir)
 }
 
-/// Read a workspace's `prefs.toml`; a missing or broken file falls back to
-/// defaults (prefs are local convenience, never history).
+/// Read a workspace's `prefs.toml` for a look; a missing or broken file
+/// falls back to defaults. What is written back comes from [`load_prefs`].
 pub fn read_prefs(ws_dir: &Path) -> WorkspacePrefs {
-    let path = ws_dir.join("prefs.toml");
-    match read_string_capped(&path, READ_CAP_TOML, "prefs.toml") {
-        Ok(text) => toml::from_str(&text).unwrap_or_default(),
-        Err(_) => WorkspacePrefs::default(),
+    load_prefs(ws_dir).unwrap_or_default()
+}
+
+/// [`read_prefs`] to change and write back: a file the disk does not hand
+/// out is an error, or defaults would replace it.
+///
+/// # Errors
+/// The file is there and cannot be read.
+pub fn load_prefs(ws_dir: &Path) -> Result<WorkspacePrefs, StorageError> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    match read_string_capped(&ws_dir.join("prefs.toml"), READ_CAP_TOML, "prefs.toml") {
+        Ok(text) => Ok(toml::from_str(&text).unwrap_or_default()),
+        Err(e) if matches!(e.kind(), NotFound | InvalidData) => Ok(WorkspacePrefs::default()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -1431,13 +1445,27 @@ pub struct OpenedWorkspace {
     pub next_seq: u64,
     /// Unsynced appends are pending.
     dirty: bool,
+    /// The segment past `synced_len` is not to be trusted: a write or an
+    /// fsync failed. Nothing is appended before [`Self::cut_unsynced`].
+    torn: bool,
+    /// A rewrite may have put another file in the active segment's place:
+    /// [`Self::cut_unsynced`] opens it anew.
+    replaced: bool,
+    /// The active segment's length and the next seq at the last good fsync.
+    synced_len: u64,
+    synced_next: u64,
+    /// The first commit whose state is in place in a folder that did not
+    /// sync: it stays in the log, and nothing from it on counts as synced.
+    unsettled: Option<u64>,
+    /// For tests: how the disk behaves.
+    seam: Arc<WriterSeam>,
     /// `transport.state` as last decoded or written through this handle
     /// (S11): the file carries the whole MLS ratchet blob, and the
     /// supervisor's frequent cursor saves each read-modify-write it — one
     /// decrypt per open, not per save. `None` = not read yet, or the last
     /// write failed (the file's content is then unknown). Sound because
     /// the flock makes this handle the only writer of the file.
-    transport: std::sync::Mutex<Option<TransportState>>,
+    transport: std::sync::Mutex<TransportState>,
 }
 
 impl OpenedWorkspace {
@@ -1456,11 +1484,17 @@ impl OpenedWorkspace {
                 env.seq, self.next_seq
             )));
         }
+        if self.torn {
+            return Err(torn_tail());
+        }
         if self.seg_len >= SEGMENT_ROTATE_BYTES {
             self.rotate()?;
         }
         let plaintext = serde_json::to_vec(env)
             .map_err(|e| StorageError::Corrupt(format!("encoding envelope: {e}")))?;
+        if self.seam.refuse_seq.compare_exchange(env.seq, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Other).into());
+        }
         let frame = encode_frame(
             &self.segment_key(self.seg_no),
             &self.id,
@@ -1468,11 +1502,67 @@ impl OpenedWorkspace {
             env.seq,
             &plaintext,
         )?;
-        self.seg.write_all(&frame)?;
+        if let Err(e) = self.write_frame(&frame) {
+            self.torn = true;
+            return Err(e.into());
+        }
         self.seg_len += u64::try_from(frame.len()).unwrap_or(u64::MAX);
         self.next_seq += 1;
         self.dirty = true;
         Ok(())
+    }
+
+    fn write_frame(&mut self, frame: &[u8]) -> std::io::Result<()> {
+        let fits = || self.seam.still_fit.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        if self.seam.disk_full.load(Ordering::SeqCst) && !fits() {
+            self.seg.write_all(&frame[..frame.len() / 2])?;
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        self.seg.write_all(frame)
+    }
+
+    /// Cut the segment back to its last good fsync. A later fsync that
+    /// succeeds says nothing of what an earlier one lost.
+    fn cut_unsynced(&mut self) -> Result<(), StorageError> {
+        if self.replaced {
+            // it held exactly the synced frames, before and after
+            let path = self.dir.join("log").join(segment_name(self.seg_no));
+            self.seg = OpenOptions::new().append(true).open(&path)?;
+            self.synced_len = self.seg.metadata()?.len();
+            if let Some(parent) = path.parent() {
+                File::open(parent)?.sync_all()?;
+            }
+        }
+        self.seg.set_len(self.synced_len)?;
+        (self.seg_len, self.next_seq) = (self.synced_len, self.synced_next);
+        self.fsync()?;
+        (self.dirty, self.torn, self.replaced) = (false, false, false);
+        Ok(())
+    }
+
+    /// The newest seq that is on disk with all that belongs to it.
+    fn synced_through(&self) -> u64 {
+        self.unsettled.unwrap_or(self.synced_next).saturating_sub(1)
+    }
+
+    /// Sync the folder a commit's state was put into.
+    fn settle_folder(&mut self) -> Result<(), StorageError> {
+        if self.unsettled.is_some() {
+            if self.seam.folder_fails() {
+                return Err(StorageError::InPlace(std::io::ErrorKind::Other.into()));
+            }
+            File::open(&self.dir).and_then(|d| d.sync_all()).map_err(StorageError::InPlace)?;
+            self.unsettled = None;
+        }
+        Ok(())
+    }
+
+    fn fsync(&self) -> std::io::Result<()> {
+        if self.seam.fsync_fails.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        self.seam.fsyncs.fetch_add(1, Ordering::SeqCst);
+        self.seg.sync_data()
     }
 
     /// The key one segment's frames are encrypted under: its own data key
@@ -1526,10 +1616,7 @@ impl OpenedWorkspace {
         // the active segment is rewritten from what is ON DISK, so any
         // buffered append has to be there first
         self.sync()?;
-        let mut table = match self.seg_keys.take() {
-            Some(t) => t,
-            None => segkeys::SegmentKeyTable::new(),
-        };
+        let mut table = self.seg_keys.clone().unwrap_or_else(segkeys::SegmentKeyTable::new);
         // 1) every segment gets an entry (number, first seq, fresh key).
         // Once the table exists, "no key" below its highest entry means
         // ERASED by a drop, not unmigrated: a dropped file that reappears
@@ -1557,8 +1644,7 @@ impl OpenedWorkspace {
             let (frames, _torn) = split_frames(&data);
             seq += u64::try_from(frames.len()).unwrap_or(0);
         }
-        segkeys::write_table(&self.dir, &self.key, &self.id, &table)?;
-        self.seg_keys = Some(table);
+        self.install_table(table)?;
 
         // 2) rewrite each segment under its key (skipping ones already done)
         for (no, path) in &segments {
@@ -1603,13 +1689,18 @@ impl OpenedWorkspace {
                 continue; // this segment was already rewritten
             }
             let rel = format!("log/{}", segment_name(*no));
-            write_atomic(&self.dir, &rel, &out, false)?;
-            // the ACTIVE segment's append handle now points at the replaced
-            // file — reopen it, or the next append would write into an
-            // unlinked inode and vanish
+            // the ACTIVE segment's append handle points at the replaced
+            // file, also when the replacing fails half-way: nothing is
+            // appended before it is open again
             if *no == self.seg_no {
-                self.seg = OpenOptions::new().append(true).open(self.dir.join(&rel))?;
-                self.seg_len = u64::try_from(out.len()).unwrap_or(self.seg_len);
+                (self.torn, self.replaced) = (true, true);
+            }
+            write_atomic(&self.dir, &rel, &out, false)?;
+            if self.seam.reopen_fails.swap(false, Ordering::SeqCst) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Other).into());
+            }
+            if self.replaced {
+                self.cut_unsynced()?;
             }
         }
         // the log is now under per-segment keys, which a pre-WP4a binary
@@ -1617,6 +1708,16 @@ impl OpenedWorkspace {
         // drop, or such a binary reports "corrupt" instead of "newer"
         self.bump_pruned_version()?;
         Ok(())
+    }
+
+    /// Write the key table and use what the disk then holds: a segment made
+    /// without its entry is gone at the next open.
+    fn install_table(&mut self, table: segkeys::SegmentKeyTable) -> Result<(), StorageError> {
+        let written = segkeys::write_table(&self.dir, &self.key, &self.id, &table);
+        if matches!(written, Ok(()) | Err(StorageError::InPlace(_))) {
+            self.seg_keys = Some(table);
+        }
+        written
     }
 
     /// **Drop every segment that lies entirely at or below `floor`** — erase
@@ -1665,8 +1766,7 @@ impl OpenedWorkspace {
         }
         table.floor = table.floor.max(dropped_to);
         // 1) the keys are gone and durable …
-        segkeys::write_table(&self.dir, &self.key, &self.id, &table)?;
-        self.seg_keys = Some(table);
+        self.install_table(table)?;
         // 2) … only then the bytes (a crash in between leaves files nobody
         //    can read, which the next run unlinks)
         for (no, path, _) in &doomed {
@@ -1706,9 +1806,16 @@ impl OpenedWorkspace {
 
     /// fsync the active segment (the group-commit point).
     pub fn sync(&mut self) -> Result<(), StorageError> {
+        if self.torn {
+            return Err(torn_tail());
+        }
         if self.dirty {
-            self.seg.sync_data()?;
+            if let Err(e) = self.fsync() {
+                self.torn = true;
+                return Err(e.into());
+            }
             self.dirty = false;
+            (self.synced_len, self.synced_next) = (self.seg_len, self.next_seq);
         }
         Ok(())
     }
@@ -1727,16 +1834,15 @@ impl OpenedWorkspace {
                 dek: segkeys::SegmentKeyTable::fresh_dek()?,
                 realigned: false,
             });
-            segkeys::write_table(&self.dir, &self.key, &self.id, &table)?;
-            self.seg_keys = Some(table);
+            self.install_table(table)?;
         }
-        self.seg_no = no;
-        let path = self.dir.join("log").join(segment_name(self.seg_no));
+        let path = self.dir.join("log").join(segment_name(no));
         self.seg = OpenOptions::new()
             .append(true)
             .create_new(true)
             .open(path)?;
-        self.seg_len = 0;
+        self.seg_no = no;
+        (self.seg_len, self.synced_len) = (0, 0);
         Ok(())
     }
 
@@ -1808,19 +1914,16 @@ impl OpenedWorkspace {
     }
 
     /// Read `transport.state` (transport concept §6): node-local encrypted
-    /// transport bookkeeping. Absent, damaged or newer-versioned files fall
-    /// back to defaults. For the resendable state (cursors, ratchets, queue
+    /// transport bookkeeping. An absent or damaged file falls back to
+    /// defaults, one that cannot be read refuses the open. For the resendable state (cursors, ratchets, queue
     /// credentials) that costs resends/re-negotiation, never history — but
     /// since N1 (v3) the file may also hold `nostr_sk`, the seat's
     /// NON-re-derivable transport secret (its salting ticket died with the
     /// ritual), so a fallback on an EXISTING file is a loud, named loss,
-    /// not a shrug (see [`read_transport_state_at`]). Decoded once per
-    /// handle (S11), then served from the cache every write keeps current.
+    /// not a shrug (see [`read_transport_state_at`]). Decoded once, at the
+    /// open (S11), then served from the cache every write keeps current.
     pub fn read_transport_state(&self) -> TransportState {
-        let mut cache = self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache
-            .get_or_insert_with(|| read_transport_state_at(&self.dir, &self.key, &self.id))
-            .clone()
+        self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Rewrite `transport.state` atomically (via `tmp/`, mode 0600), old
@@ -1829,17 +1932,20 @@ impl OpenedWorkspace {
     pub fn write_transport_state(&self, state: &TransportState) -> Result<(), StorageError> {
         // the lock spans the write: cache and file move together
         let mut cache = self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match write_transport_state_at(&self.dir, &self.key, &self.id, state) {
-            Ok(written) => {
-                *cache = Some(written);
-                Ok(())
-            }
-            Err(e) => {
-                // what the file holds now is unknown — the next read decodes it
-                *cache = None;
-                Err(e)
-            }
+        let refused = self.seam.state_fails.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        if !refused && self.seam.folder_fails() {
+            FAIL_SYNC.with(|f| f.set(true));
         }
+        let written = if refused {
+            Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into())
+        } else {
+            write_transport_state_at(&self.dir, &self.key, &self.id, state)
+        };
+        // any other error leaves the old file, and the cache with it
+        if matches!(written, Ok(()) | Err(StorageError::InPlace(_))) {
+            *cache = TransportState { version: TRANSPORT_STATE_VERSION, ..state.clone() };
+        }
+        written
     }
 
     /// Read `chain.state`: the republic's persistent commit-block chain
@@ -2884,9 +2990,9 @@ pub(crate) fn read_chain_at(
 }
 
 /// Why a `transport.state` did not yield a state. Two policies read it:
-/// the open gate refuses only `Newer` ([`open_transport_state`]); the read
-/// path starts fresh on everything, loudly on everything but `Absent`
-/// ([`read_transport_state_at`]).
+/// the open refuses `Newer` ([`open_transport_state`]); both refuse `Read`
+/// and start fresh on the rest, loudly on everything but `Absent`
+/// ([`transport_state_or_fresh`]).
 enum TransportStateFault {
     /// No file — a fresh workspace.
     Absent,
@@ -2929,27 +3035,30 @@ fn read_transport_state_raw(
 }
 
 /// Read a `transport.state` for a workspace directory — shared by
-/// [`OpenedWorkspace::read_transport_state`] and the import commit (which carries
+/// the open and the import commit (which carries
 /// the replaced dir's non-re-derivable `nostr_sk` over). An ABSENT file is
-/// silently the default (a fresh workspace has none). A file that EXISTS
-/// but cannot be read (damaged framing, failed authentication, decode
-/// error, newer version) also falls back to the default — but LOUDLY, at
+/// silently the default (a fresh workspace has none). A DAMAGED one
+/// (framing, failed authentication, decode error, newer version) also falls
+/// back to the default — but LOUDLY, at
 /// error level, naming what may be lost: since v3 the file can hold the
 /// seat's nostr transport secret, which no phrase or seed re-derives (the
 /// salting ticket died with the founding ritual), so "starting fresh" is
 /// only harmless for the resendable state (cursors, ratchets, creds), not
-/// for that identity. Honesty is the whole fix here: the fallback behavior
-/// is unchanged, the silence is not.
-fn read_transport_state_at(dir: &Path, ws_key: &[u8; 32], id: &[u8; 32]) -> TransportState {
+/// for that identity. One the disk does not hand out is an error: it may be
+/// whole, and a default written over it would replace it.
+fn read_transport_state_at(dir: &Path, ws_key: &[u8; 32], id: &[u8; 32]) -> Result<TransportState, StorageError> {
+    transport_state_or_fresh(read_transport_state_raw(dir, ws_key, id))
+}
+
+/// The policy of [`read_transport_state_at`].
+fn transport_state_or_fresh(read: Result<TransportState, TransportStateFault>) -> Result<TransportState, StorageError> {
     // starting fresh loses the non-re-derivable nostr_sk until a recovery
     // ritual re-anchors the seat; the fields keep the log line greppable
     const LOST: &str = "transport.state unreadable, starting fresh";
-    match read_transport_state_raw(dir, ws_key, id) {
-        Ok(st) => return st,
+    match read {
+        Ok(st) => return Ok(st),
         Err(TransportStateFault::Absent) => {}
-        Err(TransportStateFault::Read(e)) => {
-            tracing::error!(error = %e, cause = "read", loses = "nostr_sk", "{LOST}");
-        }
+        Err(TransportStateFault::Read(e)) => return Err(e.into()),
         Err(TransportStateFault::Framing) => {
             tracing::error!(cause = "framing", loses = "nostr_sk", "{LOST}");
         }
@@ -2963,21 +3072,21 @@ fn read_transport_state_at(dir: &Path, ws_key: &[u8; 32], id: &[u8; 32]) -> Tran
             tracing::error!(error = %e, cause = "decode", loses = "nostr_sk", "{LOST}");
         }
     }
-    TransportState::default()
+    Ok(TransportState::default())
 }
 
 /// Write a `transport.state` for a workspace directory that is not (yet)
 /// open — shared by [`OpenedWorkspace::write_transport_state`] and the
 /// import commit (which writes the fresh minimal identity-only state into
 /// its staging dir before the rename). Same framing, same sub-key
-/// derivation, atomic via `tmp/`, mode 0600. Returns the state as written
-/// (this build's version stamped), for the handle's cache.
+/// derivation, atomic via `tmp/`, mode 0600, stamped with this build's
+/// version.
 fn write_transport_state_at(
     dir: &Path,
     ws_key: &[u8; 32],
     id: &[u8; 32],
     state: &TransportState,
-) -> Result<TransportState, StorageError> {
+) -> Result<(), StorageError> {
     let mut state = state.clone();
     state.version = TRANSPORT_STATE_VERSION;
     let plaintext = serde_json::to_vec(&state)
@@ -2990,8 +3099,7 @@ fn write_transport_state_at(
         &plaintext,
     )?;
     writable_state_frame("transport.state", &frame, READ_CAP_SNAPSHOT)?;
-    write_atomic(dir, "transport.state", &frame, true)?;
-    Ok(state)
+    write_atomic(dir, "transport.state", &frame, true)
 }
 
 /// `000042.mlog`-style segment file name.
@@ -3143,8 +3251,14 @@ pub fn create_workspace(
         seg_len,
         next_seq: 2,
         dirty: false,
+        torn: false,
+        replaced: false,
+        unsettled: None,
+        synced_len: seg_len,
+        synced_next: 2,
+        seam: Arc::default(),
         // a fresh workspace has no transport.state yet
-        transport: std::sync::Mutex::new(Some(TransportState::default())),
+        transport: std::sync::Mutex::new(TransportState::default()),
     })
 }
 
@@ -3202,7 +3316,7 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
 
     let (key, id) = open_key_material(ws_dir, &manifest)?;
     let transport = open_transport_state(ws_dir, &key, &id)?;
-    let prefs = read_prefs(ws_dir);
+    let prefs = load_prefs(ws_dir)?;
 
     // The per-segment key table (WP4a). Absent = never compacted: every
     // segment is under the workspace key and seq counts from 1, exactly as
@@ -3252,6 +3366,12 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
         seg_len,
         next_seq: replay.last_seq + 1,
         dirty: false,
+        torn: false,
+        replaced: false,
+        unsettled: None,
+        synced_len: seg_len,
+        synced_next: replay.last_seq + 1,
+        seam: Arc::default(),
         transport: std::sync::Mutex::new(transport),
     };
     // §A.4 crash recovery: a segment whose key was erased but whose file
@@ -3296,28 +3416,23 @@ fn open_key_material(
 }
 
 /// Open step 2: the same refusal for `transport.state` that the manifest
-/// gets (M5). The read path falls back to a default on damage — right for
+/// gets (M5). The open falls back to a default on damage — right for
 /// a ratchet, which re-establishes — but a file written by a NEWER node is
 /// not damage: the first save would rewrite it under this build's version,
 /// and with it go the MLS ratchet and the transport identity's
 /// non-re-derivable secret. An older reader meeting something unknown
 /// must not WRITE (the additive-only rule), so it does not open at all.
 ///
-/// Missing, unreadable, unauthenticated or undecodable all stay silent
-/// here: turning them into a refusal would make a recoverable workspace
-/// unopenable. `Some` = the decoded state, seeding the handle's cache so
-/// the open's decrypt is the only one; `None` = damaged, left for the
-/// first read to report as the loud loss it is.
+/// A damaged file is no refusal: that would make a recoverable workspace
+/// unopenable. One the disk does not hand out is.
 fn open_transport_state(
     ws_dir: &Path,
     key: &[u8; 32],
     id: &[u8; 32],
-) -> Result<Option<TransportState>, StorageError> {
+) -> Result<TransportState, StorageError> {
     match read_transport_state_raw(ws_dir, key, id) {
-        Ok(st) => Ok(Some(st)),
-        Err(TransportStateFault::Absent) => Ok(Some(TransportState::default())),
         Err(TransportStateFault::Newer(v)) => Err(StorageError::NewerVersion(v)),
-        Err(_) => Ok(None),
+        read => transport_state_or_fresh(read),
     }
 }
 
@@ -4020,6 +4135,9 @@ struct WalletSeat {
     view: Option<molt_core::vault::SecretBytes>,
 }
 
+/// The receive-side accept windows, per sender.
+pub type AcceptedWindows = BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>;
+
 enum WriterMsg {
     Append(EventEnvelope),
     /// One envelope and the MLS snapshot that merged it, written and synced
@@ -4028,6 +4146,9 @@ enum WriterMsg {
     AppendWithMls {
         env: EventEnvelope,
         mls: Vec<u8>,
+        /// The windows of the moment `mls` was taken: a ratchet never
+        /// reaches the disk ahead of them.
+        accepted: Option<AcceptedWindows>,
         welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
         ack: mpsc::SyncSender<bool>,
     },
@@ -4060,7 +4181,7 @@ enum WriterMsg {
     /// message (not part of `SaveTransport`) because the ENGINE owns the
     /// windows while the SUPERVISOR owns the cursors — each overlays only
     /// its own fields, so neither clobbers the other.
-    SaveAccepted(std::collections::BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>),
+    SaveAccepted(AcceptedWindows),
     /// The engine's purse statuses and handed-over view key (wallet plan
     /// §7.8), its own message for the reason of `SaveAccepted`.
     SaveWalletSeat(WalletSeat),
@@ -4098,6 +4219,8 @@ enum WriterMsg {
     /// durable (a blocking clean-close persist).
     MergeCrypto {
         mls: Option<Vec<u8>>,
+        /// `Some` = the windows of the moment `mls` was taken, one write.
+        accepted: Option<AcceptedWindows>,
         smp_queues: Option<Vec<u8>>,
         /// `Some` replaces the persisted mesh links (dynamic mesh membership:
         /// a grown/re-keyed mesh must survive a reopen); `None` leaves them.
@@ -4110,7 +4233,8 @@ enum WriterMsg {
         /// mid-session merge (mesh extension) — the running supervisor keeps
         /// saving cursors afterwards.
         seal: bool,
-        ack: mpsc::SyncSender<bool>,
+        /// `None` = nobody waits.
+        ack: Option<mpsc::SyncSender<bool>>,
     },
     /// Load `transport.state` (defaults when absent/damaged).
     LoadTransport(tokio::sync::oneshot::Sender<TransportState>),
@@ -4216,6 +4340,47 @@ enum WriterMsg {
     Close(mpsc::SyncSender<()>),
 }
 
+fn torn_tail() -> StorageError {
+    StorageError::Io(std::io::Error::other("the log's tail is not synced"))
+}
+
+/// The supervisor's fields of `transport.state`: its clone of the rest may
+/// predate a live crypto merge.
+fn merge_cursors(ts: &mut TransportState, state: TransportState) {
+    ts.outbound = state.outbound;
+    ts.inbound = state.inbound;
+    // …and the broadcast cursor. Without this line it
+    // works in-process and silently resets on every
+    // open, which reads as "the runtime republishes
+    // the whole log after a restart".
+    ts.group = state.group;
+    ts.relay_walks = state.relay_walks;
+    // …and the file plane (mirroring §3.2/§3.4): the
+    // publish queue, the daily counter and the gossip
+    // ride the cursor saves; the fetch and mirror jobs
+    // have their own messages and stay untouched (a
+    // load-modify-save around one would clobber it)
+    ts.file_jobs.publish = state.file_jobs.publish;
+    ts.file_jobs.sent_day = state.file_jobs.sent_day;
+    ts.file_jobs.sent_bytes = state.file_jobs.sent_bytes;
+    ts.mirror.on = state.mirror.on;
+    ts.mirror.quota = state.mirror.quota;
+    ts.mirror.rev = state.mirror.rev;
+    ts.mirror.decls = state.mirror.decls;
+    ts.mirror.status = state.mirror.status;
+    // vault_status is the engine's (SaveVaultStatus)
+    // a re-derived seed lands; a clone without one never clears it
+    if state.vault_seed.is_some() {
+        ts.vault_seed = state.vault_seed;
+    }
+    // append-only union: a stale clone never erases an audit line
+    for d in state.vault_displaced {
+        if !ts.vault_displaced.iter().any(|x| x.grant_id == d.grant_id) {
+            ts.vault_displaced.push(d);
+        }
+    }
+}
+
 /// A cheap handle to a workspace's writer thread (one writer per open
 /// workspace, same single-owner pattern as the engine actor). The engine
 /// applies an event in memory and enqueues the envelope; the thread frames,
@@ -4225,6 +4390,7 @@ enum WriterMsg {
 pub struct StorageHandle {
     tx: mpsc::SyncSender<WriterMsg>,
     failed: Arc<AtomicBool>,
+    log: Arc<log_tail::LogState>,
     log_unreadable: Arc<AtomicBool>,
     wakes_unwritten: Arc<AtomicBool>,
     seam: Arc<WriterSeam>,
@@ -4247,9 +4413,32 @@ pub struct WriterSeam {
     pub stall: AtomicBool,
     /// The writer stops at once, dropping its queue.
     pub killed: AtomicBool,
+    /// The writer stops between the log's sync and the next write of
+    /// windows or ratchet.
+    pub kill_before_state: AtomicBool,
+    /// Log frames are written by half, then the write fails.
+    pub disk_full: AtomicBool,
+    /// So many frames still fit on the full disk.
+    pub still_fit: AtomicU32,
+    /// The log's fsync fails.
+    pub fsync_fails: AtomicBool,
+    /// The next rewritten segment is in place, but not opened again.
+    pub reopen_fails: AtomicBool,
+    /// Good fsyncs of the log.
+    pub fsyncs: AtomicU32,
+    /// So many writes of `transport.state` fail.
+    pub state_fails: AtomicU32,
+    /// So many syncs of its folder fail; the file is in place by then.
+    pub folder_fails: AtomicU32,
+    /// The message of this seq fails once, before a byte of it is written.
+    pub refuse_seq: AtomicU64,
 }
 
 impl WriterSeam {
+    fn folder_fails(&self) -> bool {
+        self.folder_fails.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+    }
+
     /// Whether the writer must stop now; waits while stalled.
     fn stop(&self) -> bool {
         while self.stall.load(Ordering::SeqCst) && !self.killed.load(Ordering::SeqCst) {
@@ -4341,6 +4530,23 @@ impl StorageHandle {
     #[allow(clippy::missing_panics_doc)]
     pub fn flush_blocking(&self) -> bool {
         self.send_acked(WriterMsg::Flush)
+    }
+
+    /// [`Self::flush_blocking`], given up after `limit`.
+    #[must_use]
+    pub fn flush_within(&self, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        let (ack, done) = mpsc::sync_channel(1);
+        let mut msg = WriterMsg::Flush(ack);
+        while let Err(e) = self.tx.try_send(msg) {
+            let mpsc::TrySendError::Full(back) = e else { return false };
+            if Instant::now() >= until {
+                return false;
+            }
+            msg = back;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(false)
     }
 
     /// Flush, then pin the cut's files for an export. Call it ON THE
@@ -4435,10 +4641,7 @@ impl StorageHandle {
     /// crypto. Fire-and-forget like [`Self::save_transport_state`]: a lost
     /// save only regresses the windows, which resends + re-dedup absorb.
     /// `false` = not queued (writer full or gone): the caller keeps it dirty.
-    pub fn save_accepted(
-        &self,
-        accepted: std::collections::BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>,
-    ) -> bool {
+    pub fn save_accepted(&self, accepted: AcceptedWindows) -> bool {
         self.try_queue(WriterMsg::SaveAccepted(accepted), "accept-window save")
     }
 
@@ -4574,8 +4777,8 @@ impl StorageHandle {
     /// commit: the outbox reads the log through this writer, so the commit
     /// cannot leave before the epoch it moved to is on disk.
     #[must_use]
-    pub fn append_with_mls_blocking(&self, env: EventEnvelope, mls: Vec<u8>) -> bool {
-        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, welcomes: None, ack })
+    pub fn append_with_mls_blocking(&self, env: EventEnvelope, mls: Vec<u8>, accepted: Option<AcceptedWindows>) -> bool {
+        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, accepted, welcomes: None, ack })
     }
 
     /// [`Self::append_with_mls_blocking`] for an own re-key: the owed
@@ -4585,9 +4788,10 @@ impl StorageHandle {
         &self,
         env: EventEnvelope,
         mls: Vec<u8>,
+        accepted: Option<AcceptedWindows>,
         welcomes: Vec<molt_core::PendingRekeyWelcome>,
     ) -> bool {
-        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, welcomes: Some(welcomes), ack })
+        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, accepted, welcomes: Some(welcomes), ack })
     }
 
     /// Replace the owed re-key Welcomes and BLOCK until durable.
@@ -4597,21 +4801,21 @@ impl StorageHandle {
     }
 
     /// Fire-and-forget MLS-snapshot merge (delivery guarantee §4.6 / E6, the
-    /// debounced ratchet persist): merges ONLY the MLS blob, no seal, does
-    /// not wait for the fsync. `try_send`, never `send` — this rides the
-    /// engine actor's hot path (`record`), and a writer stalled in a
+    /// debounced ratchet persist): merges ONLY the MLS blob and the accept
+    /// windows taken with it, no seal, does not wait for the fsync.
+    /// `try_send`, never `send` — this rides the engine actor's hot path (`record`), and a writer stalled in a
     /// compaction round or a slow fsync must cost a dropped merge (the next
     /// debounce beat retries; a lost merge only widens the crash-regression
     /// window the resend heals), never a frozen actor (E7 review).
-    pub fn merge_mls_async(&self, mls: Vec<u8>) -> bool {
-        let (ack_tx, _ack_rx) = mpsc::sync_channel(1);
+    pub fn merge_mls_async(&self, mls: Vec<u8>, accepted: Option<AcceptedWindows>) -> bool {
         let msg = WriterMsg::MergeCrypto {
             mls: Some(mls),
+            accepted,
             smp_queues: None,
             mesh: None,
             own_marks: None,
             seal: false,
-            ack: ack_tx,
+            ack: None,
         };
         self.try_queue(msg, "live MLS merge")
     }
@@ -4626,7 +4830,7 @@ impl StorageHandle {
         if mls.is_none() && smp_queues.is_none() && mesh.is_none() {
             return true; // nothing asked for, nothing owed
         }
-        self.send_acked(|ack| WriterMsg::MergeCrypto { mls, smp_queues, mesh, own_marks: None, seal, ack })
+        self.send_acked(|ack| WriterMsg::MergeCrypto { mls, accepted: None, smp_queues, mesh, own_marks: None, seal, ack: Some(ack) })
     }
 
     /// The clean close's merge of `mls` together with its exact own
@@ -4635,16 +4839,18 @@ impl StorageHandle {
     pub fn persist_close_crypto_blocking(
         &self,
         mls: Vec<u8>,
+        accepted: Option<AcceptedWindows>,
         smp_queues: Option<Vec<u8>>,
         own_marks: BTreeMap<u64, u32>,
     ) -> bool {
         self.send_acked(|ack| WriterMsg::MergeCrypto {
             mls: Some(mls),
+            accepted,
             smp_queues,
             mesh: None,
             own_marks: Some(own_marks),
             seal: true,
-            ack,
+            ack: Some(ack),
         })
     }
 
@@ -4802,7 +5008,33 @@ impl StorageHandle {
     /// Whether the writer hit a fatal error (dying disk); appends after this
     /// are lost and the workspace should be closed.
     pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        self.failed.load(Ordering::Relaxed) || self.log_behind()
+    }
+
+    /// Appends wait for the disk; what builds on them waits with them.
+    pub fn log_behind(&self) -> bool {
+        self.log.behind.load(Ordering::SeqCst)
+    }
+
+    /// So many wait that no more of the peers' frames may be taken.
+    pub fn log_full(&self) -> bool {
+        self.log.full.load(Ordering::SeqCst)
+    }
+
+    /// Test seam: raise or clear [`Self::log_full`] until the next append.
+    #[doc(hidden)]
+    pub fn __set_log_full(&self, on: bool) {
+        self.log.full.store(on, Ordering::SeqCst);
+    }
+
+    /// The newest seq that survives a hard kill.
+    pub fn synced_seq(&self) -> u64 {
+        self.log.synced.load(Ordering::SeqCst)
+    }
+
+    /// Wake `sleeper` whenever the synced log grew: reads show no more.
+    pub fn wake_on_growth(&self, sleeper: &Arc<tokio::sync::watch::Sender<u64>>) {
+        self.log.wake(sleeper);
     }
 
     /// Flush everything, optionally write a closing snapshot, fsync, release
@@ -5036,8 +5268,12 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let wakes_flag = wakes_unwritten.clone();
     let log_unreadable = Arc::new(AtomicBool::new(false));
     let unreadable_flag = log_unreadable.clone();
-    let seam = Arc::new(WriterSeam::default());
+    let seam = ws.seam.clone();
     let seam_w = seam.clone();
+    let mut log = log_tail::LogTail::default();
+    let log_state = Arc::new(log_tail::LogState::default());
+    log.publish(&ws, &log_state);
+    let state_w = log_state.clone();
     std::thread::Builder::new()
         .name("molt-storage-writer".to_string())
         .spawn(move || {
@@ -5047,8 +5283,6 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                 flag.store(true, Ordering::Relaxed);
             };
             let mut close_ack = None;
-            // unsynced appends are pending an fsync deadline
-            let mut dirty = false;
             // once a clean-close crypto merge lands, this handle is terminal for
             // transport.state: a `MergeCrypto` is always immediately followed by
             // close/switch, so a LATER `SaveTransport` can only be a stale cursor
@@ -5056,11 +5290,30 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             // clobber the merged MLS + queue creds (else reopen loses the mesh)
             let mut crypto_sealed = false;
             let mut read_failures = ReadFailures::default();
+            let end = |ws: &mut OpenedWorkspace, log: &mut log_tail::LogTail| {
+                log.hurry();
+                if !log.settle(ws, &state_w, &failed_flag) {
+                    if let Err(e) = log.give_up(ws) {
+                        fail(&failed_flag, "log cut", &e);
+                    }
+                }
+                if log.owes(ws) {
+                    // for whoever asks after the close
+                    state_w.behind.store(true, Ordering::SeqCst);
+                }
+            };
             loop {
+                if log.owes(&ws) && log.is_due() {
+                    log.settle(&mut ws, &state_w, &failed_flag);
+                }
                 // idle and clean: sleep until work arrives (no 50 ms wakeups
                 // on an idle workspace); dirty: wake at the commit deadline
-                let msg = if dirty {
+                let msg = if log.is_behind(&ws) {
+                    rx.recv_timeout(log_tail::RETRY)
+                } else if ws.dirty {
                     rx.recv_timeout(GROUP_COMMIT)
+                } else if log.owes(&ws) {
+                    rx.recv_timeout(log_tail::RETRY)
                 } else {
                     rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 };
@@ -5068,42 +5321,20 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     break;
                 }
                 match msg {
-                    Ok(WriterMsg::AppendWithMls { env, mls, welcomes, ack }) => {
-                        let ok = match ws.append(&env) {
-                            Ok(()) => {
-                                let mut ts = ws.read_transport_state();
-                                ts.mls = Some(mls);
-                                if let Some(w) = welcomes {
-                                    ts.rekey_welcomes = w;
-                                }
-                                ws.write_transport_state(&ts).and_then(|()| ws.sync())
-                            }
-                            Err(e) => Err(e),
-                        };
-                        let ok = match ok {
-                            Ok(()) => true,
-                            Err(e) => {
-                                fail(&failed_flag, "append with ratchet", &e);
-                                false
-                            }
-                        };
-                        dirty = false;
+                    Ok(WriterMsg::AppendWithMls { env, mls, accepted, welcomes, ack }) => {
+                        let commit = log_tail::Commit { env, mls, accepted, welcomes };
+                        let ok = log.push(&mut ws, &state_w, log_tail::Entry::Commit(Box::new(commit)))
+                            && log.settle(&mut ws, &state_w, &failed_flag);
                         last_sync = Instant::now();
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Append(env)) => {
-                        if let Err(e) = ws.append(&env) {
-                            fail(&failed_flag, "append", &e);
-                        }
-                        if !dirty {
+                        if !ws.dirty {
                             last_sync = Instant::now();
                         }
-                        dirty = true;
-                        if last_sync.elapsed() >= GROUP_COMMIT {
-                            if let Err(e) = ws.sync() {
-                                fail(&failed_flag, "fsync", &e);
-                            }
-                            dirty = false;
+                        let written = log.push(&mut ws, &state_w, log_tail::Entry::Event(Box::new(env)));
+                        if written && last_sync.elapsed() >= GROUP_COMMIT {
+                            log.settle(&mut ws, &state_w, &failed_flag);
                             last_sync = Instant::now();
                         }
                     }
@@ -5128,7 +5359,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         }
                     }
                     Ok(WriterMsg::ReadFrom(from_seq, to_seq, reply)) => {
-                        let read = ws.read_log_range(from_seq, to_seq);
+                        // only what cannot be cut off again
+                        let read = ws.read_log_range(from_seq, to_seq.min(ws.synced_through()));
                         match &read {
                             Ok(_) => {
                                 if let ReadFailLine::Ended { repeated, lasted_s } =
@@ -5151,70 +5383,28 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = reply.send(read);
                     }
                     Ok(WriterMsg::SaveTransport(state)) => {
-                        let state = *state;
                         // a stale cursor update from a supervisor task winding
                         // down after the clean-close merge — dropping it protects
                         // the merged crypto (the workspace is closing anyway)
                         if crypto_sealed {
                             tracing::debug!("ignoring a post-merge transport.state save");
                         } else {
-                            // the supervisor owns ONLY the delivery cursors; the
-                            // rest of its in-memory clone (mls/mesh/creds) may
-                            // predate a LIVE crypto merge (dynamic mesh
-                            // extension), so merge the cursor maps into the
-                            // current file state instead of writing the whole
-                            // stale clone back over the merged values
-                            let mut ts = ws.read_transport_state();
-                            ts.outbound = state.outbound;
-                            ts.inbound = state.inbound;
-                            // …and the broadcast cursor. Without this line it
-                            // works in-process and silently resets on every
-                            // open, which reads as "the runtime republishes
-                            // the whole log after a restart".
-                            ts.group = state.group;
-                            ts.relay_walks = state.relay_walks;
-                            // …and the file plane (mirroring §3.2/§3.4): the
-                            // publish queue, the daily counter and the gossip
-                            // ride the cursor saves; the fetch and mirror jobs
-                            // have their own messages and stay untouched (a
-                            // load-modify-save around one would clobber it)
-                            ts.file_jobs.publish = state.file_jobs.publish;
-                            ts.file_jobs.sent_day = state.file_jobs.sent_day;
-                            ts.file_jobs.sent_bytes = state.file_jobs.sent_bytes;
-                            ts.mirror.on = state.mirror.on;
-                            ts.mirror.quota = state.mirror.quota;
-                            ts.mirror.rev = state.mirror.rev;
-                            ts.mirror.decls = state.mirror.decls;
-                            ts.mirror.status = state.mirror.status;
-                            // vault_status is the engine's (SaveVaultStatus)
-                            // a re-derived seed lands; a clone without one never clears it
-                            if state.vault_seed.is_some() {
-                                ts.vault_seed = state.vault_seed;
-                            }
-                            // append-only union: a stale clone never erases an audit line
-                            for d in state.vault_displaced {
-                                if !ts.vault_displaced.iter().any(|x| x.grant_id == d.grant_id) {
-                                    ts.vault_displaced.push(d);
-                                }
-                            }
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "transport.state write", &e);
-                            }
+                            log.keep_cursors(state);
+                            log.settle(&mut ws, &state_w, &failed_flag);
                         }
                     }
                     Ok(WriterMsg::SaveAccepted(accepted)) => {
-                        // same posture as SaveTransport: after the clean-close
-                        // merge sealed the file, the close path's own flush has
-                        // already landed (enqueued before the merge) — ignore
-                        // stragglers rather than disturb the merged crypto
+                        // same posture as SaveTransport
                         if crypto_sealed {
                             tracing::debug!("ignoring a post-merge accept-window save");
                         } else {
-                            let mut ts = ws.read_transport_state();
-                            ts.accepted = accepted;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "accept-window write", &e);
+                            // never a window before the messages it claims
+                            log.keep_merge(log_tail::Merge { accepted: Some(accepted), ..Default::default() });
+                            if seam_w.kill_before_state.load(Ordering::SeqCst) {
+                                log.settle_log(&mut ws, &state_w);
+                                break;
                             }
+                            log.settle(&mut ws, &state_w, &failed_flag);
                         }
                     }
                     Ok(WriterMsg::SaveWalletSeat(seat)) => {
@@ -5360,37 +5550,28 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                         }
                     }
-                    Ok(WriterMsg::MergeCrypto { mls, smp_queues, mesh, own_marks, seal, ack }) => {
-                        let mut ts = ws.read_transport_state();
-                        if mls.is_some() {
-                            ts.mls = mls;
-                        }
-                        if let Some(marks) = own_marks {
-                            ts.own_marks = marks;
-                        }
-                        if smp_queues.is_some() {
-                            ts.smp_queues = smp_queues;
-                        }
-                        if let Some(mesh) = mesh {
-                            ts.mesh = mesh;
-                        }
-                        let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                fail(&failed_flag, "crypto merge write", &e);
-                                false
-                            }
-                        };
+                    Ok(WriterMsg::MergeCrypto { mls, accepted, smp_queues, mesh, own_marks, seal, ack }) => {
+                        log.keep_merge(log_tail::Merge { mls, accepted, smp_queues, mesh, own_marks });
                         // only the CLEAN-CLOSE merge seals — a live mesh-extension
                         // merge is followed by a rebuilt supervisor that keeps
-                        // saving its cursors
-                        if seal {
-                            crypto_sealed = true;
+                        // saving its cursors. A failed one waits for the close.
+                        crypto_sealed |= seal;
+                        if ack.is_some() {
+                            log.hurry();
                         }
-                        let _ = ack.send(ok);
+                        if seam_w.kill_before_state.load(Ordering::SeqCst) {
+                            log.settle_log(&mut ws, &state_w);
+                            break;
+                        }
+                        let ok = log.settle(&mut ws, &state_w, &failed_flag) && !log.owes_state();
+                        if let Some(ack) = ack {
+                            let _ = ack.send(ok);
+                        }
                     }
                     Ok(WriterMsg::LoadTransport(reply)) => {
-                        let _ = reply.send(ws.read_transport_state());
+                        let mut ts = ws.read_transport_state();
+                        log.overlay(&mut ts);
+                        let _ = reply.send(ts);
                     }
                     Ok(WriterMsg::ReserveOwn { marks, ack }) => {
                         if crypto_sealed {
@@ -5407,8 +5588,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             let Some(&oldest) = ts.own_marks.keys().find(|e| !marks.contains_key(e)) else { break };
                             ts.own_marks.remove(&oldest);
                         }
-                        let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
-                            Ok(()) => true,
+                        let ok = match ws.write_transport_state(&ts) {
+                            Ok(()) => log.settle(&mut ws, &state_w, &failed_flag),
                             Err(e) => {
                                 fail(&failed_flag, "own generation marks write", &e);
                                 false
@@ -5417,10 +5598,14 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::SetRekeyWelcomes { welcomes, ack }) => {
+                        if !log.settle(&mut ws, &state_w, &failed_flag) && log.amend_welcomes(&welcomes) {
+                            let _ = ack.send(false);
+                            continue;
+                        }
                         let mut ts = ws.read_transport_state();
                         ts.rekey_welcomes = welcomes;
-                        let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
-                            Ok(()) => true,
+                        let ok = match ws.write_transport_state(&ts) {
+                            Ok(()) => log.settle(&mut ws, &state_w, &failed_flag),
                             Err(e) => {
                                 fail(&failed_flag, "owed welcome write", &e);
                                 false
@@ -5429,26 +5614,22 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Flush(ack)) => {
-                        let ok = match ws.sync() {
-                            Ok(()) => true,
-                            Err(e) => {
-                                fail(&failed_flag, "flush", &e);
-                                false
-                            }
-                        };
+                        log.hurry();
+                        let ok = log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::PinForExport(reply)) => {
-                        let flushed = match ws.sync() {
-                            Ok(()) => true,
-                            Err(e) => {
-                                fail(&failed_flag, "flush", &e);
-                                false
-                            }
-                        };
+                        log.hurry();
+                        log.settle(&mut ws, &state_w, &failed_flag);
+                        let flushed = !log.owes(&ws);
                         let _ = reply.send(ExportPin::open(ws.dir(), flushed));
                     }
                     Ok(WriterMsg::Compact { snapshot, holding_peers, clock, ack }) => {
+                        // the floor reads the cursors on disk
+                        if !log.settle(&mut ws, &state_w, &failed_flag) || log.owes_state() {
+                            let _ = ack.send(CompactionOutcome::default());
+                            continue;
+                        }
                         let outcome = match compact_once(&mut ws, &snapshot, &holding_peers, clock) {
                             Ok(o) => o,
                             Err(e) => {
@@ -5460,6 +5641,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                                 CompactionOutcome::default()
                             }
                         };
+                        log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(outcome);
                     }
                     Ok(WriterMsg::PersistChain { blob, blocks, ack }) => {
@@ -5471,26 +5653,26 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         // left a window where a pruned chain.state sat under
                         // the old version, and an old binary would run
                         // chainless on it (a governance fork).
+                        // The engine retries this whole write. The shared failure flag is permanent.
                         let mut ok = true;
                         if blob.is_some() {
                             if let Err(e) = ws.bump_pruned_version() {
-                                fail(&failed_flag, "manifest version bump", &e);
+                                tracing::error!(error = %e, "storage writer: manifest version bump failed");
                                 ok = false;
                             }
                         }
                         // the same order for the v2 identity's wall
                         if let Some(wall) = chain_wall(blob.as_ref(), &blocks) {
                             if let Err(e) = ws.raise_version(wall) {
-                                fail(&failed_flag, "manifest version bump", &e);
+                                tracing::error!(error = %e, "storage writer: manifest version bump failed");
                                 ok = false;
                             }
                         }
-                        if let Err(e) =
-                            ws.write_chain(blob.as_ref(), &blocks).and_then(|()| ws.sync())
-                        {
-                            fail(&failed_flag, "chain.state write", &e);
+                        if let Err(e) = ws.write_chain(blob.as_ref(), &blocks) {
+                            tracing::error!(error = %e, "storage writer: chain.state write failed");
                             ok = false;
                         }
+                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::PersistChainLock { bytes, ack }) => {
@@ -5508,25 +5690,25 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = ack.send(wrote.is_ok());
                     }
                     Ok(WriterMsg::PersistWalletKeys { record, ack }) => {
-                        let wrote = ws.append_wallet_keys(&record).and_then(|()| ws.sync());
+                        let wrote = ws.append_wallet_keys(&record);
                         if let Err(e) = &wrote {
                             tracing::error!(error = %e, "wallet_keys=unwritten");
                         }
-                        let _ = ack.send(wrote.is_ok());
+                        let _ = ack.send(log.settle(&mut ws, &state_w, &failed_flag) && wrote.is_ok());
                     }
                     Ok(WriterMsg::PruneWalletKeys { keep, ack }) => {
-                        let wrote = ws.prune_wallet_keys(&keep).and_then(|()| ws.sync());
+                        let wrote = ws.prune_wallet_keys(&keep);
                         if let Err(e) = &wrote {
                             tracing::error!(error = %e, "wallet_keys=unpruned");
                         }
-                        let _ = ack.send(wrote.is_ok());
+                        let _ = ack.send(log.settle(&mut ws, &state_w, &failed_flag) && wrote.is_ok());
                     }
                     Ok(WriterMsg::DropWalletKeys { drop, ack }) => {
-                        let wrote = ws.drop_wallet_keys(&drop).and_then(|()| ws.sync());
+                        let wrote = ws.drop_wallet_keys(&drop);
                         if let Err(e) = &wrote {
                             tracing::error!(error = %e, "wallet_keys=unpruned");
                         }
-                        let _ = ack.send(wrote.is_ok());
+                        let _ = ack.send(log.settle(&mut ws, &state_w, &failed_flag) && wrote.is_ok());
                     }
                     Ok(WriterMsg::SetAsideWalletKeys(reply)) => {
                         let _ = reply.send(ws.set_aside_wallet_keys());
@@ -5542,10 +5724,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             None => ws.remove_wiki_base(),
                         };
                         let mut ok = true;
-                        if let Err(e) = wrote.and_then(|()| ws.sync()) {
+                        if let Err(e) = wrote {
                             fail(&failed_flag, "wiki_base.bin write", &e);
                             ok = false;
                         }
+                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::LoadWikiBasePiece { index, reply }) => {
@@ -5561,10 +5744,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             None => ws.remove_vault_base(),
                         };
                         let mut ok = true;
-                        if let Err(e) = wrote.and_then(|()| ws.sync()) {
+                        if let Err(e) = wrote {
                             fail(&failed_flag, "vault_base.bin write", &e);
                             ok = false;
                         }
+                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::LoadVaultBasePiece { index, reply }) => {
@@ -5580,10 +5764,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             None => ws.remove_vault_payload(&secret_id),
                         };
                         let mut ok = true;
-                        if let Err(e) = wrote.and_then(|()| ws.sync()) {
+                        if let Err(e) = wrote {
                             fail(&failed_flag, "vault payload write", &e);
                             ok = false;
                         }
+                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::LoadVaultPayloadPiece { secret_id, index, reply }) => {
@@ -5603,36 +5788,35 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = reply.send(bytes);
                     }
                     Ok(WriterMsg::Snapshot(snap, ack)) => {
-                        let ok = match ws.sync().and_then(|()| ws.write_snapshot(&snap)) {
-                            // the older snapshots and the log still open it
-                            Ok(()) | Err(StorageError::TooLarge { .. }) => true,
-                            Err(e) => {
-                                fail(&failed_flag, "snapshot", &e);
-                                false
-                            }
-                        };
+                        let before = log.keep_snapshot(snap);
                         if let Some(ack) = ack {
+                            log.hurry();
+                            log.settle(&mut ws, &state_w, &failed_flag);
+                            let ok = log.snapshot_written();
+                            if !ok {
+                                // the caller takes back what it tells of
+                                log.put_back(before);
+                            }
                             let _ = ack.send(ok);
+                        } else {
+                            log.settle(&mut ws, &state_w, &failed_flag);
                         }
-                        dirty = false;
                         last_sync = Instant::now();
                     }
                     Ok(WriterMsg::Close(ack)) => {
-                        if let Err(e) = ws.sync() {
-                            fail(&failed_flag, "closing fsync", &e);
-                        }
+                        end(&mut ws, &mut log);
                         close_ack = Some(ack);
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if let Err(e) = ws.sync() {
-                            fail(&failed_flag, "fsync", &e);
+                        // what is owed is tried at the top
+                        if ws.dirty {
+                            log.settle(&mut ws, &state_w, &failed_flag);
                         }
-                        dirty = false;
                         last_sync = Instant::now();
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        let _ = ws.sync();
+                        end(&mut ws, &mut log);
                         break;
                     }
                 }
@@ -5645,7 +5829,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, log_unreadable, wakes_unwritten, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
+    StorageHandle { tx, failed, log: log_state, log_unreadable, wakes_unwritten, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
 }
 
 // ---------------------------------------------------------------------------
@@ -6204,7 +6388,7 @@ mod tests {
         let ts = TransportState { mls: Some(vec![7; PAST_FRAME_CAP / 2]), ..TransportState::default() };
         ws.write_transport_state(&ts).expect("transport state");
         assert!(fs::metadata(ws.dir().join("transport.state")).expect("meta").len() > READ_CAP_STATE);
-        let read = read_transport_state_at(ws.dir(), &ws.key, &ws.id);
+        let read = read_transport_state_at(ws.dir(), &ws.key, &ws.id).expect("read");
         assert_eq!(read.mls.map(|m| m.len()), Some(PAST_FRAME_CAP / 2));
     }
 
@@ -7083,7 +7267,7 @@ mod tests {
             "…and neither is a ratchet snapshot"
         );
         assert!(
-            !handle.append_with_mls_blocking(founded(8), b"mls".to_vec()),
+            !handle.append_with_mls_blocking(founded(8), b"mls".to_vec(), None),
             "…nor a commit with its ratchet"
         );
     }
@@ -7099,12 +7283,660 @@ mod tests {
         let handle = start_writer(created);
         let mut env = founded(9);
         env.seq = 2;
-        assert!(handle.append_with_mls_blocking(env, b"epoch-2".to_vec()), "durable");
+        assert!(handle.append_with_mls_blocking(env, b"epoch-2".to_vec(), None), "durable");
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
         let read = rt.block_on(handle.read_log_from(2)).expect("read");
         assert_eq!(read.len(), 1, "the commit is in the log");
         let ts = peek_transport_state(&dir).unwrap_or_default();
         assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]), "with its ratchet");
+    }
+
+    /// Killed on either side of a save, the disk holds one state: windows
+    /// and ratchet both old or both new, and every message they claim.
+    #[test]
+    fn a_kill_around_the_ratchet_save_leaves_windows_ratchet_and_log_together() {
+        let windows = |high: u64| {
+            let mut w = molt_core::AcceptedWindow::default();
+            assert!(w.accept(high));
+            AcceptedWindows::from([("b".to_string(), w)])
+        };
+        for after_the_write in [false, true] {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+            let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+            let dir = created.dir().to_path_buf();
+            let handle = start_writer(created);
+            assert!(handle.merge_mls_async(b"old".to_vec(), Some(windows(1))));
+            assert!(handle.flush_blocking());
+            let seam = handle.__seam();
+            seam.kill_before_state.store(!after_the_write, Ordering::SeqCst);
+            let mut env = founded(9);
+            env.seq = 2;
+            assert!(handle.append(env));
+            assert!(handle.merge_mls_async(b"new".to_vec(), Some(windows(2))));
+            assert_eq!(handle.flush_blocking(), after_the_write, "the writer died where told");
+            seam.killed.store(true, Ordering::SeqCst);
+            let ts = peek_transport_state(&dir).unwrap_or_default();
+            let high = ts.accepted.get("b").map(|w| w.high);
+            let want = if after_the_write { (&b"new"[..], Some(2)) } else { (&b"old"[..], Some(1)) };
+            assert_eq!((ts.mls.as_deref().unwrap_or_default(), high), want);
+            let (_, path) = list_sorted(&dir.join("log"), ".mlog").pop().expect("segment");
+            let data = fs::read(path).expect("segment");
+            assert_eq!(split_frames(&data).0.len(), 2, "the message is in the log either way");
+        }
+    }
+
+    fn at_seq(seq: u64) -> EventEnvelope {
+        EventEnvelope { seq, ..founded(9) }
+    }
+
+    fn window_to(high: u64) -> AcceptedWindows {
+        let mut w = molt_core::AcceptedWindow::default();
+        assert!(w.accept(high));
+        AcceptedWindows::from([("b".to_string(), w)])
+    }
+
+    /// The seqs in the log, the stored ratchet and the stored window of "b".
+    fn on_disk(dir: &Path, handle: &StorageHandle) -> (Vec<u64>, String, Option<u64>) {
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
+        let log = rt.block_on(handle.read_log_from(1)).expect("read");
+        let ts = peek_transport_state(dir).unwrap_or_default();
+        let mls = String::from_utf8(ts.mls.unwrap_or_default()).expect("utf8");
+        (log.iter().map(|e| e.seq).collect(), mls, ts.accepted.get("b").map(|w| w.high))
+    }
+
+    /// While the disk is full nothing is saved that builds on the messages
+    /// it refused; once there is room all of it is there, in order.
+    #[test]
+    fn a_full_disk_loses_no_message_and_lets_nothing_pass_it() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let seam = handle.__seam();
+        assert!(handle.append(at_seq(2)));
+        assert!(handle.flush_blocking());
+        seam.disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(3));
+        handle.append(at_seq(4));
+        handle.save_accepted(window_to(3));
+        handle.merge_mls_async(b"four".to_vec(), Some(window_to(4)));
+        assert!(!handle.flush_blocking());
+        assert!(handle.failed(), "the seat says so");
+        assert_eq!(on_disk(&dir, &handle), (vec![1, 2], String::new(), None));
+        assert!(!handle.append_with_mls_blocking(at_seq(5), b"five".to_vec(), Some(window_to(5))));
+        handle.append(at_seq(6));
+        assert!(!handle.persist_close_crypto_blocking(b"six".to_vec(), None, None, BTreeMap::new()), "it waits");
+        assert_eq!(on_disk(&dir, &handle), (vec![1, 2], String::new(), None));
+        assert_eq!(handle.synced_seq(), 2);
+        seam.disk_full.store(false, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert!(!handle.failed(), "it is over");
+        assert_eq!(on_disk(&dir, &handle), (vec![1, 2, 3, 4, 5, 6], "six".to_string(), Some(5)));
+        assert_eq!(handle.synced_seq(), 6);
+        handle.close(None);
+        let (_, loaded) = open_workspace(&dir).expect("opens");
+        assert_eq!(loaded.tail.len(), 6);
+    }
+
+    /// It comes back by itself: nobody has to ask for a flush.
+    #[test]
+    fn a_log_that_is_behind_is_tried_again() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let handle = start_writer(created);
+        let seam = handle.__seam();
+        seam.disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        assert!(!handle.flush_blocking());
+        seam.disk_full.store(false, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(20);
+        while handle.failed() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!((handle.failed(), handle.synced_seq()), (false, 2));
+    }
+
+    /// A page a failed fsync lost is written again, although the next fsync
+    /// succeeds.
+    #[test]
+    fn what_a_failed_fsync_covered_is_written_again() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let seam = handle.__seam();
+        let (_, path) = list_sorted(&dir.join("log"), ".mlog").pop().expect("segment");
+        let synced = fs::metadata(&path).expect("segment").len();
+        seam.fsync_fails.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        assert!(!handle.flush_blocking());
+        // the lost page reads as zeroes
+        let mut data = fs::read(&path).expect("segment");
+        let from = usize::try_from(synced).expect("small");
+        data[from..].fill(0);
+        fs::write(&path, &data).expect("segment");
+        seam.fsync_fails.store(false, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).0, [1, 2]);
+    }
+
+    /// A close with a full disk ends and leaves an older, whole state.
+    #[test]
+    fn a_close_with_a_full_disk_leaves_a_state_that_opens() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.__seam().disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        handle.save_accepted(window_to(2));
+        let state = handle.clone();
+        handle.close(None);
+        assert!(state.log_behind());
+        let (ws, loaded) = open_workspace(&dir).expect("opens");
+        assert_eq!((loaded.tail.len(), ws.next_seq), (1, 2));
+        assert!(ws.read_transport_state().accepted.is_empty());
+    }
+
+    /// What waited is replaced by what is newer, also when the disk refuses
+    /// the first write after it has room again.
+    #[test]
+    fn an_older_ratchet_never_comes_back_over_a_newer_one() {
+        for close in [false, true] {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+            let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+            let dir = created.dir().to_path_buf();
+            let handle = start_writer(created);
+            let seam = handle.__seam();
+            seam.disk_full.store(true, Ordering::SeqCst);
+            handle.append(at_seq(2));
+            handle.merge_mls_async(b"old".to_vec(), Some(window_to(1)));
+            assert!(!handle.flush_blocking());
+            seam.state_fails.store(1, Ordering::SeqCst);
+            seam.disk_full.store(false, Ordering::SeqCst);
+            if close {
+                let _ = handle.persist_close_crypto_blocking(b"new".to_vec(), Some(window_to(2)), None, BTreeMap::new());
+            } else {
+                handle.merge_mls_async(b"new".to_vec(), Some(window_to(2)));
+            }
+            assert!(handle.flush_blocking());
+            assert_eq!(on_disk(&dir, &handle), (vec![1, 2], "new".to_string(), Some(2)), "close={close}");
+            handle.close(None);
+            let ts = peek_transport_state(&dir).unwrap_or_default();
+            assert_eq!(ts.mls.as_deref(), Some(&b"new"[..]), "close={close}");
+        }
+    }
+
+    /// Welcomes that changed after a commit was stored reach the disk
+    /// although a later message still waits.
+    #[test]
+    fn newer_welcomes_are_not_lost_to_a_stored_commit() {
+        let owed = |stamp: u64| {
+            vec![molt_core::PendingRekeyWelcome {
+                member: "b".to_string(),
+                to: "cd".repeat(32),
+                from: String::new(),
+                height: 4,
+                commit: vec![5; 8],
+                stamp,
+                welcome: vec![6; 8],
+                link_relays: Vec::new(),
+                founded_ts: 0,
+                block_v2: false,
+                rekeyed: Vec::new(),
+                held: false,
+            }]
+        };
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let seam = handle.__seam();
+        seam.disk_full.store(true, Ordering::SeqCst);
+        assert!(!handle.append_rekey_blocking(at_seq(2), b"two".to_vec(), None, owed(1)));
+        handle.append(at_seq(3));
+        assert!(!handle.flush_blocking());
+        // room for the commit, not for the message behind it
+        seam.still_fit.store(1, Ordering::SeqCst);
+        assert!(!handle.flush_blocking());
+        let _ = handle.set_rekey_welcomes_blocking(owed(2));
+        seam.disk_full.store(false, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        let ts = peek_transport_state(&dir).unwrap_or_default();
+        assert_eq!(ts.rekey_welcomes, owed(2));
+    }
+
+    /// The ratchet of an own commit is stored after the commit's fsync: a
+    /// state in the new epoch without the commit could never send it.
+    #[test]
+    fn no_ratchet_is_stored_before_its_commit_is_synced() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let seam = handle.__seam();
+        seam.fsync_fails.store(true, Ordering::SeqCst);
+        assert!(!handle.append_with_mls_blocking(at_seq(2), b"two".to_vec(), None));
+        seam.killed.store(true, Ordering::SeqCst);
+        assert!(peek_transport_state(&dir).unwrap_or_default().mls.is_none());
+    }
+
+    fn fresh_writer() -> (StorageHandle, Arc<WriterSeam>, PathBuf, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let seam = handle.__seam();
+        (handle, seam, dir, tmp)
+    }
+
+    /// A close that could not store a commit's ratchet leaves no commit.
+    #[test]
+    fn a_close_leaves_no_commit_without_its_ratchet() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        seam.state_fails.store(100, Ordering::SeqCst);
+        assert!(!handle.append_with_mls_blocking(at_seq(2), b"two".to_vec(), None));
+        handle.close(None);
+        let (ws, _) = open_workspace(&dir).expect("opens");
+        assert_eq!(ws.next_seq, 2);
+    }
+
+    /// A rewrite of the active segment that fails half-way loses no later
+    /// message: nothing is appended to the replaced file.
+    #[test]
+    fn a_half_done_rewrite_takes_no_message_before_the_segment_is_open_again() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = make_ws(tmp.path(), 0);
+        let (mut ws, _) = open_workspace(&dir).expect("open");
+        let next = ws.next_seq;
+        ws.seam.reopen_fails.store(true, Ordering::SeqCst);
+        assert!(ws.migrate_to_segment_keys().is_err());
+        let handle = start_writer(ws);
+        handle.append(at_seq(next));
+        assert!(handle.flush_blocking());
+        assert_eq!(handle.synced_seq(), next);
+        handle.close(None);
+        let (ws, _) = open_workspace(&dir).expect("opens");
+        assert_eq!(ws.next_seq, next + 1);
+        assert_eq!(ws.read_log_from(next).expect("read").len(), 1);
+    }
+
+    /// Whatever synced the log says so.
+    #[test]
+    fn every_sync_of_the_log_is_published() {
+        let (handle, _seam, _dir, _tmp) = fresh_writer();
+        handle.append(at_seq(2));
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(1, 8)])));
+        assert_eq!(handle.synced_seq(), 2);
+        handle.append(at_seq(3));
+        assert!(handle.persist_wiki_base_blocking(None));
+        assert_eq!(handle.synced_seq(), 3);
+    }
+
+    /// A read shows only what no failed fsync can take back, and costs no
+    /// fsync of its own.
+    #[test]
+    fn a_read_shows_only_what_is_synced() {
+        let (handle, seam, _dir, _tmp) = fresh_writer();
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
+        assert!(handle.flush_blocking());
+        let before = seam.fsyncs.load(Ordering::SeqCst);
+        let started = Instant::now();
+        for seq in 2..=400 {
+            handle.append(at_seq(seq));
+            let read = rt.block_on(handle.read_log_from(1)).expect("read");
+            let shown = read.last().map_or(0, |e| e.seq);
+            assert!(shown <= handle.synced_seq(), "{shown}");
+        }
+        let beats = started.elapsed().as_millis() / GROUP_COMMIT.as_millis() + 2;
+        let fsyncs = u128::from(seam.fsyncs.load(Ordering::SeqCst) - before);
+        assert!(fsyncs <= beats, "{fsyncs} fsyncs in {beats} beats");
+        assert!(handle.flush_blocking());
+        assert_eq!(rt.block_on(handle.read_log_from(1)).expect("read").len(), 400);
+    }
+
+    /// What an fsync refused is still owed: the bound counts it.
+    #[test]
+    fn the_backlog_counts_what_no_fsync_covered() {
+        let (handle, seam, _dir, _tmp) = fresh_writer();
+        seam.disk_full.store(true, Ordering::SeqCst);
+        let text = "x".repeat(64 * 1024);
+        for seq in 2..302 {
+            let id = molt_core::MessageId([1; 16]);
+            let body = WorkspaceEvent::Chat(molt_core::ChatMessage::text(id, "a", text.clone(), 9));
+            handle.append(EventEnvelope { body, ..at_seq(seq) });
+        }
+        assert!(!handle.flush_blocking());
+        assert!(handle.log_full());
+        seam.still_fit.store(60, Ordering::SeqCst);
+        assert!(!handle.flush_blocking());
+        assert!(handle.log_full(), "a retry that failed made no room");
+        seam.disk_full.store(false, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert!(!handle.log_full());
+    }
+
+    /// Whoever repairs the log also writes what waited for it, and a write
+    /// that fails is tried again without a new message.
+    #[test]
+    fn what_waited_is_written_by_whoever_repairs_the_log() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        seam.disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        handle.save_accepted(window_to(2));
+        assert!(!handle.flush_blocking());
+        seam.disk_full.store(false, Ordering::SeqCst);
+        assert!(handle.pin_for_export().recv().expect("pin").flushed);
+        assert_eq!(on_disk(&dir, &handle).2, Some(2));
+
+        seam.state_fails.store(1, Ordering::SeqCst);
+        handle.save_accepted(window_to(3));
+        let until = Instant::now() + Duration::from_secs(10);
+        while peek_transport_state(&dir).unwrap_or_default().accepted.get("b").map(|w| w.high) != Some(3) {
+            assert!(Instant::now() < until, "never tried again");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A state the disk refuses is tried once a second, not per message.
+    #[test]
+    fn a_refused_state_is_not_tried_with_every_message() {
+        let (handle, seam, _dir, _tmp) = fresh_writer();
+        seam.state_fails.store(1000, Ordering::SeqCst);
+        handle.save_accepted(window_to(1));
+        for seq in 2..8 {
+            handle.append(at_seq(seq));
+            std::thread::sleep(GROUP_COMMIT + Duration::from_millis(20));
+        }
+        let tries = 1000 - seam.state_fails.load(Ordering::SeqCst);
+        assert!((1..=2).contains(&tries), "{tries}");
+        assert_eq!(handle.synced_seq(), 7);
+    }
+
+    /// New content does not end the wait after a refused write; a caller
+    /// that waits for the answer does.
+    #[test]
+    fn a_refused_state_rests_whatever_new_comes_in() {
+        let (handle, seam, _dir, _tmp) = fresh_writer();
+        seam.state_fails.store(1000, Ordering::SeqCst);
+        for high in 1..=20 {
+            handle.save_accepted(window_to(high));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let tries = 1000 - seam.state_fails.load(Ordering::SeqCst);
+        assert!((1..=2).contains(&tries), "{tries}");
+        seam.state_fails.store(0, Ordering::SeqCst);
+        assert!(handle.persist_crypto_blocking(Some(b"new".to_vec()), None));
+    }
+
+    /// A commit whose state is in place stays in the log, though its folder
+    /// did not sync; it is shown once that is made good.
+    #[test]
+    fn a_commit_whose_state_is_in_place_is_not_cut() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        seam.folder_fails.store(1000, Ordering::SeqCst);
+        assert!(!handle.append_with_mls_blocking(at_seq(2), b"two".to_vec(), None));
+        assert!(!handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle), (vec![1], "two".to_string(), None), "in place, not shown");
+        assert_eq!(handle.synced_seq(), 1);
+        let (_, path) = list_sorted(&dir.join("log"), ".mlog").pop().expect("segment");
+        assert_eq!(split_frames(&fs::read(path).expect("segment")).0.len(), 2, "the commit is there");
+        handle.append(at_seq(3));
+        seam.folder_fails.store(0, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).0, [1, 2, 3]);
+    }
+
+    /// A message that fails before it is written leaves a log that goes on.
+    #[test]
+    fn a_message_refused_before_its_write_blocks_nothing() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        assert!(handle.flush_blocking());
+        seam.stall.store(true, Ordering::SeqCst);
+        seam.refuse_seq.store(3, Ordering::SeqCst);
+        for seq in 2..=4 {
+            handle.append(at_seq(seq));
+        }
+        seam.stall.store(false, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).0, [1, 2, 3, 4]);
+    }
+
+    fn snapshots(dir: &Path) -> Vec<u64> {
+        list_sorted(&dir.join("snapshots"), ".msnap").into_iter().map(|(no, _)| no).collect()
+    }
+
+    /// A snapshot tells of merges whose ratchet still waits: it waits too.
+    #[test]
+    fn a_snapshot_waits_for_the_state_before_it() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        seam.state_fails.store(1000, Ordering::SeqCst);
+        handle.merge_mls_async(b"new".to_vec(), None);
+        handle.snapshot(snapshot_at(1));
+        assert!(handle.flush_blocking());
+        assert_eq!(snapshots(&dir), Vec::<u64>::new());
+        seam.state_fails.store(0, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert_eq!(snapshots(&dir), [1]);
+    }
+
+    /// A snapshot whose caller was told no is not written later; the one
+    /// that waited before it is.
+    #[test]
+    fn a_refused_snapshot_is_not_written_later() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        seam.disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        handle.snapshot(snapshot_at(1));
+        assert!(!handle.snapshot_blocking(snapshot_at(2)));
+        seam.disk_full.store(false, Ordering::SeqCst);
+        assert!(handle.flush_blocking());
+        assert_eq!(snapshots(&dir), [1]);
+    }
+
+    /// An export and a close say that windows or ratchet are not written.
+    #[test]
+    fn an_export_and_a_close_tell_of_unwritten_state() {
+        let (handle, seam, _dir, _tmp) = fresh_writer();
+        seam.state_fails.store(1000, Ordering::SeqCst);
+        handle.save_accepted(window_to(1));
+        assert!(!handle.pin_for_export().recv().expect("pin").flushed);
+        assert!(handle.flush_blocking(), "the log itself is whole");
+        assert!(!handle.log_behind());
+        handle.clone().close(None);
+        assert!(handle.log_behind());
+    }
+
+    /// A key table that could not be written leaves the one in use; one that
+    /// is in place is used, though its folder did not sync.
+    #[test]
+    fn a_failed_key_table_write_leaves_the_table_of_the_disk() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = make_ws(tmp.path(), 3);
+        let (mut ws, _) = open_workspace(&dir).expect("open");
+        let keys = |ws: &OpenedWorkspace| {
+            let on_disk = segkeys::read_table(&ws.dir, &ws.key, &ws.id).expect("read");
+            let nos = |t: Option<&segkeys::SegmentKeyTable>| t.map(|t| t.segments.iter().map(|s| (s.no, s.dek)).collect::<Vec<_>>());
+            assert_eq!(nos(ws.seg_keys.as_ref()), nos(on_disk.as_ref()));
+            ws.seg_keys.is_some()
+        };
+        FAIL_SYNC.with(|f| f.set(true));
+        assert!(ws.migrate_to_segment_keys().is_err());
+        assert!(keys(&ws), "in place");
+        ws.migrate_to_segment_keys().expect("again");
+        let block = dir.join("tmp").join("log_keys.state");
+        fs::create_dir_all(block.join("in the way")).expect("dir");
+        assert!(ws.migrate_to_segment_keys().is_err());
+        assert!(keys(&ws), "kept");
+        fs::remove_dir_all(&block).expect("free");
+        ws.rotate().expect("rotate");
+        ws.append(&at_seq(ws.next_seq)).expect("append");
+        ws.sync().expect("sync");
+        let next = ws.next_seq;
+        drop(ws);
+        let (ws, _) = open_workspace(&dir).expect("opens");
+        assert_eq!(ws.next_seq, next);
+    }
+
+    /// Puts `rel` out of reach while `f` runs: it is there, but a read fails.
+    fn unreadable<R>(dir: &Path, rel: &str, f: impl FnOnce() -> R) -> R {
+        let (file, aside) = (dir.join(rel), dir.join("aside"));
+        fs::rename(&file, &aside).expect("aside");
+        fs::create_dir(&file).expect("in its place");
+        let out = f();
+        fs::remove_dir(&file).expect("free");
+        fs::rename(&aside, &file).expect("back");
+        out
+    }
+
+    /// A failed write followed by a failed read never starts the state file
+    /// afresh.
+    #[cfg(unix)]
+    #[test]
+    fn a_state_file_that_cannot_be_read_is_not_written_over() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        assert!(handle.append(at_seq(2)));
+        handle.merge_mls_async(b"two".to_vec(), Some(window_to(2)));
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).1, "two");
+        seam.state_fails.store(1, Ordering::SeqCst);
+        handle.save_wallet_announced("4a".to_string());
+        assert!(handle.flush_blocking());
+        // no read, but a rename over it goes through
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("transport.state");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+        handle.save_wallet_announced("4c".to_string());
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).1, "two");
+        assert_eq!(peek_transport_state(&dir).expect("a state").wallet_announced, "4c");
+    }
+
+    /// After a write that is in place the handle knows what the file holds.
+    #[test]
+    fn a_state_in_place_is_the_state_in_use() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (ws, _) = open_workspace(&make_ws(tmp.path(), 0)).expect("open");
+        let state = |mls: &[u8]| TransportState { mls: Some(mls.to_vec()), ..TransportState::default() };
+        ws.write_transport_state(&state(b"one")).expect("write");
+        ws.seam.folder_fails.store(1, Ordering::SeqCst);
+        assert!(matches!(ws.write_transport_state(&state(b"two")), Err(StorageError::InPlace(_))));
+        let read = unreadable(ws.dir(), "transport.state", || ws.read_transport_state());
+        assert_eq!(read.mls.as_deref(), Some(b"two".as_slice()));
+        ws.seam.state_fails.store(1, Ordering::SeqCst);
+        assert!(ws.write_transport_state(&state(b"three")).is_err());
+        let read = unreadable(ws.dir(), "transport.state", || ws.read_transport_state());
+        assert_eq!(read, peek_transport_state(ws.dir()).expect("a state"));
+    }
+
+    /// What cannot be read now is no reason to open without it.
+    #[test]
+    fn a_workspace_does_not_open_on_defaults_for_a_file_it_cannot_read() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = make_ws(tmp.path(), 0);
+        let (mut ws, _) = open_workspace(&dir).expect("open");
+        ws.write_transport_state(&TransportState { mls: Some(b"one".to_vec()), ..TransportState::default() }).expect("write");
+        ws.set_prefs(WorkspacePrefs { lock_unknown: true, ..WorkspacePrefs::default() }).expect("prefs");
+        drop(ws);
+        for rel in ["transport.state", "prefs.toml"] {
+            let refused = unreadable(&dir, rel, || open_workspace(&dir).err());
+            assert!(matches!(refused, Some(StorageError::Io(_))), "{rel}: {refused:?}");
+        }
+        let (ws, _) = open_workspace(&dir).expect("opens again");
+        assert_eq!(ws.read_transport_state().mls.as_deref(), Some(b"one".as_slice()));
+        assert!(ws.prefs.lock_unknown);
+    }
+
+    /// All of an entry counts, from the moment it is taken to its sync.
+    #[test]
+    fn the_backlog_counts_an_entry_whole_and_until_its_sync() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (mut ws, _) = open_workspace(&make_ws(tmp.path(), 0)).expect("open");
+        let (mut log, state, failed) = (log_tail::LogTail::default(), log_tail::LogState::default(), AtomicBool::new(false));
+        let text = "x".repeat(64 * 1024);
+        for _ in 0..300 {
+            let body = WorkspaceEvent::Chat(molt_core::ChatMessage::text(molt_core::MessageId([1; 16]), "a", text.clone(), 9));
+            let env = EventEnvelope { body, ..at_seq(ws.next_seq) };
+            assert!(log.push(&mut ws, &state, log_tail::Entry::Event(Box::new(env))));
+        }
+        assert!(state.full.load(Ordering::SeqCst), "written, not synced");
+        assert!(log.settle(&mut ws, &state, &failed));
+        assert!(!state.full.load(Ordering::SeqCst));
+        ws.seam.disk_full.store(true, Ordering::SeqCst);
+        let mut w = window_to(1);
+        if let Some(w) = w.get_mut("b") {
+            w.links = (0..2_000_000).map(|n| (n, n)).collect();
+        }
+        let commit = log_tail::Commit { env: at_seq(ws.next_seq), mls: Vec::new(), accepted: Some(w), welcomes: None };
+        assert!(!log.push(&mut ws, &state, log_tail::Entry::Commit(Box::new(commit))));
+        assert!(state.full.load(Ordering::SeqCst), "the windows count");
+    }
+
+    /// The final ratchet waits until the close is decided.
+    #[test]
+    fn the_last_ratchet_waits_for_the_close() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        seam.disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        handle.merge_mls_async(b"old".to_vec(), Some(window_to(1)));
+        assert!(!handle.persist_close_crypto_blocking(b"new".to_vec(), Some(window_to(2)), None, BTreeMap::from([(1, 5)])));
+        seam.disk_full.store(false, Ordering::SeqCst);
+        handle.close(None);
+        let ts = peek_transport_state(&dir).unwrap_or_default();
+        assert_eq!(ts.mls.as_deref(), Some(&b"new"[..]));
+        assert_eq!(ts.accepted.get("b").map(|w| w.high), Some(2));
+        assert_eq!(ts.own_marks, BTreeMap::from([(1, 5)]));
+    }
+
+    /// An append out of order is our fault, not the disk's: it is refused,
+    /// what came before it is stored, and nothing passes the gap.
+    #[test]
+    fn an_append_out_of_order_stops_the_log_and_what_builds_on_it() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.__seam().disk_full.store(true, Ordering::SeqCst);
+        handle.append(at_seq(2));
+        handle.append(at_seq(4));
+        handle.append(at_seq(5));
+        handle.__seam().disk_full.store(false, Ordering::SeqCst);
+        handle.save_accepted(window_to(5));
+        assert!(!handle.flush_blocking());
+        assert!(handle.failed() && handle.log_full(), "no more of the peers' frames");
+        assert_eq!(on_disk(&dir, &handle), (vec![1, 2], String::new(), None));
+        handle.close(None);
+        let (ws, _) = open_workspace(&dir).expect("opens");
+        assert_eq!(ws.next_seq, 3);
+    }
+
+    /// An own commit whose ratchet the disk refused is not in the log: the
+    /// outbox would send it before its epoch is stored.
+    #[test]
+    fn a_commit_without_its_ratchet_is_not_in_the_log() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        // no file can be renamed over a directory
+        let state = dir.join("transport.state");
+        fs::create_dir(&state).expect("in the way");
+        assert!(!handle.append_with_mls_blocking(at_seq(2), b"two".to_vec(), None));
+        assert_eq!(on_disk(&dir, &handle).0, [1]);
+        fs::remove_dir(&state).expect("out of the way");
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle), (vec![1, 2], "two".to_string(), None));
     }
 
     /// A log read that fails is an error, never an empty read, and it
@@ -7169,7 +8001,7 @@ mod tests {
         };
         let mut env = founded(9);
         env.seq = 2;
-        assert!(handle.append_rekey_blocking(env, b"epoch-2".to_vec(), vec![owed.clone()]), "durable");
+        assert!(handle.append_rekey_blocking(env, b"epoch-2".to_vec(), None, vec![owed.clone()]), "durable");
         let ts = peek_transport_state(&dir).unwrap_or_default();
         assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]));
         assert_eq!(ts.rekey_welcomes, vec![owed.clone()], "in the same step");
@@ -7694,7 +8526,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log_unreadable: Arc::default(), wakes_unwritten: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default(), blobs: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log: Arc::default(), log_unreadable: Arc::default(), wakes_unwritten: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default(), blobs: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 
@@ -8833,7 +9665,7 @@ mod tests {
         assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(3, 256), (4, 256)])));
         handle.save_transport_state(TransportState::default());
         assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(1, 9), (2, 9), (5, 9)])));
-        assert!(handle.persist_close_crypto_blocking(b"mls".to_vec(), None, BTreeMap::from([(4, 7)])));
+        assert!(handle.persist_close_crypto_blocking(b"mls".to_vec(), None, None, BTreeMap::from([(4, 7)])));
         assert!(!handle.reserve_own_generations_blocking(BTreeMap::from([(4, 256)])), "sealed");
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");

@@ -394,6 +394,7 @@ fn an_old_device_marks_nothing_after_its_restore() {
     let (base, restored, mut st) = dora_with_a_task(old_device());
     let (mut stored, _tmp, _dir) = crate::tests::support::stored_chain_signer(&base, "dora", &["petra", "walter", "dora"]);
     st.active = stored.active.take();
+    st.next_seq = stored.next_seq;
     for m in ["petra", "walter"] {
         let caps = vec![molt_core::board_marks::TASK_MARKS_CAP.to_string()];
         st.cmd_net_mirror_decl(&m.to_string(), true, 0, 1_700_000_000, caps, 0, "").expect("declared");
