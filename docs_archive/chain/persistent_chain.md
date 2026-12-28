@@ -153,15 +153,22 @@ From the activation height H the two layouts change together:
   A signature further ahead waits only during catch-up, up to the highest
   reported head plus one. The signer's own copy takes priority over a relay.
   Both queues together hold 256 signatures, at most 64 per wire sender.
-  A frame that needs a full slot stays unacknowledged for a retry.
+  At capacity a surplus relay is accepted and dropped. A direct vote stays
+  owed unless the sender has frames held above the delivery window.
+  A vote above the target may wait on an applied card in case a tip swap
+  reopens it. It adds no stance while the card is closed.
 - A restart rechecks waiting votes after chain adoption. Votes now due
   leave room for later signatures and the first delivery tick can try
-  to seal. Restored catch-up votes beyond head+2 can wait seven days
+  to seal. The limits apply after replay, newest admissions first, since
+  catch-up can drop older votes without recording their removal.
+  Restored catch-up votes beyond head+2 can wait seven days
   for missing peer reports. There is no general age limit on either queue.
 - Stances on missing cards have a separate allowance of 64 card ids per
   voter and 1024 ids overall. Under pressure an entry older than seven
   days by local receipt gives up its place. Relayed current-height
   signatures in `pending_sigs` carry no stance or per-sender charge.
+  Before the card arrives a later relay can replace an unverified relay.
+  Direct votes retain priority, as do votes of unknown origin in old snapshots.
 - Which signers a block records is first arrival ("the first stays"):
   `applied_sigs`, `approved_by_me`, `last_signed`/`stale_signers` and the
   recover progress are per-seat display values, never consensus.

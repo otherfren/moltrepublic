@@ -1742,9 +1742,12 @@ called by the approval arm `net/ingest.rs:519` and `register_decline`
 The mark also holds while the card is not known here (v0.2.3): a decline
 waits in the park and an approval in `early_approvals`, one stance per
 member and card, the newer replacing the older, and both move onto the
-card when it lands. At most 64 waiting declines and 64 waiting approvals
-per member, inside the id window; past that an approval is taken without a
-mark, a decline stays unacked. A refused vote that replaced no decline
+card when it lands. Waiting approvals and declines share 64 card ids
+per member and 1024 overall. At capacity a direct stance stays unacked
+unless later frames of that sender are held above the window. Then a
+retry can pass even without room, so the blocks that free space can land.
+A surplus relayed signature is accepted and dropped. Open cards are
+served again. A refused vote that replaced no decline
 takes no mark. The snapshot keeps them (`parked_stances`, additive), the
 own log each mark taken. A signature relayed by another seat is no stance
 of its signer, is logged once, and is not served again by a signer that

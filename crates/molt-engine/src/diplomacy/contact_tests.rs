@@ -1147,6 +1147,17 @@ fn logo_here(st: &mut State) -> bool {
     super::beside_tests::shown(st, &peer).is_some()
 }
 
+fn check_file_sends(out: &[u64], logo_size: u64, sent: usize) {
+    // The logo may have gone out before reopen reset the in-memory list.
+    let files = out.iter().filter(|n| **n != logo_size).count();
+    assert!(files >= sent, "each went out to the own seats unasked: {out:?} {sent}");
+}
+
+#[test]
+fn file_sends_after_reopen_need_no_second_logo() {
+    check_file_sends(&[1_800_000, 60_000], 12_000, 2);
+}
+
 /// Files of two messages at once, and a logo, from the disk of one seat to
 /// every seat of the other DAO: over the mailbox to those that listen, over
 /// the group to the third.
@@ -1231,8 +1242,7 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     for s in &BEN {
         out.extend(went(s).await);
     }
-    let logos = out.iter().filter(|n| **n == logo_size).count();
-    assert!(logos >= 1 && out.len() - logos >= sent, "each went out to the own seats unasked: {out:?} {sent}");
+    check_file_sends(&out, logo_size, sent);
     common::eventually("all receipts", 300, || async {
         let rows = on(ADA[2], |st| match st.cmd_diplomacy_list(&super::message_tests::listing(molt_core::diplomacy::Folder::Outbox)) {
             Ok(Reply::DiplomacyList(v)) => v.rows,

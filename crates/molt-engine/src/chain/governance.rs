@@ -161,6 +161,8 @@ pub(crate) struct PendingApproval {
     pub prev: String,
     /// One signature per distinct member (latest wins).
     pub sigs: Vec<RosterAttestation>,
+    /// Only relayed signatures may be replaced by another uncheckable relay.
+    pub relayed_by: std::collections::BTreeMap<String, String>,
     /// Members whose CURRENT signature verified against the live target's
     /// approval bytes (L2): the DISPLAY reads only these — a raw collected
     /// sig could paint a forged stance onto a named seat. `try_commit`
@@ -745,7 +747,8 @@ impl State {
     pub(crate) fn clear_waiting_votes(&mut self, id: u64) {
         self.chain.parked_approvals.retain(|(card, _), _| *card != id);
         self.chain.future_approvals.retain(|(card, _), _| *card != id);
-        self.chain.waiting_from_disk.retain(|s| s.vote.id != id);
+        let applied = self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Applied);
+        self.chain.waiting_from_disk.retain(|(s, after_apply)| s.vote.id != id || (applied && *after_apply));
     }
 
     /// D6: keep the collected voter set as record-side DISPLAY data before
@@ -847,6 +850,10 @@ impl State {
         sig: &str,
         verified: bool,
     ) {
+        self.collect_sig_via(member, id, height, member, sig, verified);
+    }
+
+    pub(crate) fn collect_sig_via(&mut self, via: &str, id: u64, height: u64, member: &str, sig: &str, verified: bool) {
         if self
             .proposals
             .get(&id)
@@ -885,6 +892,7 @@ impl State {
             entry.height = height;
             entry.prev = head_hash;
             entry.sigs.clear();
+            entry.relayed_by.clear();
             entry.verified.clear();
         } else if height < entry.height {
             return;
@@ -893,6 +901,11 @@ impl State {
         }
         if !verified && entry.verified.contains(member) {
             return;
+        }
+        if via == member {
+            entry.relayed_by.remove(member);
+        } else {
+            entry.relayed_by.insert(member.to_string(), via.to_string());
         }
         entry.sigs.retain(|a| a.member != member);
         // the REPLACED signature's verdict must not survive the replacement
@@ -1965,29 +1978,8 @@ impl State {
         let p = self.waiting_signature(id.0, by, &env.by, *height)?;
         Some(molt_storage::LocalVote::Waiting {
             sig: p.sig.clone(), since: since.unwrap_or(p.since), reported_head: p.reported_head,
+            after_apply: self.waits_on_applied(id.0, *height),
         })
-    }
-
-    /// The snapshot itself fits one park. In the tail, votes now due
-    /// already freed their places live and must not charge the next height.
-    pub(crate) fn replay_waiting_vote(&mut self, saved: molt_core::WaitingVote, target: u64) {
-        let waiting = &mut self.chain.waiting_from_disk;
-        let due = saved.vote.height == target;
-        let same = |old: &&molt_core::WaitingVote| (old.vote.height == target) == due;
-        let slot = waiting.iter().position(|old| {
-            same(&old) && old.vote.id == saved.vote.id && old.vote.member == saved.vote.member
-                && old.reported_head.is_some() == saved.reported_head.is_some()
-        });
-        if !slot.is_some_and(|i| waiting[i].via == saved.via)
-            && waiting.iter().filter(same).filter(|old| old.via == saved.via).count() >= PARKED_PER_SENDER_MAX
-        {
-            return;
-        }
-        if let Some(i) = slot {
-            waiting[i] = saved;
-        } else if waiting.iter().filter(same).count() < PARKED_APPROVALS_MAX {
-            waiting.push(saved);
-        }
     }
 
     pub(crate) fn waiting_votes(&self) -> Vec<molt_core::WaitingVote> {
@@ -2007,18 +1999,27 @@ impl State {
     pub(crate) fn restore_waiting_votes(&mut self) {
         let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else { return };
         let roster = self.roster();
-        for saved in std::mem::take(&mut self.chain.waiting_from_disk) {
+        // Old catch-up votes may have been dropped without a log entry. Give later admissions first claim.
+        let mut seen = std::collections::HashSet::new();
+        for (saved, _) in std::mem::take(&mut self.chain.waiting_from_disk).into_iter().rev() {
             let molt_core::DumpedVote { id, member, height, sig } = saved.vote;
-            if height < target || !self.plausible_wire_id(id) || !self.accepts_signature(id, &member)
+            if height < target || !self.plausible_wire_id(id) || !self.accepts_signature(id, &member, height)
                 || !roster.contains(&saved.via) || !roster.contains(&member)
                 || sig.len() != 128 || !sig.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 continue;
             }
+            if !seen.insert((id, member.clone(), height == target, saved.reported_head.is_some())) {
+                continue;
+            }
             if height == target {
                 let verified = self.approval_verifies(id, height, &member, &sig);
-                if verified || (self.proposal_change(id).is_none() && self.accepts_unverified(id, height, &member, &saved.via)) {
-                    self.collect_sig(id, height, &member, &sig, verified);
+                // A collected vote from the tail is newer than the wait it superseded.
+                let collected = self.chain.pending_sigs.get(&id).is_some_and(|p| {
+                    p.height == height && p.sigs.iter().any(|a| a.member == member)
+                });
+                if verified || (!collected && self.proposal_change(id).is_none()) {
+                    self.collect_sig_via(&saved.via, id, height, &member, &sig, verified);
                     if verified {
                         self.chain.seal_held.insert(id);
                     }
@@ -2032,16 +2033,22 @@ impl State {
         }
     }
 
-    fn accepts_signature(&self, id: u64, by: &str) -> bool {
+    pub(crate) fn waits_on_applied(&self, id: u64, height: u64) -> bool {
+        self.chain.head.as_ref().is_some_and(|h| height > h.height + 1)
+            && self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Applied)
+    }
+
+    fn accepts_signature(&self, id: u64, by: &str, height: u64) -> bool {
         !self.retired.contains(&id) && self.proposals.get(&id).map_or(true, |p| {
-            p.state == ProposalState::Proposed && !p.decliners.iter().any(|d| d == by)
+            (p.state == ProposalState::Proposed || self.waits_on_applied(id, height))
+                && !p.decliners.iter().any(|d| d == by)
         })
     }
 
-    // An uncheckable relay may fill a hole, never overwrite a direct vote.
+    // A later relay may correct an earlier one, never replace a direct vote.
     fn accepts_unverified(&self, id: u64, height: u64, by: &str, via: &str) -> bool {
         via == by || !self.chain.pending_sigs.get(&id).is_some_and(|p| {
-            p.height == height && p.sigs.iter().any(|a| a.member == by)
+            p.height == height && !p.relayed_by.contains_key(by) && p.sigs.iter().any(|a| a.member == by)
         })
     }
 
@@ -2134,7 +2141,7 @@ impl State {
         let mut due = Vec::new();
         let behind = self.chain_behind();
         for ((id, by), p) in std::mem::take(&mut self.chain.future_approvals) {
-            if !self.accepts_signature(id, &by) {
+            if !self.accepts_signature(id, &by, p.height) {
                 continue;
             }
             // Reopening forgets peer heights. Intermediate blocks do not end that wait.
@@ -2154,7 +2161,7 @@ impl State {
         }
         let parked = std::mem::take(&mut self.chain.parked_approvals);
         for ((id, by), p) in parked {
-            if !self.accepts_signature(id, &by) {
+            if !self.accepts_signature(id, &by, p.height) {
                 continue;
             }
             if p.height == target {
@@ -2518,23 +2525,22 @@ impl State {
         }
     }
 
-    pub(crate) fn signature_would_shed(&self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
+    pub(crate) fn signature_would_shed(&self, id: u64, by: &str, height: u64, sig: &str) -> bool {
         if self.chain.parked_approvals.len() + self.chain.future_approvals.len() < PARKED_PER_SENDER_MAX
             || !self.chain.head.as_ref().is_some_and(|h| height > h.height + 1)
             || self.retired.contains(&id) || !self.plausible_wire_id(id)
             || sig.len() != 128 || !sig.bytes().all(|b| b.is_ascii_hexdigit())
-            || (via != by && !self.accepts_signature(id, by))
-            || self.proposals.get(&id).is_some_and(|p| p.state != ProposalState::Proposed)
+            || self.proposals.get(&id).is_some_and(|p| p.state != ProposalState::Proposed && !self.accepts_signature(id, by, height))
         {
             return false;
         }
-        let mut entry = self.waiting_entry(via, height, sig);
+        let mut entry = self.waiting_entry(by, height, sig);
         matches!(self.park_decision(id, by, &mut entry), ParkDecision::Full)
     }
 
     /// Collect or park a vote from the wire sender `via`. A refusal returns true.
     pub(crate) fn receive_approval_via(&mut self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
-        if sig.is_empty() || !self.accepts_signature(id, by) {
+        if sig.is_empty() || !self.accepts_signature(id, by, height) {
             return false;
         }
         // L3: an approval may OUTRUN its card (collected, displayed once it
@@ -2570,7 +2576,7 @@ impl State {
         if !verified && !self.accepts_unverified(id, height, by, via) {
             return false;
         }
-        self.collect_sig(id, height, by, sig, verified);
+        self.collect_sig_via(via, id, height, by, sig, verified);
         if verified {
             if let Some(p) = self.chain.pending_sigs.get_mut(&id) {
                 p.verified.insert(by.to_string());

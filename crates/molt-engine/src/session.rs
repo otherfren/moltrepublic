@@ -1828,19 +1828,20 @@ impl State {
         }
         self.chain.adoption_pending = !chain.is_empty();
         let tip = chain.last().map_or(0, |b| b.height);
-        self.chain.waiting_from_disk.retain(|s| s.vote.height > tip);
+        self.chain.waiting_from_disk.retain(|(s, _)| s.vote.height > tip);
         for env in tail {
             let context = local.get(&env.seq);
             self.apply_local(env, context);
-            let Some(molt_storage::LocalVote::Waiting { sig, since, reported_head }) = context else { continue };
+            let Some(molt_storage::LocalVote::Waiting { sig, since, reported_head, after_apply }) = context else { continue };
             let molt_core::WorkspaceEvent::Approved { id, by, height, .. } = &env.body else { continue };
             if *height > tip {
-                self.replay_waiting_vote(molt_core::WaitingVote {
+                // Chain adoption clears closed cards before the live limits apply.
+                self.chain.waiting_from_disk.push((molt_core::WaitingVote {
                     vote: molt_core::DumpedVote { id: id.0, member: by.clone(), height: *height, sig: sig.clone() },
                     via: env.by.clone(),
                     since: *since,
                     reported_head: *reported_head,
-                }, tip + 1);
+                }, *after_apply));
             }
         }
     }

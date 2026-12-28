@@ -445,6 +445,10 @@ impl State {
                 let _ = self.register_parked_withdrawal(id.0);
                 let _ = self.register_parked_declines(id.0);
             }
+            // A wait on an applied card carries no stance or lock intent.
+            WorkspaceEvent::Approved { id, height, .. } if env.by != self.member()
+                && (matches!(local, Some(LocalVote::Waiting { after_apply: true, .. }))
+                    || self.waits_on_applied(id.0, *height)) => {}
             WorkspaceEvent::Approved { id, by, height, sig } => {
                 // the OWN decision register is ephemeral: an own Approved in
                 // the own log means this node signed, so a restart rebuilds
@@ -475,7 +479,7 @@ impl State {
                     self.note_replay_held(id.0, *height);
                 }
                 if !sig.is_empty() {
-                    self.collect_sig(id.0, *height, by, sig, mine);
+                    self.collect_sig_via(&env.by, id.0, *height, by, sig, mine);
                     // `collect_sig` only CLEARS the old verdict — the
                     // verified mark is the caller's, as in every signing path
                     if mine {
@@ -805,6 +809,10 @@ impl State {
                     })
                 })
                 .collect(),
+            vote_relays: self.chain.pending_sigs.iter()
+                .filter(|(_, p)| !p.relayed_by.is_empty())
+                .map(|(id, p)| (*id, p.relayed_by.clone()))
+                .collect(),
             own_approvals: self.chain.own_approvals.keys().copied().collect(),
             own_approval_digests: self.chain.own_approvals.iter().filter_map(|(id, d)| Some((*id, d.clone()?))).collect(),
             held_memberships: self.chain.proposal_changes.iter()
@@ -1051,9 +1059,7 @@ impl State {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
         self.restore_parked_stances(dump.parked_stances);
-        for saved in dump.waiting_votes {
-            self.replay_waiting_vote(saved, 0);
-        }
+        self.chain.waiting_from_disk = dump.waiting_votes.into_iter().map(|v| (v, false)).collect();
         for (id, seat, consent) in &dump.restore_cards {
             self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));
         }
@@ -1076,7 +1082,8 @@ impl State {
             if mine && self.chain.adoption_pending {
                 self.note_replay_held(v.id, v.height);
             }
-            self.collect_sig(v.id, v.height, &v.member, &v.sig, mine);
+            let via = dump.vote_relays.get(&v.id).and_then(|m| m.get(&v.member)).unwrap_or(&v.member);
+            self.collect_sig_via(via, v.id, v.height, &v.member, &v.sig, mine);
             // an unproven one waits for `reverify_all_pending`
             if mine && self.approves(v.id) {
                 if let Some(p) = self.chain.pending_sigs.get_mut(&v.id) {

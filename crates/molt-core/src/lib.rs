@@ -4133,6 +4133,9 @@ pub struct EngineStateDump {
     /// report v0.0.11, own votes lost at a restart). Additive; empty skips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub votes: Vec<DumpedVote>,
+    /// Sender of a relayed signature by proposal and signer. Older snapshots keep direct priority.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vote_relays: BTreeMap<u64, BTreeMap<MemberId, MemberId>>,
     /// The proposals THIS seat approved (the own decision register the
     /// re-base re-signs from) - rebuilt by the replay from own-authored
     /// `Approved` frames, so a snapshot must carry it for the same reason.

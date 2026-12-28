@@ -1418,6 +1418,9 @@ pub enum LocalVote {
         /// The peer height used for catch-up admission, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reported_head: Option<u64>,
+        /// The local seal predates this wait, so replay must not clear it again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        after_apply: bool,
     },
     /// A wiki card already conflicted when registered, before waiting votes drained.
     WikiConflict,

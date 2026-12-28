@@ -1761,9 +1761,10 @@ impl State {
         let key = (id, by.to_string());
         self.chain.parked_approvals.remove(&key);
         self.chain.future_approvals.remove(&key);
-        self.chain.waiting_from_disk.retain(|s| s.vote.id != id || s.vote.member != by);
+        self.chain.waiting_from_disk.retain(|(s, _)| s.vote.id != id || s.vote.member != by);
         if let Some(p) = self.chain.pending_sigs.get_mut(&id) {
             p.sigs.retain(|s| s.member != by);
+            p.relayed_by.remove(by);
             p.verified.remove(by);
         }
     }

@@ -117,17 +117,17 @@ impl State {
             tracing::debug!(%from, seq = envelope.seq, "log=full");
             return Ok(Reply::Ack);
         }
-        // A relayed signature consumes the relayer's slot too.
-        if let WorkspaceEvent::Approved { id, by, height, sig } = &envelope.body {
-            if self.signature_would_shed(&from, id.0, by, *height, sig) {
-                return Ok(Reply::Ack);
-            }
-        }
-        // A direct stance needs room before acceptance so a resend can still deliver it.
+        // A relay can serve the vote again. Even a direct retry must let catch-up through.
         if let WorkspaceEvent::Declined { id, by, .. } | WorkspaceEvent::Approved { id, by, .. } = &envelope.body {
-            if by == &from && self.decline_would_shed(id.0, by) {
-                tracing::warn!(%from, id = id.0, "stance park full - leaving the frame unacked for the resend");
-                return Ok(Reply::Ack);
+            if by == &from && !self.held_above_cap(&from) {
+                if self.decline_would_shed(id.0, by) {
+                    return Ok(Reply::Ack);
+                }
+                if let WorkspaceEvent::Approved { height, sig, .. } = &envelope.body {
+                    if self.signature_would_shed(id.0, by, *height, sig) {
+                        return Ok(Reply::Ack);
+                    }
+                }
             }
         }
         // delivery guarantee G2/G3 (delivery_guarantee.md §4.2): THE accept
@@ -560,7 +560,9 @@ impl State {
             WorkspaceEvent::Approved { id, by, height, sig } if self.is_chain_governed() => {
                 let mark = (envelope.ts, envelope.seq);
                 let (before, declined) = (self.stance_mark(id.0, &by), by == from && self.stands_declined(id.0, &by));
-                if by == from && !self.newer_approval(id.0, &by, envelope.ts, envelope.seq) {
+                // Only the signature waits for a possible tip swap. The closed card takes no stance.
+                let direct = by == from && !self.waits_on_applied(id.0, height);
+                if direct && !self.newer_approval(id.0, &by, envelope.ts, envelope.seq) {
                     tracing::debug!(%from, id = id.0, "dropping an older approval than the stance applied");
                     return Ok(Reply::Ack);
                 }
@@ -568,7 +570,7 @@ impl State {
                 // standing decline (newest stance wins). Gated on by ==
                 // from — receive_approval never verifies the signature, so
                 // an ungated clear would be a forged veto-cancel.
-                if by == from {
+                if direct {
                     if let Some(p) = self.proposals.get_mut(&id.0) {
                         if p.state == molt_core::ProposalState::Proposed {
                             p.decliners.retain(|d| d != &by);
@@ -577,7 +579,7 @@ impl State {
                 }
                 // B7: the voter's own frame is its standing intent - the
                 // only voice an unsigned approval (a locked height) carries
-                let intent = by == from
+                let intent = direct
                     && self.lock_cap_on()
                     && self.plausible_wire_id(id.0)
                     && !self.retired.contains(&id.0);
@@ -594,7 +596,7 @@ impl State {
                 let passed_on_again = by != from && (collected(self) || waiting(self));
                 // A6: only the voter itself is told; a relayed vote is
                 // not its sender's to answer for
-                if self.receive_approval_via(&from, id.0, &by, height, &sig) && by == from {
+                if self.receive_approval_via(&from, id.0, &by, height, &sig) && direct {
                     if !declined {
                         self.restore_approval_mark(id.0, &by, before);
                     }
