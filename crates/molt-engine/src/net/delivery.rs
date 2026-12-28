@@ -124,8 +124,13 @@ pub(crate) struct Gap {
 struct RefWait {
     prev: u64,
     since: u64,
-    // Only the live park can report a drain. Reopen needs a resend or timeout.
-    remaining: usize,
+}
+
+#[derive(Debug)]
+struct HeldFrame {
+    env: EventEnvelope,
+    size: usize,
+    arrived_at: u64,
 }
 
 /// The sender's complete list of its own seqs in `(frontier, through]`.
@@ -153,7 +158,7 @@ pub(crate) struct SenderHold {
     /// Listed seqs the order bound released: they hold nothing behind them
     /// but are still owed and asked by name.
     released: std::collections::BTreeMap<u64, Gap>,
-    held: std::collections::BTreeMap<u64, (EventEnvelope, usize)>,
+    held: std::collections::BTreeMap<u64, HeldFrame>,
     bytes: usize,
     settled: std::collections::BTreeSet<u64>,
     /// Delivered but left unaccepted (a decline or a pending chat reference).
@@ -273,7 +278,7 @@ impl SenderHold {
         }
         for &(seq, prev, since) in &w.pending_refs {
             if seq > hold.frontier && !here(w, seq) {
-                hold.pending_refs.insert(seq, RefWait { prev, since: since.min(now), remaining: 0 });
+                hold.pending_refs.insert(seq, RefWait { prev, since: since.min(now) });
                 hold.refused.insert(seq);
             }
         }
@@ -896,8 +901,8 @@ impl State {
             return;
         }
         let count = held.len();
-        for (_, (env, _)) in held {
-            let _ = self.deliver_gated(member.to_string(), env);
+        for frame in held.into_values() {
+            let _ = self.deliver_with_range(member.to_string(), frame.env, None, frame.arrived_at);
         }
         tracing::info!(%member, count, "inbound_hold_flushed");
     }
@@ -978,35 +983,26 @@ impl State {
         }
     }
 
-    pub(super) fn wait_for_refs(&mut self, from: &MemberId, env: &EventEnvelope, remaining: usize) -> bool {
+    pub(super) fn wait_for_ref(&mut self, from: &MemberId, env: &EventEnvelope, arrived_at: u64) -> bool {
         let now = self.presence_now();
+        // Time behind a gap or the window cap already counts toward the wait.
+        if now.saturating_sub(arrived_at) >= GAP_FALLBACK_SECS {
+            return false;
+        }
         self.note_outstanding(from, env.seq);
         self.open_hold(from, now);
         let Some(h) = self.delivery.inbound.get_mut(from) else { return false };
         if env.seq <= h.frontier || (h.pending_refs.len() >= SETTLED_MAX && !h.pending_refs.contains_key(&env.seq)) {
             return false;
         }
-        h.pending_refs.entry(env.seq)
-            .and_modify(|r| r.remaining = remaining)
-            .or_insert(RefWait { prev: env.prev_seq, since: now, remaining });
+        h.pending_refs.entry(env.seq).or_insert(RefWait { prev: env.prev_seq, since: arrived_at });
         h.released.remove(&env.seq);
         h.refused.insert(env.seq);
         self.delivery.accepted_dirty = true;
         true
     }
 
-    pub(super) fn ref_target_landed(&mut self, from: &MemberId, seq: u64) {
-        let Some(wait) = self.delivery.inbound.get_mut(from).and_then(|h| h.pending_refs.get_mut(&seq)) else { return };
-        if wait.remaining == 0 {
-            return;
-        }
-        wait.remaining -= 1;
-        if wait.remaining == 0 {
-            self.finish_ref(from, seq);
-        }
-    }
-
-    fn finish_ref(&mut self, from: &MemberId, seq: u64) {
+    pub(super) fn finish_ref(&mut self, from: &MemberId, seq: u64) {
         let Some(h) = self.delivery.inbound.get_mut(from) else { return };
         let Some(wait) = h.pending_refs.remove(&seq) else { return };
         h.refused.remove(&seq);
@@ -1359,9 +1355,9 @@ impl State {
         }
         let seq = envelope.seq;
         let reply = if early.is_some() {
-            self.deliver_with_range(from.clone(), envelope, early)
+            self.deliver_with_range(from.clone(), envelope, early, now)
         } else {
-            self.deliver_tracked(&from, envelope)
+            self.deliver_tracked(&from, envelope, now)
         };
         if told {
             let accepted = self.delivery.accepted.get(&from).is_some_and(|w| here(w, seq));
@@ -1395,14 +1391,14 @@ impl State {
         if let Some(hold) = self.delivery.inbound.get_mut(from) {
             hold.since.get_or_insert(now);
             hold.bytes += size;
-            hold.held.insert(env.seq, (env, size));
+            hold.held.insert(env.seq, HeldFrame { env, size, arrived_at: now });
         }
         self.delivery.ack_due.entry(from.clone()).or_insert(now + ACK_DEBOUNCE_SECS);
         let max = self.delivery.hold_bytes_cap.unwrap_or(HOLD_BYTES_MAX);
         while self.delivery.inbound.values().map(|h| h.bytes).sum::<usize>() > max {
             let Some((member, hold)) = self.delivery.inbound.iter_mut().max_by_key(|(_, h)| h.bytes) else { break };
-            let Some((seq, (_, size))) = hold.held.pop_last() else { break };
-            hold.bytes = hold.bytes.saturating_sub(size);
+            let Some((seq, frame)) = hold.held.pop_last() else { break };
+            hold.bytes = hold.bytes.saturating_sub(frame.size);
             // owed again: what it held back keeps waiting for it
             hold.note_missing(seq, now);
             if hold.shed == 0 {
@@ -1412,15 +1408,14 @@ impl State {
         }
     }
 
-    /// [`Self::deliver_gated`], then chain the seq onto the frontier; one
-    /// left unaccepted (the D7 decline park) stays missing and refused.
-    fn deliver_tracked(&mut self, from: &MemberId, env: EventEnvelope) -> Result<Reply, MoltError> {
+    /// Link accepted frames. Only a refused decline keeps the order wait.
+    fn deliver_tracked(&mut self, from: &MemberId, env: EventEnvelope, arrived_at: u64) -> Result<Reply, MoltError> {
         let (seq, prev) = (env.seq, env.prev_seq);
         // D-F3: an unowed frame shares its prev with the next owed envelope;
         // linking it would take that envelope's link and stall the frontier
         let unowed = molt_core::unowed_on_the_wire(&env.body);
         let high_before = self.delivery.accepted.get(from).map_or(0, |w| w.high);
-        let reply = self.deliver_gated(from.clone(), env);
+        let reply = self.deliver_with_range(from.clone(), env, None, arrived_at);
         let high = self.delivery.accepted.get(from).map_or(0, |w| w.high);
         let accepted = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(seq));
         let now = self.presence_now();
@@ -1490,18 +1485,18 @@ impl State {
                 None => hold
                     .held
                     .range(..=cap)
-                    .find(|(_, (e, _))| e.prev_seq == 0 || !order_sensitive(&e.body))
+                    .find(|(_, f)| f.env.prev_seq == 0 || !order_sensitive(&f.env.body))
                     .map(|(s, _)| *s),
             };
             let next = next.or_else(|| {
-                let (&seq, (env, _)) = hold.held.first_key_value()?;
-                let prev = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(env.prev_seq));
-                (!legacy && hold.linked(env, prev) && (seq < first_missing || !order_sensitive(&env.body))).then_some(seq)
+                let (&seq, frame) = hold.held.first_key_value()?;
+                let prev = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(frame.env.prev_seq));
+                (!legacy && hold.linked(&frame.env, prev) && (seq < first_missing || !order_sensitive(&frame.env.body))).then_some(seq)
             });
             let Some(seq) = next else { break };
-            let Some((env, size)) = hold.held.remove(&seq) else { break };
-            hold.bytes = hold.bytes.saturating_sub(size);
-            let _ = self.deliver_tracked(from, env);
+            let Some(frame) = hold.held.remove(&seq) else { break };
+            hold.bytes = hold.bytes.saturating_sub(frame.size);
+            let _ = self.deliver_tracked(from, frame.env, frame.arrived_at);
         }
         let now = self.presence_now();
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
@@ -2721,7 +2716,7 @@ mod tests {
             prev_seq: 4,
         };
         let mut h = SenderHold { frontier: u64::MAX, since: Some(T), owed_since: Some(T), ..SenderHold::default() };
-        h.held.insert(5, (env, 1));
+        h.held.insert(5, HeldFrame { env, size: 1, arrived_at: T });
         st.delivery.inbound.insert("bob".to_string(), h);
         assert_eq!(st.inbound_held_view()[0].missing_seq, u64::MAX);
         st.inbound_gap_tick(T + HOLD_WARN_AFTER_SECS);

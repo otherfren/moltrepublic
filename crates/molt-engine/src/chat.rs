@@ -172,7 +172,7 @@ impl State {
         Ok(id)
     }
 
-    /// Record and announce a fully built chat message of this seat.
+    /// Record and announce a local or admitted wire message.
     pub(crate) fn post_chat_message(&mut self, from: MemberId, msg: ChatMessage) {
         let (id, body, channel) = (msg.id, msg.body.clone(), msg.channel.clone());
         let env = self.make_env(from.clone(), WorkspaceEvent::Chat(msg));
@@ -183,6 +183,7 @@ impl State {
             body,
             channel,
         });
+        self.drain_chat_refs(id);
     }
 
     // ---- B2: the seat's own read cursors (buzz_followups.md) ------------
@@ -1268,7 +1269,6 @@ pub(crate) enum PendingRef {
     Read {
         /// The reading member (the link identity).
         by: MemberId,
-        seq: u64,
     },
 }
 
@@ -1333,7 +1333,8 @@ impl ParkedRefs {
         for r in self.refs.values_mut().flatten() {
             let (by, seq) = match r {
                 PendingRef::React { by, seq, .. } | PendingRef::Delete { by, seq }
-                | PendingRef::FileRemove { by, seq } | PendingRef::Read { by, seq } => (by, seq),
+                | PendingRef::FileRemove { by, seq } => (by, seq),
+                PendingRef::Read { .. } => continue,
             };
             if by == member {
                 *seq = 0;
@@ -1451,10 +1452,10 @@ impl State {
     /// message (the P6 drain path; the live arm batches and parks inline).
     /// Skips a tombstoned target or `from`'s own message so the read/delete
     /// pair commutes — the same guard as the apply arm.
-    pub(crate) fn wire_read(&mut self, id: MessageId, from: MemberId, seq: u64) {
+    pub(crate) fn wire_read(&mut self, id: MessageId, from: MemberId) {
         let Ok((_, msg)) = self.chat_by_id(&id) else {
             tracing::debug!(%from, %id, "a wire read receipt arrived before its message - parked (P6)");
-            self.parked.park(id, PendingRef::Read { by: from, seq });
+            self.parked.park(id, PendingRef::Read { by: from });
             return;
         };
         if msg.deleted_by.is_some() || msg.from == from || msg.read_by.contains(&from) {

@@ -2636,13 +2636,19 @@ deduplicate it. See [the chat bus](../chat/chat_bus.md) for read order.
 4. A device with its original founding key starts an unheard sender at
    the shared genesis position. A replacement enters mid-stream. Explicit
    operator skips and the reset rules of §11 still apply.
-5. An unknown target leaves a reference unaccepted for at most 60 seconds
-   from its first refusal. The local window saves the position, predecessor
-   and start time. A resend can refill the park after eviction or a kill.
-   Draining the last target, including in a mixed receipt batch, accepts
-   and links the position immediately. The timeout does the same and
-   leaves the operation parked. A first reference after an operator skip
-   sets the baseline just below its position.
+5. Once admitted in order (§32), a read receipt is accepted immediately.
+   Known targets are processed in the same batch. Up to 16 unknown
+   targets per frame can wait in memory without delaying acceptance.
+   A reaction, deletion or file removal can wait for its target for
+   60 seconds from local arrival, including time held behind a gap or
+   the window cap. If the minute has passed when the frame is released,
+   it is accepted on release. The local window saves the position,
+   predecessor and start time of a pending wait. A resend can refill
+   the park after eviction or a kill. Draining the target accepts and
+   links the position immediately. The timeout does the same and leaves
+   the operation parked. A decision line drains its references whether
+   posted here or received from a peer. A first pending reference after
+   an operator skip sets the baseline just below its position.
    Peer reactions use the local copy's `prev_seq` for the sender sequence.
    Snapshots keep the last reaction positions, including removals, until
    the chat is pruned. The reset window records the first local log

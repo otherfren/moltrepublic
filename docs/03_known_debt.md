@@ -394,10 +394,15 @@ the operator can still give up explicitly.
 
 ## A parked chat reference can still be lost (2026-12-28)
 
-The receiver waits up to 60 seconds for an unknown target. The timer
-survives a restart, the operation lives only in the bounded park. A
-resend can replace an evicted or lost operation until acceptance. After
-the timeout a late target gets only what the park still holds.
+The receiver accepts read receipts even when their targets are missing.
+Receipts beyond the parking limit or lost on eviction or restart are
+intentionally expendable.
+
+Reactions, deletions and file removals wait up to 60 seconds from local
+arrival, including time in the delivery hold. Once parked, the timer
+survives a restart. The operation lives only in the bounded park. A
+resend can replace it until acceptance. After the timeout a late target
+gets only what the park still holds.
 
 A re-key drains the old device's held frames before resetting its window.
 References to missing messages go into the same memory-only park. The
