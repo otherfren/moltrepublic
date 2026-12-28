@@ -9,6 +9,7 @@ import { AppButton, AppField, AppArea, AppCheck, AppDropdown, ConfirmModal, KeyS
 import { FileList, AttachList } from "files.slint";
 import { PagerRow, HiddenNote, ProposalCard } from "parts.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
+import { EmojiIcon } from "icons.slint";
 import { Tone, Kept, EmptyView, Labeled } from "communication.slint";
 
 component Cell inherits Text {
@@ -33,11 +34,10 @@ component Said inherits Text {
     preferred-width: 0px;
 }
 
-component Globe inherits Text {
-    text: "🌐";
-    font-family: "Twemoji Mozilla";
-    font-size: Theme.fs-cap;
-    vertical-alignment: center;
+component Globe inherits EmojiIcon {
+    glyph: "🌐";
+    size: Theme.fs-cap;
+    accessible-role: text;
     accessible-label: Strings.cs-outside;
 }
 

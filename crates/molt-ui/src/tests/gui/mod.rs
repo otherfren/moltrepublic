@@ -77,6 +77,8 @@ mod s3_plaintext;
 #[cfg(feature = "live-preview")]
 mod seat_table;
 mod seed_confirm;
+#[cfg(feature = "live-preview")]
+mod signs;
 mod snapshot;
 mod tab_order;
 mod toast_log;

@@ -9,8 +9,7 @@ an item leaves in the change that closes it.
 1. Messages at risk: the first frame of an unheard sender; the accept
    window and the ratchet saved apart; a reopen forgets some of the
    missing messages; failed resends of a released seq are not counted.
-2. Small and visible: signs the software renderer
-   leaves blank.
+2. Small and visible: nothing open.
 3. Useful, more work: one member's height claim can freeze every seat's
    votes; a relay a member rejoined over cannot be voted out.
 4. The rest, in no order.
@@ -44,15 +43,13 @@ neither dropping the check nor letting others speak for the member will do.
 A process with one live-preview window peaks at 1.3 GB; `gui::overlays`
 reached 4.8, `diplomacy` and `wallet` 3.7, the vault groups 2.5. Cause unknown.
 
-## Signs the software renderer leaves blank (2026-12-26)
+## Emoji within a text stay blank in the software renderer (2026-12-26)
 
-It draws no colour font, so with `[ui] renderer = "software"` (or as the
-fallback without OpenGL) these places, where a glyph is the only visible
-sign, show nothing: discuss and rescue in the table of decided votes, save
-image, adopt relay, delete a tag; the relay choice; the vote per
-member; chat reactions and the chat's send and emoji buttons; the task
-marks. Fix direction: `EmojiIcon` (`icons.slint`), as in the navigation and
-the pane titles; `AppButton.emoji` covers most of them.
+It draws no colour font (`[ui] renderer = "software"`, or the fallback
+without OpenGL). Every sign that stands alone is an image (`EmojiIcon`);
+an emoji a member writes in the chat, and one inside a line of text (the
+seats' marks of a task), still show as a gap. The text elements of Slint
+hold no images.
 
 ## Story 14 remainder - the Wallet's Stage 2
 

@@ -487,7 +487,7 @@ fn selecting_a_board_shows_its_cards() {
     let t4 = &of(&ui, "TaskCard", "t4")[0];
     assert!(t4.absolute_position().y > t2.absolute_position().y, "t4 waits for t2: a row below");
     assert_eq!(shown_text(&ui, "👤"), 0, "the human tag reads as its word");
-    assert_eq!(shown_text(&ui, "human"), 1, "t3's tag");
+    assert_eq!(of(&ui, "EmojiIcon", "human").len(), 1, "t3's tag");
 }
 
 /// No board: one sentence and the one way to make one.
@@ -1806,7 +1806,7 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     node.until("the mark shows on the card", |n| {
         n.mirror(&rt);
         assert_eq!(n.ui.get_toast_text().as_str(), "", "no refusal");
-        n.card("one").is_some_and(|c| c.marks == "▶️" && c.marks_label == "▶️ a")
+        n.card("one").is_some_and(|c| (c.working, c.done, c.problems) == (1, 0, 0) && c.marks_label == "▶️ a")
     });
 }
 

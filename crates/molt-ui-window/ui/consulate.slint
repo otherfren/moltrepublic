@@ -9,7 +9,27 @@ import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press
 import { StatusPill, ProposalCard, PagerRow, SortHeader, HiddenNote } from "parts.slint";
 import { FileList, AttachList } from "files.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
+import { EmojiIcon } from "icons.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Progress, Grip } from "communication.slint";
+
+component Way inherits Rectangle {
+    in property <bool> outgoing;
+    width: Theme.fs-cap;
+    accessible-role: text;
+    accessible-label: root.outgoing ? Strings.cs-outgoing : Strings.cs-outside;
+    if root.outgoing: Text {
+        x: 0px;
+        text: "↗";
+        font-family: "DejaVu Sans Mono";
+        color: Theme.accent;
+        font-size: Theme.fs-cap;
+    }
+    if !root.outgoing: EmojiIcon {
+        x: 0px;
+        glyph: "🌐";
+        size: Theme.fs-cap;
+    }
+}
 
 // One count that filters the list; a second click clears.
 component Tile inherits Rectangle {
@@ -122,13 +142,8 @@ component Row inherits Rectangle {
         alignment: space-between;
         HorizontalLayout {
             spacing: 8px;
-            Text {
-                text: root.r.outgoing ? "↗" : "🌐";
-                font-family: root.r.outgoing ? "DejaVu Sans Mono" : "Twemoji Mozilla";
-                color: Theme.accent;
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
-                accessible-label: root.r.outgoing ? Strings.cs-outgoing : Strings.cs-outside;
+            Way {
+                outgoing: root.r.outgoing;
             }
             Text {
                 horizontal-stretch: 1;
@@ -179,14 +194,9 @@ component Row inherits Rectangle {
         padding-left: 8px;
         padding-right: 14px;
         spacing: Cols.gap;
-        Text {
+        Way {
+            outgoing: root.r.outgoing;
             width: Cols.way;
-            text: root.r.outgoing ? "↗" : "🌐";
-            font-family: root.r.outgoing ? "DejaVu Sans Mono" : "Twemoji Mozilla";
-            color: Theme.accent;
-            font-size: Theme.fs-cap;
-            vertical-alignment: center;
-            accessible-label: root.r.outgoing ? Strings.cs-outgoing : Strings.cs-outside;
         }
         Text {
             width: Cols.received;

@@ -1237,8 +1237,10 @@ export struct BoardCard {
     glyph: string,
     status: string,
     human: bool,
-    // one glyph per seat, and the same with the seats
-    marks: string,
+    // how many seats set each mark, and the same with the seats
+    working: int,
+    done: int,
+    problems: int,
     marks-label: string,
     closed: bool,
     // a set filter excludes it

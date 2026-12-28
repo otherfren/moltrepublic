@@ -181,12 +181,10 @@ export component TagChip inherits Rectangle {
         width: parent.width - 2 * root.pad;
         height: parent.height;
         spacing: 4px;
-        if root.glyph != "": Text {
-            text: root.glyph;
-            font-family: "Twemoji Mozilla";
-            font-size: 11px * Theme.ui-scale;
+        if root.glyph != "": EmojiIcon {
+            glyph: root.glyph;
+            size: 11px * Theme.ui-scale;
             height: 100%;
-            vertical-alignment: center;
         }
         tag-label := Text {
             text: root.label;
@@ -256,15 +254,12 @@ component ToolBtn inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         clip: true;
-        Text {
-            text: root.glyph;
-            font-family: "Twemoji Mozilla";
-            font-size: 13px;
+        EmojiIcon {
+            glyph: root.glyph;
+            size: 13px;
             width: 100%;
             height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            opacity: root.enabled ? 1.0 : 0.4;
+            strength: root.enabled ? 1.0 : 0.4;
         }
     }
     // the TouchArea stays enabled either way — a disabled button still
@@ -444,11 +439,9 @@ component FileRun inherits Rectangle {
     fl := HorizontalLayout {
         x: 3px;
         spacing: 4px;
-        Text {
-            text: "📎";
-            font-family: "Twemoji Mozilla";
-            font-size: root.fsize - 1px;
-            vertical-alignment: center;
+        EmojiIcon {
+            glyph: "📎";
+            size: root.fsize - 1px;
         }
         Text {
             text: root.label;
@@ -491,11 +484,12 @@ component FileCard inherits Rectangle {
         y: 8px;
         width: parent.width - 20px;
         spacing: 8px;
-        Text {
-            text: root.b.file-state == 6 ? "📎" : "🖼️";
-            font-family: "Twemoji Mozilla";
-            font-size: Theme.fs-editor;
-            vertical-alignment: top;
+        VerticalLayout {
+            alignment: start;
+            EmojiIcon {
+                glyph: root.b.file-state == 6 ? "📎" : "🖼️";
+                size: Theme.fs-editor;
+            }
         }
         VerticalLayout {
             spacing: 2px;
@@ -1785,14 +1779,11 @@ export component MemoryPane inherits VerticalLayout {
                                         width: 18px;
                                         height: 100%;
                                         clip: true;
-                                        Text {
-                                            text: r.open ? "📂" : "📁";
-                                            font-family: "Twemoji Mozilla";
-                                            font-size: 12px;
+                                        EmojiIcon {
+                                            glyph: r.open ? "📂" : "📁";
+                                            size: 12px;
                                             width: 100%;
                                             height: 100%;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
                                         }
                                     }
                                     if !r.renaming: Rectangle {
@@ -1971,15 +1962,12 @@ export component MemoryPane inherits VerticalLayout {
                                         width: 16px;
                                         height: 100%;
                                         clip: true;
-                                        Text {
-                                            text: "📄";
-                                            font-family: "Twemoji Mozilla";
-                                            font-size: 11px;
+                                        EmojiIcon {
+                                            glyph: "📄";
+                                            size: 11px;
                                             width: 100%;
                                             height: 100%;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                            opacity: r.status == 3 ? 0.5 : 1.0;
+                                            strength: r.status == 3 ? 0.5 : 1.0;
                                         }
                                     }
                                     if !r.renaming: Rectangle {
@@ -2573,11 +2561,9 @@ component BoardManageLine inherits Rectangle {
         padding-left: 6px;
         padding-right: 8px;
         spacing: 8px;
-        Text {
-            text: Board.icon(m.group);
-            font-family: "Twemoji Mozilla";
-            font-size: 12px;
-            vertical-alignment: center;
+        EmojiIcon {
+            glyph: Board.icon(m.group);
+            size: 12px;
         }
         if m.mark > 0: Text {
             text: Board.mark-glyph(m.mark);
@@ -2626,6 +2612,17 @@ component TaskIcon inherits Image {
         : tone == 2 ? @image-url("assets/task-done.svg")
         : tone == 3 ? @image-url("assets/task-problem.svg")
         : @image-url("assets/trash.svg");
+}
+
+// One sign per seat that marked the task.
+component SeatMarks inherits HorizontalLayout {
+    in property <BoardCard> c;
+    alignment: start;
+    accessible-role: text;
+    accessible-label: root.c.marks-label;
+    for _ in root.c.working: EmojiIcon { glyph: "▶️"; size: Theme.fs-cap; }
+    for _ in root.c.done: EmojiIcon { glyph: "✅"; size: Theme.fs-cap; }
+    for _ in root.c.problems: EmojiIcon { glyph: "⚠️"; size: Theme.fs-cap; }
 }
 
 // The status icon and word share the stripe colour.
@@ -2698,15 +2695,13 @@ component TaskCard inherits DragCard {
                 font-weight: 600;
                 overflow: elide;
             }
-            Text {
-                text: c.time ? c.at : c.marks;
-                font-family: c.time ? "" : "Twemoji Mozilla";
+            if c.time: Text {
+                text: c.at;
                 color: Theme.dim;
                 font-size: Theme.fs-cap;
                 vertical-alignment: center;
-                accessible-role: text;
-                accessible-label: c.time ? c.at : c.marks-label;
             }
+            if !c.time && c.marks-label != "": SeatMarks { c: root.c; }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -2747,12 +2742,9 @@ component TaskCard inherits DragCard {
             Rectangle {
                 horizontal-stretch: 1;
             }
-            if c.human: Text {
-                text: "👤";
-                font-family: "Twemoji Mozilla";
-                font-size: Theme.fs-cap;
-                color: Theme.moved;
-                vertical-alignment: center;
+            if c.human: EmojiIcon {
+                glyph: "👤";
+                size: Theme.fs-cap;
                 accessible-role: text;
                 accessible-label: Strings.bd-human;
             }
@@ -3090,14 +3082,13 @@ component PriorityRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        if root.c.marks != "": Text {
-            text: root.c.marks;
-            accessible-label: root.c.marks-label;
-            font-family: "Twemoji Mozilla";
-            font-size: Theme.fs-cap;
-            vertical-alignment: center;
-            max-width: 60px * Theme.ui-scale;
-            overflow: elide;
+        if root.c.marks-label != "": Rectangle {
+            width: min(marks.preferred-width, 60px * Theme.ui-scale);
+            clip: true;
+            marks := SeatMarks {
+                x: 0px;
+                c: root.c;
+            }
         }
         TaskIcon { tone: root.c.tone; }
     }

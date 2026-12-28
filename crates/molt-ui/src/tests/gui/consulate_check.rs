@@ -74,7 +74,9 @@ fn a_request_says_how_it_stands_and_what_agents_see() {
             assert!(got.iter().any(|t| t == line), "{check:?}: {got:?}");
             let hidden = check.is_some_and(|c| !c.passes());
             assert_eq!(got.iter().any(|t| t == pill), hidden, "{check:?}");
-            assert_eq!(got.iter().filter(|t| *t == origin).count(), 2, "where it is from says nothing of the check");
+            let sign = Handle::find_by_element_type_name(&ui, "Way").filter(|w| w.accessible_label().is_some_and(|l| l == origin)).count();
+            let word = got.iter().filter(|t| *t == origin).count();
+            assert_eq!((sign, word), (1, 1), "where it is from says nothing of the check");
             assert!(!got.iter().any(|t| t.contains("not verified") || t.contains("ungeprüft")), "{got:?}");
             for label in buttons {
                 assert_eq!(button(&ui, label).is_some(), *asks, "{check:?} {label}");

@@ -76,6 +76,10 @@ fn mark_index(m: Mark) -> i32 {
     }
 }
 
+fn seats_with(t: &TaskEntry, mark: Mark) -> i32 {
+    i32::try_from(t.marks.iter().filter(|m| m.mark == mark).count()).unwrap_or(i32::MAX)
+}
+
 fn problem(t: &TaskEntry) -> bool {
     t.marks.iter().any(|m| m.mark == Mark::Problem)
 }
@@ -214,7 +218,9 @@ impl BoardUi {
                         glyph: glyph.into(),
                         status: word.into(),
                         human: t.human(),
-                        marks: t.marks.iter().map(|m| mark_glyph(m.mark)).collect::<String>().into(),
+                        working: seats_with(t, Mark::Working),
+                        done: seats_with(t, Mark::Done),
+                        problems: seats_with(t, Mark::Problem),
                         marks_label: t
                             .marks
                             .iter()

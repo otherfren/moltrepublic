@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Slint's software renderer draws no colour font: the icons of navigation
-// rows and pane titles are these images. Art: Twemoji v14.0.2, CC BY 4.0
-// (assets/fonts/Twemoji.Mozilla.LICENSE).
+// Slint's software renderer draws no colour font: every sign that stands
+// alone is one of these images. Art: Twemoji, CC BY 4.0
+// (assets/fonts/Twemoji.Mozilla.LICENSE); a new one: scripts/twemoji-svg.py.
 
 global Twemoji {
+    // a glyph without an image here: `EmojiIcon` draws it with the font
+    property <image> none;
     pure public function of(glyph: string) -> image {
         return glyph == "🏠" ? @image-url("assets/twemoji/1f3e0.svg")
             : glyph == "💬" ? @image-url("assets/twemoji/1f4ac.svg")
@@ -45,18 +47,71 @@ global Twemoji {
             : glyph == "🏷" || glyph == "🏷️" ? @image-url("assets/twemoji/1f3f7.svg")
             : glyph == "✏" || glyph == "✏️" ? @image-url("assets/twemoji/270f.svg")
             : glyph == "▶" || glyph == "▶️" ? @image-url("assets/twemoji/25b6.svg")
-            : @image-url("assets/twemoji/25aa.svg");
+            : glyph == "🌐" ? @image-url("assets/twemoji/1f310.svg")
+            : glyph == "🎉" ? @image-url("assets/twemoji/1f389.svg")
+            : glyph == "🎬" ? @image-url("assets/twemoji/1f3ac.svg")
+            : glyph == "🎯" ? @image-url("assets/twemoji/1f3af.svg")
+            : glyph == "🎵" ? @image-url("assets/twemoji/1f3b5.svg")
+            : glyph == "👁" || glyph == "👁️" ? @image-url("assets/twemoji/1f441.svg")
+            : glyph == "👍" ? @image-url("assets/twemoji/1f44d.svg")
+            : glyph == "👎" ? @image-url("assets/twemoji/1f44e.svg")
+            : glyph == "👤" ? @image-url("assets/twemoji/1f464.svg")
+            : glyph == "📄" ? @image-url("assets/twemoji/1f4c4.svg")
+            : glyph == "📊" ? @image-url("assets/twemoji/1f4ca.svg")
+            : glyph == "📕" ? @image-url("assets/twemoji/1f4d5.svg")
+            : glyph == "📝" ? @image-url("assets/twemoji/1f4dd.svg")
+            : glyph == "🔄" ? @image-url("assets/twemoji/1f504.svg")
+            : glyph == "🔥" ? @image-url("assets/twemoji/1f525.svg")
+            : glyph == "🔼" ? @image-url("assets/twemoji/1f53c.svg")
+            : glyph == "🔽" ? @image-url("assets/twemoji/1f53d.svg")
+            : glyph == "🖼" || glyph == "🖼️" ? @image-url("assets/twemoji/1f5bc.svg")
+            : glyph == "🗑" || glyph == "🗑️" ? @image-url("assets/twemoji/1f5d1.svg")
+            : glyph == "🗜" || glyph == "🗜️" ? @image-url("assets/twemoji/1f5dc.svg")
+            : glyph == "🙂" ? @image-url("assets/twemoji/1f642.svg")
+            : glyph == "🙏" ? @image-url("assets/twemoji/1f64f.svg")
+            : glyph == "🛡" || glyph == "🛡️" ? @image-url("assets/twemoji/1f6e1.svg")
+            : glyph == "🤔" ? @image-url("assets/twemoji/1f914.svg")
+            : glyph == "🧅" ? @image-url("assets/twemoji/1f9c5.svg")
+            : glyph == "ℹ" || glyph == "ℹ️" ? @image-url("assets/twemoji/2139.svg")
+            : glyph == "↩" || glyph == "↩️" ? @image-url("assets/twemoji/21a9.svg")
+            : glyph == "⏰" ? @image-url("assets/twemoji/23f0.svg")
+            : glyph == "⏳" ? @image-url("assets/twemoji/23f3.svg")
+            : glyph == "⚠" || glyph == "⚠️" ? @image-url("assets/twemoji/26a0.svg")
+            : glyph == "✖" || glyph == "✖️" ? @image-url("assets/twemoji/2716.svg")
+            : glyph == "❤" || glyph == "❤️" ? @image-url("assets/twemoji/2764.svg")
+            : glyph == "➕" ? @image-url("assets/twemoji/2795.svg")
+            : glyph == "➡" || glyph == "➡️" ? @image-url("assets/twemoji/27a1.svg")
+            : glyph == "⤵" || glyph == "⤵️" ? @image-url("assets/twemoji/2935.svg")
+            : glyph == "⬅" || glyph == "⬅️" ? @image-url("assets/twemoji/2b05.svg")
+            : glyph == "⬜" ? @image-url("assets/twemoji/2b1c.svg")
+            : glyph == "▪" || glyph == "▪️" ? @image-url("assets/twemoji/25aa.svg")
+            : root.none;
     }
 }
 
+// Fills the height it gets and centres the sign in it.
 export component EmojiIcon inherits Rectangle {
     in property <string> glyph;
     in property <length> size;
+    // here and not `opacity` at the use, which would inline this (issue 17)
+    in property <float> strength: 1.0;
+    property <image> art: Twemoji.of(root.glyph);
+    width: root.size;
+    preferred-height: root.size;
     Image {
-        source: Twemoji.of(root.glyph);
+        source: root.art;
         width: root.size;
         height: root.size;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        opacity: root.strength;
+    }
+    if root.art.width == 0 && root.glyph != "": Text {
+        text: root.glyph;
+        font-family: "Twemoji Mozilla";
+        font-size: root.size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        opacity: root.strength;
     }
 }

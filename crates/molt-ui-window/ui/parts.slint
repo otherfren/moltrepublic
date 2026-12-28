@@ -497,11 +497,9 @@ export component ViewRow inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
-        if root.alert > 0: Text {
-            text: "⚠️";
-            font-family: "Twemoji Mozilla";
-            font-size: 17px * Theme.ui-scale;
-            vertical-alignment: center;
+        if root.alert > 0: EmojiIcon {
+            glyph: "⚠️";
+            size: 17px * Theme.ui-scale;
         }
         if root.alert > 0: PendingBadge {
             count: root.alert;
@@ -780,12 +778,11 @@ export component EmojiGrid inherits Rectangle {
             background: e-ta.has-hover ? Theme.raised : transparent;
             border-radius: Theme.win95 ? 0px : 4px;
             clip: true;
-            Text {
-                text: emoji;
-                font-family: "Twemoji Mozilla";
-                font-size: 22px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+            EmojiIcon {
+                glyph: emoji;
+                size: 22px;
+                width: 100%;
+                height: 100%;
             }
             e-ta := Press {
                 target: emoji;
@@ -822,14 +819,11 @@ export component ReactionPill inherits Rectangle {
             height: 18px;
             clip: true;
             y: (parent.height - self.height) / 2 - 1px;
-            Text {
-                text: root.r.emoji;
-                font-family: "Twemoji Mozilla";
-                font-size: 15px;
+            EmojiIcon {
+                glyph: root.r.emoji;
+                size: 15px;
                 width: 100%;
                 height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
             }
         }
         if root.r.count > 1: Text {
@@ -1098,11 +1092,9 @@ export component ChatRow inherits Rectangle {
                 padding-left: 8px;
                 padding-right: 6px;
                 spacing: 8px;
-                Text {
-                    text: root.line.file-available ? "📄" : "🚫";
-                    font-family: "Twemoji Mozilla";
-                    font-size: 19px;
-                    vertical-alignment: center;
+                EmojiIcon {
+                    glyph: root.line.file-available ? "📄" : "🚫";
+                    size: 19px;
                 }
                 VerticalLayout {
                     alignment: center;
@@ -2113,11 +2105,9 @@ export component ProposalCard inherits Rectangle {
                 alignment: start;
                 pc-unread := HorizontalLayout {
                     spacing: 4px;
-                    Text {
-                        text: "💬";
-                        font-family: "Twemoji Mozilla";
-                        font-size: 13px;
-                        vertical-alignment: center;
+                    EmojiIcon {
+                        glyph: "💬";
+                        size: 13px;
                     }
                     PendingBadge {
                         count: root.p.unread;
@@ -2153,11 +2143,9 @@ export component ProposalCard inherits Rectangle {
         if root.p.declined-by != "" || root.p.superseded || root.p.withdrawn: HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            if !root.p.superseded && !root.p.withdrawn: Text {
-                text: "👎";
-                font-family: "Twemoji Mozilla";
-                font-size: 22px;
-                vertical-alignment: center;
+            if !root.p.superseded && !root.p.withdrawn: EmojiIcon {
+                glyph: "👎";
+                size: 22px;
             }
             // only a DECLINE names a member (withdraw/supersede read
             // mechanical), so only that verdict is a poke target
@@ -2479,11 +2467,9 @@ export component ProposalCard inherits Rectangle {
                                         font-weight: 800;
                                         vertical-alignment: center;
                                     }
-                                    if v.vote == 1 || v.vote == 2: Text {
-                                        text: v.vote == 1 ? "👍" : "👎";
-                                        font-family: "Twemoji Mozilla";
-                                        font-size: 24px;
-                                        vertical-alignment: center;
+                                    if v.vote == 1 || v.vote == 2: EmojiIcon {
+                                        glyph: v.vote == 1 ? "👍" : "👎";
+                                        size: 24px;
                                     }
                                     Text {
                                         text: v.member;
@@ -3919,15 +3905,12 @@ export component DiffViewer inherits Rectangle {
                                 width: 16px;
                                 height: 100%;
                                 clip: true;
-                                Text {
-                                    text: "📄";
-                                    font-family: "Twemoji Mozilla";
-                                    font-size: 11px;
+                                EmojiIcon {
+                                    glyph: "📄";
+                                    size: 11px;
                                     width: 100%;
                                     height: 100%;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                    opacity: r.status == 3 ? 0.5 : 1.0;
+                                    strength: r.status == 3 ? 0.5 : 1.0;
                                 }
                             }
                             Text {

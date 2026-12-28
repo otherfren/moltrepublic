@@ -387,11 +387,9 @@ component RelayBadge inherits Rectangle {
         // safe `alignment: start`: every child is a Text with a real
         // preferred width (see the collapse trap in parts.slint)
         alignment: start;
-        Text {
-            text: root.kind == 0 ? "🧅" : (root.kind == 2 ? "🏠" : "🌐");
-            font-family: "Twemoji Mozilla";
-            font-size: Theme.fs-cap;
-            vertical-alignment: center;
+        EmojiIcon {
+            glyph: root.kind == 0 ? "🧅" : (root.kind == 2 ? "🏠" : "🌐");
+            size: Theme.fs-cap;
         }
         Text {
             text: root.kind == 0 ? Strings.rp-badge-onion
@@ -6175,14 +6173,11 @@ export component AppWindow inherits Window {
                             Rectangle {
                                 width: 22px;
                                 clip: true;
-                                Text {
-                                    text: "🧠";
-                                    font-family: "Twemoji Mozilla";
-                                    font-size: 16px;
+                                EmojiIcon {
+                                    glyph: "🧠";
+                                    size: 16px;
                                     width: 100%;
                                     height: 100%;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
                                 }
                             }
                             Text {
@@ -6616,13 +6611,16 @@ export component AppWindow inherits Window {
                                     }
                                     // a topic's lifecycle: closed or not, the
                                     // time left, and the three verbs
+                                    if root.selected-channel-listed && root.selected-thread-closed: EmojiIcon {
+                                        glyph: "🔒";
+                                        size: Theme.fs-cap;
+                                    }
                                     if root.selected-channel-listed: Text {
                                         text: root.selected-thread-closed
-                                            ? "🔒 \{Strings.th-closed} · \{root.selected-thread-ends}"
+                                            ? "\{Strings.th-closed} · \{root.selected-thread-ends}"
                                             : root.selected-thread-ends;
                                         color: Theme.faint;
                                         font-size: Theme.fs-cap;
-                                        font-family: "Twemoji Mozilla";
                                         vertical-alignment: center;
                                     }
                                     if root.selected-channel-listed: AppButton {
@@ -7146,12 +7144,11 @@ export component AppWindow inherits Window {
                                         border-radius: Theme.radius;
                                         border-width: Theme.border-w;
                                         border-color: Theme.line;
-                                        Text {
-                                            text: "📤";
-                                            font-family: "Twemoji Mozilla";
-                                            font-size: 19px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
+                                        EmojiIcon {
+                                            glyph: "📤";
+                                            size: 19px;
+                                            width: 100%;
+                                            height: 100%;
                                         }
                                         // §10.7 re-decided 2026-08-09: the
                                         // relay file plane shipped — sharing
@@ -7173,12 +7170,11 @@ export component AppWindow inherits Window {
                                         border-radius: Theme.radius;
                                         border-width: Theme.border-w;
                                         border-color: Theme.line;
-                                        Text {
-                                            text: "🙂";
-                                            font-family: "Twemoji Mozilla";
-                                            font-size: 19px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
+                                        EmojiIcon {
+                                            glyph: "🙂";
+                                            size: 19px;
+                                            width: 100%;
+                                            height: 100%;
                                         }
                                         em-ta := TouchArea {
                                             clicked => {
@@ -13082,11 +13078,9 @@ export component AppWindow inherits Window {
                                 padding-left: 8px;
                                 padding-right: 8px;
                                 spacing: 8px;
-                                Text {
-                                    text: f.glyph;
-                                    font-family: "Twemoji Mozilla";
-                                    font-size: Theme.fs-cap;
-                                    vertical-alignment: center;
+                                EmojiIcon {
+                                    glyph: f.glyph;
+                                    size: Theme.fs-cap;
                                 }
                                 Text {
                                     text: f.name;
@@ -13205,14 +13199,11 @@ export component AppWindow inherits Window {
                         Rectangle {
                             width: 16px;
                             clip: true;
-                            Text {
-                                text: root.cs-glyph(r.kind);
-                                font-family: "Twemoji Mozilla";
-                                font-size: 11px;
+                            EmojiIcon {
+                                glyph: root.cs-glyph(r.kind);
+                                size: 11px;
                                 width: 100%;
                                 height: 100%;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
                             }
                         }
                         csm-row := Text {

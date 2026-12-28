@@ -627,11 +627,9 @@ export component AppButton inherits Rectangle {
                 height: root.icon-size;
                 y: (parent.height - self.height) / 2;
             }
-            if root.emoji != "": abtn-emoji := Text {
-                text: root.emoji;
-                font-family: "Twemoji Mozilla";
-                font-size: Theme.fs-body + 2px;
-                vertical-alignment: center;
+            if root.emoji != "": abtn-emoji := EmojiIcon {
+                glyph: root.emoji;
+                size: Theme.fs-body + 2px;
             }
             // icon-only buttons drop the label element entirely — even an empty
             // Text skews the centered icon by its residual layout slot

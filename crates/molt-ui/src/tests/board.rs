@@ -263,7 +263,7 @@ fn a_card_shows_rank_status_marks_and_the_human_tag() {
     assert_eq!((b.rank.as_str(), b.tone, b.status.as_str()), ("2", 0, "waiting"));
     let c = card(&g.cards, "c");
     assert_eq!((c.tone, c.glyph.as_str(), c.human), (3, "⚠️", true), "a problem mark shows red");
-    assert_eq!((c.marks.as_str(), c.marks_label.as_str()), ("▶️⚠️", "▶️ a  ⚠️ b"), "one glyph per seat");
+    assert_eq!((c.working, c.done, c.problems, c.marks_label.as_str()), (1, 0, 1, "▶️ a  ⚠️ b"), "one sign per seat");
     let d = card(&g.cards, "d");
     assert_eq!((d.tone, d.closed, d.status.as_str()), (2, true, "done"), "closed cards stay, greyed");
     let e = card(&g.cards, "e");

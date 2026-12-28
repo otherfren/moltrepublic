@@ -8,6 +8,7 @@ import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow, Diplomacy
 import { AppButton, AppCheck, AppField, AppArea, AppDropdown, ConfirmModal, KeyStop, Press, ScrollHint, Sight } from "components.slint";
 import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote, CheckNote } from "parts.slint";
 import { PaneHeader, VaultNote } from "surfaces.slint";
+import { EmojiIcon } from "icons.slint";
 import { FileList, AttachList } from "files.slint";
 import { Tone, Kept, Banner, Content, Labeled, EmptyView, Grip } from "communication.slint";
 
@@ -114,15 +115,24 @@ component Snug inherits Card {
     }
 }
 
-component Mark inherits Text {
+component Mark inherits Rectangle {
     in property <DiplomacyRow> r;
+    property <bool> outside: !root.r.unread && !root.r.outgoing;
     width: Cols.mark;
-    text: root.r.unread ? "●" : root.r.outgoing ? "↗" : "🌐";
-    font-family: root.r.unread || root.r.outgoing ? "DejaVu Sans Mono" : "Twemoji Mozilla";
-    color: Theme.accent;
-    font-size: Theme.fs-cap;
-    vertical-alignment: center;
+    accessible-role: text;
     accessible-label: root.r.unread ? Strings.dp-unread : root.r.outgoing ? Strings.dp-ours : Strings.cs-outside;
+    if !root.outside: Text {
+        x: 0px;
+        text: root.r.unread ? "●" : "↗";
+        font-family: "DejaVu Sans Mono";
+        color: Theme.accent;
+        font-size: Theme.fs-cap;
+    }
+    if root.outside: EmojiIcon {
+        x: 0px;
+        glyph: "🌐";
+        size: Theme.fs-cap;
+    }
 }
 
 component Said inherits Text {
@@ -642,12 +652,11 @@ component BookRow inherits Pick {
                 image-fit: contain;
             }
         }
-        if !root.c.has-logo: Text {
+        if !root.c.has-logo: EmojiIcon {
+            glyph: root.c.draft ? "🌐" : "";
+            size: Theme.fs-cap;
             width: Cols.mark;
-            text: root.c.draft ? "🌐" : "";
-            font-family: "Twemoji Mozilla";
-            font-size: Theme.fs-cap;
-            vertical-alignment: center;
+            accessible-role: text;
             accessible-label: root.c.draft ? Strings.cs-outside : "";
         }
         Text {
@@ -1246,11 +1255,10 @@ component TalkRow inherits Pick {
         }
         HorizontalLayout {
             spacing: 6px;
-            if root.t.outside: Text {
-                text: "🌐";
-                font-family: "Twemoji Mozilla";
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
+            if root.t.outside: EmojiIcon {
+                glyph: "🌐";
+                size: Theme.fs-cap;
+                accessible-role: text;
                 accessible-label: Strings.cs-outside;
             }
             if !root.t.outside: Dot { tone: root.t.tone; }
