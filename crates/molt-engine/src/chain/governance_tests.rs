@@ -4070,8 +4070,8 @@ fn a_ready_card_waits_for_the_lost_final_block() {
     assert_eq!(walter.proposals[&id].state, ProposalState::Applied);
 }
 
-#[test]
-fn height_claim_clearance_cannot_clear_a_silent_first_sealer() {
+#[tokio::test(start_paused = true)]
+async fn height_claim_clearance_cannot_clear_a_silent_first_sealer() {
     let b = Builder::new(&ALL3, 2);
     let mut st = petra_holds_a_sealable_card(&b);
     st.note_seat_build(&"dora".into(), "0.2.3");
@@ -4080,13 +4080,16 @@ fn height_claim_clearance_cannot_clear_a_silent_first_sealer() {
     let ask = *turn_asks(&st).last().expect("ask for the head");
     let known = st.known_heads();
     wire(&mut st, "dora", 3, turn_answer(known, "petra", ask, 1, false));
+    tokio::time::advance(std::time::Duration::from_secs(20)).await;
     at3(&mut st, 20);
     assert!(!st.chain_behind());
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
     at3(&mut st, 30);
     st.chain_heal_tick();
     let refresh = *turn_asks(&st).last().expect("refresh");
     let known = st.known_heads();
     wire(&mut st, "dora", 4, turn_answer(known, "petra", refresh, 1, false));
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
     at3(&mut st, 61);
     assert!(!st.chain_behind());
     assert_eq!(st.chain.blocks.len(), 1);

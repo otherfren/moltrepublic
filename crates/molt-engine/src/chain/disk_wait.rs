@@ -10,7 +10,6 @@ pub(crate) const DISK_WAIT: &str = "waiting for disk";
 #[derive(Default)]
 pub(crate) struct DiskWait {
     pub(super) votes: bool,
-    pub(super) cuts: BTreeSet<u64>,
     pub(crate) branches: BTreeMap<u64, (String, bool)>,
     pub(super) claim: bool,
     pub(super) snapshot: bool,
@@ -57,12 +56,7 @@ impl State {
         if wait.votes {
             self.resign_standing_approvals();
         }
-        for id in wait.cuts {
-            let Some(change) = self.proposal_change(id) else { continue };
-            if let Some((upto, hash, kind)) = CutKind::of(&change) {
-                self.receive_checkpoint_proposal(id, upto, hash, kind.wiki);
-            }
-        }
+        self.resume_held_cuts();
         self.lock_resume_after_save();
     }
 }

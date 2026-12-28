@@ -460,12 +460,15 @@ without proving it. A newer head report can lower a claim.
 - Two seats reporting higher heads keep the wait in force, even if the
   heights differ. A higher block carrying the threshold across a gap
   takes precedence immediately, even after a lower report or a release.
-  Catch up first. A block that extends this head is applied as usual.
+  Even outside the catch-up buffer, that evidence survives an advance
+  or a tip swap until this seat reaches the signed height. A block that
+  extends this head is applied as usual.
 - One unsupported claim holds for 20 seconds from first sight at this
   local head. Repeating, lowering and raising it do not buy more time.
   Each peer has its own clock. A new verified head, including a tip swap,
   starts over. A new device loses that peer's evidence. A restart loses
-  all these clocks and answers.
+  all these clocks and answers. The 20, 30 and 60 second intervals use
+  the local monotonic clock.
 - On the next delivery tick ask for the suffix with an open
   `ChainRequest` carrying a turn ask for head + 1. Repeat every 30 seconds
   while the lone claim stands, even after the catch-up mark retires.
@@ -483,6 +486,9 @@ without proving it. A newer head report can lower a claim.
   open, restore, Strict Order Mode, finality, bot reply lists and the
   fallback sealer's turn retain their own checks. Status shows the raw
   report in `chain_lag`, `chain_sync` and the seat row throughout.
+- The snapshot keeps a held checkpoint with the other unsigned decisions.
+  After reopening or healing a divergence, the seat checks the proposed
+  cut against its current head and recomputes the state hash before signing.
 
 A matching answer makes no promise. In a 2-of-3 with A first in line,
 B can seal X at 41 with C's signature while A is offline. A returns

@@ -685,29 +685,17 @@ impl State {
                 return;
             }
         }
-        // Preserve the decision as on a disk wait. Restore and lock have their own signing gates.
-        if !matches!(change, ChainChange::Membership { .. }) && self.lock_mode(height) == LockMode::Free
-            && self.head_lag().blocker().is_some()
-        {
-            if CutKind::of(&change).is_some() {
-                self.chain.height_claims.retry_cut = Some(id);
+        // Restore and lock have their own signing gates.
+        let behind = !matches!(change, ChainChange::Membership { .. }) && self.head_holds_signature(height);
+        if behind || self.chain.unsaved || self.wallet_waits_for_disk(id) {
+            let new = if CutKind::of(&change).is_some() {
+                self.chain.held_cuts.insert(id, change).is_none()
             } else {
-                self.chain.height_claims.retry_votes = true;
-                if self.record_own_approval(id, &change) {
-                    self.chain.disk_wait.snapshot = true;
-                }
-            }
-            return;
-        }
-        if self.chain.unsaved || self.wallet_waits_for_disk(id) {
-            if CutKind::of(&change).is_some() {
-                self.chain.disk_wait.cuts.insert(id);
-            } else {
-                self.chain.disk_wait.votes |= self.chain.unsaved;
-                if self.record_own_approval(id, &change) {
-                    self.chain.disk_wait.snapshot = true;
-                }
-            }
+                self.chain.height_claims.retry_votes |= behind;
+                self.chain.disk_wait.votes |= !behind && self.chain.unsaved;
+                self.record_own_approval(id, &change)
+            };
+            self.chain.disk_wait.snapshot |= new;
             return;
         }
         // B7: at a locked height the approval is an intent; a free signature
@@ -737,6 +725,7 @@ impl State {
             }
         }
         let me = self.member();
+        self.chain.held_cuts.remove(&id);
         // the decision register (see `rebase_pending_approvals`)
         self.record_own_approval(id, &change);
         // the own signature is genuine by construction (L2)
@@ -824,6 +813,7 @@ impl State {
     pub(crate) fn release_id(&mut self, id: u64) {
         self.clear_waiting_votes(id);
         self.chain.own_approvals.remove(&id);
+        self.chain.held_cuts.remove(&id);
         self.chain.lock.intents.remove(&id);
         self.chain.lock.intent_sent.remove(&id);
         self.chain.lock.intent_at.remove(&id);
@@ -1459,20 +1449,13 @@ impl State {
     /// lands once the round has passed and is dropped once its proposal is
     /// no longer open (a peer sealed it, or it was withdrawn).
     pub(crate) fn drain_held_seals(&mut self) {
-        if (self.chain.height_claims.retry_votes || self.chain.height_claims.retry_cut.is_some())
-            && self.head_lag().blocker().is_none() && !self.seat_stopped() && !self.branch_abandoned()
+        if self.chain.height_claims.retry_votes && self.head_lag().blocker().is_none()
+            && !self.seat_stopped() && !self.branch_abandoned()
         {
-            if std::mem::take(&mut self.chain.height_claims.retry_votes) {
-                self.resign_standing_approvals();
-            }
-            if let Some(id) = self.chain.height_claims.retry_cut.take() {
-                if let Some(change) = self.proposal_change(id) {
-                    if let Some((upto, hash, kind)) = CutKind::of(&change) {
-                        self.receive_checkpoint_proposal(id, upto, hash, kind.wiki);
-                    }
-                }
-            }
+            self.chain.height_claims.retry_votes = false;
+            self.resign_standing_approvals();
         }
+        self.resume_held_cuts();
         self.resign_lifted_restores();
         // a seat that turned level without a head move counts what it held
         if !self.chain.future_approvals.is_empty() {

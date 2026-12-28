@@ -1712,6 +1712,8 @@ pub(crate) struct ChainProjection {
     /// SAME bytes for any change kind (a gated `Applied` or a `Membership`
     /// re-admission). Ephemeral, rebuilt from the proposal gossip.
     pub(crate) proposal_changes: HashMap<u64, molt_core::ChainChange>,
+    /// Unsigned cuts await a saved, settled head. Recheck before registering on reopen.
+    pub(crate) held_cuts: BTreeMap<u64, molt_core::ChainChange>,
     /// Out-of-order catch-up buffer: blocks received ahead of our head (keyed
     /// by height), applied as the head advances to meet them. Ephemeral.
     pub(crate) pending_blocks: std::collections::BTreeMap<u64, molt_core::ChainBlock>,

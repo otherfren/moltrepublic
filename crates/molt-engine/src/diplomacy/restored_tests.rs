@@ -392,10 +392,8 @@ fn a_repeated_list_restores_no_certainty() {
 }
 
 /// A synced store also waits for evidence, then fetches the missing record.
-#[test]
-fn a_lone_claim_does_not_keep_a_record_away() {
-    let rt = runtime();
-    let _guard = rt.enter();
+#[tokio::test(start_paused = true)]
+async fn a_lone_claim_does_not_keep_a_record_away() {
     let (mut a, mut b) = connected();
     talk(&mut a, &mut b, 2);
     a.pass(1_000);
@@ -407,6 +405,7 @@ fn a_lone_claim_does_not_keep_a_record_away() {
     a.d.lossy.clear();
     let has = |a: &Dao| a.d.seats[2].0.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
     assert_eq!(has(&a), 0);
+    tokio::time::advance(std::time::Duration::from_secs(20)).await;
     watch(&mut a, 1_000);
     assert_eq!(has(&a), 0, "time alone cannot release a fetch");
     let st = &mut a.d.seats[2].0;

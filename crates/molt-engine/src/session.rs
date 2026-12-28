@@ -1783,6 +1783,7 @@ impl State {
                 self.resume_after_chain_write();
             }
             self.resign_standing_approvals();
+            self.resume_held_cuts();
         }
         // B2: the chat is materialized — load (and, first time, seed) the
         // seat's read cursors

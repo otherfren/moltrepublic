@@ -5,26 +5,27 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use tokio::time::{Duration, Instant};
+
 use super::*;
 
-const GRACE_SECS: u64 = 20;
-const FRESH_SECS: u64 = 60;
+const GRACE: Duration = Duration::from_secs(20);
+const FRESH: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct HeightClaims {
     since: BTreeMap<String, Stamp>,
-    // The highest signed gap outside the catch-up buffer at this head.
+    // The highest signed gap outside the catch-up buffer until we reach it.
     pub(super) beyond_buffer: Option<(String, u64)>,
     // At most two overlapping requests. Age from the ask, even for a delayed answer.
     asks: VecDeque<Stamp>,
     matching: BTreeMap<String, Match>,
     pub(super) retry_votes: bool,
-    pub(super) retry_cut: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
 struct Stamp {
-    at: u64,
+    at: Instant,
     seq: u64,
 }
 
@@ -53,12 +54,14 @@ impl State {
     /// A tip swap changes the predecessor even when the height stays put.
     pub(super) fn set_verified_head(&mut self, head: ChainHead) {
         if self.chain.head.as_ref().map(|h| (h.height, &h.hash)) != Some((head.height, &head.hash)) {
-            let first = Stamp { at: self.presence_now(), seq: self.next_seq };
+            let first = Stamp { at: Instant::now(), seq: self.next_seq };
             let since = self.chain.peer_heights.iter()
                 .filter(|(_, height)| **height > head.height)
                 .map(|(peer, _)| (peer.clone(), first))
                 .collect();
-            self.chain.height_claims = HeightClaims { since, ..Default::default() };
+            let beyond_buffer = self.chain.height_claims.beyond_buffer.take()
+                .filter(|(_, height)| *height > head.height);
+            self.chain.height_claims = HeightClaims { since, beyond_buffer, ..Default::default() };
         }
         self.chain.head = Some(head);
     }
@@ -73,7 +76,7 @@ impl State {
 
     pub(super) fn start_height_claim(&mut self, from: &str, height: u64) {
         if self.chain.head.as_ref().is_some_and(|h| height > h.height) {
-            let first = Stamp { at: self.presence_now(), seq: self.next_seq };
+            let first = Stamp { at: Instant::now(), seq: self.next_seq };
             self.chain.height_claims.since.entry(from.to_owned()).or_insert(first);
             self.chain.height_claims.matching.remove(from);
         }
@@ -104,9 +107,10 @@ impl State {
         }
     }
 
-    fn matching_majority(&self, claimant: &str, now: u64, head: &ChainHead) -> bool {
+    fn matching_majority(&self, claimant: &str, head: &ChainHead) -> bool {
         let Some(&since) = self.chain.height_claims.since.get(claimant) else { return false };
-        if now.saturating_sub(since.at) < GRACE_SECS {
+        let now = Instant::now();
+        if now.duration_since(since.at) < GRACE {
             return false;
         }
         let me = self.member();
@@ -115,7 +119,7 @@ impl State {
             let peer = &i.member;
             peer != &me && peer != claimant && !self.chain.diverged.contains_key(peer)
                 && self.chain.height_claims.matching.get(peer).is_some_and(|m| {
-                    m.ask.seq >= since.seq && now.saturating_sub(m.ask.at) < FRESH_SECS
+                    m.ask.seq >= since.seq && now.duration_since(m.ask.at) < FRESH
                         && self.current_chain_frame(peer, m.seq)
                         && self.chain.peer_on_branch.get(peer).is_some_and(|(seq, h, hash, _)| {
                             *seq == m.seq && *h == head.height && *hash == head.hash
@@ -142,15 +146,20 @@ impl State {
         let Some((peer, height)) = raw else { return HeadLag::Level };
         if self.lock_mode(head.height + 1) == LockMode::Lock || self.peers_ahead().nth(1).is_some() {
             HeadLag::Behind(peer, height)
-        } else if self.matching_majority(&peer, self.presence_now(), head) {
+        } else if self.matching_majority(&peer, head) {
             HeadLag::Discounted(peer)
         } else {
             HeadLag::Checking(peer, height)
         }
     }
 
+    /// A locked height takes an unsigned intent even while catching up.
+    pub(super) fn head_holds_signature(&self, height: u64) -> bool {
+        self.lock_mode(height) == LockMode::Free && self.head_lag().blocker().is_some()
+    }
+
     /// Keep fetching while discounted. These asks are never fallback asks.
-    pub(super) fn poll_height_claim(&mut self, head: u64, now: u64) {
+    pub(super) fn poll_height_claim(&mut self, head: u64, wall_now: u64) {
         if self.seat_stopped() || self.branch_abandoned() {
             return;
         }
@@ -165,17 +174,18 @@ impl State {
             }
             HeadLag::Checking(peer, _) => {
                 if self.chain.catchup_from.is_none() {
-                    self.open_catchup(next, now);
+                    self.open_catchup(next, wall_now);
                 }
                 peer
             }
             HeadLag::Discounted(peer) => peer,
         };
+        let now = Instant::now();
         let first = Stamp { at: now, seq: self.next_seq };
         let since = *self.chain.height_claims.since.entry(peer).or_insert(first);
         let asks = &mut self.chain.height_claims.asks;
-        asks.retain(|s| now.saturating_sub(s.at) < FRESH_SECS && s.seq >= since.seq);
-        if asks.back().is_some_and(|s| now.saturating_sub(s.at) < FRESH_SECS / 2) {
+        asks.retain(|s| now.duration_since(s.at) < FRESH && s.seq >= since.seq);
+        if asks.back().is_some_and(|s| now.duration_since(s.at) < FRESH / 2) {
             return;
         }
         if let Some(seq) = self.ask_turn(next) {

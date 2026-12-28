@@ -826,6 +826,7 @@ impl State {
             own_approval_digests: self.chain.own_approvals.iter().filter_map(|(id, d)| Some((*id, d.clone()?))).collect(),
             held_memberships: self.chain.proposal_changes.iter()
                 .filter(|(id, c)| matches!(c, molt_core::ChainChange::Membership { .. }) && self.standing_unsigned(**id))
+                .chain(&self.chain.held_cuts)
                 .map(|(id, c)| (*id, c.clone()))
                 .collect(),
             held_branches: self.chain.disk_wait.branches.clone(),
@@ -1045,6 +1046,8 @@ impl State {
                 && digests.get(&id) == Some(&Self::approval_digest(&change))
             {
                 self.chain.proposal_changes.insert(id, change);
+            } else if crate::chain::CutKind::of(&change).is_some() {
+                self.chain.held_cuts.insert(id, change);
             }
         }
         self.chain.disk_wait.branches = dump.held_branches;
@@ -1328,6 +1331,7 @@ impl State {
         self.files.mirror_pages.clear();
         self.files.mirror_failed.clear();
         self.chain.proposal_changes.clear();
+        self.chain.held_cuts.clear();
         self.chain.cut_waiting.clear();
         self.chain.cut_refusals.clear();
         self.chain.cut_refused_sent.clear();
