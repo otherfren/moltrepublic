@@ -202,7 +202,9 @@ impl State {
     /// Sync before confirming an operator vote. An explicit disk wait
     /// leaves the decision unconfirmed (`persistent_chain.md` §7.1).
     pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Option<Result<Reply, MoltError>> {
-        if !std::mem::take(&mut self.vote_unsynced) {
+        let flush_log = std::mem::take(&mut self.vote_unsynced);
+        let snapshot = self.vote_snapshot.take();
+        if !flush_log && snapshot.is_none() {
             return Some(res);
         }
         let Some(handle) = self.active.as_ref().map(|a| a.handle.clone()) else {
@@ -216,7 +218,9 @@ impl State {
                 Ok(Reply::Proposed { warnings, .. }) => warnings.iter().any(|w| w == crate::chain::DISK_WAIT),
                 _ => false,
             };
-            let res = if handle.flush_blocking() || waiting {
+            let saved = (!flush_log || handle.flush_blocking())
+                && snapshot.map_or(true, |s| s.blocking_recv().unwrap_or(false));
+            let res = if saved || waiting {
                 res
             } else {
                 tracing::error!("votes=unsynced");
@@ -1126,6 +1130,7 @@ impl State {
         // them would dedup-drop the NEXT workspace's fresh envelopes
         self.delivery.accepted.clear();
         self.delivery.accepted_dirty = false;
+        self.delivery.reset_unsaved = false;
         self.delivery.accepted_saved_at = 0;
         self.delivery.mls_persisted_at = 0;
         self.delivery.ack_due.clear();

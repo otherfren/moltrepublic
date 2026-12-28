@@ -1880,6 +1880,10 @@ impl OpenedWorkspace {
     /// [`SNAPSHOTS_KEPT`].
     /// One the reader would refuse is not written (and prunes nothing).
     pub fn write_snapshot(&mut self, snap: &WorkspaceSnapshot) -> Result<(), StorageError> {
+        #[cfg(any(test, feature = "test-forge"))]
+        if self.seam.snapshot_too_large.load(Ordering::SeqCst) {
+            return self.write_snapshot_capped(snap, 1);
+        }
         self.write_snapshot_capped(snap, READ_CAP_SNAPSHOT)
     }
 
@@ -4244,6 +4248,7 @@ enum WriterMsg {
     ConfirmAnchor(String, mpsc::SyncSender<bool>),
     /// Write a snapshot; whoever waits hears whether it is on disk.
     Snapshot(WorkspaceSnapshot, Option<mpsc::SyncSender<bool>>),
+    VoteSnapshot(WorkspaceSnapshot, tokio::sync::oneshot::Sender<bool>),
     /// Outbox read: every envelope with `from <= seq <= to`. Served by the
     /// writer thread so reads are consistently ordered with queued appends
     /// (same channel, FIFO — a read enqueued after an append sees it).
@@ -4461,6 +4466,9 @@ pub struct WriterSeam {
     pub disk_full: AtomicBool,
     /// So many frames still fit on the full disk.
     pub still_fit: AtomicU32,
+    /// Refuse snapshots at the size check without allocating a large frame.
+    #[cfg(any(test, feature = "test-forge"))]
+    pub snapshot_too_large: AtomicBool,
     /// The log's fsync fails.
     pub fsync_fails: AtomicBool,
     /// The next rewritten segment is in place, but not opened again.
@@ -4607,6 +4615,13 @@ impl StorageHandle {
     /// Enqueue a snapshot write.
     pub fn snapshot(&self, snap: WorkspaceSnapshot) {
         let _ = self.tx.send(WriterMsg::Snapshot(snap, None));
+    }
+
+    /// Queue a vote in log order. Its reply requires this exact snapshot on disk.
+    pub fn vote_snapshot(&self, snap: WorkspaceSnapshot) -> tokio::sync::oneshot::Receiver<bool> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.tx.send(WriterMsg::VoteSnapshot(snap, tx));
+        rx
     }
 
     /// [`Self::snapshot`], waited for. One over the size cap counts as
@@ -5672,6 +5687,12 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             None
                         });
                         let _ = reply.send(bytes);
+                    }
+                    Ok(WriterMsg::VoteSnapshot(snap, reply)) => {
+                        log.keep_snapshot(snap);
+                        log.hurry();
+                        let _ = reply.send(log.settle_snapshot(&mut ws, &state_w));
+                        last_sync = Instant::now();
                     }
                     Ok(WriterMsg::Snapshot(snap, ack)) => {
                         let before = log.keep_snapshot(snap);

@@ -218,6 +218,7 @@ impl State {
             .map(|a| a.prefs.read_cursors.clone())
             .unwrap_or_default();
         if !self.read_cursors.is_empty() {
+            self.read_cursors.remove("initialized");
             // Resolve stable endpoints only after replay. Older individual seen ids still work.
             for (key, end) in std::mem::take(&mut self.read_cursors) {
                 let Some(start) = key.strip_prefix("run:") else {
@@ -268,6 +269,10 @@ impl State {
                         first = None;
                     }
                 }
+            }
+            // Keep an empty read history distinct from a legacy first open, even on older readers.
+            if stored.is_empty() {
+                stored.insert("initialized".into(), String::new());
             }
             a.prefs.read_cursors = stored;
             a.handle.set_prefs(a.prefs.clone());
@@ -1753,6 +1758,27 @@ mod tests {
             st.handle(cmd).expect("mark");
             assert_eq!(chat_rows(&st, Some("unread")), unread);
         }
+    }
+
+    #[tokio::test]
+    async fn meet_pruning_the_last_read_run_does_not_seed_again() {
+        let seats = ["a", "b", "c"];
+        let b = crate::chain::test_support::Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::stored_chain_signer(&b, "c", &seats);
+        let latest = land_fresh(&mut st, 9, 1, "unread");
+        let older = land_fresh(&mut st, 1, 2, "read");
+        st.cmd_mark_channel_read(molt_core::ChannelRef::Group, older.to_string()).expect("read");
+        assert_eq!(chat_rows(&st, Some("unread")), ["unread"]);
+        st.compact_chat(st.chat[0].ts).expect("drop read run");
+        let active = st.active.as_mut().expect("stored");
+        assert!(active.handle.flush_blocking());
+        active.prefs = molt_storage::load_prefs(&dir).expect("prefs");
+        st.adopt_read_cursors();
+        assert_eq!(chat_rows(&st, Some("unread")), ["unread"]);
+        st.active.as_mut().expect("stored").prefs = Default::default();
+        st.adopt_read_cursors();
+        assert_eq!(st.chat[0].id, latest);
+        assert_eq!(st.chat_channels()[0].unread, 0, "legacy first open");
     }
 
     #[test]

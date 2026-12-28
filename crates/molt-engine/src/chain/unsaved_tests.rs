@@ -181,8 +181,10 @@ async fn a_successful_retry_keeps_an_unrelated_writer_failure() {
 
 pub(super) fn reopen(root: &Path, dir: &Path) -> State {
     let mut back = crate::tests::plain_state();
+    back.persist = true;
     back.session.settings.workspace_dir = root.display().to_string();
-    back.open_stored_workspace(&molt_storage::read_manifest(dir).expect("manifest").workspace.id).expect("open");
+    back.session.workspaces = molt_storage::scan_workspaces(root).iter().map(molt_storage::ScanEntry::info).collect();
+    back.cmd_open_workspace(molt_storage::read_manifest(dir).expect("manifest").workspace.id).expect("open");
     back
 }
 
@@ -235,6 +237,113 @@ mod disk_wait {
         let Reply::Proposed { id, warnings, .. } = reply else { panic!("no card") };
         assert!(warnings.iter().any(|w| w.contains("disk")));
         id.0
+    }
+
+    #[tokio::test]
+    async fn meet_evicted_group_does_not_sign_while_opening() {
+        let (mut st, b, tmp, dir) = behind(false);
+        approve(&mut st, 701);
+        st.chain.lock.fail_chain_writes = false;
+        st.close_active_storage();
+
+        store_group(&b, &dir, true);
+        let mut back = reopen(tmp.path(), &dir);
+        assert!(back.delivery.evicted && back.approves(701));
+        assert!(signed(&back, 701).is_empty(), "evicted seat signed during open");
+        back.close_active_storage();
+    }
+
+    fn store_group(b: &Builder, dir: &Path, evicted: bool) {
+        let mut a = molt_net::MlsMember::new(b.key("a"), "a").expect("a");
+        let mut c = molt_net::MlsMember::new(b.key("c"), "c").expect("c");
+        let next = molt_net::MlsMember::new(b.key("c"), "c").expect("replacement");
+        a.create_group().expect("group");
+        let welcome = a.add_members(&[c.key_package().expect("kp")]).expect("add").expect("welcome");
+        c.join_from_welcome(&welcome).expect("join");
+        let (commit, _) = a.restore_member("c", &next.key_package().expect("kp")).expect("replace");
+        if evicted {
+            c.decrypt(&commit).expect("merge");
+        }
+        assert_eq!(c.is_evicted(), evicted);
+        let (ws, _) = molt_storage::open_workspace(dir).expect("workspace");
+        let mut ts = ws.read_transport_state();
+        ts.identity_sk = Some(b.key("c").to_bytes().to_vec());
+        ts.kind = Some(molt_core::TransportKind::Nostr);
+        ts.mls = Some(c.snapshot().expect("group snapshot"));
+        ws.write_transport_state(&ts).expect("transport");
+        drop(ws);
+    }
+
+    #[tokio::test]
+    async fn meet_wallet_review_waits_for_the_group() {
+        let b = crate::wallet_run::tests::with_init();
+        let (purse, records) = crate::wallet_run::tests::purse_run(&b, 17, 3000, molt_treasury::Network::Mainnet);
+        for evicted in [false, true] {
+            let (mut st, tmp, dir) = crate::tests::stored_chain_signer(&b, "c", &SEATS);
+            assert!(st.persist_chain_now());
+            assert!(st.active.as_ref().expect("active").handle.persist_wallet_keys_blocking(records[2].encode()));
+            let env = st.make_env("a".into(), WorkspaceEvent::Proposed {
+                id: ProposalId(9), surface: Surface::Wallet, payload: crate::wallet_run::created_value(&purse),
+            });
+            st.record(env);
+            st.close_active_storage();
+            store_group(&b, &dir, evicted);
+            let mut back = reopen(tmp.path(), &dir);
+            assert_eq!(back.delivery.evicted, evicted);
+            assert_eq!(signed(&back, 9).len(), usize::from(!evicted), "evicted={evicted}");
+            back.close_active_storage();
+        }
+    }
+
+    #[tokio::test]
+    async fn meet_snapshot_ahead_of_chain_reopens_the_vote() {
+        let (mut st, tmp, dir) = stored();
+        let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+        let block = b.seal(1, note(701), &["a"]);
+        approve(&mut st, 701);
+        st.chain.lock.fail_chain_writes = true;
+        st.receive_approval(701, "a", 1, &block.sigs[0].sig);
+        assert!(st.chain.unsaved);
+        assert_eq!(st.proposals[&701].state, molt_core::ProposalState::Applied);
+        st.close_active_storage();
+        let (ws, loaded) = molt_storage::open_workspace(&dir).expect("workspace");
+        assert_eq!(ws.read_chain().expect("chain").1.len(), 1);
+        assert!(loaded.snapshot.is_some());
+        let mut ts = ws.read_transport_state();
+        ts.identity_sk = Some(b.key("c").to_bytes().to_vec());
+        ws.write_transport_state(&ts).expect("seat key");
+        drop(ws);
+        let mut back = reopen(tmp.path(), &dir);
+        assert_eq!(back.proposals[&701].state, molt_core::ProposalState::Proposed);
+        assert!(back.approves(701) && back.own_signature_stands(701));
+        assert_eq!(back.chain_approval_count(701), 1);
+        back.receive_approval(701, "a", 1, &block.sigs[0].sig);
+        assert_eq!(back.chain_approval_count(701), 2);
+        // The open request holds a seal until the other seats report their heads.
+        let report = WorkspaceEvent::chain_request(1, back.known_heads());
+        for peer in ["a", "b"] {
+            back.cmd_net_peer_seen(peer.into(), None).expect("heard");
+            wire(&mut back, peer, 20, report.clone());
+        }
+        back.drain_held_seals();
+        assert_eq!(back.chain.blocks.last().expect("tip").change, note(701));
+        assert_eq!(back.proposals[&701].state, molt_core::ProposalState::Applied);
+    }
+
+    #[tokio::test]
+    async fn meet_snapshot_ahead_of_chain_reopens_the_recorded_restore() {
+        let (mut st, tmp, dir) = stored();
+        let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+        let id = st.propose_membership(molt_core::MembershipOp::Restored, "b", &b.pk("b"), Some("dd".repeat(32)), vec![], None);
+        let change = st.proposal_change(id).expect("restore");
+        st.chain.lock.fail_chain_writes = true;
+        st.adopt_committed_block(b.seal(1, change.clone(), &["a", "c"]), id);
+        assert!(st.chain.unsaved && st.chain.sealed_restores.contains(&(id, change.clone())));
+        assert_eq!(st.proposals[&id].state, molt_core::ProposalState::Applied);
+        st.close_active_storage();
+        let back = reopen(tmp.path(), &dir);
+        assert_eq!(back.proposals[&id].state, molt_core::ProposalState::Proposed);
+        assert_eq!(back.proposal_change(id), Some(change));
     }
 
     #[tokio::test]

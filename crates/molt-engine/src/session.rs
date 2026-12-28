@@ -1638,6 +1638,7 @@ impl State {
         self.resume_windows(transport_state.accepted.clone());
         self.delivery.own_marks = transport_state.own_marks.clone();
         self.delivery.accepted_dirty = false;
+        self.delivery.reset_unsaved = false;
         self.delivery.accepted_saved_at = 0;
         // the transport context changes with the workspace: tear the old mesh
         // down and abandon any still-running founder bootstrap for the workspace
@@ -1774,6 +1775,22 @@ impl State {
             self.session.notice = "seat-evicted".to_string();
         } else {
             self.note_seat_restored_at_open();
+        }
+        // The stored group can already have removed this leaf ahead of the chain.
+        if self.persist {
+            self.identity_sk = transport_state
+                .identity_sk
+                .as_deref()
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                .map(|arr| molt_storage::SigningKey::from_bytes(&arr));
+            self.note_governance_readiness();
+            if !self.seat_stopped() {
+                self.wallet_resume_run();
+                if !self.chain.disk_wait.branches.is_empty() {
+                    self.resume_after_chain_write();
+                }
+                self.resign_standing_approvals();
+            }
         }
         // B2: the chat is materialized — load (and, first time, seed) the
         // seat's read cursors
@@ -1912,6 +1929,7 @@ impl State {
         self.persist_net_crypto_on_close();
         let close_failed = self.close_active_storage();
         self.reset_workspace_state();
+        let snapshot_height = loaded.snapshot.as_ref().and_then(|s| s.chain_height);
         self.replay_loaded(loaded.snapshot, &loaded.tail, &chain);
         self.next_seq = opened.next_seq;
         let prefs = opened.prefs.clone();
@@ -1940,14 +1958,11 @@ impl State {
         self.note_writer_seam();
         // before anything reads F: a read before would write over it
         self.load_final_reached(&transport_state);
-        // adopt + verify the persistent chain (re-projects the gated surfaces
-        // from it) and restore the runtime identity signing key so this node
-        // can keep signing governance approvals after a reopen. This runs
-        // BEFORE recover_pending_applies so the legacy threshold recovery knows
-        // it is a chain workspace and stays out of the way.
+        // Adopt the verified chain before legacy threshold recovery so it stays out of the way.
         if let Some(walk) = walk {
             self.set_checkpoint_blob(checkpoint_blob);
             self.adopt_walked(chain, walk);
+            self.reopen_unsaved_cards(snapshot_height);
             // R12: the tail replayed the collected signatures before this
             // point, so none of them could be checked yet — verify them
             // now, or every restored vote reads `open`
@@ -1973,11 +1988,6 @@ impl State {
         // a human searches, the answer is usually already there, and the
         // first search does not pay for parsing the whole base (§4.5/§4.6)
         self.spawn_wiki_index_build();
-        self.identity_sk = transport_state
-            .identity_sk
-            .as_deref()
-            .and_then(|b| <[u8; 32]>::try_from(b).ok())
-            .map(|arr| molt_storage::SigningKey::from_bytes(&arr));
         self.vault_seed = transport_state.vault_seed.as_ref().and_then(crate::vault::seed_array);
         self.vault_rx = crate::vault::receipts::ReceiptRuntime::loaded(transport_state.vault_status.clone());
         if self.is_vault_prepared() && self.vault_seed.is_none() {
@@ -2011,7 +2021,6 @@ impl State {
         // a crash may have separated an Approved frame from its Applied frame;
         // re-decide thresholds that were already met (legacy path only)
         self.recover_pending_applies();
-        self.note_governance_readiness();
         // pull any blocks committed while we were away — a broadcast request the
         // outbox delivers once the resumed mesh connects; any survivor re-serves
         // its chain suffix; a level peer answers with its head report
@@ -2037,13 +2046,8 @@ impl State {
         self.adopt_share_paths();
         self.resume_file_jobs(&transport_state);
         self.wallet_load_seat(&transport_state);
-        self.wallet_on_open(wallet_records);
+        self.wallet_load_records(wallet_records);
         self.wallet_scan_on_open(wallet_scan);
-        // The last chain write may have succeeded after the outbox closed.
-        if !self.chain.disk_wait.branches.is_empty() {
-            self.resume_after_chain_write();
-        }
-        self.resign_standing_approvals();
         Ok((transport_state, close_failed))
     }
 

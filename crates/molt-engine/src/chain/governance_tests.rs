@@ -3629,6 +3629,59 @@ fn fork_candidates_expire_without_their_sender() {
     assert!(!walter.chain_unsettled(), "expired after 1200 s");
 }
 
+#[tokio::test]
+async fn meet_a_held_vote_needs_its_snapshot_even_on_retry() {
+    check_held_vote(false).await;
+}
+
+#[tokio::test]
+async fn meet_an_oversize_snapshot_cannot_confirm_a_held_vote() {
+    check_held_vote(true).await;
+}
+
+async fn check_held_vote(too_large: bool) {
+    let seats = ["a", "b", "c"];
+    let b = Builder::new(&seats, 2);
+    let (mut st, _tmp, dir) = crate::tests::stored_chain_signer(&b, "c", &seats);
+    hear(&mut st, T, &seats);
+    wire(&mut st, "a", 1, WorkspaceEvent::Proposed {
+        id: ProposalId(4), surface: Surface::Organization,
+        payload: json!({"op":"set_relays", "value":"wss://relay.invalid"}),
+    });
+    diverge(&mut st, "b");
+    let handle = st.active.as_ref().expect("stored").handle.clone();
+    let path = dir.join("snapshots");
+    if !too_large {
+        std::fs::rename(&path, dir.join("before")).expect("move aside");
+        std::fs::write(&path, []).expect("block snapshots");
+    }
+    for attempt in 0..3 {
+        if too_large {
+            handle.__seam().snapshot_too_large.store(attempt < 2, std::sync::atomic::Ordering::SeqCst);
+        } else if attempt == 2 {
+            std::fs::remove_file(&path).expect("unblock");
+            std::fs::rename(dir.join("before"), &path).expect("restore");
+        }
+        let vote = st.cmd_approve(ProposalId(4), None).expect("held");
+        assert!(matches!(vote, Reply::Vote { held: Some(_), .. }));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        st.deferred_reply = Some(tx);
+        let result = match st.sync_votes(Ok(vote)) {
+            Some(r) => r,
+            None => rx.await.expect("reply"),
+        };
+        assert!(handle.flush_blocking(), "log is healthy");
+        if attempt < 2 {
+            assert!(matches!(result, Err(molt_core::MoltError::Storage(_))), "{result:?}");
+        } else {
+            result.expect("saved");
+        }
+    }
+    st.active.take().expect("active").handle.close(None);
+    let (_, loaded) = molt_storage::open_workspace(&dir).expect("open");
+    assert!(loaded.snapshot.expect("saved").state.own_approvals.contains(&4));
+}
+
 /// C5: an explicit approve of a relay change on a forked chain is held,
 /// not refused; the held decision survives a hard restart and is signed
 /// once the chain heals without a head move.

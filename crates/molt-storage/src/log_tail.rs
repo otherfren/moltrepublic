@@ -269,6 +269,11 @@ impl LogTail {
         done
     }
 
+    /// A snapshot-only vote has no fallback in the log.
+    pub(crate) fn settle_snapshot(&mut self, ws: &mut OpenedWorkspace, state: &LogState) -> bool {
+        self.settle_log(ws, state) && self.write_state(ws, &state.state_failed)
+    }
+
     /// [`Self::settle`] without the state.
     pub(crate) fn settle_log(&mut self, ws: &mut OpenedWorkspace, state: &LogState) -> bool {
         let was = self.is_behind(ws);
@@ -337,7 +342,9 @@ impl LogTail {
     }
 
     /// One write for all that waits; what fails stays.
-    fn write_state(&mut self, ws: &mut OpenedWorkspace, failed: &AtomicBool) {
+    /// True only when this call wrote a snapshot.
+    fn write_state(&mut self, ws: &mut OpenedWorkspace, failed: &AtomicBool) -> bool {
+        let mut written = false;
         let rests = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < RETRY);
         if self.owes_state() && !rests(self.state_failed) {
             let mut ts = ws.read_transport_state();
@@ -354,8 +361,12 @@ impl LogTail {
         let ready = !self.owes_state() && !rests(self.snapshot_failed);
         if let Some(snap) = self.snapshot.take_if(|_| ready) {
             match ws.write_snapshot(&snap) {
-                // the older snapshots and the log still open it
-                Ok(()) | Err(StorageError::TooLarge { .. }) => self.snapshot_failed = None,
+                Ok(()) => {
+                    self.snapshot_failed = None;
+                    written = true;
+                }
+                // The log still opens it, but a snapshot-only vote is unconfirmed.
+                Err(StorageError::TooLarge { .. }) => self.snapshot_failed = None,
                 Err(e) => {
                     self.snapshot_failed = Some(Instant::now());
                     self.unwritten(failed, "snapshot", &e);
@@ -367,6 +378,7 @@ impl LogTail {
             failed.store(false, Ordering::SeqCst);
             self.said = None;
         }
+        written
     }
 
     fn unwritten(&mut self, failed: &AtomicBool, what: &str, e: &StorageError) {

@@ -2494,6 +2494,15 @@ mod tests {
     use super::*;
     use crate::net::test_support::{T, id, presence_fixture};
 
+    #[test]
+    fn meet_a_refused_reset_holds_only_its_own_workspace() {
+        let mut st = presence_fixture();
+        st.forget_incarnation("a", molt_core::RestoreProof::Merge);
+        assert!(st.delivery.accepted_dirty && !st.ratchet_may_persist());
+        st.reset_workspace_state();
+        assert!(!st.delivery.accepted_dirty && st.ratchet_may_persist());
+    }
+
     /// A stream standing at the top position is beaten, warned about and
     /// shown without overflow.
     #[test]

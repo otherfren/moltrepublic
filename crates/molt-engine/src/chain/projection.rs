@@ -503,6 +503,35 @@ impl State {
             });
     }
 
+    /// A snapshot can outlive a failed chain write. The verified walk includes ids below a cut.
+    pub(crate) fn reopen_unsaved_cards(&mut self, snapshot_height: Option<u64>) {
+        let Some(walk) = &self.chain.walk else { return };
+        for (id, p) in &mut self.proposals {
+            if p.state != ProposalState::Applied || walk.seen.contains(id) {
+                continue;
+            }
+            // Restores carry no id. A later cut can also have pruned their blocks.
+            if p.payload.get("op").and_then(serde_json::Value::as_str) == Some("restore_member") {
+                if !snapshot_height.is_some_and(|h| h > walk.head.height) {
+                    continue;
+                }
+                let Some((_, change)) = self.chain.sealed_restores.iter().find(|(i, _)| i == id) else {
+                    continue;
+                };
+                if self.chain.blocks.iter().any(|b| b.change == *change) {
+                    continue;
+                }
+                self.chain.proposal_changes.insert(*id, change.clone());
+            }
+            // Only standing decisions and verifiable signatures count on an open card.
+            p.state = ProposalState::Proposed;
+            p.applied_at = 0;
+            p.wiki_rev = None;
+            p.approvals = 0;
+            p.voted.clear();
+        }
+    }
+
     /// Settle the gossip-built proposal cards against the verified chain:
     /// every proposal a block (or the checkpoint blob below a cut) consumed
     /// shows Applied, every sealed membership change settles its

@@ -1056,6 +1056,7 @@ fn spawn_actor(
             state.deferred_reply = Some(env.reply);
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
+            state.vote_snapshot = None;
             state.caller = env.caller;
             state.beside = env.beside;
             state.by = env.by;
@@ -2186,6 +2187,8 @@ pub(crate) struct State {
     pub(crate) finality_memo: std::cell::RefCell<Option<chain::finality::Finality>>,
     /// An own vote this command recorded is not yet synced to disk.
     pub(crate) vote_unsynced: bool,
+    /// The writer's result for a decision with no Approved frame.
+    pub(crate) vote_snapshot: Option<tokio::sync::oneshot::Receiver<bool>>,
     /// The highest `F` this seat reached on its branch and that block's
     /// id: `F` never reads below it while the block is held (§7.5).
     pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
@@ -2625,6 +2628,7 @@ impl State {
             effects_seen: (0, 0, false),
             finality_memo: std::cell::RefCell::new(None),
             vote_unsynced: false,
+            vote_snapshot: None,
             final_reached: std::cell::RefCell::new(None),
             final_below: std::cell::RefCell::new(None),
             final_loaded: std::cell::Cell::new(false),

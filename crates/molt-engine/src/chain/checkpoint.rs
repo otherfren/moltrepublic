@@ -570,7 +570,7 @@ impl State {
                 tracing::error!("checks=not_written action=keep_history");
                 false
             }
-            Ok(_) if !self.anchor_saved_before_cut() => {
+            Ok(_) if !self.latch_pruned_anchor(anchor_height) => {
                 tracing::error!("anchor=not_written action=keep_history");
                 false
             }

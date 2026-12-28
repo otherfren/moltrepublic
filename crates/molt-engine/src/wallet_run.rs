@@ -1324,6 +1324,12 @@ impl State {
     /// The open path: the keys file is read, checked against the purse,
     /// and a run that persisted re-attests (§3.5); nothing is started.
     pub(crate) fn wallet_on_open(&mut self, records: Result<molt_storage::WalletRecords, molt_storage::StorageError>) {
+        self.wallet_load_records(records);
+        self.wallet_resume_run();
+    }
+
+    /// A stopped seat still needs its local purse and watch status.
+    pub(crate) fn wallet_load_records(&mut self, records: Result<molt_storage::WalletRecords, molt_storage::StorageError>) {
         self.purse.run.records = match records {
             Ok(rs) => rs
                 .iter()
@@ -1341,8 +1347,12 @@ impl State {
             }
         };
         self.wallet_supersede_dead();
-        if self.wallet_purse().is_some() {
-            self.wallet_settle();
+        self.wallet_settle();
+    }
+
+    /// Re-attestation and automatic co-signing need the restored group and seat.
+    pub(crate) fn wallet_resume_run(&mut self) {
+        if self.purse.run.settled.is_some() {
             return;
         }
         let me = self.wallet_pos(&self.member());

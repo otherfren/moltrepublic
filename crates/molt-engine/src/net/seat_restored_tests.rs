@@ -481,3 +481,29 @@ async fn second_served_cut_waits_for_the_already_latched_anchor() {
     assert_eq!(st.chain.blocks.first().expect("anchor").height, 3);
     st.close_active_storage();
 }
+
+#[tokio::test]
+async fn meet_served_cut_saves_the_unfinalized_device_anchor() {
+    let seats = ["a", "b", "c"];
+    let mut b = Builder::new(&seats, 2);
+    let (sk, first) = device(5);
+    b.commit_restored("c", &first, &seats[..2]);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "c", &seats);
+    on_device(&mut st, sk);
+    let handle = st.active.as_ref().expect("active").handle.clone();
+    handle.__seam().state_fails.store(1000, std::sync::atomic::Ordering::SeqCst);
+    assert!(st.delivery.anchor_final.is_empty());
+    b.commit_restored("c", &device(6).1, &seats[..2]);
+    let blob = crate::chain::checkpoint_state(&b.blocks, 2).expect("state");
+    let cut = ChainChange::Checkpoint { upto: 2, state_hash: crate::chain::checkpoint_state_hash(&blob) };
+    st.receive_checkpoint_blob("a", blob);
+    st.receive_block_from("a", b.commit(cut, &seats[..2]));
+    assert_eq!(st.chain.blocks.last().expect("held").height, 1);
+    handle.__seam().state_fails.store(0, std::sync::atomic::Ordering::SeqCst);
+    st.try_adopt_from_blob();
+    assert_eq!(st.chain.blocks.first().expect("anchor").height, 3);
+    assert!(st.seat_stopped());
+    st.active.take().expect("active").handle.close(None);
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_transport_state().anchor_final, first);
+}

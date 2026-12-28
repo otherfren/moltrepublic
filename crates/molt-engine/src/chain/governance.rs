@@ -630,11 +630,11 @@ impl State {
             // gap 6: so does a restore this seat holds, until the hold lifts
             let held = why == RELAYS_WAIT || why == super::membership::OVERRIDE_FIRST;
             let change = self.proposal_change(id).filter(|_| held);
-            if change.is_some_and(|c| self.record_own_approval(id, &c)) {
+            // An operator may repeat a held relay vote after a refused snapshot.
+            if change.is_some_and(|c| self.record_own_approval(id, &c) || why == RELAYS_WAIT) {
                 if let Some(active) = &self.active {
-                    active.handle.snapshot(self.snapshot_now());
+                    self.vote_snapshot = Some(active.handle.vote_snapshot(self.snapshot_now()));
                 }
-                self.vote_unsynced = true;
             }
             // the re-base path re-signs a STANDING decision: never silent
             if why.starts_with(crate::board::WAIT_NOT_DUE) {
