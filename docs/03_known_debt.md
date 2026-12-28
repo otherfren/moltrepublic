@@ -389,3 +389,11 @@ approval of A stands. The same happens on replay. Keep the latest decline
 per payload hash until registration. Bound the number of hashes before
 acceptance, count them on restore too and preserve the order of the
 matching declines. The current limit counts a member's card ids only.
+
+## A large record index is announced before it is saved (2026-12-28)
+
+The engine waits for an index of the Consulate, bots or Diplomacy below
+1 MiB. Above it a receipt, a contact confirmation, a summary or a notice
+can leave while the write is still running; after a crash the seat asks
+for the records again. Fix direction: tie each of them to its write step
+(`shelf.on_disk`, `is_durable`), then drop the wait for small ones too.

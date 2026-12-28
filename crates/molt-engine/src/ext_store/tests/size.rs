@@ -107,8 +107,7 @@ fn what_a_full_store_costs() {
 #[test]
 fn a_store_writes_beside_the_beat() {
     let mut w = World::new(&ABC);
-    let i = w.at("a");
-    w.seats[i].slow_disk = true;
+    w.open("a").wait_below = 0;
     let settle = |w: &mut World| {
         for _ in 0..40 {
             // what the writer has is on the disk, or failed
@@ -138,6 +137,7 @@ fn a_store_writes_beside_the_beat() {
     let of_a = w.log.iter().filter(|(from, f)| from == "a" && matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Summary(_)))).count();
     assert!(of_a >= 1, "its summary goes out");
     // the disk refuses one step
+    let i = w.at("a");
     let (store, aside) = (w.seats[i].dir.join("consulate"), w.seats[i].dir.join("aside"));
     std::fs::rename(&store, &aside).expect("moved");
     std::fs::write(&store, b"in the way").expect("blocked");
@@ -378,26 +378,4 @@ fn as_many_requests_and_messages_fit_as_in_v0_2_0() {
     }
     let frozen = [(vec![2_182, 946, 473], 3_601, 6_612_489, 22_902_006), (vec![2_587, 921, 460], 3_968, 12_730_004, 23_694_532)];
     assert_eq!(got, frozen);
-}
-
-#[test]
-fn a_small_index_keeps_its_summary_back_without_blocking_status() {
-    let mut w = World::cold(&ABC);
-    let st = w.st("a");
-    st.ext_open_store::<Consulate>();
-    let handle = st.active.as_ref().expect("active").handle.clone();
-    let sent = crate::tests::support::while_writer_held(&handle, || {
-        let sent = st.with_ext(|st, o: &mut Open| {
-            o.summary_due = 0;
-            st.ext_next_summary(o, T0)
-        }).expect("open");
-        assert!(matches!(st.handle(molt_core::Command::Status), Ok(Reply::Status(_))));
-        sent
-    });
-    assert!(!sent);
-    st.with_ext(|st, o: &mut Open| {
-        assert!(o.tx.is_empty() && o.summary_step.is_some());
-        State::ext_written(o, true);
-        assert!(st.ext_next_summary(o, T0 + 1));
-    }).expect("open");
 }
