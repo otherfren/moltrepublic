@@ -1414,3 +1414,28 @@ fn review_set_aside_failure_after_rename_rewrites_the_part_on_close() {
     let ws = molt_storage::open_workspace(&dir).expect("open").0;
     assert!(ws.read_wallet_keys().expect("keys") == vec![mine]);
 }
+
+#[tokio::test]
+async fn second_wallet_waits_for_rewrite_before_resending_or_proposing() {
+    let b = with_init();
+    let (purse, records) = purse_run(&b, 19, 3000, Network::Mainnet);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "a", &ABC);
+    st.presence.clock_override = Some(T0);
+    st.wallet_on_open(Ok(vec![records[0].encode()]));
+    assert!(sent(&st).iter().any(|f| matches!(f, WalletFrame::Attest(_))));
+    std::fs::write(dir.join(molt_storage::WALLET_KEYS_FILE), b"damaged").expect("damage");
+    let block = dir.join("tmp").join(molt_storage::WALLET_KEYS_FILE);
+    std::fs::create_dir(&block).expect("block");
+    assert!(matches!(st.cmd_wallet_acknowledge_loss(), Err(molt_core::MoltError::Storage(_))));
+    for (pos, sig) in (1u16..).zip(&purse.sigs) {
+        st.wallet_on_attest(pos, purse.run, *sig);
+    }
+    let attest = |st: &crate::State| sent(st).iter().any(|f| matches!(f, WalletFrame::Attest(_)));
+    st.wallet_run_tick(T0);
+    assert_eq!((attest(&st), st.purse.run.proposed.contains(&purse.run)), (false, false));
+    std::fs::remove_dir(block).expect("recover");
+    st.retry_local_writes();
+    st.wallet_run_tick(T0 + RESEND_SECS);
+    assert!(attest(&st) && st.purse.run.proposed.contains(&purse.run));
+    st.close_active_storage();
+}

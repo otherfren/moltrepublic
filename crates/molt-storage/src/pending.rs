@@ -121,8 +121,7 @@ impl Files {
         }
     }
 
-    /// The caller decides what follows a refused replacement. Never replay a
-    /// previous deletion over it, even if only its directory sync failed.
+    /// A replacement supersedes an owed deletion at rename, even if its sync fails.
     pub(super) fn persist(
         &mut self,
         ws: &OpenedWorkspace,
@@ -130,7 +129,6 @@ impl Files {
         cache: Cache,
         bytes: Option<Vec<u8>>,
     ) -> bool {
-        self.removals.remove(&cache);
         let result = match &bytes {
             None => cache.remove(ws),
             Some(b) => match &cache {
@@ -139,6 +137,9 @@ impl Files {
                 Cache::Payload(id) => ws.write_vault_payload(id, b),
             },
         };
+        if matches!(result, Ok(()) | Err(StorageError::InPlace(_))) {
+            self.removals.remove(&cache);
+        }
         if let Err(e) = &result {
             tracing::error!(error = %e, "storage writer: cache update failed");
             if bytes.is_none() {

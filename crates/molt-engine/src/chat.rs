@@ -637,18 +637,20 @@ impl State {
     }
 
     /// End whatever runs for `id`: the park, the mirror ride, the v2
-    /// fetch (its task drops the `.part` and the job); a parked job is
-    /// removed here.
+    /// fetch. Revoke the task before removing its job. It still drops the `.part`.
     pub(crate) fn stop_download(&mut self, id: &MessageId) {
         let parked = self.files.pending.remove(id).is_some();
         self.files.await_mirror.remove(id);
         self.files.dl_samples.remove(id);
-        if let Some(cancel) = self.files.dl_cancel.remove(id) {
-            let _ = cancel.send(true);
-        } else if parked {
-            if let Some(store) = self.file_store() {
-                crate::transfer::FetchJobStore::remove_job(&store, &id.to_string());
+        let cancel = self.files.dl_cancel.remove(id);
+        if parked || cancel.is_some() {
+            self.files.download_writers.revoke(id);
+            if let Some(active) = &self.active {
+                active.handle.remove_fetch_job(&id.to_string());
             }
+        }
+        if let Some(cancel) = cancel {
+            let _ = cancel.send(true);
         }
     }
 

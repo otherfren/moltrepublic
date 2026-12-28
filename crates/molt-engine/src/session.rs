@@ -1625,12 +1625,10 @@ impl State {
             self.emit_session(SessionScope::Full);
             return Ok(Reply::Ack);
         }
-        // clean close of the workspace we are leaving: persist its running mesh
-        // crypto so IT resumes if reopened later
-        self.persist_net_crypto_on_close();
         let transport_state = if self.persist {
             self.open_stored_workspace(&id)?
         } else {
+            self.persist_net_crypto_on_close();
             molt_core::TransportState::default()
         };
         // delivery guarantee §4.2: resume the receive-side accept windows
@@ -1906,7 +1904,8 @@ impl State {
             Err(molt_storage::StorageError::Io(e)) => return Err(MoltError::Storage(format!("branch.state: {e}"))),
             read => read.map_err(|e| e.to_string()),
         };
-        // point of no return: swap the actor state to the new workspace
+        // Only seal the old writer once no failure can leave it active.
+        self.persist_net_crypto_on_close();
         self.close_active_storage();
         self.reset_workspace_state();
         self.replay_loaded(loaded.snapshot, &loaded.tail, &chain);

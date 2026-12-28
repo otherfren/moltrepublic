@@ -969,7 +969,8 @@ impl State {
 
     /// Every held record's attestation, unless withheld (a test seam).
     fn wallet_send_attestations(&mut self) {
-        if self.wallet_seams.withhold.load(Ordering::SeqCst) || self.wallet_purse().is_some() {
+        // The records in memory may be the only copies until the rewrite succeeds.
+        if self.purse.run.rewrite_owed || self.wallet_seams.withhold.load(Ordering::SeqCst) || self.wallet_purse().is_some() {
             return;
         }
         let frames: Vec<WalletFrame> = self
@@ -1038,7 +1039,8 @@ impl State {
     /// Position 1 proposes at once, position k after `(k-1)` steps, while
     /// no card for this run is open (design §3.5).
     fn wallet_maybe_propose(&mut self, nonce: [u8; 32]) {
-        if self.purse.run.proposed.contains(&nonce)
+        if self.purse.run.rewrite_owed
+            || self.purse.run.proposed.contains(&nonce)
             || self.wallet_purse().is_some()
             || self.wallet_seams.withhold.load(Ordering::SeqCst)
         {

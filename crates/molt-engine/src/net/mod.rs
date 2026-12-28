@@ -604,24 +604,6 @@ impl FileStateStore {
     }
 }
 
-impl crate::transfer::FetchJobStore for FileStateStore {
-    fn save_job(&self, job: molt_core::FetchJob) {
-        self.handle.save_fetch_job(job);
-    }
-
-    fn remove_job(&self, series: &str) {
-        self.handle.remove_fetch_job(series);
-    }
-
-    fn save_mirror_job(&self, series: &str, job: molt_core::MirrorJob) {
-        self.handle.save_mirror_job(series, job);
-    }
-
-    fn remove_job_mirror(&self, series: &str) {
-        self.handle.remove_mirror_job(series);
-    }
-}
-
 impl supervisor::StateStore for FileStateStore {
     /// K6: the trickle sender's window into the sealed base - one frame,
     /// decrypted by the writer thread that owns the workspace key.

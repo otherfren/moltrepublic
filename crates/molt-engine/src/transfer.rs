@@ -1606,8 +1606,8 @@ pub(crate) fn spawn_nostr_fetch_v2<S: FetchJobStore>(
                     &mut sink,
                     opts,
                 );
-                // a cancel drops the fetch here, so the sink's last save
-                // queues BEFORE the job's removal below
+                // Cancellation already revoked the sink and removed the job.
+                // Its last save must not overwrite a restart.
                 let manifest = tokio::select! {
                     r = fetch => r.map_err(|e| format!("fetching the piece series: {e}"))?,
                     Ok(_) = cancel.wait_for(|c| *c) => {

@@ -310,3 +310,60 @@ fn review_full_queue_drafts_and_wakes_never_wait_for_disk() {
     assert!(ws.prefs.lock_unknown);
     assert_eq!(fs::read(dir.join("avatar-a.png")).expect("avatar"), [4]);
 }
+
+#[test]
+fn second_refused_replacement_keeps_the_older_removal_until_rename() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut ws = open_workspace(&make_ws(tmp.path(), 0)).expect("workspace").0;
+    let mut files = pending::Files::default();
+    let state = log_tail::LogState::default();
+    let id = "cd".repeat(32);
+    let rel = vault_payload_rel(&id).expect("rel");
+    for (name, target) in [
+        ("wiki_base.bin", pending::Cache::Wiki),
+        ("vault_base.bin", pending::Cache::Vault),
+        (&rel, pending::Cache::Payload(id.clone())),
+    ] {
+        let path = ws.dir().join(name);
+        fs::create_dir_all(&path).expect("block");
+        assert!(!files.persist(&ws, &state, target, None));
+    }
+    assert!(!files.persist(&ws, &state, pending::Cache::Wiki, Some(vec![1])));
+    assert!(!files.persist(&ws, &state, pending::Cache::Vault, Some(vec![2])));
+    assert!(!files.persist(&ws, &state, pending::Cache::Payload(id.clone()), Some(vec![3])));
+    for name in ["wiki_base.bin", "vault_base.bin", &rel] {
+        let path = ws.dir().join(name);
+        fs::remove_dir(&path).expect("recover");
+        fs::write(path, []).expect("old");
+    }
+    assert!(state.files_failed.load(Ordering::SeqCst));
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(!files.persist(&ws, &state, pending::Cache::Payload(id.clone()), Some(vec![4])));
+    files.retry(&mut ws, &state);
+    assert!(!ws.dir().join("wiki_base.bin").exists());
+    assert!(!ws.dir().join("vault_base.bin").exists());
+    assert_eq!(ws.read_vault_payload(&id).expect("read"), Some(vec![4]));
+    assert!(!state.files_failed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn second_matching_images_still_owe_their_own_directory_sync() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut ws = open_workspace(&make_ws(tmp.path(), 0)).expect("workspace").0;
+    let image = Some(("png".to_owned(), vec![7]));
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_logo(image.clone()), Err(StorageError::InPlace(_))));
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_avatar("a", image.clone()), Err(StorageError::InPlace(_))));
+    ws.set_avatar("b", image.clone()).expect("other avatar");
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_logo(image.clone()), Err(StorageError::InPlace(_))));
+    ws.set_logo(image.clone()).expect("logo recovered");
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_avatar("a", image.clone()), Err(StorageError::InPlace(_))));
+    ws.set_avatar("a", image.clone()).expect("avatar recovered");
+    FAIL_SYNC.with(|f| f.set(true));
+    ws.set_logo(image.clone()).expect("stable logo");
+    ws.set_avatar("a", image).expect("stable avatar");
+    assert!(FAIL_SYNC.with(|f| f.replace(false)), "no extra sync");
+}

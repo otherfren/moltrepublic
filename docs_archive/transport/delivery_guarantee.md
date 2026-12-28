@@ -2508,12 +2508,18 @@ or export also tries immediately. The ordinary path adds no fsync.
   pruning. It overlays only those fields on the current transport state.
   The supervisor's cursor allow-list stays separate. After the closing
   crypto merge the engine can still save F and the link as the chain
-  catches up.
+  catches up. A workspace switch seals the old writer only after the
+  target passes its open checks.
+- Downloads and mirrors each have one writer per running fetch. Removal
+  or restart revokes that writer before the next change, so a late save
+  or cancellation cannot overwrite it. A local cut waits for the anchor
+  it prunes to reach disk. A served cut waits for any existing latch.
 - Preferences, name, logo, each avatar, fired board wakes and budgets,
   board and wiki drafts, and the wallet scan each keep one value. A newer
   draft replaces an older one, including an empty draft that clears it.
   A failed removal of a wiki or vault base or a vault payload keeps only
-  the target. A later replacement cancels that removal.
+  the target. A replacement cancels that removal once renamed, even
+  if its directory sync fails. An earlier failure leaves the removal due.
 - A blocking caller still hears a refusal. Key protocols decide whether
   to retry, reload or refuse the step. The engine clears an import's
   unknown-lock flag only when the chain on disk covers the answered
@@ -2521,8 +2527,9 @@ or export also tries immediately. The ordinary path adds no fsync.
   erasures and overlap times, and the rewrite of held wallet records
   after an acknowledged loss, including at close. Moving the damaged
   file starts that obligation even if pinning older backups fails.
-- A matching wallet record or display name after a failed directory sync
-  still owes that sync. The manifest cache follows the completed rename.
+  Repeating attestations and proposing the purse wait for recovery.
+- A matching wallet record, image or display name after a failed directory
+  sync still owes that sync. The manifest cache follows the completed rename.
   A reservation failure and a Welcome write failure each clear on the
   next confirmed success of the same kind.
 - The same `storage-failed` notice covers these outstanding writes.

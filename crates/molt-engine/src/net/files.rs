@@ -9,6 +9,58 @@
 use super::*;
 use molt_net::supervisor::StateStore as _;
 
+type JobHandle = Mutex<Option<molt_storage::StorageHandle>>;
+
+/// A sink may outlive its abort. Revoke its handle before removal or restart.
+#[derive(Default)]
+pub(crate) struct JobWriters(std::collections::HashMap<MessageId, std::sync::Weak<JobHandle>>);
+
+impl JobWriters {
+    fn start(&mut self, id: MessageId, handle: molt_storage::StorageHandle) -> JobWriter {
+        self.revoke(&id);
+        self.0.retain(|_, slot| slot.strong_count() > 0);
+        let writer = Arc::new(Mutex::new(Some(handle)));
+        self.0.insert(id, Arc::downgrade(&writer));
+        JobWriter(writer)
+    }
+
+    pub(crate) fn revoke(&mut self, id: &MessageId) {
+        if let Some(slot) = self.0.remove(id).and_then(|w| w.upgrade()) {
+            slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct JobWriter(Arc<JobHandle>);
+
+impl JobWriter {
+    // The check and the nonblocking handoff share the lock. Disk I/O never does.
+    fn submit(&self, send: impl FnOnce(&molt_storage::StorageHandle)) {
+        if let Some(handle) = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+            send(handle);
+        }
+    }
+}
+
+impl crate::transfer::FetchJobStore for JobWriter {
+    fn save_job(&self, job: molt_core::FetchJob) {
+        self.submit(|h| h.save_fetch_job(job));
+    }
+
+    fn remove_job(&self, series: &str) {
+        self.submit(|h| h.remove_fetch_job(series));
+    }
+
+    fn save_mirror_job(&self, series: &str, job: molt_core::MirrorJob) {
+        self.submit(|h| h.save_mirror_job(series, job));
+    }
+
+    fn remove_job_mirror(&self, series: &str) {
+        self.submit(|h| h.remove_mirror_job(series));
+    }
+}
+
 /// The relay file plane's working set: `(channel, secrets-to-OPEN,
 /// current-secret-to-SEAL)` — the seal half is `None` when the current
 /// epoch's exporter is unavailable (a serve must then refuse, never fall
@@ -171,7 +223,7 @@ impl State {
         }
         // waiting has no deadline (`download_progress.md` §4.1): the park
         // persists as a stampless job, so a restart keeps waiting
-        if let (Some(key), Some(store)) = (crate::files_state::decode_share_key(&target.key_b64), self.file_store()) {
+        if let (Some(key), Some(store)) = (crate::files_state::decode_share_key(&target.key_b64), self.download_store(id)) {
             crate::transfer::FetchJobStore::save_job(&store, fetch_job(&target, &dest, key, 0));
         }
         self.files.pending.insert(id, (target, dest));
@@ -573,6 +625,14 @@ impl State {
         });
     }
 
+    pub(super) fn mirror_store(&mut self, id: MessageId) -> Option<JobWriter> {
+        Some(self.files.mirror_writers.start(id, self.active.as_ref()?.handle.clone()))
+    }
+
+    pub(super) fn download_store(&mut self, id: MessageId) -> Option<JobWriter> {
+        Some(self.files.download_writers.start(id, self.active.as_ref()?.handle.clone()))
+    }
+
     /// The store the file jobs persist through (the workspace's
     /// `transport.state`).
     pub(crate) fn file_store(&self) -> Option<crate::net::FileStateStore> {
@@ -797,7 +857,7 @@ impl State {
 
     /// Run one v2 fetch job off the actor (fresh or resumed).
     fn spawn_fetch_job(&mut self, id: MessageId, job: molt_core::FetchJob) {
-        let (Some(cmd_tx), Some(store)) = (self.cmd_tx.upgrade(), self.file_store()) else {
+        let (Some(cmd_tx), Some(store)) = (self.cmd_tx.upgrade(), self.download_store(id)) else {
             return;
         };
         let Some(channel) = self.nostr_file_channel() else {

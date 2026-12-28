@@ -1400,6 +1400,8 @@ pub(crate) struct FilePlane {
     pub(crate) downloads: HashMap<MessageId, molt_core::DownloadView>,
     /// Per download the recent `(secs, bytes)` samples the rate reads.
     pub(crate) dl_samples: HashMap<MessageId, std::collections::VecDeque<(u64, u64)>>,
+    pub(crate) download_writers: net::files::JobWriters,
+    pub(crate) mirror_writers: net::files::JobWriters,
     /// The cancel switch of each running v2 download.
     pub(crate) dl_cancel: HashMap<MessageId, tokio::sync::watch::Sender<bool>>,
     /// What the serving seat last reported per share (display only).
@@ -2632,6 +2634,8 @@ impl State {
                 share_stamps: HashMap::new(),
                 downloads: HashMap::new(),
                 dl_samples: HashMap::new(),
+                download_writers: Default::default(),
+                mirror_writers: Default::default(),
                 dl_cancel: HashMap::new(),
                 serve_remote: HashMap::new(),
                 serving_sent: Vec::new(),

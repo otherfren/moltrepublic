@@ -1764,6 +1764,9 @@ impl State {
                     Ok(_) if !self.check_before_cut() => {
                         tracing::error!("checks=not_written action=keep_history");
                     }
+                    Ok(_) if !self.latch_pruned_anchor(anchor_height) => {
+                        tracing::error!("anchor=not_written action=keep_history");
+                    }
                     // K6: the folded tree reaches the DISK before the
                     // patches that produce it are dropped. Losing that
                     // order once loses the wiki: the blocks are gone and
@@ -1787,7 +1790,6 @@ impl State {
                             self.set_vault_base(Some(base));
                         }
                         self.set_checkpoint_blob(Some(blob));
-                        self.latch_pruned_anchor(anchor_height);
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
                         // only a returned (open) card's record outlives a cut
                         let open: Vec<u64> = self

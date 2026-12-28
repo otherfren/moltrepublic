@@ -1333,6 +1333,7 @@ fn reconcile_image(
     prefix: &str,
     what: &str,
     image: &Option<(String, Vec<u8>)>,
+    unsynced: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), StorageError> {
     let want_name = image.as_ref().map(|(ext, _)| format!("{prefix}{ext}"));
     for entry in fs::read_dir(dir)? {
@@ -1343,10 +1344,20 @@ fn reconcile_image(
         }
     }
     if let (Some(name), Some((_, bytes))) = (want_name, image) {
-        if read_capped(&dir.join(&name), READ_CAP_CONTENT, what).is_ok_and(|have| have == *bytes) {
-            return Ok(()); // already materialized
+        if !read_capped(&dir.join(&name), READ_CAP_CONTENT, what).is_ok_and(|have| have == *bytes) {
+            let result = write_atomic(dir, &name, bytes, false);
+            match &result {
+                Ok(()) => { unsynced.remove(prefix); }
+                Err(StorageError::InPlace(_)) => { unsynced.insert(prefix.to_string()); }
+                Err(_) => {}
+            }
+            return result;
         }
-        write_atomic(dir, &name, bytes, false)?;
+    }
+    // A retry can find the renamed bytes or a newer request can clear the image.
+    if unsynced.contains(prefix) {
+        sync_replaced_dir(dir)?;
+        unsynced.remove(prefix);
     }
     Ok(())
 }
@@ -1474,6 +1485,7 @@ pub struct OpenedWorkspace {
     // Matching bytes after rename do not prove the directory sync succeeded.
     wallet_unsynced: AtomicBool,
     name_unsynced: bool,
+    images_unsynced: std::collections::BTreeSet<String>,
     /// For tests: how the disk behaves.
     seam: Arc<WriterSeam>,
     /// `transport.state` as last decoded or written through this handle
@@ -1916,8 +1928,8 @@ impl OpenedWorkspace {
         self.store_logo(&logo)
     }
 
-    fn store_logo(&self, logo: &Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
-        reconcile_image(&self.dir, "logo.", "logo", logo)
+    fn store_logo(&mut self, logo: &Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
+        reconcile_image(&self.dir, "logo.", "logo", logo, &mut self.images_unsynced)
     }
 
     /// The per-member twin of [`WorkspaceStore::set_logo`]: reconcile ONE
@@ -1932,13 +1944,13 @@ impl OpenedWorkspace {
         self.store_avatar(stem, &avatar)
     }
 
-    fn store_avatar(&self, stem: &str, avatar: &Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
+    fn store_avatar(&mut self, stem: &str, avatar: &Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
         // the stem lands in a file name: keep the path-escape door shut here
         // too, not only at the (single, sanitizing) caller
         if stem.is_empty() || !stem.chars().all(|c| c.is_alphanumeric() || c == '-') {
             return Err(StorageError::BadFile(format!("bad avatar name: {stem}")));
         }
-        reconcile_image(&self.dir, &format!("avatar-{stem}."), "avatar", avatar)
+        reconcile_image(&self.dir, &format!("avatar-{stem}."), "avatar", avatar, &mut self.images_unsynced)
     }
 
     /// Persist new prefs for this workspace.
@@ -3322,6 +3334,7 @@ pub fn create_workspace(
         unsettled: None,
         wallet_unsynced: AtomicBool::new(false),
         name_unsynced: false,
+        images_unsynced: Default::default(),
         synced_len: seg_len,
         synced_next: 2,
         seam: Arc::default(),
@@ -3439,6 +3452,7 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
         unsettled: None,
         wallet_unsynced: AtomicBool::new(false),
         name_unsynced: false,
+        images_unsynced: Default::default(),
         synced_len: seg_len,
         synced_next: replay.last_seq + 1,
         seam: Arc::default(),
@@ -4227,6 +4241,7 @@ enum WriterMsg {
     /// Raise the own MLS generation marks, synced; refused once sealed.
     ReserveOwn { marks: BTreeMap<u64, u32>, ack: mpsc::SyncSender<bool> },
     Save(Save),
+    ConfirmAnchor(String, mpsc::SyncSender<bool>),
     /// Write a snapshot; whoever waits hears whether it is on disk.
     Snapshot(WorkspaceSnapshot, Option<mpsc::SyncSender<bool>>),
     /// Outbox read: every envelope with `from <= seq <= to`. Served by the
@@ -4699,6 +4714,11 @@ impl StorageHandle {
     /// Persist N3's latched device key and hold height, touching nothing else.
     pub fn save_seat_stop(&self, anchor_final: String, held_at: u64) {
         let _ = self.hand_over(Save::SeatStop(anchor_final, held_at));
+    }
+
+    /// A cut may discard the old anchor block only after the latch reached disk.
+    pub fn confirm_anchor_blocking(&self, anchor: String) -> bool {
+        self.send_acked(|ack| WriterMsg::ConfirmAnchor(anchor, ack))
     }
 
     /// Persist whose link restored this device ("" = its word ended).
@@ -5495,6 +5515,15 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         if ok {
                             state_w.welcome_failed.store(false, Ordering::SeqCst);
                         }
+                        let _ = ack.send(ok);
+                    }
+                    Ok(WriterMsg::ConfirmAnchor(anchor, ack)) => {
+                        if log.owes_state() {
+                            log.hurry();
+                            log.settle(&mut ws, &state_w);
+                        }
+                        // The cache alone can reflect a rename whose folder sync failed.
+                        let ok = !log.owes_state() && ws.read_transport_state().anchor_final == anchor;
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Flush(ack)) => {

@@ -1385,6 +1385,8 @@ impl State {
         self.files.downloads.clear();
         self.files.dl_samples.clear();
         self.files.dl_cancel.clear();
+        self.files.download_writers = Default::default();
+        self.files.mirror_writers = Default::default();
         self.files.serve_remote.clear();
         self.files.serving_sent.clear();
         self.files.await_mirror.clear();

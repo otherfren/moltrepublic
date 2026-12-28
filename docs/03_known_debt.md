@@ -105,6 +105,15 @@ From `docs_archive/robo_scrum/board_graph.md`.
 - **A running board that vanishes whole in a branch switch wakes
   nobody**: the `board` wake compares one package's before and after.
 
+## Wallet and Vault effects can repeat after a crash (2026-12-28)
+
+The engine queues the wallet address marker and emits the local
+`WalletCreated` event without waiting for the write. A Vault holder
+publishes a grant response before it queues the answered id and clears
+the apply mark. A crash before the respective marker reaches disk can
+repeat the notification or send another response for the same grant on
+reopen. No production receiver acts on the wallet notification.
+
 ## Wallet Stage 1 - open items (2026-10-10)
 
 - **Manual three-instance walk** (plan §16) not run: founding with the
@@ -114,7 +123,6 @@ From `docs_archive/robo_scrum/board_graph.md`.
   action is needed and how an offline purse differs from an empty one.
   Record where the wording or layout confused them
   ([Wallet UX](../docs_archive/ui/wallet_ux.md)).
-- A crash before the wallet announcement marker reaches disk can repeat the local `WalletCreated` notification on reopen. No receiver acts on it.
 - **Retention pin**: while a `.lost` keys file exists, copies older than
   it are kept for good; only a restore or removing the file releases
   them. The dialog offers no restore. Decide on a restore-from-S3 action.

@@ -566,6 +566,10 @@ impl State {
                 tracing::error!("checks=not_written action=keep_history");
                 false
             }
+            Ok(_) if !self.anchor_saved_before_cut() => {
+                tracing::error!("anchor=not_written action=keep_history");
+                false
+            }
             Ok(head) => {
                 let new_height = head.height;
                 self.chain.served_blobs.clear();
