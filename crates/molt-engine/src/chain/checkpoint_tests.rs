@@ -1313,7 +1313,8 @@ fn no_cut_while_a_peer_is_diverged() {
     assert!(!walter.own_signature_stands(9), "no co-sign while forked");
 
     walter.chain.fork_candidates.clear();
-    walter.chain.diverged.clear();
+    // Healing also retires the higher claim on the abandoned branch.
+    walter.clear_divergence("petra");
     walter.receive_checkpoint_proposal(9, upto, &hash, false);
     assert!(walter.own_signature_stands(9), "co-signed once healed");
 }

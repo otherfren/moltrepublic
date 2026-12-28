@@ -364,10 +364,9 @@ state; a signature is only its expression at one head+1.
   during the disk wait (§6.3).
 - An automatic re-sign passes every `sign_blocker` gate and the vault and
   wallet checks of the signing path; it skips `approve`'s operator gates.
-  The lagging-vote refusal is feedback for a human (a re-sign at a stale
-  head is dropped by the peers and signed again when the head moves); the
-  feature, vault-enable and files checks judged the decision when it was
-  made, and a re-sign repeats that decision, it does not make a new one.
+  It shares the height check below with the human vote and the
+  proposer's automatic signature. A held decision is retried on the
+  delivery tick even when the head has not moved.
 - A tip swap stores the walk it verified with (`chain.walk`): a kept
   stale walk still lists the displaced card as consumed.
 
@@ -442,23 +441,66 @@ state; a signature is only its expression at one head+1.
   next one carries `repeated=<n>`.
 - One frame, `ChainRequest`, in three forms told apart by `from_height` against the top sample t: the OPEN request (an open or a rejoin, also with a catch-up mark standing, or a fallback's turn ask marked `turn`, §7.7) asks from t; the beacon (every 300-360 s) from t+1; any other catch-up request from what it needs, but never from t (a heal retry or reorg ask that would asks from t-1); a head STATEMENT from t+2. A server holding a sample serves all three alike (from the highest held sample + 1); one holding none serves from `from_height`, which a new build reads as t+1 for the open and the statement (so an open at the anchor - 1 gets the suffix, not the blob) - an older build serves a statement from t+2, so that gap waits up to one beacon round, and an open request from t, which is a competitor at a held height (fork path) or a duplicate (dropped quietly).
 - A turn ask (§7.7) is answered by a v0.1.7 seat at once, before the freshness gate below, with one statement carrying `turn: answer`; that statement stands in for the open's answer. Only the OPEN request is answered with a report, and only by a fresh, level server (requester's top at or below its head, nothing to serve): one statement at once, or when the 10 s answer window ends - never dropped, one answer covering every request owed; only a head report of this seat (a request or a statement) settles an owed answer, its own seal does not. Statements: a head moved by anything but this seat's own seal, once it stood still 2 s or at most 5 s after the move; and the answers. Neither on a locked-out seat. So F follows a block in seconds and a reopened seat regains it from its open (`docs_archive/chain/effect_gate_plan.md` §2). An early statement never goes out while the chain is unsettled - a diverged live peer, a block buffered in `pending_blocks` (a dead branch's included), an open `catchup_from` (a tip swap during the open's catch-up); those fall back to the beacon.
-- A request at or beyond the server's head gets no answer on the wire
-  (`chain_catchup=not_served`, debug). The asker retires an open catch-up
-  above its head once every heard peer has reported its own head below
-  it since the ask, in a frame not older than its newest seen, and no
-  peer's recorded height reaches it (`chain_catchup=retired reason=nobody_holds`;
-  `status.chain_sync.catchup_unheld` names the height until the head
-  reaches it or a new ask goes out).
-- A seat asks on a gap (a block buffered above head+1), on a turn answer
-  whose top reaches the target (§7.7), on a fork's unlinked run, on the
-  heal retry and the beacon, and (v0.1.7) on any counted head claim above
-  its head while no catch-up is open and nothing is buffered: the next
-  delivery tick asks from head+1, never on a stopped seat or an abandoned
-  branch. A claim alone used to fetch nothing, so a seat whose turn-holder
-  never re-sent its block waited for its own beacon. One ask per gap:
-  `catchup_from` stands until the head passes it or it is retired, and a
-  claim at or above it keeps it standing, so a claim nobody serves costs
-  one ask, then the beacon. A diverged peer's claim is not counted.
+- A catch-up beyond the server's head gets no blocks. The asker retires
+  an open catch-up above its head once every heard peer reported below
+  that height since the ask and no counted claim reaches it. The lone
+  claim rule below can also retire the ask. `chain_sync.catchup_unheld`
+  keeps the height until the head reaches it or another ask opens.
+- Gaps in a signed chain, a turn answer at or above the target (§7.7),
+  an unlinked fork, heal retries and beacons still fetch blocks. A
+  stopped seat or an abandoned branch makes no claim requests.
+
+#### Waiting for a higher head
+
+`head_lag` in `chain/height_claim.rs` judges reports from distinct roster
+seats on this branch. A higher `ChainRequest` sample, a `VoteRefused`
+addressed to this seat or a `CheckpointProposed` can report a height
+without proving it. A newer head report can lower a claim.
+
+- Two seats reporting higher heads keep the wait in force, even if the
+  heights differ. A higher block carrying the threshold across a gap
+  takes precedence immediately, even after a lower report or a release.
+  Even outside the catch-up buffer, that evidence survives an advance
+  or a tip swap until this seat reaches the signed height. A block that
+  extends this head is applied as usual.
+- One unsupported claim holds for 20 seconds from first sight at this
+  local head. Repeating, lowering and raising it do not buy more time.
+  Each peer has its own clock. A new verified head, including a tip swap,
+  starts over. A new device loses that peer's evidence. A restart loses
+  all these clocks and answers. The 20, 30 and 60 second intervals use
+  the local monotonic clock.
+- On the next delivery tick ask for the suffix with an open
+  `ChainRequest` carrying a turn ask for head + 1. Repeat every 30 seconds
+  while the lone claim stands, even after the catch-up mark retires.
+  These requests are separate from the fallback sealer's asks (§7.7).
+- After 20 seconds set the claim aside only while at least
+  `max(m, floor(n/2) + 1)` seats including this one show the same height
+  and full block id. Count a peer only after its current answer names our
+  ask sequence and target. The ask must follow the first sighting and be
+  less than 60 seconds old by our clock. An unsolicited matching report
+  cannot start or extend that interval. A stale answer, a different
+  branch or a missing majority leaves the vote waiting.
+- Approve and decline name the seat being waited for. Automatic signatures,
+  ordinary seals, catch-up retirement, votes for later heights and record
+  fetching use the same judgement. The independent wait for answers on
+  open, restore, Strict Order Mode, finality, bot reply lists and the
+  fallback sealer's turn retain their own checks. Status shows the raw
+  report in `chain_lag`, `chain_sync` and the seat row throughout.
+- The snapshot keeps a held checkpoint with the other unsigned decisions.
+  After reopening or healing a divergence, the seat checks the proposed
+  cut against its current head and recomputes the state hash before signing.
+
+A matching answer makes no promise. In a 2-of-3 with A first in line,
+B can seal X at 41 with C's signature while A is offline. A returns
+at 40 and hears B's report of 41 before the block. C still holds 40
+and answers A's ask with that head. C also signs Y at 41 before hearing
+of X. After 20 seconds A can sign and seal Y with C's signature. Both
+blocks carry valid signatures when X finally arrives. The existing fork
+and finality rules apply.
+
+Builds v0.2.1 through v0.2.3 answer these frames but can
+still wait indefinitely on a lone claim. Progress may require enough
+updated signers and a sealer whose turn is clear.
 
 #### Comparing another seat's samples (v0.2.5)
 
@@ -623,10 +665,9 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     signatures of a race lost at g (block-v2 binds them to prev(g-1),
     valid on this branch). Under the final hold such a late block no longer
     replaces the one R names here, but the seat that sealed it is on another
-    branch until §7.8 brings it back. So R never fires anything, and a seat that is
-    behind never seals (below). The premise that remains: an honest seat
-    that is level seals only at its own head+1, which every other seat
-    has passed once it reported a higher head.
+    branch until §7.8 brings it back. So R never fires anything. A seat that
+    knows of a gap holds its seal (below). A lone report can be true
+    even after the matching majority answers (§7.2).
   - R is `(height, block id)`, raised whenever F is computed - on a chain
     that enables the final hold (§7.8) as soon as a report or a claim arrives -
     persisted
@@ -648,17 +689,12 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     `finality_tests.rs` `a_seat_on_another_branch_stops_f_and_freezes_firing`);
     firing is held by the same contrary evidence as before, so G1's
     safety statement stays true for firing.
-- **A seat behind never seals** (`try_commit`, `chain_behind`): while a
-  peer showed a higher head, or a catch-up above its head is open and
-  not every heard seat (the silent left out, the rule that retires the
-  ask: `heard_below_since_ask`) has shown a head at or below its own in
-  a report that arrived after the ask (arrival order, not the seconds
-  clock), at most 2 x the 10 s answer window, a seal with m signatures is
-  held (`seal=held reason=behind`, debug) and retried on the 1 s tick.
-  Once level, a set for a height the others passed lies below the new
-  target and is dropped by `rebase_pending_approvals`, so nothing stale
-  seals. Cost: after an open or a re-base this seat seals up to 20 s
-  later; the sealing line's fallback covers the republic meanwhile.
+- **A seal waits while catching up.** `try_commit` uses the height
+  judgement in §7.2. An ordinary open above the head also holds the
+  seal until every heard seat reports at or below this head after the
+  ask, at most twice the 10 second answer window. The delivery tick
+  retries held seals every second. A head move drops stale signatures
+  through `rebase_pending_approvals`.
 - **The automatic cut** reads the reports alone (`shown_by_all_at`): neither
   R nor a claim (§7.8) stands in for a seat's signature.
 - **On-branch height** of a seat: the height and block id it last showed

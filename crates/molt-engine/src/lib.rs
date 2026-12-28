@@ -1686,6 +1686,8 @@ pub(crate) struct ChainProjection {
     /// ran on without it (`diverged` reports the other failure:
     /// contradiction, not distance).
     pub(crate) peer_heights: BTreeMap<MemberId, u64>,
+    /// Runtime evidence for ordinary votes at this verified head.
+    pub(crate) height_claims: chain::HeightClaims,
     /// A5: the sender log seq of the newest frame counted in `peer_heights`.
     pub(crate) peer_claim_seq: BTreeMap<MemberId, u64>,
     /// A5: the highest height at which each seat's signature VERIFIED here,
@@ -1710,6 +1712,8 @@ pub(crate) struct ChainProjection {
     /// SAME bytes for any change kind (a gated `Applied` or a `Membership`
     /// re-admission). Ephemeral, rebuilt from the proposal gossip.
     pub(crate) proposal_changes: HashMap<u64, molt_core::ChainChange>,
+    /// Unsigned cuts await a saved, settled head. Recheck before registering on reopen.
+    pub(crate) held_cuts: BTreeMap<u64, molt_core::ChainChange>,
     /// Out-of-order catch-up buffer: blocks received ahead of our head (keyed
     /// by height), applied as the head advances to meet them. Ephemeral.
     pub(crate) pending_blocks: std::collections::BTreeMap<u64, molt_core::ChainBlock>,

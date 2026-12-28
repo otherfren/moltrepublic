@@ -391,23 +391,37 @@ fn a_repeated_list_restores_no_certainty() {
     }
 }
 
-/// The same while a record is missing: it is asked for once the claim is old.
-#[test]
-fn a_lone_claim_does_not_keep_a_record_away() {
-    let rt = runtime();
-    let _guard = rt.enter();
+/// A synced store also waits for evidence, then fetches the missing record.
+#[tokio::test(start_paused = true)]
+async fn a_lone_claim_does_not_keep_a_record_away() {
     let (mut a, mut b) = connected();
     talk(&mut a, &mut b, 2);
     a.pass(1_000);
     let head = a.d.b.blocks.last().expect("tip").height;
-    a.d.seats[2].0.chain.peer_heights.extend([("b".to_string(), head + 3)]);
+    a.d.seats[2].0.note_peer_height("b", head + 3);
     say(&mut b, "Hello");
     a.d.lossy = vec![2];
     talk(&mut a, &mut b, 2);
     a.d.lossy.clear();
     let has = |a: &Dao| a.d.seats[2].0.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
     assert_eq!(has(&a), 0);
-    let seen = watch(&mut a, 3_000);
+    tokio::time::advance(std::time::Duration::from_secs(20)).await;
+    watch(&mut a, 1_000);
+    assert_eq!(has(&a), 0, "time alone cannot release a fetch");
+    let st = &mut a.d.seats[2].0;
+    st.chain_heal_tick();
+    let seq = st.chain.lock.outbox.iter().rev().find_map(|e| match e.body {
+        molt_core::WorkspaceEvent::ChainRequest { turn: Some(molt_core::TurnFrame::Ask { .. }), .. } => Some(e.seq),
+        _ => None,
+    }).expect("request for the missing blocks");
+    let reply = molt_core::WorkspaceEvent::ChainRequest {
+        from_height: head + 2, known: st.known_heads(), held_final: None, final_by_link: false,
+        turn: Some(molt_core::TurnFrame::Answer { asker: st.member(), seq, height: head + 1, sealing: false }),
+    };
+    crate::chain::test_support::wire(st, "a", 1, reply);
+    assert!(!st.chain_behind());
+    assert_eq!(st.chain_sync().ahead_peer, "b");
+    let seen = watch(&mut a, 2_000);
     assert_eq!((has(&a), seen.last().map(|s| s.1)), (1, Some(StateCheck::Done)));
 }
 

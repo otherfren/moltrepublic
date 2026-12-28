@@ -217,7 +217,27 @@ impl State {
     }
 
     fn cut_wait_warning(&self, id: u64) -> Vec<String> {
-        if self.chain.disk_wait.cuts.contains(&id) { vec![super::DISK_WAIT.to_owned()] } else { Vec::new() }
+        if self.chain.unsaved && self.chain.held_cuts.contains_key(&id) {
+            vec![super::DISK_WAIT.to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Keep the decision through a passing divergence. A cut must still match our projection.
+    pub(crate) fn resume_held_cuts(&mut self) {
+        let Some(head) = &self.chain.head else { return };
+        if self.chain.held_cuts.is_empty() || self.identity_sk.is_none() || self.chain.unsaved
+            || self.seat_stopped() || self.branch_abandoned()
+            || self.chain_unsettled() || self.head_holds_signature(head.height + 1)
+        {
+            return;
+        }
+        for (id, change) in std::mem::take(&mut self.chain.held_cuts) {
+            if let Some((upto, hash, kind)) = CutKind::of(&change) {
+                self.receive_checkpoint_proposal(id, upto, hash, kind.wiki);
+            }
+        }
     }
 
     /// WP4b stage 3, receive side: verify BEFORE sign. Recompute the
@@ -581,7 +601,7 @@ impl State {
                 self.chain_will_change();
                 self.chain.blocks = candidate.clone();
                 self.chain.fresh_memo.take();
-                self.chain.head = Some(head);
+                self.set_verified_head(head);
                 self.chain.pending_blocks.retain(|h, _| *h > new_height);
                 self.drop_unsigned_pending();
                 // another branch's fold order: its stamps are not this one's

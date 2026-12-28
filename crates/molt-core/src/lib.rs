@@ -4174,7 +4174,8 @@ pub struct EngineStateDump {
     /// id without one (an older snapshot) must be proven by a signature.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub own_approval_digests: BTreeMap<u64, String>,
-    /// An unsigned membership decision needs the full change after replay.
+    /// Unsigned memberships and checkpoints need the full change on replay.
+    /// Keep the old key so older readers still recover memberships and skip cuts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_memberships: Vec<(u64, ChainChange)>,
     /// Branch decisions awaiting the chain write or the end of a seat stop.
@@ -12019,11 +12020,8 @@ pub enum MoltError {
         /// Documents in the base.
         total: u64,
     },
-    /// A vote at a height the republic has already left (A6): the peers are
-    /// ahead, so the signature would be dropped as stale by everyone else -
-    /// which is exactly how a partitioned seat spent round 3 approving into
-    /// the void.
-    #[error("behind {peer} by {peers_ahead} block(s) - this vote would not count")]
+    /// This seat is checking a higher head before voting.
+    #[error("waiting for blocks from {peer}")]
     ChainLagging {
         /// How far ahead the peers are.
         peers_ahead: u64,

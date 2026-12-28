@@ -218,7 +218,7 @@ impl State {
 
     /// Drafts and signs the admissions that are due.
     pub(crate) fn bots_admit(&mut self, now: u64) {
-        if self.chain_behind() || self.furthest_peer_ahead().is_some() || self.identity_sk.is_none() {
+        if self.chain_behind() || self.identity_sk.is_none() {
             return;
         }
         self.bots_watch_imports(now);
