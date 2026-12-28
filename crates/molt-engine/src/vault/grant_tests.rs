@@ -98,11 +98,6 @@ fn settle(st: &mut crate::State) {
     sweep(st, crate::now_secs());
 }
 
-fn finish_answers(st: &mut crate::State) {
-    assert!(st.active.as_ref().expect("storage").handle.flush_blocking());
-    st.vault_finish_answers();
-}
-
 /// `transport.state` as a restart reads it: through the writer, from disk.
 async fn on_disk(st: &crate::State) -> molt_core::TransportState {
     let handle = st.active.as_ref().expect("storage").handle.clone();
@@ -704,7 +699,6 @@ async fn a_grant_answered_before_a_restart_is_not_answered_again() {
     let (mut c, _tmp) = stored("c", &b, b.blocks[..2].to_vec());
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
     settle(&mut c);
-    finish_answers(&mut c);
     assert_eq!(answers_sent(&c).len(), 1);
     assert_eq!(on_disk(&c).await.vault_answered, Some(vec![grant_id(&sid, "d", 12)]));
 
@@ -723,7 +717,6 @@ async fn a_grant_answered_then_displaced_is_not_answered_after_a_reopen_and_reco
     let (mut c, _tmp) = stored("c", &b, b.blocks.clone());
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
     settle(&mut c);
-    finish_answers(&mut c);
     assert_eq!(answers_sent(&c).len(), 1);
     let z = contender(&b, &g_block);
     wire(&mut c, "b", 1, WorkspaceEvent::Committed(z.clone()));
@@ -752,7 +745,6 @@ async fn a_grant_pending_at_shutdown_is_answered_after_the_restart_once_final() 
     sweep(&mut again, crate::now_secs());
     assert!(answers_sent(&again).is_empty(), "answered before final");
     settle(&mut again);
-    finish_answers(&mut again);
     assert_eq!(answers_sent(&again).len(), 1, "never answered after the restart");
 }
 
@@ -798,7 +790,6 @@ async fn a_grant_unfinal_for_24_observed_hours_is_answered_across_a_restart() {
     sweep(&mut again, t);
     assert!(answers_sent(&again).is_empty(), "answered before the bound");
     sweep(&mut again, t + BEAT_STEP_MAX_SECS);
-    finish_answers(&mut again);
     assert_eq!(answers_sent(&again).len(), 1, "the bound did not answer");
     assert!(again.vault_answers_waiting().is_empty());
 }
@@ -1246,7 +1237,6 @@ async fn protected_grant_only_answers_the_signed_request_and_discards_on_device_
     assert!(holder.grants_rt().requests.contains_key(&gid));
     assert!(!holder.grants_rt().answered.contains(&gid));
     settle(&mut holder);
-    finish_answers(&mut holder);
     assert!(holder.grants_rt().answered.contains(&gid));
     let answer = body(&mut holder);
     on_session(&mut reader, "c", &sid, &answer);
@@ -1410,58 +1400,5 @@ async fn freeze_pauses_locally_before_vote_and_survives_the_cut_without_blocking
     assert!(!h.vault_paused(&sid));
     settle(&mut h);
     on_session(&mut h, "d", &sid, body);
-    finish_answers(&mut h);
     assert!(h.grants_rt().answered.contains(&grant_id(&sid, "d", 12)));
-}
-
-#[tokio::test]
-async fn vault_effect_waits_for_the_marker_after_a_refused_write() {
-    use std::sync::atomic::Ordering;
-    let (b, _, _, sid) = granted(&[12]);
-    let gid = grant_id(&sid, "d", 12);
-    let (mut c, _tmp) = stored("c", &b, b.blocks[..2].to_vec());
-    wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
-    let h = c.active.as_ref().expect("storage").handle.clone();
-    assert!(h.flush_blocking());
-    h.__seam().state_fails.store(100, Ordering::SeqCst);
-    settle(&mut c);
-    assert!(h.flush_blocking() && h.failed());
-    c.cmd_net_vault_ask(&"d".into(), gid.clone()).expect("ask");
-    assert!(answers_sent(&c).is_empty(), "response before disk confirmation");
-    h.__seam().state_fails.store(0, Ordering::SeqCst);
-    assert!(h.flush_blocking());
-    settle(&mut c);
-    settle(&mut c);
-    assert_eq!(answers_sent(&c).len(), 1);
-    let disk = on_disk(&c).await;
-    assert_eq!(disk.vault_answered, Some(vec![gid.clone()]));
-    assert!(!disk.vault_applied.contains_key(&gid));
-    let (mut again, _t2) = restarted(&c, "c", &b, b.blocks.clone()).await;
-    settle(&mut again);
-    assert!(answers_sent(&again).is_empty());
-}
-
-#[tokio::test]
-async fn a_displaced_release_cannot_bypass_the_writer_on_recommit() {
-    use std::sync::atomic::Ordering;
-    let (mut b, _, _, sid) = deposited();
-    let gid = grant_id(&sid, "d", 12);
-    let (mut c, _tmp) = stored("c", &b, b.blocks.clone());
-    let g = b.clone().commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
-    wire(&mut c, "a", 1, WorkspaceEvent::Committed(g.clone()));
-    let h = c.active.as_ref().expect("storage").handle.clone();
-    h.__seam().state_fails.store(100, Ordering::SeqCst);
-    assert_eq!(released(&mut c), 1);
-    let other = contender(&b, &g);
-    wire(&mut c, "b", 1, WorkspaceEvent::Committed(other.clone()));
-    b.push(other);
-    let again = b.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
-    wire(&mut c, "b", 2, WorkspaceEvent::Committed(again));
-    settle(&mut c);
-    assert!(c.is_final(3));
-    c.cmd_net_vault_ask(&"d".into(), gid).expect("ask");
-    assert!(answers_sent(&c).is_empty(), "recommit bypassed the failed write");
-    h.__seam().state_fails.store(0, Ordering::SeqCst);
-    finish_answers(&mut c);
-    assert_eq!(answers_sent(&c).len(), 1);
 }

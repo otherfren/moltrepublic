@@ -704,11 +704,9 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   1 s delivery tick pushes the session when F, the count or `fork_open`
   changes.
 - **`release_effects`** (MCP seat tool, GUI button beside the line):
-  waives the wait for final at this seat's risk for each listed
-  `vault_answer`, `purse`, `file_forget` and `mirror_drop`. The reply
-  `released {count}` and the log `effects=released count= by=` count
-  releases. The first grant response and the purse announcement still
-  wait for their marks to reach disk. The command releases only
+  fires now, at this seat's risk, every listed `vault_answer`, `purse`
+  (announces the address), `file_forget` and `mirror_drop`; answers
+  `released {count}`, logs `effects=released count= by=`. It fires only
   what is listed: never a displaced decision, never an orphaned mirror
   job, nothing twice. It never releases a `retention`, a `vault_erase` or a
   `consulate_release` (final or ten minutes, `docs_archive/consulate/consulate.md`). Refused while

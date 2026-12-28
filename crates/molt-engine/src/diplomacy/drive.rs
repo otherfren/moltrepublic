@@ -62,6 +62,8 @@ pub(crate) struct DaoRt {
     /// Since when one is connected, read through or not.
     up_since: Option<u64>,
     interruptions: u64,
+    // Each group runtime has its own wakeup, even when it keeps the same MLS group.
+    listener: std::sync::Weak<tokio::sync::watch::Sender<u64>>,
     /// Seconds spent reading stored messages, not in `heard` yet.
     reading: u64,
     /// This reading took [`READ_SECS`]: it counts like any other time.
@@ -704,7 +706,9 @@ impl State {
         let (hears, cuts) = self.dao_reception();
         let reads = self.dao_reads_stored();
         let d = &mut self.dao;
-        if d.interruptions != cuts {
+        let listener = self.group_net.as_ref().map(|g| std::sync::Arc::downgrade(&g._wakeup)).unwrap_or_default();
+        if !listener.ptr_eq(&d.listener) || d.interruptions != cuts {
+            d.listener = listener;
             d.interruptions = cuts;
             (d.up_since, d.heard.since, d.endless) = (None, None, false);
         }

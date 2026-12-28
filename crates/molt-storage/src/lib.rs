@@ -54,7 +54,6 @@ pub mod ext_blobs;
 pub mod ext_files;
 pub mod import;
 mod handoff;
-pub use handoff::EffectMark;
 mod log_tail;
 mod pending;
 mod segkeys;
@@ -4810,10 +4809,8 @@ impl StorageHandle {
     }
 
     /// Persist the purse address `WalletCreated` went out for, touching nothing else.
-    pub fn save_wallet_announced(&self, address: String) -> EffectMark {
-        let mark = EffectMark::default();
-        let _ = self.hand_over(Save::WalletAnnounced(address, mark.clone()));
-        mark
+    pub fn save_wallet_announced(&self, address: String) {
+        let _ = self.hand_over(Save::WalletAnnounced(address));
     }
 
     /// Persist the reached final height, touching nothing else.
@@ -4846,16 +4843,7 @@ impl StorageHandle {
 
     /// Apply vault answer ops to `transport.state`, touching nothing else.
     pub fn save_vault_answers(&self, ops: Vec<molt_core::vault::VaultAnswerOp>) {
-        let _ = self.hand_over(Save::VaultAnswers(ops, BTreeMap::new()));
-    }
-
-    /// Reserve a grant response and clear its wait in the same write.
-    pub fn mark_vault_answer(&self, id: String) -> EffectMark {
-        use molt_core::vault::VaultAnswerOp as Op;
-        let mark = EffectMark::default();
-        let ops = vec![Op::Answered(vec![id.clone()]), Op::Unmark(id.clone())];
-        let _ = self.hand_over(Save::VaultAnswers(ops, BTreeMap::from([(id, mark.clone())])));
-        mark
+        let _ = self.hand_over(Save::VaultAnswers(ops));
     }
 
     /// Queue the current fired keys and budgets. The writer retries a refused save.

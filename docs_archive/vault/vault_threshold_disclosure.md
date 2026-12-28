@@ -455,19 +455,18 @@ even when the reader is not asking.
   block waits afresh. A grant not applied on this branch never answers.
 - **Persisted** in `transport.state` as `vault_answered` (the answered
   grant ids) and `vault_applied` (the marks), written as ordered ops
-  (`VaultAnswerOp`). The writer saves `waited` every 300 s. Before
-  the first response it records the grant id and clears the apply mark
-  in one write. A later beat rechecks the grant before sending. A crash
-  in between can skip the automatic response. The reader can still
-  request it again. A snapshot without
+  (`VaultAnswerOp`). The writer saves `waited` every 300 s.
+  The holder queues an answer at least once before marking the grant
+  answered, and a repeat after a crash is harmless because the reader
+  counts each holder only once per grant. A snapshot without
   `vault_answered` counts every applied grant as answered, once. At a cut
   both are pruned to grants still applied (answered ids also to those
   audited as displaced).
 - **The reader** sees on its committed grant card `answers wait for c`
   (`VaultGrantView.answers_wait`, the seats this seat's final height waits
   for) while it lacks shares and the grant's block is not final here.
-- **Release.** `release_effects` waives the wait for final at the
-  holder's own risk. A released grant a fork later displaces logs
+- **Release.** `release_effects` answers every waiting grant at once, at
+  the holder's own risk; a released grant a fork later displaces logs
   `effect=released_then_displaced kind=vault_answer`.
 
 ## 9. Storage, cut, recovery, backup

@@ -145,16 +145,10 @@ pub(crate) struct RunRt {
     /// The address `WalletCreated` went out for (persisted).
     pub(crate) announced: String,
     /// The settled purse's address while it has not announced yet.
-    announce_due: Option<Announcement>,
+    announce_due: Option<String>,
     /// Every frame this seat sent (unit tests).
     #[cfg(test)]
     pub(crate) sent: std::sync::Mutex<Vec<WalletFrame>>,
-}
-
-struct Announcement {
-    address: String,
-    released: bool,
-    mark: Option<molt_storage::EffectMark>,
 }
 
 impl std::fmt::Debug for RunRt {
@@ -1161,9 +1155,7 @@ impl State {
     /// and not announced here.
     pub(crate) fn wallet_purse_waiting(&self) -> Option<(u64, u64)> {
         let purse = self.wallet_purse()?;
-        if self.purse.run.announced == purse.created.address
-            || self.purse.run.announce_due.as_ref().is_some_and(|a| a.released && a.address == purse.created.address)
-        {
+        if self.purse.run.announced == purse.created.address {
             return None;
         }
         let id = purse.id?;
@@ -1173,53 +1165,46 @@ impl State {
         }
     }
 
-    /// OD3: release the purse from the wait for final. Its mark still has to land.
+    /// OD3: announce the waiting purse now; 1 if it did.
     pub(crate) fn wallet_release_purse(&mut self) -> usize {
         let Some((id, height)) = self.wallet_purse_waiting() else {
             return 0;
         };
-        let Some(due) = self.purse.run.announce_due.as_mut() else { return 0 };
+        let Some(address) = self.wallet_purse().map(|p| p.created.address) else {
+            return 0;
+        };
         tracing::info!(id, height, "purse=released");
-        due.released = true;
-        self.wallet_announce();
+        self.purse.run.announce_due = None;
+        self.wallet_announce_now(address);
         1
     }
 
-    /// Keep the effect on the actor. A later beat checks both the mark and the current purse.
+    /// E-W2: `WalletCreated` once the settled purse's block is final, once
+    /// per address across restarts. Reads the settled id, never re-verifies.
     fn wallet_announce(&mut self) {
-        let (Some(id), Some(due)) = (self.purse.run.settled, self.purse.run.announce_due.as_ref()) else {
+        let (Some(id), Some(address)) = (self.purse.run.settled, self.purse.run.announce_due.as_ref()) else {
             return;
         };
-        if self.purse.run.announced == due.address {
+        if self.purse.run.announced == *address {
             self.purse.run.announce_due = None;
             return;
         }
-        if due.released {
-            if self.branch_abandoned() || self.effects_fork_open(&self.fire_wait()) {
-                return;
-            }
-        } else if !self.wallet_id_final(id) {
+        if !self.wallet_id_final(id) {
             return;
         }
-        if let Some(active) = &self.active {
-            if let Some(mark) = &due.mark {
-                if !mark.saved() || !self.wallet_purse().is_some_and(|p| p.created.address == due.address) {
-                    return;
-                }
-            } else {
-                if let Some(due) = self.purse.run.announce_due.as_mut() {
-                    due.mark = Some(active.handle.save_wallet_announced(due.address.clone()));
-                }
-                return;
-            }
-        }
-        let Some(Announcement { address, released, .. }) = self.purse.run.announce_due.take() else {
+        let Some(address) = self.purse.run.announce_due.take() else {
             return;
         };
-        if !released {
-            tracing::info!(%address, "wallet_purse=final");
-        }
+        tracing::info!(%address, "wallet_purse=final");
+        self.wallet_announce_now(address);
+    }
+
+    /// `WalletCreated` for `address`, remembered across restarts.
+    fn wallet_announce_now(&mut self, address: String) {
         self.purse.run.announced.clone_from(&address);
+        if let Some(a) = self.active.as_ref() {
+            a.handle.save_wallet_announced(address.clone());
+        }
         self.emit(Event::WalletCreated { address });
     }
 
@@ -1233,9 +1218,7 @@ impl State {
             return false;
         }
         self.purse.run.settled = Some(purse.id);
-        self.purse.run.announce_due = Some(Announcement {
-            address: purse.created.address.clone(), released: false, mark: None,
-        });
+        self.purse.run.announce_due = Some(purse.created.address.clone());
         let c = &purse.created;
         self.wallet_supersede_dead();
         if self.wallet_purse_record(c).is_some() {

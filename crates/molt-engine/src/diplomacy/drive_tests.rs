@@ -1000,3 +1000,23 @@ fn the_desk_closes_its_writers_before_removing_their_directories() {
     assert!(!writer.save_final_reached(1, "late".into()), "writer still takes saves");
     assert!(!root.exists());
 }
+
+#[test]
+fn replacing_a_group_handle_between_beats_restarts_the_last_minute() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[]);
+    let st = &mut d.seats[0].0;
+    st.dao.sent = None;
+    let attach = |st: &mut State| crate::net::delivery_tests::attach_group(st, "ws://127.0.0.1:9", false);
+    attach(st);
+    st.dao_tick();
+    let since = st.dao_heard().expect("listening");
+    st.dao.ahead += 59;
+    st.dao_tick();
+    assert_eq!(st.dao_heard(), Some(since));
+    attach(st);
+    st.dao.ahead += 1;
+    st.dao_tick();
+    assert!(st.dao_heard().is_some_and(|start| start > since), "same counter on a new handle");
+}

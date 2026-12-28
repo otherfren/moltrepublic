@@ -1552,27 +1552,3 @@ async fn wallet_created_waits_for_rewrite_and_keeps_the_vote_across_a_chain_writ
     let (_, loaded) = molt_storage::open_workspace(&active.dir).expect("reopen");
     assert!(loaded.snapshot.expect("held decision").state.own_approvals.contains(&9));
 }
-
-#[test]
-fn wallet_effect_waits_for_the_marker_after_a_refused_write() {
-    use std::sync::atomic::Ordering;
-    let base = with_init();
-    let (c, _) = purse_run(&base, 20, 3000, Network::Mainnet);
-    let (mut st, mut rx) = pending_purse(&base, &c);
-    let (mut stored, _tmp, dir) = crate::tests::support::stored_chain_signer(&base, "a", &ABC);
-    st.active = stored.active.take();
-    let h = st.active.as_ref().expect("storage").handle.clone();
-    h.__seam().state_fails.store(100, Ordering::SeqCst);
-    finalize(&mut st);
-    st.wallet_run_tick(T0);
-    assert!(h.flush_blocking() && h.failed());
-    st.wallet_run_tick(T0 + 1);
-    assert!(announced(&mut rx).is_empty(), "announcement before disk confirmation");
-    h.__seam().state_fails.store(0, Ordering::SeqCst);
-    assert!(h.flush_blocking());
-    st.wallet_run_tick(T0 + 2);
-    st.wallet_run_tick(T0 + 3);
-    assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address));
-    h.close(None);
-    assert_eq!(crate::tests::support::reopen(&dir).read_transport_state().wallet_announced, c.address);
-}
