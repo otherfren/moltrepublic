@@ -533,6 +533,8 @@ both verified red-without/green-with).
   window tests it ran out of memory.
   2026-12-27 (v0.2.2): the window from a trial build of the same version was
   reused; the other crates and the final link took 44m07s with `-j 6`.
+  2026-12-27 (v0.2.3, engine tests beside it): 66m37s with `-j 6`,
+  generated module 103.8 MB.
   That cost is paid ONLY when
   a `.slint` file changes; GUI-logic edits (`molt-ui`) rebuild in ~2 s at <1 GiB.
   A SIGKILL during the window compile is the kernel OOM-killer. Three things
