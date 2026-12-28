@@ -300,16 +300,12 @@ async fn a_duplicate_message_id_is_ignored_and_a_foreign_delete_is_rejected() {
     .await
     .expect("ben shares");
     let chat = await_chat_len(&w_b, 3, 20).await;
-    let ben_msg: molt_core::MessageId = chat[1]["id"]
-        .as_str()
-        .expect("ben's message id")
-        .parse()
-        .expect("valid id");
-    let ben_file: molt_core::MessageId = chat[2]["id"]
-        .as_str()
-        .expect("ben's share id")
-        .parse()
-        .expect("valid id");
+    let ben_msg: molt_core::MessageId = chat.iter()
+        .find(|m| m["from"] == "ben" && m["body"] == "mine").expect("own message")["id"]
+        .as_str().expect("message id").parse().expect("valid id");
+    let ben_file: molt_core::MessageId = chat.iter()
+        .find(|m| m["from"] == "ben" && m.get("file").is_some()).expect("own share")["id"]
+        .as_str().expect("share id").parse().expect("valid id");
 
     // (a) a replay of ada's message under a fresh seq — same id — must not
     // duplicate; (b) ada may not delete ben's message; (c) ada may not
@@ -361,10 +357,7 @@ async fn a_duplicate_message_id_is_ignored_and_a_foreign_delete_is_rejected() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let chat = loop {
         let chat = read_chat(&w_b).await;
-        if chat
-            .first()
-            .is_some_and(|m| m["deleted_by"] == serde_json::json!("ada"))
-        {
+        if chat.iter().any(|m| m["id"] == common::test_msg_id(2).to_string() && m["deleted_by"] == "ada") {
             break chat;
         }
         assert!(
@@ -374,16 +367,11 @@ async fn a_duplicate_message_id_is_ignored_and_a_foreign_delete_is_rejected() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
     assert_eq!(chat.len(), 3, "the replayed message id did not duplicate");
-    assert!(
-        chat[1].get("deleted_by").is_none(),
-        "a foreign delete must be rejected: {:?}",
-        chat[1]
-    );
-    assert_eq!(
-        chat[2]["file"]["available"],
-        serde_json::json!(true),
-        "a foreign file removal must be rejected"
-    );
+    let msg = chat.iter().find(|m| m["id"] == ben_msg.to_string()).expect("message remains");
+    let share = chat.iter().find(|m| m["id"] == ben_file.to_string()).expect("share remains");
+    assert!(msg.get("deleted_by").is_none(), "a foreign delete must be rejected");
+    assert_eq!(msg["body"], "mine");
+    assert_eq!(share["file"]["available"], true, "a foreign file removal must be rejected");
 }
 
 /// A quote crosses the wire as the global `quote_id` and resolves on the

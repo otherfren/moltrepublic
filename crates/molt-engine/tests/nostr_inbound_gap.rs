@@ -78,20 +78,9 @@ async fn shows_all(w: &WalletHandle, want: &[String], within: Duration) -> Optio
     None
 }
 
-fn in_order(have: &[String], want: &[String]) {
-    let pos: Vec<usize> = want
-        .iter()
-        .map(|b| {
-            assert_eq!(have.iter().filter(|h| *h == b).count(), 1, "{b} landed exactly once: {have:?}");
-            have.iter().position(|h| h == b).expect("present")
-        })
-        .collect();
-    assert!(pos.windows(2).all(|w| w[0] < w[1]), "the sender's order: {have:?}");
-}
-
 /// A live envelope lost on the way: its successor is not held for the
 /// sender's next resend round - the receiver asks, the sender re-publishes
-/// exactly it, both land in order within seconds.
+/// exactly it, both land in stamp order within seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_envelope_is_asked_for_not_waited_out() {
     backed_off_senders();
@@ -109,7 +98,7 @@ async fn a_lost_envelope_is_asked_for_not_waited_out() {
     eprintln!("gap_closed_after={took:?}");
     assert!(took.is_some(), "the stream behind the lost envelope must flow within {PROMPT:?}");
     assert_eq!(b.__dropped_inbound(), 1, "the loss was real");
-    in_order(&bodies(&b).await, &want);
+    common::assert_chat_by_stamp(&a, &b, &want).await;
 
     a.execute(Command::CloseWorkspace).await.expect("close a");
     b.execute(Command::CloseWorkspace).await.expect("close b");
@@ -117,7 +106,7 @@ async fn a_lost_envelope_is_asked_for_not_waited_out() {
 
 /// The field shape: a node restarts while its peer spoke; one EARLY
 /// envelope of the replay never reaches it. The peer's stream is processed
-/// within seconds of the reopen, in order, nothing lost.
+/// within seconds of the reopen, in stamp order, nothing lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_with_one_withheld_early_envelope_is_not_deafened() {
     backed_off_senders();
@@ -144,7 +133,7 @@ async fn a_restart_with_one_withheld_early_envelope_is_not_deafened() {
     eprintln!("first_processed_after={first:?} all_after={all:?} since_reopen={:?}", reopened.elapsed());
     assert!(all.is_some(), "the whole stream must flow within {PROMPT:?} of the reopen");
     assert_eq!(b.__dropped_inbound(), 1, "the withheld envelope was real");
-    in_order(&bodies(&b).await, &want);
+    common::assert_chat_by_stamp(&a, &b, &want).await;
 
     a.execute(Command::CloseWorkspace).await.expect("close a");
     b.execute(Command::CloseWorkspace).await.expect("close b");

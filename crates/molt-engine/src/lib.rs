@@ -596,6 +596,12 @@ impl WalletHandle {
         self.drop_seam.drop_list_asks.store(n, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test seam for the old in-memory hold and mixed replay simulations.
+    #[doc(hidden)]
+    pub fn __early_range_limit(&self, limit: Option<usize>) {
+        self.drop_seam.set_early_limit(limit);
+    }
+
     /// Test seam: this seat asks no sender for gaps or listings and settles
     /// no gap, as during a long relay replay. No `Command` reaches it.
     #[doc(hidden)]
@@ -2988,8 +2994,8 @@ impl State {
             Command::DownloadFile { id, dest } => self.cmd_download_file(id, dest),
             Command::CancelDownload { id } => self.cmd_cancel_download(id),
             Command::RemoveFile { id } => self.cmd_remove_file(id),
-            Command::MarkChannelRead { channel, up_to } => {
-                let r = self.cmd_mark_channel_read(channel, up_to);
+            Command::MarkChannelRead { channel, up_to, read_mark } => {
+                let r = self.mark_channel_rows(channel, up_to, read_mark);
                 if r.is_ok() {
                     self.wake.pokes.clear();
                 }

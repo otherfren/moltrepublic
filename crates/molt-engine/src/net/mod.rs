@@ -92,6 +92,8 @@ pub(crate) struct DropSeam {
     pub(crate) delay_ms: std::sync::atomic::AtomicU64,
     /// A partition: every inbound envelope of these seats is lost.
     pub(crate) cut: Mutex<std::collections::HashSet<MemberId>>,
+    /// Range bound plus one for replay tests (zero uses the release bound).
+    pub(crate) early_limit: std::sync::atomic::AtomicUsize,
     /// No gap want or listing ask leaves, and no gap is settled.
     pub(crate) hold_wants: std::sync::atomic::AtomicBool,
     /// The open probe runs although the release switch is off.
@@ -117,6 +119,11 @@ impl crate::State {
 }
 
 impl DropSeam {
+    pub(crate) fn set_early_limit(&self, limit: Option<usize>) {
+        self.early_limit.store(limit.map_or(0, |n| n.saturating_add(1)), std::sync::atomic::Ordering::Relaxed);
+    }
+
+
     /// Whether `from` is cut off from this node.
     pub(crate) fn cuts(&self, from: &str) -> bool {
         self.cut.lock().is_ok_and(|c| c.contains(from))

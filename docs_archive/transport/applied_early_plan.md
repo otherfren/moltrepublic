@@ -1,9 +1,8 @@
 # Applied early: messages behind a gap show at once
 
-Status: **OPEN WORK**, being built for v0.2.5 (owner's yes 2026-12-28, as
-recommended below). It needs the storage of v0.2.4 ("one-save": windows and
-ratchet in one write, the log synced first). Line references: `49455c71`.
-Everything here is read from the code; nothing is measured.
+Status: **EXECUTED** in v0.2.5, smaller than planned: only chat messages go
+early; reactions, votes and the rest wait their turn (two reviews showed why).
+The specification is `docs_archive/transport/delivery_guarantee.md` §32.
 
 ## What changes
 

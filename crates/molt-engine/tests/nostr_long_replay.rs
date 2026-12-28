@@ -84,20 +84,9 @@ async fn shows_all(w: &WalletHandle, want: &[String], within: Duration) -> Optio
     None
 }
 
-fn in_order(have: &[String], want: &[String]) {
-    let pos: Vec<usize> = want
-        .iter()
-        .map(|b| {
-            assert_eq!(have.iter().filter(|h| *h == b).count(), 1, "{b} landed exactly once: {have:?}");
-            have.iter().position(|h| h == b).expect("present")
-        })
-        .collect();
-    assert!(pos.windows(2).all(|w| w[0] < w[1]), "the sender's order: {have:?}");
-}
-
 /// G1 at the engine: a node away while its peer spoke far more than the
 /// accept window reads a paged, newest-first replay whose head is not a
-/// chat. Everything lands once, in the sender's order, from what the relay
+/// chat. Everything lands once, in stamp order, from what the relay
 /// sent - the sender re-publishes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_paged_replay_lands_whole_without_a_resend() {
@@ -146,7 +135,7 @@ async fn a_long_paged_replay_lands_whole_without_a_resend() {
     let took = shows_all(&b, &want, Duration::from_secs(120)).await;
     eprintln!("long_replay_caught_up_after={took:?}");
     assert!(took.is_some(), "the whole backlog must land");
-    in_order(&bodies(&b).await, &want);
+    common::assert_chat_by_stamp(&a, &b, &want).await;
     let republished = molt_net::group_runtime::__gap_republished() - before;
     eprintln!("long_replay_republished={republished}");
     assert_eq!(republished, 0, "the backlog came from the replay, not from resends");

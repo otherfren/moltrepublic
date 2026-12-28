@@ -823,6 +823,29 @@ pub async fn signed_on_head(w: &WalletHandle, rid: &str, height: u64, change: &m
     molt_core::chain::approval_bytes_v3(rid, height, &s.chain_sync.head_hash, change)
 }
 
+/// Equal stamps keep local arrival order, which can differ on replay.
+pub async fn assert_chat_by_stamp(sender: &WalletHandle, receiver: &WalletHandle, want: &[String]) {
+    let sent = read_chat(sender).await;
+    let mut expected = std::collections::BTreeMap::new();
+    for body in want {
+        let row = sent.iter().find(|r| r["body"] == *body).expect("sent chat");
+        assert!(expected.insert(body.as_str(), row).is_none());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut stamp = 0;
+    for row in read_chat(receiver).await {
+        let Some(body) = row["body"].as_str() else { continue };
+        let Some(original) = expected.get(body) else { continue };
+        assert_eq!(row["id"], original["id"], "{body}");
+        assert_eq!(row["ts"], original["ts"], "{body}");
+        let ts = row["ts"].as_u64().expect("chat stamp");
+        assert!(stamp <= ts, "stamp order at {body}");
+        stamp = ts;
+        assert!(seen.insert(body.to_owned()), "duplicate {body}");
+    }
+    assert_eq!(seen.len(), want.len(), "every message landed");
+}
+
 /// `askers` hold `sender`'s stream behind a lost `t0` while `span` chats
 /// arrive (with `propose`, a proposal after them), asking nothing and
 /// settling nothing; then each closes and reopens: what it held is gone and
@@ -849,6 +872,8 @@ pub async fn hold_tail_and_reopen_probing(
     for b in askers {
         // the probe is off in v0.1.3; its tests keep it running
         b.__force_open_probe(probe);
+        // Exercise the volatile fallback when no further range fits.
+        b.__early_range_limit(Some(0));
         b.__hold_gap_wants(true);
         b.__drop_inbound_chat("t0");
     }
@@ -890,6 +915,7 @@ pub async fn hold_tail_and_reopen_probing(
     for b in askers {
         ids.push(read_session(b).await.active_workspace.clone());
         b.execute(Command::CloseWorkspace).await.expect("close");
+        b.__early_range_limit(None);
         b.__hold_gap_wants(false);
     }
     let reopened = std::time::Instant::now();

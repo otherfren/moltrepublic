@@ -421,11 +421,28 @@ does not: after a hard kill it counts from the replay, so a full park can
 drop a decline it had accepted. Fix direction: keep the local time of
 receipt in the log entry, additive, and judge by it in the replay.
 
-## A parked reaction is lost by a hard kill (2026-12-27)
+## A parked deletion or file removal can disappear (2026-12-28)
 
-A reaction, deletion or receipt that comes before its message waits in
-memory (`ParkedRefs`), accepted and acked. A hard kill before the message
-comes loses it. Fix direction: log it, or accept it only once applied.
+After the order timeout a deletion or file removal can be accepted and
+acked before its message. A restart loses the memory-only park. The
+message can appear intact or the share still available.
+
+## A legacy reaction toggle can reverse on replay (2026-12-28)
+
+A reaction without `op` toggles membership. Its local log entry lacks the
+original sender sequence. A kill after log sync but before window save,
+or a resync, can replay the toggle and undo the first application.
+
+## A reaction or receipt can disappear or arrive out of order (2026-12-28)
+
+Accepted reactions and receipts for unknown messages wait in memory.
+A restart loses them. After the order timeout a late older operation can
+also undo a newer reaction, including when both waited for their target.
+
+## One sender can evict another sender's parked operation (2026-12-28)
+
+All senders share the 256 FIFO slots in `ParkedRefs`. A new target can
+evict another sender's acknowledged deletion, leaving its message intact.
 
 ## An own re-key can be logged without its epoch (2026-12-27)
 
@@ -462,19 +479,18 @@ the minute anew.
 
 ## A full log drops the old device's held messages at a re-key (2026-12-28)
 
-A re-key applies what was held back of the seat's old device before its
-window is reset. Over the backlog bound (`BACKLOG_MAX`) that landing is
-refused, and nobody offers those messages again: the old device is gone.
-Fix direction: let these pass the bound; the hold is bounded itself.
+A re-key drains the old device's hold before resetting its window.
+When the log is full, delivery refuses even a buffered zero-predecessor
+chat above the window. Reset discards the buffer and the old device
+can no longer supply the missing message.
 
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 
-A vote for a later height waits in `parked_approvals` / `future_approvals`,
-in memory only; the log and the snapshot keep its stance without the
-signature. The voter signs again when its head moves and serves its open
-cards again once it saw this seat return; after a restart too short to be
-seen as a return, and with no new block, the vote is missing here. Fix
-direction: keep the waiting signatures in the snapshot, additive.
+An acknowledged approval for head + 2 can wait in `parked_approvals`.
+That park and `future_approvals` live only in memory. The log and snapshot
+can retain the stance with an empty signature. A restart before the next
+block leaves the signature missing at its height until the voter sends
+it again.
 
 ## Waiting approvals have no age and no common bound (2026-12-27)
 

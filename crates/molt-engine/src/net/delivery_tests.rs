@@ -143,11 +143,15 @@ fn at(st: &mut crate::State, secs: u64) {
     st.presence.clock_override = Some(T + secs);
 }
 
-/// A gap holds only what needs the sender's order: a frame whose effect
-/// does not depend on its predecessor is accepted at once, the chat behind
-/// the gap waits, and the late predecessor drains it in order.
+// A legacy toggle still needs the old wait and release rules.
+fn toggle(seq: u64) -> molt_core::EventEnvelope {
+    bob_env(seq, seq - 1, molt_core::WorkspaceEvent::ChatReacted {
+        index: 0, id: Some(id(1)), by: "bob".into(), emoji: "👍".into(), op: None,
+    })
+}
+
 #[test]
-fn a_gap_holds_only_order_sensitive_kinds() {
+fn a_gap_distinguishes_applied_from_accepted() {
     let mut st = presence_fixture();
     land(&mut st, chat_env(1, 0, "base"));
     land(&mut st, request_env(5, 4));
@@ -156,9 +160,11 @@ fn a_gap_holds_only_order_sensitive_kinds() {
         "an order-free frame is accepted behind a gap"
     );
     land(&mut st, chat_env(6, 5, "after"));
-    assert_eq!(bodies(&st), ["base"], "chat waits for the missing seq 4");
+    assert_eq!(bodies(&st), ["base", "after"]);
+    assert!(!accepted(&st, 6));
     land(&mut st, chat_env(4, 1, "before"));
-    assert_eq!(bodies(&st), ["base", "before", "after"], "the sender's order");
+    assert_eq!(bodies(&st), ["base", "after", "before"]);
+    assert!(accepted(&st, 6));
 }
 
 /// The sender says the missing seq is not owed: the held stream is
@@ -167,22 +173,22 @@ fn a_gap_holds_only_order_sensitive_kinds() {
 fn a_gap_the_sender_disowns_releases_at_once() {
     let mut st = presence_fixture();
     land(&mut st, chat_env(1, 0, "base"));
-    land(&mut st, chat_env(3, 2, "held"));
-    assert_eq!(bodies(&st), ["base"]);
+    land(&mut st, toggle(3));
+    assert!(st.chat[0].reactions.is_empty());
     st.cmd_net_gap_answered("bob".to_string(), "cid".to_string(), Vec::new(), vec![2]);
-    assert_eq!(bodies(&st), ["base"], "an answer to another asker is not ours");
+    assert!(st.chat[0].reactions.is_empty(), "an answer to another asker is not ours");
     st.cmd_net_gap_answered("bob".to_string(), "ada".to_string(), Vec::new(), vec![2]);
-    assert_eq!(bodies(&st), ["base", "held"]);
+    assert!(st.chat[0].reactions.contains_key("👍"));
     assert!(st.inbound_held_view().iter().all(|h| h.held == 0), "nothing is held any more");
 
-    land(&mut st, chat_env(5, 4, "held two"));
+    land(&mut st, toggle(5));
     at(&mut st, 3);
     st.cmd_net_gap_answered("bob".to_string(), "ada".to_string(), vec![4], Vec::new());
     st.cmd_net_delivery_tick().expect("tick");
-    assert_eq!(bodies(&st), ["base", "held"], "a resent seq gets its grace");
+    assert!(st.chat[0].reactions.contains_key("👍"), "a resent seq gets its grace");
     at(&mut st, 3 + crate::net::GAP_PASS_GRACE_SECS);
     st.cmd_net_delivery_tick().expect("tick");
-    assert_eq!(bodies(&st), ["base", "held", "held two"], "resent yet absent: settled");
+    assert!(st.chat[0].reactions.is_empty(), "resent yet absent: settled");
 }
 
 /// A peer that cannot answer (an older build): the hold ends after a short
@@ -192,10 +198,10 @@ fn a_gap_the_sender_disowns_releases_at_once() {
 fn an_unanswered_gap_falls_back_far_below_the_old_valve() {
     let mut st = presence_fixture();
     land(&mut st, chat_env(1, 0, "base"));
-    land(&mut st, chat_env(3, 2, "held"));
+    land(&mut st, toggle(3));
     at(&mut st, 30);
     st.cmd_net_delivery_tick().expect("tick");
-    assert_eq!(bodies(&st), ["base"], "inside the bound it stays held");
+    assert!(st.chat[0].reactions.is_empty(), "inside the bound it stays held");
     let view = st.inbound_held_view();
     assert_eq!(
         (view.len(), view[0].missing_seq, view[0].held),
@@ -204,13 +210,13 @@ fn an_unanswered_gap_falls_back_far_below_the_old_valve() {
     );
     at(&mut st, crate::net::GAP_FALLBACK_SECS + 1);
     st.cmd_net_delivery_tick().expect("tick");
-    assert_eq!(bodies(&st), ["base", "held"], "released at the fallback bound");
+    assert!(st.chat[0].reactions.contains_key("👍"), "released at the fallback bound");
     const { assert!(crate::net::GAP_FALLBACK_SECS * 10 < 900, "far below the old valve") };
     land(&mut st, chat_env(2, 1, "late"));
-    assert_eq!(bodies(&st), ["base", "held", "late"], "the late one lands once");
+    assert_eq!(bodies(&st), ["base", "late"], "the late one lands once");
     land(&mut st, chat_env(2, 1, "late"));
     land(&mut st, chat_env(4, 3, "next"));
-    assert_eq!(bodies(&st), ["base", "held", "late", "next"], "no new hold");
+    assert_eq!(bodies(&st), ["base", "late", "next"], "no new hold");
 }
 
 /// An older sender's resend round passing over the gap without the gap
@@ -221,11 +227,13 @@ fn a_resend_round_passing_the_gap_settles_it() {
     land(&mut st, chat_env(1, 0, "base"));
     land(&mut st, request_env(3, 2));
     land(&mut st, chat_env(4, 3, "held"));
-    assert_eq!(bodies(&st), ["base"]);
+    assert_eq!(bodies(&st), ["base", "held"]);
+    assert!(!accepted(&st, 4));
     at(&mut st, 20);
     land(&mut st, request_env(3, 2)); // the round resends 3, not 2
     at(&mut st, 20 + crate::net::GAP_PASS_GRACE_SECS);
     st.cmd_net_delivery_tick().expect("tick");
+    assert!(accepted(&st, 4));
     assert_eq!(bodies(&st), ["base", "held"]);
 }
 
@@ -233,16 +241,36 @@ fn a_resend_round_passing_the_gap_settles_it() {
 /// order-free; the newest (`top`) order-free.
 fn replay_env(seq: u64) -> molt_core::EventEnvelope {
     if seq % 3 == 1 {
-        chat_env(seq, seq - 1, &format!("m{seq}"))
+        let body = if seq == 1 { "base".into() } else { format!("m{seq}") };
+        let mut env = chat_env(seq, seq - 1, &body);
+        if let molt_core::WorkspaceEvent::Chat(m) = &mut env.body {
+            m.ts = T - 50_000 + seq;
+        }
+        env
     } else {
         request_env(seq, seq - 1)
     }
 }
 
-fn replay_chats(upto: u64, without: &[u64]) -> Vec<String> {
-    std::iter::once("base".to_string())
-        .chain((2..=upto).filter(|s| s % 3 == 1 && !without.contains(s)).map(|s| format!("m{s}")))
-        .collect()
+pub(super) fn assert_public_replay(st: &mut crate::State, expected: Vec<(molt_core::MessageId, String)>) {
+    // Shift the simulated clock into retention without changing stamp order.
+    let now = crate::now_secs();
+    for m in &mut st.chat {
+        m.ts = now - (T - m.ts);
+    }
+    let snap = st.snapshot(molt_core::Surface::Chat, None, None);
+    let rows: Vec<molt_core::ChatMessage> = snap.applied.into_iter()
+        .map(|v| serde_json::from_value(v).expect("chat row")).collect();
+    assert!(rows.windows(2).all(|pair| pair[0].ts <= pair[1].ts), "public stamp order");
+    let got: Vec<_> = rows.into_iter().map(|m| (m.id, m.body)).collect();
+    assert_eq!(got, expected, "every chat exactly once in stamp order");
+}
+
+fn assert_replay(st: &mut crate::State, top: u64) {
+    let want = (1..=top).filter(|s| s % 3 == 1)
+        .map(|s| (id(usize::try_from(s).expect("small")), if s == 1 { "base".into() } else { format!("m{s}") }))
+        .collect();
+    assert_public_replay(st, want);
 }
 
 fn accepted(st: &crate::State, seq: u64) -> bool {
@@ -252,18 +280,18 @@ fn accepted(st: &crate::State, seq: u64) -> bool {
 /// G1: a newest-first replay over far more than the accept window, with an
 /// order-free head. Nothing may be accepted beyond the window above the
 /// last gap-free point, so no older seq ever ages out unseen: everything
-/// lands exactly once, in the sender's order, with no resend at all.
+/// lands exactly once with no resend at all.
 #[test]
 fn a_newest_first_replay_past_the_window_loses_nothing() {
     let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, replay_env(1));
     let top = 3000;
     for seq in (2..=top).rev() {
         land(&mut st, replay_env(seq));
         let high = st.delivery.accepted["bob"].high;
         assert!(seq == 2 || high <= 1 + molt_core::ACCEPT_WINDOW_BITS, "seq {seq}: high {high}");
     }
-    assert_eq!(bodies(&st), replay_chats(top, &[]), "every chat once, in order");
+    assert_replay(&mut st, top);
     assert!((1..=top).all(|s| accepted(&st, s)), "every seq accepted");
     assert!(st.inbound_held_view().is_empty());
 }
@@ -273,11 +301,11 @@ fn a_newest_first_replay_past_the_window_loses_nothing() {
 /// sender's ack floor stays below it and its resend rounds reach back to
 /// it - and nothing above the window over the hole is accepted. Its next
 /// round passing over the hole proves it unfillable; then everything held
-/// lands in order.
+/// joins the window.
 #[test]
 fn an_older_senders_hole_is_never_acked_and_closes_on_its_round() {
     let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, replay_env(1));
     let top = 3000;
     for seq in (2..=top).rev().filter(|s| *s != 5) {
         land(&mut st, replay_env(seq));
@@ -294,7 +322,7 @@ fn an_older_senders_hole_is_never_acked_and_closes_on_its_round() {
     }
     at(&mut st, 30 + crate::net::GAP_PASS_GRACE_SECS);
     st.cmd_net_delivery_tick().expect("tick");
-    assert_eq!(bodies(&st), replay_chats(top, &[]), "everything held lands, once, in order");
+    assert_replay(&mut st, top);
     assert!((6..=top).all(|s| accepted(&st, s)));
 }
 
@@ -303,7 +331,7 @@ fn an_older_senders_hole_is_never_acked_and_closes_on_its_round() {
 #[test]
 fn a_listed_hole_is_resent_and_the_frontier_walks_up() {
     let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, replay_env(1));
     let top = 3000;
     for seq in (2..=top).rev().filter(|s| *s != 5) {
         land(&mut st, replay_env(seq));
@@ -312,29 +340,29 @@ fn a_listed_hole_is_resent_and_the_frontier_walks_up() {
     st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 1, 1 + molt_core::ACCEPT_WINDOW_BITS, own);
     assert!(!accepted(&st, top));
     land(&mut st, replay_env(5)); // the targeted resend
-    assert_eq!(bodies(&st), replay_chats(top, &[]));
+    assert_replay(&mut st, top);
     assert!((1..=top).all(|s| accepted(&st, s)));
 }
 
 /// The byte bound: what it sheds stays owed (never accepted), is listed
-/// and resent, and lands in order.
+/// and resent, and lands exactly once.
 #[test]
 fn a_shed_envelope_stays_owed_and_is_recovered() {
     let mut st = presence_fixture();
     st.delivery.hold_bytes_cap = Some(20_000);
-    land(&mut st, chat_env(1, 0, "base"));
-    let top = 400;
+    land(&mut st, replay_env(1));
+    let top = 1600;
     for seq in (3..=top).rev() {
         land(&mut st, replay_env(seq));
     }
-    let shed: Vec<u64> = (3..=top).filter(|s| !accepted(&st, *s) && !st.inbound_held_has("bob", *s)).collect();
+    let shed: Vec<u64> = (3..=top).filter(|s| !super::delivery::early::here(&st.delivery.accepted["bob"], *s) && !st.inbound_held_has("bob", *s)).collect();
     assert!(!shed.is_empty(), "the bound shed something");
     assert!(shed.iter().all(|s| !accepted(&st, *s)), "shed is never accepted");
     land(&mut st, replay_env(2));
     for seq in shed {
         land(&mut st, replay_env(seq)); // the sender's resend
     }
-    assert_eq!(bodies(&st), replay_chats(top, &[]));
+    assert_replay(&mut st, top);
     assert!((1..=top).all(|s| accepted(&st, s)));
 }
 
@@ -344,7 +372,7 @@ fn a_shed_envelope_stays_owed_and_is_recovered() {
 #[test]
 fn a_restart_mid_catch_up_loses_nothing_owed() {
     let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, replay_env(1));
     let top = 2000;
     for seq in (1500..=top).rev() {
         land(&mut st, replay_env(seq));
@@ -353,8 +381,8 @@ fn a_restart_mid_catch_up_loses_nothing_owed() {
         land(&mut st, replay_env(seq));
     }
     let saved = st.delivery.accepted.clone();
-    let mut st = presence_fixture();
-    st.delivery.accepted = saved;
+    st.delivery = Default::default();
+    st.resume_windows(saved);
     let owed: Vec<u64> = (2..=top).filter(|s| !st.delivery.accepted["bob"].is_accepted(*s)).collect();
     assert!(owed.contains(&top), "the spent head stays owed");
     let f = st.delivery.accepted["bob"].frontier;
@@ -364,11 +392,7 @@ fn a_restart_mid_catch_up_loses_nothing_owed() {
         land(&mut st, replay_env(seq));
     }
     assert!((1..=top).all(|s| accepted(&st, s)));
-    let chats: Vec<String> = bodies(&st);
-    let want: Vec<String> = replay_chats(top, &[]).into_iter().filter(|b| {
-        b.strip_prefix('m').and_then(|n| n.parse::<u64>().ok()).map_or(true, |n| n > 10)
-    }).filter(|b| b != "base").collect();
-    assert_eq!(chats, want, "after the restart: the rest, once, in order");
+    assert_replay(&mut st, top);
 }
 
 /// A sender that answers gap wants re-publishes for other askers too: its
@@ -383,7 +407,8 @@ fn an_answering_senders_duplicates_are_no_evidence() {
     land(&mut st, request_env(3, 2)); // a resend for another asker
     at(&mut st, 20);
     st.cmd_net_delivery_tick().expect("tick");
-    assert_eq!(bodies(&st), ["base"], "still waiting for the asked seq");
+    assert_eq!(bodies(&st), ["base", "held"]);
+    assert!(!accepted(&st, 4), "still waiting for the asked seq");
 }
 
 /// Gap 30: a sender that answered once, then leaves our listing asks
@@ -473,7 +498,7 @@ async fn a_refused_named_ask_does_not_age_the_flag() {
     assert_eq!(st.delivery.accepted["bob"].frontier, 1, "2 stays owed");
     land(&mut st, chat_env(2, 1, "late"));
     assert_eq!(st.delivery.accepted["bob"].frontier, 4);
-    assert_eq!(bodies(&st), ["base", "late", "held"], "in order");
+    assert_eq!(bodies(&st), ["base", "held", "late"], "arrival order");
 }
 
 /// The count is per hold episode: two unanswered listing asks in a gap that
@@ -755,7 +780,7 @@ fn the_switch_off_keeps_v0_1_2_gap_timing_and_a_parked_seq_never_holds() {
         let mut st = presence_fixture();
         st.drop_seam.force_probe.store(force, std::sync::atomic::Ordering::SeqCst);
         land(&mut st, chat_env(1, 0, "base"));
-        land(&mut st, chat_env(3, 2, "held"));
+        land(&mut st, toggle(3));
         let (bob, ada) = ("bob".to_string(), "ada".to_string());
         st.cmd_net_gap_listed(&bob, &ada, 1, 3, vec![2, 3]);
         if park {
@@ -763,14 +788,14 @@ fn the_switch_off_keeps_v0_1_2_gap_timing_and_a_parked_seq_never_holds() {
         }
         at(&mut st, crate::net::GAP_FALLBACK_SECS - 1);
         st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(bodies(&st), ["base"], "held before the bound");
+        assert!(st.chat[0].reactions.is_empty(), "held before the bound");
         at(&mut st, crate::net::GAP_FALLBACK_SECS);
         st.cmd_net_delivery_tick().expect("tick");
-        bodies(&st)
+        st.chat[0].reactions.contains_key("👍")
     };
-    assert_eq!(listed_hole(false, false), ["base", "held"], "off: settled at the bound");
-    assert_eq!(listed_hole(true, false), ["base"], "on: a listed hole holds");
-    assert_eq!(listed_hole(true, true), ["base", "held"], "a parked seq does not hold");
+    assert!(listed_hole(false, false), "off: settled at the bound");
+    assert!(!listed_hole(true, false), "on: a listed hole holds");
+    assert!(listed_hole(true, true), "a parked seq does not hold");
 }
 
 /// A hole settled at the order bound before a listing named it (a live
@@ -807,7 +832,8 @@ fn a_gone_outside_the_asked_window_is_ignored() {
     let missing = |st: &crate::State| st.inbound_held_view().iter().map(|h| h.missing).sum::<u32>();
     assert_eq!(missing(&st), 2, "2 and the far prev");
     st.cmd_net_gap_answered("bob".to_string(), "ada".to_string(), Vec::new(), vec![2, far]);
-    assert_eq!(bodies(&st), ["base", "held"], "the asked seq is settled");
+    assert_eq!(bodies(&st), ["base", "held", "far"]);
+    assert!(!accepted(&st, far + 1));
     assert_eq!(missing(&st), 1, "the far one stays owed");
 }
 
@@ -853,7 +879,7 @@ fn a_far_envelope_without_an_accepted_prev_stays_held() {
     land(&mut st, chat_env(far, 0, "no chain"));
     assert!(!accepted(&st, far), "prev_seq 0 is never proof");
     assert!(st.inbound_held_has("bob", far));
-    land(&mut st, chat_env(far + 1, 500, "chained into the void"));
+    land(&mut st, request_env(far + 1, 500));
     assert!(!accepted(&st, far + 1), "an unaccepted prev is no proof");
     assert!(st.inbound_held_has("bob", far + 1));
     land(&mut st, chat_env(far, 0, "no chain"));
@@ -885,7 +911,7 @@ fn a_long_hold_warns_again_at_a_bounded_rate() {
         let mut st = presence_fixture();
         land(&mut st, chat_env(1, 0, "base"));
         land(&mut st, chat_env(2, 1, "second"));
-        land(&mut st, chat_env(2000, 1999, "held"));
+        land(&mut st, request_env(2000, 1999));
         for secs in [119, 120, 121, 719, 720] {
             at(&mut st, secs);
             st.cmd_net_delivery_tick().expect("tick");
@@ -1060,7 +1086,7 @@ fn an_envelope_without_a_prev_never_lifts_the_frontier_over_a_hole() {
     assert!(w.high <= w.frontier.max(2) + molt_core::ACCEPT_WINDOW_BITS, "high {}", w.high);
     assert!(!w.for_sheet().is_accepted(3), "the sheet claims the hole");
     land(&mut st, chat_env(3, 2, "late"));
-    assert_eq!(&bodies(&st)[..3], ["base", "second", "late"], "the late copy was dropped");
+    assert_eq!(bodies(&st), ["base", "second", "after", "late"], "the late copy was dropped");
 }
 
 /// Round 4, item 1: a window an older build stored after falling into the
@@ -1092,10 +1118,10 @@ fn a_restore_applies_what_the_old_incarnation_left_held() {
     land(&mut st, chat_env(1, 0, "base"));
     land(&mut st, chat_env(2, 1, "second"));
     // 3 never comes: the old device is gone
-    land(&mut st, chat_env(4, 3, "held one"));
-    land(&mut st, chat_env(5, 4, "held two"));
+    land(&mut st, chat_env(1_500, 0, "held one"));
+    land(&mut st, chat_env(1_501, 0, "held two"));
     land(&mut st, request_env(2_000, 1_999));
-    assert!(st.inbound_held_has("bob", 4) && st.inbound_held_has("bob", 2_000));
+    assert!(st.inbound_held_has("bob", 1_500) && st.inbound_held_has("bob", 2_000));
     st.reset_after_rekey("bob");
     assert_eq!(bodies(&st), ["base", "second", "held one", "held two"]);
     assert!(st.inbound_held_view().iter().all(|h| h.held == 0), "{:?}", st.inbound_held_view());
@@ -1180,8 +1206,153 @@ fn a_long_stream_with_a_jump_and_a_gap_is_delivered() {
     let jump = far + 50_000_000;
     land(&mut st, chat_env(jump, far + 1, "jump"));
     land(&mut st, chat_env(jump + 3, jump + 2, "behind"));
-    assert_eq!(bodies(&st), ["base", "next", "jump"], "the gap holds");
+    assert_eq!(bodies(&st), ["base", "next", "jump", "behind"], "shown across the gap");
     land(&mut st, chat_env(jump + 2, jump, "late"));
-    assert_eq!(bodies(&st), ["base", "next", "jump", "late", "behind"]);
+    assert_eq!(bodies(&st), ["base", "next", "jump", "behind", "late"]);
     assert!(st.inbound_held_view().is_empty(), "{:?}", st.inbound_held_view());
+}
+
+#[test]
+fn early_ranges_merge_through_accepted_links_and_join_after_compaction() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(5000, 6, "last"));
+    land(&mut st, chat_env(6, 5, "middle"));
+    land(&mut st, chat_env(3, 2, "first"));
+    land(&mut st, request_env(5, 3));
+    land(&mut st, chat_env(6, 5, "repeat"));
+    let w = &st.delivery.accepted["bob"];
+    assert_eq!(w.early, [(2, 3, 5000)]);
+    assert_eq!(bodies(&st), ["base", "last", "middle", "first"]);
+    assert!(!w.for_sheet().is_accepted(2) && !accepted(&st, 3) && accepted(&st, 5));
+    st.cmd_net_gap_listed(&"bob".into(), &"ada".into(), 1, 6, vec![3, 5, 6]);
+    assert_eq!(st.delivery.accepted["bob"].frontier, 5000);
+    assert!(st.delivery.accepted["bob"].early.is_empty());
+    assert!(st.inbound_held_view().is_empty());
+}
+
+#[test]
+fn early_range_limit_allows_extensions_and_retries_the_next_range() {
+    let mut st = presence_fixture();
+    st.drop_seam.set_early_limit(Some(64));
+    land(&mut st, chat_env(1, 0, "base"));
+    for seq in (3..=131).step_by(2) {
+        land(&mut st, chat_env(seq, seq - 1, "odd"));
+    }
+    assert_eq!(st.delivery.accepted["bob"].early.len(), 64);
+    assert!(st.inbound_held_has("bob", 131) && !accepted(&st, 131));
+    assert_eq!(st.chat.len(), 65);
+    land(&mut st, chat_env(2, 1, "fills"));
+    st.inbound_gap_tick(T + 1);
+    assert!(accepted(&st, 3) && !accepted(&st, 131));
+    assert_eq!(st.chat.len(), 67);
+    land(&mut st, chat_env(132, 131, "extends"));
+    land(&mut st, chat_env(130, 129, "bridges"));
+    assert_eq!(st.delivery.accepted["bob"].early.last(), Some(&(128, 129, 132)));
+    assert_eq!(st.chat.len(), 69);
+}
+
+#[test]
+fn early_admission_refuses_bad_links_and_pending_decision_lines() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(6, 3, "valid"));
+    land(&mut st, chat_env(8, 5, "overlap"));
+    land(&mut st, chat_env(9, 9, "cycle"));
+    let mut pending = molt_core::ChatMessage::text(crate::chat::decision_summary_id("", 7, false), "bob", "pending", T);
+    pending.channel = molt_core::ChannelRef::Patch { id: molt_core::ProposalId(7) };
+    pending.kind = molt_core::ChatKind::System;
+    land(&mut st, bob_env(10, 9, molt_core::WorkspaceEvent::Chat(pending)));
+    assert_eq!(st.delivery.accepted["bob"].early, [(3, 6, 6)]);
+    assert!([8, 9, 10].into_iter().all(|s| st.inbound_held_has("bob", s)));
+}
+
+#[test]
+fn a_rejected_chat_never_creates_a_range() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    let reserved = crate::chat::decision_summary_id("", 7, false);
+    let misplaced = molt_core::ChatMessage::text(reserved, "bob", "wrong channel", T);
+    land(&mut st, bob_env(3, 2, molt_core::WorkspaceEvent::Chat(misplaced)));
+    assert_eq!(bodies(&st), ["base"]);
+    assert!(st.delivery.accepted["bob"].early.is_empty());
+    assert!(st.inbound_held_has("bob", 3));
+}
+
+#[test]
+fn only_chat_crosses_a_gap_before_the_fallback() {
+    use molt_core::WorkspaceEvent::*;
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    let changes = [
+        ChatReacted { index: 0, id: Some(id(1)), by: "bob".into(), emoji: "👍".into(), op: Some(molt_core::ReactOp::Add) },
+        ChatRead { ids: vec![id(1), id(99)], by: "bob".into() },
+        FileRemoved { index: 0, id: Some(id(1)), by: "bob".into() },
+        ChatDeleted { index: 0, id: Some(id(1)), by: "bob".into() },
+    ];
+    for (seq, body) in (3..).zip(changes) {
+        land(&mut st, bob_env(seq, seq - 1, body));
+    }
+    let mut reply = molt_core::ChatMessage::text(id(7), "bob", "reply", T);
+    reply.quote_id = Some(id(1));
+    land(&mut st, bob_env(7, 6, Chat(reply)));
+    st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS - 1);
+    assert_eq!(st.delivery.accepted["bob"].early, [(6, 7, 7)]);
+    assert_eq!(bodies(&st), ["base", "reply"]);
+    assert_eq!(st.chat[1].quote_id, Some(id(1)));
+    assert!(st.chat[0].reactions.is_empty() && !st.parked.holds(&id(99)));
+    assert!((3..=6).all(|s| st.inbound_held_has("bob", s)));
+    st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS);
+    assert!(st.parked.holds(&id(99)));
+    assert_eq!(st.chat[0].deleted_by.as_deref(), Some("bob"));
+    assert!(!accepted(&st, 2));
+}
+
+#[test]
+fn an_owed_range_stops_blocking_restore_after_the_order_wait() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(3, 2, "reply"));
+    assert!(st.inbound_held_from("bob"));
+    st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS);
+    assert!(!st.inbound_held_from("bob"));
+    assert!(!accepted(&st, 2) && !accepted(&st, 3));
+    assert_eq!(st.delivery.accepted["bob"].early, [(2, 3, 3)]);
+    land(&mut st, chat_env(2, 1, "late"));
+    assert!(accepted(&st, 2) && accepted(&st, 3));
+    assert_eq!(bodies(&st), ["base", "reply", "late"]);
+}
+
+#[test]
+fn a_passed_old_round_joins_the_first_early_chat() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(3, 2, "early"));
+    at(&mut st, 20);
+    land(&mut st, chat_env(3, 2, "repeat"));
+    at(&mut st, 20 + crate::net::GAP_PASS_GRACE_SECS);
+    st.cmd_net_delivery_tick().expect("tick");
+    assert!(accepted(&st, 3) && st.inbound_held_view().is_empty());
+    assert_eq!(bodies(&st), ["base", "early"]);
+}
+
+#[test]
+fn the_release_bound_holds_the_257th_range() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    for seq in (3..=515).step_by(2) {
+        land(&mut st, chat_env(seq, seq - 1, "odd"));
+    }
+    assert_eq!(st.delivery.accepted["bob"].early.len(), 256);
+    assert!(st.inbound_held_has("bob", 515) && !accepted(&st, 515));
+}
+
+#[test]
+#[should_panic(expected = "every chat exactly once")]
+fn the_replay_check_rejects_a_duplicate_id_even_with_both_bodies() {
+    let mut st = presence_fixture();
+    land(&mut st, replay_env(1));
+    land(&mut st, replay_env(4));
+    st.chat[1].id = st.chat[0].id;
+    assert_replay(&mut st, 4);
 }

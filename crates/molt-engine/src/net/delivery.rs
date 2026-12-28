@@ -9,6 +9,9 @@
 
 use super::*;
 
+pub(super) mod early;
+use early::{EarlyRanges, here};
+
 /// Debounce for persisting the receive-side accept windows (delivery
 /// guarantee §4.7): at most one `transport.state` merge per this many
 /// seconds, riding the presence tick; a clean close always flushes.
@@ -140,6 +143,7 @@ pub(crate) struct SenderHold {
     frontier: u64,
     /// Accepted envelopes above the frontier, `prev_seq -> seq`.
     ahead: std::collections::BTreeMap<u64, u64>,
+    early: EarlyRanges,
     missing: std::collections::BTreeMap<u64, Gap>,
     /// Listed seqs the order bound released: they hold nothing behind them
     /// but are still owed and asked by name.
@@ -232,12 +236,17 @@ impl SenderHold {
         let from_start = refetching(w);
         let start = if w.frontier > 0 || from_start { w.frontier } else { w.high };
         let mut hold = SenderHold { from_start, ..SenderHold::new(start, w.links.clone()) };
-        for prev in hold.ahead.keys().copied().filter(|p| !w.is_accepted(*p)).collect::<Vec<_>>() {
+        if !w.early.is_empty() {
+            hold.early = EarlyRanges(w.early.clone());
+            hold.since = Some(now);
+            hold.raise(start);
+        }
+        for prev in hold.predecessors().filter(|p| !here(w, *p)).collect::<Vec<_>>() {
             hold.note_missing(prev, now);
         }
         // whether the sender answers is not stored: a repeat proves its
         // round only once our asks went unanswered as long as from one that does
-        if w.high > 0 && (from_start || !hold.missing.is_empty()) {
+        if (w.high > 0 || !w.early.is_empty()) && (from_start || !hold.missing.is_empty()) {
             hold.answers = true;
             hold.answered_at = Some(now);
         }
@@ -260,7 +269,7 @@ impl SenderHold {
     fn remedy(&self, now: u64) -> &'static str {
         let stalled = self.stalled_at == self.frontier
             && self.stalled_since.is_some_and(|t| now.saturating_sub(t) >= REMEDY_AFTER_SECS);
-        if self.from_start && !self.held.is_empty() && stalled {
+        if self.from_start && self.waiting() && stalled {
             "resync_seat"
         } else {
             ""
@@ -278,7 +287,7 @@ impl SenderHold {
 
     /// Track `seq` as missing unless held or settled already.
     fn note_missing(&mut self, seq: u64, now: u64) {
-        if seq <= self.frontier || self.held.contains_key(&seq) || self.settled.contains(&seq) {
+        if seq <= self.frontier || self.early.contains(seq) || self.held.contains_key(&seq) || self.settled.contains(&seq) {
             return;
         }
         self.missing.entry(seq).or_insert(Gap { since: now, asked_at: None, settle_at: None, asks: 0 });
@@ -322,8 +331,8 @@ impl SenderHold {
     fn behind(&self, window: &molt_core::AcceptedWindow, now: u64, probe_on: bool) -> bool {
         let old = |since: u64| now.saturating_sub(since) >= BEHIND_AFTER_SECS;
         let listed = probe_on
-            && (self.probe_more || self.listing.as_ref().is_some_and(|l| l.own.iter().any(|s| !window.is_accepted(*s))));
-        let held = !self.held.is_empty() && self.since.is_some_and(old);
+            && (self.probe_more || self.listing.as_ref().is_some_and(|l| l.own.iter().any(|s| !here(window, *s))));
+        let held = self.waiting() && self.since.is_some_and(old);
         let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since))
             || !self.released.is_empty()
             || self.owed_since.is_some_and(old);
@@ -336,8 +345,8 @@ impl SenderHold {
         let open = |s: &u64| !self.refused.contains(s);
         let owed = self.missing.keys().any(open)
             || !self.released.is_empty()
-            || !self.held.is_empty()
-            || self.ahead.keys().any(|p| open(p) && !window.is_accepted(*p));
+            || self.waiting()
+            || self.predecessors().any(|p| open(&p) && !here(window, p));
         if owed {
             self.owed_since.get_or_insert(now);
         } else {
@@ -393,7 +402,7 @@ impl SenderHold {
             .chain(self.released.keys())
             .copied()
             .collect();
-        let unlisted = self.listing.iter().flat_map(|l| l.own.iter()).find(|s| !window.is_accepted(**s) && !self.held.contains_key(s));
+        let unlisted = self.listing.iter().flat_map(|l| l.own.iter()).find(|s| !here(window, **s) && !self.held.contains_key(s));
         let oldest = owed.iter().chain(unlisted).min().copied().unwrap_or(self.frontier.saturating_add(1));
         let g = &self.gap;
         tracing::warn!(
@@ -422,11 +431,22 @@ impl SenderHold {
     fn link(&mut self, prev: u64, seq: u64) {
         // no prev (a sender's first envelope after its reopen) proves
         // nothing below it: it joins once the frontier reaches it
-        let prev = if prev == 0 && self.frontier > 0 { seq.saturating_sub(1) } else { prev };
-        if prev == 0 || prev <= self.frontier {
+        let prev = if prev == 0 { seq.saturating_sub(1) } else { prev };
+        if prev <= self.frontier {
             self.raise(seq);
         } else {
             self.ahead.insert(prev, seq);
+            self.early.merge(&self.ahead);
+        }
+    }
+
+    fn follow_links(&mut self) {
+        while let Some((&prev, &seq)) = self.ahead.first_key_value() {
+            if prev > self.frontier {
+                break;
+            }
+            self.ahead.pop_first();
+            self.frontier = self.frontier.max(seq);
         }
     }
 
@@ -434,13 +454,15 @@ impl SenderHold {
     /// chained to it.
     fn raise(&mut self, to: u64) {
         self.frontier = self.frontier.max(to);
-        while let Some((&p, &s)) = self.ahead.first_key_value() {
-            if p > self.frontier {
+        for i in 0..self.early.0.len() {
+            let (prev, _, last) = self.early.0[i];
+            self.follow_links();
+            if prev > self.frontier {
                 break;
             }
-            self.ahead.pop_first();
-            self.frontier = self.frontier.max(s);
+            self.frontier = self.frontier.max(last);
         }
+        self.follow_links();
         let f = self.frontier;
         self.missing.retain(|s, _| *s > f);
         self.released.retain(|s, _| *s > f);
@@ -475,13 +497,10 @@ pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &mo
 /// Whether a stream owed from its start is still being fetched: a reset
 /// nothing ended yet, or links without a frontier.
 fn refetching(w: &molt_core::AcceptedWindow) -> bool {
-    w.proof.is_reset() || (w.frontier == 0 && !w.links.is_empty())
+    w.proof.is_reset() || (w.frontier == 0 && (!w.links.is_empty() || !w.early.is_empty()))
 }
 
-/// Whether an envelope's effect depends on its sender's earlier envelopes:
-/// the chat stream (arrival is display order; a reaction toggles) and a
-/// member's stances (newest wins). A withdrawal is terminal and parks on
-/// its own card's id, so it needs no order beyond that.
+/// These kinds wait for missing predecessors unless a chat can be logged early.
 pub(super) fn order_sensitive(body: &WorkspaceEvent) -> bool {
     matches!(
         body,
@@ -801,7 +820,7 @@ impl State {
             .accepted
             .get(from)
             .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
-            .map_or(0, |w| w.high)
+            .map_or(0, |w| w.high.max(w.early.last().map_or(0, |r| r.2)))
     }
 
     /// The highest seq accepted or held from `from` in its current
@@ -814,7 +833,11 @@ impl State {
     /// D2: the highest seq of a chain frame of `from` held or applied here
     /// in its current incarnation.
     pub(crate) fn chain_high(&self, from: &str) -> u64 {
-        self.delivery.chain_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
+        self.delivery.chain_high.get(from).copied().unwrap_or_else(|| {
+            self.delivery.accepted.get(from)
+                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
+                .map_or(0, |w| w.chain_high.unwrap_or(w.high))
+        })
     }
 
     /// D2: whether chain frame `seq` of `from` may take live effects - no
@@ -828,7 +851,7 @@ impl State {
     /// window: a frame of any kind must not raise `chain_high`.
     pub(super) fn seed_chain_high(&mut self, from: &MemberId) {
         if !self.delivery.chain_high.contains_key(from) {
-            let stored = self.stored_high(from);
+            let stored = self.chain_high(from);
             self.delivery.chain_high.insert(from.clone(), stored);
         }
     }
@@ -840,10 +863,16 @@ impl State {
 
     /// A chain frame of `from` at `seq` arrived (held or accepted).
     pub(super) fn note_chain_frame(&mut self, from: &MemberId, seq: u64, body: &WorkspaceEvent) {
-        if !is_chain_frame(body) {
-            return;
+        if is_chain_frame(body) {
+            self.raise_chain_high(from, seq);
         }
-        self.raise_chain_high(from, seq);
+        let high = self.chain_high(from);
+        if let Some(w) = self.delivery.accepted.get_mut(from) {
+            if w.chain_high != Some(high) {
+                w.chain_high = Some(high);
+                self.delivery.accepted_dirty = true;
+            }
+        }
     }
 
     pub(super) fn note_seen(&mut self, from: &MemberId, seq: u64) {
@@ -909,7 +938,7 @@ impl State {
             // the re-fetch is over, for the next restart too
             if let Some(w) = self.delivery.accepted.get_mut(&member) {
                 w.proof = molt_core::RestoreProof::Current;
-                let waits = self.delivery.inbound.get(&member).is_some_and(|h| !h.held.is_empty());
+                let waits = self.delivery.inbound.get(&member).is_some_and(SenderHold::waiting);
                 if w.high == 0 && !waits {
                     // still nothing accepted: the next frame is the baseline
                     *w = molt_core::AcceptedWindow { proof: w.proof, ..Default::default() };
@@ -939,7 +968,7 @@ impl State {
                     .delivery
                     .inbound
                     .get(member)
-                    .is_some_and(|h| !h.held.is_empty() || !h.missing.is_empty() || !h.ahead.is_empty() || h.listing.is_some()))
+                    .is_some_and(|h| h.waiting() || !h.missing.is_empty() || !h.ahead.is_empty() || h.listing.is_some()))
     }
 
     /// `member`'s repeat count once it warned, else 0.
@@ -1109,10 +1138,16 @@ impl State {
         let window = self.delivery.accepted.get(&from);
         // a window reset for a restore owes the new incarnation from its start
         let has_history = window.is_some_and(|w| w.high > 0 || w.frontier > 0 || refetching(w));
-        let is_dup = window.is_some_and(|w| w.is_accepted(envelope.seq));
+        let is_dup = window.is_some_and(|w| {
+            if molt_core::unowed_on_the_wire(&envelope.body) {
+                w.is_accepted(envelope.seq)
+            } else {
+                here(w, envelope.seq)
+            }
+        });
         let prev_missing = envelope.prev_seq != 0
             && has_history
-            && !window.is_some_and(|w| w.is_accepted(envelope.prev_seq));
+            && !window.is_some_and(|w| here(w, envelope.prev_seq));
         if !has_history {
             return self.deliver_gated(from, envelope);
         }
@@ -1159,7 +1194,13 @@ impl State {
             && !legacy;
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
-        if wait {
+        let early = if wait {
+            self.delivery.inbound.get(&from).and_then(|h| self.early_plan(h, &envelope))
+        } else {
+            None
+        };
+        if wait && early.is_none() {
+            let hold = self.delivery.inbound.entry(from.clone()).or_default();
             if told {
                 if envelope.seq > hold.cap() && !linked {
                     hold.gap.held_cap += 1;
@@ -1171,9 +1212,13 @@ impl State {
             return Ok(Reply::Ack);
         }
         let seq = envelope.seq;
-        let reply = self.deliver_tracked(&from, envelope);
+        let reply = if early.is_some() {
+            self.deliver_with_range(from.clone(), envelope, early)
+        } else {
+            self.deliver_tracked(&from, envelope)
+        };
         if told {
-            let accepted = self.delivery.accepted.get(&from).is_some_and(|w| w.is_accepted(seq));
+            let accepted = self.delivery.accepted.get(&from).is_some_and(|w| here(w, seq));
             if let Some(hold) = self.delivery.inbound.get_mut(&from) {
                 if accepted {
                     hold.gap.landed += 1;
@@ -1188,7 +1233,7 @@ impl State {
 
     /// Keep a decrypted envelope unaccepted until it may be applied; past
     /// [`HOLD_BYTES_MAX`] shed the highest seq of the largest buffer.
-    fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
+    pub(super) fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
         self.note_seen(from, env.seq);
         self.seed_chain_high(from);
         self.note_chain_frame(from, env.seq, &env.body);
@@ -1253,20 +1298,14 @@ impl State {
     /// Persist the frontier and the links above it with the window they
     /// guard.
     fn store_frontier(&mut self, from: &MemberId) {
-        let Some((f, links)) = self
-            .delivery
-            .inbound
-            .get(from)
-            .map(|h| (h.frontier, h.ahead.iter().map(|(p, s)| (*p, *s)).collect::<Vec<_>>()))
-        else {
-            return;
-        };
-        if let Some(w) = self.delivery.accepted.get_mut(from) {
-            if w.frontier != f || w.links != links {
-                w.frontier = f;
-                w.links = links;
-                self.delivery.accepted_dirty = true;
-            }
+        let Some(h) = self.delivery.inbound.get(from) else { return };
+        let Some(w) = self.delivery.accepted.get_mut(from) else { return };
+        let links: Vec<_> = h.ahead.iter().map(|(&p, &s)| (p, s)).collect();
+        if w.frontier != h.frontier || w.links != links || w.early != h.early.0 {
+            w.frontier = h.frontier;
+            w.links = links;
+            w.early.clone_from(&h.early.0);
+            self.delivery.accepted_dirty = true;
         }
     }
 
@@ -1277,6 +1316,12 @@ impl State {
         // a full log refuses them; the beat goes on once it has room
         while !self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
             let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
+            if hold.early.0.first().is_some_and(|r| r.2 <= hold.frontier)
+                && hold.held.range(..=hold.frontier).next().is_none()
+            {
+                self.join_early(from);
+                continue;
+            }
             let cap = hold.cap();
             let first_missing = hold.missing.keys().next().copied().unwrap_or(u64::MAX);
             let open = cap.min(first_missing.saturating_sub(1));
@@ -1296,7 +1341,7 @@ impl State {
         }
         let now = self.presence_now();
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
-        if !hold.held.is_empty() {
+        if hold.waiting() {
             return;
         }
         if let Some(since) = hold.since.take() {
@@ -1349,7 +1394,7 @@ impl State {
             .range(..=to)
             .map(|(s, _)| *s)
             .chain(hold.listing.iter().flat_map(|l| l.own.range(..=to).copied()))
-            .filter(|s| !window.is_accepted(*s) && !hold.held.contains_key(s))
+            .filter(|s| !here(&window, *s) && !hold.held.contains_key(s))
             .collect::<std::collections::BTreeSet<u64>>()
             .into_iter()
             .collect();
@@ -1363,17 +1408,16 @@ impl State {
         self.apply_ready(from, via);
     }
 
-    /// Where a sender's listing lets the frontier go: up to the first
-    /// listed seq that is neither accepted nor held.
+    /// Stop before any unapplied listed frame. Even a held one can be
+    /// lost on restart if a full log prevents the drain before a join.
     fn listing_reach(&self, from: &MemberId) -> Option<u64> {
         let hold = self.delivery.inbound.get(from)?;
         let listing = hold.listing.as_ref()?;
         let window = self.delivery.accepted.get(from)?;
-        let open = listing
-            .own
-            .iter()
-            .find(|s| !window.is_accepted(**s) && !hold.held.contains_key(s))
-            .copied();
+        // Even an unlisted, compacted frame may still be waiting for disk space.
+        let listed = listing.own.iter().find(|s| !here(window, **s));
+        let open = listed.into_iter().chain(hold.held.keys().next()).copied()
+            .filter(|s| *s <= listing.through).min();
         Some(open.map_or(listing.through, |s| s.saturating_sub(1)))
     }
 
@@ -1425,7 +1469,7 @@ impl State {
             let through = hold.from_start
                 && hold.frontier > 0
                 && hold.frontier >= seen
-                && hold.held.is_empty()
+                && !hold.waiting()
                 && hold.missing.is_empty()
                 && hold.released.is_empty()
                 && hold.ahead.is_empty()
@@ -1438,7 +1482,7 @@ impl State {
                 }
             }
             // the stall clock runs only while frames wait behind the frontier
-            if hold.held.is_empty() {
+            if !hold.waiting() {
                 hold.stalled_since = None;
             } else if hold.stalled_since.is_none() || hold.stalled_at != hold.frontier {
                 hold.stalled_at = hold.frontier;
@@ -1452,12 +1496,15 @@ impl State {
                 if now >= at + GAP_PASS_GRACE_SECS {
                     if !hold.answers {
                         let lowest_held = hold.held.keys().next().map_or(u64::MAX, |s| s.saturating_sub(1));
+                        // The round proves absence below its lowest resend, including
+                        // a compacted predecessor of the first early frame.
+                        let below_early = hold.early.0.first().map_or(u64::MAX, |r| r.1.saturating_sub(1));
                         let lowest_refused = hold.refused.iter().next().map_or(u64::MAX, |s| s.saturating_sub(1));
                         // a round starts at the sender's floor and goes up:
                         // only below its lowest re-offer is a seq proven
                         // outside it
                         let below_round = hold.passed_low.saturating_sub(1);
-                        jump = Some(hold.cap().min(below_round).min(lowest_held).min(lowest_refused));
+                        jump = Some(hold.cap().min(below_round).min(lowest_held).min(lowest_refused).min(below_early));
                     }
                     hold.passed_at = None;
                 }
@@ -1466,7 +1513,7 @@ impl State {
             let mut given_up = Vec::new();
             if let Some(l) = hold.listing.as_mut() {
                 for (&seq, gap) in hold.missing.iter_mut() {
-                    if l.own.contains(&seq) && gap.settle_at.is_some_and(|t| now >= t) && !window.is_accepted(seq) {
+                    if l.own.contains(&seq) && gap.settle_at.is_some_and(|t| now >= t) && !here(&window, seq) {
                         gap.settle_at = None;
                         let tries = l.tries.entry(seq).or_insert(0);
                         *tries += 1;
@@ -1476,11 +1523,11 @@ impl State {
                     }
                 }
             }
-            let filled: Vec<u64> = hold.missing.keys().copied().filter(|s| window.is_accepted(*s)).collect();
+            let filled: Vec<u64> = hold.missing.keys().copied().filter(|s| here(&window, *s)).collect();
             for s in filled {
                 hold.missing.remove(&s);
             }
-            hold.released.retain(|s, _| !window.is_accepted(*s));
+            hold.released.retain(|s, _| !here(&window, *s));
             let mut settle: Vec<(u64, &str)> = Vec::new();
             let mut ask: Vec<u64> = Vec::new();
             for (&seq, gap) in &hold.missing {
@@ -1516,7 +1563,7 @@ impl State {
                 let since = hold.missing.get(&s).map_or(now, |g| g.since);
                 hold.released.insert(s, Gap { since, asked_at: None, settle_at: None, asks: 0 });
             }
-            if !hold.held.is_empty() {
+            if hold.waiting() {
                 if let Some(since) = hold.since {
                     if !hold.logged && now.saturating_sub(since) >= GAP_ASK_AFTER_SECS {
                         hold.logged = true;
@@ -1540,7 +1587,7 @@ impl State {
             }
             // anything known above the frontier: ask for the listing of it
             let above = !hold.ahead.is_empty()
-                || !hold.held.is_empty()
+                || hold.waiting()
                 || !hold.missing.is_empty()
                 || (hold.from_start && window.high > hold.frontier);
             if !above && hold.listing.is_none() {
@@ -1624,6 +1671,7 @@ impl State {
                 self.settle_gap(&m, seq, via);
             }
             self.apply_ready(&m, "filled");
+            self.retry_early(&m);
         }
         let empty = molt_core::AcceptedWindow::default();
         for (m, h) in self.delivery.inbound.iter_mut() {
@@ -1738,7 +1786,7 @@ impl State {
         let own: std::collections::BTreeSet<u64> = own.into_iter().filter(|s| *s > hold.frontier && *s <= through).collect();
         let unlisted: Vec<u64> = hold.missing.range(..=through).map(|(s, _)| *s).filter(|s| !own.contains(s)).collect();
         for s in &own {
-            if !window.is_accepted(*s) && !hold.refused.contains(s) {
+            if !here(&window, *s) && !hold.refused.contains(s) {
                 // settled at the order bound before this page named it: nobody
                 // would ask for it again, and the probe would stay behind
                 if probe_on {
@@ -1772,7 +1820,7 @@ impl State {
         self.delivery.accepted = windows;
         let now = self.presence_now();
         for m in self.roster() {
-            if !self.delivery.accepted.get(&m).is_some_and(|w| refetching(w) || !w.links.is_empty()) {
+            if !self.delivery.accepted.get(&m).is_some_and(|w| refetching(w) || !w.links.is_empty() || !w.early.is_empty()) {
                 continue;
             }
             self.open_hold(&m, now);
@@ -1786,6 +1834,7 @@ impl State {
         }
         if let Some(w) = self.delivery.accepted.get(member) {
             self.delivery.inbound.insert(member.clone(), SenderHold::of_window(w, now));
+            self.join_early(member);
         }
     }
 
@@ -1907,7 +1956,7 @@ impl State {
         self.delivery.inbound.get(member).map_or(0, |h| h.bytes)
     }
 
-    /// Whether `member`'s inbound stream is held behind a gap here.
+    /// Restore waits for ordering, even if delivery remains owed afterwards.
     pub(crate) fn inbound_held_from(&self, member: &str) -> bool {
         self.delivery.inbound.get(member).is_some_and(|h| !h.held.is_empty() || !h.missing.is_empty())
     }
@@ -1920,7 +1969,7 @@ impl State {
             .inbound
             .iter()
             .filter(|(_, h)| {
-                !h.held.is_empty()
+                h.waiting()
                     || !h.missing.is_empty()
                     || !h.ahead.is_empty()
                     || h.owed_since.is_some()
@@ -1955,7 +2004,11 @@ impl State {
 
     /// The seats whose inbound frames this node holds back.
     pub(crate) fn inbound_held_seats(&self) -> std::collections::BTreeSet<MemberId> {
-        self.inbound_held_view().into_iter().filter(|r| r.held > 0 || r.from_start).map(|r| r.member).collect()
+        self.inbound_held_view()
+            .into_iter()
+            .filter(|r| r.from_start || self.delivery.inbound.get(&r.member).is_some_and(SenderHold::waiting))
+            .map(|r| r.member)
+            .collect()
     }
 
     /// Publish ONE claim sheet covering every member we owe an ack.
@@ -2549,7 +2602,8 @@ mod tests {
         let prev_of = |s: u64| own.iter().copied().take_while(|o| *o < s).last().unwrap_or(0);
         at(&mut st, 0);
         land(&mut st, chat(top, prev_of(top), "fresh"));
-        assert!(st.inbound_held_has("bob", top), "held behind the reset window");
+        assert!(!st.delivery.accepted["bob"].is_accepted(top), "still owed");
+        assert_eq!(st.chat.len(), 3);
         let mut first_named = None;
         let mut level_at = None;
         for t in 1..=600 {
@@ -2757,7 +2811,11 @@ mod tests {
             st.cmd_net_delivery_tick().expect("tick");
             assert_eq!(named_at(&st, T + GAP_ASK_AFTER_SECS), vec![3, 4, 5], "asked");
             st.cmd_net_gap_answered("bob".to_string(), "ada".to_string(), vec![3, 4, 5], Vec::new());
-            land(&mut st, chat(4, 3, "four"));
+            let mut toggle = chat(4, 3, "four");
+            toggle.body = WorkspaceEvent::ChatReacted {
+                id: Some(id(1)), index: 0, by: "bob".into(), emoji: "👍".into(), op: None,
+            };
+            land(&mut st, toggle);
             for t in GAP_ASK_AFTER_SECS + 1..=HOLD_WARN_AFTER_SECS + HOLD_WARN_EVERY_SECS + 5 {
                 at(&mut st, t);
                 st.cmd_net_delivery_tick().expect("tick");
@@ -2820,12 +2878,12 @@ mod catch_up_status_tests {
         tick_at(&mut st, 0);
         tick_at(&mut st, BEHIND_AFTER_SECS);
         let r = row(&st).expect("a row");
-        assert_eq!((r.frontier, r.known, r.held, r.owed_since), (2, 8, 1, T), "{r:?}");
+        assert_eq!((r.frontier, r.known, r.held, r.owed_since), (2, 8, 0, T), "{r:?}");
         assert!(behind(&st), "{:?}", st.session.net_health);
 
         land(&mut st, chat(3, 2));
         let r = row(&st).expect("still catching up");
-        assert_eq!((r.frontier, r.known, r.held, r.owed_since), (3, 8, 1, T), "{r:?}");
+        assert_eq!((r.frontier, r.known, r.held, r.owed_since), (3, 8, 0, T), "{r:?}");
 
         land(&mut st, chat(4, 3));
         land(&mut st, chat(5, 4));

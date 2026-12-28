@@ -413,7 +413,7 @@ fn the_read_cursor_does_not_pass_a_withheld_discussion() {
     let mut w = World::new(&ABC);
     let (id, item) = w.one();
     let said = w.say(1, thread(&id), MARK);
-    let mark = |up_to: String| Command::MarkChannelRead { channel: thread(&id), up_to };
+    let mark = |up_to: String| Command::MarkChannelRead { read_mark: None, channel: thread(&id), up_to };
     for caller in OTHERS {
         for up_to in [String::new(), said.to_string()] {
             assert!(body(w.st("a").ask(caller, mark(up_to))).contains("withheld"), "{caller:?}");

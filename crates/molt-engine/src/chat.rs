@@ -218,6 +218,19 @@ impl State {
             .map(|a| a.prefs.read_cursors.clone())
             .unwrap_or_default();
         if !self.read_cursors.is_empty() {
+            // Resolve stable endpoints only after replay. Older individual seen ids still work.
+            for (key, end) in std::mem::take(&mut self.read_cursors) {
+                let Some(start) = key.strip_prefix("run:") else {
+                    self.read_cursors.insert(key, end);
+                    continue;
+                };
+                let pos = |s: &str| self.chat_pos.get(&s.parse::<MessageId>().ok()?).copied();
+                if let (Some(a), Some(b)) = (pos(start), pos(&end)) {
+                    for m in self.chat.get(a..=b).unwrap_or_default() {
+                        self.read_cursors.insert(format!("seen:{}", m.id), m.channel.storage_key());
+                    }
+                }
+            }
             return;
         }
         let newest: Vec<(String, MessageId)> = {
@@ -240,9 +253,23 @@ impl State {
 
     /// Write the working cursors through to `prefs.toml` (a session-only
     /// workspace keeps them for the session).
-    fn persist_read_cursors(&mut self) {
+    pub(crate) fn persist_read_cursors(&mut self) {
         if let Some(a) = &mut self.active {
-            a.prefs.read_cursors = self.read_cursors.clone();
+            let mut stored = self.read_cursors.clone();
+            stored.retain(|k, _| !k.starts_with("seen:"));
+            // Adjacent read positions need only their endpoints on disk. A hole splits the run.
+            if stored.len() < self.read_cursors.len() {
+                let mut first = None;
+                for m in &self.chat {
+                    if self.read_cursors.contains_key(&format!("seen:{}", m.id)) {
+                        let start = first.get_or_insert(m.id);
+                        stored.insert(format!("run:{start}"), m.id.to_string());
+                    } else {
+                        first = None;
+                    }
+                }
+            }
+            a.prefs.read_cursors = stored;
             a.handle.set_prefs(a.prefs.clone());
         }
     }
@@ -272,6 +299,9 @@ impl State {
         if m.from == self.member() {
             return false;
         }
+        if self.read_cursors.contains_key(&format!("seen:{}", m.id)) {
+            return false;
+        }
         match self.read_cursor_pos(&m.channel) {
             None => true,
             Some(c) => self.chat_pos.get(&m.id).map_or(true, |p| *p > c),
@@ -282,58 +312,91 @@ impl State {
     /// tool on both surfaces). `up_to` empty = through the channel's newest
     /// visible message. The cursor only ever advances — mark-unread is
     /// deliberately not built (B2 step 7: one machine per seat).
+    #[cfg(test)]
     pub(crate) fn cmd_mark_channel_read(
         &mut self,
         channel: ChannelRef,
         up_to: String,
     ) -> Result<Reply, MoltError> {
+        self.mark_channel_rows(channel, up_to, None)
+    }
+
+    pub(crate) fn mark_channel_rows(
+        &mut self,
+        channel: ChannelRef,
+        up_to: String,
+        shown: Option<Vec<MessageId>>,
+    ) -> Result<Reply, MoltError> {
         let channel = channel.normalized().map_err(MoltError::BadPayload)?;
-        // what is said there would never come up as unread
         if self.withholds_channel(&channel) {
             return Err(MoltError::Check("withheld: nothing of this channel was read"));
         }
-        // a wake line is a row of the read but no message: reading up to it
-        // reads the channel
-        let up_to = if self.wake.lines.iter().any(|l| hex::encode(l.id.0) == up_to.trim()) {
-            String::new()
+        let end = if up_to.trim().is_empty() {
+            None
         } else {
-            up_to
-        };
-        let id = if up_to.trim().is_empty() {
-            match self.chat_visible().filter(|m| m.channel == channel).last().map(|m| m.id) {
-                // an empty channel has nothing to read
-                None => return Ok(Reply::Ack),
-                Some(id) => id,
+            let id: MessageId = up_to.trim().parse()
+                .map_err(|_| MoltError::BadPayload("up_to must be a 32-hex message id".into()))?;
+            if self.wake.lines.iter().any(|m| m.id == id) {
+                return Ok(Reply::Ack);
             }
-        } else {
-            let raw = hex::decode(up_to.trim())
-                .ok()
-                .and_then(|b| <[u8; 16]>::try_from(b).ok())
-                .ok_or_else(|| {
-                    MoltError::BadPayload("up_to must be a 32-hex message id".into())
-                })?;
-            let id = MessageId(raw);
-            // the id must BE a message of this channel — a foreign cursor
-            // would silently read as "everything unread" forever
-            let pos = self
-                .chat_pos
-                .get(&id)
-                .copied()
+            let pos = self.chat_pos.get(&id).copied()
                 .ok_or_else(|| MoltError::BadPayload("up_to names no known message".into()))?;
-            if self.chat.get(pos).map(|m| &m.channel) != Some(&channel) {
-                return Err(MoltError::BadPayload(
-                    "up_to is not a message of this channel".into(),
-                ));
+            if self.chat[pos].channel != channel {
+                return Err(MoltError::BadPayload("up_to is not a message of this channel".into()));
             }
-            if let Some(cur) = self.read_cursor_pos(&channel) {
-                if pos <= cur {
-                    return Ok(Reply::Ack);
-                }
-            }
-            id
+            let stamp = self.stamped_chat(Some(&channel)).find(|(_, m)| m.id == id).map(|(t, _)| t);
+            let Some(stamp) = stamp else { return Ok(Reply::Ack) };
+            Some((pos, stamp))
         };
-        self.read_cursors.insert(channel.storage_key(), hex::encode(id.0));
-        self.persist_read_cursors();
+        let shown = match shown {
+            Some(mut ids) => {
+                if let Some((pos, _)) = end {
+                    let i = ids.iter().position(|id| *id == self.chat[pos].id)
+                        .ok_or_else(|| MoltError::BadPayload("up_to is outside the read mark".into()))?;
+                    ids.truncate(i + 1);
+                }
+                Some(ids.into_iter().collect::<std::collections::HashSet<_>>())
+            }
+            None => None,
+        };
+        let key = channel.storage_key();
+        let cursor = self.read_cursor_pos(&channel);
+        let mut next = None;
+        let mut blocked = false;
+        let mut seen = Vec::new();
+        // Keep only exceptions beyond the contiguous prefix. A window
+        // supplies exact ids because an older stamp can arrive mid-render.
+        for (t, m) in self.stamped_chat(Some(&channel)) {
+            let pos = self.chat_pos[&m.id];
+            if cursor.is_some_and(|c| pos <= c) {
+                continue;
+            }
+            let marked = match &shown {
+                Some(ids) => ids.contains(&m.id),
+                None => end.map_or(true, |(p, stamp)| pos <= p && t <= stamp),
+            };
+            if !marked && self.chat_msg_unread(m) {
+                blocked = true;
+            } else if !blocked {
+                next = Some(m.id);
+            } else if m.from != self.member() {
+                seen.push(m.id);
+            }
+        }
+        let mut updated = self.read_cursors.clone();
+        if let Some(id) = next {
+            updated.insert(key.clone(), id.to_string());
+        }
+        // The sealed cursor map has disjoint group, patch and topic keys.
+        updated.retain(|k, v| !k.starts_with("seen:") || v != &key);
+        for id in seen {
+            updated.insert(format!("seen:{id}"), key.clone());
+        }
+        if updated != self.read_cursors {
+            self.read_cursors = updated;
+            self.persist_read_cursors();
+            self.emit_session(molt_core::SessionScope::Full);
+        }
         Ok(Reply::Ack)
     }
 
@@ -1523,13 +1586,8 @@ mod tests {
         );
     }
 
-    /// G7 (the live 3-node evaluation finding): B must never become visible
-    /// before A. A successor whose stamped predecessor is not accepted yet
-    /// is parked un-marked (the sender keeps it unacked), a dup of the
-    /// parked copy is absorbed, and the predecessor's arrival drains the
-    /// park IN ORDER.
     #[test]
-    fn a_successor_waits_for_its_predecessor_and_lands_in_order() {
+    fn a_successor_shows_once_but_waits_for_its_predecessor_to_join() {
         let mut st = plain_state();
         let chat = |seq: u64, prev: u64, id: u8, body: &str| EventEnvelope {
             seq,
@@ -1550,21 +1608,15 @@ mod tests {
         // the chain start delivers immediately (prev 0)
         deliver_env(&mut st, chat(5, 0, 1, "start"));
         assert_eq!(st.chat.len(), 1);
-        // B (seq 12, prev 10) arrives BEFORE A (seq 10) — parked, invisible
         deliver_env(&mut st, chat(12, 10, 3, "B"));
-        assert_eq!(st.chat.len(), 1, "B must not become visible before A");
-        assert!(
-            !st.delivery.accepted["peer-2"].is_accepted(12),
-            "a parked envelope is NOT accept-marked - the sender keeps resending it"
-        );
-        // a resent copy of B while parked is absorbed
+        assert_eq!(st.chat.len(), 2);
+        assert!(!st.delivery.accepted["peer-2"].is_accepted(12));
         deliver_env(&mut st, chat(12, 10, 3, "B"));
-        assert_eq!(st.chat.len(), 1);
-        // A lands → A applies, then the park drains B — in order
+        assert_eq!(st.chat.len(), 2);
         deliver_env(&mut st, chat(10, 5, 2, "A"));
-        assert_eq!(st.chat.len(), 3, "A and the drained B are both visible");
-        assert_eq!(st.chat[1].body, "A");
-        assert_eq!(st.chat[2].body, "B", "order is the sender's, not arrival");
+        assert_eq!(st.chat.len(), 3);
+        assert_eq!(st.chat[1].body, "B");
+        assert_eq!(st.chat[2].body, "A");
         assert!(st.delivery.accepted["peer-2"].is_accepted(10) && st.delivery.accepted["peer-2"].is_accepted(12));
         assert!(st.inbound_held_view().is_empty(), "the hold drained");
     }
@@ -1616,6 +1668,196 @@ mod tests {
         let channels = st.snapshot(molt_core::Surface::Chat, None, None).channels;
         assert_eq!(channels[0].unread, 0);
         let _ = c;
+    }
+
+    fn chat_rows(st: &crate::State, view: Option<&str>) -> Vec<String> {
+        st.snapshot(molt_core::Surface::Chat, Some(molt_core::ChannelRef::Group), view)
+            .applied.iter().map(|m| m["body"].as_str().expect("text").to_string()).collect()
+    }
+
+    #[test]
+    fn chat_read_sorts_stably_and_legacy_stamps_follow_the_predecessor() {
+        let mut st = plain_state();
+        let now = crate::now_secs();
+        for (i, ts) in [0, now, 0, 0, now - 1, now].into_iter().enumerate() {
+            let seq = u64::try_from(i + 1).expect("small");
+            let id = MessageId([u8::try_from(seq).expect("small"); 16]);
+            st.apply(&EventEnvelope {
+                seq, prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(id, "peer-1", seq.to_string(), ts)),
+            });
+        }
+        assert_eq!(chat_rows(&st, None), ["1", "5", "2", "3", "4", "6"]);
+        assert_eq!(st.chat_visible().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["1", "2", "3", "4", "5", "6"]);
+        assert_eq!(st.chat[2].ts, 0);
+    }
+
+    #[test]
+    fn chat_read_late_insertion_above_a_read_message_counts_as_unread() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        let deliver = |st: &mut crate::State, seq: u8| {
+            let ts = now - 10 + u64::from(seq);
+            let msg = ChatMessage::text(MessageId([seq; 16]), "peer-1", seq.to_string(), ts);
+            let env = EventEnvelope {
+                seq: seq.into(), prev_seq: u64::from(seq - 1), ts, by: "peer-1".into(), body: WorkspaceEvent::Chat(msg),
+            };
+            st.cmd_net_delivered("peer-1".into(), env, None).expect("wire");
+        };
+        deliver(&mut st, 1);
+        deliver(&mut st, 3);
+        st.cmd_mark_channel_read(group.clone(), String::new()).expect("read both");
+        deliver(&mut st, 2);
+        assert_eq!(chat_rows(&st, None), ["1", "2", "3"]);
+        assert_eq!(chat_rows(&st, Some("unread")), ["2"]);
+        assert_eq!(st.chat_channels()[0].unread, 1);
+        st.cmd_mark_channel_read(group.clone(), String::new()).expect("read through last arrival");
+        assert_eq!(st.read_cursor_pos(&group), Some(2));
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    fn add_reversed(st: &mut crate::State, n: u8) {
+        land_fresh(st, 10 - u64::from(n), n, &n.to_string());
+    }
+
+    #[test]
+    fn reading_displayed_rows_in_order_clears_the_badge_and_spares_new_arrivals() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        add_reversed(&mut st, 1);
+        add_reversed(&mut st, 2);
+        assert_eq!(chat_rows(&st, None), ["2", "1"]);
+        st.cmd_mark_channel_read(group.clone(), MessageId([2; 16]).to_string()).expect("two");
+        assert_eq!(chat_rows(&st, Some("unread")), ["1"]);
+        add_reversed(&mut st, 3);
+        st.cmd_mark_channel_read(group.clone(), MessageId([1; 16]).to_string()).expect("one");
+        assert_eq!(chat_rows(&st, Some("unread")), ["3"]);
+        st.cmd_mark_channel_read(group, MessageId([3; 16]).to_string()).expect("three");
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn a_read_mark_selects_the_display_prefix_even_after_an_earlier_arrival() {
+        let mut st = plain_state();
+        for n in 1..=3 {
+            add_reversed(&mut st, n);
+        }
+        let snap = st.snapshot(molt_core::Surface::Chat, Some(molt_core::ChannelRef::Group), None);
+        let read = serde_json::to_value(snap).expect("snapshot");
+        add_reversed(&mut st, 4);
+        for (n, unread) in [(2, vec!["4", "1"]), (1, vec!["4"])] {
+            let cmd = serde_json::from_value(serde_json::json!({
+                "cmd": "mark_channel_read", "up_to": MessageId([n; 16]), "read_mark": read["read_mark"]
+            })).expect("command");
+            st.handle(cmd).expect("mark");
+            assert_eq!(chat_rows(&st, Some("unread")), unread);
+        }
+    }
+
+    #[test]
+    fn read_runs_merge_on_disk_and_survive_pruning_the_first_endpoint() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _guard = rt.enter();
+        let seats = ["peer-1", "peer-2", "peer-3"];
+        let b = crate::chain::test_support::Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, seats[0], &seats);
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        for n in 1u8..=4 {
+            let ts = now - u64::from([0u8, 3, 2, 1][usize::from(n - 1)]);
+            st.apply(&EventEnvelope {
+                seq: n.into(), prev_seq: 0, ts, by: "peer-2".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([n; 16]), "peer-2", n.to_string(), ts)),
+            });
+        }
+        let handle = st.active.as_ref().expect("stored").handle.clone();
+        let reopen = |st: &mut crate::State| {
+            assert!(handle.flush_blocking());
+            let prefs = molt_storage::load_prefs(&dir).expect("prefs");
+            assert_eq!(prefs.read_cursors.len(), 1, "one contiguous run");
+            st.active.as_mut().expect("stored").prefs = prefs;
+            st.adopt_read_cursors();
+            assert_eq!(chat_rows(st, Some("unread")), ["1"]);
+        };
+        st.cmd_mark_channel_read(group.clone(), MessageId([4; 16]).to_string()).expect("read");
+        reopen(&mut st);
+        st.compact_chat(now - 2).expect("drop oldest stamp");
+        reopen(&mut st);
+        st.cmd_mark_channel_read(group, MessageId([1; 16]).to_string()).expect("last");
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn a_run_of_more_than_4096_read_positions_stays_read() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        for seq in 1..=4098u64 {
+            let ts = if seq == 1 { now } else { now - 1 };
+            let id = MessageId(u128::from(seq).to_be_bytes());
+            st.apply(&EventEnvelope {
+                seq, prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(id, "peer-1", seq.to_string(), ts)),
+            });
+        }
+        st.cmd_mark_channel_read(group.clone(), st.chat[4097].id.to_string()).expect("all but first");
+        assert_eq!(st.chat_channels()[0].unread, 1);
+        st.cmd_mark_channel_read(group, st.chat[0].id.to_string()).expect("last");
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn the_window_reads_its_snapshot_even_if_an_older_stamp_arrives_late() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        for n in 1..=3 {
+            add_reversed(&mut st, n);
+        }
+        let shown = [MessageId([2; 16]), MessageId([1; 16])];
+        let cmd = molt_core::Command::MarkChannelRead {
+            channel: group, up_to: shown[1].to_string(), read_mark: Some(shown.to_vec()),
+        };
+        st.handle(cmd).expect("displayed");
+        assert_eq!(chat_rows(&st, Some("unread")), ["3"]);
+    }
+
+    #[test]
+    fn marking_a_wake_line_does_not_read_the_channel() {
+        let mut st = plain_state();
+        let wake = ChatMessage::text(MessageId([1; 16]), "me", "wake", crate::now_secs());
+        let mark = wake.id.to_string();
+        st.wake.lines.push(wake);
+        st.apply(&EventEnvelope {
+            seq: 1, prev_seq: 0, ts: crate::now_secs(), by: "peer-1".into(),
+            body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([2; 16]), "peer-1", "later", crate::now_secs())),
+        });
+        st.cmd_mark_channel_read(molt_core::ChannelRef::Group, mark).expect("wake");
+        assert_eq!(chat_rows(&st, Some("unread")), ["later"]);
+    }
+
+    #[test]
+    fn chat_read_up_to_stops_before_the_first_unread_arrival_shown_below_it() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        for (seq, stamp) in (1..).zip([1, 5, 4, 2, 3]) {
+            let ts = now - 60 + stamp;
+            let id = MessageId([u8::try_from(seq).expect("small"); 16]);
+            st.apply(&EventEnvelope {
+                seq, prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(id, "peer-1", stamp.to_string(), ts)),
+            });
+        }
+        let up_to = hex::encode(st.chat[4].id.0);
+        st.cmd_mark_channel_read(group.clone(), up_to.clone()).expect("read through three");
+        assert_eq!(st.read_cursor_pos(&group), Some(0));
+        assert_eq!(st.chat_channels()[0].unread, 2);
+        assert_eq!(chat_rows(&st, Some("unread")), ["4", "5"]);
+        st.cmd_mark_channel_read(group.clone(), up_to).expect("blocked at five again");
+        assert_eq!(st.read_cursor_pos(&group), Some(0));
+        st.adopt_read_cursors();
+        assert_eq!(st.read_cursor_pos(&group), Some(4), "seed from latest arrival");
     }
 
     /// B2 step 3 — the pin that decides id-versus-index: prune BELOW the
@@ -1721,14 +1963,14 @@ mod tests {
             st.delivery.accepted["peer-2"].is_accepted(12),
             "…and it seeds the window as the ordering baseline"
         );
-        // from the baseline on, G7 is fully in force: a successor parks…
         deliver_env(&mut st, chat(14, 13, 3, "B"));
-        assert_eq!(st.chat.len(), 1, "post-baseline ordering is not weakened");
-        // …until its predecessor lands, then the park drains in order
+        assert_eq!(st.chat.len(), 2);
+        assert!(!st.delivery.accepted["peer-2"].is_accepted(14));
         deliver_env(&mut st, chat(13, 12, 2, "A"));
         assert_eq!(st.chat.len(), 3);
-        assert_eq!(st.chat[1].body, "A");
-        assert_eq!(st.chat[2].body, "B");
+        assert_eq!(st.chat[1].body, "B");
+        assert_eq!(st.chat[2].body, "A");
+        assert!(st.delivery.accepted["peer-2"].is_accepted(14));
     }
 
     /// G7: the chain `make_env` stamps — a second own event links to the
@@ -1794,17 +2036,14 @@ mod tests {
             seq: 12,
             ts: 212,
             by: "peer-2".to_string(),
-            body: WorkspaceEvent::Chat(molt_core::ChatMessage::text(
-                MessageId([7u8; 16]),
-                "peer-2",
-                "orphan",
-                212,
-            )),
+            body: WorkspaceEvent::ChatReacted {
+                id: Some(MessageId([6; 16])), by: "peer-2".into(), index: 0, emoji: "👍".into(), op: None,
+            },
             prev_seq: 10,
         };
         st.cmd_net_delivered("peer-2".to_string(), orphan.clone(), None)
             .expect("delivered");
-        assert_eq!(st.chat.len(), 1, "parked, not applied");
+        assert!(st.chat[0].reactions.is_empty() && st.inbound_held_has("peer-2", 12));
         // a recovery reset forgets the old incarnation's park
         st.reset_peer_accept_window(&"peer-2".to_string());
         assert!(st.delivery.inbound.is_empty(), "the reset clears the hold");
@@ -1831,9 +2070,9 @@ mod tests {
         assert_eq!(st.chat.len(), 2);
         st.cmd_net_delivered("peer-2".to_string(), orphan, None).expect("delivered");
         st.inbound_gap_tick(1_750_000_000 + 10);
-        assert_eq!(st.chat.len(), 2, "inside the bound it stays held");
+        assert!(st.chat[0].reactions.is_empty() && st.inbound_held_has("peer-2", 12));
         st.inbound_gap_tick(1_750_000_000 + crate::net::GAP_FALLBACK_SECS + 1);
-        assert_eq!(st.chat.len(), 3, "the bound releases rather than wedges");
+        assert!(st.chat[0].reactions.contains_key("👍"), "the bound releases rather than wedges");
         assert!(st.inbound_held_view().iter().all(|h| h.held == 0), "nothing held");
     }
 

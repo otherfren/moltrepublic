@@ -343,6 +343,7 @@ fn applied_log_lines_carry_their_patch_id() {
             serde_json::json!({"op": "add_note", "title": "a"}),
             serde_json::json!({"op": "add_note", "title": "b"}),
         ],
+        read_mark: None,
         applied_ids: vec![Some(7), None],
         pending: Vec::new(),
         denied: 0,
@@ -900,6 +901,7 @@ fn outcome_snapshot(pending: usize, applied: usize, declined: usize) -> molt_cor
         surface: Surface::Organization,
         gated: true,
         applied: vec![serde_json::json!({"op": "add_note", "title": "a"}); applied],
+        read_mark: None,
         applied_ids: vec![None; applied],
         pending: votes(pending),
         denied: 0,
@@ -1658,4 +1660,28 @@ fn a_seats_hints_stack_most_severe_first() {
             "behind",
         ]
     );
+}
+
+#[test]
+fn the_chat_mark_names_the_last_displayed_message_and_only_the_shown_ids() {
+    use molt_core::{ChannelRef, ChatKind, ChatMessage, Command, MessageId};
+    let mut snap = outcome_snapshot(0, 0, 0);
+    snap.surface = Surface::Chat;
+    let group = ChannelRef::Group;
+    for n in [2, 1, 3] {
+        let mut m = ChatMessage::text(MessageId([n; 16]), "peer", "row", 7);
+        if n == 3 {
+            m.kind = ChatKind::Wake;
+        }
+        snap.applied.push(serde_json::to_value(m).expect("line"));
+    }
+    snap.read_mark = Some(vec![MessageId([2; 16]), MessageId([1; 16])]);
+    let cmd = crate::surfaces::shown_mark(&group, &snap).expect("mark");
+    let Command::MarkChannelRead { channel, up_to, read_mark: Some(ids) } = cmd else { panic!("mark") };
+    assert_eq!(channel, group);
+    assert_eq!(up_to, MessageId([1; 16]).to_string());
+    assert_eq!(ids, [MessageId([2; 16]), MessageId([1; 16])]);
+    snap.applied.drain(..2);
+    snap.read_mark = Some(Vec::new());
+    assert!(crate::surfaces::shown_mark(&group, &snap).is_none());
 }

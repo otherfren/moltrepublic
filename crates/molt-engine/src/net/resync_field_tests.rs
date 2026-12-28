@@ -65,18 +65,18 @@ fn a_resynced_seat_is_still_heard() {
     st.presence.clock_override = Some(T + 600);
     // the engine path alone never stamps presence, held or not
     deliver(&mut st, chat("bob", HIGH + 1, HIGH, "fresh"));
-    assert!(st.inbound_held_has("bob", HIGH + 1), "held behind the reset window");
+    assert!(!accepted(&st, "bob", HIGH + 1), "owed behind the reset window");
     assert!(silent(&st, "bob"), "the engine path stamped presence");
     // what `ingest_one` does for a decrypted frame: peer_seen, then deliver
     st.cmd_net_peer_seen("bob".to_string(), None).expect("seen");
     deliver(&mut st, chat("bob", HIGH + 2, HIGH + 1, "fresh"));
-    assert!(st.inbound_held_has("bob", HIGH + 2));
+    assert!(!accepted(&st, "bob", HIGH + 2));
     assert!(!silent(&st, "bob"), "a resynced sender whose frames decrypt reads silent");
-    assert_eq!(bodies(&st, "fresh"), 0, "nothing applied while the history is owed");
-    // the restore gate's frame stamp is reached only on accept
+    assert_eq!(bodies(&st, "fresh"), 2, "both visible while the history is owed");
+    // Early application also records the authenticated frame stamp.
     assert!(
-        st.recovery.frame_heard.get("bob").is_some_and(|t| *t < T + 600),
-        "a held frame reached note_frame_heard"
+        st.recovery.frame_heard.get("bob").is_some_and(|t| *t == T + 600),
+        "the early frame was not heard"
     );
 }
 
@@ -104,7 +104,7 @@ fn a_resync_of_a_seat_with_a_compacted_history_ends_without_give_up() {
     for seq in HIGH + 1..=fresh_top {
         deliver(&mut st, chat("bob", seq, seq - 1, "fresh"));
     }
-    assert_eq!(bodies(&st, "fresh"), 0, "held");
+    assert_eq!(bodies(&st, "fresh"), 4, "shown before the first listing");
     let frontier = |st: &crate::State| {
         st.inbound_held_view().into_iter().find(|r| r.member == "bob").map(|r| r.frontier)
     };
@@ -116,7 +116,7 @@ fn a_resync_of_a_seat_with_a_compacted_history_ends_without_give_up() {
         st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), after, through, own.clone());
         // the named asks answered: every listed seq not here is resent
         for s in own {
-            if !accepted(&st, "bob", s) && !st.inbound_held_has("bob", s) {
+            if !super::delivery::early::here(&st.delivery.accepted["bob"], s) && !st.inbound_held_has("bob", s) {
                 deliver(&mut st, chat("bob", s, s - 1, "resent"));
             }
         }
@@ -124,7 +124,7 @@ fn a_resync_of_a_seat_with_a_compacted_history_ends_without_give_up() {
     assert_eq!(bodies(&st, "fresh"), 4, "the fresh frames applied");
     let empty_rounds = (RETAINED_FROM - 1) / molt_core::ACCEPT_WINDOW_BITS;
     assert!(rounds > empty_rounds, "rounds={rounds} empty_rounds={empty_rounds}");
-    eprintln!("listing rounds until the fresh frames applied: {rounds}");
+    eprintln!("listing rounds until the fresh frames joined: {rounds}");
     // through: an ordinary window again. A gap a quarter of an hour later
     // is no resync - it names no remedy and a default call finds none
     // "running" (review 2026-12-04: the stale mark let a skip drop a seq
@@ -234,7 +234,8 @@ fn a_held_chain_request_released_with_a_later_frame_is_still_served() {
         deliver(&mut walter, request(base + 1, base, &known));
         deliver(&mut walter, chat("dora", base + 2, base + 1, "later"));
         assert!(walter.inbound_held_has("dora", base + 1), "{via}: the request is not held");
-        assert!(walter.inbound_held_has("dora", base + 2), "{via}: the later frame is not held");
+        assert_eq!(bodies(&walter, "later"), 1, "{via}: the later chat shows early");
+        assert!(!accepted(&walter, "dora", base + 2));
         assert_eq!(walter.seen_high("dora"), base + 2, "{via}: holding raised seen_high");
         if via == "give_up" {
             walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
@@ -403,4 +404,35 @@ fn a_backlog_below_the_advertised_chain_seq_is_served_but_states_no_head() {
     assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH + 3)), "the advertised frame states the head");
     walter.cmd_net_peer_chain_seq("zed".to_string(), 9, None).expect("ack");
     assert!(!walter.delivery.chain_advertised.contains_key("zed"), "a non-seat's sheet was taken");
+}
+
+#[test]
+fn a_zero_prev_after_reset_cannot_join_over_the_missing_start() {
+    let mut st = resynced_bob();
+    deliver(&mut st, chat("bob", 501, 500, "first"));
+    deliver(&mut st, chat("bob", 2000, 501, "far"));
+    deliver(&mut st, chat("bob", 500, 0, "restart"));
+    let w = &st.delivery.accepted["bob"];
+    assert_eq!(w.frontier, 0);
+    assert!(!w.for_sheet().is_accepted(100));
+    deliver(&mut st, chat("bob", 100, 0, "old"));
+    assert_eq!(bodies(&st, "old"), 1);
+    st.cmd_net_gap_listed(&"bob".into(), &"ada".into(), 0, 501, vec![100, 500, 501]);
+    assert!(accepted(&st, "bob", 2000));
+}
+
+#[test]
+fn a_restart_keeps_chain_evidence_separate_from_a_later_chat() {
+    let (mut st, known) = walter_with_dora();
+    deliver(&mut st, chat("dora", HIGH + 2000, HIGH + 1, "early"));
+    let windows = serde_json::to_vec(&st.delivery.accepted).expect("save");
+    st.delivery = Default::default();
+    st.resume_windows(serde_json::from_slice(&windows).expect("restart"));
+    assert_eq!(st.seen_high("dora"), HIGH + 2000);
+    deliver(&mut st, request(HIGH + 1, HIGH, &known));
+    assert!(st.chain.served_at.contains_key("dora"));
+    let windows = st.delivery.accepted.clone();
+    st.delivery = Default::default();
+    st.resume_windows(windows);
+    assert_eq!(st.chain_high("dora"), HIGH + 1);
 }

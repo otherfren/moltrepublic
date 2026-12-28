@@ -2085,12 +2085,8 @@ pub struct WorkspacePrefs {
     /// one the republic voted on. Node-local like the paths beside it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shared_file_mtimes: std::collections::BTreeMap<String, u64>,
-    /// B2 — the seat's own read state: channel key
-    /// ([`ChannelRef::storage_key`]) → the [`MessageId`] (hex) this seat
-    /// has read THROUGH. Id-addressed, never a position: positions shift
-    /// under WP4a compaction, ids do not. Local convenience like the rest
-    /// of the prefs — never history, never on the wire; the shared read
-    /// RECEIPTS are a different thing and stay in the log.
+    /// Local channel keys map to cursor ids. A `seen:<id>` key names
+    /// the channel of a read exception beyond its cursor.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub read_cursors: std::collections::BTreeMap<String, String>,
     /// Threads this seat FORGOT (`docs_archive/chat/chat_threads_lifecycle.md` D2): topic
@@ -2292,6 +2288,12 @@ pub struct AcceptedWindow {
     /// so the frontier can climb through them after a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(u64, u64)>,
+    /// Highest chain frame heard here. Older states used the accepted high.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_high: Option<u64>,
+    /// Applied but still owed, as (predecessor, first, last). Local only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub early: Vec<(u64, u64, u64)>,
     /// Receiver-local: how this window came to be ([`RestoreProof`]);
     /// absent on every window an older build wrote.
     #[serde(default, skip_serializing_if = "RestoreProof::is_unknown")]
@@ -2413,6 +2415,17 @@ impl AcceptedWindow {
             self.set(self.high - 1 - seq);
         }
         true
+    }
+
+    /// Join a proven chain. Only its tail can still have explicit bits.
+    pub fn accept_range(&mut self, first: u64, last: u64) {
+        if first == 0 || first > last {
+            return;
+        }
+        self.accept(last);
+        for seq in first.max(self.high.saturating_sub(ACCEPT_WINDOW_BITS))..last {
+            self.set(self.high - 1 - seq);
+        }
     }
 
     /// Set the bit at `offset` (< [`ACCEPT_WINDOW_BITS`]).
@@ -5627,6 +5640,9 @@ pub enum Command {
         /// channel's newest visible message.
         #[serde(default)]
         up_to: String,
+        /// Chat snapshot ids in display order. Omission keeps the arrival cutoff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_mark: Option<Vec<MessageId>>,
     },
     /// Read the projected state of one surface.
     ReadState {
@@ -9709,6 +9725,9 @@ pub struct UiSurface {
 /// A projected snapshot of one surface.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SurfaceSnapshot {
+    /// Pass back to MarkChannelRead to exclude arrivals after this chat read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_mark: Option<Vec<MessageId>>,
     /// Which surface.
     pub surface: Surface,
     /// Whether it is threshold-gated.
@@ -12290,6 +12309,29 @@ mod tests {
     }
 
     // ---- AcceptedWindow (delivery guarantee §4.2) -------------------------
+
+    #[test]
+    fn accepted_window_keeps_early_history_local() {
+        let local = serde_json::json!({
+            "high": 5, "chain_high": 4, "early": [[7, 9, 12]]
+        });
+        let w: AcceptedWindow = serde_json::from_value(local.clone()).expect("local");
+        assert_eq!(serde_json::to_value(&w).expect("stored"), local);
+        assert_eq!(serde_json::to_value(w.for_sheet()).expect("sheet"), serde_json::json!({"high": 5}));
+        assert!(!w.is_accepted(9));
+    }
+
+    #[test]
+    fn accepted_window_joins_only_the_range_even_at_a_large_distance() {
+        let mut w = AcceptedWindow::default();
+        w.accept(100);
+        w.accept_range(7, 64);
+        assert!((7..=64).all(|s| w.is_accepted(s)));
+        assert!(!w.is_accepted(6) && !w.is_accepted(65) && w.is_accepted(100));
+        w.accept_range(102, 1 << 40);
+        assert_eq!(w.high, 1 << 40);
+        assert!((w.high - ACCEPT_WINDOW_BITS..=w.high).all(|s| w.is_accepted(s)));
+    }
 
     /// Basics: nothing accepted at birth; a fresh seq accepts once and dups
     /// after; a forward jump marks the previous high as accepted below it.

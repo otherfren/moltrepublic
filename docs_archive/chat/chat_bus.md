@@ -15,6 +15,32 @@ ending as a whole after its window of silence
 (`docs_archive/chat/chat_threads_lifecycle.md`). The decision log below is unchanged
 history.
 
+## Messages behind a gap (v0.2.5)
+
+Only chat messages, including quotes and file cards, can appear before
+their turn under the [delivery rules](../transport/delivery_guarantee.md#32-applying-messages-behind-a-gap-v025).
+Reactions, deletions, removals and receipt batches keep their ordinary
+wait and FIFO parking rules.
+
+The log stays in arrival order. Only `applied_values` sorts the selected
+channel or whole chat by timestamp, keeping arrival order for ties.
+Undated lines inherit the previous stamp (initially zero) before unread
+filtering. Wake lines join the result afterwards.
+
+Chat reads include `read_mark`, the ordered ids of the returned logged
+lines, excluding withheld text. Pass it unchanged to `mark_channel_read`.
+In the named channel only the rows through `up_to` in that snapshot
+count as read. Omission of `up_to` selects the entire snapshot. A late
+arrival stays unread even with an older timestamp. The window sends the
+mark and last displayed logged id only after taking over the model.
+Without a mark, an explicit id bounds both arrival position and stamp,
+and an empty id reads all visible arrivals. A wake id advances nothing.
+
+Counts and the unread slice share an arrival cursor per channel.
+Contiguous read positions beyond a hole are saved as pairs of stable
+ids in the sealed cursor map. They merge into the cursor as it advances.
+A workspace without cursors seeds from the latest visible arrivals.
+
 ## The idea
 
 Group chat has two views:
