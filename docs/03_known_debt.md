@@ -104,15 +104,6 @@ From `docs_archive/robo_scrum/board_graph.md`.
 - **A running board that vanishes whole in a branch switch wakes
   nobody**: the `board` wake compares one package's before and after.
 
-## Wallet and Vault effects can repeat after a crash (2026-12-28)
-
-The engine queues the wallet address marker and emits the local
-`WalletCreated` event without waiting for the write. A Vault holder
-publishes a grant response before it queues the answered id and clears
-the apply mark. A crash before the respective marker reaches disk can
-repeat the notification or send another response for the same grant on
-reopen. No production receiver acts on the wallet notification.
-
 ## Wallet Stage 1 - open items (2026-10-10)
 
 - **Manual three-instance walk** (plan §16) not run: founding with the
@@ -355,16 +346,6 @@ are `docs_archive/transport/delivery_guarantee.md`.
   before the restart, and a dropped run at the end of a non-active
   segment, are still refused at open.
 
-## Tests leak their temp directories (2026-12-04)
-
-11,005 `.tmpXXXX`
-directories (about 520 MB) stood in a 1 GiB tmpfs `/tmp` and an agent's
-build died on ENOSPC. Suspects: the hard-kill tests (a killed engine
-keeps handles until the process ends) and every test that panics before
-its `TempDir` drops. Find the leaking suites by counting `/tmp/.tmp*`
-before and after each test binary; until then run long suites with
-`TMPDIR` on a disk.
-
 ## Wiki meaning search remainder (2026-12-12)
 
 From `docs_archive/wiki/wiki_search.md`, executed.
@@ -436,21 +417,3 @@ held record alone would be unsafe.
 file system call that hangs stops the whole engine; a disk that answers
 with an error does not. Fix direction: a queue with a backlog state, and
 results that come back as messages.
-
-## A cut between two beats counts as heard (2026-12-28)
-
-The last minute of a key run's wait has to be in one piece. `dao_tick` looks
-once a second, and the group's health follows its relays by up to one receive
-slice (5 s). Every relay gone and back within that shows no gap. Fix
-direction: the transport counts its interruptions, and a changed count starts
-the minute anew.
-
-## Two payloads compete for one waiting decline (2026-12-28)
-
-Before a card arrives, one seat approves payload A, declines A and then
-declines B under the same id. The second decline replaces the first in
-`pending_declines`. When A arrives the hash check drops B and the old
-approval of A stands. The same happens on replay. Keep the latest decline
-per payload hash until registration. Bound the number of hashes before
-acceptance, count them on restore too and preserve the order of the
-matching declines. The current limit counts a member's card ids only.

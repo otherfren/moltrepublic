@@ -61,6 +61,17 @@ pub(super) struct Desk {
 
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
 
+impl Drop for Desk {
+    fn drop(&mut self) {
+        // A queued save can race TempDir's recursive removal.
+        for (st, _) in &mut self.seats {
+            if let Some(active) = st.active.take() {
+                active.handle.close(None);
+            }
+        }
+    }
+}
+
 impl Desk {
     /// How often each seat has read its key store.
     pub(super) fn opened(&self) -> Vec<u32> {
@@ -943,4 +954,49 @@ async fn a_vote_gives_every_seat_its_share() {
     a.execute(Command::CloseWorkspace).await.expect("close");
     a.execute(Command::OpenWorkspace { id }).await.expect("open");
     common::eventually("the share again", 60, || async { on(SEATS[0], |st| st.dao_shares().len() == 1).await }).await;
+    close_seats(&seats).await;
+}
+
+pub(super) async fn close_seats(seats: &[WalletHandle]) {
+    for w in seats {
+        w.execute(Command::CloseWorkspace).await.expect("close");
+    }
+}
+
+#[path = "../../../molt-net/tests/common/mod.rs"]
+mod relay_support;
+
+#[tokio::test]
+async fn relay_interruption_between_beats_restarts_the_last_minute() {
+    let (_relay, url) = common::relay().await;
+    let proxy = relay_support::proxy::Cuttable::run(url.trim_start_matches("ws://").trim_end_matches('/').into()).await;
+    let mut d = Desk::new(&[]);
+    let st = &mut d.seats[0].0;
+    crate::net::delivery_tests::attach_group(st, &format!("ws://127.0.0.1:{}", proxy.port), false);
+    st.dao.sent = None;
+    let mut health = st.group_net.as_ref().expect("group").health.clone();
+    let up = |h: &molt_net::group_runtime::GroupHealth| h.subscribed && h.deaf.is_none() && !h.replaying && !h.catching_up;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        health.changed().await.expect("first subscription");
+        health.wait_for(up).await.expect("caught up");
+        st.dao_tick();
+        let since = st.dao_heard().expect("listening");
+        proxy.cut().await;
+        health.wait_for(|h| h.deaf.is_some()).await.expect("lost the last relay");
+        proxy.restore();
+        health.wait_for(up).await.expect("back");
+        st.dao.ahead += 60;
+        st.dao_tick();
+        assert!(st.dao_heard().is_some_and(|start| start > since), "missed the cut");
+    }).await.expect("relay recovered");
+}
+
+#[test]
+fn the_desk_closes_its_writers_before_removing_their_directories() {
+    let d = Desk::new(&[]);
+    let writer = d.seats[0].0.active.as_ref().expect("open").handle.clone();
+    let root = d.seats[0].1.path().to_owned();
+    drop(d);
+    assert!(!writer.save_final_reached(1, "late".into()), "writer still takes saves");
+    assert!(!root.exists());
 }

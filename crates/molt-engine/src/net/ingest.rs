@@ -146,7 +146,11 @@ impl State {
         // A relay can serve the vote again. Even a direct retry must let catch-up through.
         if let WorkspaceEvent::Declined { id, by, .. } | WorkspaceEvent::Approved { id, by, .. } = &envelope.body {
             if by == &from && !self.held_above_cap(&from) {
-                if self.decline_would_shed(id.0, by) {
+                let hash = match &envelope.body {
+                    WorkspaceEvent::Declined { hash, .. } => Some(hash.as_str()),
+                    _ => None,
+                };
+                if self.stance_would_shed(id.0, by, hash) {
                     return Ok(Reply::Ack);
                 }
                 if let WorkspaceEvent::Approved { height, sig, .. } = &envelope.body {
@@ -557,7 +561,7 @@ impl State {
                         let registered = self
                             .proposals
                             .get(&id.0)
-                            .is_some_and(|p| p.decliners.contains(&member));
+                            .is_some_and(|p| p.decliners.contains(&member) && p.stances.get(&member) == Some(&(ts, seq)));
                         if registered {
                             self.keep_peer_event(
                                 member.clone(),

@@ -2,7 +2,7 @@
 
 //! What the effect gate holds back (`docs_archive/chain/effect_gate_plan.md` §3,
 //! §5: derived, never stored) and the operator release (OD3): every effect
-//! of this seat waiting for final fires now. A retention, a vault erasure and a
+//! released here skips the wait for final. A retention, a vault erasure and a
 //! DAO key wait but are never released: a block may still need what they drop.
 //! Nor is a Consulate decision: the DAO waits for final or ten minutes.
 
@@ -60,6 +60,7 @@ impl crate::State {
     /// with an event: the 1 s tick tells the frontends once either changes,
     /// or the release button's fork guard does.
     pub(crate) fn effects_tick(&mut self) {
+        self.vault_finish_answers();
         let seen = self.effects_seen_now();
         if seen != self.effects_seen {
             self.effects_seen = seen;

@@ -20,7 +20,7 @@ use molt_core::put_bytes;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::{create_private_dir, decrypt_state_file, encode_frame, hkdf32, is_secret_id, OpenedWorkspace, StorageHandle, FRAME_HEADER_LEN, NONCE_LEN};
+use crate::{create_child, decrypt_state_file, encode_frame, hkdf32, is_secret_id, OpenedWorkspace, StorageHandle, FRAME_HEADER_LEN, NONCE_LEN};
 
 /// AAD segment marker of a file's head and of its pieces.
 pub(crate) const HEAD_SEGMENT: u64 = u64::MAX - 20;
@@ -351,8 +351,10 @@ impl ExtBlobs {
             busy.insert(path.clone(), kind);
             Claim { root: self.root.clone(), path: path.clone() }
         };
-        create_private_dir(&self.root.dir.join(self.book.as_str()))?;
-        create_private_dir(&self.dir())?;
+        for dir in [self.root.dir.join(self.book.as_str()), self.dir()] {
+            create_child(&dir)?;
+            crate::restrict_dir(&dir)?;
+        }
         if let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) {
             match self.read_head(&mut file) {
                 Ok(head) if head.sha == sha && head.size == size => {

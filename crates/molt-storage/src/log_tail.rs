@@ -172,6 +172,7 @@ impl Merge {
 
 #[derive(Default)]
 pub(crate) struct LogTail {
+    pub(super) effects: crate::handoff::EffectMarks,
     /// Written, not covered by an fsync, each with its size. Empty while
     /// the log is behind.
     unsynced: VecDeque<(Entry, usize)>,
@@ -350,7 +351,12 @@ impl LogTail {
             let mut ts = ws.read_transport_state();
             self.overlay(&mut ts);
             match ws.write_transport_state(&ts) {
-                Ok(()) => (self.cursors, self.engine, self.merge, self.state_failed) = (None, None, None, None),
+                Ok(()) => {
+                    if self.engine.is_some() {
+                        self.effects.confirm(&ts);
+                    }
+                    (self.cursors, self.engine, self.merge, self.state_failed) = (None, None, None, None);
+                }
                 Err(e) => {
                     self.state_failed = Some(Instant::now());
                     self.unwritten(failed, "transport.state write", &e);
@@ -451,7 +457,10 @@ impl LogTail {
         }
         if self.state_failed.is_none() {
             match ws.write_transport_state(&ts) {
-                Ok(()) => return,
+                Ok(()) => {
+                    self.effects.confirm(&ts);
+                    return;
+                }
                 Err(e) => {
                     self.state_failed = Some(Instant::now());
                     self.unwritten(&state.state_failed, "transport.state write", &e);

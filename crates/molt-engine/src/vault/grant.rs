@@ -60,6 +60,8 @@ pub(crate) struct GrantRuntime {
     scope: Option<u64>,
     /// Grants this seat answered (persisted).
     pub(crate) answered: BTreeSet<String>,
+    /// First responses waiting for their answered id to reach disk.
+    writing: BTreeMap<String, molt_storage::EffectMark>,
     /// Grant id -> its apply mark (persisted, OD2).
     pub(crate) applied: BTreeMap<String, VaultApplyMark>,
     /// Opened before the gate while base-pending: the base's grants count
@@ -289,10 +291,12 @@ impl crate::State {
             }
             Gate::Gone => return false,
         }
-        if live.deposit.protected_at.is_some() && !self.grants_rt().requests.contains_key(&gid) {
+        if self.grants_rt().writing.contains_key(&gid)
+            || (live.deposit.protected_at.is_some() && !self.grants_rt().requests.contains_key(&gid))
+        {
             return false;
         }
-        if !self.vault_answer(live) {
+        if !self.vault_answer(live, false) {
             self.grants_rt().refused.insert(gid);
             return false;
         }
@@ -300,13 +304,51 @@ impl crate::State {
         true
     }
 
-    /// `grant_id` was answered: it never waits again.
+    /// Only the first automatic answer needs a mark. A reader can still ask again.
+    fn defer_answer(&mut self, gid: &str) -> bool {
+        if self.grants_rt().answered.contains(gid) {
+            return false;
+        }
+        let Some(active) = &self.active else { return false };
+        let mark = active.handle.mark_vault_answer(gid.to_string());
+        self.grants_rt().writing.insert(gid.to_string(), mark);
+        true
+    }
+
     fn note_answered(&mut self, grant_id: String) {
         let rt = self.grants_rt();
         rt.refused.remove(&grant_id);
-        rt.applied.remove(&grant_id);
-        if rt.answered.insert(grant_id.clone()) {
-            self.save_answer_ops(vec![VaultAnswerOp::Answered(vec![grant_id.clone()]), VaultAnswerOp::Unmark(grant_id)]);
+        if !rt.writing.contains_key(&grant_id) {
+            rt.applied.remove(&grant_id);
+            rt.answered.insert(grant_id);
+        }
+    }
+
+    /// Recheck the grant and reader session on the actor after the writer confirms.
+    pub(crate) fn vault_finish_answers(&mut self) {
+        let Some(rt) = self.grants_rt_ref().filter(|rt| !rt.writing.is_empty()) else { return };
+        let saved: Vec<_> = rt.writing.iter().filter(|(_, mark)| mark.saved()).map(|(g, _)| g.clone()).collect();
+        if saved.is_empty() || self.active.is_none() || self.vault_base_pending() {
+            return;
+        }
+        let vs = self.vault_state();
+        for gid in saved {
+            let Some(live) = Self::live_grant_in(&vs, &gid).filter(|l| l.valid) else {
+                self.grants_rt().writing.remove(&gid);
+                continue;
+            };
+            let released = self.grants_rt().released.contains(&gid);
+            if (!released && self.answer_gate(&gid) != Gate::Due)
+                || (released && (self.branch_abandoned() || self.effects_fork_open(&self.fire_wait())))
+            {
+                continue;
+            }
+            self.grants_rt().writing.remove(&gid);
+            if self.vault_answer(&live, true) {
+                self.note_answered(gid);
+            } else {
+                self.grants_rt().refused.insert(gid);
+            }
         }
     }
 
@@ -318,12 +360,14 @@ impl crate::State {
             return Vec::new();
         }
         let me = self.member();
-        let answered = self.grants_rt_ref().map(|rt| &rt.answered);
+        let rt = self.grants_rt_ref();
         let vs = self.vault_state();
         let ids: BTreeSet<String> = vs
             .grants
             .iter()
-            .filter(|g| !g.void && g.grant.reader != me && !answered.is_some_and(|a| a.contains(&g.grant.grant_id)))
+            .filter(|g| !g.void && g.grant.reader != me && !rt.is_some_and(|r| {
+                r.answered.contains(&g.grant.grant_id) || r.writing.contains_key(&g.grant.grant_id)
+            }))
             .map(|g| g.grant.grant_id.clone())
             .collect();
         ids.iter()
@@ -347,15 +391,14 @@ impl crate::State {
             .collect()
     }
 
-    /// OD3: answer every waiting grant now, at this seat's risk; returns
-    /// how many left (`release_effects`). A final grant is the beat's.
+    /// OD3 counts grants released from the wait for final. Their marks still have to land.
     pub(crate) fn vault_release_answers(&mut self) -> usize {
         if self.branch_abandoned() {
             return 0;
         }
         let mut released = 0;
         for live in self.vault_unanswered() {
-            if !matches!(self.answer_gate(&live.grant.grant_id), Gate::Wait(_)) || !self.vault_answer(&live) {
+            if !matches!(self.answer_gate(&live.grant.grant_id), Gate::Wait(_)) || !self.vault_answer(&live, false) {
                 continue;
             }
             tracing::info!(grant_id = %live.grant.grant_id, "vault_answer=released");
@@ -472,7 +515,7 @@ impl crate::State {
     }
 
     /// Only legacy grants may target the reader's founding key.
-    fn vault_answer(&mut self, live: &LiveGrant) -> bool {
+    fn vault_answer(&mut self, live: &LiveGrant, confirmed: bool) -> bool {
         let Some(ctx) = self.vault_ctx() else {
             return false;
         };
@@ -480,12 +523,19 @@ impl crate::State {
         if !live.valid || live.grant.reader == me || !live.deposit.holders.contains(&me) {
             return false;
         }
+        let gid = &live.grant.grant_id;
         if live.deposit.protected_at.is_some() {
-            return session::answer(self, live, &ctx);
+            if !self.grants_rt().requests.contains_key(gid) || !super::rotation::eligible(self) {
+                return false;
+            }
+            return (!confirmed && self.defer_answer(gid)) || session::answer(self, live, &ctx);
         }
         if self.vault_seed.is_none() {
             tracing::warn!(grant_id = %live.grant.grant_id, "vault_seed=missing");
             return false;
+        }
+        if !confirmed && self.defer_answer(gid) {
+            return true;
         }
         let Some(share) = self.vault_my_share(&live.deposit, &ctx) else {
             tracing::warn!(grant_id = %live.grant.grant_id, "vault: own share does not verify");
@@ -722,6 +772,7 @@ pub(crate) fn on_base_adopted(st: &mut crate::State) {
 /// [`BEAT_STEP_MAX_SECS`] per beat), then answer what is due.
 pub(crate) fn sweep(st: &mut crate::State, now: u64) {
     session::prune(st);
+    st.vault_finish_answers();
     let rt = st.grants_rt();
     let step = rt.last_beat.map_or(0, |t| now.saturating_sub(t).min(BEAT_STEP_MAX_SECS));
     rt.last_beat = Some(now);
@@ -756,12 +807,13 @@ pub(crate) fn prune_answers(st: &mut crate::State) {
     let live: BTreeSet<String> = st.vault_state().grants.into_iter().map(|g| g.grant.grant_id).collect();
     let rt = st.grants_rt();
     let audited: BTreeSet<String> = rt.displaced.iter().map(|d| d.grant_id.clone()).collect();
-    let before = (rt.answered.len(), rt.applied.len());
+    let before = (rt.answered.len(), rt.writing.len(), rt.applied.len());
     rt.answered.retain(|g| live.contains(g) || audited.contains(g));
     rt.applied.retain(|g, _| live.contains(g));
-    if before != (rt.answered.len(), rt.applied.len()) {
+    rt.writing.retain(|g, _| live.contains(g));
+    if before != (rt.answered.len(), rt.writing.len(), rt.applied.len()) {
         let op = VaultAnswerOp::Prune {
-            answered: rt.answered.iter().cloned().collect(),
+            answered: rt.answered.iter().chain(rt.writing.keys()).cloned().collect(),
             applied: rt.applied.keys().cloned().collect(),
         };
         st.save_answer_ops(vec![op]);
@@ -782,7 +834,7 @@ pub(crate) fn on_commit(st: &mut crate::State, grant_id: &str) {
         grant_id.to_string(),
         VaultDisplacedGrant { grant_id: grant_id.to_string(), name, reader },
     );
-    let done = rt.answered.contains(grant_id);
+    let done = rt.answered.contains(grant_id) || rt.writing.contains_key(grant_id);
     if !done {
         st.mark_applied(grant_id);
     }
@@ -811,6 +863,7 @@ pub(crate) fn on_displaced(st: &mut crate::State, grant_id: &str) {
     // a displaced grant never answers; a re-apply starts a fresh clock
     let rt = st.grants_rt();
     rt.refused.remove(grant_id);
+    rt.writing.remove(grant_id);
     if rt.released.remove(grant_id) {
         tracing::warn!(kind = "vault_answer", id = grant_id, "effect=released_then_displaced");
     }

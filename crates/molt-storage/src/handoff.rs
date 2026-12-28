@@ -3,12 +3,44 @@
 //! A full channel leaves the latest engine saves here until older saves have passed.
 
 use std::collections::BTreeMap;
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 
 use molt_core::vault::{VaultAnswerOp as Op, VaultApplyMark};
 
 use crate::log_tail::{LogState, LogTail};
 use crate::{pending, OpenedWorkspace, WalletSeat, WriterMsg};
+
+/// Confirmation of one engine save, including its directory sync.
+#[derive(Clone, Default)]
+pub struct EffectMark(Arc<AtomicBool>);
+
+impl EffectMark {
+    /// A failed write stays pending until the writer retries it.
+    pub fn saved(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct EffectMarks {
+    wallet: Option<EffectMark>,
+    answers: BTreeMap<String, EffectMark>,
+}
+
+impl EffectMarks {
+    pub(super) fn confirm(&mut self, ts: &molt_core::TransportState) {
+        if let Some(mark) = self.wallet.take() {
+            mark.0.store(true, Ordering::Release);
+        }
+        // A prune can overtake a pending answer in the folded batch.
+        for (id, mark) in std::mem::take(&mut self.answers) {
+            if !ts.vault_applied.contains_key(&id) && ts.vault_answered.as_ref().is_some_and(|ids| ids.contains(&id)) {
+                mark.0.store(true, Ordering::Release);
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Handoff(Mutex<Slots>);
@@ -47,14 +79,16 @@ impl Handoff {
         let target = match &mut save {
             Save::File(file) => Target::File(file.key()),
             Save::WalletSeat(_) => Target::WalletSeat,
-            Save::WalletAnnounced(_) => Target::WalletAnnounced,
+            Save::WalletAnnounced(..) => Target::WalletAnnounced,
             Save::SeatStop(..) => Target::SeatStop,
             Save::FinalReached(..) => Target::FinalReached,
             Save::LinkCoordinator(_) => Target::LinkCoordinator,
             Save::VaultStatus(_) => Target::VaultStatus,
-            Save::VaultAnswers(ops) => {
+            Save::VaultAnswers(ops, marks) => {
                 if !ops.is_empty() {
-                    slots.answers.get_or_insert_with(Answers::default).fold(std::mem::take(ops));
+                    let answers = slots.answers.get_or_insert_with(Answers::default);
+                    answers.fold(std::mem::take(ops));
+                    answers.receipts.append(marks);
                 }
                 return true;
             }
@@ -84,7 +118,7 @@ impl Handoff {
                 (BTreeMap::new(), None)
             }
         };
-        latest.into_values().chain(answers.map(|a| Save::VaultAnswers(a.into_ops())))
+        latest.into_values().chain(answers.map(Answers::into_save))
     }
 }
 
@@ -104,6 +138,7 @@ enum Target {
 /// The effect of all prunes on the unknown disk state, then surviving additions.
 #[derive(Default)]
 struct Answers {
+    receipts: BTreeMap<String, EffectMark>,
     keep: Option<(Vec<String>, Vec<String>)>,
     added: Vec<String>,
     marks: BTreeMap<String, Option<VaultApplyMark>>,
@@ -140,7 +175,7 @@ impl Answers {
         }
     }
 
-    fn into_ops(self) -> Vec<Op> {
+    fn into_save(self) -> Save {
         let mut ops = Vec::new();
         if let Some((answered, applied)) = self.keep {
             ops.push(Op::Prune { answered, applied });
@@ -150,7 +185,7 @@ impl Answers {
             Some(m) => Op::Mark(id, m),
             None => Op::Unmark(id),
         }));
-        ops
+        Save::VaultAnswers(ops, self.receipts)
     }
 }
 
@@ -160,7 +195,7 @@ pub(super) enum Save {
     /// §7.8), its own message for the reason of `SaveAccepted`.
     WalletSeat(WalletSeat),
     /// The purse address `WalletCreated` went out for.
-    WalletAnnounced(String),
+    WalletAnnounced(String, EffectMark),
     /// N3: the device key latched final and the stop's hold height.
     SeatStop(String, u64),
     /// The reached final height and its block id (effect gate).
@@ -172,7 +207,7 @@ pub(super) enum Save {
     VaultStatus(Box<molt_core::vault::VaultStatusStore>),
     /// The engine's vault answer ops (effect gate E-V), applied to the
     /// file state in queue order.
-    VaultAnswers(Vec<molt_core::vault::VaultAnswerOp>),
+    VaultAnswers(Vec<Op>, BTreeMap<String, EffectMark>),
     /// A piece fetch's bookkeeping (mirroring §3.2): upsert by series.
     FetchJob(Box<molt_core::FetchJob>),
     /// The fetch of this series ended.
@@ -221,8 +256,9 @@ impl Save {
                     true
                 });
             }
-            Self::WalletAnnounced(address) => {
-                log.edit_engine(ws, state, crypto_sealed, |ts| {
+            Self::WalletAnnounced(address, mark) if !crypto_sealed => {
+                log.effects.wallet = Some(mark);
+                log.edit_engine(ws, state, false, |ts| {
                     ts.wallet_announced = address;
                     true
                 });
@@ -233,11 +269,14 @@ impl Save {
                     true
                 });
             }
-            Self::VaultAnswers(ops) => {
-                log.edit_engine(ws, state, crypto_sealed, |ts| {
-                    molt_core::vault::apply_answer_ops(ts, &ops)
+            Self::VaultAnswers(ops, marks) if !crypto_sealed => {
+                let confirm = !marks.is_empty();
+                log.effects.answers.extend(marks);
+                log.edit_engine(ws, state, false, |ts| {
+                    molt_core::vault::apply_answer_ops(ts, &ops) || confirm
                 });
             }
+            Self::WalletAnnounced(..) | Self::VaultAnswers(..) => {}
             Self::FetchJob(job) => {
                 log.edit_engine(ws, state, crypto_sealed, |ts| {
                     match ts.file_jobs.fetch.iter_mut().find(|j| j.series == job.series) {

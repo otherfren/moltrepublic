@@ -165,6 +165,20 @@ pub struct RelayRuntime {
 pub struct WalkBook {
     walks: Arc<std::sync::Mutex<std::collections::BTreeMap<String, molt_core::RelayWalk>>>,
     changed: Arc<tokio::sync::watch::Sender<u64>>,
+    // The live subscription spans window rolls. Overlapping readers count together.
+    listening: Arc<std::sync::Mutex<(usize, u64)>>,
+}
+
+struct Listening(Arc<std::sync::Mutex<(usize, u64)>>);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 -= 1;
+        if state.0 == 0 {
+            state.1 += 1;
+        }
+    }
 }
 
 impl Default for WalkBook {
@@ -176,7 +190,17 @@ impl Default for WalkBook {
 impl WalkBook {
     /// An empty book.
     pub fn new() -> Self {
-        Self { walks: Arc::default(), changed: Arc::new(tokio::sync::watch::channel(0).0) }
+        Self { walks: Arc::default(), changed: Arc::new(tokio::sync::watch::channel(0).0), listening: Arc::default() }
+    }
+
+    pub(crate) fn interruptions(&self) -> (bool, u64) {
+        let (up, cuts) = *self.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (up != 0, cuts)
+    }
+
+    fn connected(&self) -> Listening {
+        self.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 += 1;
+        Listening(self.listening.clone())
     }
 
     /// The walks now - what the owner persists.
@@ -863,7 +887,8 @@ impl RelayRuntime {
             let shared = shared.clone();
             let url = url.clone();
             let counts = up;
-            supervisors.push(tokio::spawn(supervise(shared, url, first, counts, walk)));
+            let listening = shared.walks.as_ref().filter(|_| up).map(|(book, _)| book.connected());
+            supervisors.push(tokio::spawn(supervise(shared, url, first, counts, walk, listening)));
         }
         if gated.is_empty() {
             // abort before returning: a dropped JoinHandle DETACHES, and a
@@ -1148,6 +1173,7 @@ async fn supervise(
     first: Option<RelayWs>,
     counts_toward_eose: bool,
     mut replay: Replay,
+    mut listening: Option<Listening>,
 ) {
     let (initial, cap) = shared.backoff;
     let mut backoff = initial;
@@ -1176,6 +1202,9 @@ async fn supervise(
                 let began = tokio::time::Instant::now();
                 let outcome =
                     tokio::time::timeout(shared.connect_timeout, connect_and_req(&shared, &url, &replay)).await;
+                if !matches!(outcome, Ok(Ok(_))) {
+                    listening.take();
+                }
                 set_paging(&shared, &url, false);
                 // NEVER discard the reason. This arm used to be a bare `_`,
                 // so every connect failure — proxy refused, TLS rejected, WS
@@ -1255,9 +1284,17 @@ async fn supervise(
                 }
             }
         };
+        if let Some((book, _)) = &shared.walks {
+            listening.get_or_insert_with(|| book.connected());
+        }
         shared.health.lock().await.insert(url.clone(), RelayHealth::Up);
         let started = tokio::time::Instant::now();
-        match read_session(&shared, &url, ws, (&mut eose_counted, &mut answer), &mut replay).await {
+        let end = read_session(&shared, &url, ws, (&mut eose_counted, &mut answer), &mut replay).await;
+        // A planned page turn still counts as up until the next dial fails.
+        if !matches!(end, SessionEnd::Paged) {
+            listening.take();
+        }
+        match end {
             SessionEnd::ConsumerGone => return, // nothing left to supervise
             // a dead relay replays again on its reconnect; meanwhile it
             // holds nothing up

@@ -65,7 +65,8 @@ fn a_file_goes_in_and_out_and_lies_sealed() {
 
 #[test]
 fn what_is_not_as_announced_leaves_nothing() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let mut w = blobs.stage(10).expect("stage");
     assert!(is(&w.push(&[0; 11]).expect_err("longer"), ErrorKind::InvalidData));
@@ -115,7 +116,8 @@ fn an_unfinished_file_goes_on_after_a_restart() {
 
 #[test]
 fn another_content_is_not_kept() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let b = bytes(100);
     let name = blobs.name("g", &sha(b"other"), 100);
@@ -130,7 +132,8 @@ fn another_content_is_not_kept() {
 /// The right file came another way while pieces of a wrong one were gathered.
 #[test]
 fn a_wrong_file_does_not_take_the_whole_one_along() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let b = bytes(100);
     let name = blobs.name("g", &sha(&b), 100);
@@ -147,7 +150,8 @@ fn a_wrong_file_does_not_take_the_whole_one_along() {
 /// the place of the next of its name.
 #[test]
 fn a_removed_file_is_not_finished() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let b = bytes(50);
     let name = blobs.name("g", &sha(&b), size(&b));
@@ -172,7 +176,8 @@ fn a_removed_file_is_not_finished() {
 /// A changed byte, or a file put in the place of another, is found out and gone.
 #[test]
 fn a_damaged_file_is_found_out() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let keep = |b: &[u8]| {
         let mut w = blobs.stage(size(b)).expect("stage");
@@ -195,7 +200,8 @@ fn a_damaged_file_is_found_out() {
 
 #[test]
 fn a_disk_that_fills_up_keeps_what_was_in() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let b = bytes(3 * BLOB_PIECE);
     let name = blobs.name("g", &sha(&b), size(&b));
@@ -239,7 +245,8 @@ fn the_store_passes_them_by() {
 /// writes stays.
 #[test]
 fn nothing_unfinished_stays_beside_a_whole_file() {
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     let b = bytes(BLOB_PIECE + 5);
     let name = blobs.name("k", &sha(&b), size(&b));
@@ -258,7 +265,8 @@ fn nothing_unfinished_stays_beside_a_whole_file() {
 #[test]
 fn a_whole_file_is_verified() {
     use std::os::unix::fs::FileExt;
-    let s = start_writer(make().ws);
+    let workspace = make();
+    let s = start_writer(workspace.ws);
     let blobs = s.ext_blobs(B);
     for n in [1, BLOB_PIECE, 2 * BLOB_PIECE + 5] {
         let b = bytes(n);

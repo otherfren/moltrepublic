@@ -577,6 +577,11 @@ pub struct GroupHandle {
 }
 
 impl GroupHandle {
+    /// Any live relay and the number of times the last one went away.
+    pub fn reception(&self) -> (bool, u64) {
+        self.channel.walk_book().interruptions()
+    }
+
     /// The large frames only part of the pool took (`relay_size`).
     pub fn size_misses(&self) -> crate::relay_size::SizeMissView {
         self.channel.size_misses()
