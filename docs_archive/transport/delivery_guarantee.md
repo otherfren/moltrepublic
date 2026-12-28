@@ -2621,18 +2621,25 @@ deduplicate it. See [the chat bus](../chat/chat_bus.md) for read order.
    The sealed restore can retry without a stored Welcome.
 2. A full log stops admission and ordinary drains. At a re-key the bounded
    hold of the old device drains into the writer before reset. That device
-   cannot resend later.
+   cannot resend later. A reference whose target is missing stays in
+   the memory-only park and loses its old delivery position on reset.
 3. The local window keeps the highest outstanding held or listed position
    and bounded gap records. Reopen asks for a listing again. The original
    wait, an order release and failed attempts survive. An empty gap list
    distinguishes a synthetic link for a zero predecessor from a real wait.
    Older windows still infer waits from links. No held payload is stored.
+   An empty listing at the current frontier ends a lone outstanding
+   hint without advancing the frontier or accepting any position.
 4. A device with its original founding key starts an unheard sender at
    the shared genesis position. A replacement enters mid-stream. Explicit
    operator skips and the reset rules of §11 still apply.
-5. The chat cache can apply a reference on arrival of the target. An
-   unknown target leaves the envelope unaccepted, including a mixed
-   receipt batch. A resend can complete it after eviction or a kill.
+5. An unknown target leaves a reference unaccepted for at most 60 seconds
+   from its first refusal. The local window saves the position, predecessor
+   and start time. A resend can refill the park after eviction or a kill.
+   Draining the last target, including in a mixed receipt batch, accepts
+   and links the position immediately. The timeout does the same and
+   leaves the operation parked. A first reference after an operator skip
+   sets the baseline just below its position.
    Peer reactions use the local copy's `prev_seq` for the sender sequence.
    Snapshots keep the last reaction positions, including removals, until
    the chat is pruned. The reset window records the first local log

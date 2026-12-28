@@ -6,8 +6,8 @@ an item leaves in the change that closes it.
 
 **Order (2026-12-27): useful and small first.**
 
-1. Messages at risk: the first frame after a mid-stream join, references
-   whose targets never arrive and the limits of older delivery records.
+1. Messages at risk: the first frame after a mid-stream join, parked
+   references and the limits of older delivery records.
 2. Small and visible: nothing open.
 3. Useful, more work: one member's height claim can freeze every seat's
    votes; a relay a member rejoined over cannot be voted out.
@@ -400,13 +400,18 @@ does not: after a hard kill it counts from the replay, so a full park can
 drop a decline it had accepted. Fix direction: keep the local time of
 receipt in the log entry, additive, and judge by it in the replay.
 
-## A chat reference can wait for an absent target (2026-12-28)
+## A parked chat reference can still be lost (2026-12-28)
 
-A reaction, deletion, file removal or receipt batch stays unacknowledged
-until a resend finds all its targets. A permanently absent target (for
-example after pruning) can hold the frontier. Keep the bounded cache
-and retry. A timeout alone cannot prove that the target will never arrive.
-If the sender loses the frame first, a restart can still lose the operation.
+The receiver waits up to 60 seconds for an unknown target. The timer
+survives a restart, the operation lives only in the bounded park. A
+resend can replace an evicted or lost operation until acceptance. After
+the timeout a late target gets only what the park still holds.
+
+A re-key drains the old device's held frames before resetting its window.
+References to missing messages go into the same memory-only park. The
+old device cannot resend them, and a restart or eviction loses them.
+If these losses matter, persist the bounded park with the local window
+and keep old operations separate from the new device's sequence space.
 
 Older logs lack the peer sequence of a legacy toggle. An already
 acknowledged operation lost from an older cache cannot be requested by id.

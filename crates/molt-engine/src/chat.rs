@@ -1254,18 +1254,21 @@ pub(crate) enum PendingRef {
     Delete {
         /// The deleting member (the link identity).
         by: MemberId,
+        seq: u64,
     },
     /// A file-share removal — honored at drain only if `by` turns out to be
     /// the sharer.
     FileRemove {
         /// The removing member (the link identity).
         by: MemberId,
+        seq: u64,
     },
     /// A read receipt — honored at drain unless the target turns out to be a
     /// tombstone or `by`'s own message (the ChatRead commute rules).
     Read {
         /// The reading member (the link identity).
         by: MemberId,
+        seq: u64,
     },
 }
 
@@ -1274,7 +1277,7 @@ pub(crate) enum PendingRef {
 /// reaction/delete/file-removal can arrive BEFORE the message it targets.
 /// Such refs are parked here, keyed by the unknown target id, and drained
 /// when the `Chat` lands. Bounded (FIFO eviction of the oldest target) and
-/// runtime-only. Until every target is known the sender still owes the frame.
+/// runtime-only. A delivery timeout leaves the parked operation here.
 pub(crate) struct ParkedRefs {
     /// Parked refs per unknown target id, in arrival order.
     refs: BTreeMap<MessageId, Vec<PendingRef>>,
@@ -1325,13 +1328,15 @@ impl ParkedRefs {
         parked
     }
 
-    /// The old device's pending reactions may still land but cannot order the new one.
-    pub(crate) fn reset_reaction_order(&mut self, member: &str) {
+    /// Old operations can still apply but cannot complete a new device's frame.
+    pub(crate) fn reset_ref_sequences(&mut self, member: &str) {
         for r in self.refs.values_mut().flatten() {
-            if let PendingRef::React { by, seq, .. } = r {
-                if by == member {
-                    *seq = 0;
-                }
+            let (by, seq) = match r {
+                PendingRef::React { by, seq, .. } | PendingRef::Delete { by, seq }
+                | PendingRef::FileRemove { by, seq } | PendingRef::Read { by, seq } => (by, seq),
+            };
+            if by == member {
+                *seq = 0;
             }
         }
     }
@@ -1406,10 +1411,10 @@ impl State {
 
     /// Apply (or park) a link-authenticated wire delete. Honored only if
     /// `from` is the target's author in OUR log (no moderation concept).
-    pub(crate) fn wire_delete(&mut self, id: MessageId, from: MemberId) {
+    pub(crate) fn wire_delete(&mut self, id: MessageId, from: MemberId, seq: u64) {
         let Ok((index, msg)) = self.chat_by_id(&id) else {
             tracing::debug!(%from, %id, "a wire delete arrived before its message - parked (P6)");
-            self.parked.park(id, PendingRef::Delete { by: from });
+            self.parked.park(id, PendingRef::Delete { by: from, seq });
             return;
         };
         // no moderation concept: only the author wipes its own message —
@@ -1425,10 +1430,10 @@ impl State {
 
     /// Apply (or park) a link-authenticated wire file-removal. Honored only
     /// if `from` is the sharer (the share message's author in OUR log).
-    pub(crate) fn wire_file_remove(&mut self, id: MessageId, from: MemberId) {
+    pub(crate) fn wire_file_remove(&mut self, id: MessageId, from: MemberId, seq: u64) {
         let Ok((index, msg)) = self.chat_by_id(&id) else {
             tracing::debug!(%from, %id, "a wire file-removal arrived before its message - parked (P6)");
-            self.parked.park(id, PendingRef::FileRemove { by: from });
+            self.parked.park(id, PendingRef::FileRemove { by: from, seq });
             return;
         };
         // only the sharer (the share message's author in OUR log) may flip
@@ -1446,13 +1451,13 @@ impl State {
     /// message (the P6 drain path; the live arm batches and parks inline).
     /// Skips a tombstoned target or `from`'s own message so the read/delete
     /// pair commutes — the same guard as the apply arm.
-    pub(crate) fn wire_read(&mut self, id: MessageId, from: MemberId) {
+    pub(crate) fn wire_read(&mut self, id: MessageId, from: MemberId, seq: u64) {
         let Ok((_, msg)) = self.chat_by_id(&id) else {
             tracing::debug!(%from, %id, "a wire read receipt arrived before its message - parked (P6)");
-            self.parked.park(id, PendingRef::Read { by: from });
+            self.parked.park(id, PendingRef::Read { by: from, seq });
             return;
         };
-        if msg.deleted_by.is_some() || msg.from == from {
+        if msg.deleted_by.is_some() || msg.from == from || msg.read_by.contains(&from) {
             tracing::debug!(%from, %id, "skipping a wire read receipt on a tombstone or own message");
             return;
         }

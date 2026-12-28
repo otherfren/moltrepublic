@@ -1770,3 +1770,168 @@ fn test_share() -> molt_core::FileMeta {
         checksum: String::new(), key_b64: String::new(), pieces: 0, root: String::new(),
     }
 }
+
+#[test]
+fn loss_ref_absent_target_releases_a_vote_and_block_beyond_the_window() {
+    use molt_core::{ChainChange, Surface};
+    let mut b = Builder::new(&SEATS, 2);
+    let mut st = crate::chain::test_support::chain_peer_3("walter", &b);
+    at(&mut st, 0);
+    let id = ProposalId(7);
+    let surface = Surface::Memory;
+    let payload = serde_json::json!({"op":"add_note","id":7});
+    let change = ChainChange::Applied { proposal_id: 7, surface, payload: payload.clone() };
+    let sig = b.seal(1, change.clone(), &["dora"]).sigs[0].sig.clone();
+    dora_after(&mut st, 0, 1, WorkspaceEvent::Proposed { id, surface, payload });
+    dora_after(&mut st, 1, 2, reaction(TARGET, "👍", None));
+    for seq in 3..=1102 {
+        dora_after(&mut st, seq - 1, seq, line(seq));
+    }
+    dora_after(&mut st, 1102, 1103, WorkspaceEvent::Approved { id, by: "dora".into(), height: 1, sig });
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS - 1);
+    assert!(!window(&st).is_accepted(2) && st.inbound_held_has("dora", 1103));
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS);
+    assert_eq!(st.chain_approval_count(7), 1);
+    let block = b.commit(change, &["dora", "petra"]);
+    dora_after(&mut st, 1103, 1104, WorkspaceEvent::Committed(block));
+    assert_eq!(st.chain.blocks.len(), 2);
+    assert_eq!(window(&st).frontier, 1104);
+    assert_eq!(lines(&st).len(), 1100);
+    assert!(st.parked.holds(&TARGET));
+}
+
+#[test]
+fn loss_ref_restored_seat_accepts_old_receipts_from_every_peer() {
+    let mut b = Builder::new(&SEATS, 2);
+    b.commit_restored("walter", &anchor(), &["petra", "dora"]);
+    let mut st = crate::chain::test_support::genesis_seat("walter", &b, b.blocks.clone());
+    at(&mut st, 0);
+    for peer in ["petra", "dora"] {
+        wire(&mut st, peer, 2042, WorkspaceEvent::ChatRead { by: peer.into(), ids: vec![TARGET] });
+        assert!(!st.delivery.accepted[peer].is_accepted(2042));
+    }
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS);
+    for peer in ["petra", "dora"] {
+        let w = &st.delivery.accepted[peer];
+        assert_eq!((w.high, w.frontier, w.known), (2042, 2042, 0));
+    }
+    assert!(st.chat.is_empty());
+}
+
+#[test]
+fn loss_ref_forgotten_thread_does_not_hold_its_author() {
+    let (mut st, _) = bystander();
+    let now = crate::now_secs();
+    st.presence.clock_override = Some(now);
+    let msg = molt_core::ChatMessage::text(TARGET, "dora", "topic", now)
+        .with_channel(molt_core::ChannelRef::Topic { name: "a".into() });
+    dora_after(&mut st, 40, 41, WorkspaceEvent::Chat(msg));
+    st.cmd_thread_forget("a".into()).expect("forget");
+    assert!(st.chat_pos.contains_key(&TARGET));
+    st.compact_chat_at(1, now).expect("drop the thread");
+    assert!(!st.chat_pos.contains_key(&TARGET));
+    dora_after(&mut st, 41, 42, WorkspaceEvent::ChatDeleted { index: 0, id: Some(TARGET), by: "dora".into() });
+    dora_after(&mut st, 42, 43, line(43));
+    st.inbound_gap_tick(now + crate::net::GAP_FALLBACK_SECS);
+    assert_eq!(window(&st).frontier, 43);
+    assert!(!st.chat_pos.contains_key(&TARGET));
+}
+
+#[test]
+fn loss_ref_resend_and_restart_keep_the_first_refusal_and_sparse_link() {
+    let (mut st, _) = bystander();
+    let remove = WorkspaceEvent::FileRemoved { index: 0, id: Some(TARGET), by: "dora".into() };
+    at(&mut st, 0);
+    dora_after(&mut st, 40, 80, remove.clone());
+    at(&mut st, 20);
+    dora_after(&mut st, 40, 80, remove);
+    let saved = serde_json::to_vec(&st.storable_windows()).expect("windows");
+    st.delivery = Default::default();
+    st.parked.clear();
+    at(&mut st, 40);
+    st.resume_windows(serde_json::from_slice(&saved).expect("stored"));
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS - 1);
+    assert!(!window(&st).for_sheet().is_accepted(80));
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS);
+    assert_eq!(window(&st).frontier, 80);
+    assert!(window(&st).for_sheet().is_accepted(80));
+    assert!(st.delivery.ack_due.contains_key("dora"));
+}
+
+#[test]
+fn loss_ref_last_target_accepts_a_mixed_batch_without_resend() {
+    let (mut st, _) = bystander();
+    at(&mut st, 0);
+    let ids = vec![MessageId([101; 16]), TARGET, MessageId([62; 16])];
+    dora_after(&mut st, 40, 41, WorkspaceEvent::ChatRead { ids, by: "dora".into() });
+    wire(&mut st, "petra", 1, chat(61, "first"));
+    assert!(!window(&st).is_accepted(41));
+    st.delivery.ack_due.clear();
+    wire(&mut st, "petra", 2, chat(62, "last"));
+    assert!(window(&st).for_sheet().is_accepted(41));
+    assert_eq!(window(&st).frontier, 41);
+    assert!(st.delivery.ack_due.contains_key("dora"));
+    assert!(st.chat[st.chat_pos[&TARGET]].read_by.contains("dora"));
+}
+
+#[test]
+fn loss_ref_first_after_skip_sets_the_baseline() {
+    let (mut st, _) = bystander();
+    at(&mut st, 0);
+    st.cmd_resync_seat("dora".into(), true).expect("skip");
+    dora_after(&mut st, 2041, 2042, reaction(TARGET, "👍", None));
+    assert_eq!((window(&st).frontier, window(&st).known), (2041, 2042));
+    wire(&mut st, "petra", 1, chat(61, "target"));
+    assert_eq!((window(&st).frontier, window(&st).known), (2042, 0));
+}
+
+#[tokio::test]
+async fn loss_ref_level_listing_ends_a_stale_known_without_advancing() {
+    let (mut st, _) = bystander();
+    at(&mut st, 0);
+    dora_after(&mut st, 0, 2042, line(2042));
+    let saved = st.storable_windows();
+    st.delivery = Default::default();
+    st.resume_windows(saved);
+    super::delivery_tests::attach_dead_group(&mut st, false);
+    tick(&mut st, 12);
+    let asked = st.listing_asked_for_test("dora").expect("listing ask");
+    st.cmd_net_gap_listed(&"dora".into(), &"walter".into(), 39, 39, vec![]);
+    assert_eq!(window(&st).known, 2042);
+    st.cmd_net_gap_listed(&"dora".into(), &"walter".into(), 40, 40, vec![]);
+    tick(&mut st, 60);
+    assert_eq!(st.listing_asked_for_test("dora"), Some(asked));
+    assert_eq!((window(&st).known, window(&st).frontier), (0, 40));
+    assert!(!window(&st).is_accepted(2042));
+    assert!(row(&st).is_none());
+}
+
+#[tokio::test]
+async fn loss_ref_a_save_during_the_next_frame_keeps_the_wait() {
+    let (mut st, _tmp, dir) = stored_bystander("walter");
+    at(&mut st, 0);
+    dora_after(&mut st, 40, 41, reaction(TARGET, "👍", None));
+    st.delivery.save_mid_delivery = true;
+    dora_after(&mut st, 41, 42, line(42));
+    assert!(st.active.as_ref().expect("stored").handle.flush_blocking());
+    let saved = molt_storage::peek_transport_state(&dir).expect("stored").accepted;
+    st.delivery = Default::default();
+    st.parked.clear();
+    st.resume_windows(saved);
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS);
+    assert_eq!(window(&st).frontier, 41);
+    assert!(!window(&st).is_accepted(42));
+}
+
+#[test]
+fn loss_ref_first_receipt_does_not_make_the_next_one_wait() {
+    let (mut st, _) = bystander();
+    at(&mut st, 0);
+    st.cmd_resync_seat("dora".into(), true).expect("skip");
+    for seq in [2042, 2043] {
+        dora_after(&mut st, seq - 1, seq, WorkspaceEvent::ChatRead { ids: vec![TARGET], by: "dora".into() });
+    }
+    assert!(!st.inbound_held_has("dora", 2043));
+    tick(&mut st, crate::net::GAP_FALLBACK_SECS);
+    assert_eq!(window(&st).frontier, 2043);
+}

@@ -22,8 +22,9 @@ their turn under the [delivery rules](../transport/delivery_guarantee.md#32-appl
 Reactions, deletions, removals and receipt batches keep their ordinary
 wait and FIFO parking rules.
 
-After v0.2.5 a parked reference stays unaccepted until a resend finds
-every target. The cache can still apply it as soon as the target lands.
+After v0.2.5 a parked reference stays unaccepted until the last target
+is processed or 60 seconds pass from the first refusal. The cache still
+applies the operation if its target lands after the timeout.
 Repeated receipts, tombstones and file removals are idempotent. Local
 copies of peer reactions keep the sender sequence so a retry cannot
 toggle twice or replace a newer choice. A re-key starts a new sequence

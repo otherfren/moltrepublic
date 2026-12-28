@@ -2295,6 +2295,9 @@ pub struct AcceptedWindow {
     /// Absent on older windows, which infer missing predecessors from links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gaps: Option<Vec<(u64, Option<u64>, u8)>>,
+    /// Local chat reference waits as (seq, predecessor, first refusal).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_refs: Vec<(u64, u64, u64)>,
     /// First local log position of this sender's current device.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub reaction_start: u64,

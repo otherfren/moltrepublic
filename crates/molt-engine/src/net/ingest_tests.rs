@@ -369,10 +369,10 @@ fn park_eviction_is_fifo_and_a_drain_frees_the_slot() {
     // several refs under one target keep their arrival order
     let mut q = ParkedRefs::new();
     q.park(id(7), react("ada"));
-    q.park(id(7), PendingRef::Delete { by: "ben".to_string() });
+    q.park(id(7), PendingRef::Delete { by: "ben".to_string(), seq: 2 });
     assert_eq!(
         q.drain(&id(7)),
-        vec![react("ada"), PendingRef::Delete { by: "ben".to_string() }]
+        vec![react("ada"), PendingRef::Delete { by: "ben".to_string(), seq: 2 }]
     );
 }
 
