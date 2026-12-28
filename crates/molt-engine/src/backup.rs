@@ -678,10 +678,12 @@ impl State {
             tracing::warn!(id, "backup stamp not persisted: workspace directory missing");
             return;
         };
-        let mut prefs = molt_storage::read_prefs(&dir);
-        prefs.last_backup = Some(ts);
-        prefs.backup_mark = Some(mark);
-        if let Err(e) = molt_storage::write_prefs(&dir, &prefs) {
+        let written = molt_storage::load_prefs(&dir).and_then(|mut prefs| {
+            prefs.last_backup = Some(ts);
+            prefs.backup_mark = Some(mark);
+            molt_storage::write_prefs(&dir, &prefs)
+        });
+        if let Err(e) = written {
             // surface it: the upload happened, but the durable stamp did not
             // land — the in-memory last-done (set in cmd_net_backup_done)
             // keeps the due-check from re-uploading, and the user sees why

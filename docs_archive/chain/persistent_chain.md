@@ -257,6 +257,18 @@ Two properties the cache depends on, both pinned by tests:
   pre-cut ids are gone, so it must be seeded from the checkpoint blob's
   `consumed_ids` — never re-derived from the surviving suffix.
 
+### 6.2 A failed local write (v0.2.4)
+
+The engine remembers a failed write of `chain.state` or `branch.state`
+separately for each file. The delivery beat retries each outstanding file
+at most once a second, even without another block. Each attempt writes the
+current state, including any rollback since the failure. A successful write
+ends retries for that file.
+
+Close tries once more before compaction, even just after a beat. Both
+paths retry the chain before saving the reached F (§7.5). If the chain
+still fails, F still waits. See `delivery_guarantee.md` §31 for the notice.
+
 ## 7. Ordering — single branch, re-base = new sequence number + re-sign
 
 There is exactly one branch. A patch that gathers its *m* approvals is

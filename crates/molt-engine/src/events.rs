@@ -1112,7 +1112,7 @@ impl State {
         {
             self.delivery.logged = None;
         }
-        self.delivery.log_behind = false;
+        self.delivery.storage_behind = false;
         self.delivery.ack_wait = None;
         self.delivery.unstored_commits.clear();
         self.delivery.last_own_ackable = 0;
@@ -1299,6 +1299,8 @@ impl State {
         self.chain.final_refused = Default::default();
         self.chain.final_claims.clear();
         self.chain.unsaved = false;
+        self.chain.branch = Default::default();
+        self.chain.last_save_retry = None;
         self.chain.final_kept.clear();
         self.chain.peer_on_branch.clear();
         self.chain.peer_on_branch_floor.clear();

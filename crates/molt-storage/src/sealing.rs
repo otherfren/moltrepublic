@@ -293,27 +293,31 @@ fn prefs_sealed_key(key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(crate::hkdf32(key, "molt-prefs-sealed", id))
 }
 
-/// The sealed prefs; absent or not opening under `key` reads as empty.
-fn read_sealed_prefs(ws_dir: &Path, key: &[u8; 32], id: &[u8; 32]) -> SealedPrefs {
+/// The sealed prefs; absent, over the cap or not opening under `key` reads
+/// as empty, any other read error is one.
+fn read_sealed_prefs(ws_dir: &Path, key: &[u8; 32], id: &[u8; 32]) -> Result<SealedPrefs, StorageError> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
     let path = ws_dir.join(crate::PREFS_SEALED_FILE);
-    let Ok(data) = crate::read_capped(&path, crate::READ_CAP_TOML, crate::PREFS_SEALED_FILE) else {
-        return SealedPrefs::default();
+    let data = match crate::read_capped(&path, crate::READ_CAP_TOML, crate::PREFS_SEALED_FILE) {
+        Ok(data) => data,
+        Err(e) if matches!(e.kind(), NotFound | InvalidData) => return Ok(SealedPrefs::default()),
+        Err(e) => return Err(e.into()),
     };
     let opened = crate::decrypt_state_file(&prefs_sealed_key(key, id), id, crate::PREFS_SEALED_SEGMENT, &data)
         .and_then(|plain| {
             serde_json::from_slice(&plain).map_err(|e| StorageError::Corrupt(e.to_string()))
         });
-    opened.unwrap_or_else(|e| {
+    Ok(opened.unwrap_or_else(|e| {
         tracing::warn!(dir = %ws_dir.display(), error = %e, "prefs_sealed=unreadable");
         SealedPrefs::default()
-    })
+    }))
 }
 
 /// Move the content-bearing prefs into the sealed file (sealed file first,
 /// stripped `prefs.toml` second: a crash in between loses nothing).
 fn seal_prefs(ws_dir: &Path, key: &[u8; 32], id: &[u8; 32]) -> Result<(), StorageError> {
-    let mut prefs = crate::read_prefs(ws_dir);
-    let mut held = read_sealed_prefs(ws_dir, key, id);
+    let mut prefs = crate::load_prefs(ws_dir)?;
+    let mut held = read_sealed_prefs(ws_dir, key, id)?;
     if !held.absorb(&mut prefs) {
         return Ok(());
     }
@@ -330,8 +334,8 @@ fn unseal_prefs(ws_dir: &Path, key: &[u8; 32], id: &[u8; 32]) -> Result<(), Stor
     if fs::symlink_metadata(&path).is_err() {
         return Ok(());
     }
-    let mut prefs = crate::read_prefs(ws_dir);
-    read_sealed_prefs(ws_dir, key, id).restore(&mut prefs);
+    let mut prefs = crate::load_prefs(ws_dir)?;
+    read_sealed_prefs(ws_dir, key, id)?.restore(&mut prefs);
     crate::write_prefs(ws_dir, &prefs)?;
     fs::remove_file(&path)?;
     Ok(())
@@ -433,12 +437,11 @@ fn chain_version_floor(ws_dir: &Path, key: &[u8; 32], id: &[u8; 32]) -> u32 {
     // the marker without the file (amnesia, B-F6) - only where the chain
     // runs the mode: v0.1.1 set it on EVERY import, and a stale one would
     // wall a plain workspace off from v0.1.0 (D1)
-    if crate::read_prefs(ws_dir).chain_lock {
+    if let Some(mut prefs) = crate::load_prefs(ws_dir).ok().filter(|p| p.chain_lock) {
         let runs = crate::read_chain_at(ws_dir, key, id).is_ok_and(|(c, b)| crate::chain_runs_lock(c.as_ref(), &b));
         if runs {
             return molt_core::STORAGE_VERSION_LOCK;
         }
-        let mut prefs = crate::read_prefs(ws_dir);
         prefs.chain_lock = false;
         if let Err(e) = crate::write_prefs(ws_dir, &prefs) {
             tracing::warn!(error = %e, "stale lock marker not cleared");
@@ -1156,6 +1159,29 @@ mod tests {
         unseal_at_rest(&root, &dir, &phrase).expect("unseal");
         assert_eq!(crate::read_prefs(&dir), before, "unseal restores the prefs");
         assert!(!dir.join(crate::PREFS_SEALED_FILE).exists());
+    }
+
+    /// Prefs that cannot be read now stop the sealing and the unsealing.
+    #[cfg(unix)]
+    #[test]
+    fn prefs_that_cannot_be_read_are_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let (dir, phrase, _id) = make_ws(&root);
+        let before = content_prefs(&dir);
+        let mode = |rel: &str, mode| fs::set_permissions(dir.join(rel), fs::Permissions::from_mode(mode)).expect("chmod");
+        mode("prefs.toml", 0o000);
+        assert!(seal_at_rest(&dir, &phrase).is_err());
+        mode("prefs.toml", 0o600);
+        seal_at_rest(&dir, &phrase).expect("seal");
+        for rel in ["prefs.toml", crate::PREFS_SEALED_FILE] {
+            mode(rel, 0o000);
+            assert!(unseal_at_rest(&root, &dir, &phrase).is_err(), "{rel}");
+            mode(rel, 0o600);
+        }
+        unseal_at_rest(&root, &dir, &phrase).expect("unseal");
+        assert_eq!(crate::read_prefs(&dir), before);
     }
 
     /// A dir an earlier build sealed holds `forgotten_threads` beside a
