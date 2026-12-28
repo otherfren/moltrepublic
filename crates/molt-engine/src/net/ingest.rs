@@ -117,6 +117,12 @@ impl State {
             tracing::debug!(%from, seq = envelope.seq, "log=full");
             return Ok(Reply::Ack);
         }
+        // A relayed signature consumes the relayer's slot too.
+        if let WorkspaceEvent::Approved { id, by, height, sig } = &envelope.body {
+            if self.signature_would_shed(&from, id.0, by, *height, sig) {
+                return Ok(Reply::Ack);
+            }
+        }
         // A direct stance needs room before acceptance so a resend can still deliver it.
         if let WorkspaceEvent::Declined { id, by, .. } | WorkspaceEvent::Approved { id, by, .. } = &envelope.body {
             if by == &from && self.decline_would_shed(id.0, by) {

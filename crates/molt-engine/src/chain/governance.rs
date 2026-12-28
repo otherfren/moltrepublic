@@ -116,6 +116,13 @@ pub(crate) struct TurnWait {
     pub(crate) cleared: bool,
 }
 
+enum ParkDecision {
+    Insert,
+    Keep,
+    Full,
+    Reject,
+}
+
 /// B6 (D3): an approval for head+2, held until the head moves.
 #[derive(Debug, Clone)]
 pub(crate) struct ParkedApproval {
@@ -735,6 +742,12 @@ impl State {
         self.try_commit(id);
     }
 
+    pub(crate) fn clear_waiting_votes(&mut self, id: u64) {
+        self.chain.parked_approvals.retain(|(card, _), _| *card != id);
+        self.chain.future_approvals.retain(|(card, _), _| *card != id);
+        self.chain.waiting_from_disk.retain(|s| s.vote.id != id);
+    }
+
     /// D6: keep the collected voter set as record-side DISPLAY data before
     /// the ephemeral signatures are cleared at a seal — each holder shows
     /// the voices that reached IT (over-subscribed voters included); the
@@ -743,6 +756,7 @@ impl State {
     /// superseded patch lose their collection to the next re-base, and a
     /// post-mortem must still read who voted how.
     pub(crate) fn stash_voted(&mut self, id: u64) {
+        self.clear_waiting_votes(id);
         let members: Vec<molt_core::MemberId> = self
             .chain.pending_sigs
             .get(&id)
@@ -791,6 +805,7 @@ impl State {
     /// `id` names nothing here any more: this seat's approval and the
     /// intents go with it, or they would speak for the id's next change.
     pub(crate) fn release_id(&mut self, id: u64) {
+        self.clear_waiting_votes(id);
         self.chain.own_approvals.remove(&id);
         self.chain.lock.intents.remove(&id);
         self.chain.lock.intent_sent.remove(&id);
@@ -1865,6 +1880,7 @@ impl State {
         }
         let recorded = self.chain.sealed_restores.len() != before;
         for id in ids {
+            self.clear_waiting_votes(id);
             if let Some(p) = self.proposals.get_mut(&id) {
                 p.settle_applied();
             }
@@ -1952,21 +1968,24 @@ impl State {
         })
     }
 
-    /// Rebuild only the last admission per slot, bounded before chain adoption too.
-    pub(crate) fn replay_waiting_vote(&mut self, saved: molt_core::WaitingVote) {
+    /// The snapshot itself fits one park. In the tail, votes now due
+    /// already freed their places live and must not charge the next height.
+    pub(crate) fn replay_waiting_vote(&mut self, saved: molt_core::WaitingVote, target: u64) {
         let waiting = &mut self.chain.waiting_from_disk;
+        let due = saved.vote.height == target;
+        let same = |old: &&molt_core::WaitingVote| (old.vote.height == target) == due;
         let slot = waiting.iter().position(|old| {
-            old.vote.id == saved.vote.id && old.vote.member == saved.vote.member
+            same(&old) && old.vote.id == saved.vote.id && old.vote.member == saved.vote.member
                 && old.reported_head.is_some() == saved.reported_head.is_some()
         });
         if !slot.is_some_and(|i| waiting[i].via == saved.via)
-            && waiting.iter().filter(|old| old.via == saved.via).count() >= PARKED_PER_SENDER_MAX
+            && waiting.iter().filter(same).filter(|old| old.via == saved.via).count() >= PARKED_PER_SENDER_MAX
         {
             return;
         }
         if let Some(i) = slot {
             waiting[i] = saved;
-        } else if waiting.len() < PARKED_APPROVALS_MAX {
+        } else if waiting.iter().filter(same).count() < PARKED_APPROVALS_MAX {
             waiting.push(saved);
         }
     }
@@ -1990,8 +2009,7 @@ impl State {
         let roster = self.roster();
         for saved in std::mem::take(&mut self.chain.waiting_from_disk) {
             let molt_core::DumpedVote { id, member, height, sig } = saved.vote;
-            if height < target || !self.plausible_wire_id(id) || self.retired.contains(&id)
-                || self.proposals.get(&id).is_some_and(|p| p.state != ProposalState::Proposed || p.decliners.contains(&member))
+            if height < target || !self.plausible_wire_id(id) || !self.accepts_signature(id, &member)
                 || !roster.contains(&saved.via) || !roster.contains(&member)
                 || sig.len() != 128 || !sig.bytes().all(|b| b.is_ascii_hexdigit())
             {
@@ -1999,8 +2017,11 @@ impl State {
             }
             if height == target {
                 let verified = self.approval_verifies(id, height, &member, &sig);
-                if verified || self.proposal_change(id).is_none() {
+                if verified || (self.proposal_change(id).is_none() && self.accepts_unverified(id, height, &member, &saved.via)) {
                     self.collect_sig(id, height, &member, &sig, verified);
+                    if verified {
+                        self.chain.seal_held.insert(id);
+                    }
                 }
             } else {
                 let _ = self.park_approval(id, &member, ParkedApproval {
@@ -2011,20 +2032,47 @@ impl State {
         }
     }
 
-    /// Check what the current head permits. A missing card or predecessor
-    /// leaves the signature unverified until the ordinary due-height check.
+    fn accepts_signature(&self, id: u64, by: &str) -> bool {
+        !self.retired.contains(&id) && self.proposals.get(&id).map_or(true, |p| {
+            p.state == ProposalState::Proposed && !p.decliners.iter().any(|d| d == by)
+        })
+    }
+
+    // An uncheckable relay may fill a hole, never overwrite a direct vote.
+    fn accepts_unverified(&self, id: u64, height: u64, by: &str, via: &str) -> bool {
+        via == by || !self.chain.pending_sigs.get(&id).is_some_and(|p| {
+            p.height == height && p.sigs.iter().any(|a| a.member == by)
+        })
+    }
+
     fn park_approval(&mut self, id: u64, by: &str, mut entry: ParkedApproval) -> bool {
-        let Some(head) = self.chain.head.as_ref() else { return false };
-        let Some(identity) = head.identities.iter().find(|i| i.member == by) else { return false };
+        match self.park_decision(id, by, &mut entry) {
+            ParkDecision::Keep => return true,
+            ParkDecision::Full | ParkDecision::Reject => return false,
+            ParkDecision::Insert => {}
+        }
+        let park = if entry.reported_head.is_some() {
+            &mut self.chain.future_approvals
+        } else {
+            &mut self.chain.parked_approvals
+        };
+        park.insert((id, by.to_string()), entry);
+        true
+    }
+
+    /// The pre-accept check and insertion must agree on replacements and their sender charge.
+    fn park_decision(&self, id: u64, by: &str, entry: &mut ParkedApproval) -> ParkDecision {
+        let Some(head) = self.chain.head.as_ref() else { return ParkDecision::Reject };
+        let Some(identity) = head.identities.iter().find(|i| i.member == by) else { return ParkDecision::Reject };
         let height = entry.height;
         if height > head.height + 2 && !entry.reported_head.is_some_and(|top| height <= top.saturating_add(1)) {
-            return false;
+            return ParkDecision::Reject;
         }
         if entry.reported_head.is_none() && !prev_bound(head.block_v2_from, height) {
             if let Some(change) = self.proposal_change(id) {
                 let bytes = approval_bytes(&self.republic_id(), height, &change);
                 if !molt_storage::identity_verify(&identity.identity_pk, &bytes, &entry.sig) {
-                    return false;
+                    return ParkDecision::Reject;
                 }
                 entry.verified = true;
             }
@@ -2041,21 +2089,19 @@ impl State {
                 old.rank(by) > entry.rank(by) || (old.rank(by) == entry.rank(by) && entry.via != by)
             };
             if keep {
-                return true;
+                return ParkDecision::Keep;
             }
         }
         // Taking over a relayed copy also takes over its charge.
         if !held.is_some_and(|p| p.via == entry.via)
             && near.values().chain(far.values()).filter(|p| p.via == entry.via).count() >= PARKED_PER_SENDER_MAX
         {
-            return false;
+            return ParkDecision::Full;
         }
         if held.is_none() && near.len() + far.len() >= PARKED_APPROVALS_MAX {
-            return false;
+            return ParkDecision::Full;
         }
-        let park = if future { &mut self.chain.future_approvals } else { &mut self.chain.parked_approvals };
-        park.insert(key, entry);
-        true
+        ParkDecision::Insert
     }
 
     /// This seat is the one behind: a peer showed a higher head, or a
@@ -2088,6 +2134,9 @@ impl State {
         let mut due = Vec::new();
         let behind = self.chain_behind();
         for ((id, by), p) in std::mem::take(&mut self.chain.future_approvals) {
+            if !self.accepts_signature(id, &by) {
+                continue;
+            }
             // Reopening forgets peer heights. Intermediate blocks do not end that wait.
             let catching_up = p.restored && p.height > target + 1
                 && self.presence_now().saturating_sub(p.since) <= crate::proposals::PARKED_DECLINE_MAX_SECS;
@@ -2098,21 +2147,24 @@ impl State {
                     self.chain.future_approvals.insert((id, by), p);
                 }
             } else if p.height == target {
-                due.push((id, by, p.height, p.sig));
+                due.push((id, by, p));
             } else if p.height == target + 1 {
                 self.park_approval(id, &by, ParkedApproval { reported_head: None, ..p });
             }
         }
         let parked = std::mem::take(&mut self.chain.parked_approvals);
         for ((id, by), p) in parked {
+            if !self.accepts_signature(id, &by) {
+                continue;
+            }
             if p.height == target {
-                due.push((id, by, p.height, p.sig));
+                due.push((id, by, p));
             } else if p.height == target + 1 {
                 self.chain.parked_approvals.insert((id, by), p);
             }
         }
-        for (id, by, height, sig) in due {
-            self.receive_approval(id, &by, height, &sig);
+        for (id, by, p) in due {
+            self.receive_approval_via(&p.via, id, &by, p.height, &p.sig);
         }
     }
 
@@ -2448,13 +2500,41 @@ impl State {
 
     /// Inbound: a peer's signed approval (gossip). Collect + try to seal.
     /// `true` when it was dropped for a height beyond the next block.
+    #[cfg(test)]
     pub(crate) fn receive_approval(&mut self, id: u64, by: &str, height: u64, sig: &str) -> bool {
         self.receive_approval_via(by, id, by, height, sig)
     }
 
-    /// [`Self::receive_approval`] as relayed by the wire sender `via`.
+    fn waiting_entry(&self, via: &str, height: u64, sig: &str) -> ParkedApproval {
+        let ahead = self.chain.head.as_ref().is_some_and(|h| height > h.height + 2);
+        let reported_head = if ahead && self.chain_behind() {
+            self.chain.peer_heights.values().copied().max()
+        } else {
+            None
+        };
+        ParkedApproval {
+            height, sig: sig.to_string(), via: via.to_string(), verified: false,
+            since: self.presence_now(), reported_head, restored: false,
+        }
+    }
+
+    pub(crate) fn signature_would_shed(&self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
+        if self.chain.parked_approvals.len() + self.chain.future_approvals.len() < PARKED_PER_SENDER_MAX
+            || !self.chain.head.as_ref().is_some_and(|h| height > h.height + 1)
+            || self.retired.contains(&id) || !self.plausible_wire_id(id)
+            || sig.len() != 128 || !sig.bytes().all(|b| b.is_ascii_hexdigit())
+            || (via != by && !self.accepts_signature(id, by))
+            || self.proposals.get(&id).is_some_and(|p| p.state != ProposalState::Proposed)
+        {
+            return false;
+        }
+        let mut entry = self.waiting_entry(via, height, sig);
+        matches!(self.park_decision(id, by, &mut entry), ParkDecision::Full)
+    }
+
+    /// Collect or park a vote from the wire sender `via`. A refusal returns true.
     pub(crate) fn receive_approval_via(&mut self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
-        if sig.is_empty() || self.retired.contains(&id) {
+        if sig.is_empty() || !self.accepts_signature(id, by) {
             return false;
         }
         // L3: an approval may OUTRUN its card (collected, displayed once it
@@ -2475,16 +2555,7 @@ impl State {
             if sig.len() != 128 || !sig.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return true;
             }
-            let ahead = target.is_some_and(|t| height > t + 1);
-            let reported_head = if ahead && self.chain_behind() {
-                self.chain.peer_heights.values().copied().max()
-            } else {
-                None
-            };
-            let entry = ParkedApproval {
-                height, sig: sig.to_string(), via: via.to_string(), verified: false,
-                since: self.presence_now(), reported_head, restored: false,
-            };
+            let entry = self.waiting_entry(via, height, sig);
             if self.park_approval(id, by, entry) {
                 return false;
             }
@@ -2496,6 +2567,9 @@ impl State {
             return true;
         }
         let verified = self.approval_verifies(id, height, by, sig);
+        if !verified && !self.accepts_unverified(id, height, by, via) {
+            return false;
+        }
         self.collect_sig(id, height, by, sig, verified);
         if verified {
             if let Some(p) = self.chain.pending_sigs.get_mut(&id) {

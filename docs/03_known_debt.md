@@ -503,3 +503,13 @@ A re-key applies what was held back of the seat's old device before its
 window is reset. Over the backlog bound (`BACKLOG_MAX`) that landing is
 refused, and nobody offers those messages again: the old device is gone.
 Fix direction: let these pass the bound; the hold is bounded itself.
+
+## Two payloads compete for one waiting decline (2026-12-28)
+
+Before a card arrives, one seat approves payload A, declines A and then
+declines B under the same id. The second decline replaces the first in
+`pending_declines`. When A arrives the hash check drops B and the old
+approval of A stands. The same happens on replay. Keep the latest decline
+per payload hash until registration. Bound the number of hashes before
+acceptance, count them on restore too and preserve the order of the
+matching declines. The current limit counts a member's card ids only.

@@ -1783,7 +1783,7 @@ impl State {
         };
         // (stamp, wire seq): the seq orders two stances of one second; an
         // equal pair is the same frame again
-        if p.stances.get(by).is_some_and(|mark| (ts, seq) <= *mark) {
+        if p.state != ProposalState::Proposed || p.stances.get(by).is_some_and(|mark| (ts, seq) <= *mark) {
             return false;
         }
         p.stances.insert(by.to_string(), (ts, seq));
@@ -1913,7 +1913,7 @@ impl State {
             if self.proposals.contains_key(&s.id) {
                 continue;
             }
-            let since = if s.since == 0 { self.presence_now() } else { s.since };
+            let since = if s.since == 0 { self.presence_now() } else { s.since.min(self.presence_now()) };
             match s.declined {
                 Some(hash) => {
                     self.register_decline_at(s.id, &s.member, s.ts, s.seq, &hash, since);

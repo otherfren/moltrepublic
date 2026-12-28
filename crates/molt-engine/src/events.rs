@@ -248,7 +248,7 @@ impl State {
     pub(crate) fn apply_local(&mut self, env: &EventEnvelope, local: Option<&molt_storage::LocalVote>) {
         use molt_storage::LocalVote;
         let received = match local {
-            Some(LocalVote::ParkedAt(since) | LocalVote::Waiting { since, .. }) => Some(*since),
+            Some(LocalVote::ParkedAt(since) | LocalVote::Waiting { since, .. }) => Some((*since).min(self.presence_now())),
             _ => None,
         };
         match &env.body {
@@ -1052,7 +1052,7 @@ impl State {
         }
         self.restore_parked_stances(dump.parked_stances);
         for saved in dump.waiting_votes {
-            self.replay_waiting_vote(saved);
+            self.replay_waiting_vote(saved, 0);
         }
         for (id, seat, consent) in &dump.restore_cards {
             self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));

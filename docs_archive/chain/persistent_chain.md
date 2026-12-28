@@ -148,19 +148,20 @@ From the activation height H the two layouts change together:
   predecessor; a signature that names another predecessor does not count.
   `relink_onto_variant` stays for history below H and never rewrites a
   block at or above it (a re-base takes its place).
-- An approval for head+2 is parked unverified (its predecessor is not
-  held yet), so a junk copy under a seat's name is not displaced by rank
-  before the head moves: it only delays that seat's voice by one height.
-- An approval further ahead is dropped with a WARN on a level seat. A seat
-  behind (an open catch-up above its head or a peer ahead, e.g. a
-  restored device right after its Welcome) keeps it instead
-  (`future_approvals`, the park's caps, one per card and signer: the
-  signer's own frame over a relayed copy, then the higher height; never
-  above the highest head a peer showed + 1, beyond that dropped at
-  debug) and counts it only once level, at its height; what the chain
-  never reached goes then. Before v0.1.6 it was dropped and lost on that
-  seat until the voter re-signed (field run: twice at WARN on a restored
-  device).
+- A signature for head+2 waits for its predecessor. Where the signature
+  covers the predecessor it can only be verified once that block arrives.
+  A signature further ahead waits only during catch-up, up to the highest
+  reported head plus one. The signer's own copy takes priority over a relay.
+  Both queues together hold 256 signatures, at most 64 per wire sender.
+  A frame that needs a full slot stays unacknowledged for a retry.
+- A restart rechecks waiting votes after chain adoption. Votes now due
+  leave room for later signatures and the first delivery tick can try
+  to seal. Restored catch-up votes beyond head+2 can wait seven days
+  for missing peer reports. There is no general age limit on either queue.
+- Stances on missing cards have a separate allowance of 64 card ids per
+  voter and 1024 ids overall. Under pressure an entry older than seven
+  days by local receipt gives up its place. Relayed current-height
+  signatures in `pending_sigs` carry no stance or per-sender charge.
 - Which signers a block records is first arrival ("the first stays"):
   `applied_sigs`, `approved_by_me`, `last_signed`/`stale_signers` and the
   recover progress are per-seat display values, never consensus.

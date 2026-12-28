@@ -1840,7 +1840,7 @@ impl State {
                     via: env.by.clone(),
                     since: *since,
                     reported_head: *reported_head,
-                });
+                }, tip + 1);
             }
         }
     }
