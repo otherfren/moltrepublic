@@ -455,9 +455,10 @@ even when the reader is not asking.
   block waits afresh. A grant not applied on this branch never answers.
 - **Persisted** in `transport.state` as `vault_answered` (the answered
   grant ids) and `vault_applied` (the marks), written as ordered ops
-  (`VaultAnswerOp`) through the writer's own message
-  `SaveVaultAnswers`; `waited` reaches the disk every 300 s. A restart
-  neither answers twice nor restarts the wait. A snapshot without
+  (`VaultAnswerOp`). The writer saves `waited` every 300 s.
+  The holder queues an answer at least once before marking the grant
+  answered, and a repeat after a crash is harmless because the reader
+  counts each holder only once per grant. A snapshot without
   `vault_answered` counts every applied grant as answered, once. At a cut
   both are pruned to grants still applied (answered ids also to those
   audited as displaced).

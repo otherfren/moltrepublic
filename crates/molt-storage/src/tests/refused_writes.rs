@@ -367,3 +367,28 @@ fn second_matching_images_still_owe_their_own_directory_sync() {
     ws.set_avatar("a", image).expect("stable avatar");
     assert!(FAIL_SYNC.with(|f| f.replace(false)), "no extra sync");
 }
+
+#[test]
+fn late_writer_does_not_recreate_a_dropped_temp_directory() {
+    let (h, seam, _, tmp) = fresh_writer();
+    let root = tmp.path().to_owned();
+    seam.stall.store(true, Ordering::SeqCst);
+    h.set_prefs(WorkspacePrefs::default());
+    h.save_wallet_announced("address".into());
+    drop(tmp);
+    seam.stall.store(false, Ordering::SeqCst);
+    h.close(None);
+    assert!(!root.exists(), "writer recreated {root:?}");
+}
+
+#[test]
+fn late_extension_writes_do_not_recreate_a_dropped_temp_directory() {
+    let (h, _, dir, tmp) = fresh_writer();
+    h.close(None);
+    let (ws, _) = open_workspace(&dir).expect("open");
+    let root = tmp.path().to_owned();
+    drop(tmp);
+    let result = ws.write_ext_keys(molt_core::ext_store::Book::Diplomacy, b"keys");
+    assert!(!root.exists(), "extension recreated {root:?}");
+    assert!(result.is_err());
+}

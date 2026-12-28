@@ -333,11 +333,11 @@ all n valid attestations proposes the terminal change — founding position
   `docs_archive/chain/persistent_chain.md` §7.5). Until the purse's block
   is final here, `WalletView.address` is empty and
   `WalletView.address_pending` is set; the GUI's purse stage and Receive
-  pane read `Address pending - waits for all members`. `WalletCreated`
-  goes out once the block is final, once per address: the announced
-  address is persisted as `TransportState.wallet_announced` through the
-  writer's own message `SaveWalletAnnounced`, and an address this seat
-  announced stays shown after a restart or a re-seal at another height.
+  pane read `Address pending - waits for all members`.
+  `WalletCreated` follows an at-least-once policy because a repeat
+  after a crash only reports the same address and is harmless.
+  The address saved in `TransportState.wallet_announced` stays shown
+  after a restart or re-seal.
   A displaced purse never announces. `release_effects` announces a
   waiting purse at once.
 - **Accepted residual:** the gate covers the purse view and

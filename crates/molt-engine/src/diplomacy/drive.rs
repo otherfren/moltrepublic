@@ -61,6 +61,9 @@ pub(crate) struct DaoRt {
     heard_at: u64,
     /// Since when one is connected, read through or not.
     up_since: Option<u64>,
+    interruptions: u64,
+    // Each group runtime has its own wakeup, even when it keeps the same MLS group.
+    listener: std::sync::Weak<tokio::sync::watch::Sender<u64>>,
     /// Seconds spent reading stored messages, not in `heard` yet.
     reading: u64,
     /// This reading took [`READ_SECS`]: it counts like any other time.
@@ -700,8 +703,15 @@ impl State {
     /// Count the time on a relay. Stored messages still coming in do not
     /// count, but a relay that never ends them holds nothing up for good.
     fn dao_listen(&mut self, now: u64) {
-        let (hears, reads) = (self.dao_hears(), self.dao_reads_stored());
+        let (hears, cuts) = self.dao_reception();
+        let reads = self.dao_reads_stored();
         let d = &mut self.dao;
+        let listener = self.group_net.as_ref().map(|g| std::sync::Arc::downgrade(&g._wakeup)).unwrap_or_default();
+        if !listener.ptr_eq(&d.listener) || d.interruptions != cuts {
+            d.listener = listener;
+            d.interruptions = cuts;
+            (d.up_since, d.heard.since, d.endless) = (None, None, false);
+        }
         d.endless &= hears && reads;
         if !hears {
             (d.up_since, d.heard.since) = (None, None);
@@ -1057,14 +1067,18 @@ impl State {
     }
 
     pub(super) fn dao_hears(&self) -> bool {
+        self.dao_reception().0
+    }
+
+    fn dao_reception(&self) -> (bool, u64) {
         #[cfg(test)]
         if self.dao.sent.is_some() {
-            return !self.dao.deaf;
+            return (!self.dao.deaf, 0);
         }
-        self.group_net.as_ref().is_some_and(|g| {
-            let h = g.health.borrow();
-            h.subscribed && h.deaf.is_none()
-        })
+        let Some(g) = &self.group_net else { return (false, 0) };
+        let h = g.health.borrow();
+        let (up, cuts) = g.handle.reception();
+        (h.subscribed && h.deaf.is_none() && (up || cuts == 0), cuts)
     }
 
     /// Stored messages are still coming in: what the peers told is not read.

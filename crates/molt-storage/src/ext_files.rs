@@ -27,7 +27,7 @@ use molt_core::{put_bytes, put_count};
 use zeroize::Zeroizing;
 
 use crate::{
-    create_private_dir, decrypt_state_file, encode_frame, hkdf32, is_secret_id, read_capped, remove_state_file,
+    create_children, decrypt_state_file, encode_frame, hkdf32, is_secret_id, read_capped, remove_state_file,
     writable_state_frame, write_atomic, writer_gone, OpenedWorkspace, StorageError, StorageHandle, WriterMsg,
     FRAME_HEADER_LEN, NONCE_LEN,
 };
@@ -167,7 +167,8 @@ impl OpenedWorkspace {
         let frame = encode_frame(&file_key(&self.key, rel), &self.id, segment, 0, plain)?;
         writable_state_frame(what, &frame, cap)?;
         if let Some(dir) = Path::new(rel).parent() {
-            create_private_dir(&self.dir.join(dir))?;
+            create_children(&self.dir, dir)?;
+            crate::restrict_dir(&self.dir.join(dir))?;
         }
         write_atomic(&self.dir, rel, &frame, true)
     }

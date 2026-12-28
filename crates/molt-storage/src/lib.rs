@@ -1104,7 +1104,6 @@ pub fn workspace_dirname(name: &str, id: &str) -> String {
     format!("{}.{}", slugify(name), &id[..id.len().min(6)])
 }
 
-/// Write a file atomically through the workspace's same-fs `tmp/` dir.
 /// Create `dir` (and its parents) and make it owner-only: the plaintext
 /// files inside follow the umask.
 pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -1128,9 +1127,27 @@ thread_local! {
     pub(crate) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+// A late save can still run after its owner removed the workspace.
+fn create_child(dir: &Path) -> std::io::Result<()> {
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        result => result,
+    }
+}
+
+fn create_children(root: &Path, relative: &Path) -> std::io::Result<()> {
+    let mut dir = root.to_owned();
+    for part in relative {
+        dir.push(part);
+        create_child(&dir)?;
+    }
+    Ok(())
+}
+
+/// Write atomically through the workspace's same-fs tmp directory.
 fn write_atomic(ws_dir: &Path, rel: &str, bytes: &[u8], mode_600: bool) -> Result<(), StorageError> {
     let tmp_dir = ws_dir.join("tmp");
-    fs::create_dir_all(&tmp_dir)?;
+    create_child(&tmp_dir)?;
     let tmp = tmp_dir.join(rel.replace('/', "_"));
     {
         // a FRESH file every time: a leftover (or planted) tmp file would
@@ -1149,8 +1166,8 @@ fn write_atomic(ws_dir: &Path, rel: &str, bytes: &[u8], mode_600: bool) -> Resul
         f.sync_all()?;
     }
     let target = ws_dir.join(rel);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+    if let Some(parent) = Path::new(rel).parent() {
+        create_children(ws_dir, parent)?;
     }
     fs::rename(&tmp, &target)?;
     // make the rename itself durable: without the parent-dir fsync a power
@@ -2547,7 +2564,6 @@ impl OpenedWorkspace {
         let rel = vault_payload_rel(secret_id)?;
         let key = vault_payload_key(&self.key, secret_id);
         let out = encode_stride_frames(&key, &self.id, VAULT_PAYLOAD_SEGMENT, bytes)?;
-        fs::create_dir_all(self.dir.join(VAULT_DIR))?;
         write_atomic(&self.dir, &rel, &out, true)
     }
 

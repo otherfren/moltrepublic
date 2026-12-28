@@ -411,6 +411,28 @@ pub(crate) fn reopen(dir: &std::path::Path) -> molt_storage::OpenedWorkspace {
     }
 }
 
+// A writer can still be draining when its fixture drops. Detach this
+// test's directories before TempDir retries any interrupted removals.
+struct ChainRoot(tempfile::TempDir);
+
+impl Drop for ChainRoot {
+    fn drop(&mut self) {
+        let root = self.0.path();
+        let _ = std::fs::rename(root.join("live"), root.join("closed"));
+    }
+}
+
+fn chain_tempdir() -> tempfile::TempDir {
+    thread_local! {
+        static ROOT: ChainRoot = {
+            let root = tempfile::tempdir().expect("test root");
+            std::fs::create_dir(root.path().join("live")).expect("chain directory");
+            ChainRoot(root)
+        };
+    }
+    ROOT.with(|root| tempfile::tempdir_in(root.0.path().join("live")).expect("signer directory"))
+}
+
 /// A chain-governed signer whose events land in a REAL workspace log —
 /// the fixture a restart test needs: a reopen sees what the log and its
 /// snapshot carried, never what RAM still held.
@@ -419,7 +441,7 @@ pub(crate) fn stored_chain_signer(
     member: &str,
     roster: &[&str],
 ) -> (State, tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().expect("tmp");
+    let tmp = chain_tempdir();
     let seed = molt_storage::seed_entropy(&molt_storage::generate_seed_phrase().expect("phrase"))
         .expect("entropy");
     let genesis = molt_core::EventEnvelope {
@@ -491,4 +513,19 @@ pub(crate) fn reopen_chain_signer(
     back.reverify_all_pending();
     back.identity_sk = Some(b.key(member).clone());
     back
+}
+
+#[test]
+fn chain_fixture_cleans_up_after_an_interrupted_directory_removal() {
+    let path = std::thread::spawn(|| {
+        let b = crate::chain::test_support::Builder::new(&["a", "b"], 2);
+        let (mut st, tmp, dir) = stored_chain_signer(&b, "a", &["a", "b"]);
+        // Model a late save winning the race against the last rmdir.
+        let writer = st.active.take().expect("active").handle;
+        writer.set_prefs(molt_core::WorkspacePrefs::default());
+        writer.close(None);
+        assert!(dir.join("prefs.toml").is_file());
+        tmp.keep()
+    }).join().expect("fixture thread");
+    assert!(!path.exists(), "left {path:?}");
 }

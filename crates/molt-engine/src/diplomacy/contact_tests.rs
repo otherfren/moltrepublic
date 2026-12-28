@@ -1135,7 +1135,9 @@ async fn two_daos_showing(root: &std::path::Path, ada: &[&'static str; 3], ben: 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_daos_connect_over_a_relay() {
     let tmp = tempfile::tempdir().expect("tmp");
-    two_daos(tmp.path(), &ADA, &BEN).await;
+    let (a, b) = two_daos(tmp.path(), &ADA, &BEN).await;
+    super::drive_tests::close_seats(&a).await;
+    super::drive_tests::close_seats(&b).await;
 }
 
 fn whole(st: &mut State) -> usize {
@@ -1271,6 +1273,8 @@ async fn files_and_a_logo_reach_every_seat_of_the_partner() {
     b[i].execute(Command::OpenWorkspace { id }).await.expect("open");
     on(BEN[i], |st| st.chain.diplomacy_ready_override = Some(true)).await;
     common::eventually("all of it after a restart", 60, || on(BEN[i], move |st| whole(st) > sent && logo_here(st))).await;
+    super::drive_tests::close_seats(&a).await;
+    super::drive_tests::close_seats(&b).await;
 }
 
 /// A member's file, from the disk of one DAO to the disk of the other, with
@@ -1348,4 +1352,6 @@ async fn a_member_adds_a_file_and_the_partner_saves_it() {
         let Reply::UploadBytes { bytes: seen } = window.execute(look).await.expect("read") else { panic!("no bytes") };
         assert!(seen.len() == 60_000 && sha256_hex(&seen) == file.sha256, "{name}");
     }
+    super::drive_tests::close_seats(&a).await;
+    super::drive_tests::close_seats(&b).await;
 }
