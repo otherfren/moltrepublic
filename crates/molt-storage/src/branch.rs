@@ -44,7 +44,10 @@ impl OpenedWorkspace {
         let data = match read_capped(&self.dir.join(BRANCH_FILE), READ_CAP_STATE, BRANCH_FILE) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(StorageError::Corrupt(format!("reading {BRANCH_FILE}: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(StorageError::Corrupt(format!("reading {BRANCH_FILE}: {e}")))
+            }
+            Err(e) => return Err(e.into()),
         };
         decrypt_state_file(&branch_key(&self.key, &self.id), &self.id, BRANCH_SEGMENT, &data).map(Some)
     }

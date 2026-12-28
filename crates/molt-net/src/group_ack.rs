@@ -108,6 +108,13 @@ impl GroupAck {
         }
     }
 
+    /// Whether `next` claims what this sheet claims; the stamp alone differs
+    /// on every one.
+    #[must_use]
+    pub fn says_the_same(&self, next: &GroupAck) -> bool {
+        self.by == next.by && self.claims == next.claims && self.chain_seq == next.chain_seq
+    }
+
     /// TAG ‖ JSON — the ONLY producer of these bytes.
     #[must_use]
     pub fn to_frame(&self) -> Vec<u8> {
