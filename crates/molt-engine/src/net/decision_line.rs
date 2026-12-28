@@ -129,7 +129,7 @@ impl State {
                 continue;
             };
             match self.decision_line_verdict(&h.msg, proposal, declined) {
-                Verdict::Genuine => self.land_wire_chat(h.from, h.msg),
+                Verdict::Genuine => self.post_chat_message(h.from, h.msg),
                 Verdict::Forged => {
                     tracing::warn!(from = %h.from, id = %h.msg.id, proposal, "dropping a forged decision line");
                 }

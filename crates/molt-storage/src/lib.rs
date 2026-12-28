@@ -1535,6 +1535,26 @@ impl OpenedWorkspace {
         &self.dir
     }
 
+    /// Undo a final commit whose epoch never reached disk, before starting the writer.
+    pub fn discard_tail_commit(&mut self, seq: u64) -> Result<(), StorageError> {
+        let path = self.dir.join("log").join(segment_name(self.seg_no));
+        let data = read_capped(&path, READ_CAP_SEGMENT, "log segment")?;
+        let (mut frames, torn) = split_frames(&data);
+        let invalid = || StorageError::Corrupt("expected a final MLS commit".into());
+        let last = frames.pop().ok_or_else(invalid)?;
+        if self.dirty || torn.is_some() || seq.checked_add(1) != Some(self.next_seq) {
+            return Err(invalid());
+        }
+        let bytes = self.decrypt_log_frame(self.seg_no, seq, last.nonce, last.ciphertext)?;
+        let env: EventEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if env.seq != seq || !matches!(env.body, molt_core::WorkspaceEvent::MlsCommit { .. }) {
+            return Err(invalid());
+        }
+        self.synced_len = u64::try_from(frames.last().map_or(0, |f| f.end)).map_err(|_| invalid())?;
+        self.synced_next = seq;
+        self.cut_unsynced()
+    }
+
     /// Append one envelope to the active segment (rotating first when the
     /// segment is full). The write is buffered by the OS; call [`Self::sync`]
     /// (or let the writer task group-commit) to make it durable.

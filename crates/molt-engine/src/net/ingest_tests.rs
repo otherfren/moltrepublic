@@ -37,6 +37,7 @@ fn a_wire_reaction_on_a_tombstone_records_no_event() {
         "peer-2".to_string(),
         "🔥".to_string(),
         Some(molt_core::ReactOp::Add),
+        3,
     );
     assert_eq!(st.next_seq, seq_before, "no event was recorded");
     assert!(st.chat[0].reactions.is_empty(), "no reaction on the tombstone");
@@ -331,6 +332,7 @@ fn a_file_served_counts_only_from_the_sharer() {
 
 fn react(by: &str) -> PendingRef {
     PendingRef::React {
+        seq: 1,
         by: by.to_string(),
         emoji: "🎉".to_string(),
         op: Some(molt_core::ReactOp::Add),
@@ -367,10 +369,10 @@ fn park_eviction_is_fifo_and_a_drain_frees_the_slot() {
     // several refs under one target keep their arrival order
     let mut q = ParkedRefs::new();
     q.park(id(7), react("ada"));
-    q.park(id(7), PendingRef::Delete { by: "ben".to_string() });
+    q.park(id(7), PendingRef::Delete { by: "ben".to_string(), seq: 2 });
     assert_eq!(
         q.drain(&id(7)),
-        vec![react("ada"), PendingRef::Delete { by: "ben".to_string() }]
+        vec![react("ada"), PendingRef::Delete { by: "ben".to_string(), seq: 2 }]
     );
 }
 

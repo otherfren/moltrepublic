@@ -22,6 +22,18 @@ their turn under the [delivery rules](../transport/delivery_guarantee.md#32-appl
 Reactions, deletions, removals and receipt batches keep their ordinary
 wait and FIFO parking rules.
 
+After v0.2.5 a receipt batch is accepted as soon as it passes the
+ordinary delivery gates. Unknown targets park on a best-effort basis.
+Reactions, deletions and file removals wait for a missing target for
+up to 60 seconds from local arrival, including time in the delivery
+hold. The cache still applies the operation if its target lands after
+the timeout. A locally posted decision line drains the same cache as
+a peer's copy.
+Repeated receipts, tombstones and file removals are idempotent. Local
+copies of peer reactions keep the sender sequence so a retry cannot
+toggle twice or replace a newer choice. A re-key starts a new sequence
+space. See [delivery §33](../transport/delivery_guarantee.md#33-restart-and-redelivery-after-v025).
+
 The log stays in arrival order. Only `applied_values` sorts the selected
 channel or whole chat by timestamp, keeping arrival order for ties.
 Undated lines inherit the previous stamp (initially zero) before unread

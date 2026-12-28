@@ -118,16 +118,16 @@ impl State {
     pub(super) fn retry_early(&mut self, from: &MemberId) {
         let mut after = 0;
         while let Some(h) = self.delivery.inbound.get(from) {
-            let Some((seq, plan)) = h.held.range(after + 1..).find_map(|(&seq, (env, _))| {
-                self.early_plan(h, env).map(|plan| (seq, plan))
+            let Some((seq, plan)) = h.held.range(after + 1..).find_map(|(&seq, frame)| {
+                self.early_plan(h, &frame.env).map(|plan| (seq, plan))
             }) else { break };
             if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
                 break;
             }
             let Some(h) = self.delivery.inbound.get_mut(from) else { break };
-            let Some((env, bytes)) = h.held.remove(&seq) else { break };
-            h.bytes -= bytes;
-            let _ = self.deliver_with_range(from.clone(), env, Some(plan));
+            let Some(frame) = h.held.remove(&seq) else { break };
+            h.bytes -= frame.size;
+            let _ = self.deliver_with_range(from.clone(), frame.env, Some(plan), frame.arrived_at);
             after = seq;
         }
     }
