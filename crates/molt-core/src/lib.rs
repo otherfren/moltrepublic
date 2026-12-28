@@ -4209,8 +4209,10 @@ pub struct EngineStateDump {
     /// arrived yet: the card must arrive withdrawn after a restart too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_withdrawals: Vec<(u64, MemberId, u64)>,
-    /// The newest stance per member on cards that have not arrived yet: an
-    /// older one must not replace it when they do, a restart included.
+    /// Signatures waiting for their height, without a cached verdict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_votes: Vec<WaitingVote>,
+    /// Approvals and declines that must wait for the payload to settle their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_stances: Vec<ParkedStance>,
     /// `(card, change)` of each `Restored` block that sealed here above
@@ -4344,6 +4346,21 @@ pub struct ParkedStance {
     /// A decline with the payload hash it named; absent = an approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<String>,
+}
+
+/// A local wait for head+2 or for catch-up to a reported head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingVote {
+    /// The signature as received.
+    #[serde(flatten)]
+    pub vote: DumpedVote,
+    /// The sender charged for this slot, possibly a relayer.
+    pub via: MemberId,
+    /// Local time of admission.
+    pub since: u64,
+    /// For catch-up only, the height that justified holding this vote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_head: Option<u64>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot

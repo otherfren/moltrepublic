@@ -166,7 +166,8 @@ impl State {
             (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, windows, w),
             (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls, windows),
             (None, welcomes) => {
-                if !active.handle.append(env) {
+                let local = self.local_vote(&env);
+                if !active.handle.append_local(env, local) {
                     self.session.notice = "storage-lagging".to_string();
                 }
                 // no ratchet to pair with: the owed Welcome still lands
@@ -241,6 +242,15 @@ impl State {
     /// an envelope that no longer matches (e.g. an out-of-range index from
     /// a corrupted log) is ignored rather than panicking.
     pub(crate) fn apply(&mut self, env: &EventEnvelope) {
+        self.apply_local(env, None);
+    }
+
+    pub(crate) fn apply_local(&mut self, env: &EventEnvelope, local: Option<&molt_storage::LocalVote>) {
+        use molt_storage::LocalVote;
+        let received = match local {
+            Some(LocalVote::ParkedAt(since) | LocalVote::Waiting { since, .. }) => Some(*since),
+            _ => None,
+        };
         match &env.body {
             WorkspaceEvent::Founded {
                 name,
@@ -424,14 +434,16 @@ impl State {
                     self.attribute_card(id.0, &env.by);
                 }
                 self.next_id = self.next_id.max(id.0.saturating_add(1));
-                // the live order: a withdrawn card takes no declines
+                // The adopted wiki tree is not available during tail replay.
+                if *surface == Surface::Memory {
+                    if matches!(local, Some(LocalVote::WikiConflict)) {
+                        self.supersede_as_conflict(id.0);
+                    } else {
+                        self.supersede_stale_wiki(None);
+                    }
+                }
                 let _ = self.register_parked_withdrawal(id.0);
                 let _ = self.register_parked_declines(id.0);
-                if *surface == Surface::Memory {
-                    // registration-time supersede check (replay twin of
-                    // receive_proposed — shared_memory_real.md §4)
-                    self.supersede_stale_wiki(None);
-                }
             }
             WorkspaceEvent::Approved { id, by, height, sig } => {
                 // the OWN decision register is ephemeral: an own Approved in
@@ -474,7 +486,8 @@ impl State {
                 }
                 // the live arm's stance mark, rebuilt from the kept stamp and seq
                 if env.by == *by {
-                    let _ = self.newer_approval(id.0, by, env.ts, env.prev_seq);
+                    let since = received.unwrap_or_else(|| self.presence_now());
+                    self.newer_approval_at(id.0, by, env.ts, env.prev_seq, since);
                 }
                 // D2 replay twin of the live clears: the newest stance wins
                 // — an own log that recorded decline-then-approve must
@@ -521,7 +534,8 @@ impl State {
                     Some((ts, seq)) if env.prev_seq == 0 && ts == env.ts => seq.saturating_add(1),
                     _ => env.prev_seq,
                 };
-                let _ = self.register_decline(id.0, by, env.ts, wire_seq, hash);
+                let since = received.unwrap_or_else(|| self.presence_now());
+                self.register_decline_at(id.0, by, env.ts, wire_seq, hash, since);
             }
             WorkspaceEvent::Applied { id } => {
                 if let Some(p) = self.proposals.get_mut(&id.0) {
@@ -833,6 +847,7 @@ impl State {
                 v.sort();
                 v
             },
+            waiting_votes: self.waiting_votes(),
             parked_stances: self.parked_stances(),
             sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
             rekeyed_anchors: books.5.iter().cloned().collect(),
@@ -1036,6 +1051,9 @@ impl State {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
         self.restore_parked_stances(dump.parked_stances);
+        for saved in dump.waiting_votes {
+            self.replay_waiting_vote(saved);
+        }
         for (id, seat, consent) in &dump.restore_cards {
             self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));
         }
@@ -1327,6 +1345,7 @@ impl State {
         self.chain.repush_check_at = 0;
         self.chain.ready_at.clear();
         self.chain.turn_wait = None;
+        self.chain.waiting_from_disk.clear();
         self.chain.parked_approvals.clear();
         self.chain.future_approvals.clear();
         self.recovery.pending.clear();

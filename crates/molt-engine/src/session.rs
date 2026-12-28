@@ -1790,22 +1790,23 @@ impl State {
         Ok(Reply::Ack)
     }
 
-    /// Load a workspace from disk into the actor: LOCK, snapshot + tail
-    /// through the event applier, then hand the append side to a writer
-    /// task. Every validation runs *before* the previously open workspace
-    /// is torn down — any failure leaves it untouched (the freshly taken
-    /// LOCK releases when `opened` drops on the error paths).
-    /// The replay half of a reopen, ONE function for the product and the
-    /// restart tests: the snapshot, the mint counter past the chain (the
-    /// replay's id gate would refuse a chain-consumed id the snapshot never
-    /// saw - review E1 residual), then the tail - whose Proposed cards are
-    /// walked only once the chain below them is adopted (a chain republic's
-    /// legacy fold is an empty tree).
+    #[cfg(test)]
     pub(crate) fn replay_loaded(
         &mut self,
         snapshot: Option<molt_core::WorkspaceSnapshot>,
         tail: &[molt_core::EventEnvelope],
         chain: &[molt_core::ChainBlock],
+    ) {
+        self.replay_local(snapshot, tail, chain, &std::collections::BTreeMap::new());
+    }
+
+    /// Replay before adoption. The chain fixes the id floor and rules out stale waits.
+    pub(crate) fn replay_local(
+        &mut self,
+        snapshot: Option<molt_core::WorkspaceSnapshot>,
+        tail: &[molt_core::EventEnvelope],
+        chain: &[molt_core::ChainBlock],
+        local: &std::collections::BTreeMap<u64, molt_storage::LocalVote>,
     ) {
         self.chain.replay_held_at.clear();
         if let Some(snap) = snapshot {
@@ -1826,11 +1827,26 @@ impl State {
             self.next_id = self.next_id.max(top.saturating_add(1));
         }
         self.chain.adoption_pending = !chain.is_empty();
+        let tip = chain.last().map_or(0, |b| b.height);
+        self.chain.waiting_from_disk.retain(|s| s.vote.height > tip);
         for env in tail {
-            self.apply(env);
+            let context = local.get(&env.seq);
+            self.apply_local(env, context);
+            let Some(molt_storage::LocalVote::Waiting { sig, since, reported_head }) = context else { continue };
+            let molt_core::WorkspaceEvent::Approved { id, by, height, .. } = &env.body else { continue };
+            if *height > tip {
+                self.replay_waiting_vote(molt_core::WaitingVote {
+                    vote: molt_core::DumpedVote { id: id.0, member: by.clone(), height: *height, sig: sig.clone() },
+                    via: env.by.clone(),
+                    since: *since,
+                    reported_head: *reported_head,
+                });
+            }
         }
     }
 
+    /// Validate the workspace before closing the current one. Dropping
+    /// the opened handle releases its lock on failure.
     pub(crate) fn open_stored_workspace(&mut self, id: &str) -> Result<(molt_core::TransportState, bool), MoltError> {
         let (_, dir) = self.require_workspace_dir(id)?;
         let (mut opened, loaded) =
@@ -1912,7 +1928,7 @@ impl State {
         // point of no return: swap the actor state to the new workspace
         let close_failed = self.close_active_storage();
         self.reset_workspace_state();
-        self.replay_loaded(loaded.snapshot, &loaded.tail, &chain);
+        self.replay_local(loaded.snapshot, &loaded.tail, &chain, &loaded.local_votes);
         self.next_seq = opened.next_seq;
         let prefs = opened.prefs.clone();
         // read the persisted transport state (MLS group + mesh + queue creds)

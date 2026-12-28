@@ -1654,7 +1654,7 @@ pub(crate) struct ChainProjection {
     /// The newest approval per member of a card not known yet, as `(stamp,
     /// wire seq)`: its decline twin is the park above. Moves onto the card
     /// (`ProposalRecord::stances`) when it lands.
-    pub(crate) early_approvals: BTreeMap<u64, BTreeMap<MemberId, (u64, u64)>>,
+    pub(crate) early_approvals: BTreeMap<u64, BTreeMap<MemberId, proposals::EarlyApproval>>,
     /// Parked withdraws whose proposal is not known yet (one slot per id —
     /// a withdraw has exactly one legitimate author), the decline park's
     /// sibling. Drained by `receive_proposed`.
@@ -1726,6 +1726,8 @@ pub(crate) struct ChainProjection {
     pub(crate) ready_at: BTreeMap<u64, (u64, u64)>,
     /// D1: the fallback's wait for the seats ahead, once it asked.
     pub(crate) turn_wait: Option<chain::TurnWait>,
+    /// The snapshot precedes chain adoption. Nothing here counts until rechecked.
+    pub(crate) waiting_from_disk: Vec<molt_core::WaitingVote>,
     /// B6: approvals for head+2 by (proposal, signer), re-judged when the
     /// head moves.
     pub(crate) parked_approvals: BTreeMap<(u64, MemberId), chain::ParkedApproval>,

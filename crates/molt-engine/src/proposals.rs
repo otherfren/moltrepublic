@@ -25,12 +25,10 @@ use crate::consulate::thread::{hold, Hold};
 use crate::wiki_index;
 use crate::State;
 
-/// Parked declines: at most this many proposal ids wait for their proposal
-/// (each id holds at most one voice per member) — a roster member can spam
-/// declines for invented ids, and the park must not grow with them.
+/// Approvals and declines share this many unknown card ids.
 pub(crate) const PARKED_DECLINE_IDS_MAX: usize = 1024;
 
-/// Per-member ceiling on parked decline ids: a single member wedging the
+/// Per-member ceiling on parked stance ids: a single member wedging the
 /// park with invented ids must not evict or block the other members'
 /// honest out-of-order voices (the frames are acked at the accept point,
 /// so a shed voice would be gone for good — review 2026-08-09).
@@ -40,6 +38,12 @@ pub(crate) const PARKED_DECLINES_PER_MEMBER_MAX: usize = 64;
 /// clock and never the voter's stamp. The voter serves its decline of an
 /// open card again.
 pub(crate) const PARKED_DECLINE_MAX_SECS: u64 = 7 * 86_400;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EarlyApproval {
+    mark: (u64, u64),
+    since: u64,
+}
 
 /// A decline whose card is not known yet.
 #[derive(Debug, Clone)]
@@ -1689,22 +1693,8 @@ impl State {
         hex::encode(h.finalize())
     }
 
-    /// The one decline-bookkeeping choke point (log applier, wire ingest,
-    /// park drain): a decline is ONE member's voice, not a veto — deduped
-    /// per member, the proposal turns Rejected only when approval can no
-    /// longer reach the threshold (declines > n − m). A decline for a
-    /// proposal this node does not know yet PARKS (bounded) and registers
-    /// when the proposal arrives: votes must never be lost to arrival
-    /// order — G7 orders per sender, and a decline travels on a different
-    /// sender's chain than its proposal (or replays from the own log
-    /// before a re-served proposal returns). Emit-free: the applier
-    /// replays through here, callers on live paths emit from the outcome.
-    /// D7: would [`Self::register_decline`] SHED this wire voice on a full
-    /// park? Read-only twin of its admission, consulted BEFORE the accept
-    /// point — an accepted-then-shed voice was ACKed, so the at-least-once
-    /// guarantee was already spent and it never comes back. Implausible-id
-    /// garbage stays accept-and-drop (it must not ride resend forever),
-    /// and a card the member already declined never sheds.
+    /// Before acceptance, leave a direct stance owed if its place is full.
+    /// Implausible ids are still accepted and discarded.
     pub(crate) fn decline_would_shed(&self, id: u64, by: &str) -> bool {
         if !self.is_chain_governed() || self.proposals.contains_key(&id) || self.retired.contains(&id) {
             return false;
@@ -1712,40 +1702,70 @@ impl State {
         if id > self.next_id.saturating_add(PARKED_DECLINE_ID_WINDOW) {
             return false; // garbage — accept and drop
         }
-        self.decline_park_full(id, by)
+        !self.gets_no_card(id) && self.stance_park_full(id, by, true)
     }
 
-    fn decline_still_waits(&self, id: u64, d: &ParkedDecline) -> bool {
-        !self.gets_no_card(id) && d.since.saturating_add(PARKED_DECLINE_MAX_SECS) >= self.presence_now()
-    }
-
-    /// Whether `by` finds no place for a decline of `id`: the ids are
-    /// bounded, and each member's cards.
-    fn decline_park_full(&self, id: u64, by: &str) -> bool {
-        let here = self.chain.pending_declines.get(&id);
-        if here.is_some_and(|p| p.iter().any(|d| d.member == by)) {
-            return false;
-        }
-        let ids = self.chain.pending_declines.iter();
-        let live = |id: u64, d: &ParkedDecline| self.decline_still_waits(id, d);
-        here.is_none() && ids.clone().filter(|(id, p)| p.iter().any(|d| live(**id, d))).count() >= PARKED_DECLINE_IDS_MAX
-            || ids.filter(|(id, p)| p.iter().any(|d| d.member == by && live(**id, d))).count()
-                >= PARKED_DECLINES_PER_MEMBER_MAX
-    }
-
-    /// Drop what [`Self::decline_park_full`] does not count, once the raw
-    /// park is at a bound.
-    fn sweep_decline_park(&mut self, by: &str) {
-        let mine = self.chain.pending_declines.values().filter(|p| p.iter().any(|d| d.member == by)).count();
-        if self.chain.pending_declines.len() < PARKED_DECLINE_IDS_MAX && mine < PARKED_DECLINES_PER_MEMBER_MAX {
-            return;
-        }
-        let mut all = std::mem::take(&mut self.chain.pending_declines);
-        all.retain(|id, p| {
-            p.retain(|d| self.decline_still_waits(*id, d));
-            !p.is_empty()
+    /// Count a card once, even when both marks wait for its payload.
+    fn stance_park_full(&self, id: u64, by: &str, live_only: bool) -> bool {
+        let now = self.presence_now();
+        let mut ids = std::collections::HashSet::new();
+        let mut mine = std::collections::HashSet::new();
+        let approvals = self.chain.early_approvals.iter().flat_map(|(id, m)| {
+            m.iter().map(|(by, a)| (*id, by, a.since))
         });
-        self.chain.pending_declines = all;
+        let declines = self.chain.pending_declines.iter().flat_map(|(id, p)| {
+            p.iter().map(|d| (*id, &d.member, d.since))
+        });
+        for (card, member, since) in approvals.chain(declines) {
+            if live_only && (now.saturating_sub(since) > PARKED_DECLINE_MAX_SECS || self.gets_no_card(card)) {
+                continue;
+            }
+            ids.insert(card);
+            if member == by {
+                if card == id {
+                    return false;
+                }
+                mine.insert(card);
+            }
+        }
+        mine.len() >= PARKED_DECLINES_PER_MEMBER_MAX || (!ids.contains(&id) && ids.len() >= PARKED_DECLINE_IDS_MAX)
+    }
+
+    fn stance_room(&mut self, id: u64, by: &str, now: u64) -> bool {
+        if !self.stance_park_full(id, by, false) {
+            return true;
+        }
+        let live = |since| now.saturating_sub(since) <= PARKED_DECLINE_MAX_SECS;
+        let mut declines = std::mem::take(&mut self.chain.pending_declines);
+        declines.retain(|id, p| {
+            p.retain(|d| live(d.since));
+            !p.is_empty() && !self.gets_no_card(*id)
+        });
+        self.chain.pending_declines = declines;
+        let mut approvals = std::mem::take(&mut self.chain.early_approvals);
+        approvals.retain(|id, m| {
+            m.retain(|member, a| {
+                if live(a.since) {
+                    return true;
+                }
+                self.remove_waiting_signature(*id, member);
+                false
+            });
+            !m.is_empty() && !self.gets_no_card(*id)
+        });
+        self.chain.early_approvals = approvals;
+        !self.stance_park_full(id, by, false)
+    }
+
+    fn remove_waiting_signature(&mut self, id: u64, by: &str) {
+        let key = (id, by.to_string());
+        self.chain.parked_approvals.remove(&key);
+        self.chain.future_approvals.remove(&key);
+        self.chain.waiting_from_disk.retain(|s| s.vote.id != id || s.vote.member != by);
+        if let Some(p) = self.chain.pending_sigs.get_mut(&id) {
+            p.sigs.retain(|s| s.member != by);
+            p.verified.remove(by);
+        }
     }
 
     /// Whether `by`'s stance on card `id` at `(ts, seq)` - its stamp and its
@@ -1786,14 +1806,23 @@ impl State {
     /// Take back the mark of an approval that was refused and had replaced
     /// no decline.
     pub(crate) fn restore_approval_mark(&mut self, id: u64, by: &str, mark: Option<(u64, u64)>) {
-        let known = self.proposals.get_mut(&id).map(|p| &mut p.stances);
-        let Some(marks) = known.or_else(|| self.chain.early_approvals.get_mut(&id)) else { return };
-        match mark {
-            Some(mark) => marks.insert(by.to_string(), mark),
-            None => marks.remove(by),
-        };
-        if self.chain.early_approvals.get(&id).is_some_and(|m| m.is_empty()) {
-            self.chain.early_approvals.remove(&id);
+        if let Some(p) = self.proposals.get_mut(&id) {
+            if let Some(mark) = mark {
+                p.stances.insert(by.to_string(), mark);
+            } else {
+                p.stances.remove(by);
+            }
+        } else if let Some(m) = self.chain.early_approvals.get_mut(&id) {
+            if let Some(mark) = mark {
+                if let Some(a) = m.get_mut(by) {
+                    a.mark = mark;
+                }
+            } else {
+                m.remove(by);
+                if m.is_empty() {
+                    self.chain.early_approvals.remove(&id);
+                }
+            }
         }
     }
 
@@ -1801,32 +1830,39 @@ impl State {
     fn early_stance(&self, id: u64, by: &str) -> Option<(u64, u64)> {
         let parked = self.chain.pending_declines.get(&id).and_then(|p| p.iter().find(|d| d.member == by));
         let declined = parked.map(|d| (d.ts, d.seq));
-        declined.max(self.chain.early_approvals.get(&id).and_then(|m| m.get(by)).copied())
+        declined.max(self.chain.early_approvals.get(&id).and_then(|m| m.get(by)).map(|a| a.mark))
     }
 
-    /// [`Self::newer_stance`] of an approval; on a card not known yet it is
-    /// kept, and replaces the member's parked decline.
+    /// Until the card lands, a newer hashed decline may name a different payload.
     pub(crate) fn newer_approval(&mut self, id: u64, by: &str, ts: u64, seq: u64) -> bool {
-        if !self.newer_stance(id, by, ts, seq) {
-            return false;
-        }
+        self.newer_approval_at(id, by, ts, seq, self.presence_now())
+    }
+
+    pub(crate) fn newer_approval_at(&mut self, id: u64, by: &str, ts: u64, seq: u64, since: u64) -> bool {
         if self.proposals.contains_key(&id) {
+            return self.newer_stance(id, by, ts, seq);
+        }
+        if by == self.member() || !self.plausible_wire_id(id) || self.gets_no_card(id)
+            || !self.roster().iter().any(|m| m == by)
+        {
             return true;
         }
+        let mark = (ts, seq);
+        let old = self.chain.early_approvals.get(&id).and_then(|m| m.get(by)).copied();
+        if old.is_some_and(|a| a.mark >= mark) || !self.stance_room(id, by, since) {
+            return false;
+        }
         if let Some(parked) = self.chain.pending_declines.get_mut(&id) {
-            parked.retain(|d| d.member != by);
+            if parked.iter().any(|d| d.member == by && d.hash.is_empty() && (d.ts, d.seq) >= mark) {
+                return false;
+            }
+            parked.retain(|d| d.member != by || (d.ts, d.seq) >= mark);
             if parked.is_empty() {
                 self.chain.pending_declines.remove(&id);
             }
         }
-        if by != self.member()
-            && self.plausible_wire_id(id)
-            && !self.gets_no_card(id)
-            && self.roster().iter().any(|m| m == by)
-            && self.early_approval_room(id, by)
-        {
-            self.chain.early_approvals.entry(id).or_default().insert(by.to_string(), (ts, seq));
-        }
+        let since = old.map_or(since, |a| a.since);
+        self.chain.early_approvals.entry(id).or_default().insert(by.to_string(), EarlyApproval { mark, since });
         true
     }
 
@@ -1836,17 +1872,20 @@ impl State {
             || self.chain.pending_declines.get(&id).is_some_and(|p| p.iter().any(|d| d.member == by))
     }
 
-    fn early_approval_room(&mut self, id: u64, by: &str) -> bool {
-        if self.chain.early_approvals.get(&id).is_some_and(|m| m.contains_key(by)) {
-            return true;
+    pub(crate) fn local_vote(&self, env: &molt_core::EventEnvelope) -> Option<molt_storage::LocalVote> {
+        use molt_storage::LocalVote;
+        match &env.body {
+            WorkspaceEvent::Declined { id, by, .. } => self.chain.pending_declines.get(&id.0)?
+                .iter().find(|d| d.member == *by).map(|d| LocalVote::ParkedAt(d.since)),
+            WorkspaceEvent::Approved { id, by, .. } => {
+                let since = self.chain.early_approvals.get(&id.0).and_then(|m| m.get(by)).map(|a| a.since);
+                self.waiting_context(env, since).or_else(|| since.map(LocalVote::ParkedAt))
+            }
+            WorkspaceEvent::Proposed { id, surface: Surface::Memory, .. } if self.proposals.get(&id.0)?.superseded => {
+                Some(LocalVote::WikiConflict)
+            }
+            _ => None,
         }
-        let kept = |st: &State| st.chain.early_approvals.values().filter(|m| m.contains_key(by)).count();
-        if kept(self) >= PARKED_DECLINES_PER_MEMBER_MAX {
-            let mut all = std::mem::take(&mut self.chain.early_approvals);
-            all.retain(|id, _| !self.gets_no_card(*id));
-            self.chain.early_approvals = all;
-        }
-        kept(self) < PARKED_DECLINES_PER_MEMBER_MAX
     }
 
     /// The stances on cards not known yet, for the snapshot.
@@ -1855,7 +1894,7 @@ impl State {
             p.iter().map(|d| (*id, &d.member, d.ts, d.seq, d.since, Some(d.hash.clone())))
         });
         let approvals = self.chain.early_approvals.iter().flat_map(|(id, m)| {
-            m.iter().map(|(member, (ts, seq))| (*id, member, *ts, *seq, 0, None))
+            m.iter().map(|(member, a)| (*id, member, a.mark.0, a.mark.1, a.since, None))
         });
         let mut all: Vec<_> = declines
             .chain(approvals)
@@ -1874,16 +1913,13 @@ impl State {
             if self.proposals.contains_key(&s.id) {
                 continue;
             }
+            let since = if s.since == 0 { self.presence_now() } else { s.since };
             match s.declined {
                 Some(hash) => {
-                    let _ = self.register_decline(s.id, &s.member, s.ts, s.seq, &hash);
-                    let parked = self.chain.pending_declines.get_mut(&s.id);
-                    if let Some(d) = parked.and_then(|p| p.iter_mut().find(|d| d.member == s.member)) {
-                        d.since = s.since;
-                    }
+                    self.register_decline_at(s.id, &s.member, s.ts, s.seq, &hash, since);
                 }
                 None => {
-                    let _ = self.newer_approval(s.id, &s.member, s.ts, s.seq);
+                    self.newer_approval_at(s.id, &s.member, s.ts, s.seq, since);
                 }
             }
         }
@@ -1896,6 +1932,18 @@ impl State {
         ts: u64,
         seq: u64,
         hash: &str,
+    ) -> DeclineOutcome {
+        self.register_decline_at(id, by, ts, seq, hash, self.presence_now())
+    }
+
+    pub(crate) fn register_decline_at(
+        &mut self,
+        id: u64,
+        by: &str,
+        ts: u64,
+        seq: u64,
+        hash: &str,
+        since: u64,
     ) -> DeclineOutcome {
         if self.retired.contains(&id) {
             return DeclineOutcome::Known;
@@ -1936,18 +1984,10 @@ impl State {
             // treat the id as taken, or a later local mint could collide
             // with the parked voice
             self.next_id = self.next_id.max(id.saturating_add(1));
-            if self.decline_park_full(id, by) {
+            if !self.stance_room(id, by, since) {
                 tracing::warn!(%id, %by, "decline park full - dropping");
                 return DeclineOutcome::Known;
             }
-            self.sweep_decline_park(by);
-            if let Some(m) = self.chain.early_approvals.get_mut(&id) {
-                m.remove(by);
-                if m.is_empty() {
-                    self.chain.early_approvals.remove(&id);
-                }
-            }
-            let since = self.presence_now();
             let parked = self.chain.pending_declines.entry(id).or_default();
             // the same stance served again only moves its stamp
             if let Some(d) = parked.iter_mut().find(|d| d.member == by && d.hash == hash) {
@@ -1968,10 +2008,8 @@ impl State {
         // D2 (last vote counts, decided 2026-08-16): the decline RETRACTS
         // this member's collected signature — one member, one stance.
         // Deterministic on every caller (applier, wire, park drain, replay).
-        if let Some(pending) = self.chain.pending_sigs.get_mut(&id) {
-            pending.sigs.retain(|a| a.member != by);
-            pending.verified.remove(by);
-        }
+        self.remove_waiting_signature(id, by);
+        let p = self.proposals.get_mut(&id).expect("known proposal");
         // …and the OWN decision register with it, or the next re-base would
         // put the retracted signature straight back (review 2026-08-25)
         if is_own {
@@ -2010,8 +2048,8 @@ impl State {
     /// the park entry is consumed.
     pub(crate) fn register_parked_declines(&mut self, id: u64) -> ParkDrain {
         let mut drain = ParkDrain { voices: Vec::new(), rejected: false };
-        for (by, (ts, seq)) in self.chain.early_approvals.remove(&id).unwrap_or_default() {
-            let _ = self.newer_stance(id, &by, ts, seq);
+        for (by, a) in self.chain.early_approvals.remove(&id).unwrap_or_default() {
+            let _ = self.newer_stance(id, &by, a.mark.0, a.mark.1);
         }
         let Some(parked) = self.chain.pending_declines.remove(&id) else {
             return drain;
@@ -2176,6 +2214,7 @@ impl State {
     /// nothing was verifiable yet; called right after the adoption, this
     /// is what makes a restored vote count again.
     pub(crate) fn reverify_all_pending(&mut self) {
+        self.restore_waiting_votes();
         let loaded: Vec<u64> = self.chain.own_approvals.keys().copied().collect();
         for id in loaded {
             self.prove_own_approval(id);

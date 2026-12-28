@@ -434,14 +434,6 @@ heard the member once, and more than 1024 of that member's log seqs since.
 Fix direction: set the baseline from what the seat is owed, not from
 arrival order.
 
-## A replay starts the 7 days of a waiting decline again (2026-12-27)
-
-A decline whose card is not known gives its place up after 7 days here
-(`PARKED_DECLINE_MAX_SECS`). The snapshot keeps when it came, the own log
-does not: after a hard kill it counts from the replay, so a full park can
-drop a decline it had accepted. Fix direction: keep the local time of
-receipt in the log entry, additive, and judge by it in the replay.
-
 ## A parked reaction is lost by a hard kill (2026-12-27)
 
 A reaction, deletion or receipt that comes before its message waits in
@@ -511,33 +503,3 @@ A re-key applies what was held back of the seat's old device before its
 window is reset. Over the backlog bound (`BACKLOG_MAX`) that landing is
 refused, and nobody offers those messages again: the old device is gone.
 Fix direction: let these pass the bound; the hold is bounded itself.
-
-## A signature waiting for its height is lost over a restart (2026-12-27)
-
-A vote for a later height waits in `parked_approvals` / `future_approvals`,
-in memory only; the log and the snapshot keep its stance without the
-signature. The voter signs again when its head moves and serves its open
-cards again once it saw this seat return; after a restart too short to be
-seen as a return, and with no new block, the vote is missing here. Fix
-direction: keep the waiting signatures in the snapshot, additive.
-
-## Waiting approvals have no age and no common bound (2026-12-27)
-
-An approval of a card not known yet keeps its mark in `early_approvals`, 64
-per member. Unlike a waiting decline it never ages, and the 1024 ids for
-all members do not count it. Past the 64 an approval counts without a mark.
-Fix direction: the decline park's age and id bound for both.
-
-## A decline of another payload replaces an early approval (2026-12-27)
-
-On a known card the payload hash is checked before the mark moves. On an
-unknown card it cannot be: a decline naming another payload replaces the
-member's waiting approval and is dropped when the card lands. Fix
-direction: keep both until the card shows which one counts.
-
-## A superseded wiki card can show another reason after a replay (2026-12-27)
-
-Declines that came before their wiki card are replayed before the wiki
-base is judged: live the card reads as superseded, after a hard kill as
-declined, with another time and name. It is rejected either way. Fix
-direction: judge both in one order.

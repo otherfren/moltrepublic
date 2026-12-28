@@ -513,3 +513,199 @@ fn a_decline_of_another_payload_moves_no_mark() {
     from(&mut walter, "dora", 25, T + 25, decline("dora"));
     assert_eq!(card(&walter).decliners, ["dora"]);
 }
+
+#[test]
+fn waiting_signatures_reopen_and_count_only_at_their_height() {
+    let seats = ["petra", "walter", "dora"];
+    for height in [2, 4] {
+        let mut b = Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+        the_card_lands(&mut st);
+        st.chain.peer_heights.insert("dora".into(), height - 1);
+        from(&mut st, "dora", 10, T, signed(height));
+        let mut back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", true);
+        back.cmd_net_delivery_tick().expect("before the first peer report");
+        for id in 1..height {
+            assert_eq!(back.chain_approval_count(7), 0);
+            b.commit_applied(id, &["petra", "dora"]);
+            back.receive_block_from("petra", b.blocks.last().expect("new block").clone());
+        }
+        assert_eq!(back.chain_approval_count(7), 1, "height {height}");
+    }
+}
+
+#[test]
+fn waiting_signatures_are_checked_again_on_restore() {
+    let mut st = early();
+    assert!(serde_json::to_value(st.dump()).expect("json").get("waiting_votes").is_none());
+    the_card_lands(&mut st);
+    from(&mut st, "dora", 10, T, signed(2));
+    let mut json = serde_json::to_value(st.dump()).expect("json");
+    let votes = json["waiting_votes"].as_array_mut().expect("the waiting signature");
+    assert_eq!(votes.len(), 1);
+    votes[0]["sig"] = json!("00".repeat(64));
+    let mut back = early();
+    back.restore_dump(serde_json::from_value(json).expect("snapshot"));
+    back.reverify_all_pending();
+    assert!(back.chain.parked_approvals.is_empty());
+    assert_eq!(back.chain_approval_count(7), 0);
+}
+
+#[test]
+fn waiting_signatures_share_the_senders_allowance_even_on_replacement() {
+    let mut st = early();
+    st.chain.peer_heights.insert("petra".into(), 5);
+    let sig = "00".repeat(64);
+    for id in 10..74 {
+        assert!(!st.receive_approval_via("dora", id, "petra", 2, &sig));
+    }
+    assert!(st.receive_approval_via("dora", 80, "petra", 4, &sig));
+    assert!(!st.receive_approval_via("petra", 81, "dora", 2, &sig));
+    assert!(st.receive_approval_via("dora", 81, "dora", 2, &sig));
+    assert_eq!(st.chain.parked_approvals[&(81, "dora".into())].via, "petra");
+}
+
+#[test]
+fn waiting_approval_marks_share_space_and_age_with_declines() {
+    let mut st = early();
+    for id in 10..74 {
+        assert!(st.newer_approval(id, "dora", 1, id));
+    }
+    assert!(st.decline_would_shed(7, "dora"));
+    assert!(!st.decline_would_shed(7, "petra"));
+    assert!(!st.decline_would_shed(10, "dora"));
+    let mut back = reopened(&st);
+    assert!(back.decline_would_shed(7, "dora"));
+    back.presence.clock_override = Some(T + crate::proposals::PARKED_DECLINE_MAX_SECS + 1);
+    from(&mut back, "dora", 90, T, decline("dora"));
+    assert!(back.chain.early_approvals.is_empty());
+    assert!(back.stands_declined(7, "dora"));
+}
+
+#[test]
+fn waiting_approval_over_the_bound_does_not_count_without_a_mark() {
+    let mut st = early();
+    for id in 10..74 {
+        st.register_decline(id, "dora", T, id, "");
+    }
+    from(&mut st, "dora", 90, T, signed(1));
+    the_card_lands(&mut st);
+    assert_eq!(st.chain_approval_count(7), 0);
+}
+
+#[test]
+fn waiting_approval_survives_a_decline_of_another_payload_in_either_order() {
+    let wrong = WorkspaceEvent::Declined {
+        id: ProposalId(7), by: "dora".into(), hash: crate::State::decline_payload_hash(&json!("other")),
+    };
+    for reverse in [false, true] {
+        let act = |st: &mut crate::State| {
+            let mut votes = [(10, signed(1)), (12, wrong.clone())];
+            if reverse {
+                votes.reverse();
+            }
+            for (seq, body) in votes {
+                from(st, "dora", seq, T + seq, body);
+            }
+        };
+        let mut live = early();
+        act(&mut live);
+        for mut st in [reopened(&live), live, killed_after(act)] {
+            the_card_lands(&mut st);
+            assert_eq!(card(&st).stances.get("dora"), Some(&(T + 10, 10)));
+            st.reset_peer_accept_window(&"dora".into());
+            from(&mut st, "dora", 9, T + 9, decline("dora"));
+            assert!(card(&st).decliners.is_empty());
+            assert_eq!(st.chain_approval_count(7), 1);
+        }
+    }
+}
+
+#[test]
+fn waiting_decline_keeps_its_local_receipt_time_in_the_log() {
+    let seats = ["petra", "walter", "dora"];
+    let b = Builder::new(&seats, 2);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+    st.presence.clock_override = Some(T);
+    from(&mut st, "dora", 10, 1, decline("dora"));
+    let back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", false);
+    assert_eq!(back.chain.pending_declines[&7][0].since, T);
+}
+
+#[test]
+fn waiting_declines_do_not_change_a_wiki_conflict_on_replay() {
+    let seats = ["petra", "walter", "dora"];
+    let b = Builder::new(&seats, 2);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+    from(&mut st, "dora", 10, T, decline("dora"));
+    from(&mut st, "petra", 11, T, decline("petra"));
+    let edit = super::test_support::wiki_edit_line("a.md", "one", "two");
+    let payload = json!({"op":"wiki_patch", "summary":"edit", "value":edit});
+    let body = WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Memory, payload };
+    from(&mut st, "petra", 12, T, body);
+    assert!(card(&st).superseded);
+    let back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", false);
+    assert!(card(&back).superseded);
+    assert_eq!((card(&back).declined_at, card(&back).declined_by.as_str()), (0, ""));
+}
+
+#[test]
+fn waiting_approval_without_room_stays_owed() {
+    let mut st = early();
+    for id in 10..74 {
+        st.newer_approval(id, "dora", T, id);
+    }
+    from(&mut st, "dora", 90, T, signed(1));
+    let accepted = |st: &crate::State| st.delivery.accepted.get("dora").is_some_and(|w| w.is_accepted(90));
+    assert!(!accepted(&st));
+    the_card_lands(&mut st);
+    from(&mut st, "dora", 90, T, signed(1));
+    assert!(accepted(&st));
+    assert_eq!(st.chain_approval_count(7), 1);
+}
+
+#[test]
+fn waiting_marks_share_one_global_id_limit() {
+    let mut st = early();
+    let mut id = 1;
+    for n in 0..16 {
+        let member = format!("seat{n}");
+        st.replica.as_mut().expect("replica").roster.push(member.clone());
+        for _ in 0..64 {
+            assert!(st.newer_approval(id, &member, T, id));
+            id += 1;
+        }
+    }
+    assert!(st.decline_would_shed(id, "dora"));
+    assert!(!st.decline_would_shed(1, "dora"));
+}
+
+#[test]
+fn waiting_signature_cannot_return_after_a_matching_decline() {
+    let mut st = early();
+    from(&mut st, "dora", 10, T, signed(2));
+    from(&mut st, "dora", 11, T, decline("dora"));
+    the_card_lands(&mut st);
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "dora"]);
+    st.receive_block_from("petra", b.blocks[1].clone());
+    assert_eq!(st.chain_approval_count(7), 0);
+}
+
+#[test]
+fn waiting_signatures_replay_from_the_log_before_the_next_snapshot() {
+    let seats = ["petra", "walter", "dora"];
+    for via in ["dora", "petra"] {
+        let mut b = Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+        st.presence.clock_override = Some(T);
+        from(&mut st, via, 10, T, signed(2));
+        let mut back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", false);
+        let saved = back.chain.parked_approvals.get(&(7, "dora".into())).expect("still waiting");
+        assert_eq!(saved.via, via);
+        the_card_lands(&mut back);
+        b.commit_applied(1, &["petra", "dora"]);
+        back.receive_block_from("petra", b.blocks[1].clone());
+        assert_eq!(back.chain_approval_count(7), 1);
+    }
+}

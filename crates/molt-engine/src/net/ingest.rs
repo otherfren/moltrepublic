@@ -117,14 +117,10 @@ impl State {
             tracing::debug!(%from, seq = envelope.seq, "log=full");
             return Ok(Reply::Ack);
         }
-        // D7: a decline the FULL park would shed must stay UNACKED — past
-        // the accept below the at-least-once guarantee is spent on it and
-        // the voice is gone for good; left unmarked, the sender's resend
-        // re-earns it once the park has room (successors hold in the G7
-        // ordered park, bounded by its give-up valve).
-        if let WorkspaceEvent::Declined { id, by, .. } = &envelope.body {
+        // A direct stance needs room before acceptance so a resend can still deliver it.
+        if let WorkspaceEvent::Declined { id, by, .. } | WorkspaceEvent::Approved { id, by, .. } = &envelope.body {
             if by == &from && self.decline_would_shed(id.0, by) {
-                tracing::warn!(%from, id = id.0, "decline park full - leaving the frame unacked for the resend");
+                tracing::warn!(%from, id = id.0, "stance park full - leaving the frame unacked for the resend");
                 return Ok(Reply::Ack);
             }
         }
@@ -588,7 +584,8 @@ impl State {
                         .get(&id.0)
                         .is_some_and(|p| p.height == height && p.sigs.iter().any(|a| a.member == by && a.sig == sig))
                 };
-                let passed_on_again = by != from && collected(self);
+                let waiting = |st: &Self| st.waiting_signature(id.0, &by, &from, height).is_some_and(|p| p.sig == sig);
+                let passed_on_again = by != from && (collected(self) || waiting(self));
                 // A6: only the voter itself is told; a relayed vote is
                 // not its sender's to answer for
                 if self.receive_approval_via(&from, id.0, &by, height, &sig) && by == from {
@@ -627,12 +624,11 @@ impl State {
                         envelope.seq,
                         WorkspaceEvent::Approved { id, by: by.clone(), height, sig: sig.clone() },
                     );
-                } else if by == from
-                    && !(intent && sig.is_empty())
-                    && (declined || self.stance_stands(id.0, &by, mark))
+                } else if waiting(self)
+                    || (by == from && !(intent && sig.is_empty()) && (declined || self.stance_stands(id.0, &by, mark)))
                 {
-                    // its signature waits for its height or is stale, but the
-                    // stance stands: an older decline must not win in a replay
+                    // The local log keeps a waiting signature outside the envelope.
+                    // A relay records no stance on behalf of the voter.
                     self.keep_peer_event(
                         from.clone(),
                         envelope.ts,
