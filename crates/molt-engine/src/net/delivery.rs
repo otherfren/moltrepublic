@@ -2113,6 +2113,7 @@ impl State {
         for (from, block) in self.drop_seam.take_blocks() {
             self.receive_block_at(&from, None, block);
         }
+        self.save_chain_if_owed(false);
         self.note_log_state();
         // the ratchet's write carries the windows; the rest of the time
         // they go alone
@@ -2158,15 +2159,16 @@ impl State {
         Ok(Reply::Ack)
     }
 
-    /// The notice of a log that is behind stands until it is complete.
+    /// A recovered file cannot clear another file's failure or a log backlog.
     pub(crate) fn note_log_state(&mut self) {
-        let Some((behind, failed)) = self.active.as_ref().map(|a| (a.handle.log_behind(), a.handle.failed())) else { return };
-        if std::mem::replace(&mut self.delivery.log_behind, behind) == behind {
+        let Some(active) = &self.active else { return };
+        let behind = self.chain.unsaved || self.chain.branch.unsaved || active.handle.failed();
+        if std::mem::replace(&mut self.delivery.storage_behind, behind) == behind {
             return;
         }
         if behind {
             self.session.notice = "storage-failed".to_string();
-        } else if !failed && self.session.notice == "storage-failed" {
+        } else if self.session.notice == "storage-failed" {
             self.session.notice.clear();
         }
         self.emit_session(crate::SessionScope::Full);

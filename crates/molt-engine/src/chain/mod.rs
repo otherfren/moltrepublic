@@ -131,6 +131,8 @@ mod heal_diag_tests;
 #[cfg(test)]
 mod refused_chain_tests;
 #[cfg(test)]
+mod unsaved_tests;
+#[cfg(test)]
 mod older_republic_bytes_tests;
 #[cfg(test)]
 mod verify_tests;

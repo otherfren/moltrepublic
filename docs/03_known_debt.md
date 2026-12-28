@@ -466,6 +466,30 @@ never recovers that lasts until a restart. Fix direction: after a time, go
 back to the last stored group state and plan the restore anew; dropping the
 held record alone would be unsafe.
 
+## Failed writes beside the log (2026-12-28)
+
+The log writer already retries cursors, windows, ratchet and snapshot
+(`delivery_guarantee.md` §31). Check the remaining paths separately.
+
+- **Chain lock.** Failed steps roll back. `lock_amnesia_over` ignores
+  the write result. Check it before clearing the import flag.
+- **Transport state.** The engine counts a queued update as saved for
+  `final_reached`, `link_coordinator`, seat stop, wallet seat and announcement,
+  vault status and answers, and fetch and mirror jobs. Keep failed updates
+  for retry in the writer arms in `molt-storage/src/lib.rs`.
+- **Preferences and display.** A failed write of prefs, name, logo or
+  avatar waits for another change. Open rebuilds the images. Retry the rest.
+- **Board wakes.** `check_tick` retries the day's count via
+  `board_wakes_unwritten`. Check coverage of other wakes and close.
+- **Board and wiki drafts, wallet scan.** A failure only logs a warning.
+  The engine treats a queued scan as saved. Keep the latest draft or scan
+  pending until written.
+- **Wallet keys.** Check that callers act on failed writes.
+- **Wiki and vault bases, vault payloads.** Removals ignore the writer's
+  answer. Keep failed removals pending.
+- **Vault epoch, consulate keys and DAO key files.** Trace failure handling
+  through the callers. The first two already return a result.
+
 ## The engine waits without a limit for the storage writer (2026-12-28)
 
 `append` on a full queue and every `*_blocking` call block the actor. A

@@ -86,7 +86,7 @@ pub(crate) struct BranchFile {
 pub(crate) struct BranchRuntime {
     pub(crate) file: BranchFile,
     pub(crate) parked: Vec<(u64, MemberId, String)>,
-    /// The abandoned mark did not reach the disk yet.
+    /// The latest branch file did not reach the disk yet.
     pub(crate) unsaved: bool,
     #[cfg(test)]
     pub(crate) disk: Option<Vec<u8>>,
@@ -214,6 +214,16 @@ impl State {
 
     /// Write `branch.state`; `false` = it did not reach the disk.
     pub(crate) fn persist_branch(&mut self) -> bool {
+        let durable = self.write_branch();
+        let was_unsaved = self.chain.branch.unsaved;
+        self.chain.branch.unsaved = !durable;
+        if was_unsaved != self.chain.branch.unsaved {
+            self.note_log_state();
+        }
+        durable
+    }
+
+    fn write_branch(&mut self) -> bool {
         let Ok(bytes) = serde_json::to_vec(&self.chain.branch.file) else {
             return false;
         };
@@ -1022,9 +1032,6 @@ impl State {
     /// stops a seat on another branch, and otherwise rides the normal path.
     pub(crate) fn branch_intercepts(&mut self, from: &str, block: &ChainBlock) -> bool {
         if self.branch_abandoned() {
-            if self.chain.branch.unsaved && self.persist_branch() {
-                self.chain.branch.unsaved = false;
-            }
             return true;
         }
         let ChainChange::BranchChosen { base_height, base_hash, tip_height, tip_hash, chosen_root, dropped } = &block.change else {
@@ -1085,8 +1092,7 @@ impl State {
         self.chain.branch.file.abandoned = Some(BranchAbandoned { base_height, by: by.clone(), height: block.height });
         self.chain.branch.file.cards.clear();
         self.chain.branch.parked.clear();
-        // the stop holds in memory; the write is retried on the next block
-        self.chain.branch.unsaved = !self.persist_branch();
+        self.persist_branch();
         let names = by.join(", ");
         tracing::warn!(base = base_height, by = %names, saved = !self.chain.branch.unsaved, "branch=abandoned");
         self.wake_trigger(molt_core::wake::CHAIN_STUCK_REASON, "");

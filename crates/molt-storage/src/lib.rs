@@ -5653,22 +5653,23 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         // left a window where a pruned chain.state sat under
                         // the old version, and an old binary would run
                         // chainless on it (a governance fork).
+                        // The engine retries this whole write. The shared failure flag is permanent.
                         let mut ok = true;
                         if blob.is_some() {
                             if let Err(e) = ws.bump_pruned_version() {
-                                fail(&failed_flag, "manifest version bump", &e);
+                                tracing::error!(error = %e, "storage writer: manifest version bump failed");
                                 ok = false;
                             }
                         }
                         // the same order for the v2 identity's wall
                         if let Some(wall) = chain_wall(blob.as_ref(), &blocks) {
                             if let Err(e) = ws.raise_version(wall) {
-                                fail(&failed_flag, "manifest version bump", &e);
+                                tracing::error!(error = %e, "storage writer: manifest version bump failed");
                                 ok = false;
                             }
                         }
                         if let Err(e) = ws.write_chain(blob.as_ref(), &blocks) {
-                            fail(&failed_flag, "chain.state write", &e);
+                            tracing::error!(error = %e, "storage writer: chain.state write failed");
                             ok = false;
                         }
                         ok &= log.settle(&mut ws, &state_w, &failed_flag);

@@ -1263,8 +1263,8 @@ pub(crate) struct DeliveryState {
     pub(crate) ack_wait: Option<net::delivery::AckMoment>,
     /// Own commits by log seq that are not on disk yet: no echo of them.
     pub(crate) unstored_commits: Vec<(u64, [u8; 32])>,
-    /// The log was behind the disk on the last beat.
-    pub(crate) log_behind: bool,
+    /// The log or a workspace file was still unwritten at the last check.
+    pub(crate) storage_behind: bool,
     /// Own MLS generation marks read at open (§16), handed to the group
     /// that is armed first; workspace scope.
     pub(crate) own_marks: std::collections::BTreeMap<u64, u32>,
@@ -1810,6 +1810,8 @@ pub(crate) struct ChainProjection {
     pub(crate) wait_asked_at: u64,
     /// The last chain write failed: `R` may name a block not on disk.
     pub(crate) unsaved: bool,
+    /// Queued delivery beats can arrive together.
+    pub(crate) last_save_retry: Option<tokio::time::Instant>,
     /// The latest fork decision (S1 diagnostics).
     pub(crate) last_fork: Option<molt_core::ForkDecision>,
     /// WP2: the head+1 at which each own standing signature was last

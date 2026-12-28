@@ -2283,6 +2283,7 @@ impl State {
         }
         self.genesis_unheard.clear();
         self.dropped_noted.clear();
+        self.save_chain_if_owed(true);
         // WP4a F8: the clean close is the second compaction trigger — the
         // snapshot and the delivery cursors are freshest exactly here. It
         // runs BEFORE the close so its trimmed snapshot is the one the
@@ -2299,10 +2300,12 @@ impl State {
             let handle = active.handle.clone();
             active.handle.close(Some(snap));
             self.set_entry_size(&active.id, &active.dir);
-            self.reset_workspace_state();
-            if handle.log_behind() {
+            if self.chain.unsaved || self.chain.branch.unsaved || handle.failed() {
                 self.session.notice = "storage-failed".to_string();
+            } else if self.delivery.storage_behind && self.session.notice == "storage-failed" {
+                self.session.notice.clear();
             }
+            self.reset_workspace_state();
         }
     }
 

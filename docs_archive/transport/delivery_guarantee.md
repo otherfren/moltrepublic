@@ -2482,10 +2482,13 @@ It tries at every message that needs the log, and once a second.
   retry mends it. The writer refuses it and all after it, stores what came
   before, and says `log=out_of_order` once. Windows, ratchet, acks and
   peers' frames stop until a restart, which starts from a whole state.
-- The notice `storage-failed` stands until the log is complete. Other
-  failed writes stay flagged until a restart, as before. An export and a
-  close say so as well when only the windows, the ratchet, the cursors or
-  the snapshot are missing.
+- The engine retries outstanding writes of `chain.state` and `branch.state`
+  on the 1 s delivery beat and once at close, before saving the reached F
+  (`persistent_chain.md` §6.2). The notice `storage-failed` clears only
+  when the log is complete, both files are current and the writer has
+  no other failure flagged. A close reports any remaining failure before
+  dropping the workspace. An export and a close also report missing
+  windows, ratchet, cursors or snapshot.
 
 **Acks.** A sheet claims only what the log has synced. The writer reports
 its newest synced seq. When an ack is due and newer events are still on
