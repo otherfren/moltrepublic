@@ -45,9 +45,8 @@ const GAP_ASK_EVERY_SECS: u64 = 10;
 /// re-published it, or a resend round passed over it): settled after this.
 pub(crate) const GAP_PASS_GRACE_SECS: u64 = 5;
 
-/// The ordering bound for a sender that answers nothing (an older build):
-/// six times the first rung of its resend ladder. Order only - never the
-/// frontier.
+/// Release order on missing frames after this wait. Only an already
+/// delivered chat reference can also be accepted at the bound.
 pub(crate) const GAP_FALLBACK_SECS: u64 = 60;
 
 /// Missing and settled seqs tracked per sender (each); past it the lowest
@@ -121,13 +120,19 @@ pub(crate) struct Gap {
     asks: u32,
 }
 
+#[derive(Debug)]
+struct RefWait {
+    prev: u64,
+    since: u64,
+    // Only the live park can report a drain. Reopen needs a resend or timeout.
+    remaining: usize,
+}
+
 /// The sender's complete list of its own seqs in `(frontier, through]`.
 #[derive(Debug, Default)]
 struct Listing {
     through: u64,
     own: std::collections::BTreeSet<u64>,
-    /// Per listed seq: re-publications that did not land.
-    tries: std::collections::BTreeMap<u64, u8>,
 }
 
 /// G7 per sender (§10).
@@ -151,9 +156,12 @@ pub(crate) struct SenderHold {
     held: std::collections::BTreeMap<u64, (EventEnvelope, usize)>,
     bytes: usize,
     settled: std::collections::BTreeSet<u64>,
-    /// Delivered but left unaccepted (the D7 decline park).
+    /// Delivered but left unaccepted (a decline or a pending chat reference).
     refused: std::collections::BTreeSet<u64>,
+    pending_refs: std::collections::BTreeMap<u64, RefWait>,
     listing: Option<Listing>,
+    /// Failed resends outlive the listing that first named a gap.
+    tries: std::collections::BTreeMap<u64, u8>,
     listing_asked_at: Option<u64>,
     /// Seqs above the frontier received in THIS session. A second arrival
     /// of one is a fresh encryption (MLS refuses to open a consumed frame
@@ -241,16 +249,45 @@ impl SenderHold {
             hold.since = Some(now);
             hold.raise(start);
         }
-        for prev in hold.predecessors().filter(|p| !here(w, *p)).collect::<Vec<_>>() {
-            hold.note_missing(prev, now);
+        if w.known > hold.frontier {
+            hold.owed_since = Some(now);
+        }
+        if let Some(gaps) = &w.gaps {
+            for &(seq, since, tries) in gaps {
+                if seq <= hold.frontier || seq > STREAM_POS_MAX || here(w, seq) {
+                    continue;
+                }
+                if let Some(at) = since {
+                    hold.note_missing(seq, at.min(now));
+                } else {
+                    hold.settled.insert(seq);
+                }
+                if tries > 0 {
+                    hold.tries.insert(seq, tries);
+                }
+            }
+        } else {
+            for prev in hold.predecessors().filter(|p| !here(w, *p)).collect::<Vec<_>>() {
+                hold.note_missing(prev, now);
+            }
+        }
+        for &(seq, prev, since) in &w.pending_refs {
+            if seq > hold.frontier && !here(w, seq) {
+                hold.pending_refs.insert(seq, RefWait { prev, since: since.min(now), remaining: 0 });
+                hold.refused.insert(seq);
+            }
         }
         // whether the sender answers is not stored: a repeat proves its
         // round only once our asks went unanswered as long as from one that does
-        if (w.high > 0 || !w.early.is_empty()) && (from_start || !hold.missing.is_empty()) {
+        if hold.owed_since.is_some() || ((w.high > 0 || !w.early.is_empty()) && (from_start || !hold.missing.is_empty())) {
             hold.answers = true;
             hold.answered_at = Some(now);
         }
         hold
+    }
+
+    pub(super) fn saved_refs(&self) -> Vec<(u64, u64, u64)> {
+        self.pending_refs.iter().map(|(&seq, r)| (seq, r.prev, r.since)).collect()
     }
 
     /// Track `seq` as received in this session.
@@ -293,7 +330,9 @@ impl SenderHold {
 
     /// Track `seq` as missing unless held or settled already.
     fn note_missing(&mut self, seq: u64, now: u64) {
-        if seq <= self.frontier || self.early.contains(seq) || self.held.contains_key(&seq) || self.settled.contains(&seq) {
+        if seq <= self.frontier || self.early.contains(seq) || self.held.contains_key(&seq)
+            || self.settled.contains(&seq) || self.pending_refs.contains_key(&seq)
+        {
             return;
         }
         self.missing.entry(seq).or_insert(Gap { since: now, asked_at: None, settle_at: None, asks: 0 });
@@ -349,7 +388,8 @@ impl SenderHold {
     /// missing, released, held, or the unaccepted prev of an accepted one.
     fn note_owed(&mut self, window: &molt_core::AcceptedWindow, now: u64) {
         let open = |s: &u64| !self.refused.contains(s);
-        let owed = self.missing.keys().any(open)
+        let owed = window.known > self.frontier
+            || self.missing.keys().any(open)
             || !self.released.is_empty()
             || self.waiting()
             || self.predecessors().any(|p| open(&p) && !here(window, p));
@@ -428,6 +468,7 @@ impl SenderHold {
             declined = g.declined,
             repeat = g.repeat,
             absent = g.absent,
+            oldest_tries = self.tries.get(&oldest).copied().unwrap_or(0),
             waiting = g.told.len(),
             "inbound_gap_stuck"
         );
@@ -474,7 +515,9 @@ impl SenderHold {
         self.released.retain(|s, _| *s > f);
         self.session.retain(|s| *s > f);
         self.refused.retain(|s| *s > f);
+        self.pending_refs.retain(|s, _| *s > f);
         self.gap.told.retain(|s, _| *s > f);
+        self.tries.retain(|s, _| *s > f);
         if self.listing.as_ref().is_some_and(|l| l.through <= f) {
             self.listing = None;
         }
@@ -541,6 +584,11 @@ impl State {
     /// envelope as a duplicate. Called at the survivor's authenticated
     /// recovery-announce point; the next save persists the reset.
     pub(crate) fn reset_peer_accept_window(&mut self, member: &MemberId) {
+        self.reaction_seqs.retain(|_, marks| {
+            marks.remove(member);
+            !marks.is_empty()
+        });
+        self.parked.reset_ref_sequences(member);
         // a fresh incarnation asks for its catch-up anew: the C3 debounce
         // keyed by name must not swallow the rejoiner's request because the
         // lost device asked within the last thirty seconds
@@ -588,12 +636,15 @@ impl State {
         // a resync of a window an older build wrote may face another
         // incarnation than it describes: forget that one's gates too
         let legacy = self.delivery.accepted.get(&member).map_or(true, |w| w.proof == molt_core::RestoreProof::Unknown);
-        if proof == molt_core::RestoreProof::Merge || legacy {
+        let reaction_start = if proof == molt_core::RestoreProof::Merge || legacy {
             self.reset_peer_accept_window(&member);
+            self.next_seq
         } else {
+            let start = self.delivery.accepted.get(&member).map_or(0, |w| w.reaction_start);
             self.forget_inbound(&member);
-        }
-        self.delivery.accepted.insert(member.clone(), molt_core::AcceptedWindow { proof, ..Default::default() });
+            start
+        };
+        self.delivery.accepted.insert(member.clone(), molt_core::AcceptedWindow { proof, reaction_start, ..Default::default() });
         self.delivery.reset_unsaved = true;
         self.save_accepted_now();
         tracing::info!(%member, high, via = proof.label(), "accept_window_reset");
@@ -612,13 +663,34 @@ impl State {
 
     /// The windows without the frame being applied: a window on disk never
     /// claims a message the log does not hold.
-    fn storable_windows(&self) -> molt_storage::AcceptedWindows {
+    fn completed_windows(&self) -> molt_storage::AcceptedWindows {
         let mut windows = self.delivery.accepted.clone();
         for (from, before) in self.delivery.landing.iter().rev().flatten() {
             match before {
                 Some(before) => windows.insert(from.clone(), before.clone()),
                 None => windows.remove(from),
             };
+        }
+        windows
+    }
+
+    /// Preserve real waits separately from the synthetic links of a zero predecessor.
+    pub(crate) fn storable_windows(&self) -> molt_storage::AcceptedWindows {
+        let mut windows = self.completed_windows();
+        for (m, h) in &self.delivery.inbound {
+            let Some(w) = windows.get_mut(m) else { continue };
+            if self.delivery.landing.iter().flatten().any(|(from, _)| from == m) {
+                continue;
+            }
+            w.pending_refs = h.saved_refs();
+            if !w.links.is_empty() || !w.early.is_empty() || w.known > h.frontier {
+                let waiting = h.missing.iter().map(|(s, gap)| (s, Some(gap.since)));
+                let settled = h.settled.iter().map(|s| (s, None));
+                w.gaps = Some(waiting.chain(settled)
+                    .filter(|(s, _)| **s > h.frontier && !here(w, **s))
+                    .map(|(s, at)| (*s, at, h.tries.get(s).copied().unwrap_or(0)))
+                    .collect());
+            }
         }
         windows
     }
@@ -750,16 +822,27 @@ impl State {
         mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
         digest: &[u8; 32],
     ) -> Option<bool> {
-        // a merge between its drain and its lock refuses the first one
-        let snap = self.ratchet_snapshot(mls).or_else(|| self.ratchet_snapshot(mls));
+        // This blocking write carries the reset itself, even if the async queue was full.
+        let snap = loop {
+            self.drain_rekeys(mls);
+            let Ok(group) = mls.lock() else { break None };
+            if !group.rekeys_pending() {
+                break group.snapshot().ok();
+            }
+        };
         if !self.recovery.rekey_welcomes.iter().any(|w| molt_net::commit_digest(&w.commit) == *digest) {
             return None;
         }
+        let Some(snap) = snap else {
+            tracing::error!("rekey=missing_snapshot");
+            self.drop_lost_welcomes(&[*digest], |_| false);
+            return None;
+        };
         let owed = self.recovery.rekey_welcomes.clone();
         // made last: the drain above may record, and a lost commit takes no seq
         let env = self.make_env(self.member(), commit);
         self.delivery.unstored_commits.push((env.seq, *digest));
-        let durable = self.record_with_ratchet(env, snap, Some(owed));
+        let durable = self.record_with_ratchet(env, Some(snap), Some(owed));
         self.note_stored_commits(mls);
         Some(durable)
     }
@@ -826,7 +909,7 @@ impl State {
             .accepted
             .get(from)
             .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
-            .map_or(0, |w| w.high.max(w.early.last().map_or(0, |r| r.2)))
+            .map_or(0, |w| w.known.max(w.high).max(w.early.last().map_or(0, |r| r.2)))
     }
 
     /// The highest seq accepted or held from `from` in its current
@@ -879,6 +962,59 @@ impl State {
                 self.delivery.accepted_dirty = true;
             }
         }
+    }
+
+    pub(super) fn note_outstanding(&mut self, from: &MemberId, seq: u64) {
+        let w = self.delivery.accepted.entry(from.clone()).or_insert_with(|| molt_core::AcceptedWindow {
+            proof: molt_core::RestoreProof::Current, ..Default::default()
+        });
+        // An operator skip leaves an empty entry. Its first frame sets the baseline too.
+        if w.high == 0 && w.frontier == 0 && w.known == 0 && !refetching(w) {
+            w.frontier = seq.saturating_sub(1);
+        }
+        if seq > w.known {
+            w.known = seq;
+            self.delivery.accepted_dirty = true;
+        }
+    }
+
+    pub(super) fn wait_for_refs(&mut self, from: &MemberId, env: &EventEnvelope, remaining: usize) -> bool {
+        let now = self.presence_now();
+        self.note_outstanding(from, env.seq);
+        self.open_hold(from, now);
+        let Some(h) = self.delivery.inbound.get_mut(from) else { return false };
+        if env.seq <= h.frontier || (h.pending_refs.len() >= SETTLED_MAX && !h.pending_refs.contains_key(&env.seq)) {
+            return false;
+        }
+        h.pending_refs.entry(env.seq)
+            .and_modify(|r| r.remaining = remaining)
+            .or_insert(RefWait { prev: env.prev_seq, since: now, remaining });
+        h.released.remove(&env.seq);
+        h.refused.insert(env.seq);
+        self.delivery.accepted_dirty = true;
+        true
+    }
+
+    pub(super) fn ref_target_landed(&mut self, from: &MemberId, seq: u64) {
+        let Some(wait) = self.delivery.inbound.get_mut(from).and_then(|h| h.pending_refs.get_mut(&seq)) else { return };
+        if wait.remaining == 0 {
+            return;
+        }
+        wait.remaining -= 1;
+        if wait.remaining == 0 {
+            self.finish_ref(from, seq);
+        }
+    }
+
+    fn finish_ref(&mut self, from: &MemberId, seq: u64) {
+        let Some(h) = self.delivery.inbound.get_mut(from) else { return };
+        let Some(wait) = h.pending_refs.remove(&seq) else { return };
+        h.refused.remove(&seq);
+        h.link(wait.prev, seq);
+        self.accept_envelope(from, seq);
+        self.store_frontier(from);
+        let due = self.presence_now() + ACK_DEBOUNCE_SECS;
+        self.delivery.ack_due.entry(from.clone()).or_insert(due);
     }
 
     pub(super) fn note_seen(&mut self, from: &MemberId, seq: u64) {
@@ -947,7 +1083,7 @@ impl State {
                 let waits = self.delivery.inbound.get(&member).is_some_and(SenderHold::waiting);
                 if w.high == 0 && !waits {
                     // still nothing accepted: the next frame is the baseline
-                    *w = molt_core::AcceptedWindow { proof: w.proof, ..Default::default() };
+                    *w = molt_core::AcceptedWindow { proof: w.proof, reaction_start: w.reaction_start, ..Default::default() };
                     self.delivery.inbound.remove(&member);
                 }
                 self.save_accepted_now();
@@ -1138,12 +1274,20 @@ impl State {
         }
         self.note_restored_seat_spoke(&from);
         self.note_relinkable_spoke(&from);
-        // G7 in-order hold (§10). A sender we hold NO accepted history
-        // with cannot be ordered against that history (N4b §3.1a: a
-        // rejoiner enters mid-stream): its first envelope is the baseline.
+        // A founding device shares the genesis at position one. A replacement
+        // entered mid-stream, and an operator skip explicitly chose a baseline.
+        if envelope.seq > 1 && !self.delivery.accepted.contains_key(&from) && self.device_nostr_pk().is_some_and(|pk| {
+            self.replica.as_ref().is_some_and(|r| {
+                r.identities.iter().any(|i| i.member == r.member && i.nostr_pk == pk)
+            })
+        }) {
+            self.delivery.accepted.insert(from.clone(), molt_core::AcceptedWindow {
+                frontier: 1, proof: molt_core::RestoreProof::Current, ..Default::default()
+            });
+        }
         let window = self.delivery.accepted.get(&from);
         // a window reset for a restore owes the new incarnation from its start
-        let has_history = window.is_some_and(|w| w.high > 0 || w.frontier > 0 || refetching(w));
+        let has_history = window.is_some_and(|w| w.high > 0 || w.frontier > 0 || w.known > 0 || refetching(w));
         let is_dup = window.is_some_and(|w| {
             if molt_core::unowed_on_the_wire(&envelope.body) {
                 w.is_accepted(envelope.seq)
@@ -1244,6 +1388,7 @@ impl State {
     /// [`HOLD_BYTES_MAX`] shed the highest seq of the largest buffer.
     pub(super) fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
         self.note_seen(from, env.seq);
+        self.note_outstanding(from, env.seq);
         self.seed_chain_high(from);
         self.note_chain_frame(from, env.seq, &env.body);
         let size = serde_json::to_vec(&env).map_or(1024, |b| b.len());
@@ -1283,6 +1428,7 @@ impl State {
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return reply };
         if accepted {
             hold.refused.remove(&seq);
+            hold.pending_refs.remove(&seq);
             if !unowed {
                 hold.link(prev, seq);
             }
@@ -1297,7 +1443,7 @@ impl State {
                 tracing::warn!(member = %from, high, frontier = hold.frontier, remedy = "resync_seat", "window_high_over_cap");
             }
             self.store_frontier(from);
-        } else {
+        } else if !hold.pending_refs.contains_key(&seq) {
             hold.refused.insert(seq);
             hold.note_missing(seq, now);
         }
@@ -1310,6 +1456,10 @@ impl State {
         let Some(h) = self.delivery.inbound.get(from) else { return };
         let Some(w) = self.delivery.accepted.get_mut(from) else { return };
         let links: Vec<_> = h.ahead.iter().map(|(&p, &s)| (p, s)).collect();
+        if w.known != 0 && w.known <= h.frontier {
+            w.known = 0;
+            self.delivery.accepted_dirty = true;
+        }
         if w.frontier != h.frontier || w.links != links || w.early != h.early.0 {
             w.frontier = h.frontier;
             w.links = links;
@@ -1383,6 +1533,7 @@ impl State {
     fn settle_gap(&mut self, from: &MemberId, seq: u64, via: &str) {
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
         if hold.settle(seq) {
+            self.delivery.accepted_dirty = true;
             if hold.held.range(seq..).next().is_some() {
                 hold.unordered = hold.unordered.saturating_add(1);
             }
@@ -1430,7 +1581,7 @@ impl State {
         let window = self.delivery.accepted.get(from)?;
         // Even an unlisted, compacted frame may still be waiting for disk space.
         let listed = listing.own.iter().find(|s| !here(window, **s));
-        let open = listed.into_iter().chain(hold.held.keys().next()).copied()
+        let open = listed.into_iter().chain(hold.held.keys().next()).chain(hold.pending_refs.keys().next()).copied()
             .filter(|s| *s <= listing.through).min();
         Some(open.map_or(listing.through, |s| s.saturating_sub(1)))
     }
@@ -1464,6 +1615,13 @@ impl State {
         }
         let members: Vec<MemberId> = self.delivery.inbound.keys().cloned().collect();
         for m in members {
+            let Some(hold) = self.delivery.inbound.get(&m) else { continue };
+            let expired: Vec<_> = hold.pending_refs.iter()
+                .filter(|(_, r)| now.saturating_sub(r.since) >= GAP_FALLBACK_SECS)
+                .map(|(&seq, _)| seq).collect();
+            for seq in expired {
+                self.finish_ref(&m, seq);
+            }
             // a listing complete up to some seq: raise there
             if let Some(reach) = self.listing_reach(&m) {
                 if let Some(hold) = self.delivery.inbound.get_mut(&m) {
@@ -1526,13 +1684,17 @@ impl State {
             // listed seqs whose re-publication did not land count a try
             let mut given_up = Vec::new();
             if let Some(l) = hold.listing.as_mut() {
-                for (&seq, gap) in hold.missing.iter_mut() {
-                    if l.own.contains(&seq) && gap.settle_at.is_some_and(|t| now >= t) && !here(&window, seq) {
-                        gap.settle_at = None;
-                        let tries = l.tries.entry(seq).or_insert(0);
-                        *tries += 1;
-                        if *tries >= LISTED_TRIES {
-                            given_up.push(seq);
+                for (released, gaps) in [(false, &mut hold.missing), (true, &mut hold.released)] {
+                    for (&seq, gap) in gaps {
+                        if l.own.contains(&seq) && gap.settle_at.is_some_and(|t| now >= t) && !here(&window, seq) {
+                            gap.settle_at = None;
+                            let tries = hold.tries.entry(seq).or_insert(0);
+                            self.delivery.accepted_dirty = true;
+                            *tries = tries.saturating_add(1);
+                            // A late relay can still deliver a released frame (§15).
+                            if !released && *tries >= LISTED_TRIES {
+                                given_up.push(seq);
+                            }
                         }
                     }
                 }
@@ -1574,8 +1736,9 @@ impl State {
                 .collect();
             for s in released {
                 // the replay bound below counts from when the seq went missing
-                let since = hold.missing.get(&s).map_or(now, |g| g.since);
-                hold.released.insert(s, Gap { since, asked_at: None, settle_at: None, asks: 0 });
+                if let Some(gap) = hold.missing.get(&s) {
+                    hold.released.insert(s, Gap { asked_at: None, ..*gap });
+                }
             }
             if hold.waiting() {
                 if let Some(since) = hold.since {
@@ -1600,7 +1763,8 @@ impl State {
                 }
             }
             // anything known above the frontier: ask for the listing of it
-            let above = !hold.ahead.is_empty()
+            let above = window.known > hold.frontier
+                || !hold.ahead.is_empty()
                 || hold.waiting()
                 || !hold.missing.is_empty()
                 || (hold.from_start && window.high > hold.frontier);
@@ -1737,7 +1901,7 @@ impl State {
         hold.answered_at = Some(now);
         hold.passed_at = None;
         for s in &resent {
-            if let Some(g) = hold.missing.get_mut(s) {
+            if let Some(g) = hold.missing.get_mut(s).or_else(|| hold.released.get_mut(s)) {
                 g.settle_at.get_or_insert(now + GAP_PASS_GRACE_SECS);
             }
             if *s > hold.frontier {
@@ -1794,6 +1958,17 @@ impl State {
             && (own.len() >= molt_net::gap::GAP_LIST_MAX || through >= after.saturating_add(molt_net::gap::GAP_RANGE_MAX));
         hold.probe_more = hold.probe;
         hold.probe_asks = 0;
+        // A level answer can retire a saved hint alone. It proves no delivery.
+        if after == hold.frontier && through == after && own.is_empty() && window.known > after
+            && hold.listing_asked_at.is_some()
+            && !hold.waiting() && hold.ahead.is_empty() && hold.missing.is_empty()
+            && hold.released.is_empty() && hold.refused.is_empty()
+        {
+            if let Some(w) = self.delivery.accepted.get_mut(from) {
+                w.known = 0;
+                self.delivery.accepted_dirty = true;
+            }
+        }
         if after > hold.frontier || through <= hold.frontier {
             return;
         }
@@ -1812,7 +1987,13 @@ impl State {
                 hold.note_missing(*s, now);
             }
         }
-        hold.listing = Some(Listing { through, own, tries: std::collections::BTreeMap::new() });
+        if let (Some(w), Some(&last)) = (self.delivery.accepted.get_mut(from), own.last()) {
+            if last > w.known && !here(w, last) {
+                w.known = last;
+                self.delivery.accepted_dirty = true;
+            }
+        }
+        hold.listing = Some(Listing { through, own });
         for s in unlisted {
             self.settle_gap(from, s, "gone");
         }
@@ -1831,10 +2012,17 @@ impl State {
     /// name; a window that names none, or belongs to no seat, is not asked
     /// about.
     pub(crate) fn resume_windows(&mut self, windows: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow>) {
+        // Replay can include the old device's last reaction before a re-key.
+        self.reaction_seqs.retain(|_, marks| {
+            marks.retain(|m, (local, _)| windows.get(m).map_or(true, |w| *local >= w.reaction_start));
+            !marks.is_empty()
+        });
         self.delivery.accepted = windows;
         let now = self.presence_now();
         for m in self.roster() {
-            if !self.delivery.accepted.get(&m).is_some_and(|w| refetching(w) || !w.links.is_empty() || !w.early.is_empty()) {
+            if !self.delivery.accepted.get(&m).is_some_and(|w| {
+                refetching(w) || !w.links.is_empty() || !w.early.is_empty() || w.known > w.frontier
+            }) {
                 continue;
             }
             self.open_hold(&m, now);
@@ -1846,8 +2034,10 @@ impl State {
         if self.delivery.inbound.contains_key(member) {
             return;
         }
-        if let Some(w) = self.delivery.accepted.get(member) {
+        if let Some(w) = self.delivery.accepted.get_mut(member) {
             self.delivery.inbound.insert(member.clone(), SenderHold::of_window(w, now));
+            w.gaps = None;
+            w.pending_refs.clear();
             self.join_early(member);
         }
     }
@@ -2001,6 +2191,7 @@ impl State {
                 remedy: h.remedy(now).to_string(),
                 known: self
                     .seen_high(m)
+                    .max(self.delivery.accepted.get(m).map_or(0, |w| w.known))
                     .max(h.held.keys().next_back().copied().unwrap_or(0))
                     .max(h.missing.keys().next_back().copied().unwrap_or(0))
                     .max(h.listing.as_ref().and_then(|l| l.own.iter().next_back().copied()).unwrap_or(0)),
@@ -2084,7 +2275,7 @@ impl State {
                 return None;
             }
         }
-        let now = AckMoment { seq, windows: self.storable_windows(), chain_seq: self.delivery.own_chain_seq };
+        let now = AckMoment { seq, windows: self.completed_windows(), chain_seq: self.delivery.own_chain_seq };
         if synced < seq {
             self.delivery.ack_wait = Some(now);
             return None;
@@ -2466,7 +2657,7 @@ mod probe_tests {
         let mut h = hold(false);
         let mut w = molt_core::AcceptedWindow::default();
         assert!(w.accept(10));
-        h.listing = Some(Listing { through: 12, own: [11, 12].into_iter().collect(), tries: Default::default() });
+        h.listing = Some(Listing { through: 12, own: [11, 12].into_iter().collect() });
         assert!(h.behind(&w, 0, true), "listed and not here");
         assert!(w.accept(11));
         assert!(h.behind(&w, 0, true));
@@ -2703,6 +2894,70 @@ mod tests {
         let hold = st.delivery.inbound.get("bob").expect("hold");
         assert!(hold.released.contains_key(&3), "still owed");
         assert!(st.delivery.accepted["bob"].frontier < 3, "never passed");
+    }
+
+    fn reopen_gaps(st: &mut State) {
+        let saved = serde_json::to_vec(&st.storable_windows()).expect("windows");
+        st.delivery = Default::default();
+        st.resume_windows(serde_json::from_slice(&saved).expect("open"));
+    }
+
+    #[test]
+    fn loss_restart_keeps_the_order_deadline_and_release() {
+        let mut st = presence_fixture();
+        at(&mut st, 0);
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(3, 2, "early"));
+        at(&mut st, 55);
+        reopen_gaps(&mut st);
+        st.inbound_gap_tick(T + 59);
+        assert!(st.delivery.inbound["bob"].blocks(4));
+        st.inbound_gap_tick(T + 60);
+        assert!(!st.delivery.inbound["bob"].blocks(4));
+        reopen_gaps(&mut st);
+        assert!(!st.delivery.inbound["bob"].blocks(4));
+        assert!(!st.delivery.accepted["bob"].is_accepted(2));
+    }
+
+    #[test]
+    fn loss_restart_does_not_invent_a_named_predecessor() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(4, 0, "no predecessor"));
+        reopen_gaps(&mut st);
+        assert!(!st.delivery.inbound["bob"].blocks(5));
+        assert_eq!(st.delivery.inbound["bob"].frontier, 1);
+    }
+
+    #[tokio::test]
+    async fn loss_restart_keeps_a_released_attempt_on_the_next_listing() {
+        let mut st = released_tail();
+        st.cmd_net_gap_answered("bob".into(), "ada".into(), vec![3], vec![]);
+        st.inbound_gap_tick(T + GAP_FALLBACK_SECS + GAP_PASS_GRACE_SECS);
+        reopen_gaps(&mut st);
+        st.cmd_net_gap_listed(&"bob".into(), &"ada".into(), 2, 300, (3..=300).collect());
+        let h = &st.delivery.inbound["bob"];
+        assert_eq!(h.tries.get(&3), Some(&1));
+        assert!(h.released.contains_key(&3));
+        assert!(!st.delivery.accepted["bob"].is_accepted(3));
+    }
+
+    #[tokio::test]
+    async fn loss_released_resends_count_once_without_claiming_a_missing_frame() {
+        let mut st = released_tail();
+        let tries = |st: &State| st.delivery.inbound["bob"].tries.get(&3).copied().unwrap_or_default();
+        for n in 1..=4 {
+            let time = GAP_FALLBACK_SECS + 60 * n;
+            at(&mut st, time);
+            st.cmd_net_gap_answered("bob".into(), "ada".into(), vec![3], vec![]);
+            st.inbound_gap_tick(T + time + GAP_PASS_GRACE_SECS - 1);
+            assert_eq!(u64::from(tries(&st)), n - 1);
+            st.inbound_gap_tick(T + time + GAP_PASS_GRACE_SECS);
+            assert_eq!(u64::from(tries(&st)), n);
+            assert!(!st.delivery.accepted["bob"].for_sheet().is_accepted(3));
+        }
+        land(&mut st, chat(3, 2, "late"));
+        assert!(st.delivery.accepted["bob"].is_accepted(3));
     }
 
     /// Re-review 8: a slow relay - the sender re-publishes, the frame does

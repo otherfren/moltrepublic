@@ -149,7 +149,11 @@ impl State {
             net.publish(&env);
         }
         let plain = mls.is_none();
-        let windows = if mls.is_some() { self.windows_with_ratchet() } else { None };
+        let windows = if welcomes.is_some() {
+            Some(self.storable_windows())
+        } else {
+            mls.as_ref().and_then(|_| self.windows_with_ratchet())
+        };
         let paired = windows.is_some();
         let Some(active) = &self.active else {
             return false;
@@ -165,14 +169,10 @@ impl State {
         let durable = match (mls, welcomes) {
             (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, windows, w),
             (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls, windows),
-            (None, welcomes) => {
+            (None, _) => {
                 let local = self.local_vote(&env);
                 if !active.handle.append_local(env, local) {
                     self.session.notice = "storage-lagging".to_string();
-                }
-                // no ratchet to pair with: the owed Welcome still lands
-                if let Some(w) = welcomes {
-                    let _ = active.handle.set_rekey_welcomes_blocking(w);
                 }
                 false
             }
@@ -331,6 +331,10 @@ impl State {
                 by,
                 op,
             } => {
+                // A peer's local copy carries its wire seq in prev_seq, as for stances.
+                if let Some(id) = id.filter(|_| env.prev_seq != 0 && env.by != self.member()) {
+                    self.reaction_seqs.entry(id).or_default().insert(by.clone(), (env.seq, env.prev_seq));
+                }
                 let Some(msg) = self.chat_target(id, *index) else {
                     return;
                 };
@@ -772,6 +776,7 @@ impl State {
             republic_id: replica.republic_id,
             founded_ts: replica.founded_ts,
             chat: self.chat.clone(),
+            reaction_seqs: self.reaction_seqs.clone(),
             applied: self
                 .applied
                 .iter()
@@ -937,6 +942,7 @@ impl State {
             founded_ts: dump.founded_ts,
         });
         self.chat = dump.chat;
+        self.reaction_seqs = dump.reaction_seqs;
         // P4, the second ingest choke point: a LEGACY snapshot (written by
         // pre-chat-bus code) may still carry nil-id messages and unresolved
         // numeric quotes — synthesize/resolve exactly like apply's Chat arm,
@@ -1425,6 +1431,7 @@ impl State {
         self.recovery.attempts = crate::chain::AttemptBook::default();
         self.chat.clear();
         self.chat_pos.clear();
+        self.reaction_seqs.clear();
         // the compaction state belongs to the workspace we are leaving:
         // carrying `chat_pruned` over would make the NEXT workspace refuse
         // legacy index-addressed ops it can still resolve, and carrying the

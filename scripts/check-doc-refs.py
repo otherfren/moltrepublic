@@ -70,6 +70,7 @@ NO_BARE_SCAN_FILES = {
     "crates/molt-engine/src/chain/checkpoint_tests.rs": "wiki-fold-across-a-cut fixtures",
     "crates/molt-engine/src/chain/governance_tests.rs": "the superseded-card keystone's patch fixtures are wiki paths",
     "crates/molt-engine/src/chain/open_cap_tests.rs": "the multi-edit cap test's fixtures are wiki paths",
+    "crates/molt-engine/src/chain/stance_order_tests.rs": "the superseded-card test's patch fixture is a wiki path",
     "crates/molt-engine/src/chain/verify_tests.rs": "wiki export bundle fixtures",
     "crates/molt-engine/src/chain/refused_chain_tests.rs": "the kept cuts are of a wiki: its fixtures are wiki paths",
     "crates/molt-engine/src/chain/older_republic_bytes_tests.rs": "a pinned older chain holds a wiki path",

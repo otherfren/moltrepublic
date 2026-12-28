@@ -87,12 +87,17 @@ impl State {
         // at park time), through the very same record/emit path a
         // live arrival takes.
         for r in self.parked.drain(&id) {
+            let (by, seq) = match &r {
+                PendingRef::React { by, seq, .. } | PendingRef::Delete { by, seq }
+                | PendingRef::FileRemove { by, seq } | PendingRef::Read { by, seq } => (by.clone(), *seq),
+            };
             match r {
-                PendingRef::React { by, emoji, op } => self.wire_react(id, by, emoji, op),
-                PendingRef::Delete { by } => self.wire_delete(id, by),
-                PendingRef::FileRemove { by } => self.wire_file_remove(id, by),
-                PendingRef::Read { by } => self.wire_read(id, by),
+                PendingRef::React { by, emoji, op, seq } => self.wire_react(id, by, emoji, op, seq),
+                PendingRef::Delete { by, seq } => self.wire_delete(id, by, seq),
+                PendingRef::FileRemove { by, seq } => self.wire_file_remove(id, by, seq),
+                PendingRef::Read { by, seq } => self.wire_read(id, by, seq),
             }
+            self.ref_target_landed(&by, seq);
         }
     }
 
@@ -120,7 +125,10 @@ impl State {
         } else {
             None
         };
-        let before = self.delivery.accepted.get(&from).cloned();
+        let mut before = self.delivery.accepted.get(&from).cloned();
+        if let (Some(w), Some(hold)) = (&mut before, self.delivery.inbound.get(&from)) {
+            w.pending_refs = hold.saved_refs();
+        }
         self.delivery.landing.push(Some((from.clone(), before)));
         let reply = self.land_gated(from.clone(), envelope, evidence.is_some());
         // A rejection or a memory-only park must never become evidence of delivery.
@@ -141,11 +149,8 @@ impl State {
         envelope: EventEnvelope,
         early: bool,
     ) -> Result<Reply, MoltError> {
-        // the disk takes nothing: unmarked and unacked, the sender offers it again
-        if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
-            tracing::debug!(%from, seq = envelope.seq, "log=full");
-            return Ok(Reply::Ack);
-        }
+        // Admission and ordinary drains check log capacity before taking a frame.
+        // A re-key must finish the bounded old hold: that device cannot resend.
         // A relay can serve the vote again. Even a direct retry must let catch-up through.
         if let WorkspaceEvent::Declined { id, by, .. } | WorkspaceEvent::Approved { id, by, .. } = &envelope.body {
             if by == &from && !self.held_above_cap(&from) {
@@ -162,12 +167,34 @@ impl State {
         // A fresh early frame gets local evidence only. Both paths use
         // the same landing guard and the same kind-specific checks.
         self.seed_chain_high(&from);
+        // A retry can recover a lost park. Count distinct targets only up to
+        // the per-frame limit plus one, since the rest need another offer.
+        let pending = match &envelope.body {
+            WorkspaceEvent::ChatReacted { id: Some(id), emoji, .. } => {
+                usize::from(!self.chat_pos.contains_key(id) && crate::chat::sanitize_emoji(emoji).is_some())
+            }
+            WorkspaceEvent::ChatDeleted { id: Some(id), .. } | WorkspaceEvent::FileRemoved { id: Some(id), .. } => {
+                usize::from(!self.chat_pos.contains_key(id))
+            }
+            WorkspaceEvent::ChatRead { ids, .. } => {
+                let mut missing = std::collections::BTreeSet::new();
+                for id in ids {
+                    if !self.chat_pos.contains_key(id) && missing.insert(id) && missing.len() > PARKED_READS_PER_FRAME {
+                        break;
+                    }
+                }
+                missing.len()
+            }
+            _ => 0,
+        };
         let fresh = if early {
             true
         } else if !molt_core::unowed_on_the_wire(&envelope.body)
             && self.delivery.accepted.get(&from).is_some_and(|w| here(w, envelope.seq))
         {
             false
+        } else if pending > 0 && self.wait_for_refs(&from, &envelope, pending) {
+            true
         } else {
             self.accept_envelope(&from, envelope.seq)
         };
@@ -305,21 +332,21 @@ impl State {
                     tracing::warn!(%from, "dropping a wire reaction with a malformed emoji");
                     return Ok(Reply::Ack);
                 };
-                self.wire_react(id, from, emoji, op);
+                self.wire_react(id, from, emoji, op, envelope.seq);
             }
             WorkspaceEvent::ChatDeleted { id, .. } => {
                 let Some(id) = id else {
                     tracing::debug!(%from, "dropping a wire delete without a message id");
                     return Ok(Reply::Ack);
                 };
-                self.wire_delete(id, from);
+                self.wire_delete(id, from, envelope.seq);
             }
             WorkspaceEvent::FileRemoved { id, .. } => {
                 let Some(id) = id else {
                     tracing::debug!(%from, "dropping a wire file-removal without a message id");
                     return Ok(Reply::Ack);
                 };
-                self.wire_file_remove(id, from);
+                self.wire_file_remove(id, from, envelope.seq);
             }
             // read receipts (batched, id-only). `by` is discarded — the acting
             // member is ALWAYS the link identity, so a peer cannot forge
@@ -334,16 +361,15 @@ impl State {
                         Ok((_, msg)) => {
                             // skip a tombstone or `from`'s own message (commute
                             // with the local apply guard); the rest are receiptable
-                            if msg.deleted_by.is_none() && msg.from != from {
+                            if msg.deleted_by.is_none() && msg.from != from && !msg.read_by.contains(&from) {
                                 known.push(id);
                             }
                         }
                         Err(_) if parked < PARKED_READS_PER_FRAME => {
                             parked += 1;
-                            self.parked.park(id, PendingRef::Read { by: from.clone() });
+                            self.parked.park(id, PendingRef::Read { by: from.clone(), seq: envelope.seq });
                         }
-                        // past the per-frame cap: a receipt is ephemeral and
-                        // its target may never arrive — dropped, not parked
+                        // Past the per-frame cap the resend brings the rest.
                         Err(_) => {}
                     }
                 }
