@@ -75,11 +75,14 @@ impl Entry {
     }
 
     fn size(&self) -> usize {
-        let mls = match self {
+        fn json(v: &impl serde::Serialize) -> usize {
+            serde_json::to_vec(v).map_or(0, |v| v.len())
+        }
+        let state = match self {
             Entry::Event(_) => 0,
-            Entry::Commit(c) => c.mls.len(),
+            Entry::Commit(c) => c.mls.len() + json(&c.accepted) + json(&c.welcomes),
         };
-        mls.saturating_add(serde_json::to_vec(self.env()).map_or(0, |v| v.len()))
+        state.saturating_add(json(self.env()))
     }
 
     fn write(&self, ws: &mut OpenedWorkspace) -> Result<(), StorageError> {
@@ -101,12 +104,19 @@ impl Entry {
         if let Some(w) = &c.welcomes {
             ts.rekey_welcomes = w.clone();
         }
-        ws.write_transport_state(&ts).inspect_err(|_| {
-            (ws.synced_len, ws.synced_next, ws.torn) = (before.0, before.1, true);
-            if let Err(e) = ws.cut_unsynced() {
-                tracing::error!(error = %e, "log=uncut");
+        match ws.write_transport_state(&ts) {
+            // the new epoch is in place: its commit stays
+            Err(StorageError::InPlace(_)) => {
+                ws.unsettled.get_or_insert(c.env.seq);
+                Ok(())
             }
-        })
+            written => written.inspect_err(|_| {
+                (ws.synced_len, ws.synced_next, ws.torn) = (before.0, before.1, true);
+                if let Err(e) = ws.cut_unsynced() {
+                    tracing::error!(error = %e, "log=uncut");
+                }
+            }),
+        }
     }
 }
 
@@ -156,11 +166,12 @@ impl Merge {
 
 #[derive(Default)]
 pub(crate) struct LogTail {
-    /// Written, not covered by an fsync. Empty while the log is behind.
-    unsynced: VecDeque<Entry>,
+    /// Written, not covered by an fsync, each with its size. Empty while
+    /// the log is behind.
+    unsynced: VecDeque<(Entry, usize)>,
     /// Not written, or cut off again.
     waiting: VecDeque<(Entry, usize)>,
-    /// The size of `waiting`.
+    /// The size of both.
     bytes: usize,
     /// An append came out of order: a fault of the caller no retry mends.
     /// The log takes nothing more, and nothing passes it before a restart.
@@ -179,7 +190,7 @@ pub(crate) struct LogTail {
 
 impl LogTail {
     pub(crate) fn is_behind(&self, ws: &OpenedWorkspace) -> bool {
-        ws.torn || self.broken || !self.waiting.is_empty()
+        ws.torn || ws.unsettled.is_some() || self.broken || !self.waiting.is_empty()
     }
 
     /// State that still has to be written.
@@ -217,13 +228,16 @@ impl LogTail {
             let kept = old.accepted.take();
             c.accepted = c.accepted.take().or(kept);
         }
+        let size = entry.size();
         if !self.is_behind(ws) {
             match entry.write(ws) {
                 Ok(()) => {
                     // a commit is synced by its own write
                     if entry.env().seq >= ws.synced_next {
-                        self.unsynced.push_back(entry);
+                        self.bytes = self.bytes.saturating_add(size);
+                        self.unsynced.push_back((entry, size));
                     }
+                    self.publish(ws, state);
                     return true;
                 }
                 Err(e) => {
@@ -232,7 +246,6 @@ impl LogTail {
                 }
             }
         }
-        let size = entry.size();
         self.bytes = self.bytes.saturating_add(size);
         self.waiting.push_back((entry, size));
         self.publish(ws, state);
@@ -256,7 +269,7 @@ impl LogTail {
         match &done {
             Ok(()) if was => {
                 self.said = None;
-                tracing::info!(seq = ws.synced_next.saturating_sub(1), "log=complete");
+                tracing::info!(seq = ws.synced_through(), "log=complete");
             }
             Ok(()) => {}
             Err(e) => {
@@ -272,21 +285,14 @@ impl LogTail {
         if ws.torn {
             ws.cut_unsynced()?;
         }
+        ws.settle_folder()?;
         while let Some((e, _)) = self.waiting.front() {
-            if let Err(err) = e.write(ws) {
-                // what came before it need not wait
-                if !ws.torn {
-                    let _ = ws.sync();
-                }
-                return Err(err);
-            }
-            if let Some((e, size)) = self.waiting.pop_front() {
-                self.bytes = self.bytes.saturating_sub(size);
-                self.unsynced.push_back(e);
-            }
+            e.write(ws)?;
+            self.unsynced.extend(self.waiting.pop_front());
         }
         ws.sync()?;
-        self.unsynced.clear();
+        ws.settle_folder()?;
+        self.forget_synced();
         if self.broken {
             return Err(StorageError::Corrupt("append out of order".to_string()));
         }
@@ -294,16 +300,23 @@ impl LogTail {
     }
 
     /// After a failure: what no fsync covered waits again.
-    fn requeue(&mut self, ws: &OpenedWorkspace) {
-        while let Some(e) = self.unsynced.pop_back() {
-            if e.env().seq < ws.synced_next {
-                self.unsynced.clear();
-                return;
-            }
-            let size = e.size();
-            self.bytes = self.bytes.saturating_add(size);
-            self.waiting.push_front((e, size));
+    fn requeue(&mut self, ws: &mut OpenedWorkspace) {
+        // the file is whole: what is written need not be written again
+        if !ws.torn {
+            let _ = ws.sync();
         }
+        while let Some(e) = self.unsynced.pop_back() {
+            if e.0.env().seq < ws.synced_next {
+                self.unsynced.push_back(e);
+                return self.forget_synced();
+            }
+            self.waiting.push_front(e);
+        }
+    }
+
+    fn forget_synced(&mut self) {
+        let size: usize = self.unsynced.drain(..).map(|(_, size)| size).sum();
+        self.bytes = self.bytes.saturating_sub(size);
     }
 
     /// The writer ends: what no fsync covered leaves the file, or the next
@@ -323,17 +336,19 @@ impl LogTail {
             let mut ts = ws.read_transport_state();
             self.overlay(&mut ts);
             match ws.write_transport_state(&ts) {
-                Ok(()) => (self.cursors, self.merge) = (None, None),
+                Ok(()) => (self.cursors, self.merge, self.state_failed) = (None, None, None),
                 Err(e) => {
                     self.state_failed = Some(Instant::now());
                     self.unwritten(failed, "transport.state write", &e);
                 }
             }
         }
-        if let Some(snap) = self.snapshot.take_if(|_| !rests(self.snapshot_failed)) {
+        // it may tell of a merge whose ratchet is not written yet
+        let ready = !self.owes_state() && !rests(self.snapshot_failed);
+        if let Some(snap) = self.snapshot.take_if(|_| ready) {
             match ws.write_snapshot(&snap) {
                 // the older snapshots and the log still open it
-                Ok(()) | Err(StorageError::TooLarge { .. }) => {}
+                Ok(()) | Err(StorageError::TooLarge { .. }) => self.snapshot_failed = None,
                 Err(e) => {
                     self.snapshot_failed = Some(Instant::now());
                     self.unwritten(failed, "snapshot", &e);
@@ -361,13 +376,17 @@ impl LogTail {
     }
 
     pub(crate) fn keep_merge(&mut self, newer: Merge) {
-        self.state_failed = None;
         self.merge.get_or_insert_with(Merge::default).take(newer);
     }
 
-    pub(crate) fn keep_snapshot(&mut self, snap: WorkspaceSnapshot) {
-        self.snapshot = Some(snap);
-        self.snapshot_failed = None;
+    /// The newest snapshot waits; the one it replaces is returned.
+    pub(crate) fn keep_snapshot(&mut self, snap: WorkspaceSnapshot) -> Option<WorkspaceSnapshot> {
+        self.snapshot.replace(snap)
+    }
+
+    /// The snapshot kept last is no longer wanted.
+    pub(crate) fn put_back(&mut self, before: Option<WorkspaceSnapshot>) {
+        self.snapshot = before;
     }
 
     /// Whether the snapshot kept last is written.
@@ -389,7 +408,6 @@ impl LogTail {
             }
         }
         self.cursors = Some(state);
-        self.state_failed = None;
     }
 
     /// `ts` with everything that waits for the log.
@@ -414,7 +432,7 @@ impl LogTail {
         let behind = self.is_behind(ws);
         state.behind.store(behind, Ordering::SeqCst);
         state.full.store(self.broken || self.bytes > BACKLOG_MAX, Ordering::SeqCst);
-        let synced = ws.synced_next.saturating_sub(1);
+        let synced = ws.synced_through();
         if state.synced.swap(synced, Ordering::SeqCst) != synced {
             state.grew(synced);
         }
@@ -422,7 +440,7 @@ impl LogTail {
 
     /// Give the newest owed Welcomes to a commit that waits with older ones.
     pub(crate) fn amend_welcomes(&mut self, welcomes: &[PendingRekeyWelcome]) -> bool {
-        let last = self.waiting.iter_mut().map(|(e, _)| e).chain(self.unsynced.iter_mut()).filter_map(|e| match e {
+        let last = self.waiting.iter_mut().chain(self.unsynced.iter_mut()).filter_map(|(e, _)| match e {
             Entry::Commit(c) => c.welcomes.as_mut(),
             Entry::Event(_) => None,
         });
