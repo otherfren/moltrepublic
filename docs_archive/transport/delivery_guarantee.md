@@ -2465,6 +2465,12 @@ It tries at every message that needs the log, and once a second.
   whose ratchet they carry. One a caller waited for and was refused is not
   written later; the caller takes back what it told of.
 - The segments' key table in use is always the one on the disk.
+- The state file is read once, at the open. A failed write changes neither
+  the file nor what the handle holds. An absent or damaged file opens as
+  defaults (the damage said loudly); one the disk does not hand out refuses
+  the open, and a replace by an import, instead of being written over. The
+  same holds for `prefs.toml` and its sealed twin wherever they are changed,
+  and for `branch.state` at the open.
 - A rewrite of the active segment that failed half-way (compaction) leaves
   the log behind until the segment is open again.
 - Past 16 MiB of unsynced appends (`BACKLOG_MAX`) no peer's frame is taken:

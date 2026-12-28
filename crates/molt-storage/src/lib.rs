@@ -1244,13 +1244,23 @@ pub fn write_restored_stub(
     Ok(dir)
 }
 
-/// Read a workspace's `prefs.toml`; a missing or broken file falls back to
-/// defaults (prefs are local convenience, never history).
+/// Read a workspace's `prefs.toml` for a look; a missing or broken file
+/// falls back to defaults. What is written back comes from [`load_prefs`].
 pub fn read_prefs(ws_dir: &Path) -> WorkspacePrefs {
-    let path = ws_dir.join("prefs.toml");
-    match read_string_capped(&path, READ_CAP_TOML, "prefs.toml") {
-        Ok(text) => toml::from_str(&text).unwrap_or_default(),
-        Err(_) => WorkspacePrefs::default(),
+    load_prefs(ws_dir).unwrap_or_default()
+}
+
+/// [`read_prefs`] to change and write back: a file the disk does not hand
+/// out is an error, or defaults would replace it.
+///
+/// # Errors
+/// The file is there and cannot be read.
+pub fn load_prefs(ws_dir: &Path) -> Result<WorkspacePrefs, StorageError> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    match read_string_capped(&ws_dir.join("prefs.toml"), READ_CAP_TOML, "prefs.toml") {
+        Ok(text) => Ok(toml::from_str(&text).unwrap_or_default()),
+        Err(e) if matches!(e.kind(), NotFound | InvalidData) => Ok(WorkspacePrefs::default()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -1455,7 +1465,7 @@ pub struct OpenedWorkspace {
     /// decrypt per open, not per save. `None` = not read yet, or the last
     /// write failed (the file's content is then unknown). Sound because
     /// the flock makes this handle the only writer of the file.
-    transport: std::sync::Mutex<Option<TransportState>>,
+    transport: std::sync::Mutex<TransportState>,
 }
 
 impl OpenedWorkspace {
@@ -1904,19 +1914,16 @@ impl OpenedWorkspace {
     }
 
     /// Read `transport.state` (transport concept §6): node-local encrypted
-    /// transport bookkeeping. Absent, damaged or newer-versioned files fall
-    /// back to defaults. For the resendable state (cursors, ratchets, queue
+    /// transport bookkeeping. An absent or damaged file falls back to
+    /// defaults, one that cannot be read refuses the open. For the resendable state (cursors, ratchets, queue
     /// credentials) that costs resends/re-negotiation, never history — but
     /// since N1 (v3) the file may also hold `nostr_sk`, the seat's
     /// NON-re-derivable transport secret (its salting ticket died with the
     /// ritual), so a fallback on an EXISTING file is a loud, named loss,
-    /// not a shrug (see [`read_transport_state_at`]). Decoded once per
-    /// handle (S11), then served from the cache every write keeps current.
+    /// not a shrug (see [`read_transport_state_at`]). Decoded once, at the
+    /// open (S11), then served from the cache every write keeps current.
     pub fn read_transport_state(&self) -> TransportState {
-        let mut cache = self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache
-            .get_or_insert_with(|| read_transport_state_at(&self.dir, &self.key, &self.id))
-            .clone()
+        self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Rewrite `transport.state` atomically (via `tmp/`, mode 0600), old
@@ -1934,17 +1941,11 @@ impl OpenedWorkspace {
         } else {
             write_transport_state_at(&self.dir, &self.key, &self.id, state)
         };
-        match written {
-            Ok(written) => {
-                *cache = Some(written);
-                Ok(())
-            }
-            Err(e) => {
-                // what the file holds now is unknown — the next read decodes it
-                *cache = None;
-                Err(e)
-            }
+        // any other error leaves the old file, and the cache with it
+        if matches!(written, Ok(()) | Err(StorageError::InPlace(_))) {
+            *cache = TransportState { version: TRANSPORT_STATE_VERSION, ..state.clone() };
         }
+        written
     }
 
     /// Read `chain.state`: the republic's persistent commit-block chain
@@ -2989,9 +2990,9 @@ pub(crate) fn read_chain_at(
 }
 
 /// Why a `transport.state` did not yield a state. Two policies read it:
-/// the open gate refuses only `Newer` ([`open_transport_state`]); the read
-/// path starts fresh on everything, loudly on everything but `Absent`
-/// ([`read_transport_state_at`]).
+/// the open refuses `Newer` ([`open_transport_state`]); both refuse `Read`
+/// and start fresh on the rest, loudly on everything but `Absent`
+/// ([`transport_state_or_fresh`]).
 enum TransportStateFault {
     /// No file — a fresh workspace.
     Absent,
@@ -3034,27 +3035,30 @@ fn read_transport_state_raw(
 }
 
 /// Read a `transport.state` for a workspace directory — shared by
-/// [`OpenedWorkspace::read_transport_state`] and the import commit (which carries
+/// the open and the import commit (which carries
 /// the replaced dir's non-re-derivable `nostr_sk` over). An ABSENT file is
-/// silently the default (a fresh workspace has none). A file that EXISTS
-/// but cannot be read (damaged framing, failed authentication, decode
-/// error, newer version) also falls back to the default — but LOUDLY, at
+/// silently the default (a fresh workspace has none). A DAMAGED one
+/// (framing, failed authentication, decode error, newer version) also falls
+/// back to the default — but LOUDLY, at
 /// error level, naming what may be lost: since v3 the file can hold the
 /// seat's nostr transport secret, which no phrase or seed re-derives (the
 /// salting ticket died with the founding ritual), so "starting fresh" is
 /// only harmless for the resendable state (cursors, ratchets, creds), not
-/// for that identity. Honesty is the whole fix here: the fallback behavior
-/// is unchanged, the silence is not.
-fn read_transport_state_at(dir: &Path, ws_key: &[u8; 32], id: &[u8; 32]) -> TransportState {
+/// for that identity. One the disk does not hand out is an error: it may be
+/// whole, and a default written over it would replace it.
+fn read_transport_state_at(dir: &Path, ws_key: &[u8; 32], id: &[u8; 32]) -> Result<TransportState, StorageError> {
+    transport_state_or_fresh(read_transport_state_raw(dir, ws_key, id))
+}
+
+/// The policy of [`read_transport_state_at`].
+fn transport_state_or_fresh(read: Result<TransportState, TransportStateFault>) -> Result<TransportState, StorageError> {
     // starting fresh loses the non-re-derivable nostr_sk until a recovery
     // ritual re-anchors the seat; the fields keep the log line greppable
     const LOST: &str = "transport.state unreadable, starting fresh";
-    match read_transport_state_raw(dir, ws_key, id) {
-        Ok(st) => return st,
+    match read {
+        Ok(st) => return Ok(st),
         Err(TransportStateFault::Absent) => {}
-        Err(TransportStateFault::Read(e)) => {
-            tracing::error!(error = %e, cause = "read", loses = "nostr_sk", "{LOST}");
-        }
+        Err(TransportStateFault::Read(e)) => return Err(e.into()),
         Err(TransportStateFault::Framing) => {
             tracing::error!(cause = "framing", loses = "nostr_sk", "{LOST}");
         }
@@ -3068,21 +3072,21 @@ fn read_transport_state_at(dir: &Path, ws_key: &[u8; 32], id: &[u8; 32]) -> Tran
             tracing::error!(error = %e, cause = "decode", loses = "nostr_sk", "{LOST}");
         }
     }
-    TransportState::default()
+    Ok(TransportState::default())
 }
 
 /// Write a `transport.state` for a workspace directory that is not (yet)
 /// open — shared by [`OpenedWorkspace::write_transport_state`] and the
 /// import commit (which writes the fresh minimal identity-only state into
 /// its staging dir before the rename). Same framing, same sub-key
-/// derivation, atomic via `tmp/`, mode 0600. Returns the state as written
-/// (this build's version stamped), for the handle's cache.
+/// derivation, atomic via `tmp/`, mode 0600, stamped with this build's
+/// version.
 fn write_transport_state_at(
     dir: &Path,
     ws_key: &[u8; 32],
     id: &[u8; 32],
     state: &TransportState,
-) -> Result<TransportState, StorageError> {
+) -> Result<(), StorageError> {
     let mut state = state.clone();
     state.version = TRANSPORT_STATE_VERSION;
     let plaintext = serde_json::to_vec(&state)
@@ -3095,8 +3099,7 @@ fn write_transport_state_at(
         &plaintext,
     )?;
     writable_state_frame("transport.state", &frame, READ_CAP_SNAPSHOT)?;
-    write_atomic(dir, "transport.state", &frame, true)?;
-    Ok(state)
+    write_atomic(dir, "transport.state", &frame, true)
 }
 
 /// `000042.mlog`-style segment file name.
@@ -3255,7 +3258,7 @@ pub fn create_workspace(
         synced_next: 2,
         seam: Arc::default(),
         // a fresh workspace has no transport.state yet
-        transport: std::sync::Mutex::new(Some(TransportState::default())),
+        transport: std::sync::Mutex::new(TransportState::default()),
     })
 }
 
@@ -3313,7 +3316,7 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
 
     let (key, id) = open_key_material(ws_dir, &manifest)?;
     let transport = open_transport_state(ws_dir, &key, &id)?;
-    let prefs = read_prefs(ws_dir);
+    let prefs = load_prefs(ws_dir)?;
 
     // The per-segment key table (WP4a). Absent = never compacted: every
     // segment is under the workspace key and seq counts from 1, exactly as
@@ -3413,28 +3416,23 @@ fn open_key_material(
 }
 
 /// Open step 2: the same refusal for `transport.state` that the manifest
-/// gets (M5). The read path falls back to a default on damage — right for
+/// gets (M5). The open falls back to a default on damage — right for
 /// a ratchet, which re-establishes — but a file written by a NEWER node is
 /// not damage: the first save would rewrite it under this build's version,
 /// and with it go the MLS ratchet and the transport identity's
 /// non-re-derivable secret. An older reader meeting something unknown
 /// must not WRITE (the additive-only rule), so it does not open at all.
 ///
-/// Missing, unreadable, unauthenticated or undecodable all stay silent
-/// here: turning them into a refusal would make a recoverable workspace
-/// unopenable. `Some` = the decoded state, seeding the handle's cache so
-/// the open's decrypt is the only one; `None` = damaged, left for the
-/// first read to report as the loud loss it is.
+/// A damaged file is no refusal: that would make a recoverable workspace
+/// unopenable. One the disk does not hand out is.
 fn open_transport_state(
     ws_dir: &Path,
     key: &[u8; 32],
     id: &[u8; 32],
-) -> Result<Option<TransportState>, StorageError> {
+) -> Result<TransportState, StorageError> {
     match read_transport_state_raw(ws_dir, key, id) {
-        Ok(st) => Ok(Some(st)),
-        Err(TransportStateFault::Absent) => Ok(Some(TransportState::default())),
         Err(TransportStateFault::Newer(v)) => Err(StorageError::NewerVersion(v)),
-        Err(_) => Ok(None),
+        read => transport_state_or_fresh(read),
     }
 }
 
@@ -6389,7 +6387,7 @@ mod tests {
         let ts = TransportState { mls: Some(vec![7; PAST_FRAME_CAP / 2]), ..TransportState::default() };
         ws.write_transport_state(&ts).expect("transport state");
         assert!(fs::metadata(ws.dir().join("transport.state")).expect("meta").len() > READ_CAP_STATE);
-        let read = read_transport_state_at(ws.dir(), &ws.key, &ws.id);
+        let read = read_transport_state_at(ws.dir(), &ws.key, &ws.id).expect("read");
         assert_eq!(read.mls.map(|m| m.len()), Some(PAST_FRAME_CAP / 2));
     }
 
@@ -7786,6 +7784,75 @@ mod tests {
         drop(ws);
         let (ws, _) = open_workspace(&dir).expect("opens");
         assert_eq!(ws.next_seq, next);
+    }
+
+    /// Puts `rel` out of reach while `f` runs: it is there, but a read fails.
+    fn unreadable<R>(dir: &Path, rel: &str, f: impl FnOnce() -> R) -> R {
+        let (file, aside) = (dir.join(rel), dir.join("aside"));
+        fs::rename(&file, &aside).expect("aside");
+        fs::create_dir(&file).expect("in its place");
+        let out = f();
+        fs::remove_dir(&file).expect("free");
+        fs::rename(&aside, &file).expect("back");
+        out
+    }
+
+    /// A failed write followed by a failed read never starts the state file
+    /// afresh.
+    #[cfg(unix)]
+    #[test]
+    fn a_state_file_that_cannot_be_read_is_not_written_over() {
+        let (handle, seam, dir, _tmp) = fresh_writer();
+        assert!(handle.append(at_seq(2)));
+        handle.merge_mls_async(b"two".to_vec(), Some(window_to(2)));
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).1, "two");
+        seam.state_fails.store(1, Ordering::SeqCst);
+        handle.save_wallet_announced("4a".to_string());
+        assert!(handle.flush_blocking());
+        // no read, but a rename over it goes through
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("transport.state");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+        handle.save_wallet_announced("4c".to_string());
+        assert!(handle.flush_blocking());
+        assert_eq!(on_disk(&dir, &handle).1, "two");
+        assert_eq!(peek_transport_state(&dir).expect("a state").wallet_announced, "4c");
+    }
+
+    /// After a write that is in place the handle knows what the file holds.
+    #[test]
+    fn a_state_in_place_is_the_state_in_use() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (ws, _) = open_workspace(&make_ws(tmp.path(), 0)).expect("open");
+        let state = |mls: &[u8]| TransportState { mls: Some(mls.to_vec()), ..TransportState::default() };
+        ws.write_transport_state(&state(b"one")).expect("write");
+        ws.seam.folder_fails.store(1, Ordering::SeqCst);
+        assert!(matches!(ws.write_transport_state(&state(b"two")), Err(StorageError::InPlace(_))));
+        let read = unreadable(ws.dir(), "transport.state", || ws.read_transport_state());
+        assert_eq!(read.mls.as_deref(), Some(b"two".as_slice()));
+        ws.seam.state_fails.store(1, Ordering::SeqCst);
+        assert!(ws.write_transport_state(&state(b"three")).is_err());
+        let read = unreadable(ws.dir(), "transport.state", || ws.read_transport_state());
+        assert_eq!(read, peek_transport_state(ws.dir()).expect("a state"));
+    }
+
+    /// What cannot be read now is no reason to open without it.
+    #[test]
+    fn a_workspace_does_not_open_on_defaults_for_a_file_it_cannot_read() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = make_ws(tmp.path(), 0);
+        let (mut ws, _) = open_workspace(&dir).expect("open");
+        ws.write_transport_state(&TransportState { mls: Some(b"one".to_vec()), ..TransportState::default() }).expect("write");
+        ws.set_prefs(WorkspacePrefs { lock_unknown: true, ..WorkspacePrefs::default() }).expect("prefs");
+        drop(ws);
+        for rel in ["transport.state", "prefs.toml"] {
+            let refused = unreadable(&dir, rel, || open_workspace(&dir).err());
+            assert!(matches!(refused, Some(StorageError::Io(_))), "{rel}: {refused:?}");
+        }
+        let (ws, _) = open_workspace(&dir).expect("opens again");
+        assert_eq!(ws.read_transport_state().mls.as_deref(), Some(b"one".as_slice()));
+        assert!(ws.prefs.lock_unknown);
     }
 
     /// All of an entry counts, from the moment it is taken to its sync.
