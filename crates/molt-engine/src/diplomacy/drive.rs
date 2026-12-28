@@ -38,6 +38,8 @@ const LEVEL_SECS: u64 = 600;
 const ROUND_SECS: u64 = crate::chain::CHAIN_BEACON_SECS + 120;
 /// After a disk that did not answer.
 const RETRY_SECS: u64 = 60;
+/// So long in all a seat waits for its relays' stored messages.
+const READ_SECS: u64 = 900;
 /// Frames waiting for the group; every one is said again later.
 const TX_MAX: usize = 64;
 const FRAMES_PER_BEAT: usize = 8;
@@ -57,6 +59,12 @@ pub(crate) struct DaoRt {
     heard: Heard,
     /// The last beat with a relay.
     heard_at: u64,
+    /// Since when one is connected, read through or not.
+    up_since: Option<u64>,
+    /// Seconds spent reading stored messages, not in `heard` yet.
+    reading: u64,
+    /// This reading took [`READ_SECS`]: it counts like any other time.
+    endless: bool,
     /// This chain's height, and when each peer first claimed more than that.
     claimed: (u64, BTreeMap<String, u64>),
     level: Level,
@@ -689,18 +697,38 @@ impl State {
         self.dip_running()
     }
 
+    /// Count the time on a relay. Stored messages still coming in do not
+    /// count, but a relay that never ends them holds nothing up for good.
+    fn dao_listen(&mut self, now: u64) {
+        let (hears, reads) = (self.dao_hears(), self.dao_reads_stored());
+        let d = &mut self.dao;
+        d.endless &= hears && reads;
+        if !hears {
+            (d.up_since, d.heard.since) = (None, None);
+            return;
+        }
+        let step = d.up_since.map_or(0, |_| now.saturating_sub(d.heard_at));
+        let up = *d.up_since.get_or_insert(now);
+        d.heard_at = now;
+        if reads && !d.endless {
+            d.reading += step;
+            d.endless = d.reading >= READ_SECS;
+            d.heard.since = d.endless.then_some(up);
+            if d.endless {
+                d.heard.secs += std::mem::take(&mut d.reading);
+            }
+            return;
+        }
+        if d.heard.since.is_some() {
+            d.heard.secs += step;
+        }
+        d.heard.since.get_or_insert(now);
+    }
+
     /// The DAO key's beat.
     pub(crate) fn dao_tick(&mut self) {
         let now = self.dao_running();
-        if self.dao_hears() && !self.dao_reads_stored() {
-            if self.dao.heard.since.is_some() {
-                self.dao.heard.secs += now.saturating_sub(self.dao.heard_at);
-            }
-            self.dao.heard.since.get_or_insert(now);
-            self.dao.heard_at = now;
-        } else {
-            self.dao.heard.since = None;
-        }
+        self.dao_listen(now);
         self.dao_level(now);
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let ahead: Vec<String> = self.peers_ahead().cloned().collect();

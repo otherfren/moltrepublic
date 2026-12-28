@@ -473,6 +473,23 @@ file system call that hangs stops the whole engine; a disk that answers
 with an error does not. Fix direction: a queue with a backlog state, and
 results that come back as messages.
 
+## A queued ack sheet can pass a re-key by a moment (2026-12-28)
+
+Between the merge of a re-key and the engine's window reset, a sheet that is
+already queued leaves under the new epoch with the old window, and the
+restored seat's first messages read as received. The gap is as long as the
+engine takes to drain the merge. Fix direction: stamp the epoch on the queued
+sheet (locally, not on the wire), drop an older one when it is framed, and
+tell the engine, which otherwise takes the dropped sheet for sent and says
+nothing until a claim changes.
+
+## A full log drops the old device's held messages at a re-key (2026-12-28)
+
+A re-key applies what was held back of the seat's old device before its
+window is reset. Over the backlog bound (`BACKLOG_MAX`) that landing is
+refused, and nobody offers those messages again: the old device is gone.
+Fix direction: let these pass the bound; the hold is bounded itself.
+
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 
 A vote for a later height waits in `parked_approvals` / `future_approvals`,

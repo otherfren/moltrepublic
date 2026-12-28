@@ -725,6 +725,29 @@ fn short_cuts_do_not_hold_a_run_up_for_good() {
     }
 }
 
+/// A relay that never ends its stored messages holds a run up for a quarter
+/// of an hour, not for ever, also over cuts.
+#[test]
+fn an_endless_replay_does_not_hold_a_run_up_for_good() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for (cuts, minutes) in [(false, 14..17), (true, 17..21)] {
+        let mut d = a_seat_that_listens();
+        crate::net::delivery_tests::attach_group(&mut d.seats[1].0, "ws://127.0.0.1:9", true);
+        let joined = (0..60).find(|i| {
+            let st = &mut d.seats[1].0;
+            st.dao.deaf = cuts && i % 5 == 4;
+            let reads = molt_net::group_runtime::GroupHealth { subscribed: true, replaying: true, ..Default::default() };
+            st.group_net.as_mut().expect("group").health = tokio::sync::watch::channel(reads).1;
+            for _ in 0..6 {
+                d.pass(10);
+            }
+            d.seats[1].0.dao_shape().0 == 1
+        });
+        assert!(joined.is_some_and(|i| minutes.contains(&i)), "cuts {cuts}: minute {joined:?}");
+    }
+}
+
 /// What came during a cut is read before the seat goes on.
 #[test]
 fn a_seat_listens_for_a_minute_after_a_cut() {
