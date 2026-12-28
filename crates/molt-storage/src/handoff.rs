@@ -26,7 +26,7 @@ impl Handoff {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn send(&self, tx: &mpsc::SyncSender<WriterMsg>, mut save: Save) -> bool {
+    pub(super) fn send(&self, tx: &crate::progress::WriterQueue<WriterMsg>, mut save: Save) -> bool {
         let mut slots = self.slots();
         if slots.closed {
             return false;
@@ -54,7 +54,10 @@ impl Handoff {
             Save::VaultStatus(_) => Target::VaultStatus,
             Save::VaultAnswers(ops) => {
                 if !ops.is_empty() {
-                    slots.answers.get_or_insert_with(Answers::default).fold(std::mem::take(ops));
+                    slots.answers.get_or_insert_with(|| {
+                        tx.progress.start();
+                        Answers::default()
+                    }).fold(std::mem::take(ops));
                 }
                 return true;
             }
@@ -62,7 +65,9 @@ impl Handoff {
             Save::RemoveFetchJob(series) => Target::Fetch(series.clone()),
             Save::MirrorJob(series, _) | Save::RemoveMirrorJob(series) => Target::Mirror(series.clone()),
         };
-        slots.latest.insert(target, save);
+        if slots.latest.insert(target, save).is_none() {
+            tx.progress.start();
+        }
         true
     }
 

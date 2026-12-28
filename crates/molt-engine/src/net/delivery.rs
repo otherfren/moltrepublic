@@ -2413,8 +2413,20 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    // A read can see a transition between beats. Notify the other mirror then too.
+    pub(crate) fn note_writer_progress(&mut self) {
+        let delayed = self.active.as_ref().is_some_and(|active| {
+            let (_, elapsed) = active.handle.writer_progress();
+            elapsed >= std::time::Duration::from_secs(2)
+        });
+        if std::mem::replace(&mut self.session.storage_delayed, delayed) != delayed {
+            self.emit_session(crate::SessionScope::Full);
+        }
+    }
+
     /// A recovered file cannot clear another file's failure or a log backlog.
     pub(crate) fn note_log_state(&mut self) {
+        self.note_writer_progress();
         let Some(active) = &self.active else { return };
         let behind = self.storage_owed() || active.handle.failed();
         if std::mem::replace(&mut self.delivery.storage_behind, behind) == behind

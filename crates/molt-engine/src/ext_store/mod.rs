@@ -59,8 +59,6 @@ const QUEUE_RESERVE: usize = 24;
 const MARKS_FIRST: u8 = 3;
 /// Record bytes that go to the disk without waiting.
 const OWED_MAX: usize = 4 * 1024 * 1024;
-/// Bytes of an index whose write takes no longer than a beat may.
-const WAIT_BELOW: u64 = 1024 * 1024;
 /// The full sweep and the retry after a failed read.
 const SWEEP_SECS: u64 = 60;
 /// How long a request refused for good is not asked for.
@@ -258,8 +256,6 @@ pub(crate) struct Open<B: Rules = Consulate> {
     met_at: u64,
     written_at: u64,
     write_failed: bool,
-    /// An index smaller than this is waited for.
-    wait_below: u64,
     /// Frames per beat the relays take, since when, and the refusals seen.
     pace: usize,
     paced_at: u64,
@@ -341,7 +337,6 @@ impl<B: Rules> Open<B> {
             met_at: 0,
             written_at: 0,
             write_failed: false,
-            wait_below: WAIT_BELOW,
             pace: FRAMES_PER_BEAT,
             paced_at: 0,
             failed: 0,
@@ -884,7 +879,7 @@ impl State {
     }
 
     /// Hands what changed to the writer. One step at a time.
-    fn ext_write_start<B: Rules>(&self, o: &mut Open<B>, now: u64) {
+    fn ext_write_soon<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         Self::ext_written(o, false);
         if o.writing.is_some() || !o.shelf.dirty() {
             return;
@@ -916,17 +911,9 @@ impl State {
         if self.active.is_none() {
             return false;
         }
-        self.ext_write_start(o, now);
+        self.ext_write_soon(o, now);
         Self::ext_written(o, true);
         !o.shelf.dirty()
-    }
-
-    /// The same without waiting, unless there is little to write.
-    fn ext_write_soon<B: Rules>(&self, o: &mut Open<B>, now: u64) {
-        self.ext_write_start(o, now);
-        if o.shelf.total().index < o.wait_below {
-            Self::ext_written(o, true);
-        }
     }
 
     /// A large index is written less often: it is written whole.
@@ -954,7 +941,8 @@ impl State {
         // what this seat has no room for no list helps
         let level = || self.ext_compared_with(o, &BTreeMap::new(), self.ext_level_need()) != Some(false);
         let shut = B::COMPARES_FIRST && !o.level && !level();
-        if !o.shelf.meta.synced || shut || (o.again > 0 && o.heard.len() < need) {
+        // The current listing has not left yet. Its own wait needs no repeat.
+        if o.summary_step.is_none() && (!o.shelf.meta.synced || shut || (o.again > 0 && o.heard.len() < need)) {
             Self::ext_summary_soon(o);
         }
     }

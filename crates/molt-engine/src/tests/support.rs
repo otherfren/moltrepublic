@@ -492,3 +492,18 @@ pub(crate) fn reopen_chain_signer(
     back.identity_sk = Some(b.key(member).clone());
     back
 }
+
+/// Release on timeout too, so a blocking regression fails instead of hanging the suite.
+pub(crate) fn while_writer_held<T>(handle: &molt_storage::StorageHandle, run: impl FnOnce() -> T) -> T {
+    let held = handle.__hold_writer();
+    let (done, reply) = std::sync::mpsc::channel();
+    let release = std::thread::spawn(move || {
+        let answered = reply.recv_timeout(std::time::Duration::from_secs(3)).is_ok();
+        drop(held);
+        answered
+    });
+    let result = run();
+    let _ = done.send(());
+    assert!(release.join().expect("release writer"), "the actor waited for the writer");
+    result
+}

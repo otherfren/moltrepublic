@@ -402,12 +402,15 @@ never recovers that lasts until a restart. Fix direction: after a time, go
 back to the last stored group state and plan the restore anew; dropping the
 held record alone would be unsafe.
 
-## The engine waits without a limit for the storage writer (2026-12-28)
+## Storage can still block the engine indefinitely (2026-12-28)
 
-`append` on a full queue and every `*_blocking` call block the actor. A
-file system call that hangs stops the whole engine; a disk that answers
-with an error does not. Fix direction: a queue with a backlog state, and
-results that come back as messages.
+A full queue can still block appends, snapshots and external book writes,
+and the actor still waits for durable decisions, key and transport state,
+uncached reads and a clean close. While blocked it cannot answer even a
+session read or refresh the slow writer warning. Converting these waits
+to ordered, bounded submissions and asynchronous results would take months
+and put durability and signing order at risk, so proceed only if measured
+stalls justify it.
 
 ## A cut between two beats counts as heard (2026-12-28)
 

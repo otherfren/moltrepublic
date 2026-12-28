@@ -4983,6 +4983,9 @@ pub struct SessionView {
     pub theme: String,
     /// A transient notice key for the GUI (e.g. `"saved"`); cleared on navigate.
     pub notice: String,
+    /// The local writer has outstanding work and has made no progress for two seconds.
+    #[serde(default)]
+    pub storage_delayed: bool,
     /// Transient result of the backup panel's "Test connection" against the
     /// S3 endpoint: `""` (untested), `"testing"`, `"ok"`, or `"error: …"`.
     /// Never persisted; lives here (not in [`SessionSettings`]) so a test in
@@ -5183,6 +5186,7 @@ impl Default for SessionView {
             language: "en".to_string(),
             theme: "classic".to_string(),
             notice: String::new(),
+            storage_delayed: false,
             s3_test: String::new(),
             s3_list: String::new(),
             tor_test: TorTest::default(),

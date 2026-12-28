@@ -2642,11 +2642,7 @@ impl State {
         // export. Requested on the actor so no cut lands between the chain
         // and its bases (backup_restore_design.md §3.2a); the fsync is
         // awaited in the blocking task below.
-        let pin = self
-            .active
-            .as_ref()
-            .filter(|a| a.id == id)
-            .map(|a| a.handle.pin_for_export());
+        let pin = self.export_pin(&id)?;
         let dest_path = molt_storage::expand_tilde(&self.host_path(&dest)?);
         let dest_str = dest_path.display().to_string();
         let Some(cmd_tx) = self.cmd_tx.upgrade() else {
@@ -2666,7 +2662,7 @@ impl State {
         self.emit_session(SessionScope::Full);
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
-                let pin = pin.and_then(crate::backup::await_export_pin);
+                let pin = pin.map(crate::backup::await_export_pin).transpose()?;
                 export_to_file(&root, &dir, &dest_path, zeroize::Zeroizing::new(passphrase), pin)
             })
             .await;

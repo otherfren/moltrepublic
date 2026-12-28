@@ -1526,7 +1526,7 @@ mod tests {
                 assert!(cut.persist_chain_blocking(None, Vec::new()), "chain after");
             }));
         });
-        let pin = handle.pin_for_export().recv().expect("pinned");
+        let pin = handle.pin_for_export().expect("queued").recv().expect("pinned");
         assert!(pin.flushed, "flushed");
         let mut blob = Vec::new();
         export_dir_pinned(&root, &dir, &ExportKey::passphrase(PASS), pin, &mut blob).expect("export");
@@ -1562,7 +1562,7 @@ mod tests {
             .expect("vault base")
             .set_len(crate::READ_CAP_VAULT_BASE + 1)
             .expect("over cap");
-        let mut pin = handle.pin_for_export().recv().expect("pinned");
+        let mut pin = handle.pin_for_export().expect("queued").recv().expect("pinned");
         for (name, file) in &mut pin.files {
             if *name == "wiki_base.bin" {
                 *file = Err(std::io::Error::other("injected open failure"));

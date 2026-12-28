@@ -130,7 +130,7 @@ fn an_export_and_a_close_report_a_refused_draft_clear() {
     let (h, _, dir, _tmp) = fresh_writer();
     fs::create_dir(dir.join(WIKI_DRAFT_FILE)).expect("block");
     h.save_wiki_draft(String::new());
-    assert!(!h.pin_for_export().recv().expect("pin").flushed);
+    assert!(!h.pin_for_export().expect("queued").recv().expect("pin").flushed);
     h.clone().close(None);
     assert!(h.failed());
 }
