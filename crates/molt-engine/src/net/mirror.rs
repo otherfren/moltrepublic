@@ -607,7 +607,7 @@ impl State {
         let Some(key) = crate::files_state::decode_share_key(&ident.key_b64) else {
             return;
         };
-        let (Some(cmd_tx), Some(store), Some(dir)) = (self.cmd_tx.upgrade(), self.file_store(), self.mirror_dir())
+        let (Some(cmd_tx), Some(store), Some(dir)) = (self.cmd_tx.upgrade(), self.mirror_store(id), self.mirror_dir())
         else {
             return;
         };
@@ -647,6 +647,8 @@ impl State {
     /// Forget a mirrored series: its fetch, its pieces, its job.
     fn drop_mirror(&mut self, series: &str) {
         if let Ok(id) = series.parse::<MessageId>() {
+            self.files.mirror_pending.remove(&id);
+            self.files.mirror_writers.revoke(&id);
             if let Some(h) = self.files.mirror_fetches.remove(&id) {
                 h.abort();
             }
@@ -668,12 +670,12 @@ impl State {
 
     /// The running fetch verified more pieces.
     pub(crate) fn cmd_net_mirror_progress(&mut self, id: MessageId, held: u32, bytes: u64) -> Result<Reply, MoltError> {
+        let Some(job) = self.files.mirror.jobs.get_mut(&id.to_string()) else {
+            return Ok(Reply::Ack);
+        };
         self.files.mirror_progress.insert(id, held);
-        let mut of = 0;
-        if let Some(job) = self.files.mirror.jobs.get_mut(&id.to_string()) {
-            job.bytes = bytes;
-            of = job.count;
-        }
+        job.bytes = bytes;
+        let of = job.count;
         // a download riding this mirror shows its progress
         if self.files.await_mirror.contains_key(&id) && of > 0 {
             let size = self.files.downloads.get(&id).map_or(0, |d| d.size);
@@ -1395,5 +1397,70 @@ mod share_tests {
         let pages = frames();
         assert_eq!(pages.iter().map(|p| p.page).collect::<Vec<_>>(), [0, 1]);
         assert!(pages.iter().all(|p| p.gen == 100 + STATUS_MIN_SECS));
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use crate::chain::test_support::Builder;
+    use crate::transfer::FetchJobStore;
+    use molt_core::MessageId;
+
+    #[tokio::test]
+    async fn second_removal_withdraws_a_pending_mirror_start_and_ignores_late_progress() {
+        let mut st = crate::tests::plain_state();
+        let id = MessageId([7; 16]);
+        st.files.mirror_pending.insert(id, 1);
+        st.drop_mirror(&id.to_string());
+        st.cmd_net_mirror_progress(id, 1, 100).expect("progress");
+        // A late FileServed must no longer be able to start this fetch.
+        assert_eq!((st.files.mirror_pending.contains_key(&id), st.files.mirror_progress.contains_key(&id)), (false, false));
+    }
+
+    #[tokio::test]
+    async fn second_late_mirror_save_cannot_revive_a_removed_job() {
+        let seats = ["a", "b", "c"];
+        let b = Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "a", &seats);
+        let id = MessageId([8; 16]);
+        let series = id.to_string();
+        let stale = st.mirror_store(id).expect("old run");
+        let job = molt_core::MirrorJob {
+            count: 1, size: 2, root: String::new(), key: vec![], started_at: 1, held: vec![], complete: false, bytes: 0,
+        };
+        stale.save_mirror_job(&series, job.clone());
+        st.drop_mirror(&series);
+        // A sink with unsaved progress can drop after the abort and removal.
+        stale.save_mirror_job(&series, job.clone());
+        let h = st.active.as_ref().expect("active").handle.clone();
+        assert!(!h.load_transport_state().await.mirror.jobs.contains_key(&series));
+        let next = st.mirror_store(id).expect("new run");
+        next.save_mirror_job(&series, job);
+        stale.remove_job_mirror(&series);
+        st.close_active_storage();
+        let ts = molt_storage::open_workspace(&dir).expect("open").0.read_transport_state();
+        assert!(ts.mirror.jobs.contains_key(&series));
+    }
+
+    #[tokio::test]
+    async fn second_late_cancel_cannot_remove_a_restarted_download() {
+        let seats = ["a", "b", "c"];
+        let b = Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "a", &seats);
+        let id = MessageId([9; 16]);
+        let series = id.to_string();
+        let stale = st.download_store(id).expect("old run");
+        let (cancel, _rx) = tokio::sync::watch::channel(false);
+        st.files.dl_cancel.insert(id, cancel);
+        st.stop_download(&id);
+        let next = st.download_store(id).expect("new run");
+        next.save_job(molt_core::FetchJob {
+            series: series.clone(), key: vec![], count: 1, size: 2, root: String::new(), checksum: String::new(),
+            name: "test".into(), dest: None, default_dir: String::new(), started_at: 1, held: vec![],
+        });
+        stale.remove_job(&series);
+        st.close_active_storage();
+        let ts = molt_storage::open_workspace(&dir).expect("open").0.read_transport_state();
+        assert_eq!(ts.file_jobs.fetch.len(), 1);
     }
 }

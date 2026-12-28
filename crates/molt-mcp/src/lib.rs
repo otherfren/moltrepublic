@@ -868,6 +868,19 @@ fn present(name: &str, args: &Value, mut value: Value) -> Result<Value, String> 
     }
     withdrawn_is_a_state(&mut value);
     match name {
+        "chain_compare" => {
+            let from = u64_arg(&value, "held_from")?;
+            let to = u64_arg(&value, "held_to")?;
+            let not_held: Vec<u64> = args["samples"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["height"].as_u64())
+                .filter(|h| !(from..=to).contains(h))
+                .collect();
+            value["not_held"] = json!(not_held);
+            Ok(value)
+        }
         // "never backed up" is null on this surface, not the u32 sentinel
         "read_session" => {
             if let Some(list) = value.get_mut("workspaces").and_then(Value::as_array_mut) {
@@ -1199,6 +1212,19 @@ fn u64_arg(args: &Value, key: &str) -> Result<u64, String> {
     args.get(key)
         .and_then(Value::as_u64)
         .ok_or_else(|| unread(args, key, "integer", "a non-negative integer"))
+}
+
+fn chain_compare_arg(args: &Value) -> Result<Command, String> {
+    let rows = args["samples"].as_array().ok_or_else(|| unread(args, "samples", "array", "an array"))?;
+    molt_core::check_chain_compare_count(rows.len())?;
+    let mut samples = Vec::with_capacity(rows.len());
+    for row in rows {
+        let height = u64_arg(row, "height")?;
+        let hash = row["hash"].as_str().ok_or_else(|| unread(row, "hash", "string", "a string"))?;
+        molt_core::check_chain_compare_hash(hash)?;
+        samples.push(molt_core::HeightHash { height, hash: hash.into() });
+    }
+    Ok(Command::ChainCompare { samples })
 }
 
 fn u8_arg(args: &Value, key: &str) -> Result<u8, String> {
@@ -2176,6 +2202,30 @@ pub fn tools() -> Vec<ToolDef> {
             description: "The branch choice (rescue of a split that does not heal): the forks this node can PROVE (its own chain plus a verified other branch from the same block, held from the tie-break or a branch_import), per branch its blocks since the fork with kind, surface, op, signers and `risk` (\"irreversible\" = a vault grant or a wallet init; \"flagged\" = an effect outside the chain may remain), counts by kind and the seats that signed on more than one branch (`shared`); the open choice cards with their dropped list and the `digest` an approval names; this seat's recorded choices; `incarnation` (the height this device was restored at); `majority` (2m > n - only then is a choice offered); `abandoned` once the chain chose another branch.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::BranchStatus),
+        },
+        ToolDef {
+            name: "chain_compare",
+            command: "chain_compare",
+            scope: Scope::Seat,
+            description: "Compare 1 to 64 samples locally. Use status.seats[].head_height and head_hash (12 hex digits) or branch_status block height and hash (64 hex digits). first_differs is the lowest sampled mismatch or null. not_held lists heights outside held_from through held_to, excluded from comparison.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "samples": {
+                        "type": "array", "minItems": 1, "maxItems": molt_core::CHAIN_COMPARE_MAX,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "height": { "type": "integer", "minimum": 0 },
+                                "hash": { "type": "string", "pattern": "^([0-9a-fA-F]{12}|[0-9a-fA-F]{64})$" }
+                            },
+                            "required": ["height", "hash"]
+                        }
+                    }
+                },
+                "required": ["samples"]
+            }),
+            build: chain_compare_arg,
         },
         ToolDef {
             name: "branch_export",
@@ -5871,6 +5921,45 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_read_key_cannot_list_or_call_chain_compare() {
+        let args = json!({ "samples": [{ "height": 0, "hash": "012345abcdef" }] });
+        let result = dispatch_tool(&solo(), "chain_compare", &args, Scope::Read).await;
+        assert!(matches!(result, Called::Refused(READ_ONLY_REFUSAL)));
+        let listed = |scope| tool_defs(scope).iter().any(|t| t["name"] == "chain_compare");
+        assert!(listed(Scope::Seat) && !listed(Scope::Read));
+    }
+
+    #[test]
+    fn chain_compare_is_a_bounded_read_of_reported_hashes() {
+        let tool = tool_named("chain_compare");
+        assert_eq!(tool.scope, Scope::Seat);
+        let schema = (tool.schema)();
+        assert_eq!(schema["properties"]["samples"]["maxItems"], 64);
+        let sample = json!({ "height": 1, "hash": "abcdef012345" });
+        let mut samples = vec![sample.clone(); 64];
+        samples[0] = json!({ "height": 0, "hash": "ab".repeat(32) });
+        let cmd = (tool.build)(&json!({ "samples": samples })).expect("both reported lengths");
+        assert_eq!(serde_json::to_value(cmd).expect("command"), json!({ "cmd": "chain_compare", "samples": samples }));
+        for bad in [
+            json!(null), json!([]), json!(vec![sample; 65]),
+            json!([{ "height": -1, "hash": "abcdef012345" }]),
+            json!([{ "height": 1 }]), json!([{ "height": 1, "hash": "ab".repeat(7) }]),
+            json!([{ "height": 1, "hash": "z".repeat(64) }]),
+        ] {
+            assert!((tool.build)(&json!({ "samples": bad })).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn chain_compare_marks_samples_outside_the_range_as_not_held() {
+        let samples = [2, 3, 5, 6].map(|height| json!({ "height": height, "hash": "abcdef012345" }));
+        let reply = json!({ "reply": "chain_compared", "held_from": 3, "held_to": 5, "first_differs": 5 });
+        let shown = present("chain_compare", &json!({ "samples": samples }), reply).expect("comparison");
+        assert_eq!(shown["not_held"], json!([2, 6]));
+        assert_eq!(shown["first_differs"], 5);
+    }
+
     /// The read scope is a LIST, not a guess: a new tool lands in the seat
     /// scope unless this test is changed with it.
     #[test]
@@ -5940,7 +6029,7 @@ pub(crate) mod tests {
         let now: std::collections::BTreeSet<&str> = tools().iter().map(|t| t.name).collect();
         let before: std::collections::BTreeSet<&str> = BEFORE.iter().copied().collect();
         assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), [
-            "check_again", "check_next", "check_release", "check_submit", "consulate_bot_create", "consulate_bot_edit", "consulate_bots",
+            "chain_compare", "check_again", "check_next", "check_release", "check_submit", "consulate_bot_create", "consulate_bot_edit", "consulate_bots",
             "consulate_customer", "consulate_customer_set", "consulate_customers", "consulate_customers_add", "consulate_customers_import", "consulate_hold",
             "consulate_invite_create", "consulate_invite_end", "consulate_invite_reveal", "consulate_note", "consulate_reply", "external_file_add",
             "external_file_save", "test_check", "wiki_models"
@@ -6167,7 +6256,7 @@ pub(crate) mod tests {
             assert!(seen.contains(d.name), "the skill's script places `{}` nowhere", d.name);
         }
         for t in skill_list("READ_TOOLS") {
-            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_task_chat", "board_draft_load", "board_preview", "resolve_upload", "branch_status", "net_list_backups", "consulate_bots", "consulate_customers", "consulate_customer", "consulate_keys", "consulate_list", "consulate_read", "consulate_thread", "diplomacy_contacts", "diplomacy_list", "diplomacy_read"].contains(&t), "{t} reads");
+            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_task_chat", "board_draft_load", "board_preview", "resolve_upload", "branch_status", "chain_compare", "net_list_backups", "consulate_bots", "consulate_customers", "consulate_customer", "consulate_keys", "consulate_list", "consulate_read", "consulate_thread", "diplomacy_contacts", "diplomacy_list", "diplomacy_read"].contains(&t), "{t} reads");
         }
         // owner decision 2026-12-05: a woken agent may what the seat may
         for text in [WAKE_SKILL, WAKE_SKILL_DE] {

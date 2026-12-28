@@ -135,6 +135,8 @@ struct Node {
     /// Transcripts this seat ever dealt under, by run.
     dealt: BTreeMap<Hash, BTreeSet<Vec<u8>>>,
     writes: u32,
+    /// Percent busy at this seat alone.
+    busy: u32,
     /// Power goes at this write: before it, or after it and before anyone is told.
     crash: Option<(u32, bool)>,
     /// This write reports a failure, and whether it is on the disk anyway.
@@ -241,7 +243,7 @@ impl World {
         self.nodes[seat - 1].todo.extend(outs);
         while !self.nodes[seat - 1].todo.is_empty() {
             let stores = matches!(self.nodes[seat - 1].todo[0], Out::Store { .. } | Out::Finish { .. } | Out::End { .. });
-            if stores && self.chance(self.busy) {
+            if stores && self.chance(self.busy.max(self.nodes[seat - 1].busy)) {
                 return;
             }
             let Some(out) = self.nodes[seat - 1].todo.pop_front() else { return };
@@ -343,6 +345,12 @@ impl World {
         let from = u16::try_from(from).expect("small");
         let outs = self.with(seat, |k, env| k.frame(from, frame.clone(), env)).unwrap_or_default();
         self.carry(seat, outs);
+    }
+
+    fn deliver_to(&mut self, seat: usize) {
+        while let Some((from, bytes)) = self.nodes[seat - 1].inbox.pop_front() {
+            self.hear(seat, from.into(), &DipFrame::from_frame(&bytes).expect("a frame"));
+        }
     }
 
     /// Delivers all there is, in any order when frames get lost.
@@ -546,6 +554,147 @@ fn a_restart_at_every_stored_step_ends_in_one_key() {
         w.one_transcript_per_run();
         w.seal(&r);
     });
+}
+
+/// Read back at its first step with every seat there, it is told at once that
+/// there is no later one, also when its peers answered it a moment ago.
+#[test]
+fn a_restart_in_the_first_step_holds_nothing_up() {
+    let found: Vec<(u32, u64)> = (2..=5)
+        .filter_map(|at| {
+            let mut w = World::new(3, 2, 4);
+            w.down(2);
+            w.nodes[1] = Node { crash: Some((at, false)), ..Node::default() };
+            w.boot(2, Past::default());
+            w.pass(420);
+            let run = w.current(1).expect("a run");
+            if w.up(2) || w.nodes[1].disk.step(&run) != 1 || w.current(3) != Some(run) {
+                return None;
+            }
+            w.boot(2, Past::default());
+            let from = w.now;
+            while w.nodes[1].disk.step(&run) == 1 {
+                w.pass(30);
+            }
+            w.one_transcript_per_run();
+            Some((at, w.now - from))
+        })
+        .collect();
+    assert!(!found.is_empty() && found.iter().all(|(_, secs)| *secs <= 90), "{found:?}");
+}
+
+/// Seat 3 repeats its first round while 2 is still writing. The reply from 2
+/// reaches 3 before it knows the vote again, so it still needs a beat.
+#[test]
+fn a_restart_while_a_peer_is_writing_its_first_step() {
+    let mut w = World::new(3, 2, 13);
+    w.nodes[1].busy = 100;
+    w.settle();
+    let run = w.current(1).expect("a run");
+    assert_eq!(w.current(2), Some(run));
+    assert_eq!(w.nodes[1].disk.step(&run), 0);
+    assert_eq!(w.nodes[2].disk.step(&run), 1);
+    assert!(w.nodes[2].said.contains_key(&run));
+
+    w.down(3);
+    w.open(3, Past::default());
+    let out = w.with(3, |k, env| k.tick(env)).expect("up");
+    w.carry(3, out);
+    w.settle();
+    w.nodes[1].busy = 0;
+    w.carry(2, vec![]);
+    w.deliver_to(3);
+    w.voted(3);
+    // Let 2 answer on its own before any traffic from 1 can prompt a beat.
+    w.deliver_to(2);
+    w.now += 30;
+    let out = w.with(2, |k, env| k.tick(env)).expect("up");
+    w.carry(2, out);
+    let answer = w.nodes[2].inbox.iter().any(|(from, bytes)| {
+        *from == 2 && matches!(DipFrame::from_frame(bytes), Ok(DipFrame::Beat(_)))
+    });
+    assert!(answer, "seat 2 owes a beat after the restart");
+    assert_eq!(w.nodes[2].disk.step(&run), 1, "still waiting for seat 2's beat");
+    w.settle();
+    w.pass(60);
+    let record = w.record().expect("a record within 90 seconds of reopening");
+    assert_eq!(w.run_of(&record).hash(), run);
+    w.one_transcript_per_run();
+}
+
+/// Until the first write returns, keep one checked frame per peer. It belongs
+/// with the stored step if another peer is still missing.
+#[test]
+fn an_early_first_round_is_kept_once_and_survives_reopening() {
+    let mut w = World::new(3, 2, 13);
+    w.down(3);
+    w.nodes[1].busy = 100;
+    w.settle();
+    let run = w.current(2).expect("a run");
+    let first = w.nodes[0].said[&run].first().expect("one").clone();
+    for _ in 0..20 {
+        w.hear(2, 1, &DipFrame::Round1(run, first.clone()));
+    }
+    let mut bad = first;
+    *bad.last_mut().expect("signature") ^= 1;
+    w.hear(2, 1, &DipFrame::Round1(run, bad));
+    assert_eq!(w.with(2, |k, _| k.buffered()), Some(2), "one start and one frame");
+    assert_eq!(w.progress(2).joined, [2], "the write is pending");
+    w.nodes[1].busy = 0;
+    w.carry(2, vec![]);
+    assert_eq!(w.nodes[1].disk.step(&run), 1, "seat 3 has not spoken");
+    w.down(2);
+    w.boot(2, Past::default());
+    assert_eq!(w.progress(2).joined, [1, 2]);
+}
+
+/// A conflicting first round counts even if the first write has not returned.
+#[test]
+fn two_first_rounds_while_writing_end_the_run() {
+    for still_busy in [true, false] {
+        let mut w = World::new(3, 2, 13);
+        w.nodes[1].busy = 100;
+        w.settle();
+        let run = w.current(2).expect("a run");
+        assert!(w.nodes[2].said.contains_key(&run));
+        assert_eq!(w.nodes[1].disk.step(&run), 0);
+        if !still_busy {
+            w.nodes[1].busy = 0;
+            w.carry(2, vec![]);
+        }
+        let other = w.with(3, |k, env| {
+            let nonce = run_nonce(VOTE, &k.start().expect("a start"));
+            let full = (env.run)(VOTE, nonce).expect("a run");
+            let mut rng = ChaCha20Rng::from_seed([42; 32]);
+            Dealing::start(full, 3, &mut rng, env.sign).expect("deals").stored().round1()
+        }).expect("up");
+        w.hear(2, 3, &DipFrame::Round1(run, other));
+        w.nodes[1].busy = 0;
+        w.carry(2, vec![]);
+        assert!(w.nodes[1].notes.contains(&Note { run, why: Why::TwoRound1, seats: vec![3] }));
+        assert_ne!(w.current(2), Some(run));
+    }
+}
+
+/// However often a seat says its first round again, so many answers an hour.
+#[test]
+fn repeated_first_rounds_get_a_bounded_number_of_answers() {
+    let mut w = World::new(3, 2, 13);
+    w.down(3);
+    w.pass(60);
+    let run = w.current(1).expect("a run");
+    let theirs = w.nodes[1].said[&run].first().expect("one").clone();
+    let beat = w.with(2, |k, env| k.tick_beat(env)).expect("up");
+    w.down(2);
+    let mut answers = 0;
+    for _ in 0..100 {
+        w.now += 30;
+        for frame in [DipFrame::Round1(run, theirs.clone()), beat.clone()] {
+            let outs = w.with(1, |k, env| k.frame(2, frame, env)).expect("up");
+            answers += outs.iter().filter(|o| matches!(o, Out::Send(DipFrame::Beat(_)))).count();
+        }
+    }
+    assert!((2..=6).contains(&answers), "{answers}");
 }
 
 // --- which run --------------------------------------------------------------

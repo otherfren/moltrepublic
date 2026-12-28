@@ -266,7 +266,7 @@ READ_TOOLS=(consulate_bots consulate_customers consulate_customer consulate_keys
             board_view board_task_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes wiki_read wiki_read_many wiki_models wiki_draft_load board_draft_load
             read_session read_chain read_mirror read_mcp_log read_uploads resolve_upload read_ui_state read_log
-            branch_status net_list_backups board_preview)
+            branch_status chain_compare net_list_backups board_preview)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
              support_dump resync_seat board_mark board_propose board_draft_save
              propose withdraw wiki_edit wiki_draft_save propose_checkpoint poke

@@ -674,11 +674,11 @@ impl State {
                 return;
             }
         }
-        if self.chain.unsaved {
+        if self.chain.unsaved || self.wallet_waits_for_disk(id) {
             if CutKind::of(&change).is_some() {
                 self.chain.disk_wait.cuts.insert(id);
             } else {
-                self.chain.disk_wait.votes = true;
+                self.chain.disk_wait.votes |= self.chain.unsaved;
                 if self.record_own_approval(id, &change) {
                     self.chain.disk_wait.snapshot = true;
                 }
@@ -1543,6 +1543,8 @@ impl State {
         if durable {
             // B-F1: the lock may now forget what this chain covers
             self.chain.lock.durable_head = self.chain.head.as_ref().map_or(0, |h| h.height);
+            // The import floor may have been reached before this write.
+            self.lock_amnesia_over();
         } else if !self.delivery.storage_behind {
             tracing::error!("the chain did not reach the disk - it is only in memory");
         }
@@ -1566,6 +1568,9 @@ impl State {
 
     /// Retry the current files before F. A close gets one last try even just after a beat.
     pub(crate) fn save_chain_if_owed(&mut self, closing: bool) {
+        if !closing && std::mem::take(&mut self.chain.disk_wait.snapshot) {
+            self.snapshot_to_disk();
+        }
         if self.active.is_none() || !(self.chain.unsaved || self.chain.branch.unsaved) {
             return;
         }
@@ -1577,8 +1582,6 @@ impl State {
         if closing {
             // The closing snapshot carries unsigned decisions into the next open.
             self.chain.disk_wait.votes = false;
-        } else if std::mem::take(&mut self.chain.disk_wait.snapshot) {
-            self.snapshot_to_disk();
         }
         if self.chain.unsaved {
             self.persist_chain_now();
@@ -1777,6 +1780,9 @@ impl State {
                     Ok(_) if !self.check_before_cut() => {
                         tracing::error!("checks=not_written action=keep_history");
                     }
+                    Ok(_) if !self.latch_pruned_anchor(anchor_height) => {
+                        tracing::error!("anchor=not_written action=keep_history");
+                    }
                     // K6: the folded tree reaches the DISK before the
                     // patches that produce it are dropped. Losing that
                     // order once loses the wiki: the blocks are gone and
@@ -1800,7 +1806,6 @@ impl State {
                             self.set_vault_base(Some(base));
                         }
                         self.set_checkpoint_blob(Some(blob));
-                        self.latch_pruned_anchor(anchor_height);
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
                         // only a returned (open) card's record outlives a cut
                         let open: Vec<u64> = self

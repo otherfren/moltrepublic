@@ -452,6 +452,24 @@ state; a signature is only its expression at one head+1.
   claim at or above it keeps it standing, so a claim nobody serves costs
   one ask, then the beacon. A diverged peer's claim is not counted.
 
+#### Comparing another seat's samples (v0.2.5)
+
+`chain_compare` requires the seat key and compares `samples` locally.
+It sends no request and changes no divergence mark. Supply 1 to 64
+`{height, hash}` pairs in any order. The cap matches the dense part of a
+catch-up retry and limits the actor to 64 block identity checks per call.
+
+Use the height and 12 hex digits from `status.seats[].head_height` and
+`head_hash`, or a block's height and full 64 hex digits from `branch_status`.
+Both compare against `block_id` (§5.1), ignoring hex case. A short hash
+compares only the prefix. Invalid hashes fail the whole call.
+
+`chain_compared` gives the inclusive range `held_from` (genesis or retained
+checkpoint) through `held_to` (head). MCP lists samples outside it by height
+in `not_held`. Only held heights count toward `first_differs`, the lowest
+sampled mismatch or `null` if none. Unexamined heights may differ. A seat
+without a chain returns an error.
+
 ### 7.3 A fork that does not heal: the branch choice (v0.1.3)
 
 - `ChainChange::BranchChosen` is sealed m-of-n at `tip_height + 1` on the

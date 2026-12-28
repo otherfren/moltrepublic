@@ -164,6 +164,11 @@ impl State {
         (crate::now_secs().saturating_sub(at) <= PROBE_FRESH_SECS).then_some(h)
     }
 
+    pub(crate) fn wallet_waits_for_disk(&self, id: u64) -> bool {
+        self.purse.run.rewrite_owed
+            && self.proposals.get(&id).is_some_and(|p| p.surface == Surface::Wallet && op(&p.payload) == Some(WALLET_CREATED))
+    }
+
     /// The approve arm of a Wallet op, on every signing path (§3.6).
     pub(crate) fn wallet_approve_check(&self, payload: &Value) -> Result<(), WalletRefusal> {
         match op(payload) {
@@ -506,37 +511,64 @@ impl State {
                 "backup running - retry once it completes".to_string(),
             ));
         }
+        if self.purse.run.rewrite_owed {
+            let reply = self.rewrite_wallet_keys()?;
+            self.wallet_cosign_review();
+            return Ok(reply);
+        }
         let refusal = match active.handle.set_aside_wallet_keys_blocking() {
             Ok(true) => None,
             Ok(false) => Some(WalletRefusal::NoKeysFile),
             Err(molt_storage::StorageError::WalletKeysIntact) => Some(WalletRefusal::KeysIntact),
+            Err(e @ molt_storage::StorageError::WalletKeysMoved { number, .. }) => {
+                self.purse.run.aside_owed = Some(number);
+                self.purse.run.rewrite_owed = true;
+                return Err(MoltError::Storage(e.to_string()));
+            }
             Err(e) => return Err(MoltError::Storage(e.to_string())),
         };
         match refusal {
             None => {
-                // a file damaged after open: the parts still in memory go back to disk
-                let held: Vec<_> = self.purse.run.records.iter().map(molt_treasury::keys::KeysRecord::encode).collect();
-                let kept = !held.is_empty()
-                    && held.into_iter().all(|r| active.handle.persist_wallet_keys_blocking(r));
-                if kept {
-                    tracing::warn!(id, "wallet_keys=set_aside seat=rewritten");
-                } else {
-                    tracing::warn!(id, "wallet_keys=set_aside seat=watch_only");
-                    self.purse.run.records.clear();
-                    if self.wallet_purse().is_some() {
-                        self.wallet_view_only();
-                    }
-                }
-                self.lift_keys_hold(&id);
+                self.purse.run.rewrite_owed = true;
+                self.rewrite_wallet_keys()
             }
             // the damage is gone already: only a keys failure holds the ticker
             Some(r) => {
                 if self.backup_hold.contains_key(&id) {
                     self.lift_keys_hold(&id);
                 }
-                return Err(MoltError::Wallet(r));
+                Err(MoltError::Wallet(r))
             }
         }
+    }
+
+    /// Only after an acknowledged loss. Appending a record twice is a no-op.
+    pub(crate) fn rewrite_wallet_keys(&mut self) -> Result<Reply, MoltError> {
+        let Some(active) = &self.active else {
+            return Err(MoltError::Storage("no workspace open".to_string()));
+        };
+        // A failed backup pin must not keep the held records off disk at close.
+        let pin = self.purse.run.aside_owed.map(|n| active.handle.finish_wallet_aside_blocking(n)).transpose();
+        if pin.is_ok() {
+            self.purse.run.aside_owed = None;
+        }
+        for record in &self.purse.run.records {
+            if !active.handle.persist_wallet_keys_blocking(record.encode()) {
+                return Err(MoltError::Storage("wallet keys not restored".to_string()));
+            }
+        }
+        pin.map_err(|e| MoltError::Storage(e.to_string()))?;
+        let id = active.id.clone();
+        if self.purse.run.records.is_empty() {
+            tracing::warn!(id, "wallet_keys=set_aside seat=watch_only");
+            if self.wallet_purse().is_some() {
+                self.wallet_view_only();
+            }
+        } else {
+            tracing::info!(id, "wallet_keys=set_aside seat=rewritten");
+        }
+        self.purse.run.rewrite_owed = false;
+        self.lift_keys_hold(&id);
         Ok(Reply::Ack)
     }
 

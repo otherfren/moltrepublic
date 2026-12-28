@@ -27,6 +27,12 @@ pub(crate) const BACKLOG_MAX: usize = 16 * 1024 * 1024;
 pub(crate) struct LogState {
     /// Appends wait for the disk.
     pub(crate) behind: AtomicBool,
+    /// Recoverable failures are independent of the writer's permanent flag.
+    pub(crate) state_failed: AtomicBool,
+    pub(crate) files_failed: AtomicBool,
+    pub(crate) reservation_failed: AtomicBool,
+    pub(crate) welcome_failed: AtomicBool,
+    pub(crate) wakes_unwritten: AtomicBool,
     /// More than [`BACKLOG_MAX`] of them.
     pub(crate) full: AtomicBool,
     /// The newest seq an fsync covered.
@@ -180,6 +186,7 @@ pub(crate) struct LogTail {
     said: Option<Instant>,
     /// The newest of each kind that waits for the log, or for its write.
     cursors: Option<Box<TransportState>>,
+    engine: Option<Box<TransportState>>,
     merge: Option<Merge>,
     snapshot: Option<WorkspaceSnapshot>,
     /// The last failed write of the kept state and of the snapshot; `None` =
@@ -195,7 +202,7 @@ impl LogTail {
 
     /// State that still has to be written.
     pub(crate) fn owes_state(&self) -> bool {
-        self.cursors.is_some() || self.merge.is_some()
+        self.cursors.is_some() || self.merge.is_some() || self.engine.is_some()
     }
 
     /// Anything to try again without a new message.
@@ -203,9 +210,9 @@ impl LogTail {
         self.is_behind(ws) || self.owes_state() || self.snapshot.is_some()
     }
 
-    /// Whether the next try is due.
-    pub(crate) fn is_due(&self) -> bool {
-        self.tried.map_or(true, |at| at.elapsed() >= RETRY)
+    /// A busy inbox must not restart the one-second wait.
+    pub(crate) fn wait(&self, ws: &OpenedWorkspace) -> Option<Duration> {
+        self.owes(ws).then(|| self.tried.map_or(Duration::ZERO, |at| RETRY.saturating_sub(at.elapsed())))
     }
 
     pub(crate) fn owed(&self) -> usize {
@@ -254,10 +261,10 @@ impl LogTail {
 
     /// Write what waits and sync, then the state that waited for it;
     /// `true` = the log is complete on disk.
-    pub(crate) fn settle(&mut self, ws: &mut OpenedWorkspace, state: &LogState, failed: &AtomicBool) -> bool {
+    pub(crate) fn settle(&mut self, ws: &mut OpenedWorkspace, state: &LogState) -> bool {
         let done = self.settle_log(ws, state);
         if done {
-            self.write_state(ws, failed);
+            self.write_state(ws, &state.state_failed);
         }
         done
     }
@@ -336,7 +343,7 @@ impl LogTail {
             let mut ts = ws.read_transport_state();
             self.overlay(&mut ts);
             match ws.write_transport_state(&ts) {
-                Ok(()) => (self.cursors, self.merge, self.state_failed) = (None, None, None),
+                Ok(()) => (self.cursors, self.engine, self.merge, self.state_failed) = (None, None, None, None),
                 Err(e) => {
                     self.state_failed = Some(Instant::now());
                     self.unwritten(failed, "transport.state write", &e);
@@ -357,6 +364,7 @@ impl LogTail {
             }
         }
         if !self.owes_state() && self.snapshot.is_none() {
+            failed.store(false, Ordering::SeqCst);
             self.said = None;
         }
     }
@@ -410,10 +418,46 @@ impl LogTail {
         self.cursors = Some(state);
     }
 
+    /// Fold edits into the pending result. The ordinary write needs no log sync.
+    pub(crate) fn edit_engine(
+        &mut self,
+        ws: &OpenedWorkspace,
+        state: &LogState,
+        sealed: bool,
+        edit: impl FnOnce(&mut TransportState) -> bool,
+    ) {
+        if sealed {
+            return;
+        }
+        if let Some(kept) = &mut self.engine {
+            edit(kept);
+            return;
+        }
+        let mut ts = ws.read_transport_state();
+        if !edit(&mut ts) {
+            return;
+        }
+        if self.state_failed.is_none() {
+            match ws.write_transport_state(&ts) {
+                Ok(()) => return,
+                Err(e) => {
+                    self.state_failed = Some(Instant::now());
+                    self.unwritten(&state.state_failed, "transport.state write", &e);
+                }
+            }
+        }
+        let mut kept = Box::<TransportState>::default();
+        copy_engine(&mut kept, &ts);
+        self.engine = Some(kept);
+    }
+
     /// `ts` with everything that waits for the log.
     pub(crate) fn overlay(&self, ts: &mut TransportState) {
         if let Some(state) = &self.cursors {
             merge_cursors(ts, (**state).clone());
+        }
+        if let Some(engine) = &self.engine {
+            copy_engine(ts, engine);
         }
         if let Some(merge) = &self.merge {
             merge.overlay(ts);
@@ -451,4 +495,22 @@ impl LogTail {
         }
         any
     }
+}
+
+/// Only fields with their own engine messages. A later crypto merge or
+/// supervisor save must survive the retry.
+fn copy_engine(to: &mut TransportState, from: &TransportState) {
+    to.wallet_status.clone_from(&from.wallet_status);
+    to.wallet_view.clone_from(&from.wallet_view);
+    to.wallet_announced.clone_from(&from.wallet_announced);
+    to.anchor_final.clone_from(&from.anchor_final);
+    to.stop_held_at = from.stop_held_at;
+    to.final_reached = from.final_reached;
+    to.final_reached_id.clone_from(&from.final_reached_id);
+    to.link_coordinator.clone_from(&from.link_coordinator);
+    to.vault_status.clone_from(&from.vault_status);
+    to.vault_answered.clone_from(&from.vault_answered);
+    to.vault_applied.clone_from(&from.vault_applied);
+    to.file_jobs.fetch.clone_from(&from.file_jobs.fetch);
+    to.mirror.jobs.clone_from(&from.mirror.jobs);
 }

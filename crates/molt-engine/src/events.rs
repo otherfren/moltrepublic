@@ -191,6 +191,7 @@ impl State {
             self.persist_mls_if_due(self.presence_now());
         }
         if failed {
+            self.delivery.storage_behind = true;
             self.session.notice = "storage-failed".to_string();
         } else if seq % SNAPSHOT_EVERY == 0 {
             self.snapshot_to_disk();
@@ -1407,6 +1408,8 @@ impl State {
         self.files.downloads.clear();
         self.files.dl_samples.clear();
         self.files.dl_cancel.clear();
+        self.files.download_writers = Default::default();
+        self.files.mirror_writers = Default::default();
         self.files.serve_remote.clear();
         self.files.serving_sent.clear();
         self.files.await_mirror.clear();

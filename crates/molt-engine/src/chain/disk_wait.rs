@@ -32,8 +32,8 @@ impl State {
     }
 
     pub(crate) fn vote_waits_for_disk(&self, id: u64) -> bool {
-        self.chain.unsaved && (self.chain.lock.approved_forced.contains(&id)
-            || self.standing_unsigned(id))
+        (self.chain.unsaved || self.wallet_waits_for_disk(id))
+            && (self.chain.lock.approved_forced.contains(&id) || self.standing_unsigned(id))
     }
 
     pub(crate) fn resume_after_chain_write(&mut self) {
@@ -41,6 +41,8 @@ impl State {
             return;
         }
         let wait = std::mem::take(&mut self.chain.disk_wait);
+        // A chain write cannot replace the snapshot of a still unsigned purse vote.
+        self.chain.disk_wait.snapshot = wait.snapshot && self.purse.run.rewrite_owed;
         if wait.claim && self.hold_on() {
             self.send_head_statement();
         }

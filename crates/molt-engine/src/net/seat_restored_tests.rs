@@ -416,3 +416,68 @@ fn a_new_device_marks_nothing_before_its_restore_is_known() {
     let e = mark_task(&mut st).expect_err("no seat announced the capability here");
     assert!(!e.to_string().contains(crate::board::NOT_THE_SEATS_DEVICE), "the key check passed: {e}");
 }
+
+#[tokio::test]
+async fn second_cut_keeps_history_until_the_old_anchor_is_durable() {
+    let seats = ["a", "b", "c"];
+    let mut b = Builder::new(&seats, 2);
+    let (sk, first) = device(5);
+    for pk in [first.clone(), device(6).1] {
+        b.commit(ChainChange::Membership {
+            op: MembershipOp::Restored, member: "c".into(), identity_pk: b.pk("c"),
+            nostr_pk: Some(pk), relays: Vec::new(), consent: None,
+        }, &seats[..2]);
+    }
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "c", &seats);
+    on_device(&mut st, sk);
+    st.note_seat_restored_at_open();
+    assert!(st.seat_stopped());
+    let handle = st.active.as_ref().expect("active").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().state_fails.store(1000, std::sync::atomic::Ordering::SeqCst);
+    st.delivery.anchor_final.clone_from(&first);
+    handle.save_seat_stop(first.clone(), st.delivery.stop_held_at);
+    let state = crate::chain::checkpoint_state(&b.blocks, 2).expect("state");
+    let cut = ChainChange::Checkpoint { upto: 2, state_hash: crate::chain::checkpoint_state_hash(&state) };
+    let cut = b.commit(cut, &seats[..2]);
+    wire(&mut st, "a", 21, WorkspaceEvent::Committed(cut));
+    assert_eq!(st.chain.blocks.last().expect("tip").height, 3);
+    assert_eq!(st.chain.blocks.first().expect("old anchor").height, 0);
+    handle.__seam().state_fails.store(0, std::sync::atomic::Ordering::SeqCst);
+    let state = crate::chain::checkpoint_state(&b.blocks, 3).expect("state");
+    let cut = ChainChange::Checkpoint { upto: 3, state_hash: crate::chain::checkpoint_state_hash(&state) };
+    wire(&mut st, "a", 22, WorkspaceEvent::Committed(b.commit(cut, &seats[..2])));
+    assert_eq!(st.chain.blocks.first().expect("new anchor").height, 4);
+    st.close_active_storage();
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_transport_state().anchor_final, first);
+}
+
+#[tokio::test]
+async fn second_served_cut_waits_for_the_already_latched_anchor() {
+    let seats = ["a", "b", "c"];
+    let mut b = Builder::new(&seats, 2);
+    let (sk, first) = device(5);
+    let restore = |pk| ChainChange::Membership {
+        op: MembershipOp::Restored, member: "c".into(), identity_pk: b.pk("c"),
+        nostr_pk: Some(pk), relays: Vec::new(), consent: None,
+    };
+    let changes = [restore(first.clone()), restore(device(6).1)];
+    b.commit(changes[0].clone(), &seats[..2]);
+    let (mut st, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "c", &seats);
+    on_device(&mut st, sk);
+    let handle = st.active.as_ref().expect("active").handle.clone();
+    handle.__seam().state_fails.store(1000, std::sync::atomic::Ordering::SeqCst);
+    st.delivery.anchor_final.clone_from(&first);
+    handle.save_seat_stop(first, 0);
+    b.commit(changes[1].clone(), &seats[..2]);
+    let blob = crate::chain::checkpoint_state(&b.blocks, 2).expect("state");
+    let cut = ChainChange::Checkpoint { upto: 2, state_hash: crate::chain::checkpoint_state_hash(&blob) };
+    st.receive_checkpoint_blob("a", blob);
+    st.receive_block_from("a", b.commit(cut, &seats[..2]));
+    assert_eq!(st.chain.blocks.last().expect("held").height, 1);
+    handle.__seam().state_fails.store(0, std::sync::atomic::Ordering::SeqCst);
+    st.try_adopt_from_blob();
+    assert_eq!(st.chain.blocks.first().expect("anchor").height, 3);
+    st.close_active_storage();
+}

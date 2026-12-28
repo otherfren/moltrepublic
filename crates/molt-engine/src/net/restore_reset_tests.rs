@@ -1338,3 +1338,22 @@ fn a_full_log_leaves_held_messages_held() {
     walter.cmd_net_delivery_tick().expect("beat");
     assert_eq!((held(&walter), lines(&walter)), (0, vec![42]));
 }
+
+#[tokio::test]
+async fn second_session_failed_switch_leaves_the_writer_and_group_active() {
+    let (mut st, tmp, dir) = stored_bystander(SEATS[0]);
+    let (mls, _, _) = mls_group();
+    st.group_mls_parked = Some(std::sync::Arc::new(std::sync::Mutex::new(mls)));
+    st.persist = true;
+    st.session.settings.workspace_dir = tmp.path().display().to_string();
+    st.session.workspaces = molt_storage::scan_workspaces(tmp.path()).iter().map(molt_storage::ScanEntry::info).collect();
+    // The target is listed but locked. The active fixture has a distinct id.
+    let id = st.session.workspaces[0].id.clone();
+    assert!(st.cmd_open_workspace(id).is_err());
+    let active = st.active.as_ref().expect("old workspace");
+    active.handle.save_wallet_announced("later".into());
+    let parked = st.group_mls_parked.is_some();
+    st.close_active_storage();
+    let ts = molt_storage::open_workspace(&dir).expect("open").0.read_transport_state();
+    assert_eq!((parked, ts.wallet_announced.as_str()), (true, "later"));
+}

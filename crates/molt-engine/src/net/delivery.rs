@@ -2114,6 +2114,7 @@ impl State {
             self.receive_block_at(&from, None, block);
         }
         self.save_chain_if_owed(false);
+        self.retry_local_writes();
         self.note_log_state();
         // the ratchet's write carries the windows; the rest of the time
         // they go alone
@@ -2162,7 +2163,7 @@ impl State {
     /// A recovered file cannot clear another file's failure or a log backlog.
     pub(crate) fn note_log_state(&mut self) {
         let Some(active) = &self.active else { return };
-        let behind = self.chain.unsaved || self.chain.branch.unsaved || active.handle.failed();
+        let behind = self.storage_owed() || active.handle.failed();
         if std::mem::replace(&mut self.delivery.storage_behind, behind) == behind
             && (!behind || self.session.notice == "storage-failed")
         {

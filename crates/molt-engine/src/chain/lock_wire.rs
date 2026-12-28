@@ -1023,6 +1023,9 @@ impl State {
                 if let Err(e) = self.wallet_approve_check(payload) {
                     return Some(format!("{e:?}"));
                 }
+                if self.wallet_waits_for_disk(id) {
+                    return Some(super::DISK_WAIT.to_owned());
+                }
             }
             ChainChange::Membership { op: MembershipOp::Restored, member, consent: Some(_), .. } => {
                 if let Err(why) = self.restore_consent_at(change, height) {
@@ -2097,11 +2100,7 @@ impl State {
         if self.chain.lock.run.as_ref().is_some_and(|r| Some(&r.leader.slot) != slot.as_ref()) {
             self.chain.lock.run = None;
         }
-        if let Some(Some(floor)) = self.chain.lock.amnesia {
-            if head >= floor {
-                self.lock_amnesia_over(head, floor);
-            }
-        }
+        self.lock_amnesia_over();
         self.lock_unknown_means_amnesia();
         self.lock_drive();
     }
@@ -2223,18 +2222,23 @@ impl State {
         self.chain.lock.amnesia = Some(Some(floor));
         self.chain.lock.amnesia_round = self.chain.lock.amnesia_round.max(rounds);
         tracing::warn!(floor, round = rounds, answers = need, "lock=amnesia_floor");
-        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        if head >= floor {
-            self.lock_amnesia_over(head, floor);
-        }
+        self.lock_amnesia_over();
     }
 
-    /// Past the floor: an ordinary seat again; an import's unknown state is
-    /// known from here on.
-    fn lock_amnesia_over(&mut self, head: u64, floor: u64) {
+    pub(crate) fn lock_amnesia_due(&self) -> Option<(u64, u64)> {
+        let floor = self.chain.lock.amnesia.flatten()?;
+        let head = self.chain.head.as_ref()?.height;
+        (head >= floor && self.chain.lock.durable_head >= floor).then_some((head, floor))
+    }
+
+    /// Keep the answered floor and the import marker until the lock is durable.
+    pub(crate) fn lock_amnesia_over(&mut self) {
+        let Some((head, floor)) = self.lock_amnesia_due() else { return };
+        if !self.persist_lock() {
+            return;
+        }
         self.chain.lock.amnesia = None;
         tracing::info!(head, floor, "lock=amnesia_over");
-        self.persist_lock();
         if let Some(a) = self.active.as_mut() {
             if a.prefs.lock_unknown {
                 a.prefs.lock_unknown = false;

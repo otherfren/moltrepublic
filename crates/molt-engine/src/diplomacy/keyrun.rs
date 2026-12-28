@@ -35,6 +35,9 @@ pub(crate) use molt_net::dip_frames::Hash;
 const REPEAT_SECS: u64 = 3_600;
 /// And at most this often when a peer shows that it lacks them.
 const ANSWER_SECS: u64 = 30;
+/// So many more beats in [`REPEAT_SECS`] for a seat that says its first round
+/// again, as one does that was away.
+const AGAIN_MAX: u8 = 4;
 /// A seat read back at its first step gives the peers that are there this long
 /// to tell it of a later one.
 const REOPEN_SECS: u64 = 300;
@@ -355,6 +358,7 @@ struct Part {
     round2: BTreeMap<u16, Round2>,
     attests: BTreeMap<u16, [u8; 64]>,
     /// Frames for a later step, one per seat.
+    early_round1: BTreeMap<u16, Round1>,
     early_round2: BTreeMap<u16, Vec<u8>>,
     early_attests: BTreeMap<u16, Vec<u8>>,
     /// Read back at the first step, at so many [`Heard::secs`]: the peers may
@@ -391,6 +395,37 @@ fn listened(at: u64, env: &Env<'_>) -> bool {
     env.heard.left(at, env.now) == Some(0)
 }
 
+#[derive(Default)]
+struct Answered {
+    /// The hour began then, with a beat.
+    at: Option<u64>,
+    again: u8,
+    /// Its first round may be a repeat after a restart.
+    repeated: bool,
+    /// It showed no transcript last.
+    first_step: bool,
+}
+
+impl Answered {
+    /// Whether to tell it now what this seat knows of it. Its beat and its
+    /// frame come in any order.
+    fn due(&mut self, now: u64) -> bool {
+        if !self.first_step {
+            self.repeated = false;
+            return false;
+        }
+        if self.at.map_or(true, |at| now >= at.saturating_add(REPEAT_SECS)) {
+            (self.at, self.again) = (Some(now), 0);
+        } else if self.repeated && self.again < AGAIN_MAX {
+            self.again += 1;
+        } else {
+            return false;
+        }
+        self.repeated = false;
+        true
+    }
+}
+
 /// Why a run is over.
 type Dead = (Why, Vec<u16>);
 
@@ -412,6 +447,7 @@ impl Part {
             round1: BTreeMap::new(),
             round2: BTreeMap::new(),
             attests: BTreeMap::new(),
+            early_round1: BTreeMap::new(),
             early_round2: BTreeMap::new(),
             early_attests: BTreeMap::new(),
             reopened: None,
@@ -471,17 +507,21 @@ impl Part {
     }
 
     fn on_round1(&mut self, from: u16, bytes: &[u8], env: &Env<'_>) -> Option<Dead> {
-        if matches!(self.step, Step::Writing | Step::Resting) || bytes.len() > ROUND1_MAX {
+        if matches!(self.step, Step::Resting) || bytes.len() > ROUND1_MAX {
             return None;
         }
-        if let Some(old) = self.round1s().get(&from) {
+        if let Some(old) = self.round1s().get(&from).or_else(|| self.early_round1.get(&from)) {
             if old.encode() == bytes || Round1::check(&self.run, from, bytes, env.verify).is_err() {
                 return None;
             }
             return Some((Why::TwoRound1, vec![from]));
         }
-        if let (Step::Dealing(_), Ok(frame)) = (&self.step, Round1::check(&self.run, from, bytes, env.verify)) {
-            self.round1.insert(from, frame);
+        // Check now so a second frame cannot replace the first during the write.
+        let check = || Round1::check(&self.run, from, bytes, env.verify).ok();
+        if matches!(self.write, Some((_, Write::Dealing(_)))) {
+            self.early_round1.insert(from, check()?);
+        } else if matches!(self.step, Step::Dealing(_)) {
+            self.round1.insert(from, check()?);
             self.keep(from, bytes);
         }
         None
@@ -713,8 +753,8 @@ pub(crate) struct KeyRuns {
     beat_at: Option<u64>,
     owes_beat: bool,
     beat_now: bool,
-    /// When a seat at its first step last got a beat for its own.
-    answered: BTreeMap<u16, u64>,
+    /// The beats a seat at its first step got for its own.
+    answered: BTreeMap<u16, Answered>,
     out: Vec<Out>,
 }
 
@@ -843,7 +883,7 @@ impl KeyRuns {
     /// Entries that foreign frames can add.
     #[cfg(test)]
     pub(crate) fn buffered(&self) -> usize {
-        let of = |p: &Part| p.inbox.len() + p.early_round2.len() + p.early_attests.len();
+        let of = |p: &Part| p.inbox.len() + p.early_round1.len() + p.early_round2.len() + p.early_attests.len();
         self.starts.len() + self.closed.len() + self.parts.iter().map(of).sum::<usize>()
     }
 
@@ -1137,7 +1177,15 @@ impl KeyRuns {
                 self.out.push(Out::Key { gen, run, stage: part.stage, share: Box::new(key.stored()) });
                 return self.flush(env);
             }
-            Write::Dealing(next) => part.step = Step::Dealing(next.stored()),
+            Write::Dealing(next) => {
+                part.step = Step::Dealing(next.stored());
+                for (from, frame) in std::mem::take(&mut part.early_round1) {
+                    part.keep(from, &frame.encode());
+                    part.round1.insert(from, frame);
+                    // This beat can reach a restarting peer before it knows the vote.
+                    self.answered.entry(from).or_default().repeated = true;
+                }
+            }
             Write::Fixed(next) => {
                 part.step = Step::Fixed(next.stored());
                 for (from, bytes) in std::mem::take(&mut part.early_round2) {
@@ -1170,7 +1218,14 @@ impl KeyRuns {
                 self.on_beat(from, beat, env);
                 ([0; 32], None)
             }
-            DipFrame::Round1(run, bytes) => (run, self.at(run).and_then(|p| p.on_round1(from, &bytes, env))),
+            DipFrame::Round1(run, bytes) => {
+                if self.at(run).is_some_and(|p| p.round1s().get(&from).is_some_and(|old| old.encode() == bytes)) {
+                    let a = self.answered.entry(from).or_default();
+                    a.repeated = true;
+                    self.owes_beat |= a.due(env.now);
+                }
+                (run, self.at(run).and_then(|p| p.on_round1(from, &bytes, env)))
+            }
             DipFrame::Round2(run, seals) => {
                 let own = seals.get(&self.me);
                 (run, own.and_then(|b| self.at(run).and_then(|p| p.on_round2(from, b))))
@@ -1215,12 +1270,10 @@ impl KeyRuns {
                 Some(p) => {
                     let dead = p.on_row(from, mine);
                     self.bury(seen.run, dead, env);
-                    let due = self.answered.get(&from).map_or(true, |at| env.now >= at.saturating_add(REPEAT_SECS));
-                    if of(from).transcript == [0; 16] && due {
-                        // it may have forgotten a step: tell it
-                        self.answered.insert(from, env.now);
-                        self.owes_beat = true;
-                    }
+                    // it may have forgotten a step: tell it
+                    let a = self.answered.entry(from).or_default();
+                    a.first_step = of(from).transcript == [0; 16];
+                    self.owes_beat |= a.due(env.now);
                 }
                 // this seat dealt in it once
                 None if known && mine != SeenRow::default() => {
@@ -1482,6 +1535,13 @@ impl KeyRuns {
     pub(crate) fn tick(&mut self, env: &Env<'_>) -> Vec<Out> {
         self.go(env);
         self.flush(env)
+    }
+
+    #[cfg(test)]
+    pub(super) fn tick_beat(&mut self, env: &Env<'_>) -> DipFrame {
+        self.beats(true, env);
+        let beat = self.out.drain(..).find_map(|o| if let Out::Send(f @ DipFrame::Beat(_)) = o { Some(f) } else { None });
+        beat.expect("an open vote")
     }
 
     /// Everything owed that is due.

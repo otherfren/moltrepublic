@@ -120,6 +120,10 @@ pub(crate) struct RunRt {
     early: Vec<(u16, WalletFrame)>,
     /// This seat's keys records, decoded (one per attested run).
     pub(crate) records: Vec<KeysRecord>,
+    /// A damaged file was set aside and these records still need a home.
+    pub(crate) rewrite_owed: bool,
+    /// The loss was acknowledged and the file moved, but its backup pin failed.
+    pub(crate) aside_owed: Option<u32>,
     attests: BTreeMap<[u8; 32], BTreeMap<u16, [u8; 64]>>,
     complete_at: BTreeMap<[u8; 32], u64>,
     proposed: BTreeSet<[u8; 32]>,
@@ -965,7 +969,8 @@ impl State {
 
     /// Every held record's attestation, unless withheld (a test seam).
     fn wallet_send_attestations(&mut self) {
-        if self.wallet_seams.withhold.load(Ordering::SeqCst) || self.wallet_purse().is_some() {
+        // The records in memory may be the only copies until the rewrite succeeds.
+        if self.purse.run.rewrite_owed || self.wallet_seams.withhold.load(Ordering::SeqCst) || self.wallet_purse().is_some() {
             return;
         }
         let frames: Vec<WalletFrame> = self
@@ -1034,7 +1039,8 @@ impl State {
     /// Position 1 proposes at once, position k after `(k-1)` steps, while
     /// no card for this run is open (design §3.5).
     fn wallet_maybe_propose(&mut self, nonce: [u8; 32]) {
-        if self.purse.run.proposed.contains(&nonce)
+        if self.purse.run.rewrite_owed
+            || self.purse.run.proposed.contains(&nonce)
             || self.wallet_purse().is_some()
             || self.wallet_seams.withhold.load(Ordering::SeqCst)
         {
@@ -1093,7 +1099,7 @@ impl State {
                 continue;
             };
             if self.wallet_created_check(&payload).is_ok() {
-                tracing::info!(id, "wallet_created=cosigned");
+                tracing::info!(id, "wallet_created=matched");
                 self.chain_sign_and_gossip_approval(id);
             }
         }

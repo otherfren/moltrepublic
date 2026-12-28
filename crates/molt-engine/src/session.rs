@@ -1625,12 +1625,10 @@ impl State {
             self.emit_session(SessionScope::Full);
             return Ok(Reply::Ack);
         }
-        // clean close of the workspace we are leaving: persist its running mesh
-        // crypto so IT resumes if reopened later
-        self.persist_net_crypto_on_close();
         let (transport_state, close_failed) = if self.persist {
             self.open_stored_workspace(&id)?
         } else {
+            self.persist_net_crypto_on_close();
             (molt_core::TransportState::default(), false)
         };
         // delivery guarantee §4.2: resume the receive-side accept windows
@@ -1910,7 +1908,8 @@ impl State {
             Err(molt_storage::StorageError::Io(e)) => return Err(MoltError::Storage(format!("branch.state: {e}"))),
             read => read.map_err(|e| e.to_string()),
         };
-        // point of no return: swap the actor state to the new workspace
+        // Only seal the old writer once no failure can leave it active.
+        self.persist_net_crypto_on_close();
         let close_failed = self.close_active_storage();
         self.reset_workspace_state();
         self.replay_loaded(loaded.snapshot, &loaded.tail, &chain);
@@ -2286,6 +2285,26 @@ impl State {
         }
     }
 
+    pub(crate) fn storage_owed(&self) -> bool {
+        self.chain.unsaved
+            || self.chain.branch.unsaved
+            || self.lock_amnesia_due().is_some()
+            || self.consulate_keys_owed()
+            || self.purse.run.rewrite_owed
+    }
+
+    pub(crate) fn retry_local_writes(&mut self) {
+        if self.save_local_writes() {
+            self.wallet_cosign_review();
+        }
+    }
+
+    /// Return whether the wallet recovered. A close leaves co-signing to the next open.
+    fn save_local_writes(&mut self) -> bool {
+        self.lock_amnesia_over();
+        self.purse.run.rewrite_owed && self.rewrite_wallet_keys().is_ok()
+    }
+
     /// Carry a failed close through the next workspace's own notices.
     pub(crate) fn close_active_storage(&mut self) -> bool {
         if let Some(stop) = self.genesis_stop.take() {
@@ -2294,6 +2313,8 @@ impl State {
         self.genesis_unheard.clear();
         self.dropped_noted.clear();
         self.save_chain_if_owed(true);
+        self.save_local_writes();
+        self.flush_consulate_keys();
         // WP4a F8: the clean close is the second compaction trigger — the
         // snapshot and the delivery cursors are freshest exactly here. It
         // runs BEFORE the close so its trimmed snapshot is the one the
@@ -2310,7 +2331,7 @@ impl State {
             let handle = active.handle.clone();
             active.handle.close(Some(snap));
             self.set_entry_size(&active.id, &active.dir);
-            let failed = self.chain.unsaved || self.chain.branch.unsaved || handle.failed();
+            let failed = self.storage_owed() || handle.failed();
             if failed {
                 self.session.notice = "storage-failed".to_string();
             } else if self.delivery.storage_behind && self.session.notice == "storage-failed" {

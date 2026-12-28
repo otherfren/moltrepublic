@@ -126,9 +126,9 @@ impl State {
 
     /// A cut is final: a block below it that anchored this seat on this
     /// device's key latches before the cut prunes it.
-    pub(crate) fn latch_pruned_anchor(&mut self, below: u64) {
+    pub(crate) fn latch_pruned_anchor(&mut self, below: u64) -> bool {
         let Some(mine) = self.device_nostr_pk() else {
-            return;
+            return self.anchor_saved_before_cut();
         };
         let me = self.member();
         let pruned = self
@@ -141,6 +141,14 @@ impl State {
                 a.handle.save_seat_stop(self.delivery.anchor_final.clone(), self.delivery.stop_held_at);
             }
         }
+        self.anchor_saved_before_cut()
+    }
+
+    /// A latch from an earlier beat may still be waiting for the disk.
+    pub(crate) fn anchor_saved_before_cut(&self) -> bool {
+        self.delivery.anchor_final.is_empty() || self.active.as_ref().map_or(true, |a| {
+            a.handle.confirm_anchor_blocking(self.delivery.anchor_final.clone())
+        })
     }
 
     /// At open the stop is derived again from the chain and the latch.

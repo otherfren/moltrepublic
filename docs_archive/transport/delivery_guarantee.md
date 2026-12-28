@@ -2490,6 +2490,56 @@ It tries at every message that needs the log, and once a second.
   dropping the workspace. An export and a close also report missing
   windows, ratchet, cursors or snapshot.
 
+**Writes beside the log (v0.2.5).** Once the writer takes a save, a
+disk refusal leaves the latest value pending. The writer retries on its
+own 1 s beat, even on a quiet workspace, and once more at close. A flush
+or export also tries immediately. The ordinary path adds no fsync.
+
+- The engine hands the following saves to the writer without waiting for
+  channel space. A full channel leaves one slot per target beside it.
+  New saves replace that target until the writer takes the slots after
+  older queued saves. A job and its removal share a slot. Vault answers
+  retain the combined pruning and the surviving changes per grant.
+  Closing ends submissions and drains the slots before the last retry.
+- The engine sends the reached final height and id, link coordinator,
+  seat stop, wallet seat and announcement, vault status and answers, and
+  fetch and mirror jobs separately. The writer folds edits in arrival
+  order, keeping one result per field, including job removals and answer
+  pruning. It overlays only those fields on the current transport state.
+  The supervisor's cursor allow-list stays separate. After the closing
+  crypto merge the engine can still save F and the link as the chain
+  catches up. A workspace switch seals the old writer only after the
+  target passes its open checks.
+- Downloads and mirrors each have one writer per running fetch. Removal
+  or restart revokes that writer before the next change, so a late save
+  or cancellation cannot overwrite it. A local cut waits for the anchor
+  it prunes to reach disk. A served cut waits for any existing latch.
+- Preferences, name, logo, each avatar, fired board wakes and budgets,
+  board and wiki drafts, and the wallet scan each keep one value. A newer
+  draft replaces an older one, including an empty draft that clears it.
+  A failed removal of a wiki or vault base or a vault payload keeps only
+  the target. A replacement cancels that removal once renamed, even
+  if its directory sync fails. An earlier failure leaves the removal due.
+- A blocking caller still hears a refusal. Key protocols decide whether
+  to retry, reload or refuse the step. The engine clears an import's
+  unknown-lock flag only when the chain on disk covers the answered
+  floor and the lock is saved. It retries that save, local Consulate
+  erasures and overlap times, and the rewrite of held wallet records
+  after an acknowledged loss, including at close. Moving the damaged
+  file starts that obligation even if pinning older backups fails.
+  Repeating attestations and proposing the purse wait for recovery.
+  An open `wallet_created` waits too. Automatic and member approvals
+  keep the decision and sign once both records and chain are on disk.
+  A close leaves that review to the next open.
+- A matching wallet record, image or display name after a failed directory
+  sync still owes that sync. The manifest cache follows the completed rename.
+  A reservation failure and a Welcome write failure each clear on the
+  next confirmed success of the same kind.
+- The same `storage-failed` notice covers these outstanding writes.
+  It clears when all have recovered. An export reports any outstanding
+  writer work. A close reports what still failed. Pending values live
+  in memory and cannot survive a kill or a failed close.
+
 **Acks.** A sheet claims only what the log has synced. The writer reports
 its newest synced seq. When an ack is due and newer events are still on
 their way to the disk, the storable windows and the own chain seq of that

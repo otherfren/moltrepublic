@@ -1376,3 +1376,179 @@ fn the_announced_purse_is_persisted() {
     let (ws, _) = molt_storage::open_workspace(&dir).expect("reopen");
     assert_eq!(ws.read_transport_state().wallet_announced, c.address);
 }
+
+#[test]
+fn a_refused_wallet_rewrite_keeps_the_held_part_for_close() {
+    let mut b = with_init();
+    let (purse, records) = purse_run(&b, 12, 3000, Network::Mainnet);
+    commit(&mut b, 6, created_value(&purse));
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "b", &ABC);
+    let mine = records[1].encode();
+    assert!(st.active.as_ref().expect("open").handle.persist_wallet_keys_blocking(mine.clone()));
+    st.wallet_on_open(Ok(vec![mine.clone()]));
+    std::fs::write(dir.join(molt_storage::WALLET_KEYS_FILE), b"damaged").expect("damage");
+    let block = dir.join("tmp").join(molt_storage::WALLET_KEYS_FILE);
+    std::fs::create_dir(&block).expect("block");
+    assert!(matches!(st.cmd_wallet_acknowledge_loss(), Err(molt_core::MoltError::Storage(_))));
+    std::fs::remove_dir(block).expect("recover");
+    st.close_active_storage();
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_wallet_keys().expect("keys"), vec![mine]);
+}
+
+#[test]
+fn review_set_aside_failure_after_rename_rewrites_the_part_on_close() {
+    let mut b = with_init();
+    let (purse, records) = purse_run(&b, 12, 3000, Network::Mainnet);
+    commit(&mut b, 6, created_value(&purse));
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "b", &ABC);
+    let mine = records[1].encode();
+    st.wallet_on_open(Ok(vec![mine.clone()]));
+    let handle = st.active.as_ref().expect("open").handle.clone();
+    assert!(handle.flush_blocking());
+    std::fs::write(dir.join(molt_storage::WALLET_KEYS_FILE), b"damaged").expect("damage");
+    handle.__seam().folder_fails.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(st.cmd_wallet_acknowledge_loss(), Err(molt_core::MoltError::Storage(_))));
+    assert!(dir.join(".wallet_keys.state.lost0").exists());
+    st.close_active_storage();
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert!(ws.read_wallet_keys().expect("keys") == vec![mine]);
+}
+
+#[tokio::test]
+async fn second_wallet_waits_for_rewrite_before_resending_or_proposing() {
+    let b = with_init();
+    let (purse, records) = purse_run(&b, 19, 3000, Network::Mainnet);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "a", &ABC);
+    st.presence.clock_override = Some(T0);
+    st.wallet_on_open(Ok(vec![records[0].encode()]));
+    assert!(sent(&st).iter().any(|f| matches!(f, WalletFrame::Attest(_))));
+    std::fs::write(dir.join(molt_storage::WALLET_KEYS_FILE), b"damaged").expect("damage");
+    let block = dir.join("tmp").join(molt_storage::WALLET_KEYS_FILE);
+    std::fs::create_dir(&block).expect("block");
+    assert!(matches!(st.cmd_wallet_acknowledge_loss(), Err(molt_core::MoltError::Storage(_))));
+    for (pos, sig) in (1u16..).zip(&purse.sigs) {
+        st.wallet_on_attest(pos, purse.run, *sig);
+    }
+    let attest = |st: &crate::State| sent(st).iter().any(|f| matches!(f, WalletFrame::Attest(_)));
+    st.wallet_run_tick(T0);
+    assert_eq!((attest(&st), st.purse.run.proposed.contains(&purse.run)), (false, false));
+    std::fs::remove_dir(block).expect("recover");
+    st.retry_local_writes();
+    st.wallet_run_tick(T0 + RESEND_SECS);
+    assert!(attest(&st) && st.purse.run.proposed.contains(&purse.run));
+    st.close_active_storage();
+}
+
+fn open_wallet_awaiting_rewrite() -> (State, tempfile::TempDir, std::path::PathBuf) {
+    let b = with_init();
+    let (purse, records) = purse_run(&b, 20, 3000, Network::Mainnet);
+    let (mut st, tmp, dir) = crate::tests::stored_chain_signer(&b, "c", &ABC);
+    assert!(st.persist_chain_now());
+    st.wallet_on_open(Ok(vec![records[2].encode()]));
+    std::fs::write(dir.join(molt_storage::WALLET_KEYS_FILE), b"damaged").expect("damage");
+    let block = dir.join("tmp").join(molt_storage::WALLET_KEYS_FILE);
+    std::fs::create_dir(&block).expect("block rewrite");
+    assert!(matches!(st.cmd_wallet_acknowledge_loss(), Err(MoltError::Storage(_))));
+    assert!(st.purse.run.rewrite_owed);
+    // Replay the open card without triggering the automatic review yet.
+    let env = st.make_env("a".into(), molt_core::WorkspaceEvent::Proposed {
+        id: molt_core::ProposalId(9), surface: Surface::Wallet, payload: created_value(&purse),
+    });
+    st.record(env);
+    assert!(st.wallet_created_check(&st.proposals[&9].payload).is_ok());
+    (st, tmp, block)
+}
+
+fn wallet_signatures(st: &State) -> usize {
+    st.chain.lock.outbox.iter().filter(|e| matches!(&e.body,
+        molt_core::WorkspaceEvent::Approved { id, height: 2, sig, .. } if id.0 == 9 && !sig.is_empty()
+    )).count()
+}
+
+#[tokio::test]
+async fn wallet_created_waits_for_rewrite_on_automatic_review() {
+    let (mut st, _tmp, block) = open_wallet_awaiting_rewrite();
+    st.wallet_cosign_review();
+    assert_eq!(wallet_signatures(&st), 0);
+    st.cmd_net_delivery_tick().expect("still blocked");
+    assert_eq!(st.session.notice, "storage-failed");
+    assert_eq!(wallet_signatures(&st), 0);
+    std::fs::remove_dir(block).expect("recover");
+    st.cmd_net_delivery_tick().expect("rewrite");
+    assert_eq!(wallet_signatures(&st), 1);
+    st.wallet_cosign_review();
+    assert_eq!(wallet_signatures(&st), 1);
+    assert_ne!(st.session.notice, "storage-failed");
+    st.close_active_storage();
+}
+
+#[tokio::test]
+async fn wallet_created_waits_for_rewrite_on_member_vote() {
+    let (mut st, _tmp, block) = open_wallet_awaiting_rewrite();
+    let vote = st.cmd_approve(molt_core::ProposalId(9), None).expect("vote");
+    assert_eq!(wallet_signatures(&st), 0);
+    assert!(matches!(vote, Reply::Vote { held: Some(ref why), approvals: 0, .. }
+        if why == crate::chain::DISK_WAIT), "{vote:?}");
+    assert!(st.approves(9) && !st.own_signature_stands(9));
+    assert!(st.persist_chain_now());
+    assert_eq!(wallet_signatures(&st), 0);
+    std::fs::remove_dir(block).expect("recover");
+    st.cmd_wallet_acknowledge_loss().expect("rewrite");
+    assert_eq!(wallet_signatures(&st), 1);
+    st.cmd_net_delivery_tick().expect("quiet");
+    assert_eq!(wallet_signatures(&st), 1);
+    st.close_active_storage();
+}
+
+#[tokio::test]
+async fn wallet_created_waits_for_rewrite_after_an_earlier_lock_intent() {
+    let (mut st, _tmp, block) = open_wallet_awaiting_rewrite();
+    st.lock_force(true);
+    st.chain.lock.enabled_override = Some(true);
+    st.lock_intent(9);
+    let change = ChainChange::Applied {
+        proposal_id: 9, surface: Surface::Wallet, payload: st.proposals[&9].payload.clone(),
+    };
+    let slot = st.lock_slot().expect("slot");
+    let value = st.lock_value(2, &change).expect("value");
+    st.lock_on_accept("a", 2, slot.base, 5, value.digest, 2, 9, None, false, Vec::new());
+    let accepted = |s: &State| s.chain.lock.outbox.iter().filter(|e| matches!(&e.body,
+        molt_core::WorkspaceEvent::LockAccepted { height: 2, sig, .. } if !sig.is_empty()
+    )).count();
+    assert_eq!(accepted(&st), 0);
+    std::fs::remove_dir(block).expect("recover");
+    st.cmd_net_delivery_tick().expect("rewrite");
+    assert_eq!(accepted(&st), 1);
+    st.close_active_storage();
+}
+
+#[tokio::test]
+async fn wallet_created_waits_for_rewrite_even_after_chain_recovery() {
+    let (mut st, _tmp, block) = open_wallet_awaiting_rewrite();
+    st.chain.lock.fail_chain_writes = true;
+    assert!(!st.persist_chain_now());
+    st.wallet_cosign_review();
+    assert_eq!(wallet_signatures(&st), 0);
+    st.chain.lock.fail_chain_writes = false;
+    assert!(st.persist_chain_now());
+    assert_eq!(wallet_signatures(&st), 0);
+    assert_eq!(st.session.notice, "storage-failed");
+    std::fs::remove_dir(block).expect("recover");
+    st.cmd_net_delivery_tick().expect("rewrite");
+    assert_eq!(wallet_signatures(&st), 1);
+    st.close_active_storage();
+}
+
+#[tokio::test]
+async fn wallet_created_waits_for_rewrite_and_keeps_the_vote_across_a_chain_write() {
+    let (mut st, _tmp, _block) = open_wallet_awaiting_rewrite();
+    st.cmd_approve(molt_core::ProposalId(9), None).expect("vote");
+    assert!(st.persist_chain_now());
+    st.cmd_net_delivery_tick().expect("still blocked");
+    // End the writer without the closing snapshot to inspect the beat's write.
+    let active = st.active.take().expect("writer");
+    active.handle.close(None);
+    let (_, loaded) = molt_storage::open_workspace(&active.dir).expect("reopen");
+    assert!(loaded.snapshot.expect("held decision").state.own_approvals.contains(&9));
+}

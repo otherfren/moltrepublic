@@ -5682,6 +5682,11 @@ pub enum Command {
     /// The forks this node can prove, the open branch choice cards and
     /// this seat's choices (`docs_archive/chain/chain_rescue_plan.md` §8).
     BranchStatus,
+    /// Compare reported block identities with the held chain, locally.
+    ChainCompare {
+        /// Full block ids or the 12 hex digits shown in `status.seats`.
+        samples: Vec<HeightHash>,
+    },
     /// Write this seat's evidence (its branch from each fork point, the
     /// open choice cards and their signatures) to a passphrase-sealed
     /// bundle file. Runs off the actor; the outcome lands in the notice.
@@ -9361,6 +9366,15 @@ pub enum Reply {
     },
     /// `branch_status`.
     Branches(Box<branch::BranchStatusView>),
+    /// `chain_compare`. Heights outside the inclusive range are not held.
+    ChainCompared {
+        /// Lowest sampled height held with a different block identity.
+        first_differs: Option<u64>,
+        /// Genesis or the retained checkpoint.
+        held_from: u64,
+        /// This seat's head.
+        held_to: u64,
+    },
     /// `choose_branch`: the card, what it drops, and the digest an
     /// approval names.
     BranchProposed {
@@ -10415,13 +10429,31 @@ impl WorkspaceEvent {
     }
 }
 
-/// One `(height, hash)` sample of a chain - what a fork-aware catch-up
-/// request carries (`WorkspaceEvent::ChainRequest::known`).
+/// One dense catch-up window bounds the work of a comparison on the actor.
+pub const CHAIN_COMPARE_MAX: usize = 64;
+
+/// Check the count before copying samples into a command.
+pub fn check_chain_compare_count(count: usize) -> Result<(), String> {
+    if !(1..=CHAIN_COMPARE_MAX).contains(&count) {
+        return Err(format!("expected 1 to {CHAIN_COMPARE_MAX} samples"));
+    }
+    Ok(())
+}
+
+/// Only the diagnostic accepts the short hash shown in `status.seats`.
+pub fn check_chain_compare_hash(hash: &str) -> Result<(), String> {
+    if !matches!(hash.len(), 12 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("sample hash must be 12 or 64 hex digits".into());
+    }
+    Ok(())
+}
+
+/// One `(height, hash)` sample of a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeightHash {
     /// The block's height.
     pub height: u64,
-    /// Lowercase hex SHA-256 of the block's link bytes (what `prev` holds).
+    /// Block identity (what `prev` holds), or its prefix for `chain_compare` only.
     pub hash: String,
 }
 
@@ -11964,6 +11996,22 @@ pub enum MoltError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chain_compare_round_trips_samples_and_a_nullable_difference() {
+        let request = serde_json::json!({
+            "cmd": "chain_compare", "samples": [{"height": 7, "hash": "abcdef012345"}]
+        });
+        let cmd: Command = serde_json::from_value(request.clone()).expect("chain_compare command");
+        assert_eq!(serde_json::to_value(cmd).expect("command"), request);
+        for first in [None, Some(7)] {
+            let answer = serde_json::json!({
+                "reply": "chain_compared", "first_differs": first, "held_from": 4, "held_to": 9
+            });
+            let reply: Reply = serde_json::from_value(answer.clone()).expect("chain_compared reply");
+            assert_eq!(serde_json::to_value(reply).expect("reply"), answer);
+        }
+    }
 
     /// The effect gate's line for no, one and several seats.
     #[test]

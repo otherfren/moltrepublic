@@ -818,6 +818,85 @@ fn a_run_ends_before_a_block_below_the_threshold() {
     assert_eq!(waits.chain.blocks, signed.blocks);
 }
 
+fn compare(st: &mut State, samples: Vec<molt_core::HeightHash>) -> Result<serde_json::Value, molt_core::MoltError> {
+    let seq = st.next_seq;
+    let reply = st.handle(molt_core::Command::ChainCompare { samples });
+    assert_eq!(st.next_seq, seq, "comparison sends nothing");
+    reply.map(|r| serde_json::to_value(r).expect("comparison reply"))
+}
+
+#[test]
+fn chain_compare_names_the_fork_height() {
+    let mut ours = Builder::new(&["a", "b"], 2);
+    ours.commit_applied(1, &["a", "b"]);
+    let mut theirs = ours.clone();
+    for id in [2, 3, 4] {
+        ours.commit_applied(id, &["a", "b"]);
+        theirs.commit_applied(id + 10, &["a", "b"]);
+    }
+    let mut a = genesis_seat("a", &ours, ours.blocks.clone());
+    let b = genesis_seat("b", &theirs, theirs.blocks.clone());
+    let mut samples = b.dense_known_heads();
+    let reply = compare(&mut a, samples.clone()).expect("head first");
+    assert_eq!(reply, json!({ "reply": "chain_compared", "first_differs": 2, "held_from": 0, "held_to": 4 }));
+    samples.retain(|s| s.height != 2);
+    samples.reverse();
+    assert_eq!(compare(&mut a, samples).expect("sparse")["first_differs"], 3);
+}
+
+#[test]
+fn chain_compare_of_an_own_prefix_names_none() {
+    let mut ours = Builder::new_with_features(&["a", "b", "c"], 2, &["block-v2"], false);
+    let mut theirs = ours.clone();
+    ours.commit_applied(1, &["a", "b"]);
+    ours.commit_applied(2, &["a", "b"]);
+    theirs.commit_applied(1, &["b", "c"]);
+    let mut a = genesis_seat("a", &ours, ours.blocks.clone());
+    let b = genesis_seat("b", &theirs, theirs.blocks.clone());
+    let mut seat = molt_core::SeatSync { member: "b".into(), ..Default::default() };
+    b.fill_seat_reports(std::slice::from_mut(&mut seat));
+    let mut samples = b.known_heads();
+    samples.push(molt_core::HeightHash {
+        height: seat.head_height.expect("reported height"),
+        hash: seat.head_hash.expect("reported prefix"),
+    });
+    let reply = compare(&mut a, samples).expect("same v2 decision with other signers");
+    assert_eq!(reply, json!({ "reply": "chain_compared", "first_differs": null, "held_from": 0, "held_to": 2 }));
+    let mut wrong = theirs.head_hash;
+    wrong.replace_range(12.., &"0".repeat(52));
+    let full = molt_core::HeightHash { height: 1, hash: wrong };
+    assert_eq!(compare(&mut a, vec![full]).expect("full id")["first_differs"], 1);
+}
+
+#[test]
+fn chain_compare_outside_the_held_range_is_no_difference() {
+    use super::rank_tests::{next_cut, pruned_and_extended, ranked};
+    let b = ranked();
+    let cut = next_cut(&b);
+    let (mut a, _) = pruned_and_extended("a", &b, &cut);
+    let sample = |height| molt_core::HeightHash { height, hash: "0".repeat(12) };
+    let mut samples = vec![sample(3), sample(6), sample(u64::MAX)];
+    let reply = compare(&mut a, samples.clone()).expect("outside");
+    assert_eq!(reply, json!({ "reply": "chain_compared", "first_differs": null, "held_from": 4, "held_to": 5 }));
+    samples.push(sample(4));
+    assert_eq!(compare(&mut a, samples).expect("at the cut")["first_differs"], 4);
+}
+
+#[test]
+fn chain_compare_checks_every_sample_before_comparing() {
+    let b = Builder::new(&["a", "b"], 2);
+    let mut a = genesis_seat("a", &b, b.blocks.clone());
+    let sample = molt_core::HeightHash { height: 0, hash: "0".repeat(64) };
+    assert!(compare(&mut a, vec![sample.clone(); 64]).is_ok());
+    assert!(compare(&mut a, vec![sample.clone(); 65]).is_err());
+    assert!(compare(&mut a, vec![]).is_err());
+    for hash in ["a".repeat(11), "a".repeat(13), "a".repeat(65), "g".repeat(12), "é".repeat(32)] {
+        let bad = molt_core::HeightHash { height: 9, hash };
+        assert!(compare(&mut a, vec![sample.clone(), bad]).is_err());
+    }
+    assert!(compare(&mut crate::tests::plain_state(), vec![sample]).is_err(), "no held range");
+}
+
 /// R5: a fork-aware request names what the requester holds; the server
 /// serves from one above the highest sample it shares, not from the
 /// requester's estimate - and a plain request still serves from
