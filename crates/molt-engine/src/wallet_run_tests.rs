@@ -1376,3 +1376,22 @@ fn the_announced_purse_is_persisted() {
     let (ws, _) = molt_storage::open_workspace(&dir).expect("reopen");
     assert_eq!(ws.read_transport_state().wallet_announced, c.address);
 }
+
+#[test]
+fn a_refused_wallet_rewrite_keeps_the_held_part_for_close() {
+    let mut b = with_init();
+    let (purse, records) = purse_run(&b, 12, 3000, Network::Mainnet);
+    commit(&mut b, 6, created_value(&purse));
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "b", &ABC);
+    let mine = records[1].encode();
+    assert!(st.active.as_ref().expect("open").handle.persist_wallet_keys_blocking(mine.clone()));
+    st.wallet_on_open(Ok(vec![mine.clone()]));
+    std::fs::write(dir.join(molt_storage::WALLET_KEYS_FILE), b"damaged").expect("damage");
+    let block = dir.join("tmp").join(molt_storage::WALLET_KEYS_FILE);
+    std::fs::create_dir(&block).expect("block");
+    assert!(matches!(st.cmd_wallet_acknowledge_loss(), Err(molt_core::MoltError::Storage(_))));
+    std::fs::remove_dir(block).expect("recover");
+    st.close_active_storage();
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_wallet_keys().expect("keys"), vec![mine]);
+}

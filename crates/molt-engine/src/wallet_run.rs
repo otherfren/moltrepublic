@@ -120,6 +120,8 @@ pub(crate) struct RunRt {
     early: Vec<(u16, WalletFrame)>,
     /// This seat's keys records, decoded (one per attested run).
     pub(crate) records: Vec<KeysRecord>,
+    /// A damaged file was set aside and these records still need a home.
+    pub(crate) rewrite_owed: bool,
     attests: BTreeMap<[u8; 32], BTreeMap<u16, [u8; 64]>>,
     complete_at: BTreeMap<[u8; 32], u64>,
     proposed: BTreeSet<[u8; 32]>,

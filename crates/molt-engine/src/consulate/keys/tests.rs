@@ -780,3 +780,25 @@ fn an_evicted_seat_puts_up_nothing() {
     }
     assert!(s.reveal(&key).is_ok());
 }
+
+#[test]
+fn refused_renewal_keeps_its_apply_time_through_close() {
+    let mut s = Seat::new();
+    let (key, _) = s.key();
+    let id = s.renew(&key, 3600);
+    let path = s.dir.join("consulate/keys.state");
+    std::fs::rename(&path, s.dir.join("aside")).expect("aside");
+    std::fs::create_dir(&path).expect("block");
+    let before = molt_storage::now_secs();
+    s.passes(id);
+    std::fs::remove_dir(&path).expect("recover");
+    std::fs::rename(s.dir.join("aside"), &path).expect("back");
+    let after = molt_storage::now_secs();
+    let _guard = s.rt.enter();
+    s.st.close_active_storage();
+    let ws = molt_storage::open_workspace(&s.dir).expect("open").0;
+    let bytes = ws.read_ext_keys(Book::Consulate).expect("read").expect("present");
+    let file: KeysFile = serde_json::from_slice(&bytes).expect("json");
+    let at = file.renewed.values().next().expect("renewal");
+    assert!((before..=after).contains(at));
+}

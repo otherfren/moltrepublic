@@ -191,6 +191,7 @@ impl State {
             self.persist_mls_if_due(self.presence_now());
         }
         if failed {
+            self.delivery.storage_behind = true;
             self.session.notice = "storage-failed".to_string();
         } else if seq % SNAPSHOT_EVERY == 0 {
             self.snapshot_to_disk();

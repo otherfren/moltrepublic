@@ -25,8 +25,8 @@ use super::*;
 /// How long a secret whose card is gone here waits for a peer to serve the
 /// card again: a crash can lose it after it went out.
 const CARDLESS_SECS: u64 = 86_400;
-/// Between two tries to write an erasure that failed.
-const RETRY_SECS: u64 = 60;
+/// Between attempts to save local changes after a refusal.
+const RETRY_SECS: u64 = 1;
 
 /// A secret not shown yet.
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,11 +86,10 @@ pub(crate) struct KeysRuntime {
     file: KeysFile,
     /// The file is there but did not read: nothing is written over it.
     unread: bool,
-    /// The disk still holds an erased secret; when to try again.
+    /// When to retry an erasure or an overlap change.
     retry_at: Option<u64>,
-    /// Seen to be over, not in the file yet; when to try to write it.
+    /// Overlaps seen to be over since the last command.
     over: RefCell<BTreeSet<String>>,
-    over_at: u64,
 }
 
 enum Fate {
@@ -384,8 +383,7 @@ impl crate::State {
     fn settle_overlaps(&mut self) {
         let rt = &self.consulate_keys;
         let now = molt_storage::now_secs();
-        let waits = rt.over_at.saturating_sub(RETRY_SECS) <= now && now < rt.over_at;
-        if rt.file.renewed.len() == rt.file.over.len() || waits || !self.consulate_enabled() {
+        if rt.file.renewed.len() == rt.file.over.len() || !self.consulate_enabled() {
             return;
         }
         for (_, p) in &self.chain.consulate.group {
@@ -394,22 +392,31 @@ impl crate::State {
                 self.overlap_until(&k, now);
             }
         }
-        if self.consulate_keys.over.borrow().is_empty() {
-            return;
-        }
-        let mut file = self.consulate_keys.file.clone();
-        file.over.append(&mut self.consulate_keys.over.borrow().clone());
-        if self.put_consulate_keys(file) {
-            self.consulate_keys.over.take();
-        } else {
-            self.consulate_keys.over_at = now.saturating_add(RETRY_SECS);
+        if !self.consulate_keys.over.borrow().is_empty() {
+            self.keep_consulate_keys(self.consulate_keys.file.clone());
         }
     }
 
-    /// Drops them from memory at once; a write that fails is tried again.
+    pub(crate) fn consulate_keys_owed(&self) -> bool {
+        self.consulate_keys.retry_at.is_some()
+    }
+
+    pub(crate) fn flush_consulate_keys(&mut self) {
+        if self.consulate_keys_owed() || !self.consulate_keys.over.borrow().is_empty() {
+            self.keep_consulate_keys(self.consulate_keys.file.clone());
+        }
+    }
+
     fn erase_sealed(&mut self, which: impl Fn(&Sealed) -> bool) {
         let mut file = self.consulate_keys.file.clone();
         file.sealed.retain(|s| !which(s));
+        self.keep_consulate_keys(file);
+    }
+
+    /// Local apply times and erasures stand even on failure. Creation and
+    /// reveal still require a successful write before answering.
+    fn keep_consulate_keys(&mut self, mut file: KeysFile) {
+        file.over.append(&mut self.consulate_keys.over.take());
         if !self.put_consulate_keys(file.clone()) {
             self.consulate_keys.file = file;
             self.consulate_keys.retry_at = Some(molt_storage::now_secs().saturating_add(RETRY_SECS));
@@ -437,7 +444,7 @@ impl crate::State {
         file.renewed.retain(|k, at| now.abs_diff(*at) <= u64::from(OVERLAP_MAX_SECS) || current.contains(&k.as_str()));
         file.renewed.insert(pk.to_string(), now);
         file.over.retain(|k| file.renewed.contains_key(k));
-        self.put_consulate_keys(file);
+        self.keep_consulate_keys(file);
     }
 
     fn overlap_until(&self, k: &KeySet, now: u64) -> Option<u64> {

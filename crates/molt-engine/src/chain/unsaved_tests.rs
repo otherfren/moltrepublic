@@ -178,3 +178,65 @@ async fn a_successful_retry_keeps_an_unrelated_writer_failure() {
     assert_eq!(st.session.notice, "storage-failed");
     st.close_active_storage();
 }
+
+#[tokio::test]
+async fn refused_import_lock_keeps_the_flag_until_the_beat_or_close() {
+    for beat in [false, true] {
+        let (mut st, _tmp, dir) = stored();
+        st.lock_force(true);
+        st.chain.lock.enabled_override = Some(true);
+        let active = st.active.as_mut().expect("open");
+        active.prefs.lock_unknown = true;
+        active.handle.set_prefs(active.prefs.clone());
+        st.chain.lock.amnesia = Some(Some(0));
+        st.chain.lock.fail_writes = true;
+        st.lock_on_head_moved();
+        assert!(st.active.as_ref().expect("open").prefs.lock_unknown);
+        st.chain.lock.fail_writes = false;
+        if beat {
+            st.cmd_net_delivery_tick().expect("beat");
+            assert!(!st.active.as_ref().expect("open").prefs.lock_unknown);
+        }
+        st.close_active_storage();
+        let ws = molt_storage::open_workspace(&dir).expect("open").0;
+        assert!(ws.read_chain_lock().expect("lock").is_some());
+        assert!(!ws.prefs.lock_unknown);
+    }
+}
+
+#[tokio::test]
+async fn refused_draft_notice_lasts_until_the_close_repairs_it() {
+    let (mut st, _tmp, dir) = stored();
+    let path = dir.join("wiki_draft.json");
+    std::fs::create_dir(&path).expect("block");
+    let handle = st.active.as_ref().expect("open").handle.clone();
+    handle.save_wiki_draft("one".into());
+    assert!(handle.flush_blocking());
+    st.cmd_net_delivery_tick().expect("beat");
+    assert_eq!(st.session.notice, "storage-failed");
+    std::fs::remove_dir(path).expect("recover");
+    handle.save_wiki_draft("two".into());
+    st.close_active_storage();
+    assert_ne!(st.session.notice, "storage-failed");
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_wiki_draft().expect("draft"), "two");
+}
+
+#[tokio::test]
+async fn a_refusal_seen_during_record_clears_even_if_repaired_before_the_beat() {
+    let (mut st, _tmp, dir) = stored();
+    let path = dir.join("logo.png");
+    std::fs::create_dir(&path).expect("block");
+    let handle = st.active.as_ref().expect("open").handle.clone();
+    handle.set_logo(Some(("png".into(), vec![1])));
+    assert!(handle.flush_blocking() && handle.failed());
+    let line = molt_core::ChatMessage::text(molt_core::MessageId([3; 16]), "c", "one", 10);
+    let env = st.make_env(st.member(), molt_core::WorkspaceEvent::Chat(line));
+    st.record(env);
+    assert_eq!(st.session.notice, "storage-failed");
+    std::fs::remove_dir(path).expect("recover");
+    assert!(handle.flush_blocking() && !handle.failed());
+    st.cmd_net_delivery_tick().expect("beat");
+    assert_ne!(st.session.notice, "storage-failed");
+    st.close_active_storage();
+}

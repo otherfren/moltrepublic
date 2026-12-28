@@ -2277,6 +2277,21 @@ impl State {
         }
     }
 
+    pub(crate) fn storage_owed(&self) -> bool {
+        self.chain.unsaved
+            || self.chain.branch.unsaved
+            || self.lock_amnesia_due().is_some()
+            || self.consulate_keys_owed()
+            || self.purse.run.rewrite_owed
+    }
+
+    pub(crate) fn retry_local_writes(&mut self) {
+        self.lock_amnesia_over();
+        if self.purse.run.rewrite_owed {
+            let _ = self.rewrite_wallet_keys();
+        }
+    }
+
     pub(crate) fn close_active_storage(&mut self) {
         if let Some(stop) = self.genesis_stop.take() {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2284,6 +2299,8 @@ impl State {
         self.genesis_unheard.clear();
         self.dropped_noted.clear();
         self.save_chain_if_owed(true);
+        self.retry_local_writes();
+        self.flush_consulate_keys();
         // WP4a F8: the clean close is the second compaction trigger — the
         // snapshot and the delivery cursors are freshest exactly here. It
         // runs BEFORE the close so its trimmed snapshot is the one the
@@ -2300,7 +2317,7 @@ impl State {
             let handle = active.handle.clone();
             active.handle.close(Some(snap));
             self.set_entry_size(&active.id, &active.dir);
-            if self.chain.unsaved || self.chain.branch.unsaved || handle.failed() {
+            if self.storage_owed() || handle.failed() {
                 self.session.notice = "storage-failed".to_string();
             } else if self.delivery.storage_behind && self.session.notice == "storage-failed" {
                 self.session.notice.clear();

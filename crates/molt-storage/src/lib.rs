@@ -54,6 +54,7 @@ pub mod ext_blobs;
 pub mod ext_files;
 pub mod import;
 mod log_tail;
+mod pending;
 mod segkeys;
 mod vault_epoch;
 pub use dao_key::{dao_step_digest, DaoKeyLoss, DaoKeys, DaoPin, DaoSecret, DaoSlot, DaoStage, PINS_MAX as DAO_PINS_MAX, SLOTS_MAX as DAO_SLOTS_MAX};
@@ -1320,12 +1321,11 @@ fn reconcile_image(
     image: Option<(String, Vec<u8>)>,
 ) -> Result<(), StorageError> {
     let want_name = image.as_ref().map(|(ext, _)| format!("{prefix}{ext}"));
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(prefix) && Some(&name) != want_name.as_ref() {
-                let _ = fs::remove_file(entry.path());
-            }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(prefix) && Some(&name) != want_name.as_ref() {
+            remove_if_present(&entry.path())?;
         }
     }
     if let (Some(name), Some((_, bytes))) = (want_name, image) {
@@ -1878,8 +1878,11 @@ impl OpenedWorkspace {
         if self.manifest.workspace.name == name {
             return Ok(());
         }
-        self.manifest.workspace.name = name.to_string();
-        write_manifest(&self.dir, &self.manifest)
+        let mut renamed = self.manifest.clone();
+        renamed.workspace.name = name.to_string();
+        write_manifest(&self.dir, &renamed)?;
+        self.manifest = renamed;
+        Ok(())
     }
 
     /// Reconcile the workspace's `logo.<ext>` file with the applied image
@@ -4156,18 +4159,7 @@ enum WriterMsg {
     SetRekeyWelcomes { welcomes: Vec<molt_core::PendingRekeyWelcome>, ack: mpsc::SyncSender<bool> },
     /// Raise the own MLS generation marks, synced; refused once sealed.
     ReserveOwn { marks: BTreeMap<u64, u32>, ack: mpsc::SyncSender<bool> },
-    Prefs(WorkspacePrefs),
-    /// Rewrite the manifest's display name (an applied `set_name`): the
-    /// plaintext identity card must agree with the replayed state so the
-    /// undecrypted Open-screen scan lists the effective name.
-    Rename(String),
-    /// Reconcile the workspace's logo file with the applied image state:
-    /// `Some((ext, bytes))` materializes `logo.<ext>` (removing any other
-    /// `logo.*`), `None` removes it. Idempotent.
-    Logo(Option<(String, Vec<u8>)>),
-    /// The per-member twin of [`WriterMsg::Logo`]: reconcile ONE member's
-    /// `avatar-<stem>.<ext>` with its applied profile picture. Idempotent.
-    Avatar(String, Option<(String, Vec<u8>)>),
+    File(pending::Write),
     /// Write a snapshot; whoever waits hears whether it is on disk.
     Snapshot(WorkspaceSnapshot, Option<mpsc::SyncSender<bool>>),
     /// Outbox read: every envelope with `from <= seq <= to`. Served by the
@@ -4199,12 +4191,6 @@ enum WriterMsg {
     /// The engine's vault answer ops (effect gate E-V), applied to the
     /// file state in queue order.
     SaveVaultAnswers(Vec<molt_core::vault::VaultAnswerOp>),
-    /// Rewrite `board_wakes.json` with these fired keys.
-    SaveBoardWakes(Vec<String>),
-    /// Rewrite the sealed `board_draft.json` ("" removes it).
-    SaveBoardDraft(String),
-    /// Rewrite the sealed `wiki_draft.json` ("" removes it).
-    SaveWikiDraft(String),
     /// A piece fetch's bookkeeping (mirroring §3.2): upsert by series.
     SaveFetchJob(Box<molt_core::FetchJob>),
     /// The fetch of this series ended.
@@ -4293,8 +4279,6 @@ enum WriterMsg {
     },
     /// Set a damaged keys file aside (the acknowledged loss).
     SetAsideWalletKeys(mpsc::SyncSender<Result<bool, StorageError>>),
-    /// Rewrite `wallet_scan.state`.
-    SaveWalletScan(Zeroizing<Vec<u8>>),
     /// K6: persist (or drop, on `None`) the folded wiki base. Same blocking
     /// ack as the chain: a cut that dropped the patches has to know the tree
     /// reached the disk before it forgets them.
@@ -4392,7 +4376,6 @@ pub struct StorageHandle {
     failed: Arc<AtomicBool>,
     log: Arc<log_tail::LogState>,
     log_unreadable: Arc<AtomicBool>,
-    wakes_unwritten: Arc<AtomicBool>,
     seam: Arc<WriterSeam>,
     /// Serializes every read-modify-write of `transport.state` across the
     /// handle's clones (the group runtime's tasks each hold one): the state
@@ -4502,25 +4485,25 @@ impl StorageHandle {
 
     /// Persist new prefs.
     pub fn set_prefs(&self, p: WorkspacePrefs) {
-        let _ = self.tx.send(WriterMsg::Prefs(p));
+        let _ = self.tx.send(WriterMsg::File(pending::Write::Prefs(Box::new(p))));
     }
 
     /// Rewrite the manifest's display name (an applied `set_name`); no-op
     /// when unchanged. Fire-and-forget like `set_prefs`.
     pub fn set_display_name(&self, name: String) {
-        let _ = self.tx.send(WriterMsg::Rename(name));
+        let _ = self.tx.send(WriterMsg::File(pending::Write::Name(name)));
     }
 
     /// Reconcile the workspace's logo file with the applied image state
     /// (`Some((ext, bytes))` materializes, `None` removes). Fire-and-forget.
     pub fn set_logo(&self, logo: Option<(String, Vec<u8>)>) {
-        let _ = self.tx.send(WriterMsg::Logo(logo));
+        let _ = self.tx.send(WriterMsg::File(pending::Write::Logo(logo)));
     }
 
     /// Reconcile ONE member's avatar file with its applied profile picture
     /// (`Some((ext, bytes))` materializes, `None` removes). Fire-and-forget.
     pub fn set_avatar(&self, stem: String, avatar: Option<(String, Vec<u8>)>) {
-        let _ = self.tx.send(WriterMsg::Avatar(stem, avatar));
+        let _ = self.tx.send(WriterMsg::File(pending::Write::Avatar(stem, avatar)));
     }
 
     /// Force everything queued so far to disk and wait for it. Call before
@@ -4688,26 +4671,24 @@ impl StorageHandle {
         let _ = self.try_queue(WriterMsg::SaveVaultAnswers(ops), "vault answers save");
     }
 
-    /// Persist the fired `wait_due` keys (fire-and-forget like prefs: a
-    /// lost save can only refire a due time conditional once). Whether it
-    /// was queued.
+    /// Queue the current fired keys and budgets. The writer retries a refused save.
     pub fn save_board_wakes(&self, keys: Vec<String>) -> bool {
-        self.try_queue(WriterMsg::SaveBoardWakes(keys), "board wakes save")
+        self.tx.send(WriterMsg::File(pending::Write::Wakes(keys))).is_ok()
     }
 
     /// Whether the last save the writer got to is not on the disk.
     pub fn board_wakes_unwritten(&self) -> bool {
-        self.wakes_unwritten.load(Ordering::SeqCst)
+        self.log.wakes_unwritten.load(Ordering::SeqCst)
     }
 
     /// Persist the board draft (fire-and-forget like the wakes).
     pub fn save_board_draft(&self, draft: String) {
-        let _ = self.try_queue(WriterMsg::SaveBoardDraft(draft), "board draft save");
+        let _ = self.tx.send(WriterMsg::File(pending::Write::Board(draft)));
     }
 
     /// Persist the wiki draft (fire-and-forget like the board draft).
     pub fn save_wiki_draft(&self, draft: String) {
-        let _ = self.try_queue(WriterMsg::SaveWikiDraft(draft), "wiki draft save");
+        let _ = self.tx.send(WriterMsg::File(pending::Write::Wiki(draft)));
     }
 
     /// Upsert one piece fetch's job (`docs_archive/files/mirroring.md` §3.2) into
@@ -4924,7 +4905,7 @@ impl StorageHandle {
     /// Persist the scanner's progress; `false` when nothing was queued.
     #[must_use]
     pub fn save_wallet_scan(&self, bytes: Zeroizing<Vec<u8>>) -> bool {
-        self.try_queue(WriterMsg::SaveWalletScan(bytes), "wallet scan save")
+        self.try_queue(WriterMsg::File(pending::Write::Scan(bytes)), "wallet scan save")
     }
 
     /// K6: persist the folded wiki base (`None` drops it), acking when
@@ -5005,10 +4986,12 @@ impl StorageHandle {
         rx.await.unwrap_or_default()
     }
 
-    /// Whether the writer hit a fatal error (dying disk); appends after this
-    /// are lost and the workspace should be closed.
+    /// Whether the writer failed or still owes a refused write.
     pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed) || self.log_behind()
+        self.failed.load(Ordering::Relaxed)
+            || self.log_behind()
+            || self.log.state_failed.load(Ordering::SeqCst)
+            || self.log.files_failed.load(Ordering::SeqCst)
     }
 
     /// Appends wait for the disk; what builds on them waits with them.
@@ -5264,8 +5247,6 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
-    let wakes_unwritten = Arc::new(AtomicBool::new(false));
-    let wakes_flag = wakes_unwritten.clone();
     let log_unreadable = Arc::new(AtomicBool::new(false));
     let unreadable_flag = log_unreadable.clone();
     let seam = ws.seam.clone();
@@ -5283,16 +5264,15 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                 flag.store(true, Ordering::Relaxed);
             };
             let mut close_ack = None;
-            // once a clean-close crypto merge lands, this handle is terminal for
-            // transport.state: a `MergeCrypto` is always immediately followed by
-            // close/switch, so a LATER `SaveTransport` can only be a stale cursor
-            // update from a supervisor task still winding down — it must not
-            // clobber the merged MLS + queue creds (else reopen loses the mesh)
+            // After the close merge, stragglers must not undo the sealed ratchet.
+            // The engine still settles F and the link after a final chain retry.
             let mut crypto_sealed = false;
             let mut read_failures = ReadFailures::default();
-            let end = |ws: &mut OpenedWorkspace, log: &mut log_tail::LogTail| {
+            let mut files = pending::Files::default();
+            let end = |ws: &mut OpenedWorkspace, log: &mut log_tail::LogTail, files: &mut pending::Files| {
+                files.retry(ws, &state_w);
                 log.hurry();
-                if !log.settle(ws, &state_w, &failed_flag) {
+                if !log.settle(ws, &state_w) {
                     if let Err(e) = log.give_up(ws) {
                         fail(&failed_flag, "log cut", &e);
                     }
@@ -5303,19 +5283,17 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                 }
             };
             loop {
-                if log.owes(&ws) && log.is_due() {
-                    log.settle(&mut ws, &state_w, &failed_flag);
+                if log.wait(&ws) == Some(Duration::ZERO) {
+                    log.settle(&mut ws, &state_w);
                 }
-                // idle and clean: sleep until work arrives (no 50 ms wakeups
-                // on an idle workspace); dirty: wake at the commit deadline
-                let msg = if log.is_behind(&ws) {
-                    rx.recv_timeout(log_tail::RETRY)
-                } else if ws.dirty {
-                    rx.recv_timeout(GROUP_COMMIT)
-                } else if log.owes(&ws) {
-                    rx.recv_timeout(log_tail::RETRY)
-                } else {
-                    rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                if files.wait() == Some(Duration::ZERO) {
+                    files.retry(&mut ws, &state_w);
+                }
+                let commit = (ws.dirty && !log.is_behind(&ws)).then_some(GROUP_COMMIT);
+                let wait = [commit, log.wait(&ws), files.wait()].into_iter().flatten().min();
+                let msg = match wait {
+                    Some(wait) => rx.recv_timeout(wait),
+                    None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
                 };
                 if msg.is_ok() && seam_w.stop() {
                     break;
@@ -5324,7 +5302,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     Ok(WriterMsg::AppendWithMls { env, mls, accepted, welcomes, ack }) => {
                         let commit = log_tail::Commit { env, mls, accepted, welcomes };
                         let ok = log.push(&mut ws, &state_w, log_tail::Entry::Commit(Box::new(commit)))
-                            && log.settle(&mut ws, &state_w, &failed_flag);
+                            && log.settle(&mut ws, &state_w);
                         last_sync = Instant::now();
                         let _ = ack.send(ok);
                     }
@@ -5334,30 +5312,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         }
                         let written = log.push(&mut ws, &state_w, log_tail::Entry::Event(Box::new(env)));
                         if written && last_sync.elapsed() >= GROUP_COMMIT {
-                            log.settle(&mut ws, &state_w, &failed_flag);
+                            log.settle(&mut ws, &state_w);
                             last_sync = Instant::now();
                         }
                     }
-                    Ok(WriterMsg::Prefs(p)) => {
-                        if let Err(e) = ws.set_prefs(p) {
-                            fail(&failed_flag, "prefs write", &e);
-                        }
-                    }
-                    Ok(WriterMsg::Rename(name)) => {
-                        if let Err(e) = ws.set_display_name(&name) {
-                            fail(&failed_flag, "manifest rename", &e);
-                        }
-                    }
-                    Ok(WriterMsg::Logo(logo)) => {
-                        if let Err(e) = ws.set_logo(logo) {
-                            fail(&failed_flag, "logo write", &e);
-                        }
-                    }
-                    Ok(WriterMsg::Avatar(stem, avatar)) => {
-                        if let Err(e) = ws.set_avatar(&stem, avatar) {
-                            fail(&failed_flag, "avatar write", &e);
-                        }
-                    }
+                    Ok(WriterMsg::File(value)) => files.save(&mut ws, &state_w, value),
                     Ok(WriterMsg::ReadFrom(from_seq, to_seq, reply)) => {
                         // only what cannot be cut off again
                         let read = ws.read_log_range(from_seq, to_seq.min(ws.synced_through()));
@@ -5390,7 +5349,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             tracing::debug!("ignoring a post-merge transport.state save");
                         } else {
                             log.keep_cursors(state);
-                            log.settle(&mut ws, &state_w, &failed_flag);
+                            log.settle(&mut ws, &state_w);
                         }
                     }
                     Ok(WriterMsg::SaveAccepted(accepted)) => {
@@ -5404,151 +5363,79 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                                 log.settle_log(&mut ws, &state_w);
                                 break;
                             }
-                            log.settle(&mut ws, &state_w, &failed_flag);
+                            log.settle(&mut ws, &state_w);
                         }
                     }
                     Ok(WriterMsg::SaveWalletSeat(seat)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge wallet seat save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             ts.wallet_status = seat.status;
                             ts.wallet_view = seat.view;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "wallet seat write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveSeatStop(anchor_final, held_at)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge seat stop save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             ts.anchor_final = anchor_final;
                             ts.stop_held_at = held_at;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "seat stop write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveFinalReached(height, id)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge final reached save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, false, |ts| {
                             ts.final_reached = height;
                             ts.final_reached_id = id;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "final reached write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveLinkCoordinator(key)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge link coordinator save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, false, |ts| {
                             ts.link_coordinator = key;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "link coordinator write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveWalletAnnounced(address)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge wallet announced save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             ts.wallet_announced = address;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "wallet announced write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveVaultStatus(status)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge vault status save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             ts.vault_status = *status;
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "vault status write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveVaultAnswers(ops)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge vault answers save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
-                            if molt_core::vault::apply_answer_ops(&mut ts, &ops) {
-                                if let Err(e) = ws.write_transport_state(&ts) {
-                                    fail(&failed_flag, "vault answers write", &e);
-                                }
-                            }
-                        }
-                    }
-                    Ok(WriterMsg::SaveBoardWakes(keys)) => {
-                        let written = ws.write_board_wakes(&keys);
-                        wakes_flag.store(written.is_err(), Ordering::SeqCst);
-                        if let Err(e) = written {
-                            fail(&failed_flag, "board_wakes.json write", &e);
-                        }
-                    }
-                    Ok(WriterMsg::SaveBoardDraft(draft)) => {
-                        if let Err(e) = ws.write_board_draft(&draft) {
-                            tracing::warn!(error = %e, "board_draft=unwritten");
-                        }
-                    }
-                    Ok(WriterMsg::SaveWikiDraft(draft)) => {
-                        if let Err(e) = ws.write_wiki_draft(&draft) {
-                            tracing::warn!(error = %e, "wiki_draft=unwritten");
-                        }
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
+                            molt_core::vault::apply_answer_ops(ts, &ops)
+                        });
                     }
                     Ok(WriterMsg::SaveFetchJob(job)) => {
-                        if crypto_sealed {
-                            tracing::debug!("ignoring a post-merge fetch job save");
-                        } else {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             match ts.file_jobs.fetch.iter_mut().find(|j| j.series == job.series) {
                                 Some(slot) => *slot = *job,
                                 None => ts.file_jobs.fetch.push(*job),
                             }
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "fetch job write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::SaveMirrorJob(series, job)) => {
-                        if !crypto_sealed {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             ts.mirror.jobs.insert(series, *job);
-                            if let Err(e) = ws.write_transport_state(&ts) {
-                                fail(&failed_flag, "mirror job write", &e);
-                            }
-                        }
+                            true
+                        });
                     }
                     Ok(WriterMsg::RemoveMirrorJob(series)) => {
-                        if !crypto_sealed {
-                            let mut ts = ws.read_transport_state();
-                            if ts.mirror.jobs.remove(&series).is_some() {
-                                if let Err(e) = ws.write_transport_state(&ts) {
-                                    fail(&failed_flag, "mirror job write", &e);
-                                }
-                            }
-                        }
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
+                            ts.mirror.jobs.remove(&series).is_some()
+                        });
                     }
                     Ok(WriterMsg::RemoveFetchJob(series)) => {
-                        if !crypto_sealed {
-                            let mut ts = ws.read_transport_state();
+                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
                             let before = ts.file_jobs.fetch.len();
                             ts.file_jobs.fetch.retain(|j| j.series != series);
-                            if before != ts.file_jobs.fetch.len() {
-                                if let Err(e) = ws.write_transport_state(&ts) {
-                                    fail(&failed_flag, "fetch job write", &e);
-                                }
-                            }
-                        }
+                            before != ts.file_jobs.fetch.len()
+                        });
                     }
                     Ok(WriterMsg::MergeCrypto { mls, accepted, smp_queues, mesh, own_marks, seal, ack }) => {
                         log.keep_merge(log_tail::Merge { mls, accepted, smp_queues, mesh, own_marks });
@@ -5563,7 +5450,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             log.settle_log(&mut ws, &state_w);
                             break;
                         }
-                        let ok = log.settle(&mut ws, &state_w, &failed_flag) && !log.owes_state();
+                        let ok = log.settle(&mut ws, &state_w) && !log.owes_state();
                         if let Some(ack) = ack {
                             let _ = ack.send(ok);
                         }
@@ -5589,7 +5476,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.own_marks.remove(&oldest);
                         }
                         let ok = match ws.write_transport_state(&ts) {
-                            Ok(()) => log.settle(&mut ws, &state_w, &failed_flag),
+                            Ok(()) => log.settle(&mut ws, &state_w),
                             Err(e) => {
                                 fail(&failed_flag, "own generation marks write", &e);
                                 false
@@ -5598,14 +5485,14 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::SetRekeyWelcomes { welcomes, ack }) => {
-                        if !log.settle(&mut ws, &state_w, &failed_flag) && log.amend_welcomes(&welcomes) {
+                        if !log.settle(&mut ws, &state_w) && log.amend_welcomes(&welcomes) {
                             let _ = ack.send(false);
                             continue;
                         }
                         let mut ts = ws.read_transport_state();
                         ts.rekey_welcomes = welcomes;
                         let ok = match ws.write_transport_state(&ts) {
-                            Ok(()) => log.settle(&mut ws, &state_w, &failed_flag),
+                            Ok(()) => log.settle(&mut ws, &state_w),
                             Err(e) => {
                                 fail(&failed_flag, "owed welcome write", &e);
                                 false
@@ -5614,19 +5501,21 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Flush(ack)) => {
+                        files.retry(&mut ws, &state_w);
                         log.hurry();
-                        let ok = log.settle(&mut ws, &state_w, &failed_flag);
+                        let ok = log.settle(&mut ws, &state_w);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::PinForExport(reply)) => {
+                        files.retry(&mut ws, &state_w);
                         log.hurry();
-                        log.settle(&mut ws, &state_w, &failed_flag);
-                        let flushed = !log.owes(&ws);
+                        log.settle(&mut ws, &state_w);
+                        let flushed = !log.owes(&ws) && files.wait().is_none();
                         let _ = reply.send(ExportPin::open(ws.dir(), flushed));
                     }
                     Ok(WriterMsg::Compact { snapshot, holding_peers, clock, ack }) => {
                         // the floor reads the cursors on disk
-                        if !log.settle(&mut ws, &state_w, &failed_flag) || log.owes_state() {
+                        if !log.settle(&mut ws, &state_w) || log.owes_state() {
                             let _ = ack.send(CompactionOutcome::default());
                             continue;
                         }
@@ -5641,7 +5530,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                                 CompactionOutcome::default()
                             }
                         };
-                        log.settle(&mut ws, &state_w, &failed_flag);
+                        log.settle(&mut ws, &state_w);
                         let _ = ack.send(outcome);
                     }
                     Ok(WriterMsg::PersistChain { blob, blocks, ack }) => {
@@ -5672,7 +5561,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             tracing::error!(error = %e, "storage writer: chain.state write failed");
                             ok = false;
                         }
-                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
+                        ok &= log.settle(&mut ws, &state_w);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::PersistChainLock { bytes, ack }) => {
@@ -5694,41 +5583,28 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         if let Err(e) = &wrote {
                             tracing::error!(error = %e, "wallet_keys=unwritten");
                         }
-                        let _ = ack.send(log.settle(&mut ws, &state_w, &failed_flag) && wrote.is_ok());
+                        let _ = ack.send(log.settle(&mut ws, &state_w) && wrote.is_ok());
                     }
                     Ok(WriterMsg::PruneWalletKeys { keep, ack }) => {
                         let wrote = ws.prune_wallet_keys(&keep);
                         if let Err(e) = &wrote {
                             tracing::error!(error = %e, "wallet_keys=unpruned");
                         }
-                        let _ = ack.send(log.settle(&mut ws, &state_w, &failed_flag) && wrote.is_ok());
+                        let _ = ack.send(log.settle(&mut ws, &state_w) && wrote.is_ok());
                     }
                     Ok(WriterMsg::DropWalletKeys { drop, ack }) => {
                         let wrote = ws.drop_wallet_keys(&drop);
                         if let Err(e) = &wrote {
                             tracing::error!(error = %e, "wallet_keys=unpruned");
                         }
-                        let _ = ack.send(log.settle(&mut ws, &state_w, &failed_flag) && wrote.is_ok());
+                        let _ = ack.send(log.settle(&mut ws, &state_w) && wrote.is_ok());
                     }
                     Ok(WriterMsg::SetAsideWalletKeys(reply)) => {
                         let _ = reply.send(ws.set_aside_wallet_keys());
                     }
-                    Ok(WriterMsg::SaveWalletScan(bytes)) => {
-                        if let Err(e) = ws.write_wallet_scan(&bytes) {
-                            tracing::warn!(error = %e, "wallet_scan=unwritten");
-                        }
-                    }
                     Ok(WriterMsg::PersistWikiBase { bytes, ack }) => {
-                        let wrote = match &bytes {
-                            Some(b) => ws.write_wiki_base(b),
-                            None => ws.remove_wiki_base(),
-                        };
-                        let mut ok = true;
-                        if let Err(e) = wrote {
-                            fail(&failed_flag, "wiki_base.bin write", &e);
-                            ok = false;
-                        }
-                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
+                        let mut ok = files.persist(&ws, &state_w, pending::Cache::Wiki, bytes);
+                        ok &= log.settle(&mut ws, &state_w);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::LoadWikiBasePiece { index, reply }) => {
@@ -5739,16 +5615,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = reply.send(piece);
                     }
                     Ok(WriterMsg::PersistVaultBase { bytes, ack }) => {
-                        let wrote = match &bytes {
-                            Some(b) => ws.write_vault_base(b),
-                            None => ws.remove_vault_base(),
-                        };
-                        let mut ok = true;
-                        if let Err(e) = wrote {
-                            fail(&failed_flag, "vault_base.bin write", &e);
-                            ok = false;
-                        }
-                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
+                        let mut ok = files.persist(&ws, &state_w, pending::Cache::Vault, bytes);
+                        ok &= log.settle(&mut ws, &state_w);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::LoadVaultBasePiece { index, reply }) => {
@@ -5759,16 +5627,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = reply.send(piece);
                     }
                     Ok(WriterMsg::PersistVaultPayload { secret_id, bytes, ack }) => {
-                        let wrote = match &bytes {
-                            Some(b) => ws.write_vault_payload(&secret_id, b),
-                            None => ws.remove_vault_payload(&secret_id),
-                        };
-                        let mut ok = true;
-                        if let Err(e) = wrote {
-                            fail(&failed_flag, "vault payload write", &e);
-                            ok = false;
-                        }
-                        ok &= log.settle(&mut ws, &state_w, &failed_flag);
+                        let mut ok = files.persist(&ws, &state_w, pending::Cache::Payload(secret_id), bytes);
+                        ok &= log.settle(&mut ws, &state_w);
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::LoadVaultPayloadPiece { secret_id, index, reply }) => {
@@ -5791,7 +5651,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let before = log.keep_snapshot(snap);
                         if let Some(ack) = ack {
                             log.hurry();
-                            log.settle(&mut ws, &state_w, &failed_flag);
+                            log.settle(&mut ws, &state_w);
                             let ok = log.snapshot_written();
                             if !ok {
                                 // the caller takes back what it tells of
@@ -5799,24 +5659,24 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                             let _ = ack.send(ok);
                         } else {
-                            log.settle(&mut ws, &state_w, &failed_flag);
+                            log.settle(&mut ws, &state_w);
                         }
                         last_sync = Instant::now();
                     }
                     Ok(WriterMsg::Close(ack)) => {
-                        end(&mut ws, &mut log);
+                        end(&mut ws, &mut log, &mut files);
                         close_ack = Some(ack);
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         // what is owed is tried at the top
                         if ws.dirty {
-                            log.settle(&mut ws, &state_w, &failed_flag);
+                            log.settle(&mut ws, &state_w);
                         }
                         last_sync = Instant::now();
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        end(&mut ws, &mut log);
+                        end(&mut ws, &mut log, &mut files);
                         break;
                     }
                 }
@@ -5829,7 +5689,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, log: log_state, log_unreadable, wakes_unwritten, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
+    StorageHandle { tx, failed, log: log_state, log_unreadable, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
 }
 
 // ---------------------------------------------------------------------------
@@ -7529,6 +7389,8 @@ mod tests {
         assert!(peek_transport_state(&dir).unwrap_or_default().mls.is_none());
     }
 
+    mod refused_writes;
+
     fn fresh_writer() -> (StorageHandle, Arc<WriterSeam>, PathBuf, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tmp");
         let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
@@ -7861,7 +7723,7 @@ mod tests {
     fn the_backlog_counts_an_entry_whole_and_until_its_sync() {
         let tmp = tempfile::tempdir().expect("tmp");
         let (mut ws, _) = open_workspace(&make_ws(tmp.path(), 0)).expect("open");
-        let (mut log, state, failed) = (log_tail::LogTail::default(), log_tail::LogState::default(), AtomicBool::new(false));
+        let (mut log, state) = (log_tail::LogTail::default(), log_tail::LogState::default());
         let text = "x".repeat(64 * 1024);
         for _ in 0..300 {
             let body = WorkspaceEvent::Chat(molt_core::ChatMessage::text(molt_core::MessageId([1; 16]), "a", text.clone(), 9));
@@ -7869,7 +7731,7 @@ mod tests {
             assert!(log.push(&mut ws, &state, log_tail::Entry::Event(Box::new(env))));
         }
         assert!(state.full.load(Ordering::SeqCst), "written, not synced");
-        assert!(log.settle(&mut ws, &state, &failed));
+        assert!(log.settle(&mut ws, &state));
         assert!(!state.full.load(Ordering::SeqCst));
         ws.seam.disk_full.store(true, Ordering::SeqCst);
         let mut w = window_to(1);
@@ -8526,7 +8388,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log: Arc::default(), log_unreadable: Arc::default(), wakes_unwritten: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default(), blobs: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log: Arc::default(), log_unreadable: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default(), blobs: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 
