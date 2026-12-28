@@ -1777,14 +1777,12 @@ impl State {
             self.note_seat_restored_at_open();
         }
         // The stored group can already have removed this leaf ahead of the chain.
-        if self.persist {
-            if !self.seat_stopped() {
-                self.wallet_resume_run();
-                if !self.chain.disk_wait.branches.is_empty() {
-                    self.resume_after_chain_write();
-                }
-                self.resign_standing_approvals();
+        if self.persist && !self.seat_stopped() {
+            self.wallet_resume_run();
+            if !self.chain.disk_wait.branches.is_empty() {
+                self.resume_after_chain_write();
             }
+            self.resign_standing_approvals();
         }
         // B2: the chat is materialized — load (and, first time, seed) the
         // seat's read cursors
