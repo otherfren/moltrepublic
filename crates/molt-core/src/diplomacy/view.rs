@@ -252,6 +252,9 @@ pub struct ContactView {
     /// It said lately that its build takes files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_files: bool,
+    /// It said lately that it is paused or off. By its own word: unsigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_said: Option<ModeValue>,
     /// Its logo is here; the check does not read images.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logo: bool,
@@ -588,7 +591,7 @@ mod tests {
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, checked: StateCheck::Done, talk: None, fingerprint: String::new(), relays: relays.clone(),
             rev: 1, cards: Vec::new(), vote: None,
-            takes_files: false, logo: false,
+            takes_files: false, mode_said: None, logo: false,
             new_fingerprints: Vec::new(), knows_old_key: false, our_fingerprint: None, limit: Some(1), limit_ours: None, limit_theirs: None, external: Some(external.clone()), precheck: Checked::default(),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), our_fingerprint: None, common: vec![], others: OtherRelays { count: 1, urls: relays, untrusted: true }, vote: None, external, precheck: Checked::default() };

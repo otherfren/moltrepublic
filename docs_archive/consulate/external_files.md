@@ -78,7 +78,8 @@ Built: [Consulate](../docs_archive/consulate/consulate.md), "MCP and REST" and t
 - **Ability of the partner.** An unsigned envelope `abilities`, bound to connection and card revision,
   is said by one seat every 3 days, and at once when our builds, our card or what we know of the partner changes, also
   to say "none"; the time in it lets an older one never replace a newer; nobody has to ask; not trusted after 30 days. Without it no file can be proposed to that partner: "partner cannot take files yet".
-  It decides nothing else.
+  It decides nothing else. A DAO that is paused or off names that here too
+  ([Diplomacy, Switch](../diplomacy/diplomacy.md#switch)); that counts under any card.
 - The seat whose turn it is sends message, then pieces, within the partner's reading rate and
   our relays' budget. The partner asks for what is missing by `file want` (message id, ranges) at most every
   10 minutes; unasked repeats after a day, until the receipt.

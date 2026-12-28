@@ -48,6 +48,8 @@ pub(crate) fn answers_turn(build: &str) -> bool {
 
 /// The first build that reads a list of people for a `teams` bot.
 const READS_TEAMS_LISTS_SINCE: (u64, u64, u64) = (0, 2, 3);
+/// The first build that tells partners of a pause or a switch-off.
+const TELLS_SWITCH_SINCE: (u64, u64, u64) = (0, 2, 4);
 
 /// The seats' own reports, as last heard.
 #[derive(Debug, Default)]
@@ -92,6 +94,12 @@ impl State {
     /// `teams` bot; `None`: it declared nothing yet.
     pub(crate) fn seat_reads_teams_lists(&self, member: &str) -> Option<bool> {
         self.seat_reports.builds.get(member).map(|b| build_at_least(b, READS_TEAMS_LISTS_SINCE))
+    }
+
+    /// Whether `member` declared a build that tells partners of the switch;
+    /// `None`: it named none.
+    pub(crate) fn seat_tells_switch(&self, member: &str) -> Option<bool> {
+        self.seat_reports.builds.get(member).filter(|b| !b.is_empty()).map(|b| build_at_least(b, TELLS_SWITCH_SINCE))
     }
 
     /// The seats on a build that keeps a hole from reading as accepted:
