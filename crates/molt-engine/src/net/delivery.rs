@@ -469,7 +469,7 @@ pub(super) fn settled_branch(mls: &std::sync::Mutex<molt_net::MlsMember>) -> Opt
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
 /// every sheet, and a duplicate burst must not republish an unchanged one.
 pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &molt_net::group_ack::GroupAck) -> bool {
-    last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.chain_seq == next.chain_seq)
+    last.is_some_and(|l| l.says_the_same(next))
 }
 
 /// Whether a stream owed from its start is still being fetched: a reset

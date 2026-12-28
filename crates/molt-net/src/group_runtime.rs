@@ -1593,6 +1593,9 @@ async fn ack_loop(
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     mut stop: watch::Receiver<bool>,
 ) {
+    // a sheet no relay took: the SAME bytes until it says something new, or
+    // every try would spend an own generation
+    let mut kept: Option<(QueuedAck, crate::supervisor::GroupFrame)> = None;
     loop {
         tokio::select! {
             r = rx.changed() => {
@@ -1605,7 +1608,9 @@ async fn ack_loop(
         let Some((ack, on)) = rx.borrow_and_update().clone() else {
             continue;
         };
-        let Some(frame) = mls.group_control_frame_on(&ack.to_frame(), on) else {
+        let again = kept.take().filter(|((was, at), _)| *at == on && was.says_the_same(&ack) && mls.stands_on(on));
+        let framed = again.map(|(_, frame)| frame).or_else(|| mls.group_control_frame_on(&ack.to_frame(), on));
+        let Some(frame) = framed else {
             if mls.evicted() {
                 return;
             }
@@ -1619,6 +1624,7 @@ async fn ack_loop(
         // ONE publish, no retry chain: the sheet is full state, and the
         // engine queues the next one, by then maybe a newer
         if let Err(e) = channel.publish_frame(&frame.exporter, &frame.ciphertext).await {
+            kept = Some(((ack, on), frame));
             lost.store(true, std::sync::atomic::Ordering::SeqCst);
             tracing::warn!(error = %e, "publishing a group ack failed");
         }
@@ -4573,6 +4579,7 @@ mod tests {
     struct BehindPair {
         walter: GroupHandle,
         walter_log: crate::MemLog,
+        store: crate::MemStateStore,
         wake: watch::Sender<u64>,
         health: watch::Receiver<GroupHealth>,
         petra: std::sync::Arc<std::sync::Mutex<crate::mls::MlsMember>>,
@@ -4603,6 +4610,7 @@ mod tests {
         let mut petra = petra;
         petra.join_from_welcome(&welcome).expect("petra joins");
         let walter_log = crate::MemLog::default();
+        let store = crate::MemStateStore::default();
         let (wake, wake_rx) = watch::channel(0u64);
         let (health_tx, health) = watch::channel(GroupHealth::default());
         let walter = spawn_group(
@@ -4612,12 +4620,12 @@ mod tests {
                 .joined_at(joined_at)
                 .with_resend(std::time::Duration::from_millis(resend_ms), std::time::Duration::from_secs(5)),
             walter_log.clone(),
-            crate::MemStateStore::default(),
+            store.clone(),
             NullSink,
             wake_rx,
             health_tx,
         );
-        BehindPair { walter, walter_log, wake, health, petra: std::sync::Arc::new(std::sync::Mutex::new(petra)) }
+        BehindPair { walter, walter_log, store, wake, health, petra: std::sync::Arc::new(std::sync::Mutex::new(petra)) }
     }
 
     fn spawn_petra(
@@ -4739,6 +4747,52 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "no relay took it");
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        petra_rt.shutdown().await;
+        pair.walter.shutdown().await;
+    }
+
+    /// A sheet said again while no relay takes it costs one own generation,
+    /// a changed one another; it leaves with the first try a relay takes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sheet_said_again_is_not_encrypted_again() {
+        let (url, up, _relay) = flaky_relay().await;
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        let sent = || pair.petra.lock().expect("petra").own_generation();
+        let before = sent();
+        let say = |at: u64, through: u64| {
+            petra_rt.publish_ack(sheet_at(at, 1..=through), pair.branch());
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+            let rt = &petra_rt;
+            async move {
+                while !rt.take_ack_lost() {
+                    assert!(tokio::time::Instant::now() < deadline, "never told");
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        };
+        for at in 0..20 {
+            say(1_000 + at, 1).await;
+        }
+        assert_eq!(sent() - before, 1);
+        say(1_020, 2).await;
+        assert_eq!(sent() - before, 2);
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        // walter listens again, or he would not see it live
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        walter_sends(&pair, 1);
+        walter_sends(&pair, 2);
+        petra_rt.publish_ack(sheet_at(1_021, 1..=2), pair.branch());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        while pair.store.load().await.outbound.get("petra").map_or(0, |c| c.acked_floor) < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "walter never read it");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(!petra_rt.take_ack_lost(), "it left");
+        assert_eq!(sent() - before, 2);
+        petra_rt.publish_ack(sheet_at(1_022, 1..=2), pair.branch());
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(sent() - before, 3, "one that left is not sent twice");
         petra_rt.shutdown().await;
         pair.walter.shutdown().await;
     }

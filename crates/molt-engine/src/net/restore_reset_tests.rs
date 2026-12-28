@@ -1281,6 +1281,21 @@ fn a_sheet_that_did_not_leave_is_said_again() {
     let next = queued(&walter).expect("a sheet");
     assert!(next.at > first.at);
     assert_eq!(next.claims, first.claims);
+    // hours without a relay cost no generation per try
+    let sent = |st: &crate::State| st.group_net.as_ref().expect("group").mls.lock().expect("mls").own_generation();
+    let before = sent(&walter);
+    for hour in 1..=48 {
+        walter.flush_due_acks(now + hour * 3_600);
+        for _ in 0..600 {
+            if walter.delivery.ack_lost {
+                break;
+            }
+            rt.block_on(tokio::time::sleep(std::time::Duration::from_millis(20)));
+            walter.flush_due_acks(now + hour * 3_600);
+        }
+        assert!(walter.delivery.ack_lost, "hour {hour}: no try");
+    }
+    assert!(sent(&walter) - before <= 1, "{} tries were encrypted", sent(&walter) - before);
 }
 
 /// No sheet is made between a merged re-key and its window reset.

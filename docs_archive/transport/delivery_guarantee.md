@@ -2496,7 +2496,9 @@ at (`MlsMember::branch`, local, never on the wire). None is made while a
 merged re-key waits for its reset, and one leaves only if the group still
 stands there, checked under the lock that encrypts it. A sheet that did not
 leave, for this or because no relay took it, is said again after 10 s,
-though nothing changed.
+though nothing changed. One no relay took goes out as the same bytes while
+it claims the same on the same branch, so a try costs no own generation and
+the interval need not grow: it leaves within 10 s of a relay's return.
 
 **Workspace.** The group's frames carry their workspace to the actor: one
 still queued when another workspace opens is refused there.
