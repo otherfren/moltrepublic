@@ -1685,6 +1685,7 @@ fn the_v2_capability_survives_a_reopen() {
     let ws = crate::tests::support::reopen(&dir);
     let mut back = chain_signer("petra", &b, b.blocks.clone());
     assert!(back.consent_anchor_for("dora").is_none(), "no prefs, no capability");
+    back.next_seq = ws.next_seq;
     back.active = Some(crate::ActiveStorage {
         id: "w-store".to_string(),
         dir: dir.clone(),
@@ -2693,6 +2694,7 @@ fn a_restore_once_marks_are_live_does_not_welcome_a_device_without_them() {
         let mut coord = chain_signer("petra", &b, b.blocks.clone());
         let (mut stored, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "petra", &["petra", "walter", "dora"]);
         coord.active = stored.active.take();
+        coord.next_seq = stored.next_seq;
         coord.marks_live = live;
         if announced {
             coord.cmd_net_mirror_decl(&"walter".to_string(), true, 0, 1_700_000_000, vec![cap.to_string()], 0, "").expect("declared");
@@ -3503,6 +3505,38 @@ fn an_owed_welcome_ends_only_on_positive_evidence() {
         assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing goes out after the restart");
         assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "no MLS state moved back");
     }
+}
+
+/// A re-key the disk did not take leaves this seat only once it did, and it
+/// is the same commit.
+#[test]
+fn a_rekey_waits_for_the_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, dir) = rekeying_coordinator(&b);
+    let handle = coord.active.as_ref().expect("stored").handle.clone();
+    let commits = || {
+        let log = rt.block_on(handle.read_log_from(1)).expect("read");
+        log.iter().filter(|e| matches!(e.body, WorkspaceEvent::MlsCommit { .. })).count()
+    };
+    assert!(handle.flush_blocking());
+    handle.__seam().disk_full.store(true, SeqCst);
+    coord.coordinator_rekey("dora", 1);
+    let epoch = mls.lock().expect("mls").epoch();
+    for _ in 0..2 {
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing goes out");
+        assert_eq!((commits(), owed_on_disk(&dir).len()), (0, 0), "nor from the log");
+        coord.respawn_owed_welcomes();
+    }
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    assert_eq!((commits(), owed_on_disk(&dir).len()), (1, 1));
+    coord.respawn_owed_welcomes();
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "sent now");
+    assert_eq!(coord.recovery.rekey_deliveries[0].rekey.commit, owed_on_disk(&dir)[0].commit);
+    assert_eq!(mls.lock().expect("mls").epoch(), epoch, "no second commit");
 }
 
 /// The reopen as `session.rs` does it: the owed list from disk.
@@ -5298,4 +5332,147 @@ fn a_welcomes_rekeyed_list_keeps_one_anchor_per_other_seat() {
         ("dora", key(5)),
     ]);
     assert_eq!(kept.into_iter().collect::<Vec<_>>(), vec![("dora".to_string(), key(4))]);
+}
+
+/// The outbox is woken by what reached the disk, not by what was queued:
+/// a message the disk took late leaves without a further one.
+#[test]
+fn the_outbox_wakes_when_the_log_grew() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut petra, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let handle = petra.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    let mut woken = petra.group_net.as_ref().expect("group")._wakeup.subscribe();
+    woken.mark_unchanged();
+    handle.__seam().disk_full.store(true, SeqCst);
+    let me = petra.member();
+    let one = molt_core::ChatMessage::text(molt_core::MessageId([1; 16]), "petra", "one".to_string(), 1_751_000_000);
+    let env = petra.make_env(me, molt_core::WorkspaceEvent::Chat(one));
+    let seq = env.seq;
+    petra.record(env);
+    assert!(!handle.flush_blocking());
+    assert!(!woken.has_changed().expect("open"), "nothing new to read");
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    assert!(woken.has_changed().expect("open"));
+    assert_eq!(*woken.borrow_and_update(), seq);
+}
+
+/// A rebuilt transport claims only what the disk holds, too; the rest
+/// follows once it does.
+#[test]
+fn a_rebuilt_transport_claims_only_what_is_synced() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut petra, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let handle = petra.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().disk_full.store(true, SeqCst);
+    let env = petra.make_env("walter".to_string(), WorkspaceEvent::chain_request(1, Vec::new()));
+    petra.record(env);
+    let mut window = molt_core::AcceptedWindow::default();
+    assert!(window.accept(7));
+    petra.delivery.accepted.insert("walter".to_string(), window);
+    petra.rebuild_group_net_for_test();
+    let queued = |st: &crate::State| st.group_net.as_ref().expect("group").handle.__queued_ack().expect("a sheet");
+    assert!(queued(&petra).claims.is_empty(), "it only speaks");
+    let now = petra.presence_now();
+    petra.flush_due_acks(now);
+    assert!(queued(&petra).claims.is_empty(), "still not on disk");
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    petra.flush_due_acks(now);
+    assert_eq!(queued(&petra).claims.get("walter").map(|w| w.high), Some(7));
+}
+
+/// An own re-key that won a contest is not echoed before the disk holds it.
+#[test]
+fn an_own_winner_is_echoed_only_from_the_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, walter, mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let handle = coord.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().disk_full.store(true, SeqCst);
+    coord.coordinator_rekey("dora", 1);
+    let own = molt_net::commit_digest(&coord.recovery.rekey_welcomes[0].commit);
+    let at = walter.snapshot().expect("snapshot");
+    let loser = std::iter::repeat_with(|| {
+        let mut w = molt_net::MlsMember::restore(&at).expect("restore");
+        let dora = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora").key_package().expect("kp");
+        w.restore_member("dora", &dora).expect("re-key").0
+    })
+    .find(|c| molt_net::commit_digest(c) > own)
+    .expect("endless");
+    mls.lock().expect("mls").decrypt(&loser).expect("judged");
+    let echoes = || mls.lock().expect("mls").take_echoes().len();
+    assert_eq!(echoes(), 0, "not on disk");
+    coord.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(echoes(), 0, "still not");
+    handle.__seam().disk_full.store(false, SeqCst);
+    assert!(handle.flush_blocking());
+    coord.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(echoes(), 1);
+}
+
+/// A release the disk refused is taken back there as well: the request it
+/// would be re-keyed from again is kept.
+#[test]
+fn a_refused_release_keeps_the_request_on_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir, _card) = sealed_coordinator(&mut b, true);
+    let commit = molt_net::commit_digest(&coord.recovery.rekey_welcomes[0].commit);
+    let kept = coord.recovery.relinkable.get("dora").expect("marker").key_package.clone();
+    assert!(!kept.is_empty());
+    let handle = coord.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().state_fails.store(1000, SeqCst);
+    assert!(coord.cmd_net_welcome_release("dora", &commit).is_err());
+    assert_eq!(coord.recovery.relinkable.get("dora").expect("marker").key_package, kept);
+    handle.__seam().state_fails.store(0, SeqCst);
+    assert!(handle.flush_blocking());
+    coord.group_net = None;
+    coord.active = None;
+    handle.close(None);
+    let (_ws, loaded) = molt_storage::open_workspace(&dir).expect("opens");
+    let runs = loaded.snapshot.expect("a snapshot").state.sealed_runs;
+    assert_eq!(runs.iter().map(|r| r.key_package.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+}
+
+/// The group's frames are for its own workspace: one still queued when
+/// another opens is refused there.
+#[test]
+fn a_queued_delivery_does_not_change_the_workspace() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut petra, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let own = petra.active.as_ref().expect("stored").id.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let sink = petra.group_sink(own.clone()).on(tx.downgrade());
+    let env = molt_core::EventEnvelope { seq: 1, prev_seq: 0, ts: 1, by: "walter".to_string(), body: WorkspaceEvent::chain_request(1, Vec::new()) };
+    let sent = tokio::spawn(async move { molt_net::supervisor::EngineSink::deliver(&sink, &"walter".to_string(), env).await });
+    let queued = rt.block_on(rx.recv()).expect("queued");
+    assert_eq!(queued.storage, Some(own));
+    // sealed, not yet the session's workspace
+    petra.session.active_workspace.clear();
+    assert!(petra.may_store(queued.storage.as_ref()));
+    if let Some(a) = petra.active.as_mut() {
+        a.id = "another".to_string();
+    }
+    assert!(!petra.may_store(queued.storage.as_ref()));
+    petra.active = None;
+    assert!(!petra.may_store(queued.storage.as_ref()));
+    drop(queued);
+    let _ = rt.block_on(sent);
 }

@@ -55,6 +55,19 @@ pub(super) fn attach_dead_group(st: &mut crate::State, replaying: bool) {
     attach_group(st, &url, replaying);
 }
 
+/// [`attach_dead_group`] with a group state of the test's own.
+pub(super) fn attach_dead_group_of(
+    st: &mut crate::State,
+    mls: molt_net::MlsMember,
+) -> std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>> {
+    attach_dead_group(st, false);
+    let mls = std::sync::Arc::new(std::sync::Mutex::new(mls));
+    if let Some(g) = st.group_net.as_mut() {
+        g.mls = mls.clone();
+    }
+    mls
+}
+
 /// The same on a relay of the test's own.
 pub(crate) fn attach_group(st: &mut crate::State, url: &str, replaying: bool) {
     let (health_tx, health_rx) = tokio::sync::watch::channel(molt_net::group_runtime::GroupHealth {
@@ -88,7 +101,7 @@ pub(crate) fn attach_group(st: &mut crate::State, url: &str, replaying: bool) {
     st.group_net = Some(crate::GroupNet {
         handle,
         mls,
-        wakeup: wake,
+        _wakeup: std::sync::Arc::new(wake),
         health: health_rx,
         trickle,
         lockout: crate::net::LockOut::default(),

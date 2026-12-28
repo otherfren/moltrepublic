@@ -17,8 +17,7 @@
   Measured with `a_vote_gives_every_seat_its_share`, the seat reopened 60 s
   after its close: 303 s until the step; with its clock moved ahead once
   after the reopen still over 200 s in one of two runs, cause unproven; with
-  the clock moved every 20 s all runs pass. Open question: can the 300 s
-  begin again and again in a real DAO? By the code the wait counts from the
-  later of the reopen and the last time the relays were heard again
-  (`listened`, `dao_tick`), so a connection that breaks more often than
-  every five minutes would never end it.
+  the clock moved every 20 s all runs pass. The time on a relay is counted
+  over cuts (`Heard`), the last minute of it in one piece; time in which
+  stored messages are still being read counts only after 900 s of it
+  (`READ_SECS`). A seat that is never connected for a minute still waits.

@@ -38,6 +38,7 @@ fn attach_storage(peer: &mut crate::State, dead_writer: bool) -> tempfile::TempD
     };
     let ws = molt_storage::create_workspace(tmp.path(), &seed, &genesis).expect("create");
     let dir = ws.dir().to_path_buf();
+    peer.next_seq = ws.next_seq;
     let handle = molt_storage::start_writer(ws);
     if dead_writer {
         handle.clone().close(None);

@@ -149,6 +149,7 @@ impl State {
             CmdSink {
                 tx: self.cmd_tx.clone(),
                 generation: Some(self.net_generation),
+                storage: None,
                 seam: None,
             },
             wakeup_rx,
@@ -167,7 +168,7 @@ impl State {
 
         Ok(NetRuntime {
             feed: NetFeed::Demo(feed),
-            wakeup,
+            wakeup: std::sync::Arc::new(wakeup),
             _supervisor: supervisor,
             _peer_keepalives: peer_keepalives,
             context,
@@ -218,6 +219,7 @@ fn spawn_demo_peer(
             // the peer's one and only mesh: State::new starts the
             // generation counter at 0 and nothing on a peer bumps it
             generation: Some(0),
+            storage: None,
             seam: None,
         },
         wakeup_rx,
@@ -225,7 +227,7 @@ fn spawn_demo_peer(
     );
     let net = NetRuntime {
         feed: NetFeed::Demo(feed),
-        wakeup,
+        wakeup: std::sync::Arc::new(wakeup),
         _supervisor: supervisor,
         _peer_keepalives: Vec::new(),
         context: (name.clone(), String::new()),

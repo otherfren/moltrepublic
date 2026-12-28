@@ -2292,9 +2292,13 @@ impl State {
             // close is synchronous (acked by the writer thread), so the
             // flushed log + closing snapshot are on disk — the moment the
             // list entry's size is exact
+            let handle = active.handle.clone();
             active.handle.close(Some(snap));
             self.set_entry_size(&active.id, &active.dir);
             self.reset_workspace_state();
+            if handle.log_behind() {
+                self.session.notice = "storage-failed".to_string();
+            }
         }
     }
 

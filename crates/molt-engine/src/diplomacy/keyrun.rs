@@ -38,6 +38,8 @@ const ANSWER_SECS: u64 = 30;
 /// A seat read back at its first step gives the peers that are there this long
 /// to tell it of a later one.
 const REOPEN_SECS: u64 = 300;
+/// The last of it in one piece: relays first hand over what came during a cut.
+const AFTER_CUT_SECS: u64 = 60;
 /// How often a better start may displace a run that still runs, or once per
 /// seat: each may have started its own.
 const FOLLOW_MAX: u16 = 6;
@@ -74,11 +76,28 @@ pub(crate) struct Past {
     pub(crate) handover: Option<Hash>,
 }
 
+/// The time on a relay.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Heard {
+    /// Since when one is connected.
+    pub(crate) since: Option<u64>,
+    /// Seconds with one in all, cuts left out.
+    pub(crate) secs: u64,
+}
+
+impl Heard {
+    /// Seconds until the peers had their time to tell what the disk may have
+    /// forgotten, counted from `at` of [`Heard::secs`].
+    fn left(self, at: u64, now: u64) -> Option<u64> {
+        let all = at.saturating_add(REOPEN_SECS).saturating_sub(self.secs);
+        self.since.map(|s| all.max(s.saturating_add(AFTER_CUT_SECS).saturating_sub(now)))
+    }
+}
+
 /// What the machine needs from the seat.
 pub(crate) struct Env<'a> {
     pub(crate) now: u64,
-    /// Since when a relay is connected.
-    pub(crate) heard: Option<u64>,
+    pub(crate) heard: Heard,
     /// `State::diplomacy_run`; `None` also while the chain cannot name it yet.
     pub(crate) run: &'a dyn Fn(Vote, Hash) -> Option<Run>,
     /// With this seat's roster key.
@@ -338,7 +357,8 @@ struct Part {
     /// Frames for a later step, one per seat.
     early_round2: BTreeMap<u16, Vec<u8>>,
     early_attests: BTreeMap<u16, Vec<u8>>,
-    /// Read back at the first step: the peers may know of a later one.
+    /// Read back at the first step, at so many [`Heard::secs`]: the peers may
+    /// know of a later one.
     reopened: Option<u64>,
     told: BTreeSet<u16>,
     sent_at: Option<u64>,
@@ -367,9 +387,8 @@ fn half(hash: &Hash) -> [u8; 16] {
     out
 }
 
-/// The peers had their time to tell what the disk may have forgotten.
-fn listened(since: u64, env: &Env<'_>) -> bool {
-    env.heard.is_some_and(|at| env.now >= at.max(since).saturating_add(REOPEN_SECS))
+fn listened(at: u64, env: &Env<'_>) -> bool {
+    env.heard.left(at, env.now) == Some(0)
 }
 
 /// Why a run is over.
@@ -771,8 +790,8 @@ impl KeyRuns {
 
     /// The seats this seat's part waits for. `Some` beside them: it only asks
     /// them what they know, for at most so long, if a relay is there.
-    pub(crate) fn waits(&self, now: u64, heard: Option<u64>) -> Option<(Vec<u16>, Option<Option<u64>>)> {
-        let left = |since: u64| heard.map(|at| at.max(since).saturating_add(REOPEN_SECS).saturating_sub(now));
+    pub(crate) fn waits(&self, now: u64, heard: Heard) -> Option<(Vec<u16>, Option<Option<u64>>)> {
+        let left = |at: u64| heard.left(at, now);
         let silent = |told: &dyn Fn(u16) -> bool| (1..=self.n).filter(|s| *s != self.me && !told(*s)).collect::<Vec<_>>();
         let (seats, start) = match self.current.and_then(|c| self.part(c)) {
             Some(p) => match (self.missing(), p.reopened.filter(|_| matches!(p.step, Step::Dealing(_)))) {
@@ -844,7 +863,7 @@ impl KeyRuns {
     /// The store as loaded, a loss accepted before. Ends what the chain has
     /// left behind.
     pub(crate) fn open(&mut self, keys: DaoKeys, past: Past, env: &Env<'_>) -> Vec<Out> {
-        (self.booted, self.joined_at) = (env.now, env.now);
+        (self.booted, self.joined_at) = (env.heard.secs, env.now);
         self.floor = past.current.map(|(gen, _)| gen);
         self.left = keys.ended.iter().copied().collect();
         (self.lost_to, self.used) = (keys.lost_to, keys.floor);
@@ -980,7 +999,7 @@ impl KeyRuns {
         part.owes = true;
         part.step = match stage {
             Stage::Dealing(d) => {
-                part.reopened = Some(env.now);
+                part.reopened = Some(env.heard.secs);
                 Step::Dealing(d)
             }
             Stage::Fixed(f) => Step::Fixed(f),

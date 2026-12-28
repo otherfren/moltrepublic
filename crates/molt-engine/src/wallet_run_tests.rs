@@ -462,6 +462,7 @@ fn a_view_only_seat_drops_the_other_runs_records_once_final() {
     let (mut stored, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "b", &ABC);
     let mut st = genesis_seat("b", &b, b.blocks.clone());
     st.active = stored.active.take();
+    st.next_seq = stored.next_seq;
     let active = st.active.as_ref().expect("active");
     assert!(active.handle.persist_wallet_keys_blocking(other[1].encode()));
     st.wallet_on_open(Ok(vec![other[1].encode()]));
@@ -609,6 +610,7 @@ fn a_displaced_purse_keeps_every_record_until_it_is_final() {
     let (mut stored, _tmp, dir) = crate::tests::support::stored_chain_signer(&first, "b", &ABC);
     let mut st = genesis_seat("b", &first, first.blocks.clone());
     st.active = stored.active.take();
+    st.next_seq = stored.next_seq;
     let active = st.active.as_ref().expect("active");
     assert!(active.handle.persist_wallet_keys_blocking(r1[1].encode()));
     assert!(active.handle.persist_wallet_keys_blocking(r2[1].encode()));
@@ -1366,6 +1368,7 @@ fn the_announced_purse_is_persisted() {
     let (mut stored, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "a", &ABC);
     let mut st = genesis_seat("a", &b, b.blocks.clone());
     st.active = stored.active.take();
+    st.next_seq = stored.next_seq;
     st.wallet_on_open(Ok(Vec::new()));
     finalize(&mut st);
     st.wallet_run_tick(T0);

@@ -143,29 +143,28 @@ impl State {
         if env.by == self.member() && is_vote(&env.body) {
             self.vote_unsynced = true;
         }
-        // the demo mesh mirrors + wakes now; a real mesh's outbox is the storage
-        // log, so it must be woken AFTER the append below (else its log read
-        // could race ahead of the write and miss this event)
+        // the demo mesh mirrors + wakes now; every other outbox reads the
+        // storage log and is woken by its writer once the event is synced
         if let Some(net) = &self.net {
             net.publish(&env);
         }
-        // delivery guarantee §4.6: the debounced live ratchet persist rides
-        // RECORD (traffic-coupled), because the presence tick is a 30 s beat
-        // — a hard kill between ticks would otherwise regress the ratchet by
-        // a whole burst. Early-outs on the debounce; cheap in the hot path.
-        if mls.is_none() {
-            self.persist_mls_if_due(self.presence_now());
-        }
+        let plain = mls.is_none();
+        let windows = if mls.is_some() { self.windows_with_ratchet() } else { None };
+        let paired = windows.is_some();
         let Some(active) = &self.active else {
             return false;
         };
         let seq = env.seq;
-        let wake_real = self.net.as_ref().is_some_and(|n| n.is_real());
-        // keep a copy to wake the real mesh with after the append consumes `env`
-        let wake_env = wake_real.then(|| env.clone());
+        #[cfg(test)]
+        {
+            // every seq taken reaches the writer, in order
+            let expected = self.delivery.logged.unwrap_or(active.handle.synced_seq() + 1);
+            assert_eq!(seq, expected, "the log misses a seq: {:?}", env.body);
+            self.delivery.logged = Some(seq + 1);
+        }
         let durable = match (mls, welcomes) {
-            (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, w),
-            (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls),
+            (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, windows, w),
+            (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls, windows),
             (None, welcomes) => {
                 if !active.handle.append(env) {
                     self.session.notice = "storage-lagging".to_string();
@@ -177,15 +176,21 @@ impl State {
                 false
             }
         };
-        if let (Some(net), Some(env)) = (&self.net, &wake_env) {
-            net.wake_appended(env);
+        let failed = active.handle.failed();
+        if paired && durable {
+            self.windows_queued();
         }
-        // …and the group runtime's outbox, which reads the same storage log
-        // (the watch coalesces, so this never blocks the append path)
-        if let Some(group) = &self.group_net {
-            let _ = group.wakeup.send(seq);
+        // delivery guarantee §4.6: the debounced live ratchet persist rides
+        // RECORD (traffic-coupled), because the presence tick is a 30 s beat
+        // — a hard kill between ticks would otherwise regress the ratchet by
+        // a whole burst. Early-outs on the debounce; cheap in the hot path.
+        // Not inside a delivery: that frame is consumed but not logged yet,
+        // the 1 s delivery tick takes it.
+        // After the append: the persist may drain a re-key, which records.
+        if plain && self.delivery.landing.is_empty() {
+            self.persist_mls_if_due(self.presence_now());
         }
-        if active.handle.failed() {
+        if failed {
             self.session.notice = "storage-failed".to_string();
         } else if seq % SNAPSHOT_EVERY == 0 {
             self.snapshot_to_disk();
@@ -1103,6 +1108,13 @@ impl State {
         self.delivery.accepted_saved_at = 0;
         self.delivery.mls_persisted_at = 0;
         self.delivery.ack_due.clear();
+        #[cfg(test)]
+        {
+            self.delivery.logged = None;
+        }
+        self.delivery.log_behind = false;
+        self.delivery.ack_wait = None;
+        self.delivery.unstored_commits.clear();
         self.delivery.last_own_ackable = 0;
         self.delivery.own_chain_seq = 0;
         self.delivery.own_marks.clear();
@@ -1231,6 +1243,7 @@ impl State {
         self.chain.member_relays.clear();
         self.chain.split_noted.clear();
         self.delivery.last_group_ack = None;
+        self.delivery.ack_lost = false;
         self.chain.pending_declines.clear();
         self.chain.early_approvals.clear();
         self.chain.pending_withdrawals.clear();

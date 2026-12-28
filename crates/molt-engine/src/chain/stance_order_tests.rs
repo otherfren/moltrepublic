@@ -151,6 +151,7 @@ fn killed_after(act: impl Fn(&mut crate::State)) -> crate::State {
     walter.presence.clock_override = Some(T);
     act(&mut walter);
     let handle = walter.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
     let log = rt.block_on(handle.read_log_from(1)).expect("read");
     let mut again = early();
     let of_the_card = |e: &&molt_core::EventEnvelope| {

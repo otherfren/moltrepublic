@@ -128,6 +128,7 @@ async fn a_persist_block_displaced_by_a_fork_never_deletes_a_mirrored_piece() {
     let (mut walter, b) = walter_at_two();
     let (mut stored, tmp, _) = stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
     walter.active = stored.active.take();
+    walter.next_seq = stored.next_seq;
     let root = tmp.path().join("mirror");
     if let Some(active) = walter.active.as_mut() {
         active.prefs.mirror_dir = root.display().to_string();
@@ -213,6 +214,7 @@ fn report_block(walter: &mut crate::State, b: &Builder, seat: &str, seq: u64, bl
 fn mirror_folder(walter: &mut crate::State, b: &Builder) -> (tempfile::TempDir, std::path::PathBuf) {
     let (mut stored, tmp, _) = stored_chain_signer(b, "walter", &["petra", "walter", "dora"]);
     walter.active = stored.active.take();
+    walter.next_seq = stored.next_seq;
     let root = tmp.path().join("mirror");
     if let Some(active) = walter.active.as_mut() {
         active.prefs.mirror_dir = root.display().to_string();

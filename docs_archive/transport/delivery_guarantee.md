@@ -344,7 +344,7 @@ epoch discards are now healed by the resend, not by a key archive).
   epoch 0, empty accepted) - behavior as today until ACKs flow.
 - Write paths as before: `SaveTransport` now merges `outbound`, `inbound`
   AND `accepted` (molt-storage/src/lib.rs:2479-2499); `MergeCrypto`
-  unchanged. Fire-and-forget semantics stay: a lost
+  carries them with the ratchet since §30. Fire-and-forget semantics stay: a lost
   window persist regresses `accepted` → the peer resends → the
   window deduplicates the rebuilt part; non-idempotent kind appliers
   could in theory apply twice within the regression window - accepted
@@ -1160,7 +1160,8 @@ stop came, and the stop won.
 
 **Rule.** A clean close (`CloseWorkspace`, a workspace switch, founding
 or joining another republic while one is open, the service's
-SIGTERM/SIGINT - all run `persist_net_crypto_on_close`) closes
+SIGTERM/SIGINT - all run `persist_net_crypto_on_close`) waits for the
+log's sync, 5 s at most (§31: a read shows only what is on disk), and closes
 the group runtime with `GroupHandle::close`: the engine blocks in it, so
 it accepts nothing meanwhile. A round in flight ends after the envelope
 it is publishing (the stop is checked before every envelope). Then the
@@ -2390,3 +2391,119 @@ a_frame_evicted_from_the_hold_comes_back_with_the_resend,
 an_echo_is_stamped_inside_the_current_window}`,
 `relay_flood_bound.rs::{events_outside_the_filter_are_not_queued,
 a_replay_past_the_byte_budget_waits_for_the_consumer}`.
+
+## 30. The ratchet and the accept windows are one write (v0.2.4)
+
+Saved apart (windows every 5 s, ratchet every 10 s), a hard kill in a
+burst could leave a ratchet on disk that had consumed frames its windows
+did not know: they no longer opened and came back only by gap asks, at
+most 64 per 10 s, from a sender that is online.
+
+**Rule.** On the Nostr runtime every write of the ratchet carries the windows of the same
+moment (`State::windows_with_ratchet`): the debounced persist, an own
+commit, an eviction, the clean close. The writer syncs the log first, so
+nothing on disk claims a message the log does not hold; while the log is
+behind, neither is written (§31). A frame that is being applied is marked in the
+window before its message is logged, so it is left out of any window
+stored meanwhile (`DeliveryState::landing`, a stack: a re-key inside a
+delivery applies the old device's held frames), and the debounced persist
+waits for the next 1 s beat. The windows still go alone every 5 s when
+only they moved: a window ahead of the ratchet costs repeats, which it
+drops. §11's order holds: a reset the writer refused still holds the
+ratchet back.
+
+**What a kill can still cost.** A frame opened by the runtime and not yet
+handed to the engine (one at a time), and frames held behind a gap, which
+live in memory only (§10). Both are asked for again. The third: a frame
+whose delivery re-keys a seat. The ratchet stored with that re-key has
+consumed it and the windows leave it out, so a kill before its message is
+logged leaves it to the sender's resend.
+
+**Cost** (dev build under load, median of 21 saves, snapshot / file /
+time): 3 members 15 KB / 53 KB / 12 ms; 30 members 43 KB / 153 KB /
+29 ms. A newest-first replay keeps one key per skipped frame: 4,900
+skipped frames of one sender make it 735 KB / 2.3 MB / 440 ms, until they
+arrive or the epoch ends. This is why the interval stays at 10 s.
+
+Pinned by `a_kill_around_the_ratchet_save_leaves_windows_ratchet_and_log_together`
+(molt-storage), `a_stored_ratchet_is_never_ahead_of_the_stored_windows` and
+`a_window_stored_mid_delivery_leaves_the_frame_out`
+(`crates/molt-engine/src/net/restore_reset_tests.rs`).
+
+## 31. Nothing passes the log (v0.2.4)
+
+A message whose append or fsync failed (a full disk) used to be gone, and
+no later one could be appended before a restart, while windows and ratchet
+were saved on.
+
+**Rule.** A frame counts once an fsync covered it. After a failed write or
+fsync the writer (`molt-storage/src/log_tail.rs`) cuts the segment back to
+the last good fsync and writes everything since then again, in order: a
+later fsync that succeeds says nothing of the pages an earlier one lost.
+It tries at every message that needs the log, and once a second.
+
+- Until the log is complete, windows, ratchet, cursors and snapshot wait
+  in the writer, merged into one pending state: the newer replaces the
+  older before anything is written, and does not hurry a write the disk just
+  refused; a caller that waits does. One function (`LogTail::settle`) syncs
+  the log, publishes its synced seq and writes that state; every writer arm
+  goes through it. A state write that fails is kept and tried again on the
+  same 1 s beat. Blocking callers get `false`. Compaction does not run.
+- The final ratchet of a close waits like any other. The close tries once
+  more; then it cuts off what no fsync covered and syncs the cut, so the
+  older, whole state is what opens.
+- A read of the log shows only what is synced, at no fsync of its own, and
+  the writer wakes the outbox when the synced log grew. An own message
+  leaves up to one group commit (50 ms) later than before.
+- An own commit waits together with its ratchet, windows and owed
+  Welcomes. It is synced before its state is written; if that write fails,
+  the commit is cut out of the log again. A state that is in place while its
+  folder did not sync (`StorageError::InPlace`) is no failed write: the
+  commit stays, and neither it nor anything after it counts as synced until
+  the folder is.
+- The snapshot waits for windows, ratchet and cursors too: it tells of merges
+  whose ratchet they carry. One a caller waited for and was refused is not
+  written later; the caller takes back what it told of.
+- The segments' key table in use is always the one on the disk.
+- A rewrite of the active segment that failed half-way (compaction) leaves
+  the log behind until the segment is open again.
+- Past 16 MiB of unsynced appends (`BACKLOG_MAX`) no peer's frame is taken:
+  not marked, not acked, no trace kept, so the sender offers it again. An entry
+  counts whole, its windows and Welcomes included, from the moment the writer
+  takes it to its sync. Messages held behind a gap stay held meanwhile. The
+  seat's own events are never dropped and not bounded.
+- An append out of order is a fault of the engine, not of the disk, and no
+  retry mends it. The writer refuses it and all after it, stores what came
+  before, and says `log=out_of_order` once. Windows, ratchet, acks and
+  peers' frames stop until a restart, which starts from a whole state.
+- The notice `storage-failed` stands until the log is complete. Other
+  failed writes stay flagged until a restart, as before. An export and a
+  close say so as well when only the windows, the ratchet, the cursors or
+  the snapshot are missing.
+
+**Acks.** A sheet claims only what the log has synced. The writer reports
+its newest synced seq. When an ack is due and newer events are still on
+their way to the disk, the storable windows and the own chain seq of that
+moment wait for it (`AckMoment`) and no newer moment takes their place, so
+steady traffic delays an ack by about one 1 s beat and never starves it:
+one try per beat, with everybody who is due. A rebuilt transport's first
+sheet follows the same rule and is empty while the log lags. A window reset
+throws the waiting sheet away and takes the member out of the queued one
+and out of the last one.
+
+A sheet is queued with the epoch and the last commit its windows were read
+at (`MlsMember::branch`, local, never on the wire). None is made while a
+merged re-key waits for its reset, and one leaves only if the group still
+stands there, checked under the lock that encrypts it. A sheet that did not
+leave, for this or because no relay took it, is said again after 10 s,
+though nothing changed.
+
+**Workspace.** The group's frames carry their workspace to the actor: one
+still queued when another workspace opens is refused there.
+
+**Own re-key.** While the log is behind, the commit is in no log the outbox
+reads and the Welcome is not sent; the chain beat sends the owed Welcome
+and the same commit once the log is complete. The owed record refuses a
+second re-key of the seat meanwhile. The winner echo of a contest leaves
+out an own commit until the disk holds it (`MlsMember::commit_stored`); one
+that loses a later contest takes its waiting echo with it.

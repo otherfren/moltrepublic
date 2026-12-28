@@ -153,7 +153,24 @@ impl MlsChannel {
     /// calls, and a commit merging between them seals a new-epoch outer over
     /// an old-epoch inner that the receiver can then never open.
     pub(crate) fn group_control_frame(&self, plaintext: &[u8]) -> Option<GroupFrame> {
+        self.control_frame(plaintext, None)
+    }
+
+    /// [`Self::group_control_frame`], only while the group stands on `on`.
+    pub(crate) fn group_control_frame_on(&self, plaintext: &[u8], on: crate::GroupBranch) -> Option<GroupFrame> {
+        self.control_frame(plaintext, Some(on))
+    }
+
+    /// Whether the group stands on `on`.
+    pub(crate) fn stands_on(&self, on: crate::GroupBranch) -> bool {
+        self.member.lock().is_ok_and(|m| m.branch() == on)
+    }
+
+    fn control_frame(&self, plaintext: &[u8], on: Option<crate::GroupBranch>) -> Option<GroupFrame> {
         let mut m = self.member.lock().ok()?;
+        if on.is_some_and(|b| b != m.branch()) {
+            return None;
+        }
         let ciphertext = m.encrypt(plaintext).ok()?;
         let exporter = m.exporter_secret().ok()?;
         Some(GroupFrame { ciphertext, exporter, stamp: None })
