@@ -402,6 +402,15 @@ pub enum ConsulateRefusal {
     /// This seat does not hold yet what the others hold.
     #[error("waiting for the other members' data")]
     StoreBehind,
+    /// The local store has yet to complete its comparison.
+    #[error("comparing the store")]
+    StoreComparing,
+    /// Other members' lists could still confirm this draft.
+    #[error("waiting for other members' lists")]
+    ListsMissing,
+    /// The signed draft cannot name the required lists any more.
+    #[error("draft out of date - create a new draft")]
+    DraftOutdated,
     /// No such request here, or another key's.
     #[error("request not held")]
     RequestUnknown,
@@ -469,6 +478,14 @@ pub enum ConsulateRefusal {
     /// The disk did not take it.
     #[error("store not written")]
     NotWritten,
+}
+
+/// Approval wraps a Consulate refusal in the plain text of `CannotSign`.
+#[must_use]
+pub fn reply_refusal(error: &str) -> Option<ConsulateRefusal> {
+    use ConsulateRefusal::{DraftOutdated, ListsMissing, StoreComparing};
+    let text = error.strip_prefix("vote not signed: ").unwrap_or(error).strip_prefix("consulate: ")?;
+    [StoreComparing, ListsMissing, DraftOutdated].into_iter().find(|r| r.to_string() == text)
 }
 
 /// An API key as the client gets it. `Debug` prints only its length; wiped

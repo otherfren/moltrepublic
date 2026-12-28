@@ -324,6 +324,31 @@ mod tests {
     use molt_core::consulate::KeyText;
     use molt_core::Reply;
 
+    #[test]
+    fn reply_approval_codes_keep_the_sentence_and_only_an_old_draft_needs_action() {
+        let cases = [
+            ("comparing the store", json!({"code": "store_comparing"})),
+            ("waiting for other members' lists", json!({"code": "lists_missing"})),
+            ("draft out of date - create a new draft", json!({"code": "draft_outdated", "tool": "consulate_reply"})),
+        ];
+        let mut got = Vec::new();
+        let mut want = Vec::new();
+        for (why, code) in cases {
+            for prefix in ["consulate: ", "vote not signed: consulate: "] {
+                let mut text = format!("{prefix}{why}");
+                assert_eq!(crate::refusal_of(Scope::Read, &mut text), None);
+                assert_eq!(crate::refusal_of(Scope::Checker, &mut text), None);
+                let result = crate::refusal_of(Scope::Seat, &mut text);
+                got.push((text, result));
+                let hint = if code.get("tool").is_some() { " (consulate_reply)" } else { "" };
+                want.push((format!("{prefix}{why}{hint}"), Some(code.clone())));
+            }
+        }
+        assert_eq!(got, want);
+        let mut unrelated = "consulate: waiting for the other members' data".to_string();
+        assert_eq!(crate::refusal_of(Scope::Seat, &mut unrelated), None);
+    }
+
     #[tokio::test]
     async fn the_read_key_reaches_no_bot_tool() {
         let h = wallet();

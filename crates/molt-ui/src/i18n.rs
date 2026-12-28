@@ -88,6 +88,9 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
         C::NoCode => "kein Code hier - neue Einladung anlegen".into(),
         C::KeysFile => "Schlüsseldatei nicht verfügbar".into(),
         C::StoreBehind => "wartet noch auf die Daten der anderen Mitglieder".into(),
+        C::StoreComparing => "Speicher wird abgeglichen".into(),
+        C::ListsMissing => "Listen anderer Mitglieder fehlen noch".into(),
+        C::DraftOutdated => "Entwurf veraltet - neuen Entwurf erstellen".into(),
         C::RequestUnknown => "Anfrage nicht hier".into(),
         C::MessageUnknown => "Nachricht nicht hier".into(),
         C::Withdrawing => "Rückzug angefragt".into(),
@@ -352,7 +355,22 @@ fn check_refusal_de(t: &str) -> &str {
 }
 
 pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
+    use molt_core::consulate::{reply_refusal, ConsulateRefusal as C};
     use molt_core::MoltError as E;
+    if let E::CannotSign(why) = e {
+        if let Some(reason) = reply_refusal(why) {
+            let mut text = if lang == 1 {
+                format!("Stimme nicht signiert: {}", consulate_refusal_de(&reason))
+            } else {
+                format!("vote not signed: {reason}")
+            };
+            if reason == C::DraftOutdated {
+                let l = Lexicon::of(lang);
+                text.push_str(&format!(" ({} › {})", l.bc_title, l.bc_reply));
+            }
+            return text;
+        }
+    }
     if lang != 1 {
         if let E::Wallet(r) = e {
             return format!("purse: {}", localize_wallet_refusal(lang, r));

@@ -740,9 +740,10 @@ async fn handle_rpc(
                     id,
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
                 )),
-                Err(msg) => {
+                Err(mut msg) => {
+                    let code = refusal_of(scope, &mut msg);
                     let mut result = json!({ "content": [{ "type": "text", "text": msg }], "isError": true });
-                    if let Some(code) = refusal_of(scope, &msg) {
+                    if let Some(code) = code {
                         result["structuredContent"] = code;
                     }
                     Some(ok(id, result))
@@ -3785,10 +3786,22 @@ pub fn tools() -> Vec<ToolDef> {
     all
 }
 
-/// What a program reads of a refusal: the checker's alone have a code.
-fn refusal_of(scope: Scope, error: &str) -> Option<Value> {
-    let code = molt_core::check::refusal_code(error).filter(|_| scope == Scope::Checker)?;
-    Some(json!({ "code": code }))
+/// Keep the remedy in the text too for clients without structured content.
+fn refusal_of(scope: Scope, error: &mut String) -> Option<Value> {
+    use molt_core::consulate::{reply_refusal, ConsulateRefusal as C};
+    match scope {
+        Scope::Checker => molt_core::check::refusal_code(error).map(|code| json!({ "code": code })),
+        Scope::Seat => match reply_refusal(error)? {
+            C::StoreComparing => Some(json!({ "code": "store_comparing" })),
+            C::ListsMissing => Some(json!({ "code": "lists_missing" })),
+            C::DraftOutdated => {
+                error.push_str(" (consulate_reply)");
+                Some(json!({ "code": "draft_outdated", "tool": "consulate_reply" }))
+            }
+            _ => None,
+        },
+        Scope::Read => None,
+    }
 }
 
 fn ok(id: Value, result: Value) -> Value {

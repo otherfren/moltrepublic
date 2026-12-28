@@ -88,6 +88,32 @@ pub(super) fn chosen(ui: &AppWindow) -> String {
     id
 }
 
+#[test]
+fn reply_approval_only_points_to_reply_for_an_outdated_draft() {
+    let (ui, _shown) = screen();
+    chosen(&ui);
+    let cases = [
+        ("comparing the store", "Speicher wird abgeglichen"),
+        ("waiting for other members' lists", "Listen anderer Mitglieder fehlen noch"),
+        ("draft out of date - create a new draft", "Entwurf veraltet - neuen Entwurf erstellen"),
+    ];
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for (lang, prefix, route) in [(0, "vote not signed", "Customers › Reply"), (1, "Stimme nicht signiert", "Kunden › Antworten")] {
+        ui.set_lang_index(lang);
+        apply_strings(&ui, lang);
+        for (i, (en, de)) in cases.iter().enumerate() {
+            let error = molt_core::MoltError::CannotSign(format!("consulate: {en}"));
+            crate::actions::org::refusal_toast(&ui, Err(error));
+            got.push(ui.get_toast_text().to_string());
+            let hint = if i == 2 { format!(" ({route})") } else { String::new() };
+            let why = if lang == 1 { de } else { en };
+            want.push(format!("⚠ {prefix}: {why}{hint}"));
+        }
+    }
+    assert_eq!(got, want);
+}
+
 /// Each dialog becomes the command an agent would send.
 #[test]
 fn a_dialog_is_the_command() {

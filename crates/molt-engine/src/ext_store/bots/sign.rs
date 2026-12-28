@@ -69,6 +69,7 @@ impl State {
     pub(crate) fn bots_reply_blocker(&self, r: &Reply) -> Option<ConsulateRefusal> {
         let (o, f) = match self.bots_current() {
             Ok(found) => found,
+            Err(ConsulateRefusal::StoreBehind) => return Some(ConsulateRefusal::StoreComparing),
             Err(why) => return Some(why),
         };
         if let Some(why) = Self::bots_until_blocker(&f, r) {
@@ -86,8 +87,14 @@ impl State {
         // only a majority whose lists it names lets it go out
         let now = self.bots_lists(o);
         let is_named = |seat: &String| now.get(seat).is_some_and(|list| d.lists.get(seat) == Some(list));
-        if !is_named(&f.me) || f.seats.iter().filter(|seat| is_named(seat)).count() < majority(f.seats.len()) {
-            return Some(ConsulateRefusal::StoreBehind);
+        let need = majority(f.seats.len());
+        if !is_named(&f.me) {
+            return Some(ConsulateRefusal::DraftOutdated);
+        }
+        if f.seats.iter().filter(|seat| is_named(seat)).count() < need {
+            // A peer's matching list may arrive later, even if we already have an older one.
+            let named = f.seats.iter().filter(|seat| d.lists.contains_key(*seat)).count();
+            return Some(if named < need { ConsulateRefusal::DraftOutdated } else { ConsulateRefusal::ListsMissing });
         }
         if !e.records().all(|h| o.is_whole(e, &h.rec)) {
             return Some(ConsulateRefusal::ContentAwaited);

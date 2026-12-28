@@ -812,6 +812,73 @@ fn a_draft_with_an_older_list_or_none_is_not_named() {
     }
 }
 
+fn reply_card(t: &mut Town) -> ProposalId {
+    let until = t.w.now + 5 * DAY;
+    let put = t.w.st("b").bots_answer(&person(1), &[], (Some("hello".into()), vec![]), until).expect("put up");
+    t.live(5);
+    let Told::Proposed { id, .. } = put else { panic!("a card") };
+    id
+}
+
+#[test]
+fn reply_approval_waits_for_store_comparison() {
+    let (mut t, _) = Town::served();
+    let card = reply_card(&mut t);
+    let o = t.open("a");
+    o.shelf.meta.synced = false;
+    o.met = false;
+    let err = t.w.st("a").cmd_approve(card, None).expect_err("not compared");
+    assert_eq!(err.to_string(), "vote not signed: consulate: comparing the store");
+    t.open("a").met = true;
+    t.w.st("a").cmd_approve(card, None).expect("compared");
+}
+
+#[test]
+fn reply_approval_waits_for_other_members_lists() {
+    use molt_core::ext_store::bots::memory_root;
+    let (mut t, _) = Town::served();
+    let card = reply_card(&mut t);
+    let list = t.records("b", &memory_root("b"));
+    for seat in ["b", "c"] {
+        t.open("a").shelf.discard(&hash_of(&memory_root(seat)));
+    }
+    let err = t.w.st("a").cmd_approve(card, None).expect_err("only one list");
+    assert_eq!(err.to_string(), "vote not signed: consulate: waiting for other members' lists");
+    t.send("b", "a", &list);
+    t.w.st("a").cmd_approve(card, None).expect("same draft, enough lists");
+}
+
+#[test]
+fn reply_approval_can_wait_for_a_newer_list_from_another_seat() {
+    use molt_core::ext_store::bots::memory_root;
+    let (mut t, _) = Town::served();
+    let root = memory_root("b");
+    let old = t.records("a", &root);
+    t.forgets("b");
+    let new = t.records("b", &root);
+    assert_ne!(old, new);
+    t.open("b").shelf.discard(&hash_of(&memory_root("c")));
+    let card = reply_card(&mut t);
+    // At a the draft came before b's new list.
+    t.open("a").shelf.discard(&hash_of(&root));
+    t.send("b", "a", &old);
+    assert_ne!(t.lists("a")["b"], t.lists("b")["b"]);
+    let err = t.w.st("a").cmd_approve(card, None).expect_err("the other list is late");
+    assert_eq!(err.to_string(), "vote not signed: consulate: waiting for other members' lists");
+    t.send("b", "a", &new);
+    t.w.st("a").cmd_approve(card, None).expect("same draft with the matching list");
+}
+
+#[test]
+fn reply_approval_needs_a_new_draft_without_our_list() {
+    let (mut t, _) = Town::served();
+    t.open("b").shelf.discard(&hash_of(&molt_core::ext_store::bots::memory_root("a")));
+    let card = reply_card(&mut t);
+    let err = t.w.st("a").cmd_approve(card, None).expect_err("our list was omitted");
+    assert_eq!(err.to_string(), "vote not signed: consulate: draft out of date - create a new draft");
+    t.w.st("c").cmd_approve(card, None).expect("the other seat can still sign");
+}
+
 /// A seat signs only what names its own present list, and those of a majority
 /// as it knows them: nothing else is let go out later.
 #[test]
@@ -831,7 +898,13 @@ fn a_draft_that_names_too_few_lists_is_not_signed() {
             t.live(3);
             let vote = val(ConsulateOp::Reply(t.reply(&d, &[], until)));
             for name in ABC {
-                let want = (!signs.contains(name)).then_some(Why::StoreBehind);
+                let want = if signs.contains(name) {
+                    None
+                } else if gone || wrong.contains(name) {
+                    Some(Why::DraftOutdated)
+                } else {
+                    Some(Why::ListsMissing)
+                };
                 assert_eq!(t.w.st(name).ext_sign_blocker(&vote), want, "{name}, wrong: {wrong}, gone: {gone}");
             }
         }
