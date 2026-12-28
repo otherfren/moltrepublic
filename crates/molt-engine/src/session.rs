@@ -1778,12 +1778,6 @@ impl State {
         }
         // The stored group can already have removed this leaf ahead of the chain.
         if self.persist {
-            self.identity_sk = transport_state
-                .identity_sk
-                .as_deref()
-                .and_then(|b| <[u8; 32]>::try_from(b).ok())
-                .map(|arr| molt_storage::SigningKey::from_bytes(&arr));
-            self.note_governance_readiness();
             if !self.seat_stopped() {
                 self.wallet_resume_run();
                 if !self.chain.disk_wait.branches.is_empty() {
@@ -1988,6 +1982,13 @@ impl State {
         // a human searches, the answer is usually already there, and the
         // first search does not pay for parsing the whole base (§4.5/§4.6)
         self.spawn_wiki_index_build();
+        // The vault proves its seed against this key; votes resume only once the seat is judged.
+        self.identity_sk = transport_state
+            .identity_sk
+            .as_deref()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .map(|arr| molt_storage::SigningKey::from_bytes(&arr));
+        self.note_governance_readiness();
         self.vault_seed = transport_state.vault_seed.as_ref().and_then(crate::vault::seed_array);
         self.vault_rx = crate::vault::receipts::ReceiptRuntime::loaded(transport_state.vault_status.clone());
         if self.is_vault_prepared() && self.vault_seed.is_none() {
