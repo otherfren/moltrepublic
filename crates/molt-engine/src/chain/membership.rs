@@ -445,6 +445,7 @@ impl State {
                 _ => false,
             };
             if open {
+                self.clear_waiting_votes(id);
                 self.emit(Event::Applied {
                     id: ProposalId(id),
                     surface: Surface::Organization,

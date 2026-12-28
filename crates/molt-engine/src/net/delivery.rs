@@ -280,6 +280,12 @@ impl SenderHold {
         self.frontier.saturating_add(molt_core::ACCEPT_WINDOW_BITS)
     }
 
+    /// A held frame can gain the same proof as a fresh arrival when its predecessor lands.
+    fn linked(&self, env: &EventEnvelope, accepted_prev: bool) -> bool {
+        env.prev_seq != 0 && accepted_prev && env.prev_seq <= self.frontier
+            && !molt_core::unowed_on_the_wire(&env.body)
+    }
+
     /// Whether an order-sensitive envelope at `seq` must wait.
     fn blocks(&self, seq: u64) -> bool {
         self.missing.range(..seq).next().is_some() || self.held.range(..seq).next().is_some()
@@ -1187,11 +1193,7 @@ impl State {
         let legacy = self.delivery.legacy_cap;
         #[cfg(not(test))]
         let legacy = false;
-        let linked = envelope.prev_seq != 0
-            && !prev_missing
-            && envelope.prev_seq <= hold.frontier
-            && !molt_core::unowed_on_the_wire(&envelope.body)
-            && !legacy;
+        let linked = !legacy && hold.linked(&envelope, !prev_missing);
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
         let early = if wait {
@@ -1229,6 +1231,13 @@ impl State {
         }
         self.apply_ready(&from, "arrived");
         reply
+    }
+
+    /// A refused vote may be blocking the very blocks that free its place.
+    pub(super) fn held_above_cap(&self, from: &str) -> bool {
+        self.delivery.inbound.get(from).is_some_and(|h| {
+            h.held.last_key_value().is_some_and(|(&seq, _)| seq > h.cap())
+        })
     }
 
     /// Keep a decrypted envelope unaccepted until it may be applied; past
@@ -1310,9 +1319,9 @@ impl State {
     }
 
     /// Apply, in seq order, every held envelope from `from` that may be
-    /// applied now: at or below the cap, and - if order-sensitive - with no
-    /// missing seq below it. Close the episode once nothing is held.
+    /// applied now, under the same cap and order rules as a fresh arrival.
     fn apply_ready(&mut self, from: &MemberId, via: &str) {
+        let legacy = self.legacy_cap_on();
         // a full log refuses them; the beat goes on once it has room
         while !self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
             let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
@@ -1334,6 +1343,11 @@ impl State {
                     .find(|(_, (e, _))| e.prev_seq == 0 || !order_sensitive(&e.body))
                     .map(|(s, _)| *s),
             };
+            let next = next.or_else(|| {
+                let (&seq, (env, _)) = hold.held.first_key_value()?;
+                let prev = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(env.prev_seq));
+                (!legacy && hold.linked(env, prev) && (seq < first_missing || !order_sensitive(&env.body))).then_some(seq)
+            });
             let Some(seq) = next else { break };
             let Some((env, size)) = hold.held.remove(&seq) else { break };
             hold.bytes = hold.bytes.saturating_sub(size);

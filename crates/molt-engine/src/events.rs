@@ -166,7 +166,8 @@ impl State {
             (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, windows, w),
             (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls, windows),
             (None, welcomes) => {
-                if !active.handle.append(env) {
+                let local = self.local_vote(&env);
+                if !active.handle.append_local(env, local) {
                     self.session.notice = "storage-lagging".to_string();
                 }
                 // no ratchet to pair with: the owed Welcome still lands
@@ -246,6 +247,15 @@ impl State {
     /// an envelope that no longer matches (e.g. an out-of-range index from
     /// a corrupted log) is ignored rather than panicking.
     pub(crate) fn apply(&mut self, env: &EventEnvelope) {
+        self.apply_local(env, None);
+    }
+
+    pub(crate) fn apply_local(&mut self, env: &EventEnvelope, local: Option<&molt_storage::LocalVote>) {
+        use molt_storage::LocalVote;
+        let received = match local {
+            Some(LocalVote::ParkedAt(since) | LocalVote::Waiting { since, .. }) => Some((*since).min(self.presence_now())),
+            _ => None,
+        };
         match &env.body {
             WorkspaceEvent::Founded {
                 name,
@@ -429,15 +439,21 @@ impl State {
                     self.attribute_card(id.0, &env.by);
                 }
                 self.next_id = self.next_id.max(id.0.saturating_add(1));
-                // the live order: a withdrawn card takes no declines
+                // The adopted wiki tree is not available during tail replay.
+                if *surface == Surface::Memory {
+                    if matches!(local, Some(LocalVote::WikiConflict)) {
+                        self.supersede_as_conflict(id.0);
+                    } else {
+                        self.supersede_stale_wiki(None);
+                    }
+                }
                 let _ = self.register_parked_withdrawal(id.0);
                 let _ = self.register_parked_declines(id.0);
-                if *surface == Surface::Memory {
-                    // registration-time supersede check (replay twin of
-                    // receive_proposed — shared_memory_real.md §4)
-                    self.supersede_stale_wiki(None);
-                }
             }
+            // A wait on an applied card carries no stance or lock intent.
+            WorkspaceEvent::Approved { id, height, .. } if env.by != self.member()
+                && (matches!(local, Some(LocalVote::Waiting { after_apply: true, .. }))
+                    || self.waits_on_applied(id.0, *height)) => {}
             WorkspaceEvent::Approved { id, by, height, sig } => {
                 // the OWN decision register is ephemeral: an own Approved in
                 // the own log means this node signed, so a restart rebuilds
@@ -468,7 +484,7 @@ impl State {
                     self.note_replay_held(id.0, *height);
                 }
                 if !sig.is_empty() {
-                    self.collect_sig(id.0, *height, by, sig, mine);
+                    self.collect_sig_via(&env.by, id.0, *height, by, sig, mine);
                     // `collect_sig` only CLEARS the old verdict — the
                     // verified mark is the caller's, as in every signing path
                     if mine {
@@ -479,7 +495,8 @@ impl State {
                 }
                 // the live arm's stance mark, rebuilt from the kept stamp and seq
                 if env.by == *by {
-                    let _ = self.newer_approval(id.0, by, env.ts, env.prev_seq);
+                    let since = received.unwrap_or_else(|| self.presence_now());
+                    self.newer_approval_at(id.0, by, env.ts, env.prev_seq, since);
                 }
                 // D2 replay twin of the live clears: the newest stance wins
                 // — an own log that recorded decline-then-approve must
@@ -526,7 +543,8 @@ impl State {
                     Some((ts, seq)) if env.prev_seq == 0 && ts == env.ts => seq.saturating_add(1),
                     _ => env.prev_seq,
                 };
-                let _ = self.register_decline(id.0, by, env.ts, wire_seq, hash);
+                let since = received.unwrap_or_else(|| self.presence_now());
+                self.register_decline_at(id.0, by, env.ts, wire_seq, hash, since);
             }
             WorkspaceEvent::Applied { id } => {
                 if let Some(p) = self.proposals.get_mut(&id.0) {
@@ -800,6 +818,10 @@ impl State {
                     })
                 })
                 .collect(),
+            vote_relays: self.chain.pending_sigs.iter()
+                .filter(|(_, p)| !p.relayed_by.is_empty())
+                .map(|(id, p)| (*id, p.relayed_by.clone()))
+                .collect(),
             own_approvals: self.chain.own_approvals.keys().copied().collect(),
             own_approval_digests: self.chain.own_approvals.iter().filter_map(|(id, d)| Some((*id, d.clone()?))).collect(),
             held_memberships: self.chain.proposal_changes.iter()
@@ -842,6 +864,7 @@ impl State {
                 v.sort();
                 v
             },
+            waiting_votes: self.waiting_votes(),
             parked_stances: self.parked_stances(),
             sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
             rekeyed_anchors: books.5.iter().cloned().collect(),
@@ -1069,6 +1092,7 @@ impl State {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
         self.restore_parked_stances(dump.parked_stances);
+        self.chain.waiting_from_disk = dump.waiting_votes.into_iter().map(|v| (v, false)).collect();
         for (id, seat, consent) in &dump.restore_cards {
             self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));
         }
@@ -1091,7 +1115,8 @@ impl State {
             if mine && self.chain.adoption_pending {
                 self.note_replay_held(v.id, v.height);
             }
-            self.collect_sig(v.id, v.height, &v.member, &v.sig, mine);
+            let via = dump.vote_relays.get(&v.id).and_then(|m| m.get(&v.member)).unwrap_or(&v.member);
+            self.collect_sig_via(via, v.id, v.height, &v.member, &v.sig, mine);
             // an unproven one waits for `reverify_all_pending`
             if mine && self.approves(v.id) {
                 if let Some(p) = self.chain.pending_sigs.get_mut(&v.id) {
@@ -1363,6 +1388,7 @@ impl State {
         self.chain.repush_check_at = 0;
         self.chain.ready_at.clear();
         self.chain.turn_wait = None;
+        self.chain.waiting_from_disk.clear();
         self.chain.parked_approvals.clear();
         self.chain.future_approvals.clear();
         self.recovery.pending.clear();

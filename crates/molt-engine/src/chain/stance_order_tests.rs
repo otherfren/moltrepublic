@@ -513,3 +513,571 @@ fn a_decline_of_another_payload_moves_no_mark() {
     from(&mut walter, "dora", 25, T + 25, decline("dora"));
     assert_eq!(card(&walter).decliners, ["dora"]);
 }
+
+#[test]
+fn waiting_signatures_reopen_and_count_only_at_their_height() {
+    let seats = ["petra", "walter", "dora"];
+    for height in [2, 4] {
+        let mut b = Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+        the_card_lands(&mut st);
+        st.chain.peer_heights.insert("dora".into(), height - 1);
+        from(&mut st, "dora", 10, T, signed(height));
+        let mut back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", true);
+        back.cmd_net_delivery_tick().expect("before the first peer report");
+        for id in 1..height {
+            assert_eq!(back.chain_approval_count(7), 0);
+            b.commit_applied(id, &["petra", "dora"]);
+            back.receive_block_from("petra", b.blocks.last().expect("new block").clone());
+        }
+        assert_eq!(back.chain_approval_count(7), 1, "height {height}");
+    }
+}
+
+#[test]
+fn waiting_signatures_are_checked_again_on_restore() {
+    let mut st = early();
+    assert!(serde_json::to_value(st.dump()).expect("json").get("waiting_votes").is_none());
+    the_card_lands(&mut st);
+    from(&mut st, "dora", 10, T, signed(2));
+    let mut json = serde_json::to_value(st.dump()).expect("json");
+    let votes = json["waiting_votes"].as_array_mut().expect("the waiting signature");
+    assert_eq!(votes.len(), 1);
+    votes[0]["sig"] = json!("00".repeat(64));
+    let mut back = early();
+    back.restore_dump(serde_json::from_value(json).expect("snapshot"));
+    back.reverify_all_pending();
+    assert!(back.chain.parked_approvals.is_empty());
+    assert_eq!(back.chain_approval_count(7), 0);
+}
+
+#[test]
+fn waiting_signatures_share_the_senders_allowance_even_on_replacement() {
+    let mut st = early();
+    st.chain.peer_heights.insert("petra".into(), 5);
+    let sig = "00".repeat(64);
+    for id in 10..74 {
+        assert!(!st.receive_approval_via("dora", id, "petra", 2, &sig));
+    }
+    assert!(st.receive_approval_via("dora", 80, "petra", 4, &sig));
+    assert!(!st.receive_approval_via("petra", 81, "dora", 2, &sig));
+    assert!(st.receive_approval_via("dora", 81, "dora", 2, &sig));
+    assert_eq!(st.chain.parked_approvals[&(81, "dora".into())].via, "petra");
+}
+
+#[test]
+fn waiting_approval_marks_share_space_and_age_with_declines() {
+    let mut st = early();
+    for id in 10..74 {
+        assert!(st.newer_approval(id, "dora", 1, id));
+    }
+    assert!(st.decline_would_shed(7, "dora"));
+    assert!(!st.decline_would_shed(7, "petra"));
+    assert!(!st.decline_would_shed(10, "dora"));
+    let mut back = reopened(&st);
+    assert!(back.decline_would_shed(7, "dora"));
+    back.presence.clock_override = Some(T + crate::proposals::PARKED_DECLINE_MAX_SECS + 1);
+    from(&mut back, "dora", 90, T, decline("dora"));
+    assert!(back.chain.early_approvals.is_empty());
+    assert!(back.stands_declined(7, "dora"));
+}
+
+#[test]
+fn waiting_approval_over_the_bound_does_not_count_without_a_mark() {
+    let mut st = early();
+    for id in 10..74 {
+        st.register_decline(id, "dora", T, id, "");
+    }
+    from(&mut st, "dora", 90, T, signed(1));
+    the_card_lands(&mut st);
+    assert_eq!(st.chain_approval_count(7), 0);
+}
+
+#[test]
+fn waiting_approval_survives_a_decline_of_another_payload_in_either_order() {
+    let wrong = WorkspaceEvent::Declined {
+        id: ProposalId(7), by: "dora".into(), hash: crate::State::decline_payload_hash(&json!("other")),
+    };
+    for reverse in [false, true] {
+        let act = |st: &mut crate::State| {
+            let mut votes = [(10, signed(1)), (12, wrong.clone())];
+            if reverse {
+                votes.reverse();
+            }
+            for (seq, body) in votes {
+                from(st, "dora", seq, T + seq, body);
+            }
+        };
+        let mut live = early();
+        act(&mut live);
+        for mut st in [reopened(&live), live, killed_after(act)] {
+            the_card_lands(&mut st);
+            assert_eq!(card(&st).stances.get("dora"), Some(&(T + 10, 10)));
+            st.reset_peer_accept_window(&"dora".into());
+            from(&mut st, "dora", 9, T + 9, decline("dora"));
+            assert!(card(&st).decliners.is_empty());
+            assert_eq!(st.chain_approval_count(7), 1);
+        }
+    }
+}
+
+#[test]
+fn waiting_decline_keeps_its_local_receipt_time_in_the_log() {
+    let seats = ["petra", "walter", "dora"];
+    let b = Builder::new(&seats, 2);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+    st.presence.clock_override = Some(T);
+    from(&mut st, "dora", 10, 1, decline("dora"));
+    let back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", false);
+    assert_eq!(back.chain.pending_declines[&7][0].since, T);
+}
+
+#[test]
+fn waiting_declines_do_not_change_a_wiki_conflict_on_replay() {
+    let seats = ["petra", "walter", "dora"];
+    let b = Builder::new(&seats, 2);
+    let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+    from(&mut st, "dora", 10, T, decline("dora"));
+    from(&mut st, "petra", 11, T, decline("petra"));
+    let edit = super::test_support::wiki_edit_line("a.md", "one", "two");
+    let payload = json!({"op":"wiki_patch", "summary":"edit", "value":edit});
+    let body = WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Memory, payload };
+    from(&mut st, "petra", 12, T, body);
+    assert!(card(&st).superseded);
+    let back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", false);
+    assert!(card(&back).superseded);
+    assert_eq!((card(&back).declined_at, card(&back).declined_by.as_str()), (0, ""));
+}
+
+#[test]
+fn waiting_approval_without_room_stays_owed() {
+    let mut st = early();
+    for id in 10..74 {
+        st.newer_approval(id, "dora", T, id);
+    }
+    from(&mut st, "dora", 90, T, signed(1));
+    let accepted = |st: &crate::State| st.delivery.accepted.get("dora").is_some_and(|w| w.is_accepted(90));
+    assert!(!accepted(&st));
+    the_card_lands(&mut st);
+    from(&mut st, "dora", 90, T, signed(1));
+    assert!(accepted(&st));
+    assert_eq!(st.chain_approval_count(7), 1);
+}
+
+#[test]
+fn waiting_marks_share_one_global_id_limit() {
+    let mut st = early();
+    let mut id = 1;
+    for n in 0..16 {
+        let member = format!("seat{n}");
+        st.replica.as_mut().expect("replica").roster.push(member.clone());
+        for _ in 0..64 {
+            assert!(st.newer_approval(id, &member, T, id));
+            id += 1;
+        }
+    }
+    assert!(st.decline_would_shed(id, "dora"));
+    assert!(!st.decline_would_shed(1, "dora"));
+}
+
+#[test]
+fn waiting_signature_cannot_return_after_a_matching_decline() {
+    let mut st = early();
+    from(&mut st, "dora", 10, T, signed(2));
+    from(&mut st, "dora", 11, T, decline("dora"));
+    the_card_lands(&mut st);
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "dora"]);
+    st.receive_block_from("petra", b.blocks[1].clone());
+    assert_eq!(st.chain_approval_count(7), 0);
+}
+
+#[test]
+fn waiting_signatures_replay_from_the_log_before_the_next_snapshot() {
+    let seats = ["petra", "walter", "dora"];
+    for via in ["dora", "petra"] {
+        let mut b = Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "walter", &seats);
+        st.presence.clock_override = Some(T);
+        from(&mut st, via, 10, T, signed(2));
+        let mut back = crate::tests::support::reopen_chain_signer(st, &dir, &b, "walter", false);
+        let saved = back.chain.parked_approvals.get(&(7, "dora".into())).expect("still waiting");
+        assert_eq!(saved.via, via);
+        the_card_lands(&mut back);
+        b.commit_applied(1, &["petra", "dora"]);
+        back.receive_block_from("petra", b.blocks[1].clone());
+        assert_eq!(back.chain_approval_count(7), 1);
+    }
+}
+
+mod review {
+    use super::*;
+    use crate::tests::support::{reopen_chain_signer, stored_chain_signer};
+
+    const SEATS: [&str; 3] = ["a", "b", "c"];
+
+    fn proposal(id: u64) -> WorkspaceEvent {
+        WorkspaceEvent::Proposed {
+            id: ProposalId(id), surface: Surface::Memory, payload: json!({"op":"add_note","id":id}),
+        }
+    }
+
+    fn vote(b: &Builder, by: &str, id: u64, height: u64) -> WorkspaceEvent {
+        let change = molt_core::ChainChange::Applied {
+            proposal_id: id, surface: Surface::Memory, payload: json!({"op":"add_note","id":id}),
+        };
+        let sig = molt_storage::identity_sign(b.key(by), &molt_core::approval_bytes(&b.republic_id, height, &change));
+        WorkspaceEvent::Approved { id: ProposalId(id), by: by.into(), height, sig }
+    }
+
+    fn fill(st: &mut crate::State, height: u64) {
+        for id in 100..164 {
+            let body = WorkspaceEvent::Approved { id: ProposalId(id), by: "c".into(), height, sig: "00".repeat(64) };
+            from(st, "b", id, T, body);
+        }
+        assert_eq!(st.waiting_votes().len(), 64);
+    }
+
+    fn linked(st: &mut crate::State, seq: u64, prev_seq: u64, body: WorkspaceEvent) {
+        let env = molt_core::EventEnvelope { prev_seq, seq, ts: T, by: "b".into(), body };
+        st.cmd_net_delivered("b".into(), env, None).expect("delivery");
+    }
+
+    fn chat() -> WorkspaceEvent {
+        WorkspaceEvent::Chat(molt_core::ChatMessage::text(crate::chat::mint_message_id().expect("id"), "b", "next", T))
+    }
+
+    #[test]
+    fn surplus_relays_let_the_only_servers_chat_and_blocks_through() {
+        let mut b = Builder::new(&SEATS, 2);
+        let mut st = chain_peer("a", &b, b.blocks.clone());
+        fill(&mut st, 2);
+        for seq in 164..168 {
+            linked(&mut st, seq, seq - 1, vote(&b, "c", seq, 2));
+        }
+        linked(&mut st, 168, 167, chat());
+        assert!(st.chat.iter().any(|m| m.body == "next"));
+        assert_eq!(st.waiting_votes().len(), 64);
+        b.commit_applied(1, &["b", "c"]);
+        linked(&mut st, 1200, 168, WorkspaceEvent::Committed(b.blocks[1].clone()));
+        assert_eq!(st.chain.blocks, b.blocks);
+    }
+
+    fn check_retry(mut st: crate::State, mut b: Builder, surplus: WorkspaceEvent) {
+        linked(&mut st, 164, 163, surplus.clone());
+        assert!(!st.delivery.accepted["b"].is_accepted(164));
+        linked(&mut st, 165, 164, chat());
+        b.commit_applied(1, &["b", "c"]);
+        let seq = 166 + molt_core::ACCEPT_WINDOW_BITS;
+        linked(&mut st, seq, 165, WorkspaceEvent::Committed(b.blocks[1].clone()));
+        assert!(st.inbound_held_has("b", seq));
+        linked(&mut st, 164, 163, surplus);
+        assert!(st.chat.iter().any(|m| m.body == "next"));
+        assert_eq!(st.chain.blocks, b.blocks);
+        assert_eq!(st.delivery.accepted["b"].frontier, seq);
+    }
+
+    #[test]
+    fn full_signature_park_yields_on_retry_when_a_block_is_held() {
+        let b = Builder::new(&SEATS, 2);
+        let mut st = chain_peer("a", &b, b.blocks.clone());
+        from(&mut st, "b", 99, T, proposal(9));
+        fill(&mut st, 2);
+        let surplus = vote(&b, "b", 9, 2);
+        check_retry(st, b, surplus);
+    }
+
+    fn full_stance_park(b: &Builder) -> crate::State {
+        let mut st = chain_peer("a", b, b.blocks.clone());
+        for id in 100..164 {
+            linked(&mut st, id, id - 1, WorkspaceEvent::Declined {
+                id: ProposalId(id), by: "b".into(), hash: String::new(),
+            });
+        }
+        st
+    }
+
+    #[test]
+    fn full_stance_park_yields_on_approval_retry_when_a_block_is_held() {
+        let b = Builder::new(&SEATS, 2);
+        let surplus = vote(&b, "b", 9, 1);
+        check_retry(full_stance_park(&b), b, surplus);
+    }
+
+    #[test]
+    fn full_stance_park_yields_on_decline_retry_when_a_block_is_held() {
+        let b = Builder::new(&SEATS, 2);
+        let surplus = WorkspaceEvent::Declined { id: ProposalId(9), by: "b".into(), hash: String::new() };
+        check_retry(full_stance_park(&b), b, surplus);
+    }
+
+    #[test]
+    fn a_card_sealed_in_the_tail_frees_its_waiting_place() {
+        let mut b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        st.chain.peer_heights.insert("b".into(), 4);
+        fill(&mut st, 5);
+        st.snapshot_to_disk();
+        b.commit_applied(100, &["b", "c"]);
+        st.receive_block_from("c", b.blocks[1].clone());
+        from(&mut st, "b", 200, T, vote(&b, "b", 9, 3));
+        assert!(st.waiting_signature(9, "b", "b", 3).is_some());
+        let back = reopen_chain_signer(st, &dir, &b, "a", false);
+        assert!(back.waiting_signature(9, "b", "b", 3).is_some());
+    }
+
+    #[test]
+    fn discarded_catch_up_votes_leave_room_for_later_votes_on_reopen() {
+        let b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        st.chain.peer_heights.insert("b".into(), 4);
+        fill(&mut st, 5);
+        st.snapshot_to_disk();
+        st.chain.peer_heights.clear();
+        st.judge_parked_approvals();
+        assert!(st.waiting_votes().is_empty());
+        from(&mut st, "b", 200, T, vote(&b, "b", 9, 2));
+        assert!(st.waiting_signature(9, "b", "b", 2).is_some());
+        let back = reopen_chain_signer(st, &dir, &b, "a", false);
+        assert!(back.waiting_signature(9, "b", "b", 2).is_some());
+        assert!(back.waiting_votes().len() <= 64);
+    }
+
+    #[test]
+    fn a_later_vote_waits_for_a_tip_swap_to_reopen_its_card() {
+        let b = Builder::new(&SEATS, 2);
+        let branch = |id| {
+            let mut fork = b.clone();
+            fork.commit_applied(id, &["b", "c"]);
+            (id, fork)
+        };
+        let mut forks = [branch(9), branch(10)];
+        forks.sort_by(|a, b| a.1.head_hash.cmp(&b.1.head_hash));
+        let [(_, winner), (id, loser)] = forks;
+        for via in ["b", "c"] {
+            let mut st = chain_peer("a", &b, b.blocks.clone());
+            from(&mut st, "c", 1, T, proposal(id));
+            st.receive_block_from("c", loser.blocks[1].clone());
+            assert_eq!(st.proposals[&id].state, ProposalState::Applied);
+            from(&mut st, via, 2, T, vote(&b, "b", id, 3));
+            assert_eq!(st.chain_approval_count(id), 0);
+            st.receive_block_from("c", winner.blocks[1].clone());
+            assert_eq!(st.proposals[&id].state, ProposalState::Proposed);
+            let mut next = winner.clone();
+            next.commit_applied(11, &["b", "c"]);
+            st.receive_block_from("c", next.blocks[2].clone());
+            assert_eq!(st.chain_approval_count(id), 1, "{via}");
+        }
+    }
+
+    #[test]
+    fn a_vote_received_after_apply_survives_the_log_tail() {
+        let mut b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        from(&mut st, "c", 1, T, proposal(9));
+        b.commit_applied(9, &["b", "c"]);
+        st.receive_block_from("c", b.blocks[1].clone());
+        from(&mut st, "b", 2, T, vote(&b, "b", 9, 3));
+        assert!(st.waiting_signature(9, "b", "b", 3).is_some());
+        let back = reopen_chain_signer(st, &dir, &b, "a", false);
+        assert!(back.waiting_signature(9, "b", "b", 3).is_some());
+        assert_eq!(back.chain_approval_count(9), 0);
+    }
+
+    #[test]
+    fn a_due_relay_cannot_undo_a_later_correction_in_the_tail() {
+        let mut b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        let bad = WorkspaceEvent::Approved { id: ProposalId(9), by: "b".into(), height: 2, sig: "00".repeat(64) };
+        from(&mut st, "c", 1, T, bad);
+        st.snapshot_to_disk();
+        b.commit_applied(1, &["b", "c"]);
+        st.receive_block_from("c", b.blocks[1].clone());
+        from(&mut st, "c", 2, T, vote(&b, "b", 9, 2));
+        let mut back = reopen_chain_signer(st, &dir, &b, "a", false);
+        from(&mut back, "c", 3, T, proposal(9));
+        assert_eq!(back.chain_approval_count(9), 1);
+    }
+
+    #[test]
+    fn a_later_relay_can_correct_an_uncheckable_relay_before_the_card() {
+        let seats = ["a", "b", "c", "d"];
+        let b = Builder::new(&seats, 2);
+        for snapshot in [false, true] {
+            let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &seats);
+            let bad = WorkspaceEvent::Approved { id: ProposalId(9), by: "b".into(), height: 1, sig: "00".repeat(64) };
+            from(&mut st, "c", 1, T, bad);
+            let mut back = reopen_chain_signer(st, &dir, &b, "a", snapshot);
+            from(&mut back, "d", 2, T, vote(&b, "b", 9, 1));
+            from(&mut back, "c", 3, T, proposal(9));
+            assert_eq!(back.chain_approval_count(9), 1, "snapshot {snapshot}");
+        }
+    }
+
+    #[test]
+    fn full_height_park_leaves_the_next_signature_owed() {
+        let mut b = Builder::new(&SEATS, 2);
+        let mut st = chain_peer("a", &b, b.blocks.clone());
+        from(&mut st, "c", 1, T, proposal(9));
+        st.chain.peer_heights.insert("b".into(), 2);
+        fill(&mut st, 2);
+        from(&mut st, "b", 200, T, vote(&b, "b", 9, 3));
+        assert!(!st.delivery.accepted["b"].is_accepted(200));
+        b.commit_applied(1, &["b", "c"]);
+        st.receive_block_from("b", b.blocks[1].clone());
+        from(&mut st, "b", 200, T, vote(&b, "b", 9, 3));
+        assert!(st.delivery.accepted["b"].is_accepted(200));
+        assert!(st.waiting_signature(9, "b", "b", 3).is_some());
+    }
+
+    #[test]
+    fn a_relay_cannot_replace_the_direct_vote_before_the_card() {
+        let b = Builder::new(&SEATS, 2);
+        let mut st = chain_peer("a", &b, b.blocks.clone());
+        from(&mut st, "b", 1, T, vote(&b, "b", 9, 1));
+        let bad = WorkspaceEvent::Approved { id: ProposalId(9), by: "b".into(), height: 1, sig: "00".repeat(64) };
+        from(&mut st, "c", 2, T, bad);
+        from(&mut st, "c", 3, T, proposal(9));
+        assert_eq!(st.chain_approval_count(9), 1);
+    }
+
+    #[test]
+    fn a_due_relay_keeps_the_direct_vote_from_the_tail() {
+        let mut b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        let bad = WorkspaceEvent::Approved { id: ProposalId(9), by: "b".into(), height: 2, sig: "00".repeat(64) };
+        from(&mut st, "c", 1, T, bad);
+        st.snapshot_to_disk();
+        b.commit_applied(1, &["b", "c"]);
+        st.receive_block_from("c", b.blocks[1].clone());
+        from(&mut st, "b", 2, T, vote(&b, "b", 9, 2));
+        let mut back = reopen_chain_signer(st, &dir, &b, "a", false);
+        from(&mut back, "c", 3, T, proposal(9));
+        assert_eq!(back.chain_approval_count(9), 1);
+    }
+
+    #[test]
+    fn due_signatures_do_not_take_the_next_heights_places_in_replay() {
+        let mut b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        from(&mut st, "c", 1, T, proposal(9));
+        fill(&mut st, 2);
+        st.snapshot_to_disk();
+        b.commit_applied(1, &["b", "c"]);
+        st.receive_block_from("b", b.blocks[1].clone());
+        from(&mut st, "b", 200, T, vote(&b, "b", 9, 3));
+        assert!(st.waiting_signature(9, "b", "b", 3).is_some());
+        let back = reopen_chain_signer(st, &dir, &b, "a", false);
+        assert!(back.waiting_signature(9, "b", "b", 3).is_some(), "lost in the tail");
+    }
+
+    #[test]
+    fn the_first_beat_tries_a_restored_majority() {
+        let mut b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        from(&mut st, "c", 1, T, proposal(9));
+        for who in ["b", "c"] {
+            from(&mut st, who, 2, T, vote(&b, who, 9, 2));
+        }
+        b.commit_applied(1, &["b", "c"]);
+        let mut back = reopen_chain_signer(st, &dir, &b, "a", true);
+        assert_eq!(back.chain_approval_count(9), 2);
+        assert_eq!(back.chain.blocks.len(), 2, "opening must not seal");
+        back.cmd_net_delivery_tick().expect("first beat");
+        assert_eq!(back.chain.blocks.len(), 3);
+    }
+
+    #[test]
+    fn withdrawal_frees_both_height_parks() {
+        let b = Builder::new(&SEATS, 2);
+        let mut st = chain_peer("a", &b, b.blocks.clone());
+        from(&mut st, "c", 1, T, proposal(9));
+        st.chain.peer_heights.insert("b".into(), 3);
+        for height in [2, 4] {
+            from(&mut st, "b", height, T, vote(&b, "b", 9, height));
+        }
+        assert_eq!(st.waiting_votes().len(), 2);
+        from(&mut st, "c", 5, T, WorkspaceEvent::Withdrawn { id: ProposalId(9), by: "c".into() });
+        assert!(st.proposals[&9].withdrawn);
+        assert!(st.waiting_votes().is_empty());
+    }
+
+    #[test]
+    fn relayed_signature_of_a_decliner_never_counts() {
+        let mut b = Builder::new(&SEATS, 2);
+        let mut st = chain_peer("a", &b, b.blocks.clone());
+        from(&mut st, "c", 1, T, proposal(9));
+        from(&mut st, "b", 2, T, WorkspaceEvent::Declined { id: ProposalId(9), by: "b".into(), hash: String::new() });
+        from(&mut st, "c", 3, T, vote(&b, "b", 9, 2));
+        b.commit_applied(1, &["b", "c"]);
+        st.receive_block_from("c", b.blocks[1].clone());
+        assert_eq!(st.chain_approval_count(9), 0);
+    }
+
+    #[test]
+    fn corrected_clock_bounds_snapshot_and_tail_receipts() {
+        let b = Builder::new(&SEATS, 2);
+        let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+        st.presence.clock_override = Some(crate::now_secs() + 30 * 86_400);
+        for seq in [1, 2] {
+            from(&mut st, "b", seq, T, WorkspaceEvent::Declined { id: ProposalId(seq), by: "b".into(), hash: String::new() });
+            from(&mut st, "c", seq, T, WorkspaceEvent::Approved { id: ProposalId(seq), by: "c".into(), height: 1, sig: String::new() });
+            if seq == 1 {
+                st.snapshot_to_disk();
+            }
+        }
+        let back = reopen_chain_signer(st, &dir, &b, "a", false);
+        let marks = back.parked_stances();
+        assert_eq!(marks.len(), 4);
+        assert!(marks.iter().all(|m| m.since <= back.presence_now()));
+    }
+
+    #[test]
+    fn seeded_vote_orders_match_after_snapshot_and_log_restarts() {
+        use rand_chacha::rand_core::{RngCore as _, SeedableRng as _};
+        let view = |st: &crate::State| {
+            let cards = [9, 12, 15].map(|id| {
+                st.proposals.get(&id).map(|p| (p.state, p.withdrawn, p.decliners.clone(), p.stances.clone(), st.chain_approval_count(id)))
+            });
+            let waits: Vec<_> = st.waiting_votes().into_iter().map(|w| (w.vote, w.via)).collect();
+            (cards, waits)
+        };
+        for seed in 0..6 {
+            let mut rng = rand_chacha::ChaCha20Rng::from_seed([seed; 32]);
+            let mut b = Builder::new(&SEATS, 2);
+            let (mut st, _tmp, dir) = stored_chain_signer(&b, "a", &SEATS);
+            for id in [9, 12, 15] {
+                from(&mut st, "c", id, T, proposal(id));
+            }
+            let mut ops = [0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 7];
+            for i in (1..ops.len()).rev() {
+                ops.swap(i, usize::try_from(rng.next_u32()).expect("index") % (i + 1));
+            }
+            for (seq, op) in (20..).zip(ops.into_iter().chain([6])) {
+                let id = 9 + 3 * (rng.next_u64() % 3);
+                let height = st.chain.head.as_ref().expect("head").height + 2;
+                match op {
+                    0 | 1 => from(&mut st, "b", seq, T + seq, vote(&b, "b", id, height)),
+                    2 => from(&mut st, "b", seq, T + seq, WorkspaceEvent::Declined { id: ProposalId(id), by: "b".into(), hash: String::new() }),
+                    3 => from(&mut st, "c", seq, T + seq, WorkspaceEvent::Withdrawn { id: ProposalId(id), by: "c".into() }),
+                    4 => {
+                        b.commit_applied(1, &["b", "c"]);
+                        st.receive_block_from("c", b.blocks[1].clone());
+                    }
+                    5 => {
+                        for n in 100..165 {
+                            let body = WorkspaceEvent::Approved { id: ProposalId(n), by: "b".into(), height, sig: "00".repeat(64) };
+                            from(&mut st, "c", n, T, body);
+                        }
+                    }
+                    6 => {
+                        let live = view(&st);
+                        st = reopen_chain_signer(st, &dir, &b, "a", rng.next_u32() % 2 == 0);
+                        assert_eq!(view(&st), live, "seed {seed}, step {seq}");
+                    }
+                    _ => from(&mut st, "c", seq, T + seq, vote(&b, "b", id, height)),
+                }
+            }
+        }
+    }
+}

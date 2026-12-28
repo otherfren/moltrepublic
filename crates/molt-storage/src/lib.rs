@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! frame     := len:u32le | crc32c(ciphertext):u32le | nonce:24B | ciphertext
-//! plaintext := serde_json(EventEnvelope)
+//! plaintext := serde_json(EventEnvelope with optional local_vote)
 //! aad       := workspace_id(32B) | segment_no:u64le | seq:u64le
 //! ```
 //!
@@ -1429,6 +1429,36 @@ fn acquire_lock(ws_dir: &Path) -> Result<WorkspaceLock, StorageError> {
 // The opened workspace
 // ---------------------------------------------------------------------------
 
+/// Facts available only at receipt. Never part of an outbox envelope.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum LocalVote {
+    /// Local time when a stance started waiting for its card.
+    ParkedAt(u64),
+    /// A later signature stays outside the collected votes of older readers.
+    Waiting {
+        /// The uncounted signature of this approval.
+        sig: String,
+        /// Local time the wait began.
+        since: u64,
+        /// The peer height used for catch-up admission, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reported_head: Option<u64>,
+        /// The local seal predates this wait, so replay must not clear it again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        after_apply: bool,
+    },
+    /// A wiki card already conflicted when registered, before waiting votes drained.
+    WikiConflict,
+}
+
+#[derive(serde::Serialize)]
+struct LogEntry<'a> {
+    #[serde(flatten)]
+    env: &'a EventEnvelope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_vote: Option<&'a LocalVote>,
+}
+
 /// What replaying the log (plus the newest snapshot) yields on open. The
 /// append position is [`OpenedWorkspace::next_seq`] — the one source of
 /// truth for where the log continues.
@@ -1437,6 +1467,8 @@ pub struct LoadedState {
     pub snapshot: Option<WorkspaceSnapshot>,
     /// Envelopes with `seq > snapshot.at_seq`, in order.
     pub tail: Vec<EventEnvelope>,
+    /// Local metadata keyed by the corresponding tail sequence.
+    pub local_votes: BTreeMap<u64, LocalVote>,
     /// Frames written by a newer node that this build cannot apply. The
     /// frames themselves stay untouched on disk; only this count surfaces.
     /// Non-zero means the caller must not write to this workspace (a
@@ -1507,6 +1539,10 @@ impl OpenedWorkspace {
     /// segment is full). The write is buffered by the OS; call [`Self::sync`]
     /// (or let the writer task group-commit) to make it durable.
     pub fn append(&mut self, env: &EventEnvelope) -> Result<(), StorageError> {
+        self.append_local(env, None)
+    }
+
+    fn append_local(&mut self, env: &EventEnvelope, local_vote: Option<&LocalVote>) -> Result<(), StorageError> {
         if env.seq != self.next_seq {
             return Err(StorageError::Corrupt(format!(
                 "append out of order: got seq {}, expected {}",
@@ -1519,7 +1555,7 @@ impl OpenedWorkspace {
         if self.seg_len >= SEGMENT_ROTATE_BYTES {
             self.rotate()?;
         }
-        let plaintext = serde_json::to_vec(env)
+        let plaintext = serde_json::to_vec(&LogEntry { env, local_vote })
             .map_err(|e| StorageError::Corrupt(format!("encoding envelope: {e}")))?;
         if self.seam.refuse_seq.compare_exchange(env.seq, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
             return Err(std::io::Error::from(std::io::ErrorKind::Other).into());
@@ -3471,6 +3507,7 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
         LoadedState {
             snapshot,
             tail,
+            local_votes: replay.local_votes.into_iter().filter(|(seq, _)| *seq > floor).collect(),
             unknown_events: replay.unknown_events,
             compaction_floor,
         },
@@ -3675,6 +3712,7 @@ fn realign_shifted_log(
 
 /// What replaying the surviving log segments produced.
 struct LogReplay {
+    local_votes: BTreeMap<u64, LocalVote>,
     /// Every decodable envelope, in seq order.
     history: Vec<EventEnvelope>,
     /// Frames from a newer node: kept on disk, not applied.
@@ -3711,6 +3749,7 @@ fn replay_log(
         ));
     }
     let mut history = Vec::new();
+    let mut local_votes = BTreeMap::new();
     let mut unknown_events: u64 = 0;
     let mut expected_seq: u64 = match (seg_keys, segments.first()) {
         (Some(table), Some((no, _))) => table.first_seq(*no).unwrap_or(1),
@@ -3804,6 +3843,18 @@ fn replay_log(
                             env.seq, expected_seq
                         )));
                     }
+                    if matches!(env.body, WorkspaceEvent::Approved { .. } | WorkspaceEvent::Declined { .. }
+                        | WorkspaceEvent::Proposed { surface: molt_core::Surface::Memory, .. })
+                    {
+                        #[derive(serde::Deserialize)]
+                        struct Local {
+                            #[serde(default)]
+                            local_vote: Option<LocalVote>,
+                        }
+                        if let Ok(Local { local_vote: Some(vote) }) = serde_json::from_slice(&plaintext) {
+                            local_votes.insert(env.seq, vote);
+                        }
+                    }
                     history.push(env);
                 }
                 Err(_) => {
@@ -3823,6 +3874,7 @@ fn replay_log(
         last_seg = (*seg_no, seg_len);
     }
     Ok(LogReplay {
+        local_votes,
         history,
         unknown_events,
         log_starts_at,
@@ -4227,7 +4279,7 @@ struct WalletSeat {
 pub type AcceptedWindows = BTreeMap<molt_core::MemberId, molt_core::AcceptedWindow>;
 
 enum WriterMsg {
-    Append(EventEnvelope),
+    Append(EventEnvelope, Option<LocalVote>),
     /// One envelope and the MLS snapshot that merged it, written and synced
     /// as one step: no log read sees the envelope before the snapshot.
     /// `welcomes` also replaces the owed re-key Welcomes in the same step.
@@ -4540,7 +4592,12 @@ impl StorageHandle {
     /// (storage is lagging — the caller should surface that honestly); the
     /// envelope is still delivered, blocking until there is room.
     pub fn append(&self, env: EventEnvelope) -> bool {
-        match self.tx.try_send(WriterMsg::Append(env)) {
+        self.append_local(env, None)
+    }
+
+    /// Enqueue an envelope with local replay context in the same encrypted frame.
+    pub fn append_local(&self, env: EventEnvelope, local: Option<LocalVote>) -> bool {
+        match self.tx.try_send(WriterMsg::Append(env, local)) {
             Ok(()) => true,
             Err(mpsc::TrySendError::Full(msg)) => {
                 let _ = self.tx.send(msg);
@@ -5400,11 +5457,11 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         last_sync = Instant::now();
                         let _ = ack.send(ok);
                     }
-                    Ok(WriterMsg::Append(env)) => {
+                    Ok(WriterMsg::Append(env, local)) => {
                         if !ws.dirty {
                             last_sync = Instant::now();
                         }
-                        let written = log.push(&mut ws, &state_w, log_tail::Entry::Event(Box::new(env)));
+                        let written = log.push(&mut ws, &state_w, log_tail::Entry::Event(Box::new(env), local));
                         if written && last_sync.elapsed() >= GROUP_COMMIT {
                             log.settle(&mut ws, &state_w);
                             last_sync = Instant::now();
@@ -7776,7 +7833,7 @@ mod tests {
         for _ in 0..300 {
             let body = WorkspaceEvent::Chat(molt_core::ChatMessage::text(molt_core::MessageId([1; 16]), "a", text.clone(), 9));
             let env = EventEnvelope { body, ..at_seq(ws.next_seq) };
-            assert!(log.push(&mut ws, &state, log_tail::Entry::Event(Box::new(env))));
+            assert!(log.push(&mut ws, &state, log_tail::Entry::Event(Box::new(env), None)));
         }
         assert!(state.full.load(Ordering::SeqCst), "written, not synced");
         assert!(log.settle(&mut ws, &state));

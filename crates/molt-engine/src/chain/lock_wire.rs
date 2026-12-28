@@ -1821,6 +1821,7 @@ impl State {
         card.state = ProposalState::Rejected;
         card.withdrawn = true;
         card.pending_completion = true;
+        self.clear_waiting_votes(id);
         tracing::info!(id, "lock=pending_completion");
         self.proposals.insert(id, card);
     }

@@ -59,7 +59,7 @@ impl LogState {
 
 /// One step of the log.
 pub(crate) enum Entry {
-    Event(Box<EventEnvelope>),
+    Event(Box<EventEnvelope>, Option<crate::LocalVote>),
     /// An own commit and the state that merged it: the log never holds the
     /// commit without them, or it would leave before its epoch is on disk.
     Commit(Box<Commit>),
@@ -75,7 +75,7 @@ pub(crate) struct Commit {
 impl Entry {
     fn env(&self) -> &EventEnvelope {
         match self {
-            Entry::Event(env) => env,
+            Entry::Event(env, _) => env,
             Entry::Commit(c) => &c.env,
         }
     }
@@ -85,7 +85,7 @@ impl Entry {
             serde_json::to_vec(v).map_or(0, |v| v.len())
         }
         let state = match self {
-            Entry::Event(_) => 0,
+            Entry::Event(env, local_vote) => return json(&crate::LogEntry { env, local_vote: local_vote.as_ref() }),
             Entry::Commit(c) => c.mls.len() + json(&c.accepted) + json(&c.welcomes),
         };
         state.saturating_add(json(self.env()))
@@ -93,7 +93,7 @@ impl Entry {
 
     fn write(&self, ws: &mut OpenedWorkspace) -> Result<(), StorageError> {
         let c = match self {
-            Entry::Event(env) => return ws.append(env),
+            Entry::Event(env, local) => return ws.append_local(env, local.as_ref()),
             Entry::Commit(c) => c,
         };
         // the messages the windows claim first
@@ -498,7 +498,7 @@ impl LogTail {
     pub(crate) fn amend_welcomes(&mut self, welcomes: &[PendingRekeyWelcome]) -> bool {
         let last = self.waiting.iter_mut().chain(self.unsynced.iter_mut()).filter_map(|(e, _)| match e {
             Entry::Commit(c) => c.welcomes.as_mut(),
-            Entry::Event(_) => None,
+            Entry::Event(..) => None,
         });
         let mut any = false;
         for w in last {
