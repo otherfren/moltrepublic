@@ -117,6 +117,7 @@ impl State {
                 self.session.notice.clear();
             }
             self.restart_rekey_deliveries();
+            self.resume_after_chain_write();
             self.resign_standing_approvals();
         }
         self.push_outbox_reach();

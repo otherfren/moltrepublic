@@ -358,3 +358,30 @@ fn a_dark_build_neither_chooses_nor_follows() {
     a.receive_block_from("b", chain[4].clone());
     assert_eq!(head_hash(&a), head);
 }
+
+#[test]
+fn disk_wait_for_a_branch_choice_keeps_the_decision() {
+    super::branch::ARMED_HERE.with(|a| a.set(true));
+    for fail_branch in [false, true] {
+        let (x, _, mut a, _, c) = seats();
+        a.import_bundle(&bundle_of(&c)).expect("other branch");
+        let (id, digest) = chosen(&mut a, 1, &hash(&x, 2));
+        a.chain.unsaved = true;
+        a.chain.branch.fail_writes = fail_branch;
+        let reply = a.cmd_approve_branch(id, &digest, false).expect("vote taken");
+        assert!(a.chain.branch.file.cards[&id].sigs.is_empty());
+        let view = a.branch_status_view();
+        assert!(view.cards[0].approved_by_me && view.cards[0].signers.is_empty());
+        assert!(matches!(reply, Reply::Vote { held: Some(s), .. } if s.contains("disk")));
+        assert!(a.persist_chain_now());
+        if fail_branch {
+            assert!(a.chain.branch.file.cards[&id].sigs.is_empty());
+            a.chain.branch.fail_writes = false;
+            assert!(a.persist_branch());
+        }
+        assert!(a.chain.branch.file.cards[&id].sigs.contains_key("a"));
+        a.chain.unsaved = true;
+        assert!(a.branch_open_events().iter().any(|e| matches!(e, WorkspaceEvent::BranchChoiceApproved { .. })));
+        assert!(a.branch_bundle().cards[0].1.sigs.contains_key("a"));
+    }
+}

@@ -2036,6 +2036,8 @@ impl State {
         self.wallet_load_seat(&transport_state);
         self.wallet_on_open(wallet_records);
         self.wallet_scan_on_open(wallet_scan);
+        // The last chain write may have succeeded after the outbox closed.
+        self.resign_standing_approvals();
         Ok(transport_state)
     }
 

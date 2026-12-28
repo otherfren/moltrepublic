@@ -1808,7 +1808,8 @@ pub(crate) struct ChainProjection {
     /// When (presence clock) a run waiting for a claimed block last asked for
     /// it; 0 = never.
     pub(crate) wait_asked_at: u64,
-    /// The last chain write failed: `R` may name a block not on disk.
+    pub(crate) disk_wait: chain::DiskWait,
+    /// The current head has not yet been confirmed by the writer.
     pub(crate) unsaved: bool,
     /// Queued delivery beats can arrive together.
     pub(crate) last_save_retry: Option<tokio::time::Instant>,

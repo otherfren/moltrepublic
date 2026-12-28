@@ -207,6 +207,8 @@ pub(crate) struct LockRuntime {
     /// intent not yet cast): retried on the tick, not only on the
     /// leader's next resend - the leader's own acceptance has no resend.
     retry_accept: Option<RetryAccept>,
+    retry_prepare: Option<(Slot, Ballot)>,
+    disk_wait: bool,
     /// A forced value withheld for want of evidence. The status first
     /// names the seats whose acceptance would complete it; after one
     /// retry interval it asks for an approve (item 3's exit).
@@ -221,7 +223,7 @@ pub(crate) struct LockRuntime {
     /// Other seats seen asking (amnesiac themselves: they answer nothing).
     amnesiac_others: BTreeSet<String>,
     /// Ids approved through that exit.
-    approved_forced: BTreeSet<u64>,
+    pub(super) approved_forced: BTreeSet<u64>,
     /// Seats seen with lock state at a height (a promise, an acceptance,
     /// a leader's frame): never counted free there - a seat that later
     /// signs freely at that height was downgraded, not free (S2).
@@ -1217,6 +1219,16 @@ impl State {
         }
     }
 
+    pub(super) fn lock_resume_after_save(&mut self) {
+        if self.chain.unsaved || !std::mem::take(&mut self.chain.lock.disk_wait) {
+            return;
+        }
+        if let Some((slot, ballot)) = self.chain.lock.retry_prepare.take() {
+            self.lock_on_prepare(&ballot.leader, slot.height, slot.base, ballot.round);
+        }
+        self.lock_tick();
+    }
+
     /// Phase 2a once the promises are in: the forced value, else the B6
     /// choice. The leader is its own first acceptor.
     fn lock_try_propose(&mut self) {
@@ -1269,6 +1281,10 @@ impl State {
             },
         };
         let now = self.lock_now();
+        if self.chain.unsaved && forced.is_some() {
+            self.chain.lock.disk_wait = true;
+            return;
+        }
         // item 3: the acceptances behind a forced value ride it - the
         // promises', the frames seen, and the leader's own where it
         // accepts the value itself (it signs only what it accepts)
@@ -1461,6 +1477,10 @@ impl State {
         } else {
             self.lock_withheld(id, &change, slot.height)
         };
+        let withheld = withheld.or_else(|| self.chain.unsaved.then(|| {
+            self.chain.lock.disk_wait = true;
+            super::DISK_WAIT.to_owned()
+        }));
         if let Some(why) = withheld {
             let key = (slot.height, id, why.clone());
             if self.chain.lock.withheld_logged.as_ref() != Some(&key) {
@@ -1487,8 +1507,7 @@ impl State {
         let Some((reply, changed)) = step else { return };
         match reply {
             Reply::Accepted { .. } => {
-                let Some(sk) = self.identity_sk.as_ref() else { return };
-                let sig = molt_storage::identity_sign(sk, &self.signing_bytes_at(slot.height, &change));
+                let Some(sig) = self.chain_signature(&self.signing_bytes_at(slot.height, &change)) else { return };
                 if changed {
                     tracing::info!(height = slot.height, ballot = %fmt_ballot(ballot), id, "lock=accepted");
                 }
@@ -1633,6 +1652,11 @@ impl State {
                 if changed {
                     tracing::info!(height, ballot = %fmt_ballot(&ballot), "lock=promised");
                 }
+                if accepted.is_some() && self.chain.unsaved {
+                    self.chain.lock.retry_prepare = Some((slot, ballot));
+                    self.chain.lock.disk_wait = true;
+                    return;
+                }
                 let accepted = accepted.map(|(b, v)| {
                     // the whole change (C-MED-5): a leader forced to it can
                     // carry it to seats that never saw the card
@@ -1640,10 +1664,7 @@ impl State {
                     // item 3: the holder's own signature, evidence for a
                     // leader forced to the value
                     let full = change.clone().or_else(|| self.proposal_change(id));
-                    let sig = match (full, self.identity_sk.as_ref()) {
-                        (Some(c), Some(sk)) => molt_storage::identity_sign(sk, &self.signing_bytes_at(height, &c)),
-                        _ => String::new(),
-                    };
+                    let sig = full.and_then(|c| self.chain_signature(&self.signing_bytes_at(height, &c))).unwrap_or_default();
                     molt_core::chain::LockAcceptedValue {
                         round: b.round,
                         leader: b.leader,
@@ -1903,8 +1924,7 @@ impl State {
             let vouched = self.lock_forced_vouched(slot.height, &ballot.leader, id, &change, &out)
                 && self.lock_forced_invalid(id, &change, slot.height).is_none();
             if (holds || vouched) && self.ext_note_signed(slot.height, &change) {
-                if let Some(sk) = self.identity_sk.as_ref() {
-                    let sig = molt_storage::identity_sign(sk, &self.signing_bytes_at(slot.height, &change));
+                if let Some(sig) = self.chain_signature(&self.signing_bytes_at(slot.height, &change)) {
                     out.insert(0, LockEvidence { member: me, sig });
                 }
             }
@@ -2388,6 +2408,7 @@ impl State {
         let (proposed, value) = (run.leader.proposed().cloned(), run.value.clone());
         // an acceptance heard since the first send may vouch now
         let evidence = match (&proposed, &value) {
+            _ if forced && self.chain.unsaved => run.sent_evidence.clone(),
             (Some(v), Some((id, change))) if forced => self.lock_forced_evidence(&slot, &ballot, v, *id, change.as_ref()),
             _ => Vec::new(),
         };

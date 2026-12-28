@@ -269,6 +269,19 @@ Close tries once more before compaction, even just after a beat. Both
 paths retry the chain before saving the reached F (§7.5). If the chain
 still fails, F still waits. See `delivery_guarantee.md` §31 for the notice.
 
+### 6.3 Sign only after saving the chain (v0.2.5)
+
+The engine makes block signatures and final claims (`held_final`) only
+after the writer confirms the current chain. The existing batch write
+suffices. Plain heads, earlier signatures and incoming blocks continue
+as usual. A failed local seal gets no automatic broadcast on retry.
+
+“Waiting for disk” records a decision in memory. The next retry saves
+one snapshot for the burst. After success, recheck open votes and cuts
+at the current head, keeping strict order and branch write requirements.
+A temporary seat stop defers this work. On close the snapshot carries
+standing decisions into the next open, where the seat signs them.
+
 ## 7. Ordering — single branch, re-base = new sequence number + re-sign
 
 There is exactly one branch. A patch that gathers its *m* approvals is
@@ -321,14 +334,15 @@ state; a signature is only its expression at one head+1.
   per standing card per heal.
 - `approve` on a card this seat already approved re-sends its signature
   and answers the same vote; it never counts twice.
-- A stance is on disk before its reply (v0.1.6): an operator command
+- A confirmed stance is on disk before its reply (v0.1.6). An operator command
   (not a `net_*` channel or tick) that recorded an own `Proposed`,
   `Approved`, `Declined`, `Withdrawn`, membership or branch-choice frame,
   or held a decision in the snapshot, answers only once the log is
   flushed and fsynced (`sync_votes`). The wait runs off the actor, which
-  moves on; a failed flush answers `storage: vote not confirmed on disk`
-  (the writer cannot tell an unwritten frame from a failed sync). A hard
-  kill right after the reply loses no vote. Re-signs on a head move ride
+  moves on. A failed flush answers `storage: vote not confirmed on disk`
+  except for the explicit “waiting for disk” reply (§6.3). That reply
+  acknowledges a decision in memory. It can still be lost on restart
+  if its own write failed. Re-signs on a head move ride
   the 50 ms group commit. Chat is not synced per message (ephemeral; a
   kill can lose the last group commit and the writer queue).
 - `approvals` in the vote reply counts the verified signatures held here
@@ -338,7 +352,8 @@ state; a signature is only its expression at one head+1.
   reply carries `held_for_secs` (MCP `state: "sealing"`).
 - A seat's `open` row on a still-proposed card carries `held` (v0.1.8)
   while this node holds that seat's inbound frames (a `status.inbound_held`
-  row with `held > 0` or `from_start`): its signature may be among them.
+  row with `held > 0` or `from_start`). The local row also shows `held`
+  during the disk wait (§6.3).
 - An automatic re-sign passes every `sign_blocker` gate and the vault and
   wallet checks of the signing path; it skips `approve`'s operator gates.
   The lagging-vote refusal is feedback for a human (a re-sign at a stale

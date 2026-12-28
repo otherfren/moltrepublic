@@ -5476,3 +5476,25 @@ fn a_queued_delivery_does_not_change_the_workspace() {
     drop(queued);
     let _ = rt.block_on(sent);
 }
+
+#[tokio::test]
+async fn disk_wait_preserves_loopback_rekey_before_commit() {
+    let (mut b, pending, card) = nostr_coordinator_with_dora_pending(&Builder::seat_keys(7).1);
+    let (mut st, _tmp, dir) = crate::tests::stored_chain_signer(&b, "petra", &["petra", "walter", "dora"]);
+    st.recovery.pending = pending.recovery.pending;
+    let mut group = molt_net::MlsMember::new(b.key("petra"), "petra").expect("seat");
+    group.create_group().expect("group");
+    let peer = molt_net::MlsMember::new(b.key("dora"), "dora").expect("peer");
+    group.add_members(&[peer.key_package().expect("kp")]).expect("add");
+    let link = serde_json::from_value(serde_json::json!({"member":"dora","snd_server":"","snd_queue":"01",
+        "rcv_queue":"02","snd_wrap":"00".repeat(32),"rcv_wrap":"01".repeat(32)})).expect("link");
+    st.net = st.build_real_net_shared(molt_net::LoopbackHub::calm().transport(), &[link], std::sync::Arc::new(std::sync::Mutex::new(group)));
+    st.adopt_committed_block(b.commit(card, &["petra", "walter"]), 700);
+    st.teardown_net();
+    st.close_active_storage();
+    let (ws, _) = molt_storage::open_workspace(&dir).expect("workspace");
+    let log = ws.read_log_from(1).expect("log");
+    let rekey = log.iter().position(|e| matches!(e.body, WorkspaceEvent::MlsCommit { .. })).expect("rekey");
+    let seal = log.iter().position(|e| matches!(e.body, WorkspaceEvent::Committed(_))).expect("seal");
+    assert!(rekey < seal, "{rekey} before {seal}");
+}

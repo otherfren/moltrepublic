@@ -41,6 +41,8 @@ mod diplomacy;
 pub(crate) use diplomacy::{DiplomacyLive, RemovedKey};
 mod final_claims;
 pub(crate) mod finality;
+mod disk_wait;
+pub(crate) use disk_wait::{DiskWait, DISK_WAIT};
 mod governance;
 mod hold;
 pub(crate) use final_claims::FinalClaim;

@@ -104,8 +104,12 @@ impl State {
     }
 
     /// The claim this seat's own requests carry while the hold is on.
-    pub(super) fn held_final(&self) -> Option<HeightHash> {
+    pub(super) fn held_final(&mut self) -> Option<HeightHash> {
         if !self.hold_on() {
+            return None;
+        }
+        if self.chain.unsaved {
+            self.chain.disk_wait.claim = true;
             return None;
         }
         let height = self.final_height();

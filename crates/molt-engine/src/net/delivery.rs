@@ -2163,7 +2163,9 @@ impl State {
     pub(crate) fn note_log_state(&mut self) {
         let Some(active) = &self.active else { return };
         let behind = self.chain.unsaved || self.chain.branch.unsaved || active.handle.failed();
-        if std::mem::replace(&mut self.delivery.storage_behind, behind) == behind {
+        if std::mem::replace(&mut self.delivery.storage_behind, behind) == behind
+            && (!behind || self.session.notice == "storage-failed")
+        {
             return;
         }
         if behind {

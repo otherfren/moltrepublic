@@ -2651,3 +2651,40 @@ fn the_lock_notes_the_end_of_a_request_before_it_signs() {
         assert_eq!(noted.filter(|_| disk), disk.then_some(slot.height), "accepts {accepts}, disk {disk}");
     }
 }
+
+#[test]
+fn disk_wait_keeps_the_lock_acceptance_in_order() {
+    let b = Builder::new(&SEATS, 2);
+    let mut st = seat("mara", &b);
+    let id = note(&mut st, "one");
+    let change = st.proposal_change(id).expect("change");
+    let v = st.lock_value(1, &change).expect("value");
+    let slot = st.lock_slot().expect("slot");
+    st.chain.unsaved = true;
+    st.lock_on_accept("dora", 1, slot.base.clone(), 5, v.digest.clone(), 2, id, None, false, Vec::new());
+    assert!(!sent_kinds(&st).contains(&"accepted"));
+    assert!(st.persist_chain_now());
+    st.lock_tick();
+    assert!(st.chain.lock.acceptor.holds(&slot, &v));
+    assert_eq!(sent_kinds(&st).iter().filter(|k| **k == "accepted").count(), 1);
+    st.chain.unsaved = true;
+    st.lock_on_prepare("dora", 1, slot.base, 6);
+    let promises = |s: &crate::State| s.chain.lock.outbox.iter().filter(|e| matches!(&e.body,
+        WorkspaceEvent::LockPromise { accepted: Some(a), .. } if !a.sig.is_empty())).count();
+    assert_eq!(promises(&st), 0);
+    assert!(st.persist_chain_now());
+    st.lock_tick();
+    assert_eq!(promises(&st), 1);
+}
+
+#[test]
+fn disk_wait_forced_approval_shows_on_the_withdrawn_card() {
+    let (mut st, id) = forced_at_walter(|b, c| vec![evidence_of(b, "dora", c)]);
+    st.presence.clock_override = Some(st.lock_now() + st.lock_retransmit());
+    st.seat_active.store(0, std::sync::atomic::Ordering::SeqCst);
+    st.chain.unsaved = true;
+    st.cmd_approve(ProposalId(id), None).expect("approve");
+    let card = st.view(id, &st.proposals[&id]);
+    assert!(card.approved_by_me && card.hold.is_some_and(|s| s.contains("disk")));
+    assert!(!sent_kinds(&st).contains(&"accepted"));
+}

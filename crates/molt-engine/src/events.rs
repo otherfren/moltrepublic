@@ -198,12 +198,8 @@ impl State {
         durable
     }
 
-    /// An own vote recorded by the operator command just handled reaches
-    /// the disk before its reply: a hard kill must not lose a vote the
-    /// operator was told was cast (`persistent_chain.md` §7.1). The wait
-    /// runs off the actor, which takes the reply slot and moves on; `None`
-    /// then. A failed flush cannot tell an unwritten frame from a failed
-    /// sync, so its error claims neither.
+    /// Sync before confirming an operator vote. An explicit disk wait
+    /// leaves the decision unconfirmed (`persistent_chain.md` §7.1).
     pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Option<Result<Reply, MoltError>> {
         if !std::mem::take(&mut self.vote_unsynced) {
             return Some(res);
@@ -213,7 +209,13 @@ impl State {
         };
         let reply = self.deferred_reply.take();
         tokio::task::spawn_blocking(move || {
-            let res = if handle.flush_blocking() {
+            // The explicit wait reports a decision still in memory.
+            let waiting = match &res {
+                Ok(Reply::Vote { held: Some(s), .. }) => s == crate::chain::DISK_WAIT,
+                Ok(Reply::Proposed { warnings, .. }) => warnings.iter().any(|w| w == crate::chain::DISK_WAIT),
+                _ => false,
+            };
+            let res = if handle.flush_blocking() || waiting {
                 res
             } else {
                 tracing::error!("votes=unsynced");
@@ -1274,6 +1276,7 @@ impl State {
         self.chain.heal_loops.clear();
         self.chain.final_refused = Default::default();
         self.chain.final_claims.clear();
+        self.chain.disk_wait = Default::default();
         self.chain.unsaved = false;
         self.chain.branch = Default::default();
         self.chain.last_save_retry = None;
