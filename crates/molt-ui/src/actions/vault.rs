@@ -144,6 +144,7 @@ pub(crate) fn reread(ui: &AppWindow, secret_id: &str) -> Option<Asked> {
 /// A seal that left for the engine.
 #[derive(Debug)]
 pub(crate) struct SealOut {
+    opening: crate::node::Opening,
     asked: Asked,
     sent: Sent<SealDraft>,
 }
@@ -191,21 +192,23 @@ fn show_busy(ui: &AppWindow) {
 pub(crate) fn seal_issued(ui: &AppWindow) -> Option<SealOut> {
     let sent = SEALS.with_borrow_mut(|d| d.send(seal_draft(ui)))?;
     show_busy(ui);
-    Some(SealOut { asked: asked(ui), sent })
+    let asked = asked(ui);
+    let opening = crate::node::Opening { workspace: asked.workspace.clone(), ..crate::node::Opening::of(ui) };
+    Some(SealOut { opening, asked, sent })
 }
 
 pub(crate) fn seal_result(ui: &AppWindow, ctx: &Ctx, out: &SealOut, res: Result<Reply, MoltError>) {
     let ws = &out.asked.workspace;
-    if ui.global::<crate::WikiState>().get_ws_id() != ws.as_str() {
+    if out.opening.finish_draft(ui, || {
         if res.is_ok() {
             let mut state = ctx.chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if matches!(state.drafts.get(ws), Some(super::workspace::Draft::Seal(s)) if s == &out.sent) {
                 state.drafts.remove(ws);
             }
         }
-        return;
+    }) {
+        seal_settled(ui, out, res);
     }
-    seal_settled(ui, out, res);
 }
 
 /// The engine answered the seal: an accept closes the dialog that sent it,

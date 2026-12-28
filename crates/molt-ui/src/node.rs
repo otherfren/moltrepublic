@@ -117,13 +117,20 @@ pub(crate) fn of_node(cmd: &Command) -> bool {
 }
 
 /// The same id can be open again by the time the event loop gets the answer.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Opening {
     pub(crate) workspace: String,
     pub(crate) number: u64,
 }
 
 impl Opening {
+    /// Always settle the identified draft. Only its original opening may show the reply.
+    #[must_use]
+    pub(crate) fn finish_draft(&self, ui: &AppWindow, settle: impl FnOnce()) -> bool {
+        settle();
+        *self == Self::of(ui)
+    }
+
     pub(crate) fn of(ui: &AppWindow) -> Self {
         let g = ui.global::<WikiState>();
         Self { workspace: g.get_ws_id().into(), number: g.get_ws_opening().parse().unwrap_or_default() }

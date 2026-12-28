@@ -430,3 +430,63 @@ fn the_dialogs_drop_the_captions_their_placeholders_carry() {
         "two look-alike fields keep their captions"
     );
 }
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn review_changed_charter_needs_a_fresh_look_before_confirmation() {
+    let (ui, _shown) = dialog_window();
+    ui.set_org_charter_modal_open(true);
+    ui.set_org_charter_draft("mine".into());
+    let saved = crate::actions::workspace::Draft::capture(&ui).expect("charter");
+    ui.invoke_leave_republic();
+    ui.set_active_agenda("current".into());
+    saved.restore(&ui);
+    frame();
+    ctrl_return(&ui);
+    assert!(ui.get_org_charter_modal_open());
+    assert_eq!(ui.get_org_charter_draft(), "mine");
+    let review = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Reviewed")
+        .next().expect("review the current text");
+    targets_settled();
+    click(&ui, &review);
+    frame();
+    let propose = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &ui.global::<Strings>().get_oc_propose())
+        .last().expect("propose");
+    click(&ui, &propose);
+    assert!(!ui.get_org_charter_modal_open());
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn review_changed_name_cannot_be_confirmed_on_return() {
+    let (ui, _shown) = dialog_window();
+    ui.set_org_name_modal_open(true);
+    ui.set_org_name_draft("mine".into());
+    let saved = crate::actions::workspace::Draft::capture(&ui).expect("name");
+    ui.invoke_leave_republic();
+    ui.set_active_workspace("current".into());
+    saved.restore(&ui);
+    frame();
+    press(&ui, slint::platform::Key::Return);
+    assert!(ui.get_org_name_modal_open());
+    assert_eq!(ui.get_org_name_draft(), "mine");
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn review_changed_description_cannot_be_confirmed_on_return() {
+    let (ui, _shown) = dialog_window();
+    ui.set_mp_member("seat".into());
+    ui.set_mp_desc_open(true);
+    ui.set_mp_desc_draft("mine".into());
+    let saved = crate::actions::workspace::Draft::capture(&ui).expect("description");
+    ui.invoke_leave_republic();
+    ui.set_org_members(ModelRc::new(VecModel::from(vec![crate::MemberRow {
+        name: "seat".into(), desc: "current".into(), ..Default::default()
+    }])));
+    saved.restore(&ui);
+    frame();
+    ctrl_return(&ui);
+    assert!(ui.get_mp_desc_open());
+    assert_eq!(ui.get_mp_desc_draft(), "mine");
+}

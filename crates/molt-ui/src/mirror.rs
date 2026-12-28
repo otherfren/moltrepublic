@@ -571,6 +571,15 @@ fn enter_panes(ui: &AppWindow, workspace: &str) {
     crate::actions::ext_files::enter_workspace(ui, workspace);
 }
 
+/// The cards still own any editor opened while a new session was arriving.
+fn park_editor(ui: &AppWindow, chat_ui: &Mutex<ChatUiState>) -> bool {
+    let Some(draft) = crate::actions::workspace::Draft::capture(ui) else { return false };
+    let owner = crate::node::shown(ui);
+    let mut state = chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.drafts.insert(owner, draft);
+    true
+}
+
 /// Render one session snapshot into the window: screen, language (and strings),
 /// the transient notice, the last-wizard outcome, and the settings draft. The
 /// draft fields are only overwritten when the session's settings actually
@@ -633,10 +642,7 @@ pub(crate) fn apply_session(
         let ws: slint::SharedString = sv.active_workspace.as_str().into();
         if previous.workspace != sv.active_workspace || previous.number != sv.workspace_opening {
             if !previous.workspace.is_empty() {
-                if let Some(draft) = crate::actions::workspace::Draft::capture(ui) {
-                    let mut state = chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.drafts.insert(previous.workspace.clone(), draft);
-                }
+                park_editor(ui, chat_ui);
                 ui.invoke_clear_toast();
                 if ui.invoke_leave_republic() {
                     ui.invoke_show_toast(ui.global::<Strings>().get_toast_republic_changed());
@@ -1441,6 +1447,10 @@ pub(crate) async fn push_surfaces(
 /// Apply a bundle that LANDED and raise its discussion toast: only here do
 /// its posts count as weighed.
 pub(crate) fn land_surfaces(ui: &AppWindow, chat_ui: &Arc<Mutex<ChatUiState>>, b: &SurfacesBundle) {
+    if crate::node::shown(ui) != b.workspace && park_editor(ui, chat_ui) {
+        ui.invoke_leave_republic();
+        crate::actions::vault::reset_vault_session(ui);
+    }
     apply_surfaces(ui, b);
     if ui.global::<WikiState>().get_ws_id() == b.workspace.as_str() {
         let draft = chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drafts.remove(&b.workspace);
@@ -1985,6 +1995,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     apply_relay_caps(ui, &b.org_stats.relay_caps);
     // the R6 pencil's draft prefill: the same pool, space-joined
     ui.set_org_relays_joined(b.org_stats.relays.join(" ").into());
+    crate::actions::workspace::refresh_editor(ui);
     // mirroring §3.6: the switch, the quota in GB, the usage line, the folder
     ui.set_org_mirror_on(b.org_stats.mirror_on);
     let quota = crate::labels::gb_label(b.org_stats.mirror_quota);

@@ -69,11 +69,17 @@ fn enter(ui: &AppWindow, workspace: &str) -> bool {
     with(|st| {
         if !st.workspace.is_empty() {
             let kind = g.get_compose();
-            let answer = (matches!(kind, 1 | 2) && !st.about.is_empty()).then(|| AnswerDraft {
+            let writing = kind == 3 || (matches!(kind, 1 | 2) && !st.about.is_empty());
+            let answer = writing.then(|| AnswerDraft {
                 kind,
+                fixed: g.get_compose_key_fixed(),
                 pending,
                 request: st.about.clone(),
-                key: st.about_key.clone(),
+                key: if kind == 3 {
+                    st.send_key(g.get_compose_key()).cloned().unwrap_or_default()
+                } else {
+                    st.about_key.clone()
+                },
                 text: g.get_compose_text().to_string(),
                 json: g.get_compose_json().to_string(),
             });
@@ -88,7 +94,14 @@ fn enter(ui: &AppWindow, workspace: &str) -> bool {
     if let Some((p, answer)) = with(|st| st.places.remove(&st.workspace)) {
         put(ui, p);
         if let Some(draft) = answer {
+            if draft.kind == 3 {
+                with(|st| st.send_ids = vec![draft.key.clone()]);
+            }
             open_writer(ui, draft.kind, draft.request, draft.key);
+            if draft.fixed {
+                g.set_compose_title(ui.global::<Strings>().get_cs_follow_up());
+                g.set_compose_key_fixed(true);
+            }
             g.set_compose_text(draft.text.into());
             g.set_compose_json(draft.json.into());
         }
@@ -302,15 +315,24 @@ pub(crate) fn render(ui: &AppWindow) {
         let revoked = st.keys.as_ref().map_or(0, |k| k.revoked.len());
         g.set_revoked(if revoked == 0 { "".into() } else { l.cs_revoked_n.replacen("{}", &revoked.to_string(), 1).into() });
         g.set_dao_limits(st.keys.as_ref().map(|k| dao_limits(&l, k)).unwrap_or_default().into());
-        // the open dialog keeps the choice it was opened with
-        if g.get_compose() == 0 {
+        // A missing choice stays visible and disabled until its own key returns.
+        if matches!(g.get_compose(), 0 | 3) {
+            let selected = st.send_key(g.get_compose_key()).cloned().filter(|_| g.get_compose() == 3);
             let known: Vec<_> = st.keys.iter().flat_map(|k| &k.keys).filter(|k| !k.stopped).collect();
             st.send_ids = known.iter().map(|k| k.key.clone()).collect();
-            let names: Vec<String> = known.iter().map(|k| format!("{} · {}", k.key.get(..4).unwrap_or(&k.key), key_name(k))).collect();
+            let mut names: Vec<_> = known.iter().map(|k| format!("{} · {}", k.key.get(..4).unwrap_or(&k.key), key_name(k))).collect();
+            let index = selected.map(|key| st.send_ids.iter().position(|k| *k == key).unwrap_or_else(|| {
+                names.push(short(&key));
+                st.send_ids.push(key);
+                st.send_ids.len() - 1
+            }));
             sync_strings(&g.get_send_keys(), &names, |m| g.set_send_keys(m));
+            if let Some(i) = index {
+                g.set_compose_key(i32::try_from(i).unwrap_or(-1));
+            }
         }
-        let live = |id: &String| st.keys.as_ref().map_or(true, |k| k.keys.iter().any(|k| k.key == *id && !k.stopped));
-        g.set_send_gone(ModelRc::new(slint::VecModel::from(st.send_ids.iter().map(|id| !live(id)).collect::<Vec<_>>())));
+        let gone: Vec<_> = st.send_ids.iter().map(|id| !st.live_key(id)).collect();
+        g.set_send_gone(ModelRc::new(slint::VecModel::from(gone)));
     });
     if rest {
         rest_votes(ui);
@@ -811,7 +833,7 @@ fn open_writer(ui: &AppWindow, kind: i32, id: String, key: String) {
         4 => s.get_cs_discard(),
         _ => s.get_cs_new_message(),
     });
-    g.set_compose_about(if kind == 3 { "".into() } else { short(&id).into() });
+    g.set_compose_about(if id.is_empty() { "".into() } else { short(&id).into() });
     g.set_compose_key(0);
     g.set_compose(kind);
     opened(&g);
@@ -843,7 +865,8 @@ fn opened(g: &Consulate<'_>) {
 /// Everything the open dialog would send.
 fn draft(ui: &AppWindow) -> Vec<String> {
     let g = &ui.global::<Consulate>();
-    let mut out = vec![g.get_compose().to_string(), g.get_compose_key().to_string(), g.get_form().to_string()];
+    let key = with(|st| st.send_key(g.get_compose_key()).cloned().unwrap_or_default());
+    let mut out = vec![g.get_compose().to_string(), key, g.get_form().to_string()];
     let fields = [
         g.get_compose_text(), g.get_compose_json(), g.get_form_key(), g.get_form_desc(), g.get_form_open(), g.get_form_bytes(),
         g.get_form_min(), g.get_form_hour(), g.get_form_polls(), g.get_form_hours(), g.get_release_ask(),
@@ -901,7 +924,7 @@ pub(crate) fn compose_command(ui: &AppWindow) -> Option<Command> {
                 Some(Command::ConsulateAnswer { request, role, text, json, files })
             }
             3 if written => {
-                let key = st.send_ids.get(usize::try_from(g.get_compose_key()).ok()?)?.clone();
+                let key = st.send_key(g.get_compose_key()).filter(|id| st.live_key(id))?.clone();
                 Some(Command::ConsulateSend { key, about: (!request.is_empty()).then_some(request), text, json, files })
             }
             4 if !request.is_empty() => Some(Command::ConsulateDiscard { request }),

@@ -76,6 +76,19 @@ pub(crate) fn give_back(ui: &AppWindow, chat_ui: &Mutex<ChatUiState>, at: Place,
     }
 }
 
+pub(crate) fn refused(
+    ui: &AppWindow,
+    opening: &crate::node::Opening,
+    chat_ui: &Mutex<ChatUiState>,
+    at: Place,
+    typed: Typed,
+    e: &molt_core::MoltError,
+) {
+    if opening.finish_draft(ui, || give_back(ui, chat_ui, at, typed)) {
+        ui.invoke_show_toast_error(error_toast(ui, e));
+    }
+}
+
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
@@ -94,13 +107,13 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 .unwrap_or_default();
             let Some(ui) = cx.weak.upgrade() else { return };
             let (typed, at) = (typed(&ui), place(&ui));
-            let (w, weak, chat_ui) = (cx.here(), cx.reply_target(), cx.chat_ui.clone());
+            let opening = crate::node::Opening { workspace: at.0.clone(), ..crate::node::Opening::of(&ui) };
+            let (w, weak, chat_ui) = (cx.here(), cx.weak.clone(), cx.chat_ui.clone());
             cx.rt.spawn(async move {
                 if let Err(e) = w.execute(Command::Chat { body, quote, channel }).await {
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.unless_reopened() {
-                            give_back(&ui, &chat_ui, at, typed);
-                            ui.invoke_show_toast_error(error_toast(&ui, &e));
+                        if let Some(ui) = weak.upgrade() {
+                            refused(&ui, &opening, &chat_ui, at, typed, &e);
                         }
                     });
                 }

@@ -1589,6 +1589,47 @@ let word = g.get_item().state;
         settle();
     }
 
+    #[test]
+    fn review_a_switch_releases_a_diplomacy_action_without_a_dialog() {
+        let (ui, _shown) = screen_with("talks", 0, twins());
+        pane::with(|st| st.dialogs.send(Vec::<String>::new()).expect("action"));
+        pane::enter_workspace(&ui, "other");
+        pane::enter_workspace(&ui, "w");
+        assert!(!pane::with(|st| st.dialogs.busy()));
+        assert!(!ui.global::<Diplomacy>().get_busy());
+    }
+
+    #[test]
+    fn review_a_late_success_retires_only_the_diplomacy_draft_it_sent() {
+        for replaced in [false, true] {
+            let (ui, _shown) = screen_with("talks", 0, twins());
+            session(&ui, "w");
+            press(&ui, true, A);
+            press(&ui, false, WRITE);
+            type_text(&ui, "same");
+            let out = pane::confirm(&ui).expect("ready");
+            session(&ui, "other");
+            session(&ui, "w");
+            ui.global::<WikiState>().set_ws_opening("2".into());
+            pane::apply(&ui, &bundle(0, "w", twins()));
+            settle();
+            let g = ui.global::<Diplomacy>();
+            if replaced {
+                press(&ui, false, WRITE);
+                g.set_form_text("".into());
+                escape(&ui);
+                press(&ui, false, WRITE);
+                type_text(&ui, "same");
+                escape(&ui);
+            }
+            ui.invoke_clear_toast();
+            pane::answered(&ui, &out, Some(Ok(Reply::Ack)));
+            assert!(ui.get_toast_text().is_empty());
+            press(&ui, false, WRITE);
+            assert_eq!(g.get_form_text(), if replaced { "same" } else { "" });
+        }
+    }
+
     /// The session changes first, the surfaces are read after it.
     #[test]
     fn between_session_and_surfaces_nothing_of_the_old_republic_shows() {

@@ -278,10 +278,10 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
 /// Only one editor can be open. Its contents stay in this window until
 /// the matching cards return, so confirmation still targets those cards.
 pub(crate) enum Draft {
-    Name(String),
-    Charter(String),
+    Name { was: String, text: String },
+    Charter { was: String, text: String },
     Description { member: String, was: String, text: String },
-    Relays { rows: Vec<String>, adding: String, error: String },
+    Relays { was: String, review: bool, rows: Vec<String>, adding: String, error: String },
     Seal(crate::dialog::Sent<super::vault::SealDraft>),
 }
 
@@ -290,9 +290,15 @@ impl Draft {
         if ui.get_vt_seal_open() {
             Some(Self::Seal(super::vault::snapshot(ui)))
         } else if ui.get_org_name_modal_open() {
-            Some(Self::Name(ui.get_org_name_draft().to_string()))
+            Some(Self::Name {
+                was: ui.get_org_name_was().to_string(),
+                text: ui.get_org_name_draft().to_string(),
+            })
         } else if ui.get_org_charter_modal_open() {
-            Some(Self::Charter(ui.get_org_charter_draft().to_string()))
+            Some(Self::Charter {
+                was: ui.get_org_charter_was().to_string(),
+                text: ui.get_org_charter_draft().to_string(),
+            })
         } else if ui.get_mp_desc_open() {
             Some(Self::Description {
                 member: ui.get_mp_member().to_string(),
@@ -301,6 +307,8 @@ impl Draft {
             })
         } else if ui.get_org_relays_modal_open() {
             Some(Self::Relays {
+                was: ui.get_org_relays_was().to_string(),
+                review: ui.get_org_relays_review(),
                 rows: ui.get_org_relays_draft_rows().iter().map(|s| s.to_string()).collect(),
                 adding: ui.get_org_relay_add_draft().to_string(),
                 error: ui.get_org_relay_add_error().to_string(),
@@ -312,11 +320,13 @@ impl Draft {
 
     pub(crate) fn restore(self, ui: &AppWindow) {
         match self {
-            Self::Name(name) => {
-                ui.set_org_name_draft(name.into());
+            Self::Name { was, text } => {
+                ui.set_org_name_was(was.into());
+                ui.set_org_name_draft(text.into());
                 ui.set_org_name_modal_open(true);
             }
-            Self::Charter(text) => {
+            Self::Charter { was, text } => {
+                ui.set_org_charter_was(was.into());
                 ui.set_org_charter_draft(text.into());
                 ui.set_org_charter_modal_open(true);
             }
@@ -326,7 +336,9 @@ impl Draft {
                 ui.set_mp_desc_draft(text.into());
                 ui.set_mp_desc_open(true);
             }
-            Self::Relays { rows, adding, error } => {
+            Self::Relays { was, review, rows, adding, error } => {
+                ui.set_org_relays_was(was.into());
+                ui.set_org_relays_review(review);
                 super::relays::set_relay_draft_rows(ui, &rows);
                 ui.set_org_relay_add_draft(adding.into());
                 ui.set_org_relay_add_error(error.into());
@@ -334,5 +346,18 @@ impl Draft {
             }
             Self::Seal(seal) => seal.draft.restore(ui),
         }
+        refresh_editor(ui);
+    }
+}
+
+/// Recheck against the cards both on return and while the dialog stays open.
+pub(crate) fn refresh_editor(ui: &AppWindow) {
+    if ui.get_mp_desc_open() {
+        let member = ui.get_mp_member();
+        let row = ui.get_org_members().iter().find(|m| m.name == member);
+        ui.set_mp_desc_current(row.map(|m| m.desc).unwrap_or_default());
+    }
+    if ui.get_org_relays_modal_open() && ui.get_org_relays_was() != ui.get_org_relays_joined() {
+        super::relays::rebase(ui);
     }
 }

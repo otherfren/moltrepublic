@@ -41,6 +41,23 @@ import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.sl
 
 export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Bots, Diplomacy, ExtFiles, Purse, GraphDrag }
 
+// Keep the draft editable while the member checks the current version.
+component DraftModal inherits ConfirmModal {
+    in property <string> current-text;
+    in property <bool> review;
+    in property <bool> ready;
+    fixed-warning: root.review ? Strings.oc-changed : "";
+    alt-label: root.review ? Strings.oc-reviewed : "";
+    confirm-enabled: root.ready && !root.review;
+    if root.review: AppArea {
+        height: 96px;
+        preferred-width: 0px;
+        read-only: true;
+        text: root.current-text;
+    }
+    @children
+}
+
 // What a lost seat costs the DAO key.
 component KeyLoss inherits Text {
     color: Theme.warn;
@@ -2112,11 +2129,16 @@ export component AppWindow inherits Window {
         root.org-retention-modal-open = false;
         root.org-relays-modal-open = false;
         root.org-name-draft = "";
+        root.org-name-was = "";
         root.org-charter-draft = "";
+        root.org-charter-was = "";
         root.mp-member = "";
         root.mp-desc-draft = "";
         root.mp-desc-was = "";
+        root.mp-desc-current = "";
         root.org-relays-draft = "";
+        root.org-relays-was = "";
+        root.org-relays-review = false;
         root.org-relays-draft-rows = [];
         root.org-relay-add-error = "";
         root.org-relay-add-draft = "";
@@ -2792,6 +2814,7 @@ export component AppWindow inherits Window {
     // what the seat's description says NOW - an unchanged draft must not
     // cost the republic a vote
     in-out property <string> mp-desc-was;
+    in-out property <string> mp-desc-current;
     // the engine's own cap (proposals.rs DESC_MAX) — the counter and the
     // confirm button share it, so a refused description is never proposed
     property <int> mp-desc-max: 500;
@@ -2818,8 +2841,10 @@ export component AppWindow inherits Window {
     callback save-proposal-image(string /* base64 payload bytes */, string /* file name */);
     in-out property <bool> org-charter-modal-open: false;
     in-out property <string> org-charter-draft;
+    in-out property <string> org-charter-was;
     in-out property <bool> org-name-modal-open: false;
     in-out property <string> org-name-draft;
+    in-out property <string> org-name-was;
     // charter reader (click on the charter → full text, scrollable)
     property <bool> charter-view-open: false;
     // chat-retention setting (effective org value; a change is a proposal)
@@ -2903,6 +2928,8 @@ export component AppWindow inherits Window {
     // R6 pool-edit modal: the draft as ROWS plus the space-joined payload
     // string — the Rust side keeps the two in step (set-relay-draft-rows)
     in-out property <string> org-relays-draft;
+    in-out property <string> org-relays-was;
+    in-out property <bool> org-relays-review;
     in-out property <[string]> org-relays-draft-rows: [];
     in-out property <string> org-relay-add-draft;
     in-out property <string> org-relay-add-error;
@@ -7242,6 +7269,7 @@ export component AppWindow inherits Window {
                                     }
                                     edit-name => {
                                         root.org-name-draft = root.active-workspace;
+                                        root.org-name-was = root.active-workspace;
                                         root.org-name-modal-open = true;
                                     }
                                 }
@@ -7429,6 +7457,7 @@ export component AppWindow inherits Window {
                                             tooltip-left: true;
                                             clicked => {
                                                 root.org-charter-draft = root.active-agenda;
+                                                root.org-charter-was = root.active-agenda;
                                                 root.org-charter-modal-open = true;
                                             }
                                         }
@@ -8304,6 +8333,7 @@ export component AppWindow inherits Window {
                                                             root.mp-member = m.name;
                                                             root.mp-desc-draft = m.desc;
                                                             root.mp-desc-was = m.desc;
+                                                            root.mp-desc-current = m.desc;
                                                             root.mp-desc-open = true;
                                                         }
                                                     }
@@ -12155,13 +12185,16 @@ export component AppWindow inherits Window {
     // gated line about the member; the counter runs against the engine's
     // own cap, so the confirm button never proposes a refused length.
     // =================================================================
-    if root.mp-desc-open: mpd-dlg := ConfirmModal {
+    if root.mp-desc-open: mpd-dlg := DraftModal {
         dialog-width: 520px;
         child-focus: true;
         title: Strings.mp-desc-title;
         body: Strings.mp-desc-body;
         confirm-label: Strings.oc-propose;
-        confirm-enabled: root.mp-desc-draft != root.mp-desc-was
+        current-text: root.mp-desc-current;
+        review: root.mp-desc-was != root.mp-desc-current;
+        alted => { root.mp-desc-was = root.mp-desc-current; }
+        ready: root.mp-desc-draft != root.mp-desc-was
             && root.mp-desc-draft.character-count <= root.mp-desc-max;
         dismissed => {
             root.mp-desc-open = false;
@@ -12276,13 +12309,16 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.org-name-modal-open: orn-dlg := ConfirmModal {
+    if root.org-name-modal-open: orn-dlg := DraftModal {
         dialog-width: 440px;
         child-focus: true;
         title: Strings.orn-title;
         body: Strings.orn-body;
         confirm-label: Strings.oc-propose;
-        confirm-enabled: root.org-name-draft != "" && root.org-name-draft != root.active-workspace;
+        current-text: root.active-workspace;
+        review: root.org-name-was != root.active-workspace;
+        alted => { root.org-name-was = root.active-workspace; }
+        ready: root.org-name-draft != "" && root.org-name-draft != root.active-workspace;
         dismissed => {
             root.org-name-modal-open = false;
         }
@@ -12308,13 +12344,16 @@ export component AppWindow inherits Window {
     // becomes a real proposal the members approve by threshold. Applying
     // it does not yet rewrite the shown charter (mock effect).
     // =================================================================
-    if root.org-charter-modal-open: occ-dlg := ConfirmModal {
+    if root.org-charter-modal-open: occ-dlg := DraftModal {
         dialog-width: 720px;
         child-focus: true;
         title: Strings.oc-title;
         body: Strings.oc-body;
         confirm-label: Strings.oc-propose;
-        confirm-enabled: root.org-charter-draft != root.active-agenda;
+        current-text: root.active-agenda;
+        review: root.org-charter-was != root.active-agenda;
+        alted => { root.org-charter-was = root.active-agenda; }
+        ready: root.org-charter-draft != root.active-agenda;
         dismissed => {
             root.org-charter-modal-open = false;
         }
@@ -12539,6 +12578,7 @@ export component AppWindow inherits Window {
         alted => {
             root.charter-view-open = false;
             root.org-charter-draft = root.active-agenda;
+            root.org-charter-was = root.active-agenda;
             root.org-charter-modal-open = true;
         }
         dismissed => {
@@ -13542,7 +13582,7 @@ export component AppWindow inherits Window {
             root.os-resync-member = "";
         }
     }
-    if root.org-relays-modal-open: ConfirmModal {
+    if root.org-relays-modal-open: DraftModal {
         dialog-width: 560px;
         child-focus: true;
         title: Strings.ocr2-title;
@@ -13550,7 +13590,10 @@ export component AppWindow inherits Window {
         confirm-label: Strings.oc-propose;
         // a URL still sitting in the add field blocks Propose (it would be
         // silently dropped otherwise); overlap mirrors the engine gate
-        confirm-enabled: root.org-relays-draft-rows.length > 0
+        current-text: root.org-relays-joined;
+        review: root.org-relays-review;
+        alted => { root.org-relays-review = false; }
+        ready: root.org-relays-draft-rows.length > 0
             && root.org-relays-draft != root.org-relays-joined
             && root.org-relay-add-draft == ""
             && root.org-relays-draft-overlap;

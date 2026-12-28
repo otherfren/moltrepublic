@@ -1509,6 +1509,8 @@ lexicon! {
     oc_title: "Edit social contract", "Gesellschaftsvertrag bearbeiten";
     oc_body: "The social contract was ratified by everyone at the founding - an edit is a gated change: the draft becomes a proposal the members approve by threshold. Once applied, every view shows the new version; the founding version stays immutable in block 0.", "Der Gesellschaftsvertrag wurde bei der Gründung von allen ratifiziert - eine Bearbeitung ist eine geschützte Änderung: der Entwurf wird ein Vorschlag, dem die Mitglieder per Schwelle zustimmen. Nach dem Anwenden zeigt jede Ansicht die neue Fassung; die Gründungsfassung bleibt unveränderlich in Block 0.";
     oc_propose: "Propose change", "Änderung vorschlagen";
+    oc_changed: "Changed since editing. Check the current version.", "Inzwischen geändert. Aktuellen Stand prüfen.";
+    oc_reviewed: "Reviewed", "Geprüft";
     toast_proposed: "Proposed - awaiting approvals", "Vorgeschlagen - wartet auf Zustimmungen";
     toast_proposed_bad_header: "Proposed - a header is unreadable, its properties will be missing", "Vorgeschlagen - ein Kopfblock ist unlesbar, seine Eigenschaften fehlen";
     toast_proposed_schema: "Proposed - schema violations", "Vorgeschlagen - Schemaverstöße";

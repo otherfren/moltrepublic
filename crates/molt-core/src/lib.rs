@@ -5065,7 +5065,7 @@ pub struct SessionView {
     /// Id of the currently opened workspace (empty = none). The display
     /// name lives in the matching [`WorkspaceInfo`] entry.
     pub active_workspace: WorkspaceId,
-    /// Successful workspace openings since this engine started, including reopens.
+    /// Active workspace changes since startup, including closes and reopens.
     #[serde(default)]
     pub workspace_opening: u64,
     /// The restore lifecycle (real; see [`RestoreState`]).

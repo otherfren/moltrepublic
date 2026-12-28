@@ -1256,10 +1256,8 @@ impl State {
     /// Stamp the log position at which another republic became the open one.
     pub(crate) fn note_active_workspace(&mut self) {
         if self.active_since.0 != self.session.active_workspace {
-            // The actor sees every close, even when two reads straddle a reopen.
-            if !self.session.active_workspace.is_empty() {
-                self.session.workspace_opening += 1;
-            }
+            // A closed session must also outrank a delayed read of the open one.
+            self.session.workspace_opening += 1;
             let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
             self.active_since =
                 (self.session.active_workspace.clone(), now.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string());

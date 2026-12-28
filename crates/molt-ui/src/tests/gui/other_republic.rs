@@ -97,10 +97,9 @@ fn two(rt: &tokio::runtime::Runtime) -> Two {
 impl Two {
     /// What the mirror does after a change.
     fn show(&self, rt: &tokio::runtime::Runtime) {
-        rt.block_on(mirror(&self.w, &self.ui, &self.cx.last_settings, &self.cx.chat_ui));
+        // The headless backend does not run push_session's queued callback.
         self.session_lands(rt);
-        let b = rt.block_on(gather_surfaces(&self.w, &self.cx.chat_ui)).expect("a bundle").1;
-        land_surfaces(&self.ui, &self.cx.chat_ui, &b);
+        rt.block_on(mirror(&self.w, &self.ui, &self.cx.last_settings, &self.cx.chat_ui));
     }
 
     /// Only the session has reached the window.
@@ -750,4 +749,119 @@ fn switch_forgets_only_the_seal_accepted_while_away() {
         assert_eq!(t.ui.get_vt_seal_open(), edited);
         assert!(t.ui.get_vt_seal_text() == if edited { "second" } else { "" });
     }
+}
+
+#[test]
+fn review_a_refused_chat_line_returns_after_reopening_without_an_old_toast() {
+    use crate::actions::chat::{refused, typed};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let at = (t.one.clone(), t.ui.get_selected_channel().to_string());
+    let target = crate::node::Opening::of(&t.ui);
+    t.ui.set_chat_draft("first".into());
+    t.ui.set_chat_quote("quoted".into());
+    let sent = typed(&t.ui);
+    t.ui.set_chat_draft("".into());
+    t.ui.set_chat_quote("".into());
+    t.reopen_unseen(&rt);
+    t.ui.set_chat_draft("next".into());
+    t.ui.invoke_clear_toast();
+    refused(&t.ui, &target, &t.cx.chat_ui, at, sent, &molt_core::MoltError::OtherWorkspace);
+    assert_eq!(t.ui.get_chat_draft(), "first\nnext");
+    assert_eq!(t.ui.get_chat_quote(), "quoted");
+    assert!(t.ui.get_toast_text().is_empty());
+}
+
+#[test]
+fn review_an_older_read_cannot_reopen_a_closed_republic() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let old = rt.block_on(session(&t.w));
+    rt.block_on(t.w.execute(Command::CloseWorkspace)).expect("closed");
+    t.session_lands(&rt);
+    apply_session(&t.ui, &old, false, &t.cx.chat_ui);
+    assert!(t.ui.global::<WikiState>().get_ws_id().is_empty());
+}
+
+#[test]
+fn review_a_dialog_opened_between_reads_stays_with_the_visible_cards() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.open(&rt, &t.two);
+    t.session_lands(&rt);
+    assert_eq!(crate::node::shown(&t.ui), t.one);
+    t.ui.set_vt_seal_open(true);
+    crate::actions::vault::seal_opened(&t.ui);
+    t.ui.set_vt_seal_text("first".into());
+    rt.block_on(t.w.execute(Command::CloseWorkspace)).expect("closed");
+    t.session_lands(&rt);
+    t.switch(&rt, &t.two, false);
+    assert!(!t.ui.get_vt_seal_open() && t.ui.get_vt_seal_text().is_empty());
+    t.switch(&rt, &t.one, false);
+    assert!(t.ui.get_vt_seal_open() && t.ui.get_vt_seal_text() == "first");
+}
+
+#[test]
+fn review_new_cards_park_a_dialog_opened_on_the_old_cards() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.open(&rt, &t.two);
+    t.session_lands(&rt);
+    t.ui.set_org_name_modal_open(true);
+    t.ui.set_org_name_draft("first".into());
+    t.show(&rt);
+    assert!(!t.ui.get_org_name_modal_open());
+    t.switch(&rt, &t.one, false);
+    assert!(t.ui.get_org_name_modal_open());
+    assert_eq!(t.ui.get_org_name_draft(), "first");
+}
+
+#[test]
+fn review_a_seal_accepted_before_the_cards_return_stays_gone() {
+    use crate::actions::vault::{seal_opened, seal_issued, seal_result};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.ui.set_vt_seal_open(true);
+    seal_opened(&t.ui);
+    t.ui.set_vt_seal_text("first".into());
+    let sent = seal_issued(&t.ui).expect("sent");
+    t.switch(&rt, &t.two, false);
+    t.open(&rt, &t.one);
+    t.session_lands(&rt);
+    seal_result(&t.ui, &t.cx, &sent, Ok(Reply::Ack));
+    t.show(&rt);
+    assert!(!t.ui.get_vt_seal_open() && t.ui.get_vt_seal_text().is_empty());
+}
+
+#[test]
+fn review_relay_edits_apply_to_the_present_pool() {
+    use crate::actions::workspace::Draft;
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let ui = &t.ui;
+    crate::actions::relays::wire(ui, &t.cx);
+    let pool = |ports: &[u16]| {
+        let rows: Vec<_> = ports.iter().map(|p| format!("ws://127.0.0.1:{p}")).collect();
+        ui.set_org_relays_joined(rows.join(" ").into());
+        ui.set_org_relays(ModelRc::new(VecModel::from(rows.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
+    };
+    pool(&[9101, 9102, 9105]);
+    ui.invoke_relays_draft_seed();
+    ui.set_org_relays_modal_open(true);
+    ui.invoke_relays_draft_remove(0);
+    ui.invoke_relays_draft_add("ws://127.0.0.1:9103".into());
+    let draft = Draft::capture(ui).expect("pool");
+    ui.invoke_leave_republic();
+    pool(&[9101, 9102, 9104]);
+    draft.restore(ui);
+    let rows = ui.get_org_relays_draft();
+    assert!(rows.contains("9104") && rows.contains("9102") && rows.contains("9103"));
+    assert!(!rows.contains("9101") && !rows.contains("9105"));
+    assert!(ui.get_org_relays_draft_overlap());
 }

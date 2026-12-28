@@ -223,10 +223,10 @@ fn session_counts_openings_even_between_reads() {
         w.execute(open(0)).await.expect("already open");
         assert!(w.execute(Command::OpenWorkspace { id: "absent".into() }).await.is_err());
         w.execute(Command::CloseWorkspace).await.expect("close");
-        assert_eq!(count().await, 1);
+        assert_eq!(count().await, 2);
         w.execute(open(0)).await.expect("reopen");
         w.execute(open(1)).await.expect("switch");
         w.execute(open(0)).await.expect("return");
-        assert_eq!(count().await, 4);
+        assert_eq!(count().await, 5);
     });
 }

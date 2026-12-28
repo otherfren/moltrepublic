@@ -135,13 +135,12 @@ pub(crate) fn of(draft: &Draft) -> Vec<ExtFile> {
 }
 
 /// `files` went out from `draft`; one attached since stays.
-pub(crate) fn gone_out(ui: &AppWindow, draft: &Draft, files: &[ExtFile]) {
+pub(crate) fn gone_out(draft: &Draft, files: &[ExtFile]) {
     with(|st| {
         if let Some(kept) = st.kept.get_mut(draft) {
             kept.retain(|k| !files.contains(&k.file));
         }
     });
-    refresh(ui);
 }
 
 /// A different republic may still have an answer with files attached.

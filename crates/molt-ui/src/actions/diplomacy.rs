@@ -14,7 +14,7 @@ use super::ext_files::{self, Draft, Target};
 use crate::app::Ctx;
 use crate::consulate::{mode_index, number};
 use crate::dialog::Sent;
-use crate::diplomacy::{can_end, is_dead, meant, puts_up, read_book, Basis, DiplomacyUi, Query, Seats, Spot, Views, HISTORY, NEW_CONTACT, OUTBOX, RELAYS, RENAME, TALK};
+use crate::diplomacy::{can_end, is_dead, meant, puts_up, read_book, Basis, DiplomacyUi, MessageDraft, Query, Seats, Spot, Views, HISTORY, NEW_CONTACT, OUTBOX, RELAYS, RENAME, TALK};
 use crate::ext_files::picture;
 use crate::i18n::error_toast;
 use crate::images::DecodedImage;
@@ -714,10 +714,12 @@ fn put_by(g: &Diplomacy<'_>) {
     with(|st| {
         let Some(of) = st.draft_of.clone() else { return };
         let written = (of, (text, json));
-        if written.1 == Default::default() || st.consumed.as_ref() == Some(&written) {
+        let empty = written.1 == Default::default()
+            && ext_files::of(&file_draft(&st.workspace, written.0.clone())).is_empty();
+        if empty || st.consumed.as_ref() == Some(&written) {
             st.talks.drafts.remove(&written.0);
-        } else {
-            st.talks.drafts.insert(written.0, written.1);
+        } else if !st.talks.drafts.get(&written.0).is_some_and(|d| d.draft == written.1) {
+            st.talks.drafts.insert(written.0, st.dialogs.snapshot(written.1));
         }
     });
 }
@@ -874,7 +876,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
                 st.write_to = ids;
                 form_whys(&g, st);
                 let of = (to.unwrap_or_default(), if answered.is_some() { about.to_string() } else { String::new() });
-                if let Some((text, json)) = st.talks.drafts.get(&of) {
+                if let Some(Sent { draft: (text, json), .. }) = st.talks.drafts.get(&of) {
                     g.set_form_text(text.as_str().into());
                     g.set_form_json(json.as_str().into());
                 }
@@ -984,7 +986,8 @@ pub(crate) struct Sending {
     sent: Sent,
     workspace: String,
     /// Whose draft it sends, and that draft.
-    draft: Option<((String, String), (String, String))>,
+    draft: Option<((String, String), MessageDraft)>,
+    opening: crate::node::Opening,
 }
 
 /// The dialog was confirmed; `None` = a field is wrong, or one is under way.
@@ -1015,8 +1018,6 @@ fn sending(ui: &AppWindow, cmd: Command) -> Option<Sending> {
     let fields = fields(ui);
     let sent = with(|st| st.dialogs.send(fields))?;
     g.set_busy(true);
-    // so that an older version does not outlive what is sent
-    put_by(g);
     let rests = matches!(cmd, Command::DiplomacySeparate { .. } | Command::DiplomacyContactPropose { .. });
     let written = (g.get_form_text().to_string(), g.get_form_json().to_string());
     Some(with(|st| Sending {
@@ -1025,7 +1026,12 @@ fn sending(ui: &AppWindow, cmd: Command) -> Option<Sending> {
         form: g.get_form(),
         sent,
         workspace: st.workspace.clone(),
-        draft: st.draft_of.clone().map(|of| (of, written)),
+        opening: crate::node::Opening::of(ui),
+        draft: st.draft_of.clone().map(|of| {
+            let draft = st.dialogs.snapshot(written);
+            st.talks.drafts.insert(of.clone(), draft.clone());
+            (of, draft)
+        }),
     }))
 }
 
@@ -1047,32 +1053,26 @@ where
 /// The engine's word on what a dialog sent. Accepted closes that dialog, unless
 /// it was written in since; a refusal keeps what was typed.
 pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, MoltError>>) {
-    let g = ui.global::<Diplomacy>();
     let fields = fields(ui);
-    let (own, close) = with(|st| (st.dialogs.shows(&s.sent), st.dialogs.answered(&s.sent, &fields)));
-    if let (Some((of, _)), Command::DiplomacyMessage { files, .. }) = (&s.draft, &s.cmd) {
-        let of = file_draft(&s.workspace, of.clone());
-        match &res {
-            Some(Ok(_)) => ext_files::gone_out(ui, &of, files),
-            Some(Err(e)) => ext_files::refused(ui, &of, e),
-            None => {}
+    let here = s.opening.finish_draft(ui, || {
+        if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
+            let retired = with(|st| st.drop_draft(&s.workspace, of, sent));
+            if let (true, Command::DiplomacyMessage { files, .. }) = (retired, &s.cmd) {
+                ext_files::gone_out(&file_draft(&s.workspace, of.clone()), files);
+            }
         }
+    });
+    if !here || with(|st| st.workspace != s.workspace) {
+        return;
+    }
+    let g = ui.global::<Diplomacy>();
+    let (own, close) = with(|st| (st.dialogs.shows(&s.sent), st.dialogs.answered(&s.sent, &fields)));
+    if let (Some(Err(e)), Some((of, _))) = (&res, &s.draft) {
+        ext_files::refused(ui, &file_draft(&s.workspace, of.clone()), e);
     }
     g.set_busy(with(|st| st.dialogs.busy()));
     if own {
         put_by(&g);
-    }
-    if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
-        with(|st| {
-            st.drop_draft(&s.workspace, of, sent);
-            // a dialog opened since may hold it as well
-            if st.workspace == s.workspace && st.draft_of.as_ref() == Some(of) {
-                st.consumed = Some((of.clone(), sent.clone()));
-            }
-        });
-    }
-    if with(|st| st.workspace != s.workspace) {
-        return;
     }
     match res {
         None => outdated(ui, own),
@@ -1147,11 +1147,11 @@ fn read_logos(cx: &Ctx) {
 /// Send a dialog's command; one at a time.
 fn send(cx: &Ctx, s: Sending) {
     // the check before and the command after it in the same republic
-    let (w, weak) = (cx.wallet.at(&s.workspace), cx.reply_target());
+    let (w, weak) = (cx.wallet.at(&s.workspace), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = run(&s, |cmd| w.execute(cmd)).await;
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.unless_reopened() {
+            if let Some(ui) = weak.upgrade() {
                 answered(&ui, &s, res);
             }
         });

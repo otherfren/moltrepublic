@@ -19,7 +19,7 @@ use molt_engine::WalletHandle;
 use serde_json::Value;
 
 use crate::consulate::{check_text, hides, one_line, plain, short};
-use crate::dialog::Dialogs;
+use crate::dialog::{Dialogs, Sent};
 use crate::ext_files::{self, Owner};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
@@ -869,13 +869,16 @@ pub(crate) struct Issued {
     pub(crate) current: bool,
 }
 
+/// Text and JSON with the identity of the dialog that wrote them.
+pub(crate) type MessageDraft = Sent<(String, String)>;
+
 /// The conversations of one republic, each with its place; a draft belongs to
 /// one partner and the message it answers ("" = none).
 #[derive(Default)]
 pub(crate) struct Talks {
     pub(crate) peer: String,
     pub(crate) spots: BTreeMap<String, Spot>,
-    pub(crate) drafts: BTreeMap<(String, String), (String, String)>,
+    pub(crate) drafts: BTreeMap<(String, String), MessageDraft>,
     /// Links nobody has put away yet; the first one is on screen.
     pub(crate) links: Vec<Issued>,
 }
@@ -968,7 +971,7 @@ impl DiplomacyUi {
     pub(crate) fn readdress(&mut self, peer: &str, typed: (String, String)) -> Option<((String, String), bool)> {
         let was = self.draft_of.clone().filter(|(p, _)| p != peer)?;
         let of = (peer.to_string(), was.1.clone());
-        let mut there = self.talks.drafts.get(&of).cloned().unwrap_or_default();
+        let mut there = self.talks.drafts.get(&of).map(|d| d.draft.clone()).unwrap_or_default();
         let mut apart = false;
         if was.0.is_empty() {
             self.talks.drafts.remove(&was);
@@ -983,7 +986,7 @@ impl DiplomacyUi {
                 there.1 = json;
             } else if !json.is_empty() && json != there.1 {
                 apart = true;
-                self.talks.drafts.insert(was, (String::new(), json));
+                self.talks.drafts.insert(was, self.dialogs.snapshot((String::new(), json)));
             }
         }
         self.draft_of = Some(of);
@@ -1038,16 +1041,22 @@ impl DiplomacyUi {
             session: self.session.take(),
             ..DiplomacyUi::default()
         };
-        self.dialogs.close();
+        self.dialogs.leave();
         true
     }
 
     /// What was sent is no draft any more, unless it was changed since.
-    pub(crate) fn drop_draft(&mut self, workspace: &str, of: &(String, String), sent: &(String, String)) {
+    pub(crate) fn drop_draft(&mut self, workspace: &str, of: &(String, String), sent: &MessageDraft) -> bool {
         let talks = if self.workspace == workspace { Some(&mut self.talks) } else { self.shelved.get_mut(workspace) };
         if let Some(t) = talks.filter(|t| t.drafts.get(of) == Some(sent)) {
             t.drafts.remove(of);
+            // A dialog opened since may still hold the accepted text.
+            if self.workspace == workspace && self.draft_of.as_ref() == Some(of) {
+                self.consumed = Some((of.clone(), sent.draft.clone()));
+            }
+            return true;
         }
+        false
     }
 
     /// The list on screen; `None` = the address book.

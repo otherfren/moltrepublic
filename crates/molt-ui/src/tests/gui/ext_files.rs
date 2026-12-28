@@ -567,3 +567,42 @@ fn switch_keeps_the_answers_files_until_discard() {
     cpane::write(&ui, 1);
     assert!(attached(&ui).is_empty());
 }
+
+#[test]
+fn review_messages_return_with_files_and_the_same_key_by_id() {
+    for follow in [false, true] {
+        let (ui, _shown) = request(vec![]);
+        let g = ui.global::<Consulate>();
+        if follow {
+            g.invoke_follow_up();
+        } else {
+            cpane::write(&ui, 3);
+        }
+        g.set_compose_text("draft".into());
+        g.set_compose_json("{}".into());
+        attach(&ui, &file(1, "a.png", 10));
+        cpane::enter_workspace(&ui, "other");
+        assert_eq!(g.get_compose(), 0);
+        cpane::enter_workspace(&ui, "w");
+        assert_eq!(g.get_compose(), 3);
+        assert!(cpane::compose_command(&ui).is_none());
+        let mut list = keys(5_000_000);
+        let mut other = list.keys[0].clone();
+        other.key = sha(99);
+        list.keys.insert(0, other);
+        list.keys[1].stopped = true;
+        cs::land(&ui, Views { keys: Some(list.clone()), ..Default::default() });
+        assert!(cpane::compose_command(&ui).is_none());
+        list.keys[1].stopped = false;
+        cs::land(&ui, Views { keys: Some(list), ..Default::default() });
+        assert_eq!(g.get_compose_key_fixed(), follow);
+        assert_eq!(attached(&ui), ["a.png"]);
+        assert!(matches!(cpane::compose_command(&ui),
+            Some(Command::ConsulateSend { key, about, text: Some(text), json: Some(json), files })
+            if key == KEY && about == follow.then(|| id(1)) && text == "draft" && json == "{}" && files.len() == 1));
+        g.invoke_close_compose();
+        cpane::enter_workspace(&ui, "other");
+        cpane::enter_workspace(&ui, "w");
+        assert_eq!(g.get_compose(), 0);
+    }
+}

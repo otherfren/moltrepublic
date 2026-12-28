@@ -141,6 +141,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         ui.on_relays_draft_seed(move || {
             let Some(ui) = weak.upgrade() else { return };
             let rows: Vec<String> = ui.get_org_relays().iter().map(|s| s.to_string()).collect();
+            ui.set_org_relays_was(rows.join(" ").into());
+            ui.set_org_relays_review(false);
             set_relay_draft_rows(&ui, &rows);
             ui.set_org_relay_add_draft("".into());
             ui.set_org_relay_add_error("".into());
@@ -195,6 +197,24 @@ pub(super) fn set_relay_draft_rows(ui: &AppWindow, rows: &[String]) {
     sync_strings(&ui.get_org_relays_draft_rows(), rows, |m| {
         ui.set_org_relays_draft_rows(m)
     });
+}
+
+/// Apply only the member's additions and removals to the pool in force now.
+pub(super) fn rebase(ui: &AppWindow) {
+    let base = ui.get_org_relays_was();
+    let was: Vec<_> = base.split_whitespace().collect();
+    let edits: Vec<_> = ui.get_org_relays_draft_rows().iter().map(|s| s.to_string()).collect();
+    let mut rows: Vec<_> = ui.get_org_relays().iter().map(|s| s.to_string())
+        .filter(|r| !was.contains(&r.as_str()) || edits.contains(r))
+        .collect();
+    for added in edits {
+        if !was.contains(&added.as_str()) && !rows.contains(&added) {
+            rows.push(added);
+        }
+    }
+    set_relay_draft_rows(ui, &rows);
+    ui.set_org_relays_was(ui.get_org_relays_joined());
+    ui.set_org_relays_review(true);
 }
 
 /// Validate a pool-add URL: `Ok` carries the CANONICAL spelling to store,

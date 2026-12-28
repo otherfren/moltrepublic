@@ -92,6 +92,7 @@ pub(crate) struct Place {
 
 pub(crate) struct AnswerDraft {
     pub(crate) pending: Option<crate::dialog::Sent>,
+    pub(crate) fixed: bool,
     pub(crate) key: String,
     pub(crate) kind: i32,
     pub(crate) request: String,
@@ -933,6 +934,14 @@ impl ConsulateUi {
         v.map(|v| self.files_of(v)).unwrap_or_default()
     }
 
+    pub(crate) fn send_key(&self, at: i32) -> Option<&String> {
+        self.send_ids.get(usize::try_from(at).ok()?)
+    }
+
+    pub(crate) fn live_key(&self, id: &str) -> bool {
+        self.keys.as_ref().is_some_and(|v| v.keys.iter().any(|k| k.key == id && !k.stopped))
+    }
+
     /// Whom the open dialog's files go to: the key, and what it takes.
     pub(crate) fn file_key(&mut self, kind: i32, at: i32) -> Option<(String, Option<u64>)> {
         let key = match kind {
@@ -942,7 +951,7 @@ impl ConsulateUi {
                 }
                 self.about_key.clone()
             }
-            3 => self.send_ids.get(usize::try_from(at).ok()?)?.clone(),
+            3 => self.send_key(at)?.clone(),
             _ => return None,
         };
         let limit = self.keys.iter().flat_map(|k| &k.keys).find(|k| k.key == key).map(|k| u64::from(k.effective.bytes));
