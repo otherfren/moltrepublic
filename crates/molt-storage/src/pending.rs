@@ -32,7 +32,7 @@ impl Cache {
 type Image = Option<(String, Vec<u8>)>;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
+pub(super) enum Key {
     Prefs,
     Name,
     Logo,
@@ -55,7 +55,7 @@ pub(super) enum Write {
 }
 
 impl Write {
-    fn key(&self) -> Key {
+    pub(super) fn key(&self) -> Key {
         match self {
             Self::Prefs(_) => Key::Prefs,
             Self::Name(_) => Key::Name,
@@ -68,12 +68,12 @@ impl Write {
         }
     }
 
-    fn write(&self, ws: &mut OpenedWorkspace) -> Result<(), StorageError> {
+    fn write(&mut self, ws: &mut OpenedWorkspace) -> Result<(), StorageError> {
         match self {
-            Self::Prefs(p) => ws.set_prefs((**p).clone()),
+            Self::Prefs(p) => ws.store_prefs(p),
             Self::Name(name) => ws.set_display_name(name),
-            Self::Logo(image) => ws.set_logo(image.clone()),
-            Self::Avatar(stem, image) => ws.set_avatar(stem, image.clone()),
+            Self::Logo(image) => ws.store_logo(image),
+            Self::Avatar(stem, image) => ws.store_avatar(stem, image),
             Self::Wakes(keys) => ws.write_board_wakes(keys),
             Self::Board(draft) => ws.write_board_draft(draft),
             Self::Wiki(draft) => ws.write_wiki_draft(draft),
@@ -105,18 +105,18 @@ impl Files {
         state.files_failed.store(owed, Ordering::SeqCst);
     }
 
-    pub(super) fn save(&mut self, ws: &mut OpenedWorkspace, state: &LogState, value: Write) {
-        let key = value.key();
-        if let Some(old) = self.writes.get_mut(&key) {
+    pub(super) fn save(&mut self, ws: &mut OpenedWorkspace, state: &LogState, mut value: Write) {
+        let old = if self.writes.is_empty() { None } else { self.writes.get_mut(&value.key()) };
+        if let Some(old) = old {
             *old = value;
             // The checker sends the current budget explicitly on its own beat.
-            if key == Key::Wakes && old.write(ws).is_ok() {
-                self.writes.remove(&key);
+            if matches!(old, Write::Wakes(_)) && old.write(ws).is_ok() {
+                self.writes.remove(&Key::Wakes);
                 self.publish(state);
             }
         } else if let Err(e) = value.write(ws) {
             tracing::error!(error = %e, "storage writer: file write failed");
-            self.writes.insert(key, value);
+            self.writes.insert(value.key(), value);
             self.publish(state);
         }
     }

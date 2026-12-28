@@ -114,6 +114,7 @@ From `docs_archive/robo_scrum/board_graph.md`.
   action is needed and how an offline purse differs from an empty one.
   Record where the wording or layout confused them
   ([Wallet UX](../docs_archive/ui/wallet_ux.md)).
+- A crash before the wallet announcement marker reaches disk can repeat the local `WalletCreated` notification on reopen. No receiver acts on it.
 - **Retention pin**: while a `.lost` keys file exists, copies older than
   it are kept for good; only a restore or removing the file releases
   them. The dialog offers no restore. Decide on a restore-from-S3 action.

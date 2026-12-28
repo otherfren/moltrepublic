@@ -513,29 +513,26 @@ impl State {
             Ok(true) => None,
             Ok(false) => Some(WalletRefusal::NoKeysFile),
             Err(molt_storage::StorageError::WalletKeysIntact) => Some(WalletRefusal::KeysIntact),
+            Err(e @ molt_storage::StorageError::WalletKeysMoved { number, .. }) => {
+                self.purse.run.aside_owed = Some(number);
+                self.purse.run.rewrite_owed = true;
+                return Err(MoltError::Storage(e.to_string()));
+            }
             Err(e) => return Err(MoltError::Storage(e.to_string())),
         };
         match refusal {
             None => {
-                if !self.purse.run.records.is_empty() {
-                    self.purse.run.rewrite_owed = true;
-                    return self.rewrite_wallet_keys();
-                }
-                tracing::warn!(id, "wallet_keys=set_aside seat=watch_only");
-                if self.wallet_purse().is_some() {
-                    self.wallet_view_only();
-                }
-                self.lift_keys_hold(&id);
+                self.purse.run.rewrite_owed = true;
+                self.rewrite_wallet_keys()
             }
             // the damage is gone already: only a keys failure holds the ticker
             Some(r) => {
                 if self.backup_hold.contains_key(&id) {
                     self.lift_keys_hold(&id);
                 }
-                return Err(MoltError::Wallet(r));
+                Err(MoltError::Wallet(r))
             }
         }
-        Ok(Reply::Ack)
     }
 
     /// Only after an acknowledged loss. Appending a record twice is a no-op.
@@ -543,15 +540,28 @@ impl State {
         let Some(active) = &self.active else {
             return Err(MoltError::Storage("no workspace open".to_string()));
         };
+        // A failed backup pin must not keep the held records off disk at close.
+        let pin = self.purse.run.aside_owed.map(|n| active.handle.finish_wallet_aside_blocking(n)).transpose();
+        if pin.is_ok() {
+            self.purse.run.aside_owed = None;
+        }
         for record in &self.purse.run.records {
             if !active.handle.persist_wallet_keys_blocking(record.encode()) {
                 return Err(MoltError::Storage("wallet keys not restored".to_string()));
             }
         }
+        pin.map_err(|e| MoltError::Storage(e.to_string()))?;
         let id = active.id.clone();
+        if self.purse.run.records.is_empty() {
+            tracing::warn!(id, "wallet_keys=set_aside seat=watch_only");
+            if self.wallet_purse().is_some() {
+                self.wallet_view_only();
+            }
+        } else {
+            tracing::info!(id, "wallet_keys=set_aside seat=rewritten");
+        }
         self.purse.run.rewrite_owed = false;
         self.lift_keys_hold(&id);
-        tracing::info!(id, "wallet_keys=set_aside seat=rewritten");
         Ok(Reply::Ack)
     }
 

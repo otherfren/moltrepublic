@@ -1535,6 +1535,8 @@ impl State {
         if durable {
             // B-F1: the lock may now forget what this chain covers
             self.chain.lock.durable_head = self.chain.head.as_ref().map_or(0, |h| h.height);
+            // The import floor may have been reached before this write.
+            self.lock_amnesia_over();
         } else if !was_unsaved {
             tracing::error!("the chain did not reach the disk - it is only in memory");
         }

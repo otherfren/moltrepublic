@@ -2495,6 +2495,12 @@ disk refusal leaves the latest value pending. The writer retries on its
 own 1 s beat, even on a quiet workspace, and once more at close. A flush
 or export also tries immediately. The ordinary path adds no fsync.
 
+- The engine hands the following saves to the writer without waiting for
+  channel space. A full channel leaves one slot per target beside it.
+  New saves replace that target until the writer takes the slots after
+  older queued saves. A job and its removal share a slot. Vault answers
+  retain the combined pruning and the surviving changes per grant.
+  Closing ends submissions and drains the slots before the last retry.
 - The engine sends the reached final height and id, link coordinator,
   seat stop, wallet seat and announcement, vault status and answers, and
   fetch and mirror jobs separately. The writer folds edits in arrival
@@ -2510,9 +2516,15 @@ or export also tries immediately. The ordinary path adds no fsync.
   the target. A later replacement cancels that removal.
 - A blocking caller still hears a refusal. Key protocols decide whether
   to retry, reload or refuse the step. The engine clears an import's
-  unknown-lock flag only after saving the lock. It retries that save,
-  local Consulate erasures and overlap times, and the rewrite of held
-  wallet records after an acknowledged loss, including at close.
+  unknown-lock flag only when the chain on disk covers the answered
+  floor and the lock is saved. It retries that save, local Consulate
+  erasures and overlap times, and the rewrite of held wallet records
+  after an acknowledged loss, including at close. Moving the damaged
+  file starts that obligation even if pinning older backups fails.
+- A matching wallet record or display name after a failed directory sync
+  still owes that sync. The manifest cache follows the completed rename.
+  A reservation failure and a Welcome write failure each clear on the
+  next confirmed success of the same kind.
 - The same `storage-failed` notice covers these outstanding writes.
   It clears when all have recovered. An export reports any outstanding
   writer work. A close reports what still failed. Pending values live

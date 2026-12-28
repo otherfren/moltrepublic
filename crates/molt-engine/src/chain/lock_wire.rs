@@ -2220,7 +2220,7 @@ impl State {
     pub(crate) fn lock_amnesia_due(&self) -> Option<(u64, u64)> {
         let floor = self.chain.lock.amnesia.flatten()?;
         let head = self.chain.head.as_ref()?.height;
-        (head >= floor).then_some((head, floor))
+        (head >= floor && self.chain.lock.durable_head >= floor).then_some((head, floor))
     }
 
     /// Keep the answered floor and the import marker until the lock is durable.

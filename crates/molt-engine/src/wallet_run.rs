@@ -122,6 +122,8 @@ pub(crate) struct RunRt {
     pub(crate) records: Vec<KeysRecord>,
     /// A damaged file was set aside and these records still need a home.
     pub(crate) rewrite_owed: bool,
+    /// The loss was acknowledged and the file moved, but its backup pin failed.
+    pub(crate) aside_owed: Option<u32>,
     attests: BTreeMap<[u8; 32], BTreeMap<u16, [u8; 64]>>,
     complete_at: BTreeMap<[u8; 32], u64>,
     proposed: BTreeSet<[u8; 32]>,

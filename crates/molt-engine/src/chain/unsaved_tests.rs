@@ -240,3 +240,24 @@ async fn a_refusal_seen_during_record_clears_even_if_repaired_before_the_beat() 
     assert_ne!(st.session.notice, "storage-failed");
     st.close_active_storage();
 }
+
+#[tokio::test]
+async fn review_import_waits_for_the_chain_on_disk_to_cover_the_floor() {
+    let (mut st, _tmp, dir) = stored();
+    st.lock_force(true);
+    st.chain.lock.enabled_override = Some(true);
+    let active = st.active.as_mut().expect("open");
+    active.prefs.lock_unknown = true;
+    active.handle.set_prefs(active.prefs.clone());
+    st.chain.lock.amnesia = Some(Some(1));
+    miss_chain(&mut st);
+    st.lock_on_head_moved();
+    st.cmd_net_delivery_tick().expect("still full");
+    assert!(st.active.as_ref().expect("open").prefs.lock_unknown);
+    assert_eq!(st.chain.lock.amnesia, Some(Some(1)));
+    st.chain.lock.fail_chain_writes = false;
+    st.close_active_storage();
+    let ws = molt_storage::open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_chain().expect("chain").1.last().expect("tip").height, 1);
+    assert!(!ws.prefs.lock_unknown);
+}

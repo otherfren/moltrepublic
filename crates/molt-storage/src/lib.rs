@@ -53,6 +53,7 @@ pub mod export;
 pub mod ext_blobs;
 pub mod ext_files;
 pub mod import;
+mod handoff;
 mod log_tail;
 mod pending;
 mod segkeys;
@@ -60,6 +61,7 @@ mod vault_epoch;
 pub use dao_key::{dao_step_digest, DaoKeyLoss, DaoKeys, DaoPin, DaoSecret, DaoSlot, DaoStage, PINS_MAX as DAO_PINS_MAX, SLOTS_MAX as DAO_SLOTS_MAX};
 pub use vault_epoch::VaultCustody;
 
+use handoff::{Handoff, Save};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -340,6 +342,14 @@ pub enum StorageError {
     /// An intact keys file is never set aside.
     #[error("wallet_keys.state is intact")]
     WalletKeysIntact,
+    /// The damaged file moved. Its backup pin still needs to be finished.
+    #[error("wallet keys set aside but backup pin failed: {source}")]
+    WalletKeysMoved {
+        /// Suffix of the copy that now holds the damaged file.
+        number: u32,
+        /// Timestamp or directory sync failure.
+        source: std::io::Error,
+    },
     /// The DAO key store is damaged, missing or an older copy
     /// ([`DaoKeyLoss`]).
     #[error("the DAO key share is lost")]
@@ -1147,13 +1157,17 @@ fn write_atomic(ws_dir: &Path, rel: &str, bytes: &[u8], mode_600: bool) -> Resul
     // loss can undo the rename even though the data blocks were synced. A
     // FAILED barrier is an error, not a swallowed success — the chain
     // commit's durability promise rests on it (review 2026-08-25 S9)
+    if let Some(parent) = target.parent() {
+        sync_replaced_dir(parent)?;
+    }
+    Ok(())
+}
+
+fn sync_replaced_dir(dir: &Path) -> Result<(), StorageError> {
     if FAIL_SYNC.with(|f| f.replace(false)) {
         return Err(StorageError::InPlace(std::io::ErrorKind::Other.into()));
     }
-    if let Some(parent) = target.parent() {
-        File::open(parent).and_then(|d| d.sync_all()).map_err(StorageError::InPlace)?;
-    }
-    Ok(())
+    File::open(dir).and_then(|d| d.sync_all()).map_err(StorageError::InPlace)
 }
 
 /// Seconds since the Unix epoch (pre-epoch clocks clamp to 0). The one
@@ -1318,7 +1332,7 @@ fn reconcile_image(
     dir: &Path,
     prefix: &str,
     what: &str,
-    image: Option<(String, Vec<u8>)>,
+    image: &Option<(String, Vec<u8>)>,
 ) -> Result<(), StorageError> {
     let want_name = image.as_ref().map(|(ext, _)| format!("{prefix}{ext}"));
     for entry in fs::read_dir(dir)? {
@@ -1329,10 +1343,10 @@ fn reconcile_image(
         }
     }
     if let (Some(name), Some((_, bytes))) = (want_name, image) {
-        if read_capped(&dir.join(&name), READ_CAP_CONTENT, what).is_ok_and(|have| have == bytes) {
+        if read_capped(&dir.join(&name), READ_CAP_CONTENT, what).is_ok_and(|have| have == *bytes) {
             return Ok(()); // already materialized
         }
-        write_atomic(dir, &name, &bytes, false)?;
+        write_atomic(dir, &name, bytes, false)?;
     }
     Ok(())
 }
@@ -1457,6 +1471,9 @@ pub struct OpenedWorkspace {
     /// The first commit whose state is in place in a folder that did not
     /// sync: it stays in the log, and nothing from it on counts as synced.
     unsettled: Option<u64>,
+    // Matching bytes after rename do not prove the directory sync succeeded.
+    wallet_unsynced: AtomicBool,
+    name_unsynced: bool,
     /// For tests: how the disk behaves.
     seam: Arc<WriterSeam>,
     /// `transport.state` as last decoded or written through this handle
@@ -1876,19 +1893,30 @@ impl OpenedWorkspace {
     /// The directory name deliberately stays — it is never parsed back.
     pub fn set_display_name(&mut self, name: &str) -> Result<(), StorageError> {
         if self.manifest.workspace.name == name {
+            if self.name_unsynced {
+                sync_replaced_dir(&self.dir)?;
+                self.name_unsynced = false;
+            }
             return Ok(());
         }
-        let mut renamed = self.manifest.clone();
-        renamed.workspace.name = name.to_string();
-        write_manifest(&self.dir, &renamed)?;
-        self.manifest = renamed;
-        Ok(())
+        let old = std::mem::replace(&mut self.manifest.workspace.name, name.to_string());
+        let result = write_manifest(&self.dir, &self.manifest);
+        match &result {
+            Ok(()) => self.name_unsynced = false,
+            Err(StorageError::InPlace(_)) => self.name_unsynced = true,
+            Err(_) => self.manifest.workspace.name = old,
+        }
+        result
     }
 
     /// Reconcile the workspace's `logo.<ext>` file with the applied image
     /// state: write the wanted bytes (atomic, skipped when identical),
     /// remove every other `logo.*`. `None` removes the logo entirely.
     pub fn set_logo(&mut self, logo: Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
+        self.store_logo(&logo)
+    }
+
+    fn store_logo(&self, logo: &Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
         reconcile_image(&self.dir, "logo.", "logo", logo)
     }
 
@@ -1901,6 +1929,10 @@ impl OpenedWorkspace {
         stem: &str,
         avatar: Option<(String, Vec<u8>)>,
     ) -> Result<(), StorageError> {
+        self.store_avatar(stem, &avatar)
+    }
+
+    fn store_avatar(&self, stem: &str, avatar: &Option<(String, Vec<u8>)>) -> Result<(), StorageError> {
         // the stem lands in a file name: keep the path-escape door shut here
         // too, not only at the (single, sanitizing) caller
         if stem.is_empty() || !stem.chars().all(|c| c.is_alphanumeric() || c == '-') {
@@ -1910,9 +1942,13 @@ impl OpenedWorkspace {
     }
 
     /// Persist new prefs for this workspace.
-    pub fn set_prefs(&mut self, p: WorkspacePrefs) -> Result<(), StorageError> {
-        write_prefs(&self.dir, &p)?;
-        self.prefs = p;
+    pub fn set_prefs(&mut self, mut p: WorkspacePrefs) -> Result<(), StorageError> {
+        self.store_prefs(&mut p)
+    }
+
+    fn store_prefs(&mut self, p: &mut WorkspacePrefs) -> Result<(), StorageError> {
+        write_prefs(&self.dir, p)?;
+        std::mem::swap(&mut self.prefs, p);
         Ok(())
     }
 
@@ -2202,7 +2238,21 @@ impl OpenedWorkspace {
     }
 
     fn write_wallet_keys(&self, records: &[Zeroizing<Vec<u8>>]) -> Result<(), StorageError> {
-        write_wallet_keys_at(&self.dir, &self.key, &self.id, records)
+        let result = write_wallet_keys_at(&self.dir, &self.key, &self.id, records);
+        match &result {
+            Ok(()) => self.wallet_unsynced.store(false, Ordering::SeqCst),
+            Err(StorageError::InPlace(_)) => self.wallet_unsynced.store(true, Ordering::SeqCst),
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn settle_wallet_keys(&self) -> Result<(), StorageError> {
+        if self.wallet_unsynced.load(Ordering::SeqCst) {
+            sync_replaced_dir(&self.dir)?;
+            self.wallet_unsynced.store(false, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     /// Add one keys record; a record already held is a no-op. A damaged
@@ -2210,7 +2260,7 @@ impl OpenedWorkspace {
     pub fn append_wallet_keys(&self, record: &[u8]) -> Result<(), StorageError> {
         let mut records = self.read_wallet_keys()?;
         if records.iter().any(|r| r.as_slice() == record) {
-            return Ok(());
+            return self.settle_wallet_keys();
         }
         records.push(Zeroizing::new(record.to_vec()));
         self.write_wallet_keys(&records)
@@ -2234,7 +2284,7 @@ impl OpenedWorkspace {
         let before = records.len();
         records.retain(|r| !drop.iter().any(|d| d.as_slice() == r.as_slice()));
         if records.len() == before {
-            return Ok(());
+            return self.settle_wallet_keys();
         }
         self.write_wallet_keys(&records)
     }
@@ -2261,15 +2311,28 @@ impl OpenedWorkspace {
             Ok(_) => return Err(StorageError::WalletKeysIntact),
             Err(e) => return Err(e),
         }
-        let aside = (0u32..)
-            .map(|n| self.dir.join(format!(".{WALLET_KEYS_FILE}.lost{n}")))
-            .find(|p| !p.exists())
+        let (number, aside) = (0u32..)
+            .map(|n| (n, self.wallet_aside(n)))
+            .find(|(_, p)| !p.exists())
             .ok_or_else(|| StorageError::BadFile("no name to set wallet_keys.state aside".to_string()))?;
         fs::rename(&path, &aside)?;
-        // its time pins the older backups that may still carry the share
-        OpenOptions::new().write(true).open(&aside)?.set_modified(std::time::SystemTime::now())?;
-        File::open(&self.dir)?.sync_all()?;
+        self.finish_wallet_aside(number, &aside)?;
         Ok(true)
+    }
+
+    fn wallet_aside(&self, number: u32) -> PathBuf {
+        self.dir.join(format!(".{WALLET_KEYS_FILE}.lost{number}"))
+    }
+
+    fn finish_wallet_aside(&self, number: u32, aside: &Path) -> Result<(), StorageError> {
+        // Its time pins older backups that may still carry the share.
+        let moved = |source| StorageError::WalletKeysMoved { number, source };
+        OpenOptions::new().write(true).open(aside)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now())).map_err(moved)?;
+        if self.seam.folder_fails() {
+            return Err(moved(std::io::ErrorKind::Other.into()));
+        }
+        File::open(&self.dir).and_then(|d| d.sync_all()).map_err(moved)
     }
 
     /// The scanner's progress bytes; absent = `None`.
@@ -3257,6 +3320,8 @@ pub fn create_workspace(
         torn: false,
         replaced: false,
         unsettled: None,
+        wallet_unsynced: AtomicBool::new(false),
+        name_unsynced: false,
         synced_len: seg_len,
         synced_next: 2,
         seam: Arc::default(),
@@ -3372,6 +3437,8 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
         torn: false,
         replaced: false,
         unsettled: None,
+        wallet_unsynced: AtomicBool::new(false),
+        name_unsynced: false,
         synced_len: seg_len,
         synced_next: replay.last_seq + 1,
         seam: Arc::default(),
@@ -4159,7 +4226,7 @@ enum WriterMsg {
     SetRekeyWelcomes { welcomes: Vec<molt_core::PendingRekeyWelcome>, ack: mpsc::SyncSender<bool> },
     /// Raise the own MLS generation marks, synced; refused once sealed.
     ReserveOwn { marks: BTreeMap<u64, u32>, ack: mpsc::SyncSender<bool> },
-    File(pending::Write),
+    Save(Save),
     /// Write a snapshot; whoever waits hears whether it is on disk.
     Snapshot(WorkspaceSnapshot, Option<mpsc::SyncSender<bool>>),
     /// Outbox read: every envelope with `from <= seq <= to`. Served by the
@@ -4174,31 +4241,6 @@ enum WriterMsg {
     /// windows while the SUPERVISOR owns the cursors — each overlays only
     /// its own fields, so neither clobbers the other.
     SaveAccepted(AcceptedWindows),
-    /// The engine's purse statuses and handed-over view key (wallet plan
-    /// §7.8), its own message for the reason of `SaveAccepted`.
-    SaveWalletSeat(WalletSeat),
-    /// The purse address `WalletCreated` went out for.
-    SaveWalletAnnounced(String),
-    /// N3: the device key latched final and the stop's hold height.
-    SaveSeatStop(String, u64),
-    /// The reached final height and its block id (effect gate).
-    SaveFinalReached(u64, String),
-    /// `TransportState::link_coordinator`, engine-owned.
-    SaveLinkCoordinator(String),
-    /// The engine's vault receipts and reveal outcomes, its own message for
-    /// the reason of `SaveAccepted`.
-    SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
-    /// The engine's vault answer ops (effect gate E-V), applied to the
-    /// file state in queue order.
-    SaveVaultAnswers(Vec<molt_core::vault::VaultAnswerOp>),
-    /// A piece fetch's bookkeeping (mirroring §3.2): upsert by series.
-    SaveFetchJob(Box<molt_core::FetchJob>),
-    /// The fetch of this series ended.
-    RemoveFetchJob(String),
-    /// A mirror's bookkeeping (mirroring §3.3): upsert by series.
-    SaveMirrorJob(String, Box<molt_core::MirrorJob>),
-    /// The mirror of this series is gone.
-    RemoveMirrorJob(String),
     /// Merge the runtime crypto (MLS snapshot + queue creds) into the CURRENT
     /// `transport.state` — read-modify-write on the writer thread, so it
     /// preserves the outbox/inbound cursors the supervisor left. Acks when
@@ -4372,6 +4414,7 @@ fn merge_cursors(ts: &mut TransportState, state: TransportState) {
 /// actor never blocks on a healthy disk.
 #[derive(Clone)]
 pub struct StorageHandle {
+    handoff: Arc<Handoff>,
     tx: mpsc::SyncSender<WriterMsg>,
     failed: Arc<AtomicBool>,
     log: Arc<log_tail::LogState>,
@@ -4443,6 +4486,10 @@ impl StorageHandle {
         self.transport_gate.clone()
     }
 
+    fn hand_over(&self, save: Save) -> bool {
+        self.handoff.send(&self.tx, save)
+    }
+
     /// Queue `msg` without blocking; a full queue drops it with a warning.
     /// Whether it was queued.
     fn try_queue(&self, msg: WriterMsg, dropped: &'static str) -> bool {
@@ -4485,25 +4532,25 @@ impl StorageHandle {
 
     /// Persist new prefs.
     pub fn set_prefs(&self, p: WorkspacePrefs) {
-        let _ = self.tx.send(WriterMsg::File(pending::Write::Prefs(Box::new(p))));
+        let _ = self.hand_over(Save::File(pending::Write::Prefs(Box::new(p))));
     }
 
     /// Rewrite the manifest's display name (an applied `set_name`); no-op
     /// when unchanged. Fire-and-forget like `set_prefs`.
     pub fn set_display_name(&self, name: String) {
-        let _ = self.tx.send(WriterMsg::File(pending::Write::Name(name)));
+        let _ = self.hand_over(Save::File(pending::Write::Name(name)));
     }
 
     /// Reconcile the workspace's logo file with the applied image state
     /// (`Some((ext, bytes))` materializes, `None` removes). Fire-and-forget.
     pub fn set_logo(&self, logo: Option<(String, Vec<u8>)>) {
-        let _ = self.tx.send(WriterMsg::File(pending::Write::Logo(logo)));
+        let _ = self.hand_over(Save::File(pending::Write::Logo(logo)));
     }
 
     /// Reconcile ONE member's avatar file with its applied profile picture
     /// (`Some((ext, bytes))` materializes, `None` removes). Fire-and-forget.
     pub fn set_avatar(&self, stem: String, avatar: Option<(String, Vec<u8>)>) {
-        let _ = self.tx.send(WriterMsg::File(pending::Write::Avatar(stem, avatar)));
+        let _ = self.hand_over(Save::File(pending::Write::Avatar(stem, avatar)));
     }
 
     /// Force everything queued so far to disk and wait for it. Call before
@@ -4635,45 +4682,45 @@ impl StorageHandle {
         status: std::collections::BTreeMap<molt_core::MemberId, molt_core::wallet::ShareStatus>,
         view: Option<molt_core::vault::SecretBytes>,
     ) {
-        let _ = self.try_queue(WriterMsg::SaveWalletSeat(WalletSeat { status, view }), "wallet seat save");
+        let _ = self.hand_over(Save::WalletSeat(WalletSeat { status, view }));
     }
 
     /// Persist the purse address `WalletCreated` went out for, touching nothing else.
     pub fn save_wallet_announced(&self, address: String) {
-        let _ = self.try_queue(WriterMsg::SaveWalletAnnounced(address), "wallet announced save");
+        let _ = self.hand_over(Save::WalletAnnounced(address));
     }
 
     /// Persist the reached final height, touching nothing else.
     /// Whether it was queued.
     pub fn save_final_reached(&self, height: u64, id: String) -> bool {
-        self.try_queue(WriterMsg::SaveFinalReached(height, id), "final reached save")
+        self.hand_over(Save::FinalReached(height, id))
     }
 
     /// Persist N3's latched device key and hold height, touching nothing else.
     pub fn save_seat_stop(&self, anchor_final: String, held_at: u64) {
-        let _ = self.try_queue(WriterMsg::SaveSeatStop(anchor_final, held_at), "seat stop save");
+        let _ = self.hand_over(Save::SeatStop(anchor_final, held_at));
     }
 
     /// Persist whose link restored this device ("" = its word ended).
     /// Whether it was queued.
     pub fn save_link_coordinator(&self, key: String) -> bool {
-        self.try_queue(WriterMsg::SaveLinkCoordinator(key), "link coordinator save")
+        self.hand_over(Save::LinkCoordinator(key))
     }
 
     /// Persist the vault receipts into `transport.state`, touching nothing
     /// else.
     pub fn save_vault_status(&self, status: molt_core::vault::VaultStatusStore) {
-        let _ = self.try_queue(WriterMsg::SaveVaultStatus(Box::new(status)), "vault status save");
+        let _ = self.hand_over(Save::VaultStatus(Box::new(status)));
     }
 
     /// Apply vault answer ops to `transport.state`, touching nothing else.
     pub fn save_vault_answers(&self, ops: Vec<molt_core::vault::VaultAnswerOp>) {
-        let _ = self.try_queue(WriterMsg::SaveVaultAnswers(ops), "vault answers save");
+        let _ = self.hand_over(Save::VaultAnswers(ops));
     }
 
     /// Queue the current fired keys and budgets. The writer retries a refused save.
     pub fn save_board_wakes(&self, keys: Vec<String>) -> bool {
-        self.tx.send(WriterMsg::File(pending::Write::Wakes(keys))).is_ok()
+        self.hand_over(Save::File(pending::Write::Wakes(keys)))
     }
 
     /// Whether the last save the writer got to is not on the disk.
@@ -4683,36 +4730,35 @@ impl StorageHandle {
 
     /// Persist the board draft (fire-and-forget like the wakes).
     pub fn save_board_draft(&self, draft: String) {
-        let _ = self.tx.send(WriterMsg::File(pending::Write::Board(draft)));
+        let _ = self.hand_over(Save::File(pending::Write::Board(draft)));
     }
 
     /// Persist the wiki draft (fire-and-forget like the board draft).
     pub fn save_wiki_draft(&self, draft: String) {
-        let _ = self.tx.send(WriterMsg::File(pending::Write::Wiki(draft)));
+        let _ = self.hand_over(Save::File(pending::Write::Wiki(draft)));
     }
 
     /// Upsert one piece fetch's job (`docs_archive/files/mirroring.md` §3.2) into
     /// `transport.state`, touching nothing else. Fire-and-forget and
-    /// synchronous, so a fetch task can save from its sink; a lost save
-    /// only re-lands pieces the relay replays anyway.
+    /// nonblocking so a fetch task can save from its sink.
     pub fn save_fetch_job(&self, job: molt_core::FetchJob) {
-        let _ = self.try_queue(WriterMsg::SaveFetchJob(Box::new(job)), "fetch job save");
+        let _ = self.hand_over(Save::FetchJob(Box::new(job)));
     }
 
     /// Forget the fetch job of `series` (it completed or failed).
     pub fn remove_fetch_job(&self, series: &str) {
-        let _ = self.try_queue(WriterMsg::RemoveFetchJob(series.to_string()), "fetch job removal");
+        let _ = self.hand_over(Save::RemoveFetchJob(series.to_string()));
     }
 
     /// Upsert one mirrored series' job (`docs_archive/files/mirroring.md` §3.3);
     /// fire-and-forget like [`Self::save_fetch_job`].
     pub fn save_mirror_job(&self, series: &str, job: molt_core::MirrorJob) {
-        let _ = self.try_queue(WriterMsg::SaveMirrorJob(series.to_string(), Box::new(job)), "mirror job save");
+        let _ = self.hand_over(Save::MirrorJob(series.to_string(), Box::new(job)));
     }
 
     /// Forget the mirror job of `series`.
     pub fn remove_mirror_job(&self, series: &str) {
-        let _ = self.try_queue(WriterMsg::RemoveMirrorJob(series.to_string()), "mirror job removal");
+        let _ = self.hand_over(Save::RemoveMirrorJob(series.to_string()));
     }
 
     /// A full writer queue drops the save with a warning: stale cursors
@@ -4902,10 +4948,15 @@ impl StorageHandle {
             .map_err(|_| StorageError::BadFile("storage writer stopped".to_string()))?
     }
 
-    /// Persist the scanner's progress; `false` when nothing was queued.
+    /// Finish the backup pin after [`StorageError::WalletKeysMoved`].
+    pub fn finish_wallet_aside_blocking(&self, number: u32) -> Result<(), StorageError> {
+        self.ext_blocking(move |ws| ws.finish_wallet_aside(number, &ws.wallet_aside(number)))
+    }
+
+    /// Persist the scanner's progress. A full channel keeps the latest scan.
     #[must_use]
     pub fn save_wallet_scan(&self, bytes: Zeroizing<Vec<u8>>) -> bool {
-        self.try_queue(WriterMsg::File(pending::Write::Scan(bytes)), "wallet scan save")
+        self.hand_over(Save::File(pending::Write::Scan(bytes)))
     }
 
     /// K6: persist the folded wiki base (`None` drops it), acking when
@@ -4992,6 +5043,8 @@ impl StorageHandle {
             || self.log_behind()
             || self.log.state_failed.load(Ordering::SeqCst)
             || self.log.files_failed.load(Ordering::SeqCst)
+            || self.log.reservation_failed.load(Ordering::SeqCst)
+            || self.log.welcome_failed.load(Ordering::SeqCst)
     }
 
     /// Appends wait for the disk; what builds on them waits with them.
@@ -5023,6 +5076,7 @@ impl StorageHandle {
     /// Flush everything, optionally write a closing snapshot, fsync, release
     /// the LOCK, and join the thread. Blocks until durable.
     pub fn close(self, closing_snapshot: Option<WorkspaceSnapshot>) {
+        self.handoff.close();
         if let Some(snap) = closing_snapshot {
             let _ = self.tx.send(WriterMsg::Snapshot(snap, None));
         }
@@ -5255,6 +5309,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let log_state = Arc::new(log_tail::LogState::default());
     log.publish(&ws, &log_state);
     let state_w = log_state.clone();
+    let handoff = Arc::new(Handoff::default());
+    let handoff_w = handoff.clone();
     std::thread::Builder::new()
         .name("molt-storage-writer".to_string())
         .spawn(move || {
@@ -5283,6 +5339,9 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                 }
             };
             loop {
+                for save in handoff_w.take() {
+                    save.apply(&mut ws, &mut log, &state_w, &mut files, crypto_sealed);
+                }
                 if log.wait(&ws) == Some(Duration::ZERO) {
                     log.settle(&mut ws, &state_w);
                 }
@@ -5316,7 +5375,10 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             last_sync = Instant::now();
                         }
                     }
-                    Ok(WriterMsg::File(value)) => files.save(&mut ws, &state_w, value),
+                    Ok(WriterMsg::Save(save)) => {
+                        handoff_w.received();
+                        save.apply(&mut ws, &mut log, &state_w, &mut files, crypto_sealed);
+                    }
                     Ok(WriterMsg::ReadFrom(from_seq, to_seq, reply)) => {
                         // only what cannot be cut off again
                         let read = ws.read_log_range(from_seq, to_seq.min(ws.synced_through()));
@@ -5366,77 +5428,6 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             log.settle(&mut ws, &state_w);
                         }
                     }
-                    Ok(WriterMsg::SaveWalletSeat(seat)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            ts.wallet_status = seat.status;
-                            ts.wallet_view = seat.view;
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveSeatStop(anchor_final, held_at)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            ts.anchor_final = anchor_final;
-                            ts.stop_held_at = held_at;
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveFinalReached(height, id)) => {
-                        log.edit_engine(&ws, &state_w, false, |ts| {
-                            ts.final_reached = height;
-                            ts.final_reached_id = id;
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveLinkCoordinator(key)) => {
-                        log.edit_engine(&ws, &state_w, false, |ts| {
-                            ts.link_coordinator = key;
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveWalletAnnounced(address)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            ts.wallet_announced = address;
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveVaultStatus(status)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            ts.vault_status = *status;
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveVaultAnswers(ops)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            molt_core::vault::apply_answer_ops(ts, &ops)
-                        });
-                    }
-                    Ok(WriterMsg::SaveFetchJob(job)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            match ts.file_jobs.fetch.iter_mut().find(|j| j.series == job.series) {
-                                Some(slot) => *slot = *job,
-                                None => ts.file_jobs.fetch.push(*job),
-                            }
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::SaveMirrorJob(series, job)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            ts.mirror.jobs.insert(series, *job);
-                            true
-                        });
-                    }
-                    Ok(WriterMsg::RemoveMirrorJob(series)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            ts.mirror.jobs.remove(&series).is_some()
-                        });
-                    }
-                    Ok(WriterMsg::RemoveFetchJob(series)) => {
-                        log.edit_engine(&ws, &state_w, crypto_sealed, |ts| {
-                            let before = ts.file_jobs.fetch.len();
-                            ts.file_jobs.fetch.retain(|j| j.series != series);
-                            before != ts.file_jobs.fetch.len()
-                        });
-                    }
                     Ok(WriterMsg::MergeCrypto { mls, accepted, smp_queues, mesh, own_marks, seal, ack }) => {
                         log.keep_merge(log_tail::Merge { mls, accepted, smp_queues, mesh, own_marks });
                         // only the CLEAN-CLOSE merge seals — a live mesh-extension
@@ -5478,10 +5469,13 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let ok = match ws.write_transport_state(&ts) {
                             Ok(()) => log.settle(&mut ws, &state_w),
                             Err(e) => {
-                                fail(&failed_flag, "own generation marks write", &e);
+                                fail(&state_w.reservation_failed, "own generation marks write", &e);
                                 false
                             }
                         };
+                        if ok {
+                            state_w.reservation_failed.store(false, Ordering::SeqCst);
+                        }
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::SetRekeyWelcomes { welcomes, ack }) => {
@@ -5494,10 +5488,13 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let ok = match ws.write_transport_state(&ts) {
                             Ok(()) => log.settle(&mut ws, &state_w),
                             Err(e) => {
-                                fail(&failed_flag, "owed welcome write", &e);
+                                fail(&state_w.welcome_failed, "owed welcome write", &e);
                                 false
                             }
                         };
+                        if ok {
+                            state_w.welcome_failed.store(false, Ordering::SeqCst);
+                        }
                         let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Flush(ack)) => {
@@ -5681,6 +5678,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     }
                 }
             }
+            handoff_w.close();
             // the LOCK must be released before the closer is acked —
             // otherwise an immediate reopen races the drop and sees Busy
             drop(ws);
@@ -5689,7 +5687,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, log: log_state, log_unreadable, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
+    StorageHandle { handoff, tx, failed, log: log_state, log_unreadable, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())), mark_key, blobs }
 }
 
 // ---------------------------------------------------------------------------
@@ -8384,11 +8382,11 @@ mod tests {
         assert_eq!(ws.read_wallet_scan().expect("read").as_deref().map(|b| b.as_slice()), Some(&b"cursor 2"[..]));
     }
 
-    /// A scan save the full queue dropped is reported, so it is sent again.
+    /// Full channels keep the scan. A stopped writer cannot take it.
     #[test]
-    fn a_dropped_scan_save_is_reported() {
-        let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log: Arc::default(), log_unreadable: Arc::default(), seam: Arc::default(), transport_gate: Arc::default(), mark_key: Arc::default(), blobs: Arc::default() };
+    fn a_stopped_writer_reports_the_scan_save() {
+        let (handle, _seam, _dir, _tmp) = fresh_writer();
+        handle.clone().close(None);
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 

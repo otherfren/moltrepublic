@@ -30,6 +30,8 @@ pub(crate) struct LogState {
     /// Recoverable failures are independent of the writer's permanent flag.
     pub(crate) state_failed: AtomicBool,
     pub(crate) files_failed: AtomicBool,
+    pub(crate) reservation_failed: AtomicBool,
+    pub(crate) welcome_failed: AtomicBool,
     pub(crate) wakes_unwritten: AtomicBool,
     /// More than [`BACKLOG_MAX`] of them.
     pub(crate) full: AtomicBool,

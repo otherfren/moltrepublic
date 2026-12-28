@@ -182,3 +182,131 @@ fn a_chain_repaired_after_the_close_merge_can_still_save_its_final_height() {
     assert_eq!((ts.final_reached, ts.link_coordinator), (4, "link".into()));
     assert_eq!(ts.mls, Some(vec![9]));
 }
+
+#[test]
+fn review_wallet_duplicate_still_owes_the_folder_sync() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = open_workspace(&make_ws(tmp.path(), 0)).expect("open").0;
+    for _ in 0..2 {
+        FAIL_SYNC.with(|f| f.set(true));
+        assert!(matches!(ws.append_wallet_keys(b"one"), Err(StorageError::InPlace(_))));
+    }
+    ws.append_wallet_keys(b"one").expect("folder recovered");
+    assert_eq!(ws.read_wallet_keys().expect("read").len(), 1);
+    FAIL_SYNC.with(|f| f.set(true));
+    ws.append_wallet_keys(b"one").expect("durable duplicate");
+    assert!(FAIL_SYNC.with(|f| f.replace(false)), "no extra sync");
+}
+
+#[test]
+fn review_rename_back_after_a_failed_folder_sync() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut ws = open_workspace(&make_ws(tmp.path(), 0)).expect("open").0;
+    let original = ws.manifest.workspace.name.clone();
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_display_name("two"), Err(StorageError::InPlace(_))));
+    ws.set_display_name(&original).expect("back");
+    assert_eq!(read_manifest(ws.dir()).expect("read").workspace.name, original);
+}
+
+#[test]
+fn review_a_matching_name_does_not_cancel_a_failed_folder_sync() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut ws = open_workspace(&make_ws(tmp.path(), 0)).expect("open").0;
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_display_name("two"), Err(StorageError::InPlace(_))));
+    assert_eq!(ws.manifest.workspace.name, "two");
+    FAIL_SYNC.with(|f| f.set(true));
+    assert!(matches!(ws.set_display_name("two"), Err(StorageError::InPlace(_))));
+    ws.set_display_name("two").expect("folder recovered");
+}
+
+#[test]
+fn review_reservations_and_welcomes_recover_independently() {
+    let (h, seam, _dir, _tmp) = fresh_writer();
+    seam.state_fails.store(2, Ordering::SeqCst);
+    let reserve = || h.reserve_own_generations_blocking(BTreeMap::from([(1, 7)]));
+    assert!(!reserve());
+    assert!(!h.set_rekey_welcomes_blocking(Vec::new()));
+    assert!(reserve());
+    assert!(h.failed(), "the welcome write still failed");
+    assert!(h.set_rekey_welcomes_blocking(Vec::new()));
+    assert!(!h.failed());
+    h.close(None);
+}
+
+fn fill_writer(h: &StorageHandle, seam: &WriterSeam) {
+    seam.stall.store(true, Ordering::SeqCst);
+    for _ in 0..WRITER_QUEUE + 2 {
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        let _ = h.tx.try_send(WriterMsg::LoadTransport(reply));
+    }
+}
+
+#[test]
+fn review_full_queue_hands_latest_fields_and_job_removals_to_close() {
+    let (h, seam, dir, _tmp) = fresh_writer();
+    let job = molt_core::MirrorJob {
+        count: 1, size: 2, root: String::new(), key: vec![], started_at: 1, held: vec![], complete: false, bytes: 0,
+    };
+    seam.state_fails.store(1000, Ordering::SeqCst);
+    h.save_mirror_job("gone", job.clone());
+    assert!(h.flush_blocking() && h.failed());
+    seam.stall.store(true, Ordering::SeqCst);
+    h.save_wallet_announced("old".into());
+    h.save_vault_answers(vec![Op::Answered(vec!["keep".into(), "drop".into()])]);
+    fill_writer(&h, &seam);
+    h.save_wallet_announced("new".into());
+    h.save_mirror_job("keep", job);
+    h.remove_mirror_job("gone");
+    h.save_vault_answers(vec![Op::Mark("drop".into(), VaultApplyMark::default())]);
+    h.save_vault_answers(vec![Op::Prune { answered: vec!["keep".into()], applied: vec![] }]);
+    h.save_vault_answers(vec![Op::Answered(vec!["add".into()])]);
+    h.save_vault_answers(vec![Op::Mark("keep".into(), VaultApplyMark::default())]);
+    let reached = h.save_final_reached(6, "six".into());
+    let link = h.save_link_coordinator("link".into());
+    let scan = h.save_wallet_scan(Zeroizing::new(vec![9]));
+    seam.state_fails.store(0, Ordering::SeqCst);
+    seam.stall.store(false, Ordering::SeqCst);
+    h.close(None);
+    let ws = open_workspace(&dir).expect("open").0;
+    let ts = ws.read_transport_state();
+    assert_eq!(ts.wallet_announced, "new");
+    assert!(reached && link && scan);
+    assert_eq!((ts.final_reached, ts.link_coordinator.as_str()), (6, "link"));
+    assert_eq!(ts.mirror.jobs.into_keys().collect::<Vec<_>>(), ["keep"]);
+    assert_eq!(ts.vault_answered.expect("answers"), ["keep", "add"]);
+    assert_eq!(ts.vault_applied.into_keys().collect::<Vec<_>>(), ["keep"]);
+    assert_eq!(ws.read_wallet_scan().expect("read").expect("scan").as_slice(), [9]);
+}
+
+#[test]
+fn review_full_queue_drafts_and_wakes_never_wait_for_disk() {
+    let (h, seam, dir, _tmp) = fresh_writer();
+    seam.stall.store(true, Ordering::SeqCst);
+    h.save_board_draft("old".into());
+    fill_writer(&h, &seam);
+    let (tx, rx) = mpsc::channel();
+    let sender = h.clone();
+    let worker = std::thread::spawn(move || {
+        sender.save_board_draft("new".into());
+        sender.save_wiki_draft("clear".into());
+        sender.save_wiki_draft(String::new());
+        sender.set_display_name("new".into());
+        sender.set_prefs(WorkspacePrefs { lock_unknown: true, ..Default::default() });
+        sender.set_avatar("a".into(), Some(("png".into(), vec![4])));
+        let _ = tx.send(sender.save_board_wakes(vec!["wake".into()]));
+    });
+    let sent = rx.recv_timeout(Duration::from_secs(2));
+    seam.stall.store(false, Ordering::SeqCst);
+    worker.join().expect("sender");
+    h.close(None);
+    assert_eq!(sent, Ok(true));
+    let ws = open_workspace(&dir).expect("open").0;
+    assert_eq!(ws.read_board_draft().expect("board"), "new");
+    assert_eq!(ws.read_wiki_draft().expect("wiki"), "");
+    assert_eq!(ws.read_board_wakes().expect("wakes"), ["wake"]);
+    assert_eq!(ws.manifest.workspace.name, "new");
+    assert!(ws.prefs.lock_unknown);
+    assert_eq!(fs::read(dir.join("avatar-a.png")).expect("avatar"), [4]);
+}
