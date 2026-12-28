@@ -535,6 +535,8 @@ both verified red-without/green-with).
   reused; the other crates and the final link took 44m07s with `-j 6`.
   2026-12-27 (v0.2.3, engine tests beside it): 66m37s with `-j 6`,
   generated module 103.8 MB.
+  2026-12-28 (v0.2.4, other builds and tests beside it): 96m25s with
+  `-j 6`, window rustc sampled at 20.5 GiB RSS, generated module 103.8 MB.
   That cost is paid ONLY when
   a `.slint` file changes; GUI-logic edits (`molt-ui`) rebuild in ~2 s at <1 GiB.
   A SIGKILL during the window compile is the kernel OOM-killer. Three things
