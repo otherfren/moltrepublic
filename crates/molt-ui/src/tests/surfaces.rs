@@ -1659,3 +1659,25 @@ fn a_seats_hints_stack_most_severe_first() {
         ]
     );
 }
+
+#[test]
+fn the_chat_mark_names_the_last_displayed_message_and_only_the_shown_ids() {
+    use molt_core::{ChannelRef, ChatKind, ChatMessage, Command, MessageId};
+    let mut snap = outcome_snapshot(0, 0, 0);
+    snap.surface = Surface::Chat;
+    let group = ChannelRef::Group;
+    for n in [2, 1, 3] {
+        let mut m = ChatMessage::text(MessageId([n; 16]), "peer", "row", 7);
+        if n == 3 {
+            m.kind = ChatKind::Wake;
+        }
+        snap.applied.push(serde_json::to_value(m).expect("line"));
+    }
+    let (cmd, ids) = crate::surfaces::shown_mark(&group, &snap).expect("mark");
+    let Command::MarkChannelRead { channel, up_to } = cmd else { panic!("mark") };
+    assert_eq!(channel, group);
+    assert_eq!(up_to, MessageId([1; 16]).to_string());
+    assert_eq!(ids, [MessageId([2; 16]), MessageId([1; 16])]);
+    snap.applied.drain(..2);
+    assert!(crate::surfaces::shown_mark(&group, &snap).is_none());
+}

@@ -222,6 +222,8 @@ pub(crate) struct Envelope {
     /// founding or join runs its group before it is the session's workspace.
     pub(crate) storage: Option<WorkspaceId>,
     pub(crate) beside: Option<consulate::files::Slot>,
+    /// Local snapshot accompanying a window read mark.
+    shown: Option<Vec<MessageId>>,
 }
 
 /// The key a client showed, and the workspace open then: asked again when its
@@ -245,7 +247,7 @@ pub const KEY_REVOKED: &str = "unauthorized: key revoked";
 impl Envelope {
     /// One of the engine's own.
     pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
-        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, storage: None, beside: None }
+        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, storage: None, beside: None, shown: None }
     }
 
     /// The rest of a command that went off the actor, for the workspace it was
@@ -400,9 +402,23 @@ impl WalletHandle {
     }
 
     pub(crate) async fn send(&self, cmd: Command, beside: Option<consulate::files::Slot>) -> Result<Reply, MoltError> {
+        self.send_with_rows(cmd, beside, None).await
+    }
+
+    /// Bind a window read mark to the exact rows returned in its snapshot.
+    pub async fn mark_shown(&self, cmd: Command, shown: Vec<MessageId>) -> Result<Reply, MoltError> {
+        self.send_with_rows(cmd, None, Some(shown)).await
+    }
+
+    async fn send_with_rows(
+        &self,
+        cmd: Command,
+        beside: Option<consulate::files::Slot>,
+        shown: Option<Vec<MessageId>>,
+    ) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), storage: None, beside })
+            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), storage: None, beside, shown })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -1064,7 +1080,7 @@ fn spawn_actor(
             } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) || !state.may_store(env.storage.as_ref()) {
                 Err(MoltError::OtherWorkspace)
             } else {
-                state.handle(env.cmd)
+                state.handle_with_rows(env.cmd, env.shown)
             };
             state.note_check_settings();
             state.caller = Caller::Internal;
@@ -2942,12 +2958,21 @@ impl State {
 
     /// Dispatch one command to its module.
     fn handle(&mut self, cmd: Command) -> Result<Reply, MoltError> {
-        let out = self.dispatch(cmd).map(|reply| self.hide_shares(reply));
+        self.handle_with_rows(cmd, None)
+    }
+
+    fn handle_with_rows(&mut self, cmd: Command, shown: Option<Vec<MessageId>>) -> Result<Reply, MoltError> {
+        let out = self.dispatch_with_rows(cmd, shown).map(|reply| self.hide_shares(reply));
         self.settle_consulate_keys();
         out
     }
 
+    #[cfg(test)]
     fn dispatch(&mut self, cmd: Command) -> Result<Reply, MoltError> {
+        self.dispatch_with_rows(cmd, None)
+    }
+
+    fn dispatch_with_rows(&mut self, cmd: Command, shown: Option<Vec<MessageId>>) -> Result<Reply, MoltError> {
         if needs_the_group(&cmd) || chain::branch::stopped_when_abandoned(&cmd) {
             if let Some(e) = self.seat_stop_error() {
                 return Err(e);
@@ -2981,7 +3006,10 @@ impl State {
             Command::CancelDownload { id } => self.cmd_cancel_download(id),
             Command::RemoveFile { id } => self.cmd_remove_file(id),
             Command::MarkChannelRead { channel, up_to } => {
-                let r = self.cmd_mark_channel_read(channel, up_to);
+                let r = match shown {
+                    Some(ids) => self.mark_channel_rows(channel, up_to, Some(ids)),
+                    None => self.cmd_mark_channel_read(channel, up_to),
+                };
                 if r.is_ok() {
                     self.wake.pokes.clear();
                 }

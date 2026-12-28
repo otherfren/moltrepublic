@@ -490,11 +490,9 @@ fn the_beat_and_a_rebuild_drain_a_listed_rekey() {
     }
 }
 
-/// (follow-up 1) After a RESTART the runtime-only newest-seen is empty: a
-/// late gap-filler of a `current` window below its stored high must still
-/// count as history - no serve, no cleared mark, no head.
+/// A later chain frame must still suppress the old request after restart.
 #[test]
-fn after_a_restart_a_gap_filler_below_the_high_is_history() {
+fn after_a_restart_a_gap_filler_below_the_chain_high_is_history() {
     let mut b = Builder::new(&SEATS, 2);
     let mut walter = chain_peer("walter", &b, b.blocks.clone());
     let genesis = walter.chain.head.clone().expect("the genesis");
@@ -503,6 +501,8 @@ fn after_a_restart_a_gap_filler_below_the_high_is_history() {
     for seq in (1..=40u64).filter(|s| *s != 25) {
         dora_at(&mut walter, seq, T + seq, chat(small(seq), "x"));
     }
+    dora_at(&mut walter, 41, T + 41, refusal(1));
+    assert_eq!(window(&walter).chain_high, Some(41));
     // the restart: everything runtime-only is gone
     walter.delivery.seen_high.clear();
     walter.delivery.chain_high.clear();
@@ -1341,7 +1341,7 @@ fn a_full_log_leaves_held_messages_held() {
 }
 
 #[test]
-fn early_votes_require_an_open_card_and_signed_approvals_at_the_next_height() {
+fn signed_approvals_and_declines_on_open_cards_wait_for_the_gap() {
     use molt_core::{ChainChange, Surface};
     let b = Builder::new(&SEATS, 2);
     let mut st = crate::chain::test_support::chain_peer_3("walter", &b);
@@ -1351,16 +1351,14 @@ fn early_votes_require_an_open_card_and_signed_approvals_at_the_next_height() {
     let change = ChainChange::Applied { proposal_id: 7, surface, payload: payload.clone() };
     let sig = b.seal(1, change, &["dora"]).sigs[0].sig.clone();
     dora_after(&mut st, 0, 1, WorkspaceEvent::Proposed { id, surface, payload });
-    let approval = |id, height, sig| WorkspaceEvent::Approved { id, by: "dora".into(), height, sig };
-    dora_after(&mut st, 2, 3, approval(id, 1, sig.clone()));
-    assert_eq!(st.chain_approval_count(7), 1);
-    dora_after(&mut st, 3, 4, approval(id, 2, sig.clone()));
-    dora_after(&mut st, 4, 5, approval(id, 1, String::new()));
-    dora_after(&mut st, 5, 6, approval(ProposalId(8), 1, sig));
-    dora_after(&mut st, 6, 7, WorkspaceEvent::Declined { id, by: "dora".into(), hash: String::new() });
+    dora_after(&mut st, 2, 3, WorkspaceEvent::Approved { id, by: "dora".into(), height: 1, sig });
+    dora_after(&mut st, 3, 4, WorkspaceEvent::Declined { id, by: "dora".into(), hash: String::new() });
+    assert!(st.inbound_held_has("dora", 3) && st.inbound_held_has("dora", 4));
+    assert_eq!(st.chain_approval_count(7), 0);
+    assert!(!st.stands_declined(7, "dora"));
+    dora_after(&mut st, 1, 2, line(2));
+    assert!(window(&st).is_accepted(3) && window(&st).is_accepted(4));
     assert!(st.stands_declined(7, "dora"));
-    assert_eq!(window(&st).early, [(2, 3, 3), (6, 7, 7)]);
-    assert!((4..=6).all(|s| st.inbound_held_has("dora", s)));
 }
 
 #[test]
@@ -1406,7 +1404,7 @@ fn early_window_on_either_side_of_a_save_never_precedes_the_log() {
         st.delivery.accepted.insert("dora".into(), w);
         restart(&mut st);
         if !window(&st).early.is_empty() {
-            assert_eq!((st.seen_high("dora"), st.chain_high("dora")), (2042, 2042));
+            assert_eq!((st.seen_high("dora"), st.chain_high("dora")), (2042, 0));
             assert!(st.inbound_held_from("dora"));
         }
         dora_after(&mut st, 41, 2042, line(2042));
@@ -1420,9 +1418,18 @@ fn early_window_on_either_side_of_a_save_never_precedes_the_log() {
 
 #[test]
 fn a_listing_cannot_join_past_a_held_message_while_the_log_is_full() {
+    check_held_listing(vec![1100]);
+}
+
+#[test]
+fn a_compacted_listing_cannot_join_past_a_held_message_while_the_log_is_full() {
+    check_held_listing(vec![]);
+}
+
+fn check_held_listing(own: Vec<u64>) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let _guard = rt.enter();
-    let (mut st, _tmp, _dir) = stored_bystander("walter");
+    let (mut st, _tmp, dir) = stored_bystander("walter");
     let handle = st.active.as_ref().expect("stored").handle.clone();
     dora_after(&mut st, 0, 1100, line(1100));
     dora_after(&mut st, 1100, 3000, line(3000));
@@ -1431,13 +1438,16 @@ fn a_listing_cannot_join_past_a_held_message_while_the_log_is_full() {
         st.cmd_net_gap_listed(&"dora".into(), &"walter".into(), after, through, own);
     };
     list(&mut st, 40, 1064, vec![]);
-    list(&mut st, 1064, 1100, vec![1100]);
+    list(&mut st, 1064, 1100, own.clone());
     assert!(window(&st).frontier < 1100, "a restart would join over the unsaved line");
     handle.__set_log_full(false);
-    restart(&mut st);
+    st.save_accepted_now();
+    assert!(handle.flush_blocking());
+    st.delivery = Default::default();
+    st.resume_windows(molt_storage::peek_transport_state(&dir).expect("stored").accepted);
     assert!(!window(&st).for_sheet().is_accepted(1100));
     dora_after(&mut st, 0, 1100, line(1100));
-    list(&mut st, 1064, 1100, vec![1100]);
+    list(&mut st, 1064, 1100, own);
     assert_eq!(lines(&st), [3000, 1100]);
     assert!(window(&st).is_accepted(3000));
 }

@@ -405,3 +405,34 @@ fn a_backlog_below_the_advertised_chain_seq_is_served_but_states_no_head() {
     walter.cmd_net_peer_chain_seq("zed".to_string(), 9, None).expect("ack");
     assert!(!walter.delivery.chain_advertised.contains_key("zed"), "a non-seat's sheet was taken");
 }
+
+#[test]
+fn a_zero_prev_after_reset_cannot_join_over_the_missing_start() {
+    let mut st = resynced_bob();
+    deliver(&mut st, chat("bob", 501, 500, "first"));
+    deliver(&mut st, chat("bob", 2000, 501, "far"));
+    deliver(&mut st, chat("bob", 500, 0, "restart"));
+    let w = &st.delivery.accepted["bob"];
+    assert_eq!(w.frontier, 0);
+    assert!(!w.for_sheet().is_accepted(100));
+    deliver(&mut st, chat("bob", 100, 0, "old"));
+    assert_eq!(bodies(&st, "old"), 1);
+    st.cmd_net_gap_listed(&"bob".into(), &"ada".into(), 0, 501, vec![100, 500, 501]);
+    assert!(accepted(&st, "bob", 2000));
+}
+
+#[test]
+fn a_restart_keeps_chain_evidence_separate_from_a_later_chat() {
+    let (mut st, known) = walter_with_dora();
+    deliver(&mut st, chat("dora", HIGH + 2000, HIGH + 1, "early"));
+    let windows = serde_json::to_vec(&st.delivery.accepted).expect("save");
+    st.delivery = Default::default();
+    st.resume_windows(serde_json::from_slice(&windows).expect("restart"));
+    assert_eq!(st.seen_high("dora"), HIGH + 2000);
+    deliver(&mut st, request(HIGH + 1, HIGH, &known));
+    assert!(st.chain.served_at.contains_key("dora"));
+    let windows = st.delivery.accepted.clone();
+    st.delivery = Default::default();
+    st.resume_windows(windows);
+    assert_eq!(st.chain_high("dora"), HIGH + 1);
+}

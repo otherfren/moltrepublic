@@ -272,6 +272,9 @@ impl State {
         if m.from == self.member() {
             return false;
         }
+        if self.read_cursors.contains_key(&format!("seen:{}", m.id)) {
+            return false;
+        }
         match self.read_cursor_pos(&m.channel) {
             None => true,
             Some(c) => self.chat_pos.get(&m.id).map_or(true, |p| *p > c),
@@ -287,67 +290,75 @@ impl State {
         channel: ChannelRef,
         up_to: String,
     ) -> Result<Reply, MoltError> {
+        self.mark_channel_rows(channel, up_to, None)
+    }
+
+    pub(crate) fn mark_channel_rows(
+        &mut self,
+        channel: ChannelRef,
+        up_to: String,
+        shown: Option<Vec<MessageId>>,
+    ) -> Result<Reply, MoltError> {
+        const SEEN_LIMIT: usize = 4096;
         let channel = channel.normalized().map_err(MoltError::BadPayload)?;
-        // what is said there would never come up as unread
         if self.withholds_channel(&channel) {
             return Err(MoltError::Check("withheld: nothing of this channel was read"));
         }
-        // a wake line is a row of the read but no message: reading up to it
-        // reads the channel
-        let up_to = if self.wake.lines.iter().any(|l| hex::encode(l.id.0) == up_to.trim()) {
-            String::new()
+        let end = if up_to.trim().is_empty() {
+            None
         } else {
-            up_to
-        };
-        let id = if up_to.trim().is_empty() {
-            match self.chat_visible().filter(|m| m.channel == channel).last().map(|m| m.id) {
-                // an empty channel has nothing to read
-                None => return Ok(Reply::Ack),
-                Some(id) => id,
+            let id: MessageId = up_to.trim().parse()
+                .map_err(|_| MoltError::BadPayload("up_to must be a 32-hex message id".into()))?;
+            if self.wake.lines.iter().any(|m| m.id == id) {
+                return Ok(Reply::Ack);
             }
-        } else {
-            let raw = hex::decode(up_to.trim())
-                .ok()
-                .and_then(|b| <[u8; 16]>::try_from(b).ok())
-                .ok_or_else(|| {
-                    MoltError::BadPayload("up_to must be a 32-hex message id".into())
-                })?;
-            let id = MessageId(raw);
-            // the id must BE a message of this channel — a foreign cursor
-            // would silently read as "everything unread" forever
-            let pos = self
-                .chat_pos
-                .get(&id)
-                .copied()
+            let pos = self.chat_pos.get(&id).copied()
                 .ok_or_else(|| MoltError::BadPayload("up_to names no known message".into()))?;
-            if self.chat.get(pos).map(|m| &m.channel) != Some(&channel) {
-                return Err(MoltError::BadPayload(
-                    "up_to is not a message of this channel".into(),
-                ));
+            if self.chat[pos].channel != channel {
+                return Err(MoltError::BadPayload("up_to is not a message of this channel".into()));
             }
-            // The cursor can only represent a prefix of arrivals. Stop
-            // before any unread row displayed below the requested one.
-            let stamp = self.chat[pos].ts;
-            let stamp = if stamp == 0 {
-                self.stamped_chat(Some(&channel)).find(|(_, m)| m.id == id).map_or(0, |(t, _)| t)
-            } else {
-                stamp
-            };
-            let mut through = None;
-            for (t, m) in self.stamped_chat(Some(&channel)) {
-                if self.chat_pos[&m.id] > pos || (t > stamp && self.chat_msg_unread(m)) {
-                    break;
-                }
-                through = Some(m.id);
-            }
-            let Some(through) = through else { return Ok(Reply::Ack) };
-            through
+            let stamp = self.stamped_chat(Some(&channel)).find(|(_, m)| m.id == id).map(|(t, _)| t);
+            let Some(stamp) = stamp else { return Ok(Reply::Ack) };
+            Some((pos, stamp))
         };
-        if self.read_cursor_pos(&channel).is_some_and(|cur| self.chat_pos[&id] <= cur) {
-            return Ok(Reply::Ack);
+        let shown = shown.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
+        let key = channel.storage_key();
+        let cursor = self.read_cursor_pos(&channel);
+        let mut next = None;
+        let mut blocked = false;
+        let mut seen = Vec::new();
+        // Keep only exceptions beyond the contiguous prefix. A window
+        // supplies exact ids because an older stamp can arrive mid-render.
+        for (t, m) in self.stamped_chat(Some(&channel)) {
+            let pos = self.chat_pos[&m.id];
+            if cursor.is_some_and(|c| pos <= c) {
+                continue;
+            }
+            let marked = match &shown {
+                Some(ids) => ids.contains(&m.id),
+                None => end.map_or(true, |(p, stamp)| pos <= p && t <= stamp),
+            };
+            if !marked && self.chat_msg_unread(m) {
+                blocked = true;
+            } else if !blocked {
+                next = Some(m.id);
+            } else if seen.len() < SEEN_LIMIT && m.from != self.member() {
+                seen.push(m.id);
+            }
         }
-        self.read_cursors.insert(channel.storage_key(), hex::encode(id.0));
-        self.persist_read_cursors();
+        let mut updated = self.read_cursors.clone();
+        if let Some(id) = next {
+            updated.insert(key.clone(), id.to_string());
+        }
+        // The sealed cursor map has disjoint group, patch and topic keys.
+        updated.retain(|k, v| !k.starts_with("seen:") || v != &key);
+        for id in seen {
+            updated.insert(format!("seen:{id}"), key.clone());
+        }
+        if updated != self.read_cursors {
+            self.read_cursors = updated;
+            self.persist_read_cursors();
+        }
         Ok(Reply::Ack)
     }
 
@@ -1318,6 +1329,14 @@ impl State {
             tracing::debug!(%from, %id, "skipping a wire reaction on a tombstoned message");
             return;
         }
+        // A missing switch can leave a different emoji here. Clear the
+        // sender's one visible reaction, including when draining a park.
+        let emoji = if op == Some(molt_core::ReactOp::Remove) {
+            msg.reactions.iter().find(|(_, members)| members.contains(&from))
+                .map_or(emoji, |(old, _)| old.clone())
+        } else {
+            emoji
+        };
         self.record_react(index, id, from, emoji, op);
     }
 
@@ -1682,6 +1701,62 @@ mod tests {
     }
 
     #[test]
+    fn reading_displayed_rows_in_order_clears_the_badge_and_spares_new_arrivals() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        let add = |st: &mut crate::State, n: u8| {
+            let ts = now - u64::from(n);
+            st.apply(&EventEnvelope {
+                seq: n.into(), prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([n; 16]), "peer-1", n.to_string(), ts)),
+            });
+        };
+        add(&mut st, 1);
+        add(&mut st, 2);
+        assert_eq!(chat_rows(&st, None), ["2", "1"]);
+        st.cmd_mark_channel_read(group.clone(), MessageId([2; 16]).to_string()).expect("two");
+        assert_eq!(chat_rows(&st, Some("unread")), ["1"]);
+        add(&mut st, 3);
+        st.cmd_mark_channel_read(group.clone(), MessageId([1; 16]).to_string()).expect("one");
+        assert_eq!(chat_rows(&st, Some("unread")), ["3"]);
+        st.cmd_mark_channel_read(group, MessageId([3; 16]).to_string()).expect("three");
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn the_window_reads_its_snapshot_even_if_an_older_stamp_arrives_late() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        for n in 1u8..=3 {
+            let ts = now - u64::from(n);
+            st.apply(&EventEnvelope {
+                seq: n.into(), prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([n; 16]), "peer-1", n.to_string(), ts)),
+            });
+        }
+        let shown = [MessageId([2; 16]), MessageId([1; 16])];
+        let cmd = molt_core::Command::MarkChannelRead { channel: group, up_to: shown[1].to_string() };
+        st.handle_with_rows(cmd, Some(shown.to_vec())).expect("displayed");
+        assert_eq!(chat_rows(&st, Some("unread")), ["3"]);
+    }
+
+    #[test]
+    fn marking_a_wake_line_does_not_read_the_channel() {
+        let mut st = plain_state();
+        let wake = ChatMessage::text(MessageId([1; 16]), "me", "wake", crate::now_secs());
+        let mark = wake.id.to_string();
+        st.wake.lines.push(wake);
+        st.apply(&EventEnvelope {
+            seq: 1, prev_seq: 0, ts: crate::now_secs(), by: "peer-1".into(),
+            body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([2; 16]), "peer-1", "later", crate::now_secs())),
+        });
+        st.cmd_mark_channel_read(molt_core::ChannelRef::Group, mark).expect("wake");
+        assert_eq!(chat_rows(&st, Some("unread")), ["later"]);
+    }
+
+    #[test]
     fn chat_read_up_to_stops_before_the_first_unread_arrival_shown_below_it() {
         let mut st = plain_state();
         let group = molt_core::ChannelRef::Group;
@@ -1697,8 +1772,8 @@ mod tests {
         let up_to = hex::encode(st.chat[4].id.0);
         st.cmd_mark_channel_read(group.clone(), up_to.clone()).expect("read through three");
         assert_eq!(st.read_cursor_pos(&group), Some(0));
-        assert_eq!(st.chat_channels()[0].unread, 4);
-        assert_eq!(chat_rows(&st, Some("unread")), ["2", "3", "4", "5"]);
+        assert_eq!(st.chat_channels()[0].unread, 2);
+        assert_eq!(chat_rows(&st, Some("unread")), ["4", "5"]);
         st.cmd_mark_channel_read(group.clone(), up_to).expect("blocked at five again");
         assert_eq!(st.read_cursor_pos(&group), Some(0));
         st.adopt_read_cursors();

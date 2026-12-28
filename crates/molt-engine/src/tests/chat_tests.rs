@@ -758,14 +758,14 @@ fn the_chat_view_is_the_whole_retention_window() {
     let today = st.snapshot(Surface::Chat, None, Some("today"));
     assert_eq!(
         today.applied.iter().map(body_of).collect::<Vec<_>>(),
-        vec!["young", "old"],
+        vec!["old", "young"],
         "the General view holds everything inside the window - the 60 % \
          message is ordinary chat, not something filed away"
     );
     let all = st.snapshot(Surface::Chat, None, None);
     assert_eq!(
         all.applied.iter().map(body_of).collect::<Vec<_>>(),
-        vec!["young", "old"],
+        vec!["old", "young"],
         "…and an unfiltered read is the same window"
     );
     assert!(!today.has_archive, "there is no second view to offer");
@@ -774,8 +774,8 @@ fn the_chat_view_is_the_whole_retention_window() {
     // a legacy ts of 0 (unknown age) never vanishes
     st.apply(&msg(4, 0, "legacy"));
     assert_eq!(
-        st.snapshot(Surface::Chat, None, Some("today")).applied.len(),
-        3,
+        st.snapshot(Surface::Chat, None, Some("today")).applied.iter().map(body_of).collect::<Vec<_>>(),
+        vec!["old", "legacy", "young"],
         "unknown age stays visible"
     );
 }

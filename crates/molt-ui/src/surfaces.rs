@@ -1404,6 +1404,17 @@ pub(crate) struct ProposalRowData {
     pub(crate) notes_bad: bool,
 }
 
+pub(crate) fn shown_mark(
+    channel: &molt_core::ChannelRef,
+    snap: &molt_core::SurfaceSnapshot,
+) -> Option<(molt_core::Command, Vec<molt_core::MessageId>)> {
+    let ids: Vec<_> = chat_messages(snap).into_iter()
+        .filter(|m| m.kind != molt_core::ChatKind::Wake && !m.id.is_nil() && &m.channel == channel)
+        .map(|m| m.id).collect();
+    let up_to = ids.last()?.to_string();
+    Some((molt_core::Command::MarkChannelRead { channel: channel.clone(), up_to }, ids))
+}
+
 /// Read status + every surface snapshot into a bundle the window can apply.
 ///
 /// `None` = nothing to render: no session, or this pass is reading for a
@@ -1675,6 +1686,9 @@ pub(crate) async fn gather_surfaces(
     // me. One batched MarkRead; the engine no-ops it when read receipts are
     // disabled locally or nothing is fresh, so firing on every chat refresh is
     // safe and idempotent (a repeat filters to empty → no re-broadcast).
+    if !chat_ui.lock().ok()?.is_current(my_gen) {
+        return None;
+    }
     if mark_read_active {
         if let Some((_, chat_snap)) = snaps.iter().find(|(sf, _)| *sf == Surface::Chat) {
             let fresh: Vec<molt_core::MessageId> = chat_messages(chat_snap)
@@ -1727,8 +1741,13 @@ pub(crate) async fn gather_surfaces(
     // Selected behind another surface is not on screen.
     let mut on_screen = chat_on_screen.then_some(&selected);
     if full_chat.is_some() && infos.iter().any(|i| on_screen == Some(&i.channel) && i.unread > 0) {
-        let mark = Command::MarkChannelRead { channel: selected.clone(), up_to: String::new() };
-        if reader.execute(mark).await.is_err() {
+        let mark = snaps.iter().find(|(sf, _)| *sf == Surface::Chat)
+            .and_then(|(_, snap)| shown_mark(&selected, snap));
+        let marked = match mark {
+            Some((cmd, ids)) if chat_ui.lock().ok()?.is_current(my_gen) => reader.mark_shown(cmd, ids).await.is_ok(),
+            _ => false,
+        };
+        if !marked {
             on_screen = None;
         }
     }

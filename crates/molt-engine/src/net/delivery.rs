@@ -144,6 +144,8 @@ pub(crate) struct SenderHold {
     /// Accepted envelopes above the frontier, `prev_seq -> seq`.
     ahead: std::collections::BTreeMap<u64, u64>,
     early: EarlyRanges,
+    /// Ordinary operations can outrun older ones after the order timeout.
+    reactions: std::collections::BTreeMap<molt_core::MessageId, u64>,
     missing: std::collections::BTreeMap<u64, Gap>,
     /// Listed seqs the order bound released: they hold nothing behind them
     /// but are still owed and asked by name.
@@ -431,8 +433,8 @@ impl SenderHold {
     fn link(&mut self, prev: u64, seq: u64) {
         // no prev (a sender's first envelope after its reopen) proves
         // nothing below it: it joins once the frontier reaches it
-        let prev = if prev == 0 && self.frontier > 0 { seq.saturating_sub(1) } else { prev };
-        if prev == 0 || prev <= self.frontier {
+        let prev = if prev == 0 { seq.saturating_sub(1) } else { prev };
+        if prev <= self.frontier {
             self.raise(seq);
         } else {
             self.ahead.insert(prev, seq);
@@ -837,7 +839,11 @@ impl State {
     /// D2: the highest seq of a chain frame of `from` held or applied here
     /// in its current incarnation.
     pub(crate) fn chain_high(&self, from: &str) -> u64 {
-        self.delivery.chain_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
+        self.delivery.chain_high.get(from).copied().unwrap_or_else(|| {
+            self.delivery.accepted.get(from)
+                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
+                .map_or(0, |w| w.chain_high.unwrap_or(w.high))
+        })
     }
 
     /// D2: whether chain frame `seq` of `from` may take live effects - no
@@ -851,7 +857,7 @@ impl State {
     /// window: a frame of any kind must not raise `chain_high`.
     pub(super) fn seed_chain_high(&mut self, from: &MemberId) {
         if !self.delivery.chain_high.contains_key(from) {
-            let stored = self.stored_high(from);
+            let stored = self.chain_high(from);
             self.delivery.chain_high.insert(from.clone(), stored);
         }
     }
@@ -863,10 +869,16 @@ impl State {
 
     /// A chain frame of `from` at `seq` arrived (held or accepted).
     pub(super) fn note_chain_frame(&mut self, from: &MemberId, seq: u64, body: &WorkspaceEvent) {
-        if !is_chain_frame(body) {
-            return;
+        if is_chain_frame(body) {
+            self.raise_chain_high(from, seq);
         }
-        self.raise_chain_high(from, seq);
+        let high = self.chain_high(from);
+        if let Some(w) = self.delivery.accepted.get_mut(from) {
+            if w.chain_high != Some(high) {
+                w.chain_high = Some(high);
+                self.delivery.accepted_dirty = true;
+            }
+        }
     }
 
     pub(super) fn note_seen(&mut self, from: &MemberId, seq: u64) {
@@ -1312,6 +1324,23 @@ impl State {
         }
     }
 
+    // The ordinary window can still admit older reactions after a timeout.
+    // Keep their order even when the target is parked in this process.
+    pub(super) fn older_reaction(&mut self, from: &MemberId, id: molt_core::MessageId, seq: u64, early: bool) -> bool {
+        self.open_hold(from, self.presence_now());
+        let Some(h) = self.delivery.inbound.get_mut(from) else { return false };
+        if h.reactions.get(&id).is_some_and(|last| *last > seq) {
+            return true;
+        }
+        if !early {
+            let high = self.delivery.accepted.get(from).map_or(0, |w| w.high);
+            let floor = high.saturating_sub(molt_core::ACCEPT_WINDOW_BITS);
+            h.reactions.retain(|_, s| *s > floor);
+            h.reactions.insert(id, seq);
+        }
+        false
+    }
+
     /// Apply, in seq order, every held envelope from `from` that may be
     /// applied now: at or below the cap, and - if order-sensitive - with no
     /// missing seq below it. Close the episode once nothing is held.
@@ -1417,7 +1446,10 @@ impl State {
         let hold = self.delivery.inbound.get(from)?;
         let listing = hold.listing.as_ref()?;
         let window = self.delivery.accepted.get(from)?;
-        let open = listing.own.iter().find(|s| !here(window, **s)).copied();
+        // Even an unlisted, compacted frame may still be waiting for disk space.
+        let listed = listing.own.iter().find(|s| !here(window, **s));
+        let open = listed.into_iter().chain(hold.held.keys().next()).copied()
+            .filter(|s| *s <= listing.through).min();
         Some(open.map_or(listing.through, |s| s.saturating_sub(1)))
     }
 
@@ -1496,7 +1528,9 @@ impl State {
                 if now >= at + GAP_PASS_GRACE_SECS {
                     if !hold.answers {
                         let lowest_held = hold.held.keys().next().map_or(u64::MAX, |s| s.saturating_sub(1));
-                        let below_early = hold.early.0.first().map_or(u64::MAX, |r| r.0.saturating_sub(1));
+                        // The round proves absence below its lowest resend, including
+                        // a compacted predecessor of the first early frame.
+                        let below_early = hold.early.0.first().map_or(u64::MAX, |r| r.1.saturating_sub(1));
                         let lowest_refused = hold.refused.iter().next().map_or(u64::MAX, |s| s.saturating_sub(1));
                         // a round starts at the sender's floor and goes up:
                         // only below its lowest re-offer is a seq proven
@@ -2002,7 +2036,11 @@ impl State {
 
     /// The seats whose inbound frames this node holds back.
     pub(crate) fn inbound_held_seats(&self) -> std::collections::BTreeSet<MemberId> {
-        self.inbound_held_view().into_iter().filter(|r| r.held > 0 || r.from_start).map(|r| r.member).collect()
+        self.inbound_held_view()
+            .into_iter()
+            .filter(|r| r.from_start || self.delivery.inbound.get(&r.member).is_some_and(SenderHold::waiting))
+            .map(|r| r.member)
+            .collect()
     }
 
     /// Publish ONE claim sheet covering every member we owe an ack.

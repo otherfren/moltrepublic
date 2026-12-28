@@ -7,7 +7,7 @@ use super::*;
 use crate::net::decision_line::Verdict;
 use std::collections::BTreeMap;
 
-const RANGE_LIMIT: usize = 1024;
+const RANGE_LIMIT: usize = 256;
 const REACTION_LIMIT: usize = 256;
 
 pub(in crate::net) struct EarlyPlan {
@@ -98,9 +98,6 @@ impl State {
     // also lives only in memory until its decision arrives.
     fn may_apply_early(&self, env: &EventEnvelope) -> bool {
         use WorkspaceEvent::*;
-        let open = |id: &molt_core::ProposalId| {
-            self.is_chain_governed() && self.proposals.get(&id.0).is_some_and(|p| p.state == molt_core::ProposalState::Proposed)
-        };
         match &env.body {
             Chat(m) => {
                 !m.id.is_nil() && !self.chat_squats_voted_share(m)
@@ -116,9 +113,6 @@ impl State {
                     })
             }
             ChatDeleted { id: Some(id), .. } | FileRemoved { id: Some(id), .. } => self.chat_pos.contains_key(id),
-            Approved { id, height, sig, .. } => open(id) && !sig.is_empty()
-                && self.chain.head.as_ref().is_some_and(|h| h.height.checked_add(1) == Some(*height)),
-            Declined { id, by, .. } => open(id) && !self.decline_would_shed(id.0, by),
             _ => false,
         }
     }
@@ -128,7 +122,7 @@ impl State {
             return None;
         }
         let limit = self.drop_seam.early_limit.load(std::sync::atomic::Ordering::Relaxed)
-            .checked_sub(1).unwrap_or(RANGE_LIMIT).min(RANGE_LIMIT);
+            .checked_sub(1).unwrap_or(RANGE_LIMIT).min(1024);
         let plan = hold.early.adding(env.prev_seq, env.seq, &hold.ahead, limit)?;
         self.may_apply_early(env).then_some(plan)
     }
@@ -144,7 +138,7 @@ impl State {
         self.store_frontier(from);
     }
 
-    // The target or card may have arrived from another seat, or a range
+    // The target or decision may have arrived from another seat, or a range
     // may have joined. Recheck each held frame at most once on this beat.
     pub(super) fn retry_early(&mut self, from: &MemberId) {
         let mut after = 0;

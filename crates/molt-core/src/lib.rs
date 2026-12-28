@@ -2085,12 +2085,8 @@ pub struct WorkspacePrefs {
     /// one the republic voted on. Node-local like the paths beside it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shared_file_mtimes: std::collections::BTreeMap<String, u64>,
-    /// B2 — the seat's own read state: channel key
-    /// ([`ChannelRef::storage_key`]) → the [`MessageId`] (hex) this seat
-    /// has read THROUGH. Id-addressed, never a position: positions shift
-    /// under WP4a compaction, ids do not. Local convenience like the rest
-    /// of the prefs — never history, never on the wire; the shared read
-    /// RECEIPTS are a different thing and stay in the log.
+    /// Local channel keys map to cursor ids. A `seen:<id>` key names
+    /// the channel of a read exception beyond its cursor.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub read_cursors: std::collections::BTreeMap<String, String>,
     /// Threads this seat FORGOT (`docs_archive/chat/chat_threads_lifecycle.md` D2): topic
@@ -2292,6 +2288,9 @@ pub struct AcceptedWindow {
     /// so the frontier can climb through them after a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(u64, u64)>,
+    /// Highest chain frame heard here. Older states used the accepted high.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_high: Option<u64>,
     /// Applied but still owed, as (predecessor, first, last). Local only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub early: Vec<(u64, u64, u64)>,
@@ -12247,7 +12246,7 @@ mod tests {
     #[test]
     fn accepted_window_keeps_early_history_local() {
         let local = serde_json::json!({
-            "high": 5, "early": [[7, 9, 12]], "early_reactions": [[MessageId([3; 16]), 9]]
+            "high": 5, "chain_high": 4, "early": [[7, 9, 12]], "early_reactions": [[MessageId([3; 16]), 9]]
         });
         let w: AcceptedWindow = serde_json::from_value(local.clone()).expect("local");
         assert_eq!(serde_json::to_value(&w).expect("stored"), local);

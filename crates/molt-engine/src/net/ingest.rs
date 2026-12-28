@@ -292,6 +292,9 @@ impl State {
                     tracing::warn!(%from, "dropping a wire reaction with a malformed emoji");
                     return Ok(Reply::Ack);
                 };
+                if op.is_some() && self.older_reaction(&from, id, envelope.seq, applied_early) {
+                    return Ok(Reply::Ack);
+                }
                 if let Some(w) = self.delivery.accepted.get_mut(&from) {
                     let mark = w.early_reactions.iter_mut().find(|(m, _)| *m == id);
                     match mark {
@@ -301,15 +304,6 @@ impl State {
                         _ => {}
                     }
                 }
-                // A missing switch to this emoji can leave the sender's old
-                // one visible. Log the removal against the one actually here.
-                let emoji = if applied_early && op == Some(molt_core::ReactOp::Remove) {
-                    self.chat_by_id(&id).ok()
-                        .and_then(|(_, m)| m.reactions.iter().find(|(_, members)| members.contains(&from)))
-                        .map_or(emoji, |(old, _)| old.clone())
-                } else {
-                    emoji
-                };
                 self.wire_react(id, from, emoji, op);
             }
             WorkspaceEvent::ChatDeleted { id, .. } => {

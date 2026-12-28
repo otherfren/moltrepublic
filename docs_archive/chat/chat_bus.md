@@ -32,11 +32,17 @@ ahead is replaced with arrival time.
 
 **Unread.** Counts and the unread slice use positions in the log. A late
 arrival above an already read row remains unread. Empty `up_to` reads
-through the newest visible arrival. An explicit id advances at most to
-that arrival and stops before the first unread arrival displayed below
-it. A single cursor can only mark a prefix, so the selected row itself
-can remain unread. Seeding the cursor still uses the last visible arrival.
-Receipts and quotes refer to stable ids.
+through the newest visible arrival. An explicit id marks visible rows
+through its display stamp and arrival position. A wake id marks nothing.
+The cursor advances over a contiguous read prefix. The sealed cursor map
+keeps up to 4,096 read ids per channel beyond that prefix under `seen:`
+keys. They leave the map as the cursor passes them. Excess exceptions
+can still appear unread. Seeding uses the last visible arrival.
+
+The window sends the last displayed message id and binds the mark locally
+to the exact message ids of the selected snapshot. A message arriving
+during rendering stays unread even when its stamp puts it above the last
+displayed line. Receipts and quotes still use stable ids.
 
 **References.** Behind a gap, deletes, file removals and reactions wait
 for their targets. Receipts can park immediately. At capacity the park
@@ -50,6 +56,9 @@ ordinary and early deliveries ignore older operations for that id. A
 remove arriving before a switch clears the member's previous emoji.
 Drop a mark once the frontier covers it and older held operations have
 run. Further ids at the limit and legacy toggles use the ordinary hold.
+Within one process ordinary explicit reactions also keep sequence order
+through a timeout or a missing target. Entries can expire once older
+operations would already count as duplicates in the receive window.
 
 ## The idea
 

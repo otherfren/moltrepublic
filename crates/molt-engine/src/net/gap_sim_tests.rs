@@ -63,7 +63,7 @@ impl Bob {
         let seq = self.cursor() + 1;
         let n = usize::try_from(seq).expect("small");
         let body = if chat {
-            WorkspaceEvent::Chat(molt_core::ChatMessage::text(id(n), "bob", format!("b{seq}"), T))
+            WorkspaceEvent::Chat(molt_core::ChatMessage::text(id(n), "bob", format!("b{seq}"), T - 50_000 + seq))
         } else {
             WorkspaceEvent::chain_request(1, Vec::new())
         };
@@ -289,9 +289,6 @@ struct Walked {
     named_asks: u64,
     /// Seqs the order bound released.
     released: usize,
-    /// Chats applied before an older one.
-    out_of_order: usize,
-    missing: usize,
     level_at: Option<u64>,
 }
 
@@ -369,16 +366,12 @@ async fn long_walk(order: Order, ms: u64) -> Walked {
             break;
         }
     }
-    let applied: Vec<u64> =
-        st.chat.iter().filter(|m| m.from == "bob").filter_map(|m| m.body.strip_prefix('b')?.parse().ok()).collect();
-    let mut oldest_after = u64::MAX;
-    let mut out_of_order = 0;
-    for s in applied.iter().rev() {
-        out_of_order += usize::from(*s > oldest_after);
-        oldest_after = oldest_after.min(*s);
-    }
-    let chats = bob.log.iter().filter(|e| e.by == "bob" && matches!(e.body, WorkspaceEvent::Chat(_))).count();
-    Walked { republished: bob.resent, named_asks, released: released.len(), out_of_order, missing: chats - applied.len(), level_at }
+    let expected = bob.log.iter().filter_map(|e| match &e.body {
+        WorkspaceEvent::Chat(m) if e.by == "bob" => Some((m.id, m.body.clone())),
+        _ => None,
+    }).collect();
+    crate::net::delivery_tests::assert_public_replay(&mut st, expected);
+    Walked { republished: bob.resent, named_asks, released: released.len(), level_at }
 }
 
 /// §18 and §20 at the pace the relay twin publishes and a little slower:
@@ -387,12 +380,12 @@ async fn long_walk(order: Order, ms: u64) -> Walked {
 async fn a_long_walk_draws_the_same_whichever_order_it_goes() {
     for ms in [50, 60] {
         let before = long_walk(Order::TailFirst, ms).await;
-        assert!(before.missing == 0 && before.released == 0 && before.out_of_order > 0, "{ms} ms: {before:?}");
+        assert!(before.released == 0, "{ms} ms: {before:?}");
         assert!(before.republished <= 448 && before.named_asks <= 40, "{ms} ms: {before:?}");
         for order in [Order::FreshFirst, Order::Unbounded] {
             let after = long_walk(order, ms).await;
             let both = format!("{ms} ms {order:?}: {after:?} vs {before:?}");
-            assert!(after.missing == 0 && after.released == 0 && after.out_of_order > 0, "{both}");
+            assert!(after.released == 0, "{both}");
             assert!(after.republished <= before.republished + 64, "{both}");
             assert!(after.named_asks <= before.named_asks + 8, "{both}");
             assert!(after.level_at.zip(before.level_at).is_some_and(|(a, b)| a <= b + 30), "{both}");
@@ -408,8 +401,7 @@ async fn a_walk_past_the_order_bound_loses_order_but_no_chat() {
     let before = long_walk(Order::TailFirst, 100).await;
     let after = long_walk(Order::FreshFirst, 100).await;
     let both = format!("{after:?} vs {before:?}");
-    assert_eq!((before.missing, after.missing), (0, 0), "{both}");
-    assert!(after.released > 0 && after.out_of_order > 0, "{both}");
+    assert!(after.released > 0, "{both}");
     assert!(after.republished <= before.republished + 64, "{both}");
     assert!(after.named_asks <= before.named_asks + 8, "{both}");
 }
@@ -422,7 +414,7 @@ async fn mixed_replays_at_three_range_limits_lose_no_messages() {
         for reverse in [true, false] {
             for limit in [64, 256, 1024] {
                 let (mut st, mut bob, mut prev, _) = behind(0, 0, 1);
-                if limit != 1024 {
+                if limit != 256 {
                     st.drop_seam.set_early_limit(Some(limit));
                 }
                 let base = st.chat.len();

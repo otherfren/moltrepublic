@@ -442,11 +442,31 @@ does not: after a hard kill it counts from the replay, so a full park can
 drop a decline it had accepted. Fix direction: keep the local time of
 receipt in the log entry, additive, and judge by it in the replay.
 
-## A parked reaction is lost by a hard kill (2026-12-27)
+## A parked deletion or file removal can disappear (2026-12-28)
 
-A reaction, deletion or receipt that comes before its message waits in
-memory (`ParkedRefs`), accepted and acked. A hard kill before the message
-comes loses it. Fix direction: log it, or accept it only once applied.
+The ordinary gap timeout can release and acknowledge a deletion or file
+removal before its message arrives. Only `ParkedRefs` holds the operation.
+After a restart the message can appear intact or the share still available.
+
+## A legacy reaction toggle can reverse on replay (2026-12-28)
+
+A reaction without an explicit operation toggles the current state. Its
+local event lacks the sender's original sequence number. If the log
+survives a crash ahead of the receive window, or a resync delivers the
+frame again, a second toggle can undo the first.
+
+## A restart can lose a parked reaction or its ordering (2026-12-28)
+
+Accepted reactions and receipts waiting for a missing message live only
+in `ParkedRefs`. They disappear on restart. Ordinary reaction sequence
+marks also live only in memory. An older reader rewriting the window
+drops early marks too. A later replay can leave the older reaction visible.
+
+## One sender can evict another sender's parked operation (2026-12-28)
+
+All senders share the 256 target slots in `ParkedRefs`. Once receipt-only
+targets are gone, reactions for new targets can evict another sender's
+acknowledged deletion. Its message can then appear undeleted.
 
 ## An own re-key can be logged without its epoch (2026-12-27)
 
@@ -490,12 +510,11 @@ Fix direction: let these pass the bound; the hold is bounded itself.
 
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 
-A vote for a later height waits in `parked_approvals` / `future_approvals`,
-in memory only; the log and the snapshot keep its stance without the
-signature. The voter signs again when its head moves and serves its open
-cards again once it saw this seat return; after a restart too short to be
-seen as a return, and with no new block, the vote is missing here. Fix
-direction: keep the waiting signatures in the snapshot, additive.
+An acknowledged approval for head + 2 can wait in `parked_approvals`.
+That park and `future_approvals` live only in memory. The log and snapshot
+can retain the stance with an empty signature. A restart before the next
+block leaves the signature missing at its height until the voter sends
+it again.
 
 ## Waiting approvals have no age and no common bound (2026-12-27)
 

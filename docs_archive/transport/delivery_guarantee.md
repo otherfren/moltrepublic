@@ -1035,11 +1035,9 @@ the baseline (`inbound_gap_lost via=operator count=`; `count` in log
 positions). Once it holds frames behind a frontier that stood still for 1800 s the
 row carries `remedy: resync_seat`, and so does the stuck warning.
 
-**A re-delivered frame acts only if it is the newest known from that
-seat.** The highest seq accepted or held from a sender this session -
-never a dropped duplicate - is the source of "newest"; before any arrival
-it is the stored window's `high`, except for a legacy window (it may
-describe another device). A `ChainRequest` (round, serve, divergence
+**A re-delivered chain frame acts only if it is current.** The newest
+chain frame heard from that seat sets the comparison point (§32).
+A dropped duplicate cannot move it. A `ChainRequest` (round, serve, divergence
 clear, claim, seat head) and a `VoteRefused` (notice) act only for a frame
 at that seq; an older one - a gap-filler after a restart included - is
 applied to state as history. Since gap 26 (2026-11-27) the governance part
@@ -2531,29 +2529,40 @@ accept window. The existing first-frame baseline and restore rules stand.
   line must already be verifiable against the local outcome.
 - Read receipts can run before their targets. A delete, file removal or
   explicit reaction needs its target here. The one-second beat revisits
-  held frames as targets, cards or space become available.
-- Votes need a locally open card. An approval needs a signature for the
-  next height. An unsigned intent waits. A decline that would be shed
-  waits too. The usual stance and signature checks still apply.
+  held frames as targets, decision outcomes or space become available.
+- All approvals and declines follow the ordinary order gate. Even a
+  signed approval at the next height can trigger a seal and re-signing
+  before an earlier withdrawal has run.
 - Other kinds keep their gates. In particular a chain request can run
   within the window but can split two early ranges above it.
 
 **Local evidence.** Each sender's `AcceptedWindow` stores ordered
 `early` triples of predecessor, first and last seq. Consecutive own links
 merge in either direction, including across already accepted links.
-An overlap or an invalid link falls back to the hold. At 1,024 ranges a
-new range waits while extensions and joins still fit. A newest-first
-simulation with 1,500 own frames, every third a chain request, used 423
-ranges (7,169 JSON bytes). It showed all 968 offered chats immediately,
-compared with 124 at 64 ranges and 496 at 256.
+An overlap or an invalid link falls back to the hold. At 256 ranges a
+new range waits while extensions and joins still fit. For 30 senders
+with 13-digit positions the median encrypted release save took 1.59 ms
+without ranges, 2.77 ms at 256 each and 10.36 ms at 1,024 each. In the
+1,500-frame newest-first simulation with every third frame a chain
+request, 256 ranges showed 496 of 968 offered chats immediately. All
+chats arrived exactly once after recovery.
 
 **Catch-up.** An owed frame inside a range counts as here for duplicates,
 listings and gap asks. The missing predecessor is still owed. Ranges keep
 the catch-up and stall clocks running even with zero buffered envelopes.
-A passed resend round stops below the lowest range's predecessor. A listing
-stops before its first unapplied own frame, including a buffered one.
-At restart the top range also contributes to the highest seq seen and to
-the initial chain position.
+An older sender's passed resend round can prove a missing predecessor
+gone up to the position before the first early frame. The lowest repeat,
+held and refused frames and the window cap still bound the jump. A listing
+stops before the first unapplied listed frame or buffered frame, even if
+the sender has compacted it away. After a reset, a zero predecessor
+cannot prove the start. Its seq joins only when the frontier reaches
+the preceding position, including seq 1 at frontier zero.
+
+At restart the top range contributes to the highest seq seen. The local
+`chain_high` field tracks chain frames separately, including held ones.
+Older windows without it fall back to their accepted high. Windows of
+unknown provenance supply neither baseline. A later chat alone cannot
+supersede a request in a window written with the new field.
 
 **Joining.** Once the frontier reaches a predecessor it follows the range
 and any connected links. An unowed frame inside a range can still run
@@ -2565,7 +2574,7 @@ seen after the join follows ordinary duplicate handling.
 **Saving and replay.** The landing guard excludes the whole in-flight
 window change from a save. The log sync precedes the state that names
 the range. A log ahead of that state can receive a repeat, which chat
-deduplicates by id. Neither `early` nor `early_reactions` goes on the
-sheet. Older readers ignore both and may request the frames again.
+deduplicates by id. The sheet omits `early`, `early_reactions` and
+`chain_high`. Older readers ignore them and may request frames again.
 Legacy reaction toggles never run early. See
 [the chat bus](../chat/chat_bus.md) for reaction order and read cursors.
