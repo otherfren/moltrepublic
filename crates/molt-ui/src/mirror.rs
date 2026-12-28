@@ -1374,6 +1374,7 @@ pub(crate) async fn push_surfaces(
     let Some((my_gen, bundle)) = gather_surfaces(wallet, chat_ui).await else {
         return;
     };
+    let runtime = tokio::runtime::Handle::current();
     let weak2 = weak.clone();
     let chat_ui = chat_ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -1387,6 +1388,7 @@ pub(crate) async fn push_surfaces(
         }
         if let Some(ui) = weak.upgrade() {
             land_surfaces(&ui, &chat_ui, &bundle);
+            runtime.spawn(bundle.confirm_read());
             tracing::debug!(
                 gen = my_gen,
                 chat_rows = ui

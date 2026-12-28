@@ -207,6 +207,10 @@ impl State {
             .enumerate()
             .map(|(i, m)| (m.id, i))
             .collect();
+        // Re-anchor read runs before a snapshot can prune either endpoint.
+        if self.read_cursors.keys().any(|k| k.starts_with("seen:")) {
+            self.persist_read_cursors();
+        }
         // §A.1 C4 (Etappe 4, "share forgetting"): a share whose message is
         // gone is gone with it — both the runtime map and the persistent
         // `prefs.shared_files` sidecar, so a restart cannot resurrect it. The

@@ -444,29 +444,26 @@ receipt in the log entry, additive, and judge by it in the replay.
 
 ## A parked deletion or file removal can disappear (2026-12-28)
 
-The ordinary gap timeout can release and acknowledge a deletion or file
-removal before its message arrives. Only `ParkedRefs` holds the operation.
-After a restart the message can appear intact or the share still available.
+After the order timeout a deletion or file removal can be accepted and
+acked before its message. A restart loses the memory-only park. The
+message can appear intact or the share still available.
 
 ## A legacy reaction toggle can reverse on replay (2026-12-28)
 
-A reaction without an explicit operation toggles the current state. Its
-local event lacks the sender's original sequence number. If the log
-survives a crash ahead of the receive window, or a resync delivers the
-frame again, a second toggle can undo the first.
+A reaction without `op` toggles membership. Its local log entry lacks the
+original sender sequence. A kill after log sync but before window save,
+or a resync, can replay the toggle and undo the first application.
 
-## A restart can lose a parked reaction or its ordering (2026-12-28)
+## A reaction or receipt can disappear or arrive out of order (2026-12-28)
 
-Accepted reactions and receipts waiting for a missing message live only
-in `ParkedRefs`. They disappear on restart. Ordinary reaction sequence
-marks also live only in memory. An older reader rewriting the window
-drops early marks too. A later replay can leave the older reaction visible.
+Accepted reactions and receipts for unknown messages wait in memory.
+A restart loses them. After the order timeout a late older operation can
+also undo a newer reaction, including when both waited for their target.
 
 ## One sender can evict another sender's parked operation (2026-12-28)
 
-All senders share the 256 target slots in `ParkedRefs`. Once receipt-only
-targets are gone, reactions for new targets can evict another sender's
-acknowledged deletion. Its message can then appear undeleted.
+All senders share the 256 FIFO slots in `ParkedRefs`. A new target can
+evict another sender's acknowledged deletion, leaving its message intact.
 
 ## An own re-key can be logged without its epoch (2026-12-27)
 
@@ -503,10 +500,10 @@ the minute anew.
 
 ## A full log drops the old device's held messages at a re-key (2026-12-28)
 
-A re-key applies what was held back of the seat's old device before its
-window is reset. Over the backlog bound (`BACKLOG_MAX`) that landing is
-refused, and nobody offers those messages again: the old device is gone.
-Fix direction: let these pass the bound; the hold is bounded itself.
+A re-key drains the old device's hold before resetting its window.
+When the log is full, delivery refuses even a buffered zero-predecessor
+chat above the window. Reset discards the buffer and the old device
+can no longer supply the missing message.
 
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 

@@ -128,7 +128,7 @@ fn a_chat_read_answers_the_poke_through_every_door() {
     let b = republic();
     let doors = [
         Command::MarkRead { ids: Vec::new() },
-        Command::MarkChannelRead { channel: ChannelRef::default(), up_to: String::new() },
+        Command::MarkChannelRead { read_mark: None, channel: ChannelRef::default(), up_to: String::new() },
         Command::ReadState {
             surface: Surface::Chat,
             channel: None,
@@ -140,7 +140,7 @@ fn a_chat_read_answers_the_poke_through_every_door() {
         walter.session.settings.poke_enabled = true;
         let me = walter.member();
         walter.receive_poke("mara", &me);
-        let bad = Command::MarkChannelRead { channel: ChannelRef::default(), up_to: "zz".to_string() };
+        let bad = Command::MarkChannelRead { read_mark: None, channel: ChannelRef::default(), up_to: "zz".to_string() };
         assert!(walter.handle(bad).is_err());
         assert_eq!(walter.read_actions().len(), 1, "a refused read answers nothing");
         let name = format!("{door:?}");

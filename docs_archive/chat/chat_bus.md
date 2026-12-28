@@ -17,48 +17,29 @@ history.
 
 ## Messages behind a gap (v0.2.5)
 
-A chat can appear before its predecessor arrives. The sender still owes
-both until the gap closes under the
-[delivery rules](../transport/delivery_guarantee.md#32-applying-messages-behind-a-gap-v025).
-These rules supersede the earlier per-sender ordering assumptions below.
+Only chat messages, including quotes and file cards, can appear before
+their turn under the [delivery rules](../transport/delivery_guarantee.md#32-applying-messages-behind-a-gap-v025).
+Reactions, deletions, removals and receipt batches keep their ordinary
+wait and FIFO parking rules.
 
-**Display.** Only `applied_values` sorts the chat read, before adding
-wake lines. In the selected channel or the whole visible log, a zero
-stamp inherits the preceding display stamp in arrival order, initially
-zero. This happens before filtering unread rows. Sort by increasing stamp
-and keep arrival order for ties. The log stays in arrival order. A slow
-clock can put a new message higher up. A wire stamp over 900 seconds
-ahead is replaced with arrival time.
+The log stays in arrival order. Only `applied_values` sorts the selected
+channel or whole chat by timestamp, keeping arrival order for ties.
+Undated lines inherit the previous stamp (initially zero) before unread
+filtering. Wake lines join the result afterwards.
 
-**Unread.** Counts and the unread slice use positions in the log. A late
-arrival above an already read row remains unread. Empty `up_to` reads
-through the newest visible arrival. An explicit id marks visible rows
-through its display stamp and arrival position. A wake id marks nothing.
-The cursor advances over a contiguous read prefix. The sealed cursor map
-keeps up to 4,096 read ids per channel beyond that prefix under `seen:`
-keys. They leave the map as the cursor passes them. Excess exceptions
-can still appear unread. Seeding uses the last visible arrival.
+Chat reads include `read_mark`, the ordered ids of the returned logged
+lines, excluding withheld text. Pass it unchanged to `mark_channel_read`.
+In the named channel only the rows through `up_to` in that snapshot
+count as read. Omission of `up_to` selects the entire snapshot. A late
+arrival stays unread even with an older timestamp. The window sends the
+mark and last displayed logged id only after taking over the model.
+Without a mark, an explicit id bounds both arrival position and stamp,
+and an empty id reads all visible arrivals. A wake id advances nothing.
 
-The window sends the last displayed message id and binds the mark locally
-to the exact message ids of the selected snapshot. A message arriving
-during rendering stays unread even when its stamp puts it above the last
-displayed line. Receipts and quotes still use stable ids.
-
-**References.** Behind a gap, deletes, file removals and reactions wait
-for their targets. Receipts can park immediately. At capacity the park
-evicts the oldest receipt-only target first, and within a target the
-oldest receipt first. If only the incoming receipt can be discarded
-without losing another kind, discard it.
-
-**Reactions.** An explicit add or remove can run early. Per sender, keep
-the latest seq for up to 256 affected message ids across saves. Both
-ordinary and early deliveries ignore older operations for that id. A
-remove arriving before a switch clears the member's previous emoji.
-Drop a mark once the frontier covers it and older held operations have
-run. Further ids at the limit and legacy toggles use the ordinary hold.
-Within one process ordinary explicit reactions also keep sequence order
-through a timeout or a missing target. Entries can expire once older
-operations would already count as duplicates in the receive window.
+Counts and the unread slice share an arrival cursor per channel.
+Contiguous read positions beyond a hole are saved as pairs of stable
+ids in the sealed cursor map. They merge into the cursor as it advances.
+A workspace without cursors seeds from the latest visible arrivals.
 
 ## The idea
 

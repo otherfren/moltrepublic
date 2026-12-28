@@ -144,8 +144,6 @@ pub(crate) struct SenderHold {
     /// Accepted envelopes above the frontier, `prev_seq -> seq`.
     ahead: std::collections::BTreeMap<u64, u64>,
     early: EarlyRanges,
-    /// Ordinary operations can outrun older ones after the order timeout.
-    reactions: std::collections::BTreeMap<molt_core::MessageId, u64>,
     missing: std::collections::BTreeMap<u64, Gap>,
     /// Listed seqs the order bound released: they hold nothing behind them
     /// but are still owed and asked by name.
@@ -502,22 +500,18 @@ fn refetching(w: &molt_core::AcceptedWindow) -> bool {
     w.proof.is_reset() || (w.frontier == 0 && (!w.links.is_empty() || !w.early.is_empty()))
 }
 
-/// Kinds with a gap gate. An exhaustive match keeps new kinds out of
-/// early delivery until their ordering requirements have been reviewed.
+/// These kinds wait for missing predecessors unless a chat can be logged early.
 pub(super) fn order_sensitive(body: &WorkspaceEvent) -> bool {
-    use WorkspaceEvent::*;
-    match body {
-        Chat(_) | ChatReacted { .. } | ChatDeleted { .. } | ChatRead { .. } | FileRemoved { .. }
-        | Approved { .. } | Declined { .. } => true,
-        Founded { .. } | MemberJoined { .. } | MemberSeen { .. } | Applied { .. } | Proposed { .. }
-        | VoteRefused { .. } | Withdrawn { .. } | Committed(_) | ChainRequest { .. }
-        | BranchChoiceProposed { .. } | BranchChoiceApproved { .. } | MembershipProposed { .. }
-        | CheckpointProposed { .. } | CheckpointServed { .. } | CheckpointServedPart { .. }
-        | FileRequested { .. } | FileWanted { .. } | FileServed { .. } | MlsCommit { .. }
-        | MeshAnnounced { .. } | LockPrepare { .. } | LockPromise { .. } | LockAccept { .. }
-        | LockAccepted { .. } | LockNack { .. } | LockAmnesiaAsk { .. } | LockAmnesiaReply { .. }
-        | TaskMarked { .. } => false,
-    }
+    matches!(
+        body,
+        WorkspaceEvent::Chat(_)
+            | WorkspaceEvent::ChatReacted { .. }
+            | WorkspaceEvent::ChatDeleted { .. }
+            | WorkspaceEvent::ChatRead { .. }
+            | WorkspaceEvent::FileRemoved { .. }
+            | WorkspaceEvent::Approved { .. }
+            | WorkspaceEvent::Declined { .. }
+    )
 }
 
 /// D2: whether `body` states its sender's chain position, so a newer one
@@ -1239,7 +1233,7 @@ impl State {
 
     /// Keep a decrypted envelope unaccepted until it may be applied; past
     /// [`HOLD_BYTES_MAX`] shed the highest seq of the largest buffer.
-    fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
+    pub(super) fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
         self.note_seen(from, env.seq);
         self.seed_chain_high(from);
         self.note_chain_frame(from, env.seq, &env.body);
@@ -1306,15 +1300,6 @@ impl State {
     fn store_frontier(&mut self, from: &MemberId) {
         let Some(h) = self.delivery.inbound.get(from) else { return };
         let Some(w) = self.delivery.accepted.get_mut(from) else { return };
-        // Older held reactions must see the mark before it is retired.
-        if !w.early_reactions.is_empty()
-            && self.delivery.landing.is_empty()
-            && h.held.range(..=h.frontier).next().is_none()
-        {
-            let before = w.early_reactions.len();
-            w.early_reactions.retain(|&(_, seq)| seq > h.frontier);
-            self.delivery.accepted_dirty |= before != w.early_reactions.len();
-        }
         let links: Vec<_> = h.ahead.iter().map(|(&p, &s)| (p, s)).collect();
         if w.frontier != h.frontier || w.links != links || w.early != h.early.0 {
             w.frontier = h.frontier;
@@ -1322,23 +1307,6 @@ impl State {
             w.early.clone_from(&h.early.0);
             self.delivery.accepted_dirty = true;
         }
-    }
-
-    // The ordinary window can still admit older reactions after a timeout.
-    // Keep their order even when the target is parked in this process.
-    pub(super) fn older_reaction(&mut self, from: &MemberId, id: molt_core::MessageId, seq: u64, early: bool) -> bool {
-        self.open_hold(from, self.presence_now());
-        let Some(h) = self.delivery.inbound.get_mut(from) else { return false };
-        if h.reactions.get(&id).is_some_and(|last| *last > seq) {
-            return true;
-        }
-        if !early {
-            let high = self.delivery.accepted.get(from).map_or(0, |w| w.high);
-            let floor = high.saturating_sub(molt_core::ACCEPT_WINDOW_BITS);
-            h.reactions.retain(|_, s| *s > floor);
-            h.reactions.insert(id, seq);
-        }
-        false
     }
 
     /// Apply, in seq order, every held envelope from `from` that may be
@@ -1988,9 +1956,9 @@ impl State {
         self.delivery.inbound.get(member).map_or(0, |h| h.bytes)
     }
 
-    /// Whether `member`'s inbound stream is held behind a gap here.
+    /// Restore waits for ordering, even if delivery remains owed afterwards.
     pub(crate) fn inbound_held_from(&self, member: &str) -> bool {
-        self.delivery.inbound.get(member).is_some_and(|h| h.waiting() || !h.missing.is_empty())
+        self.delivery.inbound.get(member).is_some_and(|h| !h.held.is_empty() || !h.missing.is_empty())
     }
 
     /// The held streams, for the status view.

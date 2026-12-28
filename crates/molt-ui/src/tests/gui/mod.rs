@@ -564,5 +564,6 @@ async fn mirror(
     push_session(w, &weak, last, SessionScope::Full, chat_ui).await;
     if let Some((_, b)) = gather_surfaces(w, chat_ui).await {
         land_surfaces(ui, chat_ui, &b);
+        b.confirm_read().await;
     }
 }

@@ -2294,9 +2294,6 @@ pub struct AcceptedWindow {
     /// Applied but still owed, as (predecessor, first, last). Local only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub early: Vec<(u64, u64, u64)>,
-    /// Latest early reaction per message, until its range joins.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub early_reactions: Vec<(MessageId, u64)>,
     /// Receiver-local: how this window came to be ([`RestoreProof`]);
     /// absent on every window an older build wrote.
     #[serde(default, skip_serializing_if = "RestoreProof::is_unknown")]
@@ -5627,6 +5624,9 @@ pub enum Command {
         /// channel's newest visible message.
         #[serde(default)]
         up_to: String,
+        /// Chat snapshot ids in display order. Omission keeps the arrival cutoff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_mark: Option<Vec<MessageId>>,
     },
     /// Read the projected state of one surface.
     ReadState {
@@ -9695,6 +9695,9 @@ pub struct UiSurface {
 /// A projected snapshot of one surface.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SurfaceSnapshot {
+    /// Pass back to MarkChannelRead to exclude arrivals after this chat read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_mark: Option<Vec<MessageId>>,
     /// Which surface.
     pub surface: Surface,
     /// Whether it is threshold-gated.
@@ -12246,7 +12249,7 @@ mod tests {
     #[test]
     fn accepted_window_keeps_early_history_local() {
         let local = serde_json::json!({
-            "high": 5, "chain_high": 4, "early": [[7, 9, 12]], "early_reactions": [[MessageId([3; 16]), 9]]
+            "high": 5, "chain_high": 4, "early": [[7, 9, 12]]
         });
         let w: AcceptedWindow = serde_json::from_value(local.clone()).expect("local");
         assert_eq!(serde_json::to_value(&w).expect("stored"), local);

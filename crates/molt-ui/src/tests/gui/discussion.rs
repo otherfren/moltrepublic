@@ -144,6 +144,23 @@ fn a_post_in_a_votes_discussion_reaches_the_chat_row_and_the_card() {
     assert_eq!(o.ui.get_toast_text(), "", "the backlog of an open is not announced");
 }
 
+#[test]
+fn a_dropped_chat_bundle_marks_nothing_read() {
+    let o = Opened::new(workspace_with_a_discussed_vote);
+    o.run(Command::SelectSurface { surface: Surface::Chat });
+    let unread = || {
+        let cmd = Command::ReadState { surface: Surface::Chat, channel: None, view: None };
+        let Ok(Reply::State(s)) = o.rt.block_on(o.w.execute(cmd)) else { panic!("snapshot") };
+        s.channels.iter().find(|c| c.channel == ChannelRef::Group).expect("group").unread
+    };
+    assert_eq!(unread(), 1);
+    let pass = o.rt.block_on(gather_surfaces(&o.w, &o.chat_ui)).expect("gather");
+    drop(pass);
+    assert_eq!(unread(), 1, "the pass never landed");
+    o.mirror();
+    assert_eq!(unread(), 0, "the next one did");
+}
+
 /// **A channel left selected behind another surface still counts.** Being
 /// the chat filter is not being on screen.
 #[test]

@@ -1268,121 +1268,59 @@ fn early_admission_refuses_bad_links_and_pending_decision_lines() {
 }
 
 #[test]
-fn early_receipts_park_but_a_delete_waits_for_its_message() {
-    use molt_core::WorkspaceEvent;
+fn a_rejected_chat_never_creates_a_range() {
     let mut st = presence_fixture();
     land(&mut st, chat_env(1, 0, "base"));
-    land(&mut st, bob_env(5, 4, WorkspaceEvent::ChatDeleted { index: 0, id: Some(id(3)), by: "bob".into() }));
-    land(&mut st, bob_env(6, 5, WorkspaceEvent::ChatRead { ids: vec![id(99)], by: "bob".into() }));
-    assert!(st.parked.holds(&id(99)) && !st.parked.holds(&id(3)));
-    assert!(st.inbound_held_has("bob", 5));
-    land(&mut st, chat_env(3, 2, "target"));
-    st.inbound_gap_tick(T + 1);
-    assert_eq!(st.chat[1].deleted_by.as_deref(), Some("bob"));
-    assert!(!accepted(&st, 5) && !accepted(&st, 6));
-}
-
-fn reaction(seq: u64, target: usize, emoji: &str, op: molt_core::ReactOp) -> molt_core::EventEnvelope {
-    bob_env(seq, seq - 1, molt_core::WorkspaceEvent::ChatReacted {
-        index: 0, id: Some(id(target)), by: "bob".into(), emoji: emoji.into(), op: Some(op),
-    })
+    let reserved = crate::chat::decision_summary_id("", 7, false);
+    let misplaced = molt_core::ChatMessage::text(reserved, "bob", "wrong channel", T);
+    land(&mut st, bob_env(3, 2, molt_core::WorkspaceEvent::Chat(misplaced)));
+    assert_eq!(bodies(&st), ["base"]);
+    assert!(st.delivery.accepted["bob"].early.is_empty());
+    assert!(st.inbound_held_has("bob", 3));
 }
 
 #[test]
-fn early_reactions_ignore_older_ops_on_both_paths_across_restart() {
-    use molt_core::ReactOp::{Add, Remove};
-    for restart in [false, true] {
-        let mut st = presence_fixture();
-        land(&mut st, chat_env(1, 0, "target"));
-        land(&mut st, reaction(5, 1, "👍", Remove));
-        land(&mut st, reaction(4, 1, "👍", Add));
-        assert_eq!(st.delivery.accepted["bob"].early_reactions, [(id(1), 5)]);
-        assert!(st.chat[0].reactions.is_empty());
-        land(&mut st, reaction(6, 1, "⭐", Add));
-        assert_eq!(st.delivery.accepted["bob"].early_reactions, [(id(1), 6)]);
-        assert_eq!(st.chat[0].reactions["⭐"], ["bob"]);
-        if restart {
-            let bytes = serde_json::to_vec(&st.delivery.accepted).expect("save");
-            st.delivery = Default::default();
-            st.resume_windows(serde_json::from_slice(&bytes).expect("restart"));
-        }
-        land(&mut st, reaction(2, 1, "👍", Add));
-        assert_eq!(st.chat[0].reactions["⭐"], ["bob"]);
-        land(&mut st, toggle(3));
-        assert_eq!(st.chat[0].reactions["⭐"], ["bob"]);
-        assert!(st.delivery.accepted["bob"].early_reactions.is_empty());
-        assert_eq!(st.delivery.accepted["bob"].frontier, 6);
-    }
-}
-
-#[test]
-fn early_removal_after_a_missing_emoji_switch_leaves_no_reaction() {
-    use molt_core::ReactOp::{Add, Remove};
-    let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "target"));
-    land(&mut st, reaction(2, 1, "⭐", Add));
-    land(&mut st, reaction(4, 1, "👍", Remove));
-    assert!(st.chat[0].reactions.is_empty());
-    land(&mut st, reaction(3, 1, "👍", Add));
-    assert!(st.chat[0].reactions.is_empty());
-}
-
-#[test]
-fn early_reactions_wait_for_the_target_and_bound_distinct_marks() {
-    use molt_core::ReactOp::{Add, Remove};
+fn only_chat_crosses_a_gap_before_the_fallback() {
+    use molt_core::WorkspaceEvent::*;
     let mut st = presence_fixture();
     land(&mut st, chat_env(1, 0, "base"));
-    land(&mut st, reaction(260, 257, "👍", Add));
-    assert!(st.inbound_held_has("bob", 260) && !st.parked.holds(&id(257)));
-    for s in 2..=257 {
-        land(&mut st, chat_env(s, s - 1, "target"));
+    let changes = [
+        ChatReacted { index: 0, id: Some(id(1)), by: "bob".into(), emoji: "👍".into(), op: Some(molt_core::ReactOp::Add) },
+        ChatRead { ids: vec![id(1), id(99)], by: "bob".into() },
+        FileRemoved { index: 0, id: Some(id(1)), by: "bob".into() },
+        ChatDeleted { index: 0, id: Some(id(1)), by: "bob".into() },
+    ];
+    for (seq, body) in (3..).zip(changes) {
+        land(&mut st, bob_env(seq, seq - 1, body));
     }
-    st.inbound_gap_tick(T + 1);
-    assert_eq!(st.chat[256].reactions["👍"], ["bob"]);
-    for i in 1..=256 {
-        land(&mut st, reaction(260 + i, usize::try_from(i).expect("small"), "👍", Add));
-    }
-    assert_eq!(st.delivery.accepted["bob"].early_reactions.len(), 256);
-    assert!(st.inbound_held_has("bob", 516));
-    land(&mut st, reaction(517, 1, "👍", Remove));
-    assert!(st.chat[0].reactions.is_empty());
-    assert!(!accepted(&st, 516));
-    land(&mut st, chat_env(258, 257, "first gap"));
-    land(&mut st, chat_env(259, 258, "second gap"));
-    assert_eq!(st.chat[255].reactions["👍"], ["bob"]);
-    assert_eq!(st.delivery.accepted["bob"].frontier, 517);
-    assert!(st.delivery.accepted["bob"].early_reactions.is_empty());
-}
-
-#[test]
-fn an_early_reaction_does_not_let_a_late_op_undo_a_newer_regular_one() {
-    use molt_core::ReactOp::Add;
-    let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "target"));
-    land(&mut st, reaction(3, 1, "👍", Add));
-    land(&mut st, request_env(5, 4));
+    let mut reply = molt_core::ChatMessage::text(id(7), "bob", "reply", T);
+    reply.quote_id = Some(id(1));
+    land(&mut st, bob_env(7, 6, Chat(reply)));
+    st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS - 1);
+    assert_eq!(st.delivery.accepted["bob"].early, [(6, 7, 7)]);
+    assert_eq!(bodies(&st), ["base", "reply"]);
+    assert_eq!(st.chat[1].quote_id, Some(id(1)));
+    assert!(st.chat[0].reactions.is_empty() && !st.parked.holds(&id(99)));
+    assert!((3..=6).all(|s| st.inbound_held_has("bob", s)));
     st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS);
-    land(&mut st, reaction(6, 1, "⭐", Add));
-    assert!(accepted(&st, 6));
-    land(&mut st, reaction(4, 1, "👍", Add));
-    assert!(st.chat[0].reactions.contains_key("⭐"));
-    land(&mut st, chat_env(2, 1, "gap"));
-    assert!(st.delivery.accepted["bob"].early_reactions.is_empty());
+    assert!(st.parked.holds(&id(99)));
+    assert_eq!(st.chat[0].deleted_by.as_deref(), Some("bob"));
+    assert!(!accepted(&st, 2));
 }
 
 #[test]
-fn an_older_reaction_that_joins_a_range_still_sees_the_newer_mark() {
-    use molt_core::ReactOp::Add;
+fn an_owed_range_stops_blocking_restore_after_the_order_wait() {
     let mut st = presence_fixture();
-    land(&mut st, chat_env(1, 0, "target"));
-    land(&mut st, reaction(3000, 1, "⭐", Add));
-    st.cmd_net_gap_listed(&"bob".into(), &"ada".into(), 1, 2, vec![]);
-    let mut older = reaction(2999, 1, "👍", Add);
-    older.prev_seq = 2;
-    land(&mut st, older);
-    assert!(st.chat[0].reactions.contains_key("⭐"));
-    assert_eq!(st.delivery.accepted["bob"].frontier, 3000);
-    assert!(st.delivery.accepted["bob"].early_reactions.is_empty());
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(3, 2, "reply"));
+    assert!(st.inbound_held_from("bob"));
+    st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS);
+    assert!(!st.inbound_held_from("bob"));
+    assert!(!accepted(&st, 2) && !accepted(&st, 3));
+    assert_eq!(st.delivery.accepted["bob"].early, [(2, 3, 3)]);
+    land(&mut st, chat_env(2, 1, "late"));
+    assert!(accepted(&st, 2) && accepted(&st, 3));
+    assert_eq!(bodies(&st), ["base", "reply", "late"]);
 }
 
 #[test]
@@ -1396,29 +1334,6 @@ fn a_passed_old_round_joins_the_first_early_chat() {
     st.cmd_net_delivery_tick().expect("tick");
     assert!(accepted(&st, 3) && st.inbound_held_view().is_empty());
     assert_eq!(bodies(&st), ["base", "early"]);
-}
-
-#[test]
-fn timed_out_reactions_keep_sender_order_with_and_without_a_target() {
-    use molt_core::ReactOp::{Add, Remove};
-    let mut wrong = Vec::new();
-    for target_known in [false, true] {
-        let mut st = presence_fixture();
-        st.drop_seam.set_early_limit(Some(0));
-        land(&mut st, chat_env(1, 0, "base"));
-        let target = if target_known { 1 } else { 4 };
-        land(&mut st, reaction(3, target, "👍", Remove));
-        st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS);
-        assert!(accepted(&st, 3));
-        land(&mut st, reaction(2, target, "👍", Add));
-        if !target_known {
-            land(&mut st, chat_env(4, 3, "target"));
-        }
-        if !st.chat.last().expect("target").reactions.is_empty() {
-            wrong.push(target_known);
-        }
-    }
-    assert!(wrong.is_empty(), "wrong reaction, target known = {wrong:?}");
 }
 
 #[test]
@@ -1440,17 +1355,4 @@ fn the_replay_check_rejects_a_duplicate_id_even_with_both_bodies() {
     land(&mut st, replay_env(4));
     st.chat[1].id = st.chat[0].id;
     assert_replay(&mut st, 4);
-}
-
-#[test]
-fn a_timed_out_remove_clears_the_emoji_before_a_missing_switch() {
-    use molt_core::ReactOp::{Add, Remove};
-    let mut st = presence_fixture();
-    st.drop_seam.set_early_limit(Some(0));
-    land(&mut st, chat_env(1, 0, "target"));
-    land(&mut st, reaction(2, 1, "⭐", Add));
-    land(&mut st, reaction(4, 1, "👍", Remove));
-    st.inbound_gap_tick(T + crate::net::GAP_FALLBACK_SECS);
-    land(&mut st, reaction(3, 1, "👍", Add));
-    assert!(st.chat[0].reactions.is_empty());
 }

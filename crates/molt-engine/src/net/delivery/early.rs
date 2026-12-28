@@ -4,11 +4,9 @@
 //! predecessors proves the spaces between its endpoints contain no debt.
 
 use super::*;
-use crate::net::decision_line::Verdict;
 use std::collections::BTreeMap;
 
 const RANGE_LIMIT: usize = 256;
-const REACTION_LIMIT: usize = 256;
 
 pub(in crate::net) struct EarlyPlan {
     replace: std::ops::Range<usize>,
@@ -94,37 +92,14 @@ impl SenderHold {
 }
 
 impl State {
-    // An id-only park would be lost on restart. A pending decision line
-    // also lives only in memory until its decision arrives.
-    fn may_apply_early(&self, env: &EventEnvelope) -> bool {
-        use WorkspaceEvent::*;
-        match &env.body {
-            Chat(m) => {
-                !m.id.is_nil() && !self.chat_squats_voted_share(m)
-                    && self.decision_summary_owner(m).map_or(true, |(proposal, declined)| {
-                        matches!(self.decision_line_verdict(m, proposal, declined), Verdict::Genuine)
-                    })
-            }
-            ChatRead { .. } => true,
-            ChatReacted { id: Some(id), op: Some(_), emoji, .. } => {
-                self.chat_pos.contains_key(id) && crate::chat::sanitize_emoji(emoji).is_some()
-                    && self.delivery.accepted.get(&env.by).is_some_and(|w| {
-                        w.early_reactions.len() < REACTION_LIMIT || w.early_reactions.iter().any(|(m, _)| m == id)
-                    })
-            }
-            ChatDeleted { id: Some(id), .. } | FileRemoved { id: Some(id), .. } => self.chat_pos.contains_key(id),
-            _ => false,
-        }
-    }
-
     pub(super) fn early_plan(&self, hold: &SenderHold, env: &EventEnvelope) -> Option<EarlyPlan> {
-        if env.seq <= hold.frontier || env.prev_seq == 0 || !order_sensitive(&env.body) {
+        let WorkspaceEvent::Chat(m) = &env.body else { return None };
+        if env.seq <= hold.frontier || m.id.is_nil() || self.chat_squats_voted_share(m) {
             return None;
         }
         let limit = self.drop_seam.early_limit.load(std::sync::atomic::Ordering::Relaxed)
             .checked_sub(1).unwrap_or(RANGE_LIMIT).min(1024);
-        let plan = hold.early.adding(env.prev_seq, env.seq, &hold.ahead, limit)?;
-        self.may_apply_early(env).then_some(plan)
+        hold.early.adding(env.prev_seq, env.seq, &hold.ahead, limit)
     }
 
     pub(in crate::net) fn note_early(&mut self, from: &MemberId, plan: EarlyPlan) {
@@ -138,7 +113,7 @@ impl State {
         self.store_frontier(from);
     }
 
-    // The target or decision may have arrived from another seat, or a range
+    // The decision may have arrived from another seat, or a range
     // may have joined. Recheck each held frame at most once on this beat.
     pub(super) fn retry_early(&mut self, from: &MemberId) {
         let mut after = 0;

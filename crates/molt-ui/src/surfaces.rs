@@ -129,6 +129,7 @@ pub(crate) fn sort_members(rows: &mut [MemberRowData], column: &str, ascending: 
 /// Plain, `Send` snapshot of all surfaces, built off the UI thread.
 #[derive(Default)]
 pub(crate) struct SurfacesBundle {
+    pub(crate) after_display: Option<(WalletHandle, Vec<Command>)>,
     /// Language the labels were rendered for (0 = en, 1 = de) — the nav's
     /// sub-view names are localized when the bundle lands.
     pub(crate) lang: i32,
@@ -1404,15 +1405,21 @@ pub(crate) struct ProposalRowData {
     pub(crate) notes_bad: bool,
 }
 
-pub(crate) fn shown_mark(
-    channel: &molt_core::ChannelRef,
-    snap: &molt_core::SurfaceSnapshot,
-) -> Option<(molt_core::Command, Vec<molt_core::MessageId>)> {
-    let ids: Vec<_> = chat_messages(snap).into_iter()
-        .filter(|m| m.kind != molt_core::ChatKind::Wake && !m.id.is_nil() && &m.channel == channel)
-        .map(|m| m.id).collect();
-    let up_to = ids.last()?.to_string();
-    Some((molt_core::Command::MarkChannelRead { channel: channel.clone(), up_to }, ids))
+impl SurfacesBundle {
+    pub(crate) async fn confirm_read(self) {
+        if let Some((reader, commands)) = self.after_display {
+            for cmd in commands {
+                let _ = reader.execute(cmd).await;
+            }
+        }
+    }
+}
+
+pub(crate) fn shown_mark(channel: &ChannelRef, snap: &SurfaceSnapshot) -> Option<Command> {
+    let ids = snap.read_mark.as_ref()?;
+    Some(Command::MarkChannelRead {
+        channel: channel.clone(), up_to: ids.last()?.to_string(), read_mark: Some(ids.clone()),
+    })
 }
 
 /// Read status + every surface snapshot into a bundle the window can apply.
@@ -1689,6 +1696,7 @@ pub(crate) async fn gather_surfaces(
     if !chat_ui.lock().ok()?.is_current(my_gen) {
         return None;
     }
+    let mut marks = Vec::new();
     if mark_read_active {
         if let Some((_, chat_snap)) = snaps.iter().find(|(sf, _)| *sf == Surface::Chat) {
             let fresh: Vec<molt_core::MessageId> = chat_messages(chat_snap)
@@ -1703,7 +1711,7 @@ pub(crate) async fn gather_surfaces(
                 .map(|m| m.id)
                 .collect();
             if !fresh.is_empty() {
-                let _ = reader.execute(Command::MarkRead { ids: fresh }).await;
+                marks.push(Command::MarkRead { ids: fresh });
             }
         }
     }
@@ -1735,28 +1743,16 @@ pub(crate) async fn gather_surfaces(
         .unwrap_or_default();
     let quotes = quote_sources(&full_msgs);
     let selected_key = channel_key(&selected);
-    // B2: unread comes from the ENGINE's per-channel cursor now (the same
-    // count an MCP agent reads) — the on-screen channel renders 0 and its
-    // cursor is advanced here, because being on screen IS being read.
-    // Selected behind another surface is not on screen.
-    let mut on_screen = chat_on_screen.then_some(&selected);
-    if full_chat.is_some() && infos.iter().any(|i| on_screen == Some(&i.channel) && i.unread > 0) {
-        let mark = snaps.iter().find(|(sf, _)| *sf == Surface::Chat)
-            .and_then(|(_, snap)| shown_mark(&selected, snap));
-        let marked = match mark {
-            Some((cmd, ids)) if chat_ui.lock().ok()?.is_current(my_gen) => reader.mark_shown(cmd, ids).await.is_ok(),
-            _ => false,
-        };
-        if !marked {
-            on_screen = None;
+    // A background selection may be withheld. Keep its badge until the engine confirms.
+    let on_screen = chat_on_screen.then_some(&selected);
+    if infos.iter().any(|i| on_screen == Some(&i.channel) && i.unread > 0) {
+        if let Some((_, snap)) = snaps.iter().find(|(sf, _)| *sf == Surface::Chat) {
+            marks.extend(shown_mark(&selected, snap));
         }
     }
     let engine_unread: HashMap<String, usize> = infos
         .iter()
-        .map(|i| {
-            let u = if on_screen == Some(&i.channel) { 0 } else { i.unread };
-            (channel_key(&i.channel), u)
-        })
+        .map(|i| (channel_key(&i.channel), if looked_at && on_screen == Some(&i.channel) { 0 } else { i.unread }))
         .collect();
     let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
     // the Chain-History settings panel: every committed block, newest
@@ -2021,6 +2017,7 @@ pub(crate) async fn gather_surfaces(
         snaps.iter().find(|(s, _)| *s == Surface::Vault).map_or(&[][..], |(_, s)| s.declined.as_slice()),
     );
     let bundle = SurfacesBundle {
+        after_display: (!marks.is_empty()).then_some((reader, marks)),
         key_facts,
         lang,
         chain_rows,

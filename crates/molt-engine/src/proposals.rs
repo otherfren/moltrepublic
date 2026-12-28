@@ -5386,6 +5386,10 @@ impl State {
             (0, 0, None)
         };
         SurfaceSnapshot {
+            read_mark: (surface == Surface::Chat).then(|| applied.iter()
+                .filter(|v| v["kind"] != "wake" && v["withheld"] != true)
+                .filter_map(|v| v["id"].as_str()?.parse().ok())
+                .collect()),
             surface,
             gated: surface.is_gated(),
             applied,

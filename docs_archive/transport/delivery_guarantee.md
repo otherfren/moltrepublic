@@ -2520,61 +2520,36 @@ that loses a later contest takes its waiting echo with it.
 
 ## 32. Applying messages behind a gap (v0.2.5)
 
-A receiver can show a frame while the sender still owes it. The ordinary
-gate runs first. Only a frame that would wait, with a nonzero predecessor
-below its seq, can enter an early range, even beyond the 1,024-position
-accept window. The existing first-frame baseline and restore rules stand.
+Only a chat message that would wait, including its quote and file card,
+can run early. It needs a stable id, a nonzero predecessor below its seq
+and the usual share and decision checks. Only all-chat content qualifies.
+Reactions, deletes, file removals, read receipts (including batches),
+approvals and declines keep the ordinary order wait and its 60 s fallback.
+All other gates, including the first-frame baseline, stay unchanged.
 
-- Chat needs a stable id and must pass the voted-share check. A decision
-  line must already be verifiable against the local outcome.
-- Read receipts can run before their targets. A delete, file removal or
-  explicit reaction needs its target here. The one-second beat revisits
-  held frames as targets, decision outcomes or space become available.
-- All approvals and declines follow the ordinary order gate. Even a
-  signed approval at the next height can trigger a seal and re-signing
-  before an earlier withdrawal has run.
-- Other kinds keep their gates. In particular a chain request can run
-  within the window but can split two early ranges above it.
+Each sender's local `early` list holds up to 256 ordered triples of
+predecessor, first and last seq. Connected own links merge, including
+through accepted links. An overlap, invalid link or lack of room keeps
+the frame waiting. The beat revisits the hold. A range can extend past
+the 1,024-position window. It suppresses repeated application and gap
+asks for its contents. Its missing predecessor remains owed. A range
+alone keeps catch-up active but cannot hold restore past the order wait.
 
-**Local evidence.** Each sender's `AcceptedWindow` stores ordered
-`early` triples of predecessor, first and last seq. Consecutive own links
-merge in either direction, including across already accepted links.
-An overlap or an invalid link falls back to the hold. At 256 ranges a
-new range waits while extensions and joins still fit. For 30 senders
-with 13-digit positions the median encrypted release save took 1.59 ms
-without ranges, 2.77 ms at 256 each and 10.36 ms at 1,024 each. In the
-1,500-frame newest-first simulation with every third frame a chain
-request, 256 ranges showed 496 of 968 offered chats immediately. All
-chats arrived exactly once after recovery.
+A listing stops before unapplied or buffered content. An older sender's
+passed round can close a gap up to the position before the first early
+frame, subject to the usual repeat, hold, refusal and window bounds.
+After reset a zero predecessor cannot lift the frontier unless it has
+reached the preceding position. On restart the highest seen position
+includes ranges. Separate local `chain_high` keeps a chat from superseding
+a chain request. Older windows fall back to their accepted high, and
+unknown provenance supplies neither baseline.
 
-**Catch-up.** An owed frame inside a range counts as here for duplicates,
-listings and gap asks. The missing predecessor is still owed. Ranges keep
-the catch-up and stall clocks running even with zero buffered envelopes.
-An older sender's passed resend round can prove a missing predecessor
-gone up to the position before the first early frame. The lowest repeat,
-held and refused frames and the window cap still bound the jump. A listing
-stops before the first unapplied listed frame or buffered frame, even if
-the sender has compacted it away. After a reset, a zero predecessor
-cannot prove the start. Its seq joins only when the frontier reaches
-the preceding position, including seq 1 at frontier zero.
+When the frontier reaches a predecessor it follows the range and linked
+successors. Drain held frames through the frontier, including unowed
+frames, before marking the range accepted and removing it. Open finishes
+pending joins. Only the ordinary high and bits go on the sheet.
 
-At restart the top range contributes to the highest seq seen. The local
-`chain_high` field tracks chain frames separately, including held ones.
-Older windows without it fall back to their accepted high. Windows of
-unknown provenance supply neither baseline. A later chat alone cannot
-supersede a request in a window written with the new field.
-
-**Joining.** Once the frontier reaches a predecessor it follows the range
-and any connected links. An unowed frame inside a range can still run
-normally or wait above the cap. Drain held frames through the frontier
-before marking the range accepted, then remove it. A range stays stored
-until that step. Open completes any pending joins. An unowed frame first
-seen after the join follows ordinary duplicate handling.
-
-**Saving and replay.** The landing guard excludes the whole in-flight
-window change from a save. The log sync precedes the state that names
-the range. A log ahead of that state can receive a repeat, which chat
-deduplicates by id. The sheet omits `early`, `early_reactions` and
-`chain_high`. Older readers ignore them and may request frames again.
-Legacy reaction toggles never run early. See
-[the chat bus](../chat/chat_bus.md) for reaction order and read cursors.
+The landing guard excludes in-flight changes. The writer syncs the log
+before saving a window that names a range. A crash before that save or
+an older reader ignoring the local fields can cause replay. Chat ids
+deduplicate it. See [the chat bus](../chat/chat_bus.md) for read order.

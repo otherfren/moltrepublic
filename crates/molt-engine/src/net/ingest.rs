@@ -57,18 +57,13 @@ impl State {
     /// duplicate-id drop is the mechanism, not a finding. Recomputed, not
     /// trusted: a foreign id in a patch channel stays an audit trail.
     pub(crate) fn is_decision_summary(&self, msg: &molt_core::ChatMessage) -> bool {
-        self.decision_summary_owner(msg).is_some()
-    }
-
-    pub(super) fn decision_summary_owner(&self, msg: &molt_core::ChatMessage) -> Option<(u64, bool)> {
         let molt_core::ChannelRef::Patch { id } = msg.channel else {
-            return None;
+            return false;
         };
-        let republic = self.replica.as_ref().map_or("", |r| r.republic_id.as_str());
+        let republic = self.replica.as_ref().map(|r| r.republic_id.clone()).unwrap_or_default();
         [true, false]
-            .into_iter()
-            .find(|declined| crate::chat::decision_summary_id(republic, id.0, *declined) == msg.id)
-            .map(|declined| (id.0, declined))
+            .iter()
+            .any(|declined| crate::chat::decision_summary_id(&republic, id.0, *declined) == msg.id)
     }
 
     /// Record and announce an admitted wire chat message.
@@ -113,9 +108,27 @@ impl State {
         envelope: EventEnvelope,
         early: Option<EarlyPlan>,
     ) -> Result<Reply, MoltError> {
+        let evidence = if let (Some(plan), WorkspaceEvent::Chat(m)) = (early, &envelope.body) {
+            // Use the same reserved-id check as ingest, even in a misplaced channel.
+            if let Some((proposal, declined)) = self.decision_id_owner(&m.id) {
+                if !matches!(self.decision_line_verdict(m, proposal, declined), super::decision_line::Verdict::Genuine) {
+                    self.hold_envelope(&from, envelope, self.presence_now());
+                    return Ok(Reply::Ack);
+                }
+            }
+            Some((plan, m.id))
+        } else {
+            None
+        };
         let before = self.delivery.accepted.get(&from).cloned();
         self.delivery.landing.push(Some((from.clone(), before)));
-        let reply = self.land_gated(from, envelope, early);
+        let reply = self.land_gated(from.clone(), envelope, evidence.is_some());
+        // A rejection or a memory-only park must never become evidence of delivery.
+        if let Some((plan, id)) = evidence {
+            if self.chat_pos.contains_key(&id) {
+                self.note_early(&from, plan);
+            }
+        }
         self.delivery.landing.pop();
         reply
     }
@@ -126,7 +139,7 @@ impl State {
         &mut self,
         from: MemberId,
         envelope: EventEnvelope,
-        early: Option<EarlyPlan>,
+        early: bool,
     ) -> Result<Reply, MoltError> {
         // the disk takes nothing: unmarked and unacked, the sender offers it again
         if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
@@ -147,9 +160,7 @@ impl State {
         // A fresh early frame gets local evidence only. Both paths use
         // the same landing guard and the same kind-specific checks.
         self.seed_chain_high(&from);
-        let applied_early = early.is_some();
-        let fresh = if let Some(plan) = early {
-            self.note_early(&from, plan);
+        let fresh = if early {
             true
         } else if !molt_core::unowed_on_the_wire(&envelope.body)
             && self.delivery.accepted.get(&from).is_some_and(|w| here(w, envelope.seq))
@@ -292,18 +303,6 @@ impl State {
                     tracing::warn!(%from, "dropping a wire reaction with a malformed emoji");
                     return Ok(Reply::Ack);
                 };
-                if op.is_some() && self.older_reaction(&from, id, envelope.seq, applied_early) {
-                    return Ok(Reply::Ack);
-                }
-                if let Some(w) = self.delivery.accepted.get_mut(&from) {
-                    let mark = w.early_reactions.iter_mut().find(|(m, _)| *m == id);
-                    match mark {
-                        Some((_, seq)) if *seq > envelope.seq => return Ok(Reply::Ack),
-                        Some((_, seq)) => *seq = envelope.seq,
-                        None if applied_early => w.early_reactions.push((id, envelope.seq)),
-                        _ => {}
-                    }
-                }
                 self.wire_react(id, from, emoji, op);
             }
             WorkspaceEvent::ChatDeleted { id, .. } => {

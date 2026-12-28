@@ -218,6 +218,19 @@ impl State {
             .map(|a| a.prefs.read_cursors.clone())
             .unwrap_or_default();
         if !self.read_cursors.is_empty() {
+            // Resolve stable endpoints only after replay. Older individual seen ids still work.
+            for (key, end) in std::mem::take(&mut self.read_cursors) {
+                let Some(start) = key.strip_prefix("run:") else {
+                    self.read_cursors.insert(key, end);
+                    continue;
+                };
+                let pos = |s: &str| self.chat_pos.get(&s.parse::<MessageId>().ok()?).copied();
+                if let (Some(a), Some(b)) = (pos(start), pos(&end)) {
+                    for m in self.chat.get(a..=b).unwrap_or_default() {
+                        self.read_cursors.insert(format!("seen:{}", m.id), m.channel.storage_key());
+                    }
+                }
+            }
             return;
         }
         let newest: Vec<(String, MessageId)> = {
@@ -240,9 +253,23 @@ impl State {
 
     /// Write the working cursors through to `prefs.toml` (a session-only
     /// workspace keeps them for the session).
-    fn persist_read_cursors(&mut self) {
+    pub(crate) fn persist_read_cursors(&mut self) {
         if let Some(a) = &mut self.active {
-            a.prefs.read_cursors = self.read_cursors.clone();
+            let mut stored = self.read_cursors.clone();
+            stored.retain(|k, _| !k.starts_with("seen:"));
+            // Adjacent read positions need only their endpoints on disk. A hole splits the run.
+            if stored.len() < self.read_cursors.len() {
+                let mut first = None;
+                for m in &self.chat {
+                    if self.read_cursors.contains_key(&format!("seen:{}", m.id)) {
+                        let start = first.get_or_insert(m.id);
+                        stored.insert(format!("run:{start}"), m.id.to_string());
+                    } else {
+                        first = None;
+                    }
+                }
+            }
+            a.prefs.read_cursors = stored;
             a.handle.set_prefs(a.prefs.clone());
         }
     }
@@ -285,6 +312,7 @@ impl State {
     /// tool on both surfaces). `up_to` empty = through the channel's newest
     /// visible message. The cursor only ever advances — mark-unread is
     /// deliberately not built (B2 step 7: one machine per seat).
+    #[cfg(test)]
     pub(crate) fn cmd_mark_channel_read(
         &mut self,
         channel: ChannelRef,
@@ -299,7 +327,6 @@ impl State {
         up_to: String,
         shown: Option<Vec<MessageId>>,
     ) -> Result<Reply, MoltError> {
-        const SEEN_LIMIT: usize = 4096;
         let channel = channel.normalized().map_err(MoltError::BadPayload)?;
         if self.withholds_channel(&channel) {
             return Err(MoltError::Check("withheld: nothing of this channel was read"));
@@ -321,7 +348,17 @@ impl State {
             let Some(stamp) = stamp else { return Ok(Reply::Ack) };
             Some((pos, stamp))
         };
-        let shown = shown.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
+        let shown = match shown {
+            Some(mut ids) => {
+                if let Some((pos, _)) = end {
+                    let i = ids.iter().position(|id| *id == self.chat[pos].id)
+                        .ok_or_else(|| MoltError::BadPayload("up_to is outside the read mark".into()))?;
+                    ids.truncate(i + 1);
+                }
+                Some(ids.into_iter().collect::<std::collections::HashSet<_>>())
+            }
+            None => None,
+        };
         let key = channel.storage_key();
         let cursor = self.read_cursor_pos(&channel);
         let mut next = None;
@@ -342,7 +379,7 @@ impl State {
                 blocked = true;
             } else if !blocked {
                 next = Some(m.id);
-            } else if seen.len() < SEEN_LIMIT && m.from != self.member() {
+            } else if m.from != self.member() {
                 seen.push(m.id);
             }
         }
@@ -358,6 +395,7 @@ impl State {
         if updated != self.read_cursors {
             self.read_cursors = updated;
             self.persist_read_cursors();
+            self.emit_session(molt_core::SessionScope::Full);
         }
         Ok(Reply::Ack)
     }
@@ -1217,8 +1255,13 @@ pub(crate) enum PendingRef {
     },
 }
 
-/// Runtime-only refs that outran their target. At capacity, evict the
-/// oldest receipt-only target before one holding other operations.
+/// The P6 parking buffer: cross-sender ordering is not guaranteed (per-sender
+/// in-order only, and the MLS path bypasses the wire reorder buffer), so a
+/// reaction/delete/file-removal can arrive BEFORE the message it targets.
+/// Such refs are parked here, keyed by the unknown target id, and drained
+/// when the `Chat` lands. Bounded (FIFO eviction of the oldest target) and
+/// strictly runtime-only: never persisted — a restart loses parked refs,
+/// which is fine, the chat bus is ephemeral by design.
 pub(crate) struct ParkedRefs {
     /// Parked refs per unknown target id, in arrival order.
     refs: BTreeMap<MessageId, Vec<PendingRef>>,
@@ -1236,29 +1279,20 @@ impl ParkedRefs {
     }
 
     /// Park one ref under its (unknown) target id. A new target beyond the
-    /// cap evicts receipt-only targets first so reads cannot erase a delete.
+    /// cap evicts the OLDEST parked target wholesale; within one target the
+    /// oldest ref is shed once the per-target cap is hit.
     pub(crate) fn park(&mut self, target: MessageId, r: PendingRef) {
         if let Some(list) = self.refs.get_mut(&target) {
             if list.len() >= PARKED_REFS_PER_TARGET {
-                let read = list.iter().position(|v| matches!(v, PendingRef::Read { .. }));
-                if read.is_none() && matches!(r, PendingRef::Read { .. }) {
-                    return;
-                }
-                list.remove(read.unwrap_or(0));
+                list.remove(0);
             }
             list.push(r);
             return;
         }
         if self.order.len() >= PARKED_TARGET_CAP {
-            let read = self.order.iter().position(|id| {
-                self.refs[id].iter().all(|v| matches!(v, PendingRef::Read { .. }))
-            });
-            if read.is_none() && matches!(r, PendingRef::Read { .. }) {
-                return;
-            }
-            if let Some(oldest) = self.order.remove(read.unwrap_or(0)) {
+            if let Some(oldest) = self.order.pop_front() {
                 self.refs.remove(&oldest);
-                tracing::warn!(target = %oldest, "parking buffer full - evicting a parked target");
+                tracing::warn!(target = %oldest, "parking buffer full - evicting the oldest parked target");
             }
         }
         self.refs.insert(target, vec![r]);
@@ -1329,14 +1363,6 @@ impl State {
             tracing::debug!(%from, %id, "skipping a wire reaction on a tombstoned message");
             return;
         }
-        // A missing switch can leave a different emoji here. Clear the
-        // sender's one visible reaction, including when draining a park.
-        let emoji = if op == Some(molt_core::ReactOp::Remove) {
-            msg.reactions.iter().find(|(_, members)| members.contains(&from))
-                .map_or(emoji, |(old, _)| old.clone())
-        } else {
-            emoji
-        };
         self.record_react(index, id, from, emoji, op);
     }
 
@@ -1641,18 +1667,6 @@ mod tests {
         let _ = c;
     }
 
-    #[test]
-    fn early_reads_do_not_displace_parked_deletes() {
-        use super::{ParkedRefs, PendingRef, PARKED_TARGET_CAP};
-        let mut park = ParkedRefs::new();
-        let target = |n: usize| MessageId(u128::try_from(n).expect("small").to_le_bytes());
-        park.park(target(1), PendingRef::Delete { by: "a".into() });
-        for i in 2..=PARKED_TARGET_CAP + 1 {
-            park.park(target(i), PendingRef::Read { by: "b".into() });
-        }
-        assert!(park.holds(&target(1)) && !park.holds(&target(2)));
-    }
-
     fn chat_rows(st: &crate::State, view: Option<&str>) -> Vec<String> {
         st.snapshot(molt_core::Surface::Chat, Some(molt_core::ChannelRef::Group), view)
             .applied.iter().map(|m| m["body"].as_str().expect("text").to_string()).collect()
@@ -1700,24 +1714,20 @@ mod tests {
         assert_eq!(st.chat_channels()[0].unread, 0);
     }
 
+    fn add_reversed(st: &mut crate::State, n: u8) {
+        land_fresh(st, 10 - u64::from(n), n, &n.to_string());
+    }
+
     #[test]
     fn reading_displayed_rows_in_order_clears_the_badge_and_spares_new_arrivals() {
         let mut st = plain_state();
         let group = molt_core::ChannelRef::Group;
-        let now = crate::now_secs();
-        let add = |st: &mut crate::State, n: u8| {
-            let ts = now - u64::from(n);
-            st.apply(&EventEnvelope {
-                seq: n.into(), prev_seq: 0, ts, by: "peer-1".into(),
-                body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([n; 16]), "peer-1", n.to_string(), ts)),
-            });
-        };
-        add(&mut st, 1);
-        add(&mut st, 2);
+        add_reversed(&mut st, 1);
+        add_reversed(&mut st, 2);
         assert_eq!(chat_rows(&st, None), ["2", "1"]);
         st.cmd_mark_channel_read(group.clone(), MessageId([2; 16]).to_string()).expect("two");
         assert_eq!(chat_rows(&st, Some("unread")), ["1"]);
-        add(&mut st, 3);
+        add_reversed(&mut st, 3);
         st.cmd_mark_channel_read(group.clone(), MessageId([1; 16]).to_string()).expect("one");
         assert_eq!(chat_rows(&st, Some("unread")), ["3"]);
         st.cmd_mark_channel_read(group, MessageId([3; 16]).to_string()).expect("three");
@@ -1725,20 +1735,87 @@ mod tests {
     }
 
     #[test]
-    fn the_window_reads_its_snapshot_even_if_an_older_stamp_arrives_late() {
+    fn a_read_mark_selects_the_display_prefix_even_after_an_earlier_arrival() {
+        let mut st = plain_state();
+        for n in 1..=3 {
+            add_reversed(&mut st, n);
+        }
+        let snap = st.snapshot(molt_core::Surface::Chat, Some(molt_core::ChannelRef::Group), None);
+        let read = serde_json::to_value(snap).expect("snapshot");
+        add_reversed(&mut st, 4);
+        for (n, unread) in [(2, vec!["4", "1"]), (1, vec!["4"])] {
+            let cmd = serde_json::from_value(serde_json::json!({
+                "cmd": "mark_channel_read", "up_to": MessageId([n; 16]), "read_mark": read["read_mark"]
+            })).expect("command");
+            st.handle(cmd).expect("mark");
+            assert_eq!(chat_rows(&st, Some("unread")), unread);
+        }
+    }
+
+    #[test]
+    fn read_runs_merge_on_disk_and_survive_pruning_the_first_endpoint() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _guard = rt.enter();
+        let seats = ["peer-1", "peer-2", "peer-3"];
+        let b = crate::chain::test_support::Builder::new(&seats, 2);
+        let (mut st, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, seats[0], &seats);
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        for n in 1u8..=4 {
+            let ts = now - u64::from([0u8, 3, 2, 1][usize::from(n - 1)]);
+            st.apply(&EventEnvelope {
+                seq: n.into(), prev_seq: 0, ts, by: "peer-2".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([n; 16]), "peer-2", n.to_string(), ts)),
+            });
+        }
+        let handle = st.active.as_ref().expect("stored").handle.clone();
+        let reopen = |st: &mut crate::State| {
+            assert!(handle.flush_blocking());
+            let prefs = molt_storage::load_prefs(&dir).expect("prefs");
+            assert_eq!(prefs.read_cursors.len(), 1, "one contiguous run");
+            st.active.as_mut().expect("stored").prefs = prefs;
+            st.adopt_read_cursors();
+            assert_eq!(chat_rows(st, Some("unread")), ["1"]);
+        };
+        st.cmd_mark_channel_read(group.clone(), MessageId([4; 16]).to_string()).expect("read");
+        reopen(&mut st);
+        st.compact_chat(now - 2).expect("drop oldest stamp");
+        reopen(&mut st);
+        st.cmd_mark_channel_read(group, MessageId([1; 16]).to_string()).expect("last");
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn a_run_of_more_than_4096_read_positions_stays_read() {
         let mut st = plain_state();
         let group = molt_core::ChannelRef::Group;
         let now = crate::now_secs();
-        for n in 1u8..=3 {
-            let ts = now - u64::from(n);
+        for seq in 1..=4098u64 {
+            let ts = if seq == 1 { now } else { now - 1 };
+            let id = MessageId(u128::from(seq).to_be_bytes());
             st.apply(&EventEnvelope {
-                seq: n.into(), prev_seq: 0, ts, by: "peer-1".into(),
-                body: WorkspaceEvent::Chat(ChatMessage::text(MessageId([n; 16]), "peer-1", n.to_string(), ts)),
+                seq, prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(id, "peer-1", seq.to_string(), ts)),
             });
         }
+        st.cmd_mark_channel_read(group.clone(), st.chat[4097].id.to_string()).expect("all but first");
+        assert_eq!(st.chat_channels()[0].unread, 1);
+        st.cmd_mark_channel_read(group, st.chat[0].id.to_string()).expect("last");
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn the_window_reads_its_snapshot_even_if_an_older_stamp_arrives_late() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        for n in 1..=3 {
+            add_reversed(&mut st, n);
+        }
         let shown = [MessageId([2; 16]), MessageId([1; 16])];
-        let cmd = molt_core::Command::MarkChannelRead { channel: group, up_to: shown[1].to_string() };
-        st.handle_with_rows(cmd, Some(shown.to_vec())).expect("displayed");
+        let cmd = molt_core::Command::MarkChannelRead {
+            channel: group, up_to: shown[1].to_string(), read_mark: Some(shown.to_vec()),
+        };
+        st.handle(cmd).expect("displayed");
         assert_eq!(chat_rows(&st, Some("unread")), ["3"]);
     }
 
