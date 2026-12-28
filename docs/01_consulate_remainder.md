@@ -6,8 +6,6 @@
 
 ## Bots
 
-- **Moving a bot that runs with an API key** has not run as a whole: the
-  bridge's `export` and `switch` against real nodes.
 - **A listed colleague has no name** in the list of customers until they write
   first; the name on the list is only shown with the vote.
 - **Saving a list waits for the disk on the engine's thread**, as every write of
