@@ -36,6 +36,10 @@ fn view() -> BoardView {
 /// the mirror feeds it (through the serialized snapshot value).
 fn board_window(v: &BoardView) -> (AppWindow, Shown) {
     i_slint_backend_testing::init_no_event_loop();
+    board_on_backend(v)
+}
+
+fn board_on_backend(v: &BoardView) -> (AppWindow, Shown) {
     let ui = AppWindow::new().expect("headless window");
     ui.window().set_size(slint::PhysicalSize::new(1200, 800));
     apply_strings(&ui, 0);
@@ -1806,7 +1810,7 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     node.until("the mark shows on the card", |n| {
         n.mirror(&rt);
         assert_eq!(n.ui.get_toast_text().as_str(), "", "no refusal");
-        n.card("one").is_some_and(|c| (c.working, c.done, c.problems) == (1, 0, 0) && c.marks_label == "▶️ a")
+        n.card("one").is_some_and(|c| c.marks.iter().collect::<Vec<_>>() == ["▶️"] && c.marks_label == "▶️ a")
     });
 }
 
@@ -1874,4 +1878,38 @@ fn priority_filter_keeps_matching_rows_and_focus() {
     click(&ui, &buttons(&ui, "Clear filter")[0]);
     assert_eq!(of(&ui, "PriorityRow", "t2").len(), 1);
     assert_eq!(g.get_focused_task(), id(3));
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn seat_marks_follow_the_label_and_show_overflow() {
+    use molt_core::board_marks::Mark;
+    use molt_core::board_view::SeatMark;
+    super::signs::software();
+    let mut v = view();
+    let t = v.tasks.iter_mut().find(|t| t.title == "t2").expect("task");
+    t.marks = ('a'..='h').map(|seat| SeatMark {
+        seat: seat.to_string(),
+        mark: if seat == 'a' { Mark::Problem } else { Mark::Working },
+    }).collect();
+    let (ui, _shown) = board_on_backend(&v);
+    ui.global::<Board>().invoke_select(id(10).into());
+    rail_settled();
+    for pane in ["Priority", "Dependencies"] {
+        click(&ui, &buttons(&ui, pane)[0]);
+        let label = "⚠️ a  ▶️ b  ▶️ c  ▶️ d  ▶️ e  ▶️ f  ▶️ g  ▶️ h";
+        let marks = of(&ui, "SeatMarks", label).pop().expect("full seat label");
+        let shot = ui.window().take_snapshot().expect("snapshot");
+        let at = marks.absolute_position();
+        let size = ui.global::<Theme>().get_fs_cap();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = |f: f32| f.round() as usize;
+        let y = px(at.y + marks.size().height / 2.0) * shot.width() as usize;
+        let colors = |i: f32| &shot.as_slice()[y + px(at.x + i * size)..y + px(at.x + (i + 1.0) * size)];
+        assert!(colors(0.0).iter().any(|p| p.r > 210 && p.g > 150 && p.b < 120), "{pane}: warning first");
+        assert!(colors(1.0).iter().any(|p| p.b > 160 && p.r < 110), "{pane}: work second");
+        let more = marks.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "…")).find_all();
+        assert_eq!(more.len(), 1, "{pane}: overflow");
+        assert!(more[0].absolute_position().x + more[0].size().width <= at.x + 60.0, "{pane}: fits");
+    }
 }

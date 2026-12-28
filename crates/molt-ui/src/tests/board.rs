@@ -263,7 +263,9 @@ fn a_card_shows_rank_status_marks_and_the_human_tag() {
     assert_eq!((b.rank.as_str(), b.tone, b.status.as_str()), ("2", 0, "waiting"));
     let c = card(&g.cards, "c");
     assert_eq!((c.tone, c.glyph.as_str(), c.human), (3, "⚠️", true), "a problem mark shows red");
-    assert_eq!((c.working, c.done, c.problems, c.marks_label.as_str()), (1, 0, 1, "▶️ a  ⚠️ b"), "one sign per seat");
+    use slint::Model as _;
+    assert_eq!(c.marks.iter().collect::<Vec<_>>(), ["▶️", "⚠️"], "one sign per seat");
+    assert_eq!(c.marks_label, "▶️ a  ⚠️ b");
     let d = card(&g.cards, "d");
     assert_eq!((d.tone, d.closed, d.status.as_str()), (2, true, "done"), "closed cards stay, greyed");
     let e = card(&g.cards, "e");
@@ -820,12 +822,20 @@ fn a_time_conditional_can_be_a_boards_first_element() {
 /// A render without a model change does no layout work.
 #[test]
 fn two_renders_of_one_state_lay_out_once() {
-    let ui = on(fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), after(2, 10, "b", &[1])]]), 10);
+    let mut v = fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), after(2, 10, "b", &[1])]]);
+    v.tasks[0].marks.push(molt_core::board_view::SeatMark { seat: "a".into(), mark: molt_core::board_marks::Mark::Working });
+    let ui = on(v, 10);
     let before = crate::board::layouts();
     let one = ui.graph_in(&ui.frame(), &Lexicon::en());
     let two = ui.graph_in(&ui.frame(), &Lexicon::en());
     assert_eq!(crate::board::layouts() - before, 1);
-    assert_eq!(one.cards, two.cards);
+    assert_eq!(one.cards.len(), two.cards.len());
+    for (a, b) in one.cards.iter().zip(&two.cards) {
+        assert!(crate::actions::board::card_eq(a, b), "{a:?} differs from {b:?}");
+    }
+    let marked = card(&one.cards, "a");
+    let empty = crate::BoardCard { marks: Default::default(), ..marked.clone() };
+    assert!(!crate::actions::board::card_eq(marked, &empty));
 }
 
 /// With gaps in a row the canvas still holds every card, so a scroll

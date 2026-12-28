@@ -739,18 +739,16 @@ fn a_holder_outside_the_roster_is_no_holder() {
 /// although this seat holds nothing; an unchanged empty one stays quiet.
 #[test]
 fn the_first_tick_sends_an_empty_status() {
-    use crate::net::mirror::{GOSSIP_UP, STATUS_SENDS};
+    use crate::net::mirror::{GOSSIP_UP, STATUS_FRAMES};
     let mut st = plain_state();
     assert!(st.own_mirror_holds().is_empty());
-    GOSSIP_UP.with(|c| c.set(true));
-    STATUS_SENDS.with(|c| c.set(0));
+    GOSSIP_UP.set(true);
     st.mirror_gossip_tick(now_secs());
-    let first = STATUS_SENDS.with(std::cell::Cell::get);
-    st.files.mirror_status_sent = now_secs();
+    let first = STATUS_FRAMES.take();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].holds.is_empty());
     st.mirror_gossip_tick(now_secs() + 3_600);
-    let later = STATUS_SENDS.with(std::cell::Cell::get);
-    GOSSIP_UP.with(|c| c.set(false));
-    assert_eq!((first, later), (1, 1));
+    assert!(STATUS_FRAMES.take().is_empty());
 }
 
 /// Gap 24 review: a seat holding nothing still answers `MirrorWho`, so a

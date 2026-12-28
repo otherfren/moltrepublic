@@ -377,3 +377,50 @@ fn a_file_that_fits_no_bot_is_refused_before_the_vote() {
     assert_eq!(no(&t.imports(Caller::Window, "00000000000000ff", &at("list.json"))), Why::Void(VoidReason::UnknownBot));
     assert!(t.sees("a", Caller::Seat).imports.is_empty());
 }
+
+fn colleagues(t: &mut Town, search: &str) -> Vec<molt_core::consulate::desk::CustomerItem> {
+    let cmd = Command::ConsulateCustomers { bot: Some(DESK.into()), after: None, search: search.into() };
+    let Ok(Told::ConsulateCustomers(v)) = t.ask("b", Caller::Seat, cmd) else { panic!("the customers") };
+    v.rows
+}
+
+#[test]
+fn an_ended_colleague_loses_the_list_name_while_another_still_needs_it() {
+    let (mut t, _) = Town::working(&ABC, 2);
+    let id = t.put_up(&[line(ANN, "First"), line(BEA, "Second")]);
+    t.yes("c", id).expect("signs");
+    t.live(20);
+    let c = customers(&t.w.st("a").chain.consulate.group).remove(&who(ANN)).expect("a customer").1;
+    t.w.commit(val(ConsulateOp::CustomerSet(CustomerSet { rev: c.rev + 1, state: CustomerState::Ended, ..c })));
+    t.live(3);
+    assert_eq!(colleagues(&mut t, "Second").len(), 1);
+    assert_eq!(colleagues(&mut t, "").len(), 2);
+    assert!(colleagues(&mut t, "First").is_empty());
+}
+
+#[test]
+fn only_the_admitting_list_names_a_colleague_and_stays() {
+    let (mut t, _) = Town::working(&ABC, 2);
+    let mut votes = [("a", "First"), ("b", "Second")].map(|(by, name)| {
+        let Ok(Told::Proposed { id, .. }) = t.ask(by, Caller::Seat, add(&[line(ANN, name)])) else { panic!("a card") };
+        t.live(3);
+        let digest = t.w.st(by).proposals[&id.0].payload["digest"].as_str().expect("digest");
+        (list_root(DESK, digest), id, by, name)
+    });
+    // The losing list comes first on the shelf.
+    votes.sort_by(|a, b| a.0.cmp(&b.0));
+    let [(lost, no, author, _), (kept, yes, _, name)] = votes;
+    for seat in ABC.into_iter().filter(|s| *s != author) {
+        t.w.st(seat).cmd_decline(no, None).expect("declines");
+    }
+    t.talk();
+    t.yes("c", yes.0).expect("signs");
+    t.live(20);
+    let row = colleagues(&mut t, "").pop().expect("admitted");
+    t.w.finalize();
+    t.run(62);
+    t.skip(DAY + 100);
+    t.run(62);
+    assert_eq!((row.listed_name.as_deref(), t.tomb("b", &lost)), (Some(name), Some(End::List)));
+    assert!(t.life("b", &kept).is_some());
+}

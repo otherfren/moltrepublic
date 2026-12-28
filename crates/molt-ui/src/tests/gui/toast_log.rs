@@ -56,3 +56,16 @@ fn an_error_toast_is_logged_once_and_a_plain_one_not() {
     assert_eq!(logged[0].0, tracing::Level::WARN);
     assert_eq!(logged[0].2, "not confirmed");
 }
+
+#[test]
+fn an_unknown_action_logs_a_plain_hyphen() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    let cap = Captured::default();
+    let sub = tracing_subscriber::registry().with(cap.clone());
+    tracing::subscriber::with_default(sub, || {
+        crate::mirror::perform_ui_action(&ui, &molt_core::UiAction { verb: "unknown".into(), args: serde_json::Value::Null });
+    });
+    let events = cap.0.lock().expect("capture lock");
+    assert!(events.iter().any(|(level, msg, _)| *level == tracing::Level::WARN && msg == "ui_action: unknown verb - performed as a no-op"), "{events:?}");
+}

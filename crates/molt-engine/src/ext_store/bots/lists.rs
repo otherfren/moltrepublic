@@ -47,11 +47,6 @@ pub(crate) struct Listed {
     sound: bool,
 }
 
-/// What the members voted to call `customer` of a `teams` bot.
-pub(super) fn listed_name(lists: &[Arc<Listed>], customer: &str) -> Option<String> {
-    lists.iter().find_map(|l| l.names.get(customer).map(|(name, _)| name.clone()))
-}
-
 /// An open import as this seat first saw it, and the part that is due.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Seen {
@@ -296,22 +291,33 @@ impl State {
         o.shelf.roots().filter(|(_, e)| theirs(e) && is_list(e)).filter_map(|(id, _)| self.bots_read_list(o, f, id)).collect()
     }
 
+    /// Never infer a name from a second list containing the same address.
+    pub(super) fn listed_name(&self, o: &Open<Bots>, f: &Facts, customer: &str) -> Option<String> {
+        let l = self.bots_read_list(o, f, f.g.listed.get(customer)?)?;
+        l.names.get(customer).map(|(name, _)| name.clone())
+    }
+
     /// Whether list `id` names somebody who is a customer and of whom the
     /// bridge has not told: nobody else could say the address, or the name of a
     /// colleague. The other messengers' bridges bring theirs along.
     pub(super) fn list_is_needed(&self, o: &Open<Bots>, f: &Facts, id: &Hash, bot: &str) -> bool {
-        if !f.g.bots.get(bot).is_some_and(|(_, b)| matches!(b.provider.as_str(), "email" | "teams") && b.state != BotState::Ended) {
+        let Some((_, b)) = f.g.bots.get(bot) else { return false };
+        if b.state == BotState::Ended || !matches!(b.provider.as_str(), "email" | "teams") {
             return false;
+        }
+        let told = |customer: &str| {
+            let e = o.shelf.root(&hash_of(&customer_root(customer)));
+            e.is_some_and(|e| e.records().any(|h| !h.inert && matches!(h.rec, BotRecord::Contact(_))))
+        };
+        let needs = |customer: &str| f.g.standing(customer) && !told(customer);
+        if b.provider == "teams" {
+            return f.g.listed.iter().any(|(customer, root)| root == id && needs(customer));
         }
         if self.bots_secret(o, bot).is_none() {
             return true;
         }
         let Some(l) = self.bots_read_list(o, f, id) else { return false };
-        let told = |customer: &str| {
-            let e = o.shelf.root(&hash_of(&customer_root(customer)));
-            e.is_some_and(|e| e.records().any(|h| !h.inert && matches!(h.rec, BotRecord::Contact(_))))
-        };
-        l.customers.iter().any(|c| f.g.standing(&c.customer) && !told(&c.customer))
+        l.customers.iter().any(|c| needs(&c.customer))
     }
 
     /// The lists put to the vote or being taken in, for the members.

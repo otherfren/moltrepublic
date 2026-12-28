@@ -1444,6 +1444,8 @@ pub(crate) struct FilePlane {
     /// said, when it last answered an ask, and whether it asked this run.
     pub(crate) mirror_decl_sent: u64,
     pub(crate) mirror_status_sent: u64,
+    /// A deferred answer or a generation that did not go out whole.
+    pub(crate) mirror_status_due: bool,
     pub(crate) mirror_status_last: Vec<molt_core::MirrorHold>,
     pub(crate) mirror_who_answered: u64,
     pub(crate) mirror_who_asked: bool,
@@ -2006,6 +2008,8 @@ pub(crate) struct RecoveryState {
     pub(crate) repushes: BTreeMap<(String, String), (u32, u64)>,
     /// When this workspace's group runtime came up (presence clock).
     pub(crate) opened_at: u64,
+    /// Replayed sends have a count but no last send time.
+    pub(crate) reopened: Option<tokio::time::Instant>,
     /// Review R10: per seat, the newest own stamp of a frame it sent
     /// (bounded by the receipt time) - what the restore gate reads.
     pub(crate) frame_heard: HashMap<MemberId, u64>,
@@ -2643,6 +2647,7 @@ impl State {
                 mirror: molt_core::MirrorState::default(),
                 mirror_decl_sent: 0,
                 mirror_status_sent: 0,
+                mirror_status_due: false,
                 mirror_status_last: Vec::new(),
                 mirror_who_answered: 0,
                 mirror_who_asked: false,
@@ -2764,6 +2769,7 @@ impl State {
                 seal_first_seats: std::collections::HashSet::new(),
                 repushes: BTreeMap::new(),
                 opened_at: 0,
+                reopened: None,
                 frame_heard: HashMap::new(),
                 tickets: HashMap::new(),
                 mesh_window: std::collections::HashSet::new(),

@@ -366,7 +366,7 @@ fn invoke_action(ui: &AppWindow, action: &molt_core::UiAction) {
         "close_workspace" => ui.invoke_close_workspace(),
         "chat_send" => ui.invoke_send_chat(s("body").into(), String::new().into()),
         other => {
-            tracing::warn!(verb = %other, "ui_action: unknown verb — performed as a no-op");
+            tracing::warn!(verb = %other, "ui_action: unknown verb - performed as a no-op");
         }
     }
 }

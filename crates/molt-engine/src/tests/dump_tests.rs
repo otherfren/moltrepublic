@@ -60,7 +60,7 @@ fn a_clean_close_keeps_what_the_replay_built() {
     assert!(back.restore_never_finished("dora", &"ab".repeat(32)));
 }
 
-/// Both ways: a file without the fields, and a program that does not know them.
+/// An older file without the stamps.
 #[test]
 fn a_dump_without_the_stamps_loads_as_before() {
     let (_, st, _tmp, _dir) = seat();
@@ -74,4 +74,142 @@ fn a_dump_without_the_stamps_loads_as_before() {
     assert!(st.chain.block_ts.is_empty() && st.files.series.is_empty() && st.wake.proposed_at.is_empty());
     let empty = serde_json::to_value(EngineStateDump::default()).expect("json");
     assert!(empty.get("block_ts").is_none() && empty.get("file_series").is_none() && empty.get("proposed_at").is_none());
+}
+
+#[test]
+fn a_clock_correction_after_reopen_does_not_repeat_the_anchor() {
+    let (b, mut st, _tmp, dir) = seat();
+    let seat = ("dora".to_string(), "ab".repeat(32));
+    st.recovery.seal_first_seats.insert(seat.clone());
+    st.recovery.repushes.insert(seat.clone(), (1, 500));
+    let mut back = super::reopen_chain_signer(st, &dir, &b, "walter", true);
+    back.recovery.opened_at = 400;
+    back.presence.clock_override = Some(1_100);
+    back.chain_heal_tick();
+    assert_eq!(back.recovery.repushes[&seat].0, 1);
+    back.recovery.reopened = Some(tokio::time::Instant::now() - std::time::Duration::from_secs(600));
+    back.presence.clock_override = Some(1_160);
+    back.chain_heal_tick();
+    assert_eq!(back.recovery.repushes[&seat].0, 2);
+}
+
+#[test]
+fn the_reader_before_the_stamps_reads_a_populated_dump() {
+    use molt_core::*;
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+
+    // Frozen at the parent of 0de187bd. Keep the old required fields and defaults.
+    #[derive(serde::Deserialize, PartialEq, Debug)]
+    struct OldDump {
+        name: String,
+        member: MemberId,
+        rule_m: u8,
+        roster: Vec<MemberId>,
+        #[serde(default)]
+        identities: Vec<MemberIdentity>,
+        #[serde(default)]
+        agenda: String,
+        #[serde(default)]
+        features: Option<Vec<String>>,
+        #[serde(default)]
+        republic_id: String,
+        #[serde(default)]
+        founded_ts: u64,
+        chat: Vec<ChatMessage>,
+        applied: BTreeMap<String, Vec<Value>>,
+        #[serde(default)]
+        applied_ids: BTreeMap<String, Vec<Option<u64>>>,
+        proposals: BTreeMap<u64, ProposalRecord>,
+        next_proposal_id: u64,
+        #[serde(default)]
+        chat_pruned: bool,
+        #[serde(default)]
+        chat_pruned_counts: BTreeMap<MemberId, u64>,
+        #[serde(default)]
+        votes: Vec<DumpedVote>,
+        #[serde(default)]
+        own_approvals: Vec<u64>,
+        #[serde(default)]
+        own_approval_digests: BTreeMap<u64, String>,
+        #[serde(default)]
+        heal_loops: Vec<HealLoop>,
+        #[serde(default)]
+        retired_proposals: Vec<u64>,
+        #[serde(default)]
+        anchor_first_seats: Vec<(MemberId, String)>,
+        #[serde(default)]
+        minted_tickets: Vec<String>,
+        #[serde(default)]
+        spent_attempts: Vec<String>,
+        #[serde(default)]
+        answered_attempts: Vec<String>,
+        #[serde(default)]
+        seal_first_seats: Vec<(MemberId, String)>,
+        #[serde(default)]
+        anchor_repushes: Vec<(MemberId, String, u32)>,
+        #[serde(default)]
+        restore_unfinished: Vec<MemberId>,
+        #[serde(default)]
+        rekey_ahead: Vec<MemberId>,
+        #[serde(default)]
+        rekey_ahead_for: Vec<(MemberId, String, bool)>,
+        #[serde(default)]
+        rekey_provisional: Vec<MemberId>,
+        #[serde(default)]
+        restore_interrupted: Vec<(MemberId, String)>,
+        #[serde(default)]
+        intents: Vec<DumpedVote>,
+        #[serde(default)]
+        parked_withdrawals: Vec<(u64, MemberId, u64)>,
+        #[serde(default)]
+        parked_stances: Vec<ParkedStance>,
+        #[serde(default)]
+        sealed_restores: Vec<(u64, ChainChange)>,
+        #[serde(default)]
+        rekeyed_anchors: Vec<(MemberId, String)>,
+        #[serde(default)]
+        rekeyed_before_join: Vec<(MemberId, String)>,
+        #[serde(default)]
+        restore_owed: Vec<(MemberId, u32, Vec<String>, bool)>,
+        #[serde(default)]
+        merge_steps: Vec<DumpedMergeStep>,
+        #[serde(default)]
+        sealed_runs: Vec<DumpedSealedRun>,
+        #[serde(default)]
+        last_own_ackable: u64,
+        #[serde(default)]
+        board_marks: board_marks::BoardMarks,
+        #[serde(default)]
+        own_mark_n: u64,
+        #[serde(default)]
+        marks_live: bool,
+        #[serde(default)]
+        restore_cards: Vec<(u64, MemberId, String)>,
+        #[serde(default)]
+        refused_restores: Vec<(MemberId, String)>,
+    }
+
+    let (_, st, _tmp, _dir) = seat();
+    let mut json = serde_json::to_value(st.dump()).expect("json");
+    let read = |json: &Value| serde_json::from_slice::<OldDump>(&serde_json::to_vec(json).expect("json")).expect("old reader");
+    let full = read(&json);
+    for field in ["block_ts", "file_series", "proposed_at"] {
+        let stamps = json.as_object_mut().expect("object").remove(field).expect("present");
+        assert!(stamps.as_array().is_some_and(|a| !a.is_empty()) || stamps.as_object().is_some_and(|o| !o.is_empty()));
+    }
+    assert_eq!(full, read(&json));
+    assert_eq!(full.chat.len(), 2);
+    assert!(full.proposals.contains_key(&9));
+}
+
+#[test]
+fn a_replayed_future_stamp_does_not_hide_the_corrected_publication() {
+    let (b, mut st, _tmp, dir) = seat();
+    let now = crate::now_secs();
+    for at in [now + 3600, now, now - 1] {
+        record_at(&mut st, "walter", at, WorkspaceEvent::FileServed { id: OWN, at });
+    }
+    let back = super::reopen_chain_signer(st, &dir, &b, "walter", false);
+    assert_eq!(back.files.series.get(&OWN), Some(&now));
 }

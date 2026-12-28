@@ -577,7 +577,11 @@ impl State {
             // instead of re-queuing the whole series (mirroring §3.2)
             WorkspaceEvent::FileServed { id, at } if env.by == self.member() => {
                 let stamp = self.files.series.entry(*id).or_insert(*at);
-                *stamp = (*stamp).max(*at);
+                // A later announcement can follow a clock correction. Replay uses its own envelope time.
+                let latest = env.ts.saturating_add(crate::net::WIRE_STAMP_SKEW_SECS);
+                if *at <= latest && (*stamp > latest || *at > *stamp) {
+                    *stamp = *at;
+                }
             }
             // D4: the block's DISPLAY stamp - the chain carries none, and
             // the replay refills this from the same envelopes
@@ -1255,6 +1259,7 @@ impl State {
         self.files.mirror = molt_core::MirrorState::default();
         self.files.mirror_decl_sent = 0;
         self.files.mirror_status_sent = 0;
+        self.files.mirror_status_due = false;
         self.files.mirror_status_last.clear();
         self.files.mirror_who_answered = 0;
         self.files.mirror_who_asked = false;
@@ -1328,6 +1333,7 @@ impl State {
         self.recovery.repushes.clear();
         self.recovery.seal_first_seats.clear();
         self.recovery.opened_at = 0;
+        self.recovery.reopened = None;
         self.recovery.frame_heard.clear();
         self.chain.repush_check_at = 0;
         self.chain.ready_at.clear();

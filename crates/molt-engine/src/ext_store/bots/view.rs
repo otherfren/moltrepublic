@@ -23,7 +23,7 @@ use crate::consulate::thread::half_of;
 use crate::ext_store::shelf::RootLife;
 
 use super::ground::{Facts, Fate};
-use super::lists::{listed_context, listed_name, Listed};
+use super::lists::{listed_context, Listed};
 use super::release::Served;
 use super::texts::client;
 use super::{contents, hash_of, kind_of, Bots, Entry, Kind};
@@ -59,9 +59,6 @@ pub(super) struct Quotes {
 
 /// How many messages of a customer wait, and when the last one came here.
 type Load = BTreeMap<String, (u32, u64)>;
-
-/// The bots whose lists tell a member who somebody is.
-const LISTS_READ: [&str; 2] = ["email", "teams"];
 
 impl State {
     pub(super) fn bots_desk(&self) -> Result<(&Open<Bots>, Facts), MoltError> {
@@ -131,7 +128,7 @@ impl State {
         CustomerItem {
             customer: c.customer.clone(),
             address,
-            listed_name: if colleague && contact.is_none() { listed_name(lists, &c.customer) } else { None },
+            listed_name: if colleague && f.g.standing(&c.customer) && contact.is_none() { self.listed_name(o, f, &c.customer) } else { None },
             bot: c.bot.clone(),
             gen: c.gen,
             state: c.state,
@@ -159,7 +156,7 @@ impl State {
         let theirs = f.g.customers.iter().filter(|(id, (_, c))| bot.map_or(true, |b| c.bot == b) && after.map_or(true, |a| id.as_str() > a));
         let open = f.g.customers.keys().filter_map(|id| load.get(id)).map(|l| l.0).sum();
         let needle = search.trim().to_lowercase();
-        let lists = self.bots_all_lists(o, &f, &LISTS_READ);
+        let lists = self.bots_all_lists(o, &f, &["email"]);
         let theirs = theirs.map(|(_, (_, c))| self.customer_item(o, &f, c, &load, &lists)).filter(|r| needle.is_empty() || self.customer_found(o, r, &needle));
         let mut rows: Vec<CustomerItem> = theirs.take(PAGE + 1).collect();
         let more = rows.len() > PAGE;
@@ -231,7 +228,7 @@ impl State {
         }
         events.sort_by(|a, b| a.0.cmp(&b.0));
         replies.sort_by(|a, b| (a.at, &a.reply).cmp(&(b.at, &b.reply)));
-        let row = self.customer_item(o, &f, c, &Self::bots_load(o), &self.bots_all_lists(o, &f, &LISTS_READ));
+        let row = self.customer_item(o, &f, c, &Self::bots_load(o), &self.bots_all_lists(o, &f, &["email"]));
         let events = events.into_iter().filter_map(|(_, e)| e).collect();
         Ok(Reply::ConsulateCustomer(Box::new(CustomerView { row, notes: self.notes_view(o, customer), events, replies })))
     }

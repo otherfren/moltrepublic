@@ -1804,6 +1804,7 @@ impl State {
         tail: &[molt_core::EventEnvelope],
         chain: &[molt_core::ChainBlock],
     ) {
+        self.recovery.reopened = Some(tokio::time::Instant::now());
         self.chain.replay_held_at.clear();
         if let Some(snap) = snapshot {
             self.restore_dump(snap.state);

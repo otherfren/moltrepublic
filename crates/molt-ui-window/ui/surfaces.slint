@@ -2620,9 +2620,19 @@ component SeatMarks inherits HorizontalLayout {
     alignment: start;
     accessible-role: text;
     accessible-label: root.c.marks-label;
-    for _ in root.c.working: EmojiIcon { glyph: "▶️"; size: Theme.fs-cap; }
-    for _ in root.c.done: EmojiIcon { glyph: "✅"; size: Theme.fs-cap; }
-    for _ in root.c.problems: EmojiIcon { glyph: "⚠️"; size: Theme.fs-cap; }
+    property <int> slots: Math.floor(60px * Theme.ui-scale / Theme.fs-cap);
+    property <bool> more: root.c.marks.length > root.slots;
+    for i in (root.more ? root.slots - 1 : root.c.marks.length): EmojiIcon {
+        glyph: root.c.marks[i];
+        size: Theme.fs-cap;
+    }
+    if root.more: Text {
+        text: "…";
+        width: Theme.fs-cap;
+        font-size: Theme.fs-cap;
+        color: Theme.dim;
+        vertical-alignment: center;
+    }
 }
 
 // The status icon and word share the stripe colour.
@@ -3082,14 +3092,7 @@ component PriorityRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        if root.c.marks-label != "": Rectangle {
-            width: min(marks.preferred-width, 60px * Theme.ui-scale);
-            clip: true;
-            marks := SeatMarks {
-                x: 0px;
-                c: root.c;
-            }
-        }
+        if root.c.marks-label != "": SeatMarks { c: root.c; }
         TaskIcon { tone: root.c.tone; }
     }
     hit := Press {

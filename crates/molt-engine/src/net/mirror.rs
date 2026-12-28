@@ -17,7 +17,7 @@ use molt_net::supervisor::StateStore as _;
 /// How often the declaration repeats unchanged.
 const DECL_REPEAT_SECS: u64 = 6 * 3_600;
 /// The least time between two status frames (a change sends the next one
-/// after this; an unchanged status repeats every fifth of an hour).
+/// after this; an unchanged status repeats every five minutes).
 const STATUS_MIN_SECS: u64 = 60;
 const STATUS_REPEAT_SECS: u64 = 5 * 60;
 /// A holder answers a `MirrorWho` at most this often.
@@ -41,8 +41,8 @@ const PENDING_RETRY_SECS: u64 = 600;
 thread_local! {
     /// Test-only: run the gossip tick without a group runtime.
     pub(crate) static GOSSIP_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Test-only: status sends attempted on this thread.
-    pub(crate) static STATUS_SENDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static STATUS_FRAMES: std::cell::RefCell<Vec<MirrorStatusFrame>> = const { std::cell::RefCell::new(Vec::new()) };
+    static REFUSE_PAGE: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
 }
 /// A non-elected holder answers a `PieceWanted` repeated after this (the
 /// requester repeats every 30 minutes).
@@ -155,6 +155,16 @@ impl State {
     }
 
     fn publish_mirror_frame(&self, frame: Vec<u8>) -> bool {
+        #[cfg(test)]
+        if GOSSIP_UP.with(std::cell::Cell::get) {
+            if let Ok(status) = MirrorStatusFrame::from_frame(&frame) {
+                if REFUSE_PAGE.with(std::cell::Cell::get) == Some(status.page) {
+                    return false;
+                }
+                STATUS_FRAMES.with_borrow_mut(|out| out.push(status));
+            }
+            return true;
+        }
         if let Some(group) = self.group_net.as_ref() {
             return group.handle.publish_control(frame);
         }
@@ -265,6 +275,10 @@ impl State {
         let mut out: Vec<MirrorHold> = ids
             .into_iter()
             .filter_map(|id| {
+                // The source may have vanished since the hash worker finished.
+                if !self.files.share_paths.get(&id)?.is_file() {
+                    return None;
+                }
                 let (ident, available) = self.share_identity_in(&states, &id).ok()?;
                 (ident.by == me && available && !ident.key_b64.is_empty() && !deleted(&id))
                     .then_some(MirrorHold { id, held: ident.pieces, of: ident.pieces })
@@ -705,7 +719,6 @@ impl State {
             }
             self.files.mirror_progress.remove(&id);
             let now = crate::now_secs();
-            self.files.mirror_status_sent = 0; // a completion is always news
             self.note_mirror_holds_changed(now);
             self.release_mirror_rider(id);
         } else {
@@ -720,10 +733,12 @@ impl State {
         Ok(Reply::Ack)
     }
 
-    fn send_mirror_status(&mut self, now: u64) {
-        #[cfg(test)]
-        STATUS_SENDS.with(|c| c.set(c.get() + 1));
-        let holds = self.own_mirror_holds();
+    fn send_mirror_status(&mut self, now: u64, holds: Vec<MirrorHold>) {
+        let last = self.files.mirror_status_sent;
+        if last != 0 && now.saturating_sub(last) < STATUS_MIN_SECS {
+            self.files.mirror_status_due = true;
+            return;
+        }
         let wire: Vec<(String, u32, u32)> = holds
             .iter()
             .map(|h| (h.id.to_string(), h.held, h.of))
@@ -734,10 +749,16 @@ impl State {
             if i == 0 {
                 page.serving.clone_from(&serving);
             }
-            sent &= self.publish_mirror_frame(page.to_frame());
+            if self.publish_mirror_frame(page.to_frame()) {
+                // Even one accepted page starts the minute.
+                self.files.mirror_status_sent = now.max(1);
+            } else {
+                sent = false;
+                break;
+            }
         }
+        self.files.mirror_status_due = !sent;
         if sent {
-            self.files.mirror_status_sent = now;
             self.files.mirror_status_last = holds;
             self.files.serving_sent = serving;
         }
@@ -780,19 +801,15 @@ impl State {
     /// start and every six hours, the status when it changed (at most
     /// once a minute) and unchanged every five minutes, ONE ask at start.
     pub(crate) fn mirror_gossip_tick(&mut self, now: u64) {
-        #[cfg(test)]
-        let up = self.group_net.is_some() || GOSSIP_UP.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let up = self.group_net.is_some();
-        if !up {
+        if !self.mirror_up() {
             return;
         }
         let holds = self.own_mirror_holds();
         let since = now.saturating_sub(self.files.mirror_status_sent);
         // serving progress: at most once a minute, like a holds change
-        let changed = holds != self.files.mirror_status_last || self.own_serving() != self.files.serving_sent;
+        let changed = self.files.mirror_status_due || holds != self.files.mirror_status_last || self.own_serving() != self.files.serving_sent;
         if status_due(self.files.mirror_status_sent == 0, changed, !holds.is_empty(), since) {
-            self.send_mirror_status(now);
+            self.send_mirror_status(now, holds);
         }
         if !self.files.mirror_who_asked {
             let frame = MirrorWhoFrame { v: molt_net::mirror_gossip::MIRROR_V, by: self.member() };
@@ -804,16 +821,23 @@ impl State {
             .retain(|_, (_, _, since, _)| now.saturating_sub(*since) < PAGES_STALE_SECS);
     }
 
+    fn mirror_up(&self) -> bool {
+        #[cfg(test)]
+        if GOSSIP_UP.with(std::cell::Cell::get) {
+            return true;
+        }
+        self.group_net.is_some()
+    }
+
     /// An own share changed (added, removed): say so at once when the
     /// minute allows, else the tick catches it.
     pub(crate) fn note_mirror_holds_changed(&mut self, now: u64) {
-        if self.group_net.is_none() {
+        if !self.mirror_up() {
             return;
         }
-        if now.saturating_sub(self.files.mirror_status_sent) >= STATUS_MIN_SECS
-            && self.own_mirror_holds() != self.files.mirror_status_last
-        {
-            self.send_mirror_status(now);
+        let holds = self.own_mirror_holds();
+        if holds != self.files.mirror_status_last {
+            self.send_mirror_status(now, holds);
         }
     }
 
@@ -1055,7 +1079,7 @@ impl State {
         // device's claim if the first beat's publish was lost
         if now.saturating_sub(self.files.mirror_who_answered) >= WHO_ANSWER_SECS {
             self.files.mirror_who_answered = now;
-            self.send_mirror_status(now);
+            self.send_mirror_status(now, self.own_mirror_holds());
         }
         Ok(Reply::Ack)
     }
@@ -1277,31 +1301,99 @@ mod caps_tests {
 
 #[cfg(test)]
 mod share_tests {
-    fn share(st: &mut crate::State, dir: &std::path::Path, n: u8) -> u32 {
+    use super::{GOSSIP_UP, REFUSE_PAGE, STATUS_FRAMES, STATUS_MIN_SECS};
+    use molt_core::MessageId;
+
+    fn frames() -> Vec<super::MirrorStatusFrame> {
+        STATUS_FRAMES.take()
+    }
+
+    fn share(st: &mut crate::State, dir: &std::path::Path, n: u8) -> String {
         let path = dir.join(format!("{n}.txt"));
         std::fs::write(&path, b"abc").expect("a file");
         let at = std::fs::metadata(&path).and_then(|m| m.modified()).expect("a time");
         let at = at.duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_secs();
         let path = path.to_string_lossy().into_owned();
-        super::STATUS_SENDS.with(|c| c.set(0));
         let (id, ident) = (molt_core::MessageId([n; 16]), ("aa".repeat(22), 1, "cd".repeat(32)));
         st.cmd_net_file_shared(format!("{n}.txt"), 3, "TXT".into(), at, "ab".repeat(32), path, molt_core::ChannelRef::Group, id, ident)
             .expect("shared");
         assert_eq!(st.own_mirror_holds().len(), usize::from(n));
-        super::STATUS_SENDS.with(std::cell::Cell::get)
+        id.to_string()
     }
 
     /// The peers hear of a new share's hold at once, not with the next beat;
     /// the minute between two statuses stays.
     #[test]
     fn a_fresh_share_says_its_hold_at_once() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let _guard = rt.enter();
-        let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
-        let (mut st, tmp, _dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        assert_eq!(share(&mut st, tmp.path(), 1), 1);
-        st.files.mirror_status_sent = crate::now_secs();
-        assert_eq!(share(&mut st, tmp.path(), 2), 0);
+        let mut st = crate::tests::plain_state();
+        let tmp = tempfile::tempdir().expect("tmp");
+        GOSSIP_UP.set(true);
+        let one = share(&mut st, tmp.path(), 1);
+        let first = frames();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].holds, [(one.clone(), 1, 1)]);
+        let two = share(&mut st, tmp.path(), 2);
+        st.mirror_gossip_tick(first[0].gen + STATUS_MIN_SECS - 1);
+        assert!(frames().is_empty());
+        st.mirror_gossip_tick(first[0].gen + STATUS_MIN_SECS);
+        let next = frames();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].holds, [(one, 1, 1), (two, 1, 1)]);
+    }
+
+    fn mirror(st: &mut crate::State, id: MessageId) {
+        st.files.mirror.jobs.insert(id.to_string(), molt_core::MirrorJob {
+            count: 1, size: 3, root: String::new(), key: vec![0; 32], started_at: 1,
+            held: Vec::new(), complete: false, bytes: 0,
+        });
+    }
+
+    #[test]
+    fn a_mirror_completion_waits_for_the_minute_after_a_share() {
+        let mut st = crate::tests::plain_state();
+        let tmp = tempfile::tempdir().expect("tmp");
+        GOSSIP_UP.set(true);
+        share(&mut st, tmp.path(), 1);
+        let at = frames()[0].gen;
+        let id = MessageId([3; 16]);
+        mirror(&mut st, id);
+        st.cmd_net_mirror_done(id, true, String::new(), 3).expect("complete");
+        assert!(frames().is_empty());
+        st.mirror_gossip_tick(at + STATUS_MIN_SECS);
+        assert!(frames()[0].holds.contains(&(id.to_string(), 1, 1)));
+    }
+
+    #[test]
+    fn a_who_waits_for_the_minute_even_when_nothing_changed() {
+        let mut st = crate::tests::plain_state();
+        GOSSIP_UP.set(true);
+        st.mirror_gossip_tick(crate::now_secs());
+        let at = frames()[0].gen;
+        st.cmd_net_mirror_who(&"peer".into()).expect("who");
+        st.mirror_gossip_tick(at + STATUS_MIN_SECS - 1);
+        assert!(frames().is_empty());
+        st.mirror_gossip_tick(at + STATUS_MIN_SECS);
+        assert_eq!(frames().len(), 1);
+        st.mirror_gossip_tick(at + 2 * STATUS_MIN_SECS);
+        assert!(frames().is_empty());
+    }
+
+    #[test]
+    fn a_partial_status_waits_a_minute_then_retries_all_pages() {
+        let mut st = crate::tests::plain_state();
+        GOSSIP_UP.set(true);
+        for n in 1..=molt_net::mirror_gossip::MIRROR_STATUS_MAX_HOLDS + 1 {
+            mirror(&mut st, MessageId(u128::try_from(n).expect("small id").to_be_bytes()));
+        }
+        REFUSE_PAGE.set(Some(1));
+        st.mirror_gossip_tick(100);
+        assert_eq!(frames().len(), 1);
+        REFUSE_PAGE.set(None);
+        st.mirror_gossip_tick(100 + STATUS_MIN_SECS - 1);
+        assert!(frames().is_empty());
+        st.mirror_gossip_tick(100 + STATUS_MIN_SECS);
+        let pages = frames();
+        assert_eq!(pages.iter().map(|p| p.page).collect::<Vec<_>>(), [0, 1]);
+        assert!(pages.iter().all(|p| p.gen == 100 + STATUS_MIN_SECS));
     }
 }

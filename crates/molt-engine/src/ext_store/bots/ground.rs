@@ -9,9 +9,10 @@ use std::sync::Arc;
 use molt_core::consulate::bots::{self, BotSet, BotState, CustomerSet, CustomerState, InviteSet, Reply};
 use molt_core::consulate::bridge::{context_id, customer_id, Contact, Report, Step};
 use molt_core::consulate::{self, ConsulateOp, Effect, Limits, Mode};
-use molt_core::ext_store::bots::{BotRecord, ByMachine, ReplyText, Said};
+use molt_core::ext_store::bots::{list_root, BotRecord, ByMachine, ReplyText, Said};
 use molt_core::ext_store::{Closed, ClosedKind};
 use molt_core::{ChainChange, ProposalState, SupersededKind, Surface};
+use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
 use super::super::consulate::vouchers;
@@ -29,6 +30,8 @@ pub(crate) struct Ground {
     pub(super) mode: Mode,
     pub(super) bots: BTreeMap<String, (u64, BotSet)>,
     pub(super) customers: BTreeMap<String, (u64, CustomerSet)>,
+    /// Customer to the list root of the import that admitted them, where still provable.
+    pub(super) listed: BTreeMap<String, Hash>,
     /// Each invitation it knows.
     pub(super) invites: BTreeMap<String, Invite>,
     /// What closed an event: the proposal, and the reply if one did.
@@ -53,6 +56,7 @@ pub(crate) struct Ground {
 /// See the fields of [`Ground`].
 #[derive(Default)]
 struct Above {
+    listed: BTreeMap<String, Hash>,
     held: BTreeMap<u64, u64>,
     began: BTreeMap<String, u64>,
     past: BTreeMap<String, (u64, u64)>,
@@ -243,13 +247,14 @@ impl State {
         let at: BTreeMap<u64, usize> = group.iter().enumerate().map(|(n, (id, _))| (*id, n)).collect();
         let places = replies.iter().filter_map(|(id, r)| Some((r.version.clone(), *at.get(id)?))).collect();
         let replies: BTreeMap<_, _> = replies.into_iter().map(|(id, r)| (r.version.clone(), (id, r))).collect();
-        let Above { held, began, mut past } = self.bots_above(&customers);
+        let Above { listed, held, began, mut past } = self.bots_above(&customers);
         past.retain(|version, _| !replies.contains_key(version));
         let g = Arc::new(Ground {
             of,
             mode: self.consulate_mode(),
             bots: group.iter().filter_map(bot).collect(),
             customers,
+            listed,
             invites: closed.chain(invites).collect(),
             closings,
             order,
@@ -267,8 +272,24 @@ impl State {
 
     /// What the Consulate's blocks above the anchor say beside the group.
     fn bots_above(&self, customers: &BTreeMap<String, (u64, CustomerSet)>) -> Above {
-        let below = bots::customers(&self.consulate_seed().group);
-        let Above { mut held, mut began, mut past } = Above::default();
+        let seed = self.consulate_seed().group;
+        let below = bots::customers(&seed);
+        let mut imports = BTreeMap::new();
+        let Above { mut listed, mut held, mut began, mut past } = Above::default();
+        // A cut keeps only open imports. A surviving part and its customers share a proposal id.
+        for set in bots::imports(&seed) {
+            let root = hash_of(&list_root(&set.bot, &set.digest));
+            let parts: BTreeSet<_> = seed.iter()
+                .filter(|(_, p)| p["op"] == "import_part" && p["import"] == set.import)
+                .map(|(id, _)| *id)
+                .collect();
+            for (customer, (id, c)) in &below {
+                if c.bot == set.bot && parts.contains(id) {
+                    listed.insert(customer.clone(), root);
+                }
+            }
+            imports.insert(set.bot, root);
+        }
         for b in &self.chain.blocks {
             let ChainChange::Applied { surface: Surface::Consulate, payload, proposal_id: pid } = &b.change else { continue };
             held.insert(*pid, b.height);
@@ -283,12 +304,23 @@ impl State {
             };
             match consulate::check(payload) {
                 Ok(ConsulateOp::CustomerSet(c)) => begins(&c.customer, c.gen),
-                Ok(ConsulateOp::ImportAdmit(a)) => a.customers.iter().for_each(|c| begins(&c.customer, 1)),
+                Ok(ConsulateOp::ImportSet(i)) => {
+                    imports.insert(i.bot.clone(), hash_of(&list_root(&i.bot, &i.digest)));
+                }
+                Ok(ConsulateOp::ImportAdmit(a)) => {
+                    for c in a.customers {
+                        begins(&c.customer, 1);
+                        if let Some(root) = imports.get(&a.bot) {
+                            listed.insert(c.customer, *root);
+                        }
+                    }
+                }
                 Ok(ConsulateOp::Reply(r)) => drop(past.insert(r.version, (*pid, r.until))),
                 _ => {}
             }
         }
-        Above { held, began, past }
+        listed.retain(|id, _| customers.get(id).is_some_and(|(_, c)| c.invite.is_none()));
+        Above { listed, held, began, past }
     }
 
     pub(in crate::ext_store) fn bots_facts(&self, retention: u64, cards: BTreeMap<String, bool>, now: u64) -> Facts {

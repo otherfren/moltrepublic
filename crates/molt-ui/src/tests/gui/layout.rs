@@ -801,6 +801,7 @@ fn the_settings_tabs_stay_one_line_and_the_bar_wraps_when_it_must() {
         );
     }
     assert_eq!(rows_at(&ui).len(), 1, "1600px holds every tab in one row");
+    let gap = tabs[1].absolute_position().x - tabs[0].absolute_position().x - tabs[0].size().width;
 
     // …and narrow enough, the BAR breaks instead of the titles
     ui.window().set_size(slint::PhysicalSize::new(700, 900));
@@ -815,7 +816,17 @@ fn the_settings_tabs_stay_one_line_and_the_bar_wraps_when_it_must() {
             t.size().height
         );
     }
-    assert!(rows_at(&ui).len() > 1, "700px needs further rows");
+    let width = geometry(&ui, "AppWindow::set-tabs").2;
+    let (mut rows, mut used) = (1, 0.0);
+    for tab in &narrow {
+        if used + tab.size().width > width {
+            rows += 1;
+            used = 0.0;
+        }
+        used += tab.size().width + gap;
+    }
+    assert!(rows > 1, "700px needs further rows");
+    assert_eq!(rows_at(&ui).len(), rows, "use the fewest rows in tab order");
 }
 
 /// **Settings: the S3 credentials have their own tab.** "Backup" used

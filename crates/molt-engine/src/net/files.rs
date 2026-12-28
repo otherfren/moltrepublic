@@ -300,6 +300,8 @@ impl State {
             FileCap::Unlimited => None,
         };
         let now = crate::now_secs();
+        // An old dump, replay or publish job can predate a clock correction.
+        let known = self.series_stamp(id, now);
         // series v2: the trickle sender publishes the pieces at its pace
         // (`docs_archive/files/mirroring.md` §3.2) - the announcement goes out NOW,
         // before the first piece, and every want is answered (a requester
@@ -307,7 +309,6 @@ impl State {
         // queued once, on the first want of a series this node has no
         // stamp for; later gaps are asked for piece by piece (PieceWanted)
         if let Some(key) = crate::files_state::decode_share_key(&key_b64) {
-            let known = self.files.series.get(&id).copied();
             let started = known.unwrap_or(now);
             self.files.series.insert(id, started);
             self.files.announced.insert(id, now);
@@ -329,7 +330,7 @@ impl State {
             }
             return;
         }
-        if let Some(at) = self.files.series.get(&id).copied() {
+        if let Some(at) = known {
             // a standing series re-announces instead of re-publishing (one
             // stored copy serves everyone within relay retention) — UNLESS
             // this requester evidently just saw the stamp and still asks
@@ -480,6 +481,16 @@ impl State {
         );
     }
 
+    /// Reuse only stamps a peer on the corrected clock could accept.
+    fn series_stamp(&mut self, id: MessageId, now: u64) -> Option<u64> {
+        let at = *self.files.series.get(&id)?;
+        if at > now.saturating_add(WIRE_STAMP_SKEW_SECS) {
+            self.files.series.remove(&id);
+            return None;
+        }
+        Some(at)
+    }
+
     /// Whose `FileServed` stamp counts: the sharer's, or a whole holder's -
     /// a mirror re-seeds for an offline sharer, and a forged stamp costs
     /// waiting only (every piece verifies by root).
@@ -508,7 +519,7 @@ impl State {
         let now = crate::now_secs();
         let me = self.member();
         let fresh = self.files.announced.get(&id).is_some_and(|t| now.saturating_sub(*t) < 86_400);
-        let at = match (fresh, self.files.series.get(&id).copied()) {
+        let at = match (fresh, self.series_stamp(id, now)) {
             (true, Some(at)) => at,
             _ => {
                 let Some(layout) = molt_net::file_plane::Manifest::layout_for(ident.pieces) else {
@@ -640,6 +651,14 @@ impl State {
             let mut queued = false;
             store
                 .update(|s| {
+                    // A queued whole job would suppress a fresh start. Keep its progress for range requests.
+                    let latest = crate::now_secs().saturating_add(WIRE_STAMP_SKEW_SECS);
+                    if job.started_at <= latest && s.file_jobs.publish.iter().any(|j| j.series == series && j.started_at > latest) {
+                        let layout = molt_net::file_plane::Manifest::layout_for(job.count);
+                        if layout.is_some_and(|l| job.ranges == molt_net::trickle::whole_series_ranges(l)) {
+                            s.file_jobs.publish.retain(|j| j.series != series);
+                        }
+                    }
                     queued = molt_net::trickle::enqueue_publish(s, job);
                     queued
                 })

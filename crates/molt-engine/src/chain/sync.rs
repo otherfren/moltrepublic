@@ -905,6 +905,7 @@ impl State {
                     && !self.restore_superseded(&seat.0)
                     && (coordinated || (line && sealed_since_open))
                     && count < ANCHOR_REPUSH_MAX
+                    && self.recovery.reopened.map_or(true, |t| t.elapsed().as_secs() >= ANCHOR_REPUSH_SECS)
                     && now.saturating_sub(last.max(opened)) >= ANCHOR_REPUSH_SECS
             })
             .map(|(seat, _)| seat)

@@ -121,7 +121,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_task(h.can_task);
         g.set_problem(h.problem);
         let graph = st.graph_in(&f, &l);
-        sync_rows(&g.get_cards(), graph.cards.clone(), |m| g.set_cards(m));
+        sync_model(&g.get_cards(), graph.cards.clone(), card_eq, |m| g.set_cards(m));
         let selected = g.get_focused_task();
         // The list can omit filtered tasks. The graph needs their positions.
         let mut order = Vec::new();
@@ -204,6 +204,11 @@ pub(crate) fn render(ui: &AppWindow) {
         WANTED.with_borrow_mut(|w| *w = Some(want));
         g.invoke_preview_wanted();
     }
+}
+
+/// ModelRc compares pointers. Identical seat marks need no redraw.
+pub(crate) fn card_eq(a: &crate::BoardCard, b: &crate::BoardCard) -> bool {
+    models_eq(&a.marks, &b.marks) && crate::BoardCard { marks: a.marks.clone(), ..b.clone() } == *a
 }
 
 /// Joins compare their lines by content.

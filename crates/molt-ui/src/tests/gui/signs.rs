@@ -43,6 +43,24 @@ fn a_sign_that_stands_alone_is_an_image() {
     let blank: Vec<_> = signs.iter().filter(|g| !ICONS.contains(&format!("glyph == \"{g}\""))).collect();
     assert!(blank.is_empty(), "no image: {blank:?}");
     assert!(signs.len() > 40, "{}", signs.len());
+    software();
+    // Draw the icon beside its code point's asset, independent of the mapping in Slint.
+    let mut source = String::from(r#"import { EmojiIcon } from "icons.slint";
+        export component Lab inherits Window { background: white;"#);
+    for (i, glyph) in signs.iter().enumerate() {
+        let code = u32::from(glyph.chars().next().expect("a sign"));
+        let y = i * 24;
+        source.push_str(&format!(r#"
+            EmojiIcon {{ x: 0px; y: {y}px; size: 24px; height: 24px; glyph: "{glyph}"; }}
+            Image {{ x: 24px; y: {y}px; width: 24px; height: 24px; source: @image-url("assets/twemoji/{code:x}.svg"); }}"#));
+    }
+    source.push('}');
+    let (inst, _shown) = lab(&source, 48, u32::try_from(signs.len()).expect("sign count") * 24);
+    let shot = inst.window().take_snapshot().expect("snapshot");
+    for (glyph, pair) in signs.iter().zip(shot.as_slice().chunks_exact(48 * 24)) {
+        assert!(pair.iter().any(|p| [p.r, p.g, p.b] != [255; 3]), "blank {glyph}");
+        assert!(pair.chunks_exact(48).all(|row| row[..24] == row[24..]), "wrong image for {glyph}");
+    }
 }
 
 #[test]
@@ -50,11 +68,15 @@ fn the_software_renderer_draws_the_signs_of_buttons_and_reactions() {
     std::thread::spawn(drawn).join().expect("every sign is drawn");
 }
 
-fn drawn() {
+pub(super) fn software() {
     slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
         i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("software".into()), ..Default::default() },
     )))
     .expect("platform");
+}
+
+fn drawn() {
+    software();
     let (inst, _shown) = lab(
         r#"import { AppButton } from "components.slint";
         import { ReactionPill, EmojiGrid } from "parts.slint";
