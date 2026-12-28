@@ -581,7 +581,7 @@ impl State {
                 self.chain_will_change();
                 self.chain.blocks = candidate.clone();
                 self.chain.fresh_memo.take();
-                self.chain.head = Some(head);
+                self.set_verified_head(head);
                 self.chain.pending_blocks.retain(|h, _| *h > new_height);
                 self.drop_unsigned_pending();
                 // another branch's fold order: its stamps are not this one's

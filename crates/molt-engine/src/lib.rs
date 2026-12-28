@@ -1686,6 +1686,8 @@ pub(crate) struct ChainProjection {
     /// ran on without it (`diverged` reports the other failure:
     /// contradiction, not distance).
     pub(crate) peer_heights: BTreeMap<MemberId, u64>,
+    /// Runtime evidence for ordinary votes at this verified head.
+    pub(crate) height_claims: chain::HeightClaims,
     /// A5: the sender log seq of the newest frame counted in `peer_heights`.
     pub(crate) peer_claim_seq: BTreeMap<MemberId, u64>,
     /// A5: the highest height at which each seat's signature VERIFIED here,

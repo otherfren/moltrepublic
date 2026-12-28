@@ -11998,11 +11998,8 @@ pub enum MoltError {
         /// Documents in the base.
         total: u64,
     },
-    /// A vote at a height the republic has already left (A6): the peers are
-    /// ahead, so the signature would be dropped as stale by everyone else -
-    /// which is exactly how a partitioned seat spent round 3 approving into
-    /// the void.
-    #[error("behind {peer} by {peers_ahead} block(s) - this vote would not count")]
+    /// This seat is checking a higher head before voting.
+    #[error("waiting for blocks from {peer}")]
     ChainLagging {
         /// How far ahead the peers are.
         peers_ahead: u64,

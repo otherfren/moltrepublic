@@ -1179,7 +1179,10 @@ impl State {
                 if self.vote_waits_for_disk(id.0) {
                     warnings.push(crate::chain::DISK_WAIT.to_string());
                 } else if self.approves(id.0) && !self.own_signature_stands(id.0) {
-                    // A relay decision held unsigned has no Approved in the log.
+                    if let Err(wait) = self.refuse_a_lagging_vote(id.0) {
+                        warnings.push(wait.to_string());
+                    }
+                    // An unsigned decision has no Approved in the log.
                     self.snapshot_to_disk();
                 }
             }
@@ -1275,12 +1278,14 @@ impl State {
         p.approvals > 0
     }
 
-    /// A6: a vote cast while the peers are ahead is signed at a height the
-    /// republic has left, so every other node drops it. Refuse it here
-    /// rather than answer like a success - round 3's partitioned seat cast
-    /// eleven approvals into that void.
-    fn refuse_a_lagging_vote(&self) -> Result<(), MoltError> {
-        let Some((peer, peer_head)) = self.furthest_peer_ahead() else {
+    /// Refuse before recording a note or changing the operator's stance.
+    fn refuse_a_lagging_vote(&self, id: u64) -> Result<(), MoltError> {
+        let lag = if matches!(self.chain.proposal_changes.get(&id), Some(molt_core::ChainChange::Membership { .. })) {
+            self.furthest_peer_ahead()
+        } else {
+            self.head_lag().blocker()
+        };
+        let Some((peer, peer_head)) = lag else {
             return Ok(());
         };
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
@@ -1294,7 +1299,7 @@ impl State {
         proposal: ProposalId,
         note: Option<String>,
     ) -> Result<Reply, MoltError> {
-        self.refuse_a_lagging_vote()?;
+        self.refuse_a_lagging_vote(proposal.0)?;
         // Strict Order Mode's exit (item 3): a withdrawn card the status
         // names may already be decided; this approve completes it. Every
         // other approve of a withdrawn card stays refused below.
@@ -1616,7 +1621,7 @@ impl State {
         proposal: ProposalId,
         note: Option<String>,
     ) -> Result<Reply, MoltError> {
-        self.refuse_a_lagging_vote()?;
+        self.refuse_a_lagging_vote(proposal.0)?;
         let me = self.member();
         {
             let p = self

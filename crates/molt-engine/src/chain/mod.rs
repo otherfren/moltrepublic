@@ -44,6 +44,8 @@ pub(crate) mod finality;
 mod disk_wait;
 pub(crate) use disk_wait::{DiskWait, DISK_WAIT};
 mod governance;
+mod height_claim;
+pub(crate) use height_claim::{HeadLag, HeightClaims};
 mod hold;
 pub(crate) use final_claims::FinalClaim;
 pub(crate) use hold::FinalRefused;
@@ -124,6 +126,8 @@ mod hold_tests;
 mod final_claims_tests;
 #[cfg(test)]
 mod sync_tests;
+#[cfg(test)]
+mod height_claim_tests;
 #[cfg(test)]
 mod stance_order_tests;
 #[cfg(test)]

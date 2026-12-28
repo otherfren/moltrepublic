@@ -192,8 +192,10 @@ impl State {
             } else {
                 // L3: headless too, the buffer is size-capped (no head to
                 // window against) — shed the highest, the re-serve re-earns
+                self.chain.pending_from.insert(block.height, from.to_string());
                 self.chain.pending_blocks.insert(block.height, block);
                 shed_highest(&mut self.chain.pending_blocks);
+                self.chain.pending_from.retain(|h, _| self.chain.pending_blocks.contains_key(h));
                 // WP4b: with a served blob stashed, the buffered block may
                 // be the missing anchor/suffix piece
                 self.try_adopt_from_blob();
@@ -255,6 +257,10 @@ impl State {
                         && block.height <= blob.upto.saturating_add(CATCHUP_BUFFER_WINDOW)
                 });
             if block.height > head.height.saturating_add(CATCHUP_BUFFER_WINDOW) && !anchor_ok {
+                let far = &mut self.chain.height_claims.beyond_buffer;
+                if far.as_ref().map_or(true, |(_, h)| block.height > *h) {
+                    *far = Some((from.to_owned(), block.height));
+                }
                 let hash = self.note_refused(from, &block, "far_future");
                 tracing::warn!(height = block.height, head = head.height, %hash, %from, rule = "far_future", "refusing to buffer a block far past the head");
                 return;
@@ -350,21 +356,22 @@ impl State {
         self.record_chain_request(head, known, false, None);
     }
 
-    fn open_catchup(&mut self, from: u64, now: u64) {
+    pub(super) fn open_catchup(&mut self, from: u64, now: u64) {
         self.chain.catchup_from = Some(from);
         self.chain.catchup_since = now;
         self.chain.catchup_mark = self.chain.head_reports;
         self.chain.catchup_unheld = 0;
     }
 
-    /// Gap 28: the open catch-up height above the head that no peer holds -
-    /// every heard peer reported its own head below it since the ask. A
-    /// `beyond_head` request is never answered, so these reports are the
-    /// only evidence the asker gets.
+    /// A matching majority retires a lone claim. An ordinary open still
+    /// needs a lower report from every heard peer.
     fn catchup_nobody_holds(&self, head: u64) -> Option<u64> {
         let f = self.chain.catchup_from.filter(|f| *f > head && !self.chain.pending_blocks.contains_key(f))?;
-        let claimed = self.furthest_peer_ahead().is_some_and(|(_, h)| h >= f);
-        (!claimed && self.heard_below_since_ask(f)).then_some(f)
+        match self.head_lag() {
+            HeadLag::Discounted(_) => Some(f),
+            HeadLag::Behind(_, h) | HeadLag::Checking(_, h) if h >= f => None,
+            _ => self.heard_below_since_ask(f).then_some(f),
+        }
     }
 
     /// Every seat heard (the silent left out, at least one) reported a head
@@ -598,15 +605,7 @@ impl State {
             self.chain.catchup_from = None;
             self.chain.catchup_unheld = f;
         }
-        // a head claim alone fetches nothing; the block it names may never be re-sent here
-        if self.chain.catchup_from.is_none()
-            && self.chain.pending_blocks.is_empty()
-            && !self.seat_stopped()
-            && !self.branch_abandoned()
-            && self.furthest_peer_ahead().is_some()
-        {
-            self.request_catchup(head.saturating_add(1));
-        }
+        self.poll_height_claim(head, now);
         // a peer gone silent cannot heal; it is not this node's trouble
         if self.heal_open() {
             if self.chain.heal_since == 0 {
@@ -1587,7 +1586,7 @@ impl State {
             // the walk too: a kept stale walk still holds the displaced id
             if let Ok(walk) = self.walk_own(&self.chain.blocks) {
                 self.chain_will_change();
-                self.chain.head = Some(walk.head.clone());
+                self.set_verified_head(walk.head.clone());
                 self.chain.walk = Some(walk);
                 self.chain.head_moved_at = self.presence_now();
                 self.cap_reports_from(block.height, &old);
@@ -1745,6 +1744,7 @@ impl State {
             self.chain.head_reports += 1;
             self.chain.peer_head_n.insert(from.to_string(), self.chain.head_reports);
         }
+        self.start_height_claim(from, height);
         let e = self.chain.peer_heights.entry(from.to_string()).or_insert(0);
         *e = match claim {
             PeerClaim::Head => height,
@@ -1754,6 +1754,7 @@ impl State {
 
     /// A5: a new incarnation of `member` restarts its seq space and its head.
     pub(crate) fn forget_peer_claim(&mut self, member: &str) {
+        self.forget_height_claim(member);
         self.chain.peer_heights.remove(member);
         self.chain.peer_head_at.remove(member);
         self.chain.peer_head_n.remove(member);

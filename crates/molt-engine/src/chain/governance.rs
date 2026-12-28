@@ -685,6 +685,20 @@ impl State {
                 return;
             }
         }
+        // Preserve the decision as on a disk wait. Restore and lock have their own signing gates.
+        if !matches!(change, ChainChange::Membership { .. }) && self.lock_mode(height) == LockMode::Free
+            && self.head_lag().blocker().is_some()
+        {
+            if CutKind::of(&change).is_some() {
+                self.chain.height_claims.retry_cut = Some(id);
+            } else {
+                self.chain.height_claims.retry_votes = true;
+                if self.record_own_approval(id, &change) {
+                    self.chain.disk_wait.snapshot = true;
+                }
+            }
+            return;
+        }
         if self.chain.unsaved || self.wallet_waits_for_disk(id) {
             if CutKind::of(&change).is_some() {
                 self.chain.disk_wait.cuts.insert(id);
@@ -1064,7 +1078,12 @@ impl State {
         }
         // a seat behind may hold valid signatures of a race lost at a height
         // the others already passed: it seals only once level
-        if self.chain_behind() {
+        let behind = if matches!(change, ChainChange::Membership { .. }) {
+            self.chain_asking() || self.furthest_peer_ahead().is_some()
+        } else {
+            self.chain_behind()
+        };
+        if behind {
             // a seat that can seal gets this seat's signatures, once
             if self.seal_pace_secs() > 0 {
                 self.prune_ready_at(target);
@@ -1440,6 +1459,20 @@ impl State {
     /// lands once the round has passed and is dropped once its proposal is
     /// no longer open (a peer sealed it, or it was withdrawn).
     pub(crate) fn drain_held_seals(&mut self) {
+        if (self.chain.height_claims.retry_votes || self.chain.height_claims.retry_cut.is_some())
+            && self.head_lag().blocker().is_none() && !self.seat_stopped() && !self.branch_abandoned()
+        {
+            if std::mem::take(&mut self.chain.height_claims.retry_votes) {
+                self.resign_standing_approvals();
+            }
+            if let Some(id) = self.chain.height_claims.retry_cut.take() {
+                if let Some(change) = self.proposal_change(id) {
+                    if let Some((upto, hash, kind)) = CutKind::of(&change) {
+                        self.receive_checkpoint_proposal(id, upto, hash, kind.wiki);
+                    }
+                }
+            }
+        }
         self.resign_lifted_restores();
         // a seat that turned level without a head move counts what it held
         if !self.chain.future_approvals.is_empty() {
@@ -1640,7 +1673,7 @@ impl State {
         match self.extend_own(&block) {
             Ok(head) => {
                 self.chain_will_change();
-                self.chain.head = Some(head);
+                self.set_verified_head(head);
                 self.chain.head_moved_at = self.presence_now();
                 // an append only ADDS to the projection — no whole-chain refold
                 self.project_one(&block);
@@ -2116,14 +2149,14 @@ impl State {
         ParkDecision::Insert
     }
 
-    /// This seat is the one behind: a peer showed a higher head, or a
-    /// catch-up above its head is open and its answers (with the peers'
-    /// heads) may still be on the way. Every level peer answers within
-    /// [`super::sync::HEAD_ANSWER_SECS`]: the ask holds this seat until
-    /// every heard seat showed a head at or below its own since, at most
-    /// twice that.
+    /// An ordinary open still waits for reports. A claim's own fetch
+    /// cannot add a second grace period after a matching majority.
     pub(crate) fn chain_behind(&self) -> bool {
-        self.chain_asking() || self.chain_lag().peers_ahead > 0
+        match self.head_lag() {
+            HeadLag::Behind(..) | HeadLag::Checking(..) => true,
+            HeadLag::Discounted(_) => false,
+            HeadLag::Level => self.chain_asking(),
+        }
     }
 
     /// The ask alone.
@@ -2519,8 +2552,8 @@ impl State {
 
     fn waiting_entry(&self, via: &str, height: u64, sig: &str) -> ParkedApproval {
         let ahead = self.chain.head.as_ref().is_some_and(|h| height > h.height + 2);
-        let reported_head = if ahead && self.chain_behind() {
-            self.chain.peer_heights.values().copied().max()
+        let reported_head = if ahead {
+            self.head_lag().blocker().map(|(_, height)| height)
         } else {
             None
         };
@@ -2606,7 +2639,7 @@ impl State {
             return;
         }
         // D4: catching up, this seat is the one behind - not the voter
-        if self.chain.catchup_from.is_some() || self.chain_lag().peers_ahead > 0 {
+        if self.chain.catchup_from.is_some() || self.head_lag().blocker().is_some() {
             return;
         }
         let now = self.presence_now();

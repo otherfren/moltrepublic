@@ -652,3 +652,11 @@ fn branch_and_block_format_texts_render_german_and_compact() {
         }
     }
 }
+
+#[test]
+fn a_height_claim_names_the_waited_for_seat() {
+    let e = molt_core::MoltError::ChainLagging { peers_ahead: 1_000_000_000_000, peer: "c".into() };
+    assert_eq!(super::localize_error(1, &e), "Warte auf Blöcke von c");
+    assert_eq!(super::localize_error(0, &e), "waiting for blocks from c");
+    assert_eq!(super::localize_error(0, &e), e.to_string());
+}

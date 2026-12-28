@@ -1636,7 +1636,7 @@ fn a_delayed_old_frame_does_not_re_pin_a_lowered_claim() {
     wire(&mut walter, "petra", 12, WorkspaceEvent::Committed(old));
     wire(&mut walter, "petra", 13, head_report(3));
     assert_eq!(walter.chain_lag().peers_ahead, 0, "{:?}", walter.chain.peer_heights);
-    assert!(a6_vote(&mut walter, 7).is_ok());
+    a6_vote(&mut walter, 7).expect_err("the signed block still proves a gap");
     assert_eq!(walter.chain.peer_heights.get("petra"), Some(&1));
 }
 
@@ -1655,7 +1655,7 @@ fn a_seat_really_behind_is_refused_until_it_caught_up() {
     let petra = chain_peer("petra", &b, b.blocks.clone());
     wire(&mut walter, "petra", 10, WorkspaceEvent::chain_request(4, petra.known_heads()));
     let err = a6_vote(&mut walter, 7).expect_err("behind: refused");
-    assert_eq!(err.to_string(), "behind petra by 2 block(s) - this vote would not count");
+    assert_eq!(err.to_string(), "waiting for blocks from petra");
     let sync = walter.chain_sync();
     assert_eq!((sync.ahead_peer.as_str(), sync.ahead_height), ("petra", 3));
     for (seq, block) in (11..).zip(&b.blocks[2..]) {

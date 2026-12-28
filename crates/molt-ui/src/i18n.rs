@@ -404,9 +404,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
             id.0
         ),
         E::AlreadyDeclined(id) => format!("Vorschlag #{} trägt die Ablehnung dieses Mitglieds bereits", id.0),
-        E::ChainLagging { peers_ahead, peer } => {
-            format!("{peer} ist {peers_ahead} Block/Blöcke voraus - diese Stimme zählt nicht")
-        }
+        E::ChainLagging { peer, .. } => format!("Warte auf Blöcke von {peer}"),
         E::Branch(t) => format!("Zweig: {}", crate::branches::reason_de(t)),
         E::Settings(t) if t == "consulate.port: taken by mcp.port" => {
             "Einstellungen: consulate.port: von mcp.port belegt".to_string()

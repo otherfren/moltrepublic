@@ -1363,6 +1363,7 @@ impl State {
         self.chain.request_seq.clear();
         self.chain.heal_since = 0;
         self.chain.peer_heights.clear();
+        self.chain.height_claims = Default::default();
         self.chain.peer_head_at.clear();
         self.chain.peer_head_n.clear();
         self.chain.head_reports = 0;

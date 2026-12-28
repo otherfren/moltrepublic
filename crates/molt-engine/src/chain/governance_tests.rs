@@ -4069,3 +4069,26 @@ fn a_ready_card_waits_for_the_lost_final_block() {
     assert_eq!(walter.chain.blocks.len(), 2, "sealed");
     assert_eq!(walter.proposals[&id].state, ProposalState::Applied);
 }
+
+#[test]
+fn height_claim_clearance_cannot_clear_a_silent_first_sealer() {
+    let b = Builder::new(&ALL3, 2);
+    let mut st = petra_holds_a_sealable_card(&b);
+    st.note_seat_build(&"dora".into(), "0.2.3");
+    st.note_peer_height("walter", 1);
+    st.chain_heal_tick();
+    let ask = *turn_asks(&st).last().expect("ask for the head");
+    let known = st.known_heads();
+    wire(&mut st, "dora", 3, turn_answer(known, "petra", ask, 1, false));
+    at3(&mut st, 20);
+    assert!(!st.chain_behind());
+    at3(&mut st, 30);
+    st.chain_heal_tick();
+    let refresh = *turn_asks(&st).last().expect("refresh");
+    let known = st.known_heads();
+    wire(&mut st, "dora", 4, turn_answer(known, "petra", refresh, 1, false));
+    at3(&mut st, 61);
+    assert!(!st.chain_behind());
+    assert_eq!(st.chain.blocks.len(), 1);
+    assert_eq!(st.seal_waits_on(), ["dora"], "no answer to the fallback ask");
+}

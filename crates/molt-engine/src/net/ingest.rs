@@ -803,10 +803,12 @@ impl State {
             WorkspaceEvent::ChainRequest { from_height: u64::MAX, ref known, .. } if known.is_empty() => {}
             WorkspaceEvent::ChainRequest { from_height, known, turn, held_final, final_by_link } if self.is_chain_governed() => {
                 // D1: before the fresh gate - an answer carries the current state
+                let mut head_answer = None;
                 let turn_asked = match turn {
                     Some(molt_core::TurnFrame::Ask { height }) => self.answer_turn_ask(&from, envelope.seq, height),
                     Some(molt_core::TurnFrame::Answer { asker, seq, height, sealing }) => {
                         if asker == self.member() {
+                            head_answer = Some((seq, height));
                             self.note_turn_answer(&from, envelope.seq, seq, height, sealing, &known);
                         }
                         false
@@ -825,6 +827,7 @@ impl State {
                 // A5: the requester's own samples say where it stands
                 if let Some(top) = known.iter().max_by_key(|h| h.height).filter(|_| speaks) {
                     self.note_peer_claim(&from, top.height, Some(envelope.seq), crate::chain::PeerClaim::Head);
+                    self.note_height_answer(&from, envelope.seq, top, head_answer);
                     self.note_seat_head(&from, top, envelope.ts);
                     // its head is a block we hold: the requester is on our branch
                     if self.holds_block(top.height, &top.hash) {

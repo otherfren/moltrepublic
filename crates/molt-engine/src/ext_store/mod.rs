@@ -117,10 +117,6 @@ pub(crate) trait Rules: Sized + 'static {
     fn begins(_: &State, _: &mut Open<Self>) {}
     /// After the roots were judged; the flag says whether all were.
     fn swept(_: &State, _: &mut Open<Self>, _: u64, _: bool) {}
-    /// Nothing is asked for while blocks may be missing here.
-    fn chain_waits(st: &State, _: &Open<Self>) -> bool {
-        st.chain_behind()
-    }
     /// Whether what `group` brought may wait for its record.
     fn takes_from(_: &State, _group: &str) -> bool {
         true
@@ -1124,7 +1120,7 @@ impl State {
 
     fn ext_next_want<B: Rules>(&self, o: &mut Open<B>) -> bool {
         // keys and epochs come with the chain, and no answer could be kept
-        if B::chain_waits(self, o) || o.write_failed {
+        if self.chain_behind() || o.write_failed {
             return false;
         }
         let (shelf, clock) = (&o.shelf, self.ext_clock());

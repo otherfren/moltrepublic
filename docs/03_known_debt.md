@@ -10,8 +10,7 @@ an item leaves in the change that closes it.
    forgets some of the missing messages; failed resends of a released seq
    are not counted.
 2. Small and visible: nothing open.
-3. Useful, more work: one member's height claim can freeze every seat's
-   votes; a relay a member rejoined over cannot be voted out.
+3. A relay a member rejoined over cannot be voted out.
 4. The rest, in no order.
 
 ## A relay a member rejoined over cannot be voted out (2026-12-23)
@@ -289,33 +288,6 @@ snapshot (`persist_close_crypto_blocking`); the loopback `NetRuntime`
 close (`crypto_for_close`, `net/mod.rs`) does not, so a clean loopback
 reopen skips up to one block of 256 generations. Test transport only.
 Fix direction: take `close_snapshot` there as well.
-
-## One member's height claim can freeze every seat's votes (2026-11-30)
-
-Found in the lane H review (v0.1.6). A roster member that claims a
-height nobody holds keeps every other seat "behind" for good. Closed for
-`Committed` in v0.2.0 (`25d36370`): `receive_block_at` notes a claim only
-from a block this seat holds or one with m valid signatures. Open:
-
-- A `ChainRequest` sample above the receiver's head is noted as the
-  sender's head (`net/ingest.rs`, the `ChainRequest` arm) with a hash
-  nobody can check.
-- `peers_ahead` (`chain_lag`) then stays > 0: `refuse_a_lagging_vote`
-  refuses every approve and decline (since v0.1.5), the open catch-up
-  never retires (`catchup_nobody_holds`: `claimed`), and since lane H
-  `try_commit` holds every seal (`chain_behind`).
-
-A `Head` claim from the same member replaces the height, so honest
-software heals it with its next beacon; a hostile member simply sends
-none. Not fixed in lane H: the fix touches the honest "you are behind"
-signal on every path above and needs its own tests (about 150 lines).
-Fix direction: a claim above head+1 for which N catch-up rounds
-(a constant) delivered no verifiable block counts as unheld for
-`peers_ahead` and `chain_behind`, and is restored the moment a verified
-block above the head arrives from anyone. A seat really behind must
-still be told so and still refuse to vote until it caught up. Tests: a
-junk claim of 10^12 freezes nothing after the rounds; an honest peer
-ahead still holds votes until this seat is level.
 
 ## Delivery hardening residuals (2026-12-12)
 
