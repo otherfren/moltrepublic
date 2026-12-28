@@ -6,9 +6,8 @@ an item leaves in the change that closes it.
 
 **Order (2026-12-27): useful and small first.**
 
-1. Messages at risk: the first frame of an unheard sender; a reopen
-   forgets some of the missing messages; failed resends of a released seq
-   are not counted.
+1. Messages at risk: the first frame after a mid-stream join, references
+   whose targets never arrive and the limits of older delivery records.
 2. Small and visible: nothing open.
 3. Useful, more work: one member's height claim can freeze every seat's
    votes; a relay a member rejoined over cannot be voted out.
@@ -376,42 +375,22 @@ From `docs_archive/wiki/wiki_search.md`, executed.
   molt-ui, and no GUI test loads a real model. Fix direction: a
   test-only pin behind a feature molt-ui's tests can enable.
 
-## A reopen forgets some of the missing messages (2026-12-27)
+## The first frame of an unheard sender after a mid-stream join (2026-12-28)
 
-A seat holds messages above a gap in memory only. After a close and a
-reopen the held frames are not read again (their generation is spent).
-Since v0.2.3 a gap below an accepted frame survives, since the window's
-links name it. A gap that only held frames showed does not: `inbound_held`
-and `behind` are empty and health reads `ok` until the sender is heard
-again; only `chain_lag.silent` names it, once it is silent. Fix direction:
-keep the highest seq known per sender with the accept window, additive,
-and show the sender as behind until it is reached or given up.
-- The 60 s order bound of a missing seq (`GAP_FALLBACK_SECS`) starts over at
-  a restart: neither its start nor a release already given is stored.
-- After a restart the stand-in predecessor of an envelope with `prev_seq` 0
-  (its seq - 1) counts as missing, and holds chat behind it up to 60 s; the
-  stored link does not tell it from a named one.
+A founding device can start at genesis. A replacement or a device without
+proof of its founding key still takes the first frame as its baseline.
+A newest-first replay can hide an older owed frame below the 1,024-bit
+window. The join carries no per-sender position. Asking from genesis for
+every replacement would fetch history from before it joined. Keep the
+mid-stream rule until the join can establish what each sender owes.
 
-## Failed resends of a released seq are not counted (2026-12-27)
+## A released seq can stay owed indefinitely (2026-12-28)
 
-A listed seq is given up after three resends that did not land
-(`LISTED_TRIES`). The count runs over `hold.missing` only. After 60 s
-(`GAP_FALLBACK_SECS`) the seq moves to `hold.released`, where resends are
-answered and asked for again but not counted, so the seq stays owed and
-the frontier stays below it. A restart starts the count over. Fix
-direction: count for `released` too, and note `resent` there
-(`cmd_net_gap_answered`).
-
-## The first frame of an unheard sender sets its window (2026-12-27)
-
-A seat holding no accepted history with a sender takes that sender's first
-arriving frame as the baseline (`cmd_net_delivered`), since a rejoiner
-enters mid-stream. Relays replay newest first, so frames more than
-`ACCEPT_WINDOW_BITS` (1024) seqs below that first one read as already
-accepted and are not applied. It takes a seat that went away before it
-heard the member once, and more than 1024 of that member's log seqs since.
-Fix direction: set the baseline from what the seat is owed, not from
-arrival order.
+Failed resends now count through a restart, including after release.
+Keep the §15 exception to the three-try cutoff. A slow relay can deliver
+the frame after three replies. Dropping it then would let the frontier
+pass a message the sender still holds. The sender can answer `gone` and
+the operator can still give up explicitly.
 
 ## A replay starts the 7 days of a waiting decline again (2026-12-27)
 
@@ -421,38 +400,25 @@ does not: after a hard kill it counts from the replay, so a full park can
 drop a decline it had accepted. Fix direction: keep the local time of
 receipt in the log entry, additive, and judge by it in the replay.
 
-## A parked deletion or file removal can disappear (2026-12-28)
+## A chat reference can wait for an absent target (2026-12-28)
 
-After the order timeout a deletion or file removal can be accepted and
-acked before its message. A restart loses the memory-only park. The
-message can appear intact or the share still available.
+A reaction, deletion, file removal or receipt batch stays unacknowledged
+until a resend finds all its targets. A permanently absent target (for
+example after pruning) can hold the frontier. Keep the bounded cache
+and retry. A timeout alone cannot prove that the target will never arrive.
+If the sender loses the frame first, a restart can still lose the operation.
 
-## A legacy reaction toggle can reverse on replay (2026-12-28)
+Older logs lack the peer sequence of a legacy toggle. An already
+acknowledged operation lost from an older cache cannot be requested by id.
+Even with sequences, a legacy toggle that overtakes another toggle does
+not state the sender's final choice. Keep the existing wire operations.
 
-A reaction without `op` toggles membership. Its local log entry lacks the
-original sender sequence. A kill after log sync but before window save,
-or a resync, can replay the toggle and undo the first application.
+## An old unmatched re-key inside the log (2026-12-28)
 
-## A reaction or receipt can disappear or arrive out of order (2026-12-28)
-
-Accepted reactions and receipts for unknown messages wait in memory.
-A restart loses them. After the order timeout a late older operation can
-also undo a newer reaction, including when both waited for their target.
-
-## One sender can evict another sender's parked operation (2026-12-28)
-
-All senders share the 256 FIFO slots in `ParkedRefs`. A new target can
-evict another sender's acknowledged deletion, leaving its message intact.
-
-## An own re-key can be logged without its epoch (2026-12-27)
-
-Two ways: a kill between the commit's frame and `transport.state`, written
-in that order in one writer step; or a window reset the full writer queue
-refused twice, which holds the ratchet back while the commit is logged.
-After the next start the outbox sends the commit, the others move on, and
-this seat stays an epoch behind: no peer sends it its own commit back. It
-needs a restore. Fix direction: at open, an own `MlsCommit` past the stored
-epoch is not sent and its re-key is made anew.
+A crash between the commit and the epoch leaves a final frame that open
+can safely undo. A previous build could also continue writing after an
+unpaired commit. Do not truncate later events or rewrite snapshots to
+remove such a commit. A seat already stranded this way needs a restore.
 
 ## A re-key the disk never takes holds up other restores (2026-12-28)
 
@@ -476,13 +442,6 @@ once a second, and the group's health follows its relays by up to one receive
 slice (5 s). Every relay gone and back within that shows no gap. Fix
 direction: the transport counts its interruptions, and a changed count starts
 the minute anew.
-
-## A full log drops the old device's held messages at a re-key (2026-12-28)
-
-A re-key drains the old device's hold before resetting its window.
-When the log is full, delivery refuses even a buffered zero-predecessor
-chat above the window. Reset discards the buffer and the old device
-can no longer supply the missing message.
 
 ## A signature waiting for its height is lost over a restart (2026-12-27)
 

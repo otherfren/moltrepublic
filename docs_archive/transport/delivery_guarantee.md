@@ -1,5 +1,8 @@
 # Concept: Delivery guarantee for mesh messages (at-least-once, end to end)
 
+**After v0.2.5.** §33 updates first contact, re-key recovery, gap
+tracking and chat references. The wire and sheet rules are unchanged.
+
 **v0.2.5 amendment.** §32 supersedes the visibility and hold rules below
 for frames that can be applied early. The sheet and log rules in §§30–31
 still apply.
@@ -2606,3 +2609,40 @@ The landing guard excludes in-flight changes. The writer syncs the log
 before saving a window that names a range. A crash before that save or
 an older reader ignoring the local fields can cause replay. Chat ids
 deduplicate it. See [the chat bus](../chat/chat_bus.md) for read order.
+
+## 33. Restart and redelivery after v0.2.5
+
+1. An own re-key takes the merged ratchet, reset windows and owed Welcomes
+   in the blocking commit write even if an asynchronous reset could not
+   queue. A crash between log sync and state replacement leaves one final
+   frame. Before starting the outbox, open verifies the local author and
+   the commit's input epoch against the saved group. If that epoch has
+   not advanced, storage checks the final frame again and truncates it.
+   The sealed restore can retry without a stored Welcome.
+2. A full log stops admission and ordinary drains. At a re-key the bounded
+   hold of the old device drains into the writer before reset. That device
+   cannot resend later.
+3. The local window keeps the highest outstanding held or listed position
+   and bounded gap records. Reopen asks for a listing again. The original
+   wait, an order release and failed attempts survive. An empty gap list
+   distinguishes a synthetic link for a zero predecessor from a real wait.
+   Older windows still infer waits from links. No held payload is stored.
+4. A device with its original founding key starts an unheard sender at
+   the shared genesis position. A replacement enters mid-stream. Explicit
+   operator skips and the reset rules of §11 still apply.
+5. The chat cache can apply a reference on arrival of the target. An
+   unknown target leaves the envelope unaccepted, including a mixed
+   receipt batch. A resend can complete it after eviction or a kill.
+   Peer reactions use the local copy's `prev_seq` for the sender sequence.
+   Snapshots keep the last reaction positions, including removals, until
+   the chat is pruned. The reset window records the first local log
+   position of the new device so replay cannot revive old ordering.
+6. Each unanswered delivery after a listed `resent` and its grace counts
+   once, including after release. The count saturates at 255 and follows
+   the gap across listings. §15 still protects a released seq from the
+   three-try cutoff. The stuck-gap log includes `oldest_tries`.
+
+All additional fields are local with defaults. An older reader can open
+the workspace and can discard the extra evidence on its next save.
+Only high and bits leave on the sheet. Regression tests are in
+`net::restore_reset_tests` and `net::delivery::tests` (filter `loss_`).

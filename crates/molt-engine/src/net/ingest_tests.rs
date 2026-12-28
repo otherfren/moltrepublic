@@ -37,6 +37,7 @@ fn a_wire_reaction_on_a_tombstone_records_no_event() {
         "peer-2".to_string(),
         "🔥".to_string(),
         Some(molt_core::ReactOp::Add),
+        3,
     );
     assert_eq!(st.next_seq, seq_before, "no event was recorded");
     assert!(st.chat[0].reactions.is_empty(), "no reaction on the tombstone");
@@ -331,6 +332,7 @@ fn a_file_served_counts_only_from_the_sharer() {
 
 fn react(by: &str) -> PendingRef {
     PendingRef::React {
+        seq: 1,
         by: by.to_string(),
         emoji: "🎉".to_string(),
         op: Some(molt_core::ReactOp::Add),

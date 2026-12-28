@@ -22,6 +22,13 @@ their turn under the [delivery rules](../transport/delivery_guarantee.md#32-appl
 Reactions, deletions, removals and receipt batches keep their ordinary
 wait and FIFO parking rules.
 
+After v0.2.5 a parked reference stays unaccepted until a resend finds
+every target. The cache can still apply it as soon as the target lands.
+Repeated receipts, tombstones and file removals are idempotent. Local
+copies of peer reactions keep the sender sequence so a retry cannot
+toggle twice or replace a newer choice. A re-key starts a new sequence
+space. See [delivery §33](../transport/delivery_guarantee.md#33-restart-and-redelivery-after-v025).
+
 The log stays in arrival order. Only `applied_values` sorts the selected
 channel or whole chat by timestamp, keeping arrival order for ties.
 Undated lines inherit the previous stamp (initially zero) before unread

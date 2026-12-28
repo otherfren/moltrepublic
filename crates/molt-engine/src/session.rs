@@ -1849,7 +1849,7 @@ impl State {
 
     pub(crate) fn open_stored_workspace(&mut self, id: &str) -> Result<(molt_core::TransportState, bool), MoltError> {
         let (_, dir) = self.require_workspace_dir(id)?;
-        let (mut opened, loaded) =
+        let (mut opened, mut loaded) =
             molt_storage::open_workspace(&dir).map_err(molt_storage::StorageError::into_molt)?;
         if loaded.unknown_events > 0 {
             return Err(MoltError::Storage(format!(
@@ -1925,6 +1925,25 @@ impl State {
             Err(molt_storage::StorageError::Io(e)) => return Err(MoltError::Storage(format!("branch.state: {e}"))),
             read => read.map_err(|e| e.to_string()),
         };
+        // A kill between the commit fsync and the state rename leaves exactly one
+        // extra frame. Without its Welcome the saved sealed run retries at open.
+        if let Some(env) = loaded.tail.last() {
+            if let WorkspaceEvent::MlsCommit { commit, .. } = &env.body {
+                let owner = loaded.snapshot.as_ref().map(|s| &s.state.member).or_else(|| {
+                    loaded.tail.first().and_then(|e| match &e.body {
+                        WorkspaceEvent::Founded { member, .. } => Some(member),
+                        _ => None,
+                    })
+                });
+                let at = hex::decode(commit).ok().and_then(|c| molt_net::mls::wire_epoch(&c));
+                let stored = opened.read_transport_state().mls.and_then(|m| molt_net::MlsMember::restore(&m).ok());
+                if owner == Some(&env.by) && at.zip(stored).is_some_and(|(at, m)| at >= m.epoch()) {
+                    opened.discard_tail_commit(env.seq).map_err(molt_storage::StorageError::into_molt)?;
+                    tracing::warn!(seq = env.seq, "rekey=interrupted");
+                    loaded.tail.pop();
+                }
+            }
+        }
         // Only seal the old writer once no failure can leave it active.
         self.persist_net_crypto_on_close();
         let close_failed = self.close_active_storage();

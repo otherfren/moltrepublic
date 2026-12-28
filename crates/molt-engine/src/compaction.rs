@@ -199,6 +199,7 @@ impl State {
             return None;
         }
         self.chat = dump.chat.clone();
+        self.reaction_seqs.clone_from(&dump.reaction_seqs);
         self.chat_pruned = dump.chat_pruned;
         self.chat_pruned_counts = dump.chat_pruned_counts.clone();
         self.chat_pos = self

@@ -88,7 +88,7 @@ impl State {
         // live arrival takes.
         for r in self.parked.drain(&id) {
             match r {
-                PendingRef::React { by, emoji, op } => self.wire_react(id, by, emoji, op),
+                PendingRef::React { by, emoji, op, seq } => self.wire_react(id, by, emoji, op, seq),
                 PendingRef::Delete { by } => self.wire_delete(id, by),
                 PendingRef::FileRemove { by } => self.wire_file_remove(id, by),
                 PendingRef::Read { by } => self.wire_read(id, by),
@@ -141,11 +141,8 @@ impl State {
         envelope: EventEnvelope,
         early: bool,
     ) -> Result<Reply, MoltError> {
-        // the disk takes nothing: unmarked and unacked, the sender offers it again
-        if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
-            tracing::debug!(%from, seq = envelope.seq, "log=full");
-            return Ok(Reply::Ack);
-        }
+        // Admission and ordinary drains check log capacity before taking a frame.
+        // A re-key must finish the bounded old hold: that device cannot resend.
         // D7: a decline the FULL park would shed must stay UNACKED — past
         // the accept below the at-least-once guarantee is spent on it and
         // the voice is gone for good; left unmarked, the sender's resend
@@ -160,12 +157,27 @@ impl State {
         // A fresh early frame gets local evidence only. Both paths use
         // the same landing guard and the same kind-specific checks.
         self.seed_chain_high(&from);
+        // A memory-only park can vanish on eviction or restart. Even a mixed
+        // receipt batch stays owed until the last target is known.
+        let pending = match &envelope.body {
+            WorkspaceEvent::ChatReacted { id: Some(id), emoji, .. } => {
+                !self.chat_pos.contains_key(id) && crate::chat::sanitize_emoji(emoji).is_some()
+            }
+            WorkspaceEvent::ChatDeleted { id: Some(id), .. } | WorkspaceEvent::FileRemoved { id: Some(id), .. } => {
+                !self.chat_pos.contains_key(id)
+            }
+            WorkspaceEvent::ChatRead { ids, .. } => ids.iter().any(|id| !self.chat_pos.contains_key(id)),
+            _ => false,
+        };
         let fresh = if early {
             true
         } else if !molt_core::unowed_on_the_wire(&envelope.body)
             && self.delivery.accepted.get(&from).is_some_and(|w| here(w, envelope.seq))
         {
             false
+        } else if pending {
+            self.note_outstanding(&from, envelope.seq);
+            true
         } else {
             self.accept_envelope(&from, envelope.seq)
         };
@@ -303,7 +315,7 @@ impl State {
                     tracing::warn!(%from, "dropping a wire reaction with a malformed emoji");
                     return Ok(Reply::Ack);
                 };
-                self.wire_react(id, from, emoji, op);
+                self.wire_react(id, from, emoji, op, envelope.seq);
             }
             WorkspaceEvent::ChatDeleted { id, .. } => {
                 let Some(id) = id else {
@@ -332,7 +344,7 @@ impl State {
                         Ok((_, msg)) => {
                             // skip a tombstone or `from`'s own message (commute
                             // with the local apply guard); the rest are receiptable
-                            if msg.deleted_by.is_none() && msg.from != from {
+                            if msg.deleted_by.is_none() && msg.from != from && !msg.read_by.contains(&from) {
                                 known.push(id);
                             }
                         }
@@ -340,8 +352,7 @@ impl State {
                             parked += 1;
                             self.parked.park(id, PendingRef::Read { by: from.clone() });
                         }
-                        // past the per-frame cap: a receipt is ephemeral and
-                        // its target may never arrive — dropped, not parked
+                        // Past the per-frame cap the resend brings the rest.
                         Err(_) => {}
                     }
                 }

@@ -916,7 +916,7 @@ impl State {
         } else {
             molt_core::ReactOp::Add
         };
-        self.record_react(index, id, me, emoji, Some(op));
+        self.record_react(index, id, me, emoji, Some(op), None);
         Ok(Reply::Ack)
     }
 
@@ -1024,8 +1024,9 @@ impl State {
         by: MemberId,
         emoji: String,
         op: Option<molt_core::ReactOp>,
+        wire_seq: Option<u64>,
     ) {
-        let env = self.make_env(
+        let mut env = self.make_env(
             by.clone(),
             WorkspaceEvent::ChatReacted {
                 index,
@@ -1035,6 +1036,9 @@ impl State {
                 op,
             },
         );
+        if let Some(seq) = wire_seq {
+            env.prev_seq = seq;
+        }
         self.record(env);
         self.emit(Event::Reacted { id, emoji, by });
     }
@@ -1240,6 +1244,8 @@ pub(crate) enum PendingRef {
         by: MemberId,
         /// The sanitized emoji.
         emoji: String,
+        /// The authenticated sender's sequence, for late arrivals and resends.
+        seq: u64,
         /// The sender's explicit direction (`None` = legacy toggle).
         op: Option<molt_core::ReactOp>,
     },
@@ -1268,8 +1274,7 @@ pub(crate) enum PendingRef {
 /// reaction/delete/file-removal can arrive BEFORE the message it targets.
 /// Such refs are parked here, keyed by the unknown target id, and drained
 /// when the `Chat` lands. Bounded (FIFO eviction of the oldest target) and
-/// strictly runtime-only: never persisted — a restart loses parked refs,
-/// which is fine, the chat bus is ephemeral by design.
+/// runtime-only. Until every target is known the sender still owes the frame.
 pub(crate) struct ParkedRefs {
     /// Parked refs per unknown target id, in arrival order.
     refs: BTreeMap<MessageId, Vec<PendingRef>>,
@@ -1291,6 +1296,9 @@ impl ParkedRefs {
     /// oldest ref is shed once the per-target cap is hit.
     pub(crate) fn park(&mut self, target: MessageId, r: PendingRef) {
         if let Some(list) = self.refs.get_mut(&target) {
+            if list.contains(&r) {
+                return;
+            }
             if list.len() >= PARKED_REFS_PER_TARGET {
                 list.remove(0);
             }
@@ -1315,6 +1323,17 @@ impl ParkedRefs {
             self.order.retain(|t| t != target);
         }
         parked
+    }
+
+    /// The old device's pending reactions may still land but cannot order the new one.
+    pub(crate) fn reset_reaction_order(&mut self, member: &str) {
+        for r in self.refs.values_mut().flatten() {
+            if let PendingRef::React { by, seq, .. } = r {
+                if by == member {
+                    *seq = 0;
+                }
+            }
+        }
     }
 
     /// Drop everything (workspace close/switch).
@@ -1358,10 +1377,14 @@ impl State {
         from: MemberId,
         emoji: String,
         op: Option<molt_core::ReactOp>,
+        seq: u64,
     ) {
+        if self.reaction_seqs.get(&id).and_then(|m| m.get(&from)).is_some_and(|(_, last)| *last >= seq) {
+            return;
+        }
         let Ok((index, msg)) = self.chat_by_id(&id) else {
             tracing::debug!(%from, %id, "a wire reaction arrived before its message - parked (P6)");
-            self.parked.park(id, PendingRef::React { by: from, emoji, op });
+            self.parked.park(id, PendingRef::React { by: from, emoji, op, seq });
             return;
         };
         // a KNOWN but tombstoned target: skip entirely — recording would
@@ -1371,7 +1394,14 @@ impl State {
             tracing::debug!(%from, %id, "skipping a wire reaction on a tombstoned message");
             return;
         }
-        self.record_react(index, id, from, emoji, op);
+        // A remove may overtake the switch to its emoji. Clear the reaction
+        // still visible here for this sender in the local copy.
+        let emoji = if op == Some(molt_core::ReactOp::Remove) {
+            msg.reactions.iter().find(|(_, who)| who.contains(&from)).map_or(emoji, |(e, _)| e.clone())
+        } else {
+            emoji
+        };
+        self.record_react(index, id, from, emoji, op, Some(seq));
     }
 
     /// Apply (or park) a link-authenticated wire delete. Honored only if
@@ -1388,7 +1418,9 @@ impl State {
             tracing::warn!(%from, %id, "dropping a wire delete from a non-author");
             return;
         }
-        self.record_delete(index, id, from);
+        if msg.deleted_by.is_none() {
+            self.record_delete(index, id, from);
+        }
     }
 
     /// Apply (or park) a link-authenticated wire file-removal. Honored only
@@ -1405,7 +1437,9 @@ impl State {
             tracing::warn!(%from, %id, "dropping a wire file-removal from a non-sharer");
             return;
         }
-        self.record_file_remove(index, id, from);
+        if msg.file.as_ref().is_some_and(|file| file.available) {
+            self.record_file_remove(index, id, from);
+        }
     }
 
     /// Apply (or park) a link-authenticated wire read receipt for a single

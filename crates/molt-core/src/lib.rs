@@ -2288,6 +2288,16 @@ pub struct AcceptedWindow {
     /// so the frontier can climb through them after a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(u64, u64)>,
+    /// Highest outstanding position learned from a hold or listing. Local only.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub known: u64,
+    /// Local gaps as (seq, waiting since or released, failed resends).
+    /// Absent on older windows, which infer missing predecessors from links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Vec<(u64, Option<u64>, u8)>>,
+    /// First local log position of this sender's current device.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub reaction_start: u64,
     /// Highest chain frame heard here. Older states used the accepted high.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_high: Option<u64>,
@@ -4102,6 +4112,9 @@ pub struct EngineStateDump {
     pub founded_ts: u64,
     /// The chat log.
     pub chat: Vec<ChatMessage>,
+    /// Last peer reaction per message and seat as (local log seq, wire seq).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reaction_seqs: BTreeMap<MessageId, BTreeMap<MemberId, (u64, u64)>>,
     /// Applied transition log per gated surface (keyed by surface name).
     pub applied: BTreeMap<String, Vec<Value>>,
     /// The proposal id each `applied` entry came from, positionally matched
@@ -4421,6 +4434,7 @@ impl EngineStateDump {
         self.chat.retain(|m| {
             let keep = !drop(m);
             if !keep {
+                self.reaction_seqs.remove(&m.id);
                 // carry the sender ordinal forward, or every legacy id
                 // synthesized after this compaction would differ from the
                 // peers' (see the field's doc)

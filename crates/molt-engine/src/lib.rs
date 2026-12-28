@@ -2163,6 +2163,7 @@ pub(crate) struct State {
     /// synthesized at the ingest choke points (P4), so no message in state
     /// ever carries a nil id.
     pub(crate) chat_pos: HashMap<MessageId, usize>,
+    pub(crate) reaction_seqs: std::collections::BTreeMap<MessageId, std::collections::BTreeMap<MemberId, (u64, u64)>>,
     /// B2 — the seat's own per-channel read cursors (channel storage key →
     /// message id hex), the WORKING copy of `prefs.read_cursors`: loaded at
     /// open (`adopt_read_cursors`), written through on every `MarkRead`.
@@ -2620,6 +2621,7 @@ impl State {
             cmd_tx: cmd_tx.downgrade(),
             chat: Vec::new(),
             chat_pos: HashMap::new(),
+            reaction_seqs: Default::default(),
             read_cursors: std::collections::BTreeMap::new(),
             forgotten_threads: std::collections::BTreeMap::new(),
             chat_pruned: false,
