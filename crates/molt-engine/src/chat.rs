@@ -325,13 +325,27 @@ impl State {
                     "up_to is not a message of this channel".into(),
                 ));
             }
-            if let Some(cur) = self.read_cursor_pos(&channel) {
-                if pos <= cur {
-                    return Ok(Reply::Ack);
+            // The cursor can only represent a prefix of arrivals. Stop
+            // before any unread row displayed below the requested one.
+            let stamp = self.chat[pos].ts;
+            let stamp = if stamp == 0 {
+                self.stamped_chat(Some(&channel)).find(|(_, m)| m.id == id).map_or(0, |(t, _)| t)
+            } else {
+                stamp
+            };
+            let mut through = None;
+            for (t, m) in self.stamped_chat(Some(&channel)) {
+                if self.chat_pos[&m.id] > pos || (t > stamp && self.chat_msg_unread(m)) {
+                    break;
                 }
+                through = Some(m.id);
             }
-            id
+            let Some(through) = through else { return Ok(Reply::Ack) };
+            through
         };
+        if self.read_cursor_pos(&channel).is_some_and(|cur| self.chat_pos[&id] <= cur) {
+            return Ok(Reply::Ack);
+        }
         self.read_cursors.insert(channel.storage_key(), hex::encode(id.0));
         self.persist_read_cursors();
         Ok(Reply::Ack)
@@ -1192,13 +1206,8 @@ pub(crate) enum PendingRef {
     },
 }
 
-/// The P6 parking buffer: cross-sender ordering is not guaranteed (per-sender
-/// in-order only, and the MLS path bypasses the wire reorder buffer), so a
-/// reaction/delete/file-removal can arrive BEFORE the message it targets.
-/// Such refs are parked here, keyed by the unknown target id, and drained
-/// when the `Chat` lands. Bounded (FIFO eviction of the oldest target) and
-/// strictly runtime-only: never persisted — a restart loses parked refs,
-/// which is fine, the chat bus is ephemeral by design.
+/// Runtime-only refs that outran their target. At capacity, evict the
+/// oldest receipt-only target before one holding other operations.
 pub(crate) struct ParkedRefs {
     /// Parked refs per unknown target id, in arrival order.
     refs: BTreeMap<MessageId, Vec<PendingRef>>,
@@ -1216,20 +1225,29 @@ impl ParkedRefs {
     }
 
     /// Park one ref under its (unknown) target id. A new target beyond the
-    /// cap evicts the OLDEST parked target wholesale; within one target the
-    /// oldest ref is shed once the per-target cap is hit.
+    /// cap evicts receipt-only targets first so reads cannot erase a delete.
     pub(crate) fn park(&mut self, target: MessageId, r: PendingRef) {
         if let Some(list) = self.refs.get_mut(&target) {
             if list.len() >= PARKED_REFS_PER_TARGET {
-                list.remove(0);
+                let read = list.iter().position(|v| matches!(v, PendingRef::Read { .. }));
+                if read.is_none() && matches!(r, PendingRef::Read { .. }) {
+                    return;
+                }
+                list.remove(read.unwrap_or(0));
             }
             list.push(r);
             return;
         }
         if self.order.len() >= PARKED_TARGET_CAP {
-            if let Some(oldest) = self.order.pop_front() {
+            let read = self.order.iter().position(|id| {
+                self.refs[id].iter().all(|v| matches!(v, PendingRef::Read { .. }))
+            });
+            if read.is_none() && matches!(r, PendingRef::Read { .. }) {
+                return;
+            }
+            if let Some(oldest) = self.order.remove(read.unwrap_or(0)) {
                 self.refs.remove(&oldest);
-                tracing::warn!(target = %oldest, "parking buffer full - evicting the oldest parked target");
+                tracing::warn!(target = %oldest, "parking buffer full - evicting a parked target");
             }
         }
         self.refs.insert(target, vec![r]);
@@ -1520,13 +1538,8 @@ mod tests {
         );
     }
 
-    /// G7 (the live 3-node evaluation finding): B must never become visible
-    /// before A. A successor whose stamped predecessor is not accepted yet
-    /// is parked un-marked (the sender keeps it unacked), a dup of the
-    /// parked copy is absorbed, and the predecessor's arrival drains the
-    /// park IN ORDER.
     #[test]
-    fn a_successor_waits_for_its_predecessor_and_lands_in_order() {
+    fn a_successor_shows_once_but_waits_for_its_predecessor_to_join() {
         let mut st = plain_state();
         let chat = |seq: u64, prev: u64, id: u8, body: &str| EventEnvelope {
             seq,
@@ -1547,21 +1560,15 @@ mod tests {
         // the chain start delivers immediately (prev 0)
         deliver_env(&mut st, chat(5, 0, 1, "start"));
         assert_eq!(st.chat.len(), 1);
-        // B (seq 12, prev 10) arrives BEFORE A (seq 10) — parked, invisible
         deliver_env(&mut st, chat(12, 10, 3, "B"));
-        assert_eq!(st.chat.len(), 1, "B must not become visible before A");
-        assert!(
-            !st.delivery.accepted["peer-2"].is_accepted(12),
-            "a parked envelope is NOT accept-marked - the sender keeps resending it"
-        );
-        // a resent copy of B while parked is absorbed
+        assert_eq!(st.chat.len(), 2);
+        assert!(!st.delivery.accepted["peer-2"].is_accepted(12));
         deliver_env(&mut st, chat(12, 10, 3, "B"));
-        assert_eq!(st.chat.len(), 1);
-        // A lands → A applies, then the park drains B — in order
+        assert_eq!(st.chat.len(), 2);
         deliver_env(&mut st, chat(10, 5, 2, "A"));
-        assert_eq!(st.chat.len(), 3, "A and the drained B are both visible");
-        assert_eq!(st.chat[1].body, "A");
-        assert_eq!(st.chat[2].body, "B", "order is the sender's, not arrival");
+        assert_eq!(st.chat.len(), 3);
+        assert_eq!(st.chat[1].body, "B");
+        assert_eq!(st.chat[2].body, "A");
         assert!(st.delivery.accepted["peer-2"].is_accepted(10) && st.delivery.accepted["peer-2"].is_accepted(12));
         assert!(st.inbound_held_view().is_empty(), "the hold drained");
     }
@@ -1613,6 +1620,89 @@ mod tests {
         let channels = st.snapshot(molt_core::Surface::Chat, None, None).channels;
         assert_eq!(channels[0].unread, 0);
         let _ = c;
+    }
+
+    #[test]
+    fn early_reads_do_not_displace_parked_deletes() {
+        use super::{ParkedRefs, PendingRef, PARKED_TARGET_CAP};
+        let mut park = ParkedRefs::new();
+        let target = |n: usize| MessageId(u128::try_from(n).expect("small").to_le_bytes());
+        park.park(target(1), PendingRef::Delete { by: "a".into() });
+        for i in 2..=PARKED_TARGET_CAP + 1 {
+            park.park(target(i), PendingRef::Read { by: "b".into() });
+        }
+        assert!(park.holds(&target(1)) && !park.holds(&target(2)));
+    }
+
+    fn chat_rows(st: &crate::State, view: Option<&str>) -> Vec<String> {
+        st.snapshot(molt_core::Surface::Chat, Some(molt_core::ChannelRef::Group), view)
+            .applied.iter().map(|m| m["body"].as_str().expect("text").to_string()).collect()
+    }
+
+    #[test]
+    fn chat_read_sorts_stably_and_legacy_stamps_follow_the_predecessor() {
+        let mut st = plain_state();
+        let now = crate::now_secs();
+        for (i, ts) in [0, now, 0, 0, now - 1, now].into_iter().enumerate() {
+            let seq = u64::try_from(i + 1).expect("small");
+            let id = MessageId([u8::try_from(seq).expect("small"); 16]);
+            st.apply(&EventEnvelope {
+                seq, prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(id, "peer-1", seq.to_string(), ts)),
+            });
+        }
+        assert_eq!(chat_rows(&st, None), ["1", "5", "2", "3", "4", "6"]);
+        assert_eq!(st.chat_visible().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["1", "2", "3", "4", "5", "6"]);
+        assert_eq!(st.chat[2].ts, 0);
+    }
+
+    #[test]
+    fn chat_read_late_insertion_above_a_read_message_counts_as_unread() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        let deliver = |st: &mut crate::State, seq: u8| {
+            let ts = now - 10 + u64::from(seq);
+            let msg = ChatMessage::text(MessageId([seq; 16]), "peer-1", seq.to_string(), ts);
+            let env = EventEnvelope {
+                seq: seq.into(), prev_seq: u64::from(seq - 1), ts, by: "peer-1".into(), body: WorkspaceEvent::Chat(msg),
+            };
+            st.cmd_net_delivered("peer-1".into(), env, None).expect("wire");
+        };
+        deliver(&mut st, 1);
+        deliver(&mut st, 3);
+        st.cmd_mark_channel_read(group.clone(), String::new()).expect("read both");
+        deliver(&mut st, 2);
+        assert_eq!(chat_rows(&st, None), ["1", "2", "3"]);
+        assert_eq!(chat_rows(&st, Some("unread")), ["2"]);
+        assert_eq!(st.chat_channels()[0].unread, 1);
+        st.cmd_mark_channel_read(group.clone(), String::new()).expect("read through last arrival");
+        assert_eq!(st.read_cursor_pos(&group), Some(2));
+        assert_eq!(st.chat_channels()[0].unread, 0);
+    }
+
+    #[test]
+    fn chat_read_up_to_stops_before_the_first_unread_arrival_shown_below_it() {
+        let mut st = plain_state();
+        let group = molt_core::ChannelRef::Group;
+        let now = crate::now_secs();
+        for (seq, stamp) in (1..).zip([1, 5, 4, 2, 3]) {
+            let ts = now - 60 + stamp;
+            let id = MessageId([u8::try_from(seq).expect("small"); 16]);
+            st.apply(&EventEnvelope {
+                seq, prev_seq: 0, ts, by: "peer-1".into(),
+                body: WorkspaceEvent::Chat(ChatMessage::text(id, "peer-1", stamp.to_string(), ts)),
+            });
+        }
+        let up_to = hex::encode(st.chat[4].id.0);
+        st.cmd_mark_channel_read(group.clone(), up_to.clone()).expect("read through three");
+        assert_eq!(st.read_cursor_pos(&group), Some(0));
+        assert_eq!(st.chat_channels()[0].unread, 4);
+        assert_eq!(chat_rows(&st, Some("unread")), ["2", "3", "4", "5"]);
+        st.cmd_mark_channel_read(group.clone(), up_to).expect("blocked at five again");
+        assert_eq!(st.read_cursor_pos(&group), Some(0));
+        st.adopt_read_cursors();
+        assert_eq!(st.read_cursor_pos(&group), Some(4), "seed from latest arrival");
     }
 
     /// B2 step 3 — the pin that decides id-versus-index: prune BELOW the
@@ -1718,14 +1808,14 @@ mod tests {
             st.delivery.accepted["peer-2"].is_accepted(12),
             "…and it seeds the window as the ordering baseline"
         );
-        // from the baseline on, G7 is fully in force: a successor parks…
         deliver_env(&mut st, chat(14, 13, 3, "B"));
-        assert_eq!(st.chat.len(), 1, "post-baseline ordering is not weakened");
-        // …until its predecessor lands, then the park drains in order
+        assert_eq!(st.chat.len(), 2);
+        assert!(!st.delivery.accepted["peer-2"].is_accepted(14));
         deliver_env(&mut st, chat(13, 12, 2, "A"));
         assert_eq!(st.chat.len(), 3);
-        assert_eq!(st.chat[1].body, "A");
-        assert_eq!(st.chat[2].body, "B");
+        assert_eq!(st.chat[1].body, "B");
+        assert_eq!(st.chat[2].body, "A");
+        assert!(st.delivery.accepted["peer-2"].is_accepted(14));
     }
 
     /// G7: the chain `make_env` stamps — a second own event links to the
@@ -1791,17 +1881,14 @@ mod tests {
             seq: 12,
             ts: 212,
             by: "peer-2".to_string(),
-            body: WorkspaceEvent::Chat(molt_core::ChatMessage::text(
-                MessageId([7u8; 16]),
-                "peer-2",
-                "orphan",
-                212,
-            )),
+            body: WorkspaceEvent::ChatReacted {
+                id: Some(MessageId([6; 16])), by: "peer-2".into(), index: 0, emoji: "👍".into(), op: None,
+            },
             prev_seq: 10,
         };
         st.cmd_net_delivered("peer-2".to_string(), orphan.clone(), None)
             .expect("delivered");
-        assert_eq!(st.chat.len(), 1, "parked, not applied");
+        assert!(st.chat[0].reactions.is_empty() && st.inbound_held_has("peer-2", 12));
         // a recovery reset forgets the old incarnation's park
         st.reset_peer_accept_window(&"peer-2".to_string());
         assert!(st.delivery.inbound.is_empty(), "the reset clears the hold");
@@ -1828,9 +1915,9 @@ mod tests {
         assert_eq!(st.chat.len(), 2);
         st.cmd_net_delivered("peer-2".to_string(), orphan, None).expect("delivered");
         st.inbound_gap_tick(1_750_000_000 + 10);
-        assert_eq!(st.chat.len(), 2, "inside the bound it stays held");
+        assert!(st.chat[0].reactions.is_empty() && st.inbound_held_has("peer-2", 12));
         st.inbound_gap_tick(1_750_000_000 + crate::net::GAP_FALLBACK_SECS + 1);
-        assert_eq!(st.chat.len(), 3, "the bound releases rather than wedges");
+        assert!(st.chat[0].reactions.contains_key("👍"), "the bound releases rather than wedges");
         assert!(st.inbound_held_view().iter().all(|h| h.held == 0), "nothing held");
     }
 

@@ -15,6 +15,42 @@ ending as a whole after its window of silence
 (`docs_archive/chat/chat_threads_lifecycle.md`). The decision log below is unchanged
 history.
 
+## Messages behind a gap (v0.2.5)
+
+A chat can appear before its predecessor arrives. The sender still owes
+both until the gap closes under the
+[delivery rules](../transport/delivery_guarantee.md#32-applying-messages-behind-a-gap-v025).
+These rules supersede the earlier per-sender ordering assumptions below.
+
+**Display.** Only `applied_values` sorts the chat read, before adding
+wake lines. In the selected channel or the whole visible log, a zero
+stamp inherits the preceding display stamp in arrival order, initially
+zero. This happens before filtering unread rows. Sort by increasing stamp
+and keep arrival order for ties. The log stays in arrival order. A slow
+clock can put a new message higher up. A wire stamp over 900 seconds
+ahead is replaced with arrival time.
+
+**Unread.** Counts and the unread slice use positions in the log. A late
+arrival above an already read row remains unread. Empty `up_to` reads
+through the newest visible arrival. An explicit id advances at most to
+that arrival and stops before the first unread arrival displayed below
+it. A single cursor can only mark a prefix, so the selected row itself
+can remain unread. Seeding the cursor still uses the last visible arrival.
+Receipts and quotes refer to stable ids.
+
+**References.** Behind a gap, deletes, file removals and reactions wait
+for their targets. Receipts can park immediately. At capacity the park
+evicts the oldest receipt-only target first, and within a target the
+oldest receipt first. If only the incoming receipt can be discarded
+without losing another kind, discard it.
+
+**Reactions.** An explicit add or remove can run early. Per sender, keep
+the latest seq for up to 256 affected message ids across saves. Both
+ordinary and early deliveries ignore older operations for that id. A
+remove arriving before a switch clears the member's previous emoji.
+Drop a mark once the frontier covers it and older held operations have
+run. Further ids at the limit and legacy toggles use the ordinary hold.
+
 ## The idea
 
 Group chat has two views:

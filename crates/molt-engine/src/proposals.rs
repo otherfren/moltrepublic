@@ -2816,6 +2816,22 @@ impl State {
             .filter(move |m| !unread || self.chat_msg_unread(m))
     }
 
+    /// Compute display stamps in arrival order so undated rows stay with
+    /// their predecessor, including when that predecessor is already read.
+    pub(crate) fn stamped_chat<'a>(
+        &'a self,
+        channel: Option<&'a ChannelRef>,
+    ) -> impl Iterator<Item = (u64, &'a molt_core::ChatMessage)> + 'a {
+        self.chat_visible()
+            .filter(move |m| channel.map_or(true, |c| &m.channel == c))
+            .scan(0, |stamp, m| {
+                if m.ts != 0 {
+                    *stamp = m.ts;
+                }
+                Some((*stamp, m))
+            })
+    }
+
     /// THE Shared-Memory base (shared_memory_real.md): the deterministic
     /// fold of the applied wiki_patch payloads in chain order over the
     /// empty founding tree. Served through the fold CACHE
@@ -5168,9 +5184,11 @@ impl State {
                 .filter(|(_, st)| matches!(st, crate::files_state::FileState::Deleted(_)))
                 .map(|(id, _)| id)
                 .collect();
-            let logged = self
-                .chat_visible_in(view)
-                .filter(|m| channel.map_or(true, |c| &m.channel == c));
+            let mut rows: Vec<_> = self.stamped_chat(channel)
+                .filter(|(_, m)| view != Some("unread") || self.chat_msg_unread(m))
+                .collect();
+            rows.sort_by_key(|(stamp, _)| *stamp);
+            let logged = rows.into_iter().map(|(_, m)| m);
             let mut channels = crate::check::Channels::default();
             self.with_wake_lines(logged, channel, view)
                 .map(|m| {

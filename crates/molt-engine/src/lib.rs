@@ -596,6 +596,12 @@ impl WalletHandle {
         self.drop_seam.drop_list_asks.store(n, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test seam for the old in-memory hold and mixed replay simulations.
+    #[doc(hidden)]
+    pub fn __early_range_limit(&self, limit: Option<usize>) {
+        self.drop_seam.set_early_limit(limit);
+    }
+
     /// Test seam: this seat asks no sender for gaps or listings and settles
     /// no gap, as during a long relay replay. No `Command` reaches it.
     #[doc(hidden)]

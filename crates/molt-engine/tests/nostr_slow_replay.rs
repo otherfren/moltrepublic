@@ -73,17 +73,6 @@ async fn shows_all(w: &WalletHandle, want: &[String], within: Duration) -> Optio
     None
 }
 
-fn in_order(have: &[String], want: &[String]) {
-    let pos: Vec<usize> = want
-        .iter()
-        .map(|b| {
-            assert_eq!(have.iter().filter(|h| *h == b).count(), 1, "{b} landed exactly once: {have:?}");
-            have.iter().position(|h| h == b).expect("present")
-        })
-        .collect();
-    assert!(pos.windows(2).all(|w| w[0] < w[1]), "the sender's order: {have:?}");
-}
-
 /// Delays every PAGED 445 REQ (one carrying `until`) once armed, and
 /// remembers when the last one was let through (ms since `origin`).
 #[derive(Debug, Clone)]
@@ -187,7 +176,7 @@ async fn gap_wants_wait_for_the_replay_and_then_close_a_real_hole() {
         1,
         "only the real hole is re-published"
     );
-    in_order(&bodies(&b).await, &want);
+    common::assert_chat_by_stamp(&a, &b, &want).await;
 
     a.execute(Command::CloseWorkspace).await.expect("close a");
     b.execute(Command::CloseWorkspace).await.expect("close b");

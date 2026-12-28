@@ -7,6 +7,7 @@
 //! link identity may claim before anything is recorded.
 
 use super::*;
+use super::delivery::early::{EarlyPlan, here};
 
 /// How far ahead of this node's clock a peer's stamp may claim to be
 /// (`FileServed` and wire chat): clock skew, not a licence to date a
@@ -56,13 +57,18 @@ impl State {
     /// duplicate-id drop is the mechanism, not a finding. Recomputed, not
     /// trusted: a foreign id in a patch channel stays an audit trail.
     pub(crate) fn is_decision_summary(&self, msg: &molt_core::ChatMessage) -> bool {
+        self.decision_summary_owner(msg).is_some()
+    }
+
+    pub(super) fn decision_summary_owner(&self, msg: &molt_core::ChatMessage) -> Option<(u64, bool)> {
         let molt_core::ChannelRef::Patch { id } = msg.channel else {
-            return false;
+            return None;
         };
-        let republic = self.replica.as_ref().map(|r| r.republic_id.clone()).unwrap_or_default();
+        let republic = self.replica.as_ref().map_or("", |r| r.republic_id.as_str());
         [true, false]
-            .iter()
-            .any(|declined| crate::chat::decision_summary_id(&republic, id.0, *declined) == msg.id)
+            .into_iter()
+            .find(|declined| crate::chat::decision_summary_id(republic, id.0, *declined) == msg.id)
+            .map(|declined| (id.0, declined))
     }
 
     /// Record and announce an admitted wire chat message.
@@ -98,9 +104,18 @@ impl State {
     /// [`Self::land_gated`], with the frame kept out of every window stored
     /// before it is logged.
     pub(super) fn deliver_gated(&mut self, from: MemberId, envelope: EventEnvelope) -> Result<Reply, MoltError> {
+        self.deliver_with_range(from, envelope, None)
+    }
+
+    pub(super) fn deliver_with_range(
+        &mut self,
+        from: MemberId,
+        envelope: EventEnvelope,
+        early: Option<EarlyPlan>,
+    ) -> Result<Reply, MoltError> {
         let before = self.delivery.accepted.get(&from).cloned();
         self.delivery.landing.push(Some((from.clone(), before)));
-        let reply = self.land_gated(from, envelope);
+        let reply = self.land_gated(from, envelope, early);
         self.delivery.landing.pop();
         reply
     }
@@ -111,6 +126,7 @@ impl State {
         &mut self,
         from: MemberId,
         envelope: EventEnvelope,
+        early: Option<EarlyPlan>,
     ) -> Result<Reply, MoltError> {
         // the disk takes nothing: unmarked and unacked, the sender offers it again
         if self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
@@ -128,16 +144,20 @@ impl State {
                 return Ok(Reply::Ack);
             }
         }
-        // delivery guarantee G2/G3 (delivery_guarantee.md §4.2): THE accept
-        // point. Past the generation + roster gates the envelope counts as
-        // engine-accepted — mark it in the sender's window (that mark is what
-        // the ACK frame reports back, and resends trim against it), and drop
-        // it here if the window already holds it (a mesh-rebuild resend /
-        // redelivery must never re-apply — the kind-level dedups below only
-        // cover Chat and MeshAnnounced). Kind-level IGNORING further down is
-        // semantics, not transport loss — it still counts as accepted.
+        // A fresh early frame gets local evidence only. Both paths use
+        // the same landing guard and the same kind-specific checks.
         self.seed_chain_high(&from);
-        let fresh = self.accept_envelope(&from, envelope.seq);
+        let applied_early = early.is_some();
+        let fresh = if let Some(plan) = early {
+            self.note_early(&from, plan);
+            true
+        } else if !molt_core::unowed_on_the_wire(&envelope.body)
+            && self.delivery.accepted.get(&from).is_some_and(|w| here(w, envelope.seq))
+        {
+            false
+        } else {
+            self.accept_envelope(&from, envelope.seq)
+        };
         #[cfg(test)]
         if self.delivery.save_mid_delivery {
             self.save_accepted_now();
@@ -271,6 +291,24 @@ impl State {
                 let Some(emoji) = crate::chat::sanitize_emoji(&emoji) else {
                     tracing::warn!(%from, "dropping a wire reaction with a malformed emoji");
                     return Ok(Reply::Ack);
+                };
+                if let Some(w) = self.delivery.accepted.get_mut(&from) {
+                    let mark = w.early_reactions.iter_mut().find(|(m, _)| *m == id);
+                    match mark {
+                        Some((_, seq)) if *seq > envelope.seq => return Ok(Reply::Ack),
+                        Some((_, seq)) => *seq = envelope.seq,
+                        None if applied_early => w.early_reactions.push((id, envelope.seq)),
+                        _ => {}
+                    }
+                }
+                // A missing switch to this emoji can leave the sender's old
+                // one visible. Log the removal against the one actually here.
+                let emoji = if applied_early && op == Some(molt_core::ReactOp::Remove) {
+                    self.chat_by_id(&id).ok()
+                        .and_then(|(_, m)| m.reactions.iter().find(|(_, members)| members.contains(&from)))
+                        .map_or(emoji, |(old, _)| old.clone())
+                } else {
+                    emoji
                 };
                 self.wire_react(id, from, emoji, op);
             }

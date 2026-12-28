@@ -191,7 +191,7 @@ fn a_reset_window_orders_the_new_incarnation_from_its_start() {
         body: chat(id, body),
     };
     walter.cmd_net_delivered("dora".to_string(), env(50, 40, 2, "later"), None).expect("ack");
-    assert_eq!(bodies(&walter, "later"), 0, "held behind its predecessor");
+    assert_eq!(bodies(&walter, "later"), 1, "shown behind its predecessor");
     assert!(!window(&walter).is_accepted(50), "not acked before what it follows");
     walter.cmd_net_delivered("dora".to_string(), env(40, 0, 1, "first"), None).expect("ack");
     assert_eq!((bodies(&walter, "first"), bodies(&walter, "later")), (1, 1));
@@ -218,7 +218,7 @@ fn a_reset_window_waits_for_history_until_the_operator_gives_up() {
     walter.presence.clock_override = Some(T + 3 * DAY);
     let stuck = logged_during(|| walter.inbound_gap_tick(T + 3 * DAY));
     assert!(stuck.contains("inbound_held_stuck") && stuck.contains("remedy=\"resync_seat\""), "{stuck}");
-    assert_eq!(bodies(&walter, "far"), 0, "still waiting, nothing dropped");
+    assert_eq!(bodies(&walter, "far"), 1, "already shown");
     let row = walter.inbound_held_view().into_iter().find(|r| r.member == "dora").expect("a row");
     assert!(row.from_start, "the hold says it waits for the history");
     assert_eq!(row.remedy, "resync_seat", "the row names its way out");
@@ -227,7 +227,7 @@ fn a_reset_window_waits_for_history_until_the_operator_gives_up() {
     let logs = logged_during(|| {
         walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
     });
-    assert_eq!(bodies(&walter, "far"), 1, "released");
+    assert_eq!(bodies(&walter, "far"), 1, "no repeat");
     assert!(logs.contains("inbound_gap_lost") && logs.contains("via=\"operator\""), "{logs}");
 }
 
@@ -352,9 +352,9 @@ fn give_up_with_nothing_held_ends_the_wait() {
 fn a_skip_applies_what_is_held_and_takes_the_next_frame_as_the_baseline() {
     let (mut walter, _) = bystander();
     walter.presence.clock_override = Some(T);
-    let held = molt_core::EventEnvelope { prev_seq: 44, seq: 45, ts: T, by: "dora".to_string(), body: chat(1, "held") };
+    let held = molt_core::EventEnvelope { prev_seq: 0, seq: 2045, ts: T, by: "dora".to_string(), body: chat(1, "held") };
     walter.cmd_net_delivered("dora".to_string(), held, None).expect("ack");
-    assert_eq!(bodies(&walter, "held"), 0, "held behind 41..=44");
+    assert_eq!(bodies(&walter, "held"), 0, "held above the cap");
     assert!(walter.inbound_held_view().iter().any(|r| r.member == "dora" && r.held == 1 && r.remedy.is_empty()));
     let logs = logged_during(|| {
         walter.cmd_resync_seat("dora".to_string(), true).expect("skip");
@@ -711,7 +711,7 @@ fn the_start_stays_owed_over_a_restart(proof: RestoreProof, first: WorkspaceEven
     for seq in (1..=TOP).filter(|s| *s != AT) {
         dora_after(&mut walter, prev(seq, unowed), seq, line(seq));
     }
-    assert_eq!(lines(&walter), (1..=TOP).filter(|s| *s != AT).collect::<Vec<u64>>(), "every line once, in order ({proof:?})");
+    assert_eq!(lines(&walter), (AT + 1..=TOP).chain(1..AT).collect::<Vec<u64>>(), "every line once, in arrival order ({proof:?})");
 }
 
 #[test]
@@ -822,16 +822,16 @@ fn a_healthy_window_asks_for_nothing_at_open() {
     }
 }
 
-/// Finding 3: what follows the gap waits for it, as before the restart.
+/// A restart keeps the gap open and the next line visible.
 #[test]
-fn the_order_behind_a_known_gap_survives_a_restart() {
+fn a_known_gap_survives_a_restart() {
     let mut walter = owing_after_a_restart();
     dora_after(&mut walter, 21, 22, line(22));
-    assert_eq!(lines(&walter), Vec::<u64>::new(), "shown before what it follows");
+    assert_eq!(lines(&walter), [22], "shown while still owed");
     for seq in 1..=20 {
         dora_after(&mut walter, seq - 1, seq, line(seq));
     }
-    assert_eq!(lines(&walter), (1..=20).chain([22]).collect::<Vec<u64>>());
+    assert_eq!(lines(&walter), [22].into_iter().chain(1..=20).collect::<Vec<u64>>());
 }
 
 /// Finding 4: right after a restart the operator meets the running
@@ -945,10 +945,11 @@ fn giving_up_keeps_what_is_still_held() {
     dora_after(&mut walter, 1_999, 2_000, decline(900));
     dora_after(&mut walter, 2_000, 2_001, line(2_001));
     walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
-    assert_eq!(lines(&walter), Vec::<u64>::new(), "behind the refused decline");
-    assert_eq!(row(&walter).map(|r| (r.held, r.from_start)), Some((1, false)), "still held, and shown");
+    assert_eq!(lines(&walter), [2_001], "visible behind the refused decline");
+    assert_eq!(row(&walter).map(|r| (r.held, r.from_start)), Some((0, false)), "still owed, and shown");
     dora_after(&mut walter, 2_001, 2_002, line(2_002));
-    assert_eq!(lines(&walter), Vec::<u64>::new(), "no baseline over what waits");
+    assert_eq!(lines(&walter), [2_001, 2_002]);
+    assert!(!window(&walter).is_accepted(2_001), "no baseline over what waits");
     tick(&mut walter, 1);
     tick(&mut walter, 2 + super::delivery::GAP_FALLBACK_SECS);
     assert_eq!(lines(&walter), [2_001, 2_002]);
@@ -1095,7 +1096,7 @@ fn a_rekey_drained_by_a_record_keeps_the_log_in_order() {
     let _guard = rt.enter();
     let (mut walter, _tmp, _dir) = stored_bystander("walter");
     let handle = walter.active.as_ref().expect("stored").handle.clone();
-    dora_after(&mut walter, 42, 43, line(43));
+    dora_after(&mut walter, 0, 2043, line(43));
     assert!(lines(&walter).is_empty(), "held behind a gap");
     let (mut walter_mls, _petra_mls, dora2) = mls_group();
     walter_mls.restore_member("dora", &dora2).expect("the re-key");
@@ -1327,14 +1328,137 @@ fn a_full_log_leaves_held_messages_held() {
     let _guard = rt.enter();
     let (mut walter, _tmp, _dir) = stored_bystander("walter");
     let handle = walter.active.as_ref().expect("stored").handle.clone();
-    dora_after(&mut walter, 41, 42, line(42));
+    dora_after(&mut walter, 0, 2042, line(42));
     assert!(handle.flush_blocking());
     let held = |st: &crate::State| st.inbound_held_view().iter().map(|r| r.held).sum::<u32>();
     assert_eq!(held(&walter), 1);
     handle.__set_log_full(true);
-    walter.give_up_through(&"dora".to_string(), 41, "test");
+    walter.give_up_through(&"dora".to_string(), 2041, "test");
     assert_eq!((held(&walter), lines(&walter)), (1, Vec::new()));
     handle.__set_log_full(false);
     walter.cmd_net_delivery_tick().expect("beat");
     assert_eq!((held(&walter), lines(&walter)), (0, vec![42]));
+}
+
+#[test]
+fn early_votes_require_an_open_card_and_signed_approvals_at_the_next_height() {
+    use molt_core::{ChainChange, Surface};
+    let b = Builder::new(&SEATS, 2);
+    let mut st = crate::chain::test_support::chain_peer_3("walter", &b);
+    let id = ProposalId(7);
+    let surface = Surface::Memory;
+    let payload = serde_json::json!({"op":"add_note","id":7});
+    let change = ChainChange::Applied { proposal_id: 7, surface, payload: payload.clone() };
+    let sig = b.seal(1, change, &["dora"]).sigs[0].sig.clone();
+    dora_after(&mut st, 0, 1, WorkspaceEvent::Proposed { id, surface, payload });
+    let approval = |id, height, sig| WorkspaceEvent::Approved { id, by: "dora".into(), height, sig };
+    dora_after(&mut st, 2, 3, approval(id, 1, sig.clone()));
+    assert_eq!(st.chain_approval_count(7), 1);
+    dora_after(&mut st, 3, 4, approval(id, 2, sig.clone()));
+    dora_after(&mut st, 4, 5, approval(id, 1, String::new()));
+    dora_after(&mut st, 5, 6, approval(ProposalId(8), 1, sig));
+    dora_after(&mut st, 6, 7, WorkspaceEvent::Declined { id, by: "dora".into(), hash: String::new() });
+    assert!(st.stands_declined(7, "dora"));
+    assert_eq!(window(&st).early, [(2, 3, 3), (6, 7, 7)]);
+    assert!((4..=6).all(|s| st.inbound_held_has("dora", s)));
+}
+
+#[test]
+fn early_unowed_asks_inside_a_range_are_answered_before_it_joins() {
+    for first in [42, 2042] {
+        let (mut st, _) = bystander();
+        st.lock_force(true);
+        dora_after(&mut st, 41, first, line(first));
+        dora_after(&mut st, first, first + 2, line(first + 2));
+        assert_eq!(window(&st).early, [(41, first, first + 2)]);
+        dora_after(&mut st, first, first + 1, WorkspaceEvent::LockAmnesiaAsk { nonce: 99 });
+        let replies = |st: &crate::State| st.chain.lock.outbox.iter()
+            .filter(|e| matches!(e.body, WorkspaceEvent::LockAmnesiaReply { nonce: 99, .. })).count();
+        assert_eq!(replies(&st), usize::from(first == 42));
+        dora_after(&mut st, 40, 41, line(41));
+        assert_eq!(replies(&st), 1);
+        assert!(window(&st).is_accepted(first + 2));
+    }
+}
+
+#[test]
+fn early_window_on_either_side_of_a_save_never_precedes_the_log() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut st, _tmp, dir) = stored_bystander("walter");
+    let handle = st.active.as_ref().expect("stored").handle.clone();
+    let disk = || {
+        assert!(handle.flush_blocking());
+        molt_storage::peek_transport_state(&dir).expect("stored state").accepted["dora"].clone()
+    };
+    st.delivery.save_mid_delivery = true;
+    dora_after(&mut st, 41, 2042, line(2042));
+    let before = disk();
+    assert!(before.early.is_empty() && !before.is_accepted(2042));
+    assert_eq!(lines(&st), [2042]);
+    st.delivery.save_mid_delivery = false;
+    st.save_accepted_now();
+    let after = disk();
+    assert_eq!(after.early, [(41, 2042, 2042)]);
+    let log = rt.block_on(handle.read_log_from(1)).expect("log");
+    assert_eq!(log.iter().filter(|e| matches!(&e.body, WorkspaceEvent::Chat(m) if m.body == "line 2042")).count(), 1);
+    for w in [before, after] {
+        st.delivery.accepted.insert("dora".into(), w);
+        restart(&mut st);
+        if !window(&st).early.is_empty() {
+            assert_eq!((st.seen_high("dora"), st.chain_high("dora")), (2042, 2042));
+            assert!(st.inbound_held_from("dora"));
+        }
+        dora_after(&mut st, 41, 2042, line(2042));
+        assert_eq!(lines(&st), [2042]);
+        assert!(!window(&st).for_sheet().is_accepted(41));
+    }
+    dora_after(&mut st, 40, 41, line(41));
+    assert_eq!(window(&st).frontier, 2042);
+    assert_eq!(lines(&st), [2042, 41]);
+}
+
+#[test]
+fn a_listing_cannot_join_past_a_held_message_while_the_log_is_full() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut st, _tmp, _dir) = stored_bystander("walter");
+    let handle = st.active.as_ref().expect("stored").handle.clone();
+    dora_after(&mut st, 0, 1100, line(1100));
+    dora_after(&mut st, 1100, 3000, line(3000));
+    handle.__set_log_full(true);
+    let list = |st: &mut crate::State, after, through, own| {
+        st.cmd_net_gap_listed(&"dora".into(), &"walter".into(), after, through, own);
+    };
+    list(&mut st, 40, 1064, vec![]);
+    list(&mut st, 1064, 1100, vec![1100]);
+    assert!(window(&st).frontier < 1100, "a restart would join over the unsaved line");
+    handle.__set_log_full(false);
+    restart(&mut st);
+    assert!(!window(&st).for_sheet().is_accepted(1100));
+    dora_after(&mut st, 0, 1100, line(1100));
+    list(&mut st, 1064, 1100, vec![1100]);
+    assert_eq!(lines(&st), [3000, 1100]);
+    assert!(window(&st).is_accepted(3000));
+}
+
+#[test]
+fn an_early_decision_line_waits_only_until_the_outcome_is_known() {
+    let b = Builder::new(&SEATS, 2);
+    let mut st = crate::chain::test_support::chain_peer_3("walter", &b);
+    let id = ProposalId(7);
+    let payload = serde_json::json!({"op":"add_note","id":7});
+    let body = crate::State::decision_summary(7, &payload, None);
+    dora_after(&mut st, 0, 1, WorkspaceEvent::Proposed { id, surface: molt_core::Surface::Memory, payload });
+    let republic = &st.replica.as_ref().expect("replica").republic_id;
+    let mid = crate::chat::decision_summary_id(republic, 7, false);
+    let mut line = molt_core::ChatMessage::text(mid, "dora", body, T);
+    line.channel = molt_core::ChannelRef::Patch { id };
+    line.kind = molt_core::ChatKind::System;
+    dora_after(&mut st, 2, 3, WorkspaceEvent::Chat(line));
+    assert!(st.inbound_held_has("dora", 3) && window(&st).early.is_empty());
+    st.proposals.get_mut(&7).expect("open card").state = molt_core::ProposalState::Applied;
+    st.inbound_gap_tick(T + 1);
+    assert!(st.chat_pos.contains_key(&mid));
+    assert_eq!(window(&st).early, [(2, 3, 3)]);
 }

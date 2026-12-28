@@ -1,5 +1,9 @@
 # Concept: Delivery guarantee for mesh messages (at-least-once, end to end)
 
+**v0.2.5 amendment.** §32 supersedes the visibility and hold rules below
+for frames that can be applied early. The sheet and log rules in §§30–31
+still apply.
+
 > **Scope note (2026-07-30, etappe N-demo):** the SMP transport was removed in
 > the Nostr transport replacement (`docs_archive/transport/nostr_transport_marmot.md`).
 > The delivery-guarantee CORE this document designs — `AcceptedWindow` dedup,
@@ -563,8 +567,8 @@ sent."* Implementation (branch delivery-followups):
   they decrypt immediately, the resend is only a backstop. `RESEND_AFTER_SECS` 30 → 10
   (the ACK latency is ≤ ~4 s since the 1 s tick), so that a missing
   predecessor hides its successors for seconds instead of a minute.
-- **Pins:** `a_successor_waits_for_its_predecessor_and_lands_in_order`
-  (verified red without the hold), `make_env_chains_own_ackable_events_and_
+- **Pins:** `a_successor_shows_once_but_waits_for_its_predecessor_to_join`
+  (updated in §32), `make_env_chains_own_ackable_events_and_
   skips_commits`, `the_park_clears_on_reset_and_releases_stale_entries`,
   `prev_seq_is_byte_invisible_at_zero_and_roundtrips_otherwise`,
   `frames_far_behind_the_ratchet_still_decrypt_after_the_heal`.
@@ -761,7 +765,7 @@ Pins: `net::delivery_tests` (`a_newest_first_replay_past_the_window_loses_nothin
 `a_restart_mid_catch_up_loses_nothing_owed`,
 `a_frame_re_read_after_a_restart_is_no_round`,
 `a_cut_round_passes_only_what_lies_below_it`,
-`a_gap_holds_only_order_sensitive_kinds`,
+`a_gap_distinguishes_applied_from_accepted`,
 `a_gap_the_sender_disowns_releases_at_once`,
 `an_unanswered_gap_falls_back_far_below_the_old_valve`,
 `a_resend_round_passing_the_gap_settles_it`,
@@ -2515,3 +2519,53 @@ and the same commit once the log is complete. The owed record refuses a
 second re-key of the seat meanwhile. The winner echo of a contest leaves
 out an own commit until the disk holds it (`MlsMember::commit_stored`); one
 that loses a later contest takes its waiting echo with it.
+
+## 32. Applying messages behind a gap (v0.2.5)
+
+A receiver can show a frame while the sender still owes it. The ordinary
+gate runs first. Only a frame that would wait, with a nonzero predecessor
+below its seq, can enter an early range, even beyond the 1,024-position
+accept window. The existing first-frame baseline and restore rules stand.
+
+- Chat needs a stable id and must pass the voted-share check. A decision
+  line must already be verifiable against the local outcome.
+- Read receipts can run before their targets. A delete, file removal or
+  explicit reaction needs its target here. The one-second beat revisits
+  held frames as targets, cards or space become available.
+- Votes need a locally open card. An approval needs a signature for the
+  next height. An unsigned intent waits. A decline that would be shed
+  waits too. The usual stance and signature checks still apply.
+- Other kinds keep their gates. In particular a chain request can run
+  within the window but can split two early ranges above it.
+
+**Local evidence.** Each sender's `AcceptedWindow` stores ordered
+`early` triples of predecessor, first and last seq. Consecutive own links
+merge in either direction, including across already accepted links.
+An overlap or an invalid link falls back to the hold. At 1,024 ranges a
+new range waits while extensions and joins still fit. A newest-first
+simulation with 1,500 own frames, every third a chain request, used 423
+ranges (7,169 JSON bytes). It showed all 968 offered chats immediately,
+compared with 124 at 64 ranges and 496 at 256.
+
+**Catch-up.** An owed frame inside a range counts as here for duplicates,
+listings and gap asks. The missing predecessor is still owed. Ranges keep
+the catch-up and stall clocks running even with zero buffered envelopes.
+A passed resend round stops below the lowest range's predecessor. A listing
+stops before its first unapplied own frame, including a buffered one.
+At restart the top range also contributes to the highest seq seen and to
+the initial chain position.
+
+**Joining.** Once the frontier reaches a predecessor it follows the range
+and any connected links. An unowed frame inside a range can still run
+normally or wait above the cap. Drain held frames through the frontier
+before marking the range accepted, then remove it. A range stays stored
+until that step. Open completes any pending joins. An unowed frame first
+seen after the join follows ordinary duplicate handling.
+
+**Saving and replay.** The landing guard excludes the whole in-flight
+window change from a save. The log sync precedes the state that names
+the range. A log ahead of that state can receive a repeat, which chat
+deduplicates by id. Neither `early` nor `early_reactions` goes on the
+sheet. Older readers ignore both and may request the frames again.
+Legacy reaction toggles never run early. See
+[the chat bus](../chat/chat_bus.md) for reaction order and read cursors.

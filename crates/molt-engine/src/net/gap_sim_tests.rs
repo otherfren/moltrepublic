@@ -382,18 +382,17 @@ async fn long_walk(order: Order, ms: u64) -> Walked {
 }
 
 /// §18 and §20 at the pace the relay twin publishes and a little slower:
-/// fresh frames first draw what the tail-first order draws, and nothing
-/// is applied out of order.
+/// both walks show fresh chats before the tail closes, at the same cost.
 #[tokio::test]
 async fn a_long_walk_draws_the_same_whichever_order_it_goes() {
     for ms in [50, 60] {
         let before = long_walk(Order::TailFirst, ms).await;
-        assert_eq!((before.missing, before.released, before.out_of_order), (0, 0, 0), "{ms} ms: {before:?}");
+        assert!(before.missing == 0 && before.released == 0 && before.out_of_order > 0, "{ms} ms: {before:?}");
         assert!(before.republished <= 448 && before.named_asks <= 40, "{ms} ms: {before:?}");
         for order in [Order::FreshFirst, Order::Unbounded] {
             let after = long_walk(order, ms).await;
             let both = format!("{ms} ms {order:?}: {after:?} vs {before:?}");
-            assert_eq!((after.missing, after.released, after.out_of_order), (0, 0, 0), "{both}");
+            assert!(after.missing == 0 && after.released == 0 && after.out_of_order > 0, "{both}");
             assert!(after.republished <= before.republished + 64, "{both}");
             assert!(after.named_asks <= before.named_asks + 8, "{both}");
             assert!(after.level_at.zip(before.level_at).is_some_and(|(a, b)| a <= b + 30), "{both}");
@@ -413,4 +412,63 @@ async fn a_walk_past_the_order_bound_loses_order_but_no_chat() {
     assert!(after.released > 0 && after.out_of_order > 0, "{both}");
     assert!(after.republished <= before.republished + 64, "{both}");
     assert!(after.named_asks <= before.named_asks + 8, "{both}");
+}
+
+/// A replay interleaves own chat and chain requests, three foreign log
+/// entries between them. The first frame and every 31st after it are lost.
+#[tokio::test]
+async fn mixed_replays_at_three_range_limits_lose_no_messages() {
+    for (count, every) in [(300, 3), (1500, 10), (1500, 3)] {
+        for reverse in [true, false] {
+            for limit in [64, 256, 1024] {
+                let (mut st, mut bob, mut prev, _) = behind(0, 0, 1);
+                if limit != 1024 {
+                    st.drop_seam.set_early_limit(Some(limit));
+                }
+                let base = st.chat.len();
+                let mut delivered = Vec::new();
+                let mut lost = Vec::new();
+                let mut offered = 0;
+                for i in 0..count {
+                    let chat = i % every != 0;
+                    bob.foreign(3);
+                    prev = bob.push(chat, prev);
+                    if i % 31 == 0 {
+                        lost.push(prev);
+                    } else {
+                        delivered.push(prev);
+                        offered += usize::from(chat);
+                    }
+                }
+                if reverse {
+                    delivered.reverse();
+                }
+                for seq in delivered {
+                    let env = bob.own(seq).expect("own").clone();
+                    st.cmd_net_delivered("bob".into(), env, None).expect("delivery");
+                }
+                let w = &st.delivery.accepted["bob"];
+                let ranges = w.early.len();
+                let bytes = serde_json::to_vec(&w.early).expect("ranges").len();
+                let held = st.inbound_held_bytes("bob");
+                let shown = st.chat.len() - base;
+                assert!(ranges <= limit && shown <= offered);
+                if limit == 1024 {
+                    assert_eq!(shown, offered, "all offered chats fit");
+                }
+                assert!(lost.iter().all(|s| !w.for_sheet().is_accepted(*s)));
+                let out = run(&mut st, &mut bob, 600, prev).await;
+                let seconds = out.level_at.expect("caught up");
+                eprintln!("own={count} request_every={every} reverse={reverse} limit={limit} ranges={ranges} shown={shown}/{offered} range_bytes={bytes} held_bytes={held} seconds={seconds} resent={}", out.resent);
+                let want: BTreeSet<_> = bob.log.iter().filter_map(|e| match &e.body {
+                    WorkspaceEvent::Chat(m) if e.by == "bob" => Some(m.id),
+                    _ => None,
+                }).collect();
+                assert_eq!(out.applied, want.len());
+                assert_eq!(st.chat.iter().map(|m| m.id).collect::<BTreeSet<_>>(), want);
+                assert_eq!(out.resent, u64::try_from(lost.len()).expect("small"));
+                assert!(st.delivery.accepted["bob"].early.is_empty());
+            }
+        }
+    }
 }

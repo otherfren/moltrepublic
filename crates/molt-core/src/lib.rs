@@ -2292,6 +2292,12 @@ pub struct AcceptedWindow {
     /// so the frontier can climb through them after a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(u64, u64)>,
+    /// Applied but still owed, as (predecessor, first, last). Local only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub early: Vec<(u64, u64, u64)>,
+    /// Latest early reaction per message, until its range joins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub early_reactions: Vec<(MessageId, u64)>,
     /// Receiver-local: how this window came to be ([`RestoreProof`]);
     /// absent on every window an older build wrote.
     #[serde(default, skip_serializing_if = "RestoreProof::is_unknown")]
@@ -2413,6 +2419,17 @@ impl AcceptedWindow {
             self.set(self.high - 1 - seq);
         }
         true
+    }
+
+    /// Join a proven chain. Only its tail can still have explicit bits.
+    pub fn accept_range(&mut self, first: u64, last: u64) {
+        if first == 0 || first > last {
+            return;
+        }
+        self.accept(last);
+        for seq in first.max(self.high.saturating_sub(ACCEPT_WINDOW_BITS))..last {
+            self.set(self.high - 1 - seq);
+        }
     }
 
     /// Set the bit at `offset` (< [`ACCEPT_WINDOW_BITS`]).
@@ -12226,6 +12243,29 @@ mod tests {
     }
 
     // ---- AcceptedWindow (delivery guarantee §4.2) -------------------------
+
+    #[test]
+    fn accepted_window_keeps_early_history_local() {
+        let local = serde_json::json!({
+            "high": 5, "early": [[7, 9, 12]], "early_reactions": [[MessageId([3; 16]), 9]]
+        });
+        let w: AcceptedWindow = serde_json::from_value(local.clone()).expect("local");
+        assert_eq!(serde_json::to_value(&w).expect("stored"), local);
+        assert_eq!(serde_json::to_value(w.for_sheet()).expect("sheet"), serde_json::json!({"high": 5}));
+        assert!(!w.is_accepted(9));
+    }
+
+    #[test]
+    fn accepted_window_joins_only_the_range_even_at_a_large_distance() {
+        let mut w = AcceptedWindow::default();
+        w.accept(100);
+        w.accept_range(7, 64);
+        assert!((7..=64).all(|s| w.is_accepted(s)));
+        assert!(!w.is_accepted(6) && !w.is_accepted(65) && w.is_accepted(100));
+        w.accept_range(102, 1 << 40);
+        assert_eq!(w.high, 1 << 40);
+        assert!((w.high - ACCEPT_WINDOW_BITS..=w.high).all(|s| w.is_accepted(s)));
+    }
 
     /// Basics: nothing accepted at birth; a fresh seq accepts once and dups
     /// after; a forward jump marks the previous high as accepted below it.
