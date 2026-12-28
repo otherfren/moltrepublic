@@ -436,6 +436,38 @@ impl State {
         self.chain.blocks.iter().any(|b| b.height == height && self.block_id_of(b) == hash)
     }
 
+    /// A sparse comparison needs the first sampled mismatch. The next
+    /// height to serve after a match (`serve_from_for`) may be unsampled.
+    pub(crate) fn cmd_chain_compare(
+        &self,
+        mut samples: Vec<molt_core::HeightHash>,
+    ) -> Result<molt_core::Reply, molt_core::MoltError> {
+        use molt_core::MoltError::BadPayload;
+
+        molt_core::check_chain_compare_count(samples.len()).map_err(BadPayload)?;
+        for sample in &mut samples {
+            molt_core::check_chain_compare_hash(&sample.hash).map_err(BadPayload)?;
+            sample.hash.make_ascii_lowercase();
+        }
+        let blocks = &self.chain.blocks;
+        let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
+            return Err(BadPayload("no chain head".into()));
+        };
+        let (held_from, held_to) = (first.height, last.height);
+        let first_differs = samples.iter()
+            .filter(|s| (held_from..=held_to).contains(&s.height))
+            .filter(|s| {
+                if s.hash.len() == 12 {
+                    self.own_hash(s.height).is_some_and(|id| !id.starts_with(&s.hash))
+                } else {
+                    !self.holds_block(s.height, &s.hash)
+                }
+            })
+            .map(|s| s.height)
+            .min();
+        Ok(molt_core::Reply::ChainCompared { first_differs, held_from, held_to })
+    }
+
     /// S5: the lock's takeover asks its peers for a block at `height` it
     /// may have missed, outside the catch-up dedup.
     pub(crate) fn ask_for_height(&mut self, height: u64) {

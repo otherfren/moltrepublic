@@ -3271,6 +3271,7 @@ impl State {
             Command::UiAction { action } => self.cmd_ui_action(action),
             Command::ReadChain => self.cmd_read_chain(),
             Command::BranchStatus => self.cmd_branch_status(),
+            Command::ChainCompare { samples } => self.cmd_chain_compare(samples),
             Command::EvidenceOffer { member } => self.cmd_evidence_offer(&member),
             Command::EvidenceAdopt { member } => self.cmd_evidence_adopt(&member),
             Command::EvidenceDismiss { member } => self.cmd_evidence_dismiss(&member),
