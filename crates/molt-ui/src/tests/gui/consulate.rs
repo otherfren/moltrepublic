@@ -1989,24 +1989,76 @@ fn switch_keeps_an_answer_with_its_request_until_discarded() {
 }
 
 #[test]
-fn switch_drops_confirmation_from_the_previous_opening() {
+fn switch_a_late_success_closes_only_the_unchanged_writer() {
     let (ui, _shown) = screen("requests", 0);
     let g = ui.global::<Consulate>();
-    g.invoke_select(id(1).into());
-    g.invoke_write(1);
-    g.set_compose_text("first".into());
-    let old = pane::sending(&ui).expect("sent");
-    pane::enter_workspace(&ui, "next");
+    for kind in [1, 3] {
+        for edited in [false, true] {
+            land(&ui, Views { keys: Some(keys()), ..waiting(1) });
+            g.invoke_select(id(1).into());
+            g.invoke_write(kind);
+            g.set_compose_text("first".into());
+            let old = pane::sending(&ui).expect("sent");
+            pane::enter_workspace(&ui, "next");
+            pane::enter_workspace(&ui, "w");
+            assert_eq!(g.get_compose_text(), "first");
+            if edited {
+                g.set_compose_text("second".into());
+            }
+            ui.invoke_clear_toast();
+            assert!(!pane::settled(&ui, &old, Ok(Reply::Ack), "done".into()));
+            assert_eq!(ui.get_toast_text(), "");
+            assert_eq!(g.get_compose(), if edited { kind } else { 0 });
+            if edited {
+                assert_eq!(g.get_compose_text(), "second");
+                let new = pane::sending(&ui).expect("sent again");
+                assert!(pane::settled(&ui, &new, Ok(Reply::Ack), "done".into()));
+            }
+            pane::enter_workspace(&ui, "next");
+            pane::enter_workspace(&ui, "w");
+            assert_eq!(g.get_compose(), 0);
+        }
+    }
+}
+
+#[test]
+fn switch_a_restored_message_requests_keys_over_chat() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    land(&ui, Views { keys: Some(keys()), ..Default::default() });
+    g.invoke_write(3);
+    g.set_compose_text("draft".into());
+    pane::enter_workspace(&ui, "other");
+    ui.set_selected_surface("chat".into());
     pane::enter_workspace(&ui, "w");
-    ui.invoke_clear_toast();
-    assert!(!pane::settled(&ui, &old, Ok(Reply::Ack), "done".into()));
-    assert_eq!(ui.get_toast_text(), "");
-    assert_eq!(g.get_compose_text(), "first");
-    let new = pane::sending(&ui).expect("sent again");
-    assert!(pane::settled(&ui, &new, Ok(Reply::Ack), "done".into()));
-    pane::enter_workspace(&ui, "next");
+    let requested = Rc::new(std::cell::Cell::new(false));
+    let seen = requested.clone();
+    g.on_refresh(move || seen.set(true));
+    pane::apply(&ui, &bundle(0, "w"));
+    assert!(requested.get());
+    land(&ui, Views { keys: Some(keys()), ..Default::default() });
+    assert!(matches!(pane::compose_command(&ui), Some(Command::ConsulateSend { key, .. }) if key == KEY));
+}
+
+#[test]
+fn switch_a_writer_waits_for_matching_cards() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    let cards = ui.global::<WikiState>();
+    cards.set_ws_id("w".into());
+    cards.set_shown_ws("other".into());
+    g.invoke_write(3);
+    assert_eq!(g.get_compose(), 0);
+    cards.set_shown_ws("w".into());
+    g.invoke_write(3);
+    g.set_compose_text("draft".into());
+    pane::enter_workspace(&ui, "other");
+    cards.set_shown_ws("other".into());
     pane::enter_workspace(&ui, "w");
     assert_eq!(g.get_compose(), 0);
+    cards.set_shown_ws("w".into());
+    pane::apply(&ui, &bundle(0, "w"));
+    assert_eq!(g.get_compose_text(), "draft");
 }
 
 #[test]
@@ -2027,4 +2079,18 @@ fn switch_forgets_only_the_answer_accepted_while_away() {
         assert_eq!(g.get_compose() == 1, edited);
         assert_eq!(g.get_compose_text(), if edited { "second" } else { "" });
     }
+}
+
+#[test]
+fn switch_a_late_mode_reply_cannot_release_another_wait() {
+    let (ui, _shown) = screen("requests", 0);
+    let old = pane::sending(&ui).expect("mode change");
+    pane::enter_workspace(&ui, "next");
+    pane::enter_workspace(&ui, "w");
+    ui.global::<WikiState>().set_ws_opening("2".into());
+    let current = pane::sending(&ui).expect("new mode change");
+    ui.invoke_clear_toast();
+    assert!(!pane::settled(&ui, &old, Ok(Reply::Ack), "old".into()));
+    assert!(ui.get_toast_text().is_empty() && ui.global::<Consulate>().get_busy());
+    assert!(pane::settled(&ui, &current, Ok(Reply::Ack), "current".into()));
 }

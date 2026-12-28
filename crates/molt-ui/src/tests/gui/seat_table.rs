@@ -538,3 +538,26 @@ fn a_long_hint_wraps_inside_its_column() {
     let group = by_id(&ui, "AppWindow::os-seats").expect("the seats group");
     assert!(group.0 + group.2 <= pane.0 + pane.2 + 0.5, "the table stays in the pane: {group:?} {pane:?}");
 }
+
+#[test]
+fn switch_the_name_pencil_waits_for_the_new_cards() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    let cards = ui.global::<WikiState>();
+    cards.set_ws_id("next".into());
+    cards.set_shown_ws("old".into());
+    let banner = Handle::find_by_element_type_name(&ui, "OrgBanner").next().expect("banner");
+    let (x, y, w, h) = rect(&banner);
+    let pencil = Handle::find_by_accessible_label(&ui, "✎").find(|e| {
+        let p = e.absolute_position();
+        p.x > x + w - 60.0 && (y..y + h).contains(&p.y)
+    }).expect("name pencil");
+    targets_settled();
+    click(&ui, &pencil);
+    assert!(!ui.get_org_name_modal_open());
+    cards.set_shown_ws("next".into());
+    targets_settled();
+    click(&ui, &pencil);
+    assert!(ui.get_org_name_modal_open());
+    assert_eq!(ui.get_org_name_draft(), "Republic");
+}

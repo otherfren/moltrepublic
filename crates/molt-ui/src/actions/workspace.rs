@@ -344,7 +344,7 @@ impl Draft {
                 ui.set_org_relay_add_error(error.into());
                 ui.set_org_relays_modal_open(true);
             }
-            Self::Seal(seal) => seal.draft.restore(ui),
+            Self::Seal(seal) => seal.restore(ui),
         }
         refresh_editor(ui);
     }

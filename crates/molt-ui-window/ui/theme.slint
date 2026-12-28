@@ -826,6 +826,7 @@ export global WikiState {
     callback workspace-changed();
     // whose cards are on screen: behind `ws-id` until its surfaces are read
     in-out property <string> shown-ws;
+    out property <bool> cards-current: self.shown-ws == self.ws-id;
     // a command was refused: another republic is open than the one shown
     callback republic-moved();
     callback draft-loaded(string);

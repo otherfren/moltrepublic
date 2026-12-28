@@ -1046,7 +1046,7 @@ impl DiplomacyUi {
     }
 
     /// What was sent is no draft any more, unless it was changed since.
-    pub(crate) fn drop_draft(&mut self, workspace: &str, of: &(String, String), sent: &MessageDraft) -> bool {
+    pub(crate) fn drop_draft(&mut self, workspace: &str, of: &(String, String), sent: &MessageDraft) {
         let talks = if self.workspace == workspace { Some(&mut self.talks) } else { self.shelved.get_mut(workspace) };
         if let Some(t) = talks.filter(|t| t.drafts.get(of) == Some(sent)) {
             t.drafts.remove(of);
@@ -1054,9 +1054,7 @@ impl DiplomacyUi {
             if self.workspace == workspace && self.draft_of.as_ref() == Some(of) {
                 self.consumed = Some((of.clone(), sent.draft.clone()));
             }
-            return true;
         }
-        false
     }
 
     /// The list on screen; `None` = the address book.

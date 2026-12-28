@@ -8,6 +8,7 @@ pub(crate) struct Dialogs {
     count: u64,
     /// 0 = none.
     open: u64,
+    restored: Option<u64>,
     out: Vec<u64>,
 }
 
@@ -22,11 +23,13 @@ impl Dialogs {
     pub(crate) fn open(&mut self) {
         self.count += 1;
         self.open = self.count;
+        self.restored = None;
     }
 
     /// What is out stays out; its answer finds no dialog.
     pub(crate) fn close(&mut self) {
         self.open = 0;
+        self.restored = None;
     }
 
     /// Keep counting across a switch so no old answer can find a new dialog.
@@ -44,9 +47,18 @@ impl Dialogs {
         self.out.contains(&self.open)
     }
 
+    /// A restored draft keeps its identity until a new send, without reviving the wait.
+    pub(crate) fn restore<T>(&mut self, saved: &Sent<T>) {
+        self.restored = Some(saved.opening);
+    }
+
+    pub(crate) fn restored(&self) -> bool {
+        self.restored.is_some()
+    }
+
     /// A success while away may retire only this exact draft and opening.
     pub(crate) fn snapshot<T>(&self, draft: T) -> Sent<T> {
-        Sent { opening: self.open, draft }
+        Sent { opening: self.restored.unwrap_or(self.open), draft }
     }
 
     /// `None` while the last one sent from here is still out. `draft`: every
@@ -55,6 +67,7 @@ impl Dialogs {
         if self.busy() {
             return None;
         }
+        self.restored = None;
         self.out.push(self.open);
         Some(self.snapshot(draft))
     }

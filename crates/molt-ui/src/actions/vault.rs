@@ -169,13 +169,14 @@ fn seal_draft(ui: &AppWindow) -> SealDraft {
     }
 }
 
-impl SealDraft {
+impl Sent<SealDraft> {
     pub(crate) fn restore(self, ui: &AppWindow) {
-        ui.set_vt_seal_name(self.name.into());
-        ui.set_vt_seal_kind(self.kind.into());
-        ui.set_vt_seal_text(self.text.0.as_str().into());
-        ui.set_vt_seal_open(true);
         seal_opened(ui);
+        SEALS.with_borrow_mut(|d| d.restore(&self));
+        ui.set_vt_seal_name(self.draft.name.into());
+        ui.set_vt_seal_kind(self.draft.kind.into());
+        ui.set_vt_seal_text(self.draft.text.0.as_str().into());
+        ui.set_vt_seal_open(true);
     }
 }
 
@@ -193,7 +194,7 @@ pub(crate) fn seal_issued(ui: &AppWindow) -> Option<SealOut> {
     let sent = SEALS.with_borrow_mut(|d| d.send(seal_draft(ui)))?;
     show_busy(ui);
     let asked = asked(ui);
-    let opening = crate::node::Opening { workspace: asked.workspace.clone(), ..crate::node::Opening::of(ui) };
+    let opening = crate::node::Opening::of(ui);
     Some(SealOut { opening, asked, sent })
 }
 
@@ -208,6 +209,8 @@ pub(crate) fn seal_result(ui: &AppWindow, ctx: &Ctx, out: &SealOut, res: Result<
         }
     }) {
         seal_settled(ui, out, res);
+    } else if res.is_ok() && ui.get_vt_seal_open() && snapshot(ui) == out.sent {
+        close_seal(ui);
     }
 }
 

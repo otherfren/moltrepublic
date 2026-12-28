@@ -2839,6 +2839,20 @@ export component AppWindow inherits Window {
     // save the proposed image's original bytes to disk (save dialog,
     // suggested file name = the proposal's value)
     callback save-proposal-image(string /* base64 payload bytes */, string /* file name */);
+    function edit-charter() {
+        if (WikiState.cards-current) {
+            root.charter-view-open = false;
+            root.org-charter-draft = root.active-agenda;
+            root.org-charter-was = root.active-agenda;
+            root.org-charter-modal-open = true;
+        }
+    }
+    function edit-relay-pool() {
+        if (WikiState.cards-current) {
+            root.relays-draft-seed();
+            root.org-relays-modal-open = true;
+        }
+    }
     in-out property <bool> org-charter-modal-open: false;
     in-out property <string> org-charter-draft;
     in-out property <string> org-charter-was;
@@ -7268,9 +7282,11 @@ export component AppWindow inherits Window {
                                         root.org-logo-modal-open = true;
                                     }
                                     edit-name => {
-                                        root.org-name-draft = root.active-workspace;
-                                        root.org-name-was = root.active-workspace;
-                                        root.org-name-modal-open = true;
+                                        if (WikiState.cards-current) {
+                                            root.org-name-draft = root.active-workspace;
+                                            root.org-name-was = root.active-workspace;
+                                            root.org-name-modal-open = true;
+                                        }
                                     }
                                 }
                                 // untitled info strip: founding date, the
@@ -7372,8 +7388,7 @@ export component AppWindow inherits Window {
                                             root.org-retention-modal-open = true;
                                         }
                                         edit-relays => {
-                                            root.relays-draft-seed();
-                                            root.org-relays-modal-open = true;
+                                            root.edit-relay-pool();
                                         }
                                     }
                                 }
@@ -7456,9 +7471,7 @@ export component AppWindow inherits Window {
                                             tooltip: Strings.org-edit;
                                             tooltip-left: true;
                                             clicked => {
-                                                root.org-charter-draft = root.active-agenda;
-                                                root.org-charter-was = root.active-agenda;
-                                                root.org-charter-modal-open = true;
+                                                root.edit-charter();
                                             }
                                         }
                                     }
@@ -7545,8 +7558,7 @@ export component AppWindow inherits Window {
                                         root.org-retention-modal-open = true;
                                     }
                                     edit-relays => {
-                                        root.relays-draft-seed();
-                                        root.org-relays-modal-open = true;
+                                        root.edit-relay-pool();
                                     }
                                 }
                                 // WP4b: chain compaction (checkpoints) runs
@@ -8330,11 +8342,13 @@ export component AppWindow inherits Window {
                                                         tooltip: Strings.mp-desc-edit;
                                                         target: m.name;
                                                         clicked => {
-                                                            root.mp-member = m.name;
-                                                            root.mp-desc-draft = m.desc;
-                                                            root.mp-desc-was = m.desc;
-                                                            root.mp-desc-current = m.desc;
-                                                            root.mp-desc-open = true;
+                                                            if (WikiState.cards-current) {
+                                                                root.mp-member = m.name;
+                                                                root.mp-desc-draft = m.desc;
+                                                                root.mp-desc-was = m.desc;
+                                                                root.mp-desc-current = m.desc;
+                                                                root.mp-desc-open = true;
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -9158,11 +9172,13 @@ export component AppWindow inherits Window {
                             grants: root.vault-grants;
                             unsealed: root.vault-unsealed;
                             seal-clicked => {
-                                root.vt-seal-name = "";
-                                root.vt-seal-kind = "text";
-                                root.vt-seal-text = "";
-                                root.vt-seal-open = true;
-                                root.vault-seal-opened();
+                                if (WikiState.cards-current) {
+                                    root.vt-seal-name = "";
+                                    root.vt-seal-kind = "text";
+                                    root.vt-seal-text = "";
+                                    root.vt-seal-open = true;
+                                    root.vault-seal-opened();
+                                }
                             }
                             grant-clicked(id, name) => {
                                 root.vt-grant-secret = id;
@@ -12576,10 +12592,7 @@ export component AppWindow inherits Window {
         // modal, exactly like the pencil on the status card
         alt-label: Strings.org-edit;
         alted => {
-            root.charter-view-open = false;
-            root.org-charter-draft = root.active-agenda;
-            root.org-charter-was = root.active-agenda;
-            root.org-charter-modal-open = true;
+            root.edit-charter();
         }
         dismissed => {
             root.charter-view-open = false;

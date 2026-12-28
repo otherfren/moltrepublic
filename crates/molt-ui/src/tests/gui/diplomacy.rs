@@ -1604,6 +1604,7 @@ let word = g.get_item().state;
         for replaced in [false, true] {
             let (ui, _shown) = screen_with("talks", 0, twins());
             session(&ui, "w");
+            ui.global::<WikiState>().set_shown_ws("w".into());
             press(&ui, true, A);
             press(&ui, false, WRITE);
             type_text(&ui, "same");
@@ -1637,6 +1638,7 @@ let word = g.get_item().state;
         let g = ui.global::<Diplomacy>();
         let link = |w: &str, l: &str, n: u32| pane::issue(&ui, w, &MemberSecret(l.into()), &fingerprint(&hex(n)));
         session(&ui, "w");
+        ui.global::<WikiState>().set_shown_ws("w".into());
         assert_eq!(g.get_talks().row_count(), 2);
         press(&ui, true, A);
         press(&ui, false, WRITE);
@@ -3041,4 +3043,17 @@ fn a_partners_text_is_released_by_a_dialog() {
     pane::apply(&ui, &bundle(0, "w", f));
     settle();
     assert_eq!((g.get_form(), g.get_partner().check.line.as_str()), (0, "Released for this seat's agent"));
+}
+
+#[test]
+fn switch_a_diplomacy_writer_waits_for_matching_cards() {
+    let (ui, _shown) = screen("inbox", 0);
+    let cards = ui.global::<WikiState>();
+    cards.set_ws_id("w".into());
+    cards.set_shown_ws("other".into());
+    pane::open_form(&ui, 13, PEER);
+    assert_eq!(ui.global::<Diplomacy>().get_form(), 0);
+    cards.set_shown_ws("w".into());
+    pane::open_form(&ui, 13, PEER);
+    assert_eq!(ui.global::<Diplomacy>().get_form(), 13);
 }

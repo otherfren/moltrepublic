@@ -683,20 +683,29 @@ fn switch_restores_the_name_and_charter_only_over_their_own_cards() {
 }
 
 #[test]
-fn switch_leaves_the_new_seal_untouched_by_the_old_success() {
-    use crate::actions::vault::{seal_opened, seal_issued, seal_settled};
+fn switch_a_late_success_closes_only_the_restored_unchanged_seal() {
+    use crate::actions::vault::{seal_opened, seal_issued, seal_result};
     let rt = rt();
     let _guard = rt.enter();
     let t = two(&rt);
-    t.ui.set_vt_seal_open(true);
-    seal_opened(&t.ui);
-    t.ui.set_vt_seal_name("label".into());
-    t.ui.set_vt_seal_text("draft".into());
-    let old = seal_issued(&t.ui).expect("sent");
-    t.reopen_unseen(&rt);
-    seal_settled(&t.ui, &old, Ok(Reply::Ack));
-    assert!(t.ui.get_vt_seal_open() && !t.ui.get_vt_seal_busy());
-    assert!(t.ui.get_vt_seal_text() == "draft");
+    for edited in [false, true] {
+        t.ui.set_vt_seal_open(true);
+        seal_opened(&t.ui);
+        t.ui.set_vt_seal_name("label".into());
+        t.ui.set_vt_seal_text("draft".into());
+        let old = seal_issued(&t.ui).expect("sent");
+        t.reopen_unseen(&rt);
+        assert!(t.ui.get_vt_seal_open() && !t.ui.get_vt_seal_busy());
+        if edited {
+            t.ui.set_vt_seal_text("changed".into());
+        }
+        t.ui.invoke_clear_toast();
+        seal_result(&t.ui, &t.cx, &old, Ok(Reply::Ack));
+        assert_eq!(t.ui.get_vt_seal_open(), edited);
+        assert!(t.ui.get_toast_text().is_empty());
+        t.reopen_unseen(&rt);
+        assert!(t.ui.get_vt_seal_text() == if edited { "changed" } else { "" });
+    }
 }
 
 #[test]
@@ -785,39 +794,33 @@ fn review_an_older_read_cannot_reopen_a_closed_republic() {
     assert!(t.ui.global::<WikiState>().get_ws_id().is_empty());
 }
 
+#[cfg(feature = "live-preview")]
 #[test]
-fn review_a_dialog_opened_between_reads_stays_with_the_visible_cards() {
+fn switch_old_cards_cannot_replace_the_kept_seal() {
     let rt = rt();
     let _guard = rt.enter();
     let t = two(&rt);
+    let ui = &t.ui;
+    ui.set_vt_seal_open(true);
+    crate::actions::vault::seal_opened(ui);
+    ui.set_vt_seal_text("first".into());
     t.open(&rt, &t.two);
     t.session_lands(&rt);
-    assert_eq!(crate::node::shown(&t.ui), t.one);
-    t.ui.set_vt_seal_open(true);
-    crate::actions::vault::seal_opened(&t.ui);
-    t.ui.set_vt_seal_text("first".into());
-    rt.block_on(t.w.execute(Command::CloseWorkspace)).expect("closed");
-    t.session_lands(&rt);
-    t.switch(&rt, &t.two, false);
-    assert!(!t.ui.get_vt_seal_open() && t.ui.get_vt_seal_text().is_empty());
-    t.switch(&rt, &t.one, false);
-    assert!(t.ui.get_vt_seal_open() && t.ui.get_vt_seal_text() == "first");
-}
-
-#[test]
-fn review_new_cards_park_a_dialog_opened_on_the_old_cards() {
-    let rt = rt();
-    let _guard = rt.enter();
-    let t = two(&rt);
-    t.open(&rt, &t.two);
-    t.session_lands(&rt);
-    t.ui.set_org_name_modal_open(true);
-    t.ui.set_org_name_draft("first".into());
+    assert_eq!(crate::node::shown(ui), t.one);
+    ui.window().set_size(slint::PhysicalSize::new(1400, 900));
+    ui.set_selected_surface("vault".into());
+    ui.set_selected_view("secrets".into());
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab { key: "vault".into(), ..Default::default() }])));
+    ui.set_vault_real(true);
+    let _shown = show_headless(ui);
+    targets_settled();
+    let button = i_slint_backend_testing::ElementHandle::find_by_element_id(ui, "VaultPane::vt-seal-btn")
+        .next().expect("seal button");
+    click(ui, &button);
+    assert!(!ui.get_vt_seal_open());
     t.show(&rt);
-    assert!(!t.ui.get_org_name_modal_open());
     t.switch(&rt, &t.one, false);
-    assert!(t.ui.get_org_name_modal_open());
-    assert_eq!(t.ui.get_org_name_draft(), "first");
+    assert!(ui.get_vt_seal_open() && ui.get_vt_seal_text() == "first");
 }
 
 #[test]

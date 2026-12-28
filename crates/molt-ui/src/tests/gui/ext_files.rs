@@ -606,3 +606,27 @@ fn review_messages_return_with_files_and_the_same_key_by_id() {
         assert_eq!(g.get_compose(), 0);
     }
 }
+
+#[test]
+fn switch_sent_files_leave_an_edited_diplomacy_draft() {
+    let mut there = dp::contact(dp::PEER, "Harbour", ContactState::Active);
+    there.takes_files = true;
+    let (ui, _shown) = dips::screen_with("inbox", 0, dp::facts(vec![there], vec![], vec![dp::contact_op(dp::PEER, 1, 2, "Harbour")]));
+    xf::wire_local(&ui);
+    xf::enter_workspace(&ui, "w");
+    let g = ui.global::<Diplomacy>();
+    dpane::open_form(&ui, 13, dp::PEER);
+    g.set_form_text("first".into());
+    attach(&ui, &file(1, "sent.png", 10));
+    let sent = dpane::confirm(&ui).expect("sent");
+    g.set_form_text("second".into());
+    attach(&ui, &file(2, "next.png", 10));
+    let facts = dpane::with(|st| st.facts.clone());
+    dpane::enter_workspace(&ui, "other");
+    dpane::answered(&ui, &sent, Some(Ok(Reply::Ack)));
+    dpane::enter_workspace(&ui, "w");
+    dpane::with(|st| st.facts = facts);
+    dpane::open_form(&ui, 13, dp::PEER);
+    assert_eq!(g.get_form_text(), "second");
+    assert_eq!(attached(&ui), ["next.png"]);
+}

@@ -810,7 +810,7 @@ fn form_whys(g: &Diplomacy<'_>, st: &DiplomacyUi) {
 /// Fill a dialog and open it; `about` is a partner, a draft or a message.
 pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
     let g = ui.global::<Diplomacy>();
-    if g.get_form() != 0 {
+    if g.get_form() != 0 || (form == 13 && !ui.global::<crate::WikiState>().get_cards_current()) {
         return;
     }
     close_form(ui);
@@ -1056,8 +1056,8 @@ pub(crate) fn answered(ui: &AppWindow, s: &Sending, res: Option<Result<Reply, Mo
     let fields = fields(ui);
     let here = s.opening.finish_draft(ui, || {
         if let (Some(Ok(_)), Some((of, sent))) = (&res, &s.draft) {
-            let retired = with(|st| st.drop_draft(&s.workspace, of, sent));
-            if let (true, Command::DiplomacyMessage { files, .. }) = (retired, &s.cmd) {
+            with(|st| st.drop_draft(&s.workspace, of, sent));
+            if let Command::DiplomacyMessage { files, .. } = &s.cmd {
                 ext_files::gone_out(&file_draft(&s.workspace, of.clone()), files);
             }
         }

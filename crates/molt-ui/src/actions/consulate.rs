@@ -24,7 +24,7 @@ use crate::dialog::Sent;
 use crate::i18n::error_toast;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, ProposalRowData, SurfacesBundle};
-use crate::{AppWindow, Consulate, ConsulateHint, ConsulateLine, ConsulateKeyEntry, ConsulateVersionRow, ProgressStep, ProposalRow, Strings};
+use crate::{AppWindow, Consulate, ConsulateHint, ConsulateLine, ConsulateKeyEntry, ConsulateVersionRow, ProgressStep, ProposalRow, Strings, WikiState};
 
 const HOUR: u32 = 3_600;
 /// The second click of a pair must not reach the vote that moved up.
@@ -58,16 +58,17 @@ pub(crate) fn enter_workspace(ui: &AppWindow, workspace: &str) {
 
 fn enter(ui: &AppWindow, workspace: &str) -> bool {
     if with(|st| st.workspace == workspace) {
-        return false;
+        return restore(ui);
     }
     let left = place(ui);
     let g = ui.global::<Consulate>();
-    let pending = with(|st| st.dialogs.busy()).then(|| {
+    let pending = with(|st| st.dialogs.busy() || st.dialogs.restored()).then(|| {
         let fields = draft(ui);
         with(|st| st.dialogs.snapshot(fields))
     });
     with(|st| {
-        if !st.workspace.is_empty() {
+        // A second switch before the cards arrive must leave the parked draft alone.
+        if !st.workspace.is_empty() && !st.places.contains_key(&st.workspace) {
             let kind = g.get_compose();
             let writing = kind == 3 || (matches!(kind, 1 | 2) && !st.about.is_empty());
             let answer = writing.then(|| AnswerDraft {
@@ -91,6 +92,15 @@ fn enter(ui: &AppWindow, workspace: &str) -> bool {
         st.enter(workspace);
     });
     reset(ui);
+    restore(ui);
+    true
+}
+
+fn restore(ui: &AppWindow) -> bool {
+    if !ui.global::<WikiState>().get_cards_current() {
+        return false;
+    }
+    let g = ui.global::<Consulate>();
     if let Some((p, answer)) = with(|st| st.places.remove(&st.workspace)) {
         put(ui, p);
         if let Some(draft) = answer {
@@ -98,6 +108,9 @@ fn enter(ui: &AppWindow, workspace: &str) -> bool {
                 with(|st| st.send_ids = vec![draft.key.clone()]);
             }
             open_writer(ui, draft.kind, draft.request, draft.key);
+            if let Some(sent) = draft.pending {
+                with(|st| st.dialogs.restore(&sent));
+            }
             if draft.fixed {
                 g.set_compose_title(ui.global::<Strings>().get_cs_follow_up());
                 g.set_compose_key_fixed(true);
@@ -105,8 +118,9 @@ fn enter(ui: &AppWindow, workspace: &str) -> bool {
             g.set_compose_text(draft.text.into());
             g.set_compose_json(draft.json.into());
         }
+        return true;
     }
-    true
+    false
 }
 
 /// The mirror's entry: the switch, the open cards and who can be reached.
@@ -128,7 +142,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
         st.pending = b.surfaces.iter().find(|s| s.key == "consulate").map(|s| s.pending.clone()).unwrap_or_default();
     });
     render(ui);
-    if mode.is_some_and(|m| m != ModeValue::Off) && ui.get_selected_surface() == "consulate" {
+    if g.get_compose() == 3 || (mode.is_some_and(|m| m != ModeValue::Off) && ui.get_selected_surface() == "consulate") {
         g.invoke_refresh();
     }
 }
@@ -809,7 +823,7 @@ fn close_compose(g: &Consulate<'_>) {
 /// Open the writing dialog: 1 answer, 2 approach, 3 message, 4 discard.
 pub(crate) fn write(ui: &AppWindow, kind: i32) {
     let g = ui.global::<Consulate>();
-    if g.get_compose() != 0 {
+    if g.get_compose() != 0 || (kind != 4 && !ui.global::<WikiState>().get_cards_current()) {
         return;
     }
     let id = if kind == 3 { String::new() } else { with(|st| st.selected.clone()) };
@@ -865,14 +879,20 @@ fn opened(g: &Consulate<'_>) {
 /// Everything the open dialog would send.
 fn draft(ui: &AppWindow) -> Vec<String> {
     let g = &ui.global::<Consulate>();
-    let key = with(|st| st.send_key(g.get_compose_key()).cloned().unwrap_or_default());
-    let mut out = vec![g.get_compose().to_string(), key, g.get_form().to_string()];
+    if matches!(g.get_compose(), 1..=3) {
+        let mut out = vec![g.get_compose().to_string(), g.get_compose_text().into(), g.get_compose_json().into()];
+        if g.get_compose() == 3 {
+            out.push(with(|st| st.send_key(g.get_compose_key()).cloned().unwrap_or_default()));
+        }
+        out.extend(files(ui).into_iter().map(|f| f.sha256));
+        return out;
+    }
+    let mut out = vec![g.get_compose().to_string(), g.get_form().to_string()];
     let fields = [
-        g.get_compose_text(), g.get_compose_json(), g.get_form_key(), g.get_form_desc(), g.get_form_open(), g.get_form_bytes(),
+        g.get_form_key(), g.get_form_desc(), g.get_form_open(), g.get_form_bytes(),
         g.get_form_min(), g.get_form_hour(), g.get_form_polls(), g.get_form_hours(), g.get_release_ask(),
     ];
     out.extend(fields.iter().map(ToString::to_string));
-    out.extend(files(ui).into_iter().map(|f| f.sha256));
     out
 }
 
@@ -890,6 +910,9 @@ fn ask_release(ui: &AppWindow, id: &str) {
 
 /// A message that refers to the selected request, under its key.
 pub(crate) fn follow_up(ui: &AppWindow) {
+    if !ui.global::<WikiState>().get_cards_current() {
+        return;
+    }
     let g = ui.global::<Consulate>();
     let found = with(|st| {
         let row = &st.item.as_ref()?.row;
@@ -1018,6 +1041,7 @@ pub(crate) fn form_command(g: &Consulate<'_>) -> Result<Command, ()> {
 
 /// What is on its way: from which republic and which opening.
 pub(crate) struct Out {
+    opening: crate::node::Opening,
     workspace: String,
     sent: Sent,
     /// Whose files went along.
@@ -1028,7 +1052,12 @@ pub(crate) struct Out {
 pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
     let g = ui.global::<Consulate>();
     let (draft, files) = (draft(ui), file_target(ui).map(|t| t.draft));
-    let out = with(|st| Some(Out { files, workspace: st.workspace.clone(), sent: st.dialogs.send(draft)? }));
+    let out = with(|st| Some(Out {
+        opening: crate::node::Opening::of(ui),
+        workspace: st.workspace.clone(),
+        sent: st.dialogs.send(draft)?,
+        files,
+    }));
     render_dialogs(&g);
     out
 }
@@ -1036,7 +1065,10 @@ pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
 /// The engine's word: accepted closes the dialog that asked, if it still
 /// holds what was sent; a refusal keeps it. Whether it was accepted here.
 pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, done: slint::SharedString) -> bool {
-    if res.is_ok() {
+    let here = out.opening.finish_draft(ui, || {
+        if res.is_err() {
+            return;
+        }
         with(|st| {
             if let Some((_, answer)) = st.places.get_mut(&out.workspace) {
                 if answer.as_ref().and_then(|a| a.pending.as_ref()) == Some(&out.sent) {
@@ -1045,8 +1077,14 @@ pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, 
                 }
             }
         });
-    }
-    if !with(|st| st.workspace == out.workspace && st.dialogs.pending(&out.sent)) {
+        if with(|st| st.workspace == out.workspace && st.dialogs.restored()) {
+            let current = draft(ui);
+            if with(|st| st.dialogs.snapshot(current) == out.sent) {
+                close_dialogs(ui);
+            }
+        }
+    });
+    if !here || !with(|st| st.workspace == out.workspace && st.dialogs.pending(&out.sent)) {
         return false;
     }
     let draft = draft(ui);
@@ -1127,11 +1165,11 @@ fn close_secret(ui: &AppWindow) {
 fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
     let done = ui.global::<Strings>().get_toast_proposed();
     let Some(out) = sending(ui) else { return };
-    let (w, weak) = (cx.wallet.at(&out.workspace), cx.reply_target());
+    let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.unless_reopened() {
+            if let Some(ui) = weak.upgrade() {
                 settled(&ui, &out, res, done);
             }
         });
