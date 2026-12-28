@@ -1172,8 +1172,10 @@ impl State {
             // other members' signatures arrive over the mesh
             if cosign {
                 self.chain_sign_and_gossip_approval(id.0);
-                // a decision held unsigned (B5) has no `Approved` in the log
-                if self.approves(id.0) && !self.own_signature_stands(id.0) {
+                if self.vote_waits_for_disk(id.0) {
+                    warnings.push(crate::chain::DISK_WAIT.to_string());
+                } else if self.approves(id.0) && !self.own_signature_stands(id.0) {
+                    // A relay decision held unsigned has no Approved in the log.
                     self.snapshot_to_disk();
                 }
             }
@@ -1432,7 +1434,11 @@ impl State {
                     channel: molt_core::ChannelRef::Patch { id },
                     held_for_secs: self.seal_hold_secs(id.0),
                     head: self.chain.head.as_ref().map_or(0, |h| h.height),
-                    held: self.approval_held(id.0),
+                    held: if self.chain.unsaved && v.state == ProposalState::Applied {
+                        Some(crate::chain::DISK_WAIT.to_string())
+                    } else {
+                        self.approval_held(id.0)
+                    },
                 }
             }
             None => Reply::Ack,
@@ -2296,7 +2302,8 @@ impl State {
         // is its own (self-cosign or the one explicit approve)
         // B7: at a locked height the standing voice is the intent
         let intents = self.chain.lock.intents.get(&id);
-        let mut approved_by_me = if self.is_chain_governed() {
+        let disk_wait = self.vote_waits_for_disk(id);
+        let mut approved_by_me = disk_wait || if self.is_chain_governed() {
             let me = self.member();
             self.chain.pending_sigs
                 .get(&id)
@@ -2427,7 +2434,7 @@ impl State {
         if p.state == ProposalState::Proposed {
             let held = self.inbound_held_seats();
             for v in &mut votes {
-                v.held = v.vote == VoteState::Open && held.contains(&v.member);
+                v.held = v.vote == VoteState::Open && (held.contains(&v.member) || (disk_wait && v.member == me));
             }
         }
         ProposalView {
@@ -2481,7 +2488,11 @@ impl State {
                 .then(|| self.vote_moot(p.surface, &p.payload))
                 .flatten(),
             precheck: self.dip_vote_checked(p),
-            hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
+            hold: if disk_wait {
+                Some(crate::chain::DISK_WAIT.to_string())
+            } else {
+                (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string)
+            },
             hold_overridden: self.restore_overridden(id),
             hold_heard_secs: (p.state == ProposalState::Proposed).then(|| self.restore_hold_heard_secs(id)).flatten(),
             hold_locked: p.state == ProposalState::Proposed

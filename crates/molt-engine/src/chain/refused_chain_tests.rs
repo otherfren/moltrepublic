@@ -24,7 +24,7 @@ fn open(root: &std::path::Path) -> (crate::State, Result<TransportState, MoltErr
         settings: SessionSettings { workspace_dir: root.display().to_string(), ..SessionSettings::default() },
         ..SessionView::default()
     };
-    let opened = st.open_stored_workspace(&id);
+    let opened = st.open_stored_workspace(&id).map(|(ts, _)| ts);
     (st, opened)
 }
 

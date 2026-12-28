@@ -207,6 +207,8 @@ pub(crate) struct LockRuntime {
     /// intent not yet cast): retried on the tick, not only on the
     /// leader's next resend - the leader's own acceptance has no resend.
     retry_accept: Option<RetryAccept>,
+    retry_prepare: Option<(Slot, Ballot)>,
+    disk_wait: bool,
     /// A forced value withheld for want of evidence. The status first
     /// names the seats whose acceptance would complete it; after one
     /// retry interval it asks for an approve (item 3's exit).
@@ -221,7 +223,7 @@ pub(crate) struct LockRuntime {
     /// Other seats seen asking (amnesiac themselves: they answer nothing).
     amnesiac_others: BTreeSet<String>,
     /// Ids approved through that exit.
-    approved_forced: BTreeSet<u64>,
+    pub(super) approved_forced: BTreeSet<u64>,
     /// Seats seen with lock state at a height (a promise, an acceptance,
     /// a leader's frame): never counted free there - a seat that later
     /// signs freely at that height was downgraded, not free (S2).
@@ -674,20 +676,11 @@ impl State {
         if self.chain.lock.run.as_ref().is_some_and(|r| r.leader.slot.height == height) {
             self.chain.lock.run = None;
         }
-        let standing: Vec<u64> = self
-            .chain
-            .own_approvals
-            .keys()
-            .chain(self.chain.lock.intent_sent.iter())
-            .copied()
-            .collect::<BTreeSet<u64>>()
-            .into_iter()
-            .filter(|id| self.lock_own_intent(*id))
-            .filter(|id| self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed))
-            .filter(|id| !self.own_signature_stands_freely(*id, height))
-            .collect();
+        let standing: BTreeSet<u64> = self.chain.own_approvals.keys().chain(self.chain.lock.intent_sent.iter()).copied().collect();
         for id in standing {
-            self.chain_sign_and_gossip_approval(id);
+            if self.lock_due_freely(id, height) {
+                self.chain_sign_and_gossip_approval(id);
+            }
         }
     }
 
@@ -699,20 +692,18 @@ impl State {
             return;
         }
         self.chain.lock.freed_at = Some(height);
-        let intents: Vec<u64> = self
-            .chain
-            .lock
-            .intent_sent
-            .iter()
-            .copied()
-            .filter(|id| self.lock_own_intent(*id))
-            .filter(|id| self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed))
-            .filter(|id| !self.own_signature_stands_freely(*id, height))
-            .collect();
-        for id in intents {
-            tracing::debug!(height, id, "lock=intent_signed_freely");
-            self.chain_sign_and_gossip_approval(id);
+        for id in self.chain.lock.intent_sent.clone() {
+            if self.lock_due_freely(id, height) {
+                tracing::debug!(height, id, "lock=intent_signed_freely");
+                self.chain_sign_and_gossip_approval(id);
+            }
         }
+    }
+
+    fn lock_due_freely(&self, id: u64, height: u64) -> bool {
+        self.lock_at_next(height) && self.lock_own_intent(id)
+            && self.proposals.get(&id).map_or(true, |p| p.state == ProposalState::Proposed)
+            && !self.own_signature_stands_freely(id, height)
     }
 
     fn own_signature_stands_freely(&self, id: u64, height: u64) -> bool {
@@ -1217,6 +1208,16 @@ impl State {
         }
     }
 
+    pub(super) fn lock_resume_after_save(&mut self) {
+        if self.chain.unsaved || !std::mem::take(&mut self.chain.lock.disk_wait) {
+            return;
+        }
+        if let Some((slot, ballot)) = self.chain.lock.retry_prepare.take() {
+            self.lock_on_prepare(&ballot.leader, slot.height, slot.base, ballot.round);
+        }
+        self.lock_tick();
+    }
+
     /// Phase 2a once the promises are in: the forced value, else the B6
     /// choice. The leader is its own first acceptor.
     fn lock_try_propose(&mut self) {
@@ -1269,11 +1270,15 @@ impl State {
             },
         };
         let now = self.lock_now();
+        if self.chain.unsaved && forced.is_some() {
+            self.chain.lock.disk_wait = true;
+            return;
+        }
         // item 3: the acceptances behind a forced value ride it - the
         // promises', the frames seen, and the leader's own where it
         // accepts the value itself (it signs only what it accepts)
         let evidence = match &forced {
-            Some(v) => self.lock_forced_evidence(&slot, &ballot, v, id, change.as_ref()),
+            Some(v) => self.lock_forced_evidence(&slot, v, id, change.as_ref()),
             None => Vec::new(),
         };
         let Some(run) = self.chain.lock.run.as_mut() else { return };
@@ -1461,34 +1466,37 @@ impl State {
         } else {
             self.lock_withheld(id, &change, slot.height)
         };
-        if let Some(why) = withheld {
+        let withheld = withheld.or_else(|| self.chain.unsaved.then(|| {
+            self.chain.lock.disk_wait = true;
+            super::DISK_WAIT.to_owned()
+        }));
+        if let Some(why) = &withheld {
             let key = (slot.height, id, why.clone());
             if self.chain.lock.withheld_logged.as_ref() != Some(&key) {
                 tracing::info!(height = slot.height, id, reason = %why, "lock=withheld");
                 self.chain.lock.withheld_logged = Some(key);
             }
-            // item 8: the carried change too - a forced Applied value may
-            // be known here only from the frame
+        }
+        // Keep the carried change until both writes have succeeded.
+        let step = if withheld.is_none() && self.ext_note_signed(slot.height, &change) {
+            self.lock_step(|a| a.accept(slot, ballot, value), Some((value.digest.clone(), id, Some(change.clone()))))
+        } else {
+            None
+        };
+        let Some((reply, changed)) = step else {
             let carried = wire.or_else(|| wire_change(&change));
             self.chain.lock.retry_accept = Some((slot.clone(), ballot.clone(), value.clone(), id, carried, forced.then_some(evidence)));
             return;
-        }
+        };
         if self.chain.lock.retry_accept.as_ref().is_some_and(|r| r.0 == *slot) {
             self.chain.lock.retry_accept = None;
         }
         if self.chain.lock.needs_approval.as_ref().is_some_and(|n| n.height == slot.height && n.id == id) {
             self.chain.lock.needs_approval = None;
         }
-        if !self.ext_note_signed(slot.height, &change) {
-            return;
-        }
-        // the file keeps the whole change: a withdrawal may remove the card
-        let step = self.lock_step(|a| a.accept(slot, ballot, value), Some((value.digest.clone(), id, Some(change.clone()))));
-        let Some((reply, changed)) = step else { return };
         match reply {
             Reply::Accepted { .. } => {
-                let Some(sk) = self.identity_sk.as_ref() else { return };
-                let sig = molt_storage::identity_sign(sk, &self.signing_bytes_at(slot.height, &change));
+                let Some(sig) = self.chain_signature(&self.signing_bytes_at(slot.height, &change)) else { return };
                 if changed {
                     tracing::info!(height = slot.height, ballot = %fmt_ballot(ballot), id, "lock=accepted");
                 }
@@ -1633,6 +1641,11 @@ impl State {
                 if changed {
                     tracing::info!(height, ballot = %fmt_ballot(&ballot), "lock=promised");
                 }
+                if accepted.is_some() && self.chain.unsaved {
+                    self.chain.lock.retry_prepare = Some((slot, ballot));
+                    self.chain.lock.disk_wait = true;
+                    return;
+                }
                 let accepted = accepted.map(|(b, v)| {
                     // the whole change (C-MED-5): a leader forced to it can
                     // carry it to seats that never saw the card
@@ -1640,10 +1653,7 @@ impl State {
                     // item 3: the holder's own signature, evidence for a
                     // leader forced to the value
                     let full = change.clone().or_else(|| self.proposal_change(id));
-                    let sig = match (full, self.identity_sk.as_ref()) {
-                        (Some(c), Some(sk)) => molt_storage::identity_sign(sk, &self.signing_bytes_at(height, &c)),
-                        _ => String::new(),
-                    };
+                    let sig = full.and_then(|c| self.chain_signature(&self.signing_bytes_at(height, &c))).unwrap_or_default();
                     molt_core::chain::LockAcceptedValue {
                         round: b.round,
                         leader: b.leader,
@@ -1880,7 +1890,7 @@ impl State {
     /// The evidence a leader sends with forced `value`: every acceptance
     /// of it a promise reported or a `LockAccepted` showed, plus its own
     /// signature where it accepts the value itself.
-    fn lock_forced_evidence(&mut self, slot: &Slot, ballot: &Ballot, value: &Value, id: u64, carried: Option<&ChainChange>) -> Vec<LockEvidence> {
+    fn lock_forced_evidence(&mut self, slot: &Slot, value: &Value, id: u64, carried: Option<&ChainChange>) -> Vec<LockEvidence> {
         let me = self.member();
         let mut out: Vec<LockEvidence> = self.chain.lock.run.as_ref().and_then(|r| r.evidence.get(&value.digest).cloned()).unwrap_or_default();
         let seen = self
@@ -1898,13 +1908,8 @@ impl State {
         }
         let change = carried.cloned().or_else(|| self.proposal_change(id));
         if let Some(change) = change.filter(|_| self.identity_sk.is_some()) {
-            let holds = self.chain.lock.acceptor.holds(slot, value);
-            // F1: only what this seat would accept itself, every check run
-            let vouched = self.lock_forced_vouched(slot.height, &ballot.leader, id, &change, &out)
-                && self.lock_forced_invalid(id, &change, slot.height).is_none();
-            if (holds || vouched) && self.ext_note_signed(slot.height, &change) {
-                if let Some(sk) = self.identity_sk.as_ref() {
-                    let sig = molt_storage::identity_sign(sk, &self.signing_bytes_at(slot.height, &change));
+            if self.chain.lock.acceptor.holds(slot, value) && self.ext_note_signed(slot.height, &change) {
+                if let Some(sig) = self.chain_signature(&self.signing_bytes_at(slot.height, &change)) {
                     out.insert(0, LockEvidence { member: me, sig });
                 }
             }
@@ -2388,7 +2393,8 @@ impl State {
         let (proposed, value) = (run.leader.proposed().cloned(), run.value.clone());
         // an acceptance heard since the first send may vouch now
         let evidence = match (&proposed, &value) {
-            (Some(v), Some((id, change))) if forced => self.lock_forced_evidence(&slot, &ballot, v, *id, change.as_ref()),
+            _ if forced && self.chain.unsaved => run.sent_evidence.clone(),
+            (Some(v), Some((id, change))) if forced => self.lock_forced_evidence(&slot, v, *id, change.as_ref()),
             _ => Vec::new(),
         };
         if let Some(run) = self.chain.lock.run.as_mut() {

@@ -198,12 +198,8 @@ impl State {
         durable
     }
 
-    /// An own vote recorded by the operator command just handled reaches
-    /// the disk before its reply: a hard kill must not lose a vote the
-    /// operator was told was cast (`persistent_chain.md` §7.1). The wait
-    /// runs off the actor, which takes the reply slot and moves on; `None`
-    /// then. A failed flush cannot tell an unwritten frame from a failed
-    /// sync, so its error claims neither.
+    /// Sync before confirming an operator vote. An explicit disk wait
+    /// leaves the decision unconfirmed (`persistent_chain.md` §7.1).
     pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Option<Result<Reply, MoltError>> {
         if !std::mem::take(&mut self.vote_unsynced) {
             return Some(res);
@@ -213,7 +209,13 @@ impl State {
         };
         let reply = self.deferred_reply.take();
         tokio::task::spawn_blocking(move || {
-            let res = if handle.flush_blocking() {
+            // The explicit wait reports a decision still in memory.
+            let waiting = match &res {
+                Ok(Reply::Vote { held: Some(s), .. }) => s == crate::chain::DISK_WAIT,
+                Ok(Reply::Proposed { warnings, .. }) => warnings.iter().any(|w| w == crate::chain::DISK_WAIT),
+                _ => false,
+            };
+            let res = if handle.flush_blocking() || waiting {
                 res
             } else {
                 tracing::error!("votes=unsynced");
@@ -795,6 +797,11 @@ impl State {
                 .collect(),
             own_approvals: self.chain.own_approvals.keys().copied().collect(),
             own_approval_digests: self.chain.own_approvals.iter().filter_map(|(id, d)| Some((*id, d.clone()?))).collect(),
+            held_memberships: self.chain.proposal_changes.iter()
+                .filter(|(id, c)| matches!(c, molt_core::ChainChange::Membership { .. }) && self.standing_unsigned(**id))
+                .map(|(id, c)| (*id, c.clone()))
+                .collect(),
+            held_branches: self.chain.disk_wait.branches.clone(),
             heal_loops: self.chain.heal_loops.clone(),
             retired_proposals: self.retired.iter().copied().collect(),
             anchor_first_seats: {
@@ -1004,6 +1011,15 @@ impl State {
         // for `reverify_all_pending` after the chain adoption
         let digests = &dump.own_approval_digests;
         self.chain.own_approvals.extend(dump.own_approvals.iter().map(|id| (*id, digests.get(id).cloned())));
+        for (id, change) in dump.held_memberships {
+            if matches!(change, molt_core::ChainChange::Membership { .. })
+                && self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed)
+                && digests.get(&id) == Some(&Self::approval_digest(&change))
+            {
+                self.chain.proposal_changes.insert(id, change);
+            }
+        }
+        self.chain.disk_wait.branches = dump.held_branches;
         self.restore_heal_loops(&dump.heal_loops);
         self.recovery.anchor_first_seats.extend(dump.anchor_first_seats.iter().cloned());
         self.recovery.seal_first_seats.extend(dump.seal_first_seats.iter().cloned());
@@ -1303,6 +1319,7 @@ impl State {
         self.chain.heal_loops.clear();
         self.chain.final_refused = Default::default();
         self.chain.final_claims.clear();
+        self.chain.disk_wait = Default::default();
         self.chain.unsaved = false;
         self.chain.branch = Default::default();
         self.chain.last_save_retry = None;

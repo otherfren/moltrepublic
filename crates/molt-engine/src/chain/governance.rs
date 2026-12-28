@@ -261,7 +261,7 @@ impl State {
     }
 
     /// Height-free: a re-base moves the position, never the decision.
-    fn approval_digest(change: &ChainChange) -> String {
+    pub(crate) fn approval_digest(change: &ChainChange) -> String {
         super::lock_wire::change_digest("", 0, change)
     }
 
@@ -509,30 +509,23 @@ impl State {
         if !self.is_chain_governed() || self.chain_unsettled() {
             return;
         }
-        let held: Vec<u64> = self
-            .standing_unsigned()
-            .into_iter()
-            .filter(|id| self.proposal_change(*id).is_some_and(|c| is_relay_change(&c)) && self.sign_blocker(*id).is_none())
-            .collect();
-        for id in held {
-            self.chain_sign_and_gossip_approval(id);
+        for id in self.standing_ids() {
+            if self.standing_unsigned(id) && self.proposal_change(id).is_some_and(|c| is_relay_change(&c))
+                && self.sign_blocker(id).is_none()
+            {
+                self.chain_sign_and_gossip_approval(id);
+            }
         }
     }
 
-    /// WP2: open cards this seat approved whose own signature does not
-    /// stand at head+1. The stance is `own_approvals`, never `pending_sigs`:
-    /// a card displaced by a tip swap lost its signatures with its block.
-    fn standing_unsigned(&self) -> Vec<u64> {
-        self.chain
-            .own_approvals
-            .keys()
-            .copied()
-            .filter(|id| {
-                self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed)
-                    && !self.own_signature_stands(*id)
-                    && self.approves(*id)
-            })
-            .collect()
+    // Signing can seal a block and rebase the remaining cards synchronously.
+    fn standing_ids(&self) -> Vec<u64> {
+        self.chain.own_approvals.keys().copied().collect()
+    }
+
+    pub(crate) fn standing_unsigned(&self, id: u64) -> bool {
+        self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed)
+            && !self.own_signature_stands(id) && self.approves(id)
     }
 
     /// WP2: sign every standing approval at the current head+1, once per
@@ -542,13 +535,14 @@ impl State {
         if self.chain.head.is_none() || self.chain.resign_hold > 0 {
             return;
         }
-        let due: Vec<u64> = self
-            .standing_unsigned()
-            .into_iter()
-            .filter(|id| self.sign_blocker(*id).as_deref() != Some(RELAYS_WAIT))
-            .collect();
-        for id in due {
-            self.chain_sign_and_gossip_approval(id);
+        if self.chain.unsaved {
+            self.chain.disk_wait.votes = true;
+            return;
+        }
+        for id in self.standing_ids() {
+            if self.standing_unsigned(id) && self.sign_blocker(id).as_deref() != Some(RELAYS_WAIT) {
+                self.chain_sign_and_gossip_approval(id);
+            }
         }
     }
 
@@ -600,21 +594,17 @@ impl State {
         if self.chain.resign_hold > 0 {
             return;
         }
-        let lifted: Vec<u64> = self
-            .standing_unsigned()
-            .into_iter()
-            .filter(|id| {
-                matches!(
-                    self.chain.proposal_changes.get(id),
-                    Some(ChainChange::Membership { op: MembershipOp::Restored, .. })
-                ) && self.sign_blocker(*id).is_none()
-            })
-            .collect();
         let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else {
             return;
         };
         self.chain.lifted_noted.retain(|(_, h)| *h == target);
-        for id in lifted {
+        for id in self.standing_ids() {
+            if !matches!(self.chain.proposal_changes.get(&id), Some(ChainChange::Membership { op: MembershipOp::Restored, .. }))
+                || !self.standing_unsigned(id) || self.sign_blocker(id).is_some()
+            {
+                continue;
+            }
+            let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else { return };
             self.chain.quiet_sign = !self.chain.lifted_noted.insert((id, target));
             self.chain_sign_and_gossip_approval(id);
             self.chain.quiet_sign = false;
@@ -624,6 +614,9 @@ impl State {
     /// C5: [`APPROVAL_HELD`] while this seat's decision on `id` waits for
     /// the heal.
     pub(crate) fn approval_held(&self, id: u64) -> Option<String> {
+        if self.vote_waits_for_disk(id) {
+            return Some(super::DISK_WAIT.to_string());
+        }
         let waits = self.approves(id)
             && !self.own_signature_stands(id)
             && self.sign_blocker(id).as_deref() == Some(RELAYS_WAIT);
@@ -681,6 +674,17 @@ impl State {
                 return;
             }
         }
+        if self.chain.unsaved {
+            if CutKind::of(&change).is_some() {
+                self.chain.disk_wait.cuts.insert(id);
+            } else {
+                self.chain.disk_wait.votes = true;
+                if self.record_own_approval(id, &change) {
+                    self.chain.disk_wait.snapshot = true;
+                }
+            }
+            return;
+        }
         // B7: at a locked height the approval is an intent; a free signature
         // passes the lock's one gate, durable before it leaves
         match self.lock_mode(height) {
@@ -700,11 +704,7 @@ impl State {
         if !self.ext_note_signed(height, &change) {
             return;
         }
-        let Some(sk) = self.identity_sk.as_ref() else {
-            return;
-        };
-        let bytes = self.signing_bytes_at(height, &change);
-        let sig = molt_storage::identity_sign(sk, &bytes);
+        let Some(sig) = self.chain_signature(&self.signing_bytes_at(height, &change)) else { return };
         #[cfg(feature = "measure")]
         if self.approves(id) {
             if let Some(r) = RESIGNS.lock().ok().as_mut().and_then(|r| r.as_mut()) {
@@ -1465,7 +1465,7 @@ impl State {
         self.settle_block(&block);
         // a seal of this seat's own restore stops it before anything goes out
         self.note_seat_restored_elsewhere();
-        let durable = self.persist_chain_now();
+        let durable = self.write_current_chain();
         // clean up the proposal we just committed — a Membership block carries
         // no proposal id for after_block_applied to key on, so drop it here
         self.forget_vote(proposal_id);
@@ -1490,6 +1490,7 @@ impl State {
         let env = self.make_env(me, WorkspaceEvent::Committed(block.clone()));
         self.record(env);
         self.note_head_stated();
+        self.resume_after_chain_write();
         self.rebase_pending_approvals();
         // an accepted VOTE posts its summary into its discussion (story
         // 2026-08-09) — minted exactly once, by the sealer (a passively
@@ -1526,19 +1527,26 @@ impl State {
     /// on the next catch-up - and, under the lock, the slots above the
     /// chain on disk stay in the lock file (`durable_head`, B-F1).
     pub(crate) fn persist_chain_now(&mut self) -> bool {
+        let saved = self.write_current_chain();
+        if saved {
+            self.resume_after_chain_write();
+        }
+        saved
+    }
+
+    pub(super) fn write_current_chain(&mut self) -> bool {
         if let Some(base) = self.chain.pool_adopt_base.take() {
             self.adopt_ratified_relays(&base);
         }
         let durable = self.write_chain();
-        let was_unsaved = self.chain.unsaved;
         self.chain.unsaved = !durable;
         if durable {
             // B-F1: the lock may now forget what this chain covers
             self.chain.lock.durable_head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        } else if !was_unsaved {
+        } else if !self.delivery.storage_behind {
             tracing::error!("the chain did not reach the disk - it is only in memory");
         }
-        if was_unsaved != self.chain.unsaved {
+        if !durable || self.delivery.storage_behind {
             self.note_log_state();
         }
         durable
@@ -1566,6 +1574,12 @@ impl State {
             return;
         }
         self.chain.last_save_retry = Some(now);
+        if closing {
+            // The closing snapshot carries unsigned decisions into the next open.
+            self.chain.disk_wait.votes = false;
+        } else if std::mem::take(&mut self.chain.disk_wait.snapshot) {
+            self.snapshot_to_disk();
+        }
         if self.chain.unsaved {
             self.persist_chain_now();
         }
@@ -1592,6 +1606,7 @@ impl State {
         // once it has passed, so there is nothing to roll back
         match self.extend_own(&block) {
             Ok(head) => {
+                self.chain_will_change();
                 self.chain.head = Some(head);
                 self.chain.head_moved_at = self.presence_now();
                 // an append only ADDS to the projection — no whole-chain refold

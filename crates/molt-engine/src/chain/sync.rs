@@ -184,6 +184,7 @@ impl State {
                 }
                 self.adopt_chain(vec![block]);
                 if self.chain.head.is_some() {
+                    self.chain_will_change();
                     self.drop_unsigned_pending();
                     self.drain_buffered_blocks();
                     self.persist_chain_now();
@@ -1122,6 +1123,7 @@ impl State {
         self.forget_wiki_stamps();
         let board_before = self.board_batch_begin();
         let v2_from = self.block_v2_from();
+        self.chain_will_change();
         self.adopt_chain(candidate);
         // R4: what our dropped suffix decided and theirs does not is a vote again
         // top-down: the newest restore of a seat finds its card first
@@ -1221,6 +1223,7 @@ impl State {
         self.note_fork(from, f, "relinked", mine, theirs, ids);
         let fresh: Vec<ChainBlock> = candidate.iter().filter(|b| b.height > old_head).cloned().collect();
         let board_before = self.board_batch_begin();
+        self.chain_will_change();
         self.adopt_chain(candidate);
         self.in_block_batch(|st| {
             for b in &fresh {
@@ -1551,6 +1554,7 @@ impl State {
             self.chain.blocks.push(block.clone());
             // the walk too: a kept stale walk still holds the displaced id
             if let Ok(walk) = self.walk_own(&self.chain.blocks) {
+                self.chain_will_change();
                 self.chain.head = Some(walk.head.clone());
                 self.chain.walk = Some(walk);
                 self.chain.head_moved_at = self.presence_now();

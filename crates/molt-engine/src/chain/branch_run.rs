@@ -219,6 +219,9 @@ impl State {
         self.chain.branch.unsaved = !durable;
         if was_unsaved != self.chain.branch.unsaved {
             self.note_log_state();
+            if durable && !self.chain.disk_wait.branches.is_empty() {
+                self.resume_after_chain_write();
+            }
         }
         durable
     }
@@ -628,7 +631,7 @@ impl State {
                     need: m,
                     digest: rows.as_ref().map(|r| dropped_digest(&rid, &card.change, r)).unwrap_or_default(),
                     dropped: rows.unwrap_or_default(),
-                    approved_by_me: card.sigs.contains_key(&me),
+                    approved_by_me: card.sigs.contains_key(&me) || self.chain.disk_wait.branches.contains_key(id),
                     stale: !self.own_tail_listed(&card.change),
                 }
             })
@@ -775,15 +778,24 @@ impl State {
         if let Some((h, _)) = conflict {
             return Err(err(format!("conflicts with the choice at {h}")));
         }
-        let Some(sk) = self.identity_sk.clone() else {
+        if self.identity_sk.is_none() {
             return Err(err("no signing key on this seat"));
-        };
+        }
         let had = self
             .chain
             .branch
             .file
             .choices
             .insert(base_height, Choice { base_hash, tip_hash, digest: change_digest, kept, dropped });
+        if self.chain.unsaved {
+            self.persist_branch();
+            self.chain.disk_wait.branches.insert(id, (digest.to_string(), amnesia_ack));
+            return Ok(Reply::Vote {
+                id: ProposalId(id), state: ProposalState::Proposed, approvals: card.sigs.len(), threshold: self.threshold(),
+                channel: molt_core::ChannelRef::Patch { id: ProposalId(id) }, held_for_secs: None,
+                head: self.chain.head.as_ref().map_or(0, |h| h.height), held: Some(super::DISK_WAIT.to_string()),
+            });
+        }
         if !self.persist_branch() {
             match had {
                 Some(c) => self.chain.branch.file.choices.insert(base_height, c),
@@ -792,7 +804,8 @@ impl State {
             return Err(err("choice not saved"));
         }
         let _ = tip_height;
-        let sig = molt_storage::identity_sign(&sk, &self.branch_signing_bytes(&card.change));
+        let sig = self.chain_signature(&self.branch_signing_bytes(&card.change))
+            .ok_or_else(|| err("no signing key on this seat"))?;
         let me = self.member();
         if let Some(c) = self.chain.branch.file.cards.get_mut(&id) {
             c.sigs.insert(me.clone(), sig.clone());
@@ -913,7 +926,7 @@ impl State {
             card.sigs.iter().take(m).map(|(member, sig)| RosterAttestation { member: member.clone(), sig: sig.clone() }).collect();
         let block = ChainBlock { height: tip_height + 1, prev: tip_hash.clone(), change: card.change.clone(), sigs };
         let me = self.member();
-        if self.apply_branch_choice(&me, block.clone()) {
+        if self.apply_branch_choice(&me, block.clone()) && !self.chain.unsaved {
             tracing::info!(id, height = block.height, "branch=sealed");
             let env = self.make_env(me, WorkspaceEvent::Committed(block));
             self.record(env);
@@ -955,6 +968,7 @@ impl State {
             self.forget_wiki_stamps();
         }
         let board_before = self.board_batch_begin();
+        self.chain_will_change();
         self.adopt_chain(candidate);
         let applied_now: BTreeSet<u64> = self
             .chain
@@ -994,7 +1008,7 @@ impl State {
         });
         self.board_batch_end(&board_before);
         self.judge_parked_approvals();
-        self.persist_chain_now();
+        let saved = self.write_current_chain();
         let file = &mut self.chain.branch.file;
         file.cards.retain(|_, c| !matches!(&c.change, ChainChange::BranchChosen { base_height: h, .. } if *h == base_height));
         file.evidence.retain(|_, run| run.first().is_some_and(|f| f.height != base_height + 1));
@@ -1004,6 +1018,8 @@ impl State {
         // §4: this device's own re-admission was dropped - it is out again
         if own_restore_dropped {
             self.enter_abandoned(&block);
+        } else if saved {
+            self.resume_after_chain_write();
         }
         true
     }

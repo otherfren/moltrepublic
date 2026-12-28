@@ -185,7 +185,7 @@ impl State {
             }
             return Ok(molt_core::Reply::Proposed {
                 id: ProposalId(id),
-                warnings: Vec::new(),
+                warnings: self.cut_wait_warning(id),
                 channel: molt_core::ChannelRef::Patch { id: ProposalId(id) },
                 repaired: Vec::new(),
                 minted: Vec::new(),
@@ -209,11 +209,15 @@ impl State {
         }
         Ok(molt_core::Reply::Proposed {
             id: ProposalId(id),
-            warnings: Vec::new(),
+            warnings: self.cut_wait_warning(id),
             channel: molt_core::ChannelRef::Patch { id: ProposalId(id) },
             repaired: Vec::new(),
             minted: Vec::new(),
         })
+    }
+
+    fn cut_wait_warning(&self, id: u64) -> Vec<String> {
+        if self.chain.disk_wait.cuts.contains(&id) { vec![super::DISK_WAIT.to_owned()] } else { Vec::new() }
     }
 
     /// WP4b stage 3, receive side: verify BEFORE sign. Recompute the
@@ -570,6 +574,7 @@ impl State {
                 let new_height = head.height;
                 self.chain.served_blobs.clear();
                 self.set_checkpoint_blob(Some(std::sync::Arc::unwrap_or_clone(blob)));
+                self.chain_will_change();
                 self.chain.blocks = candidate.clone();
                 self.chain.fresh_memo.take();
                 self.chain.head = Some(head);
