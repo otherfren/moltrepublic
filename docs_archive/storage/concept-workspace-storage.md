@@ -247,6 +247,8 @@ by a background task (see §6) every N events (default 1 000) or on clean
 close; loading = newest valid snapshot + replay of frames `> at_seq`.
 Snapshots are an *optimization* — deleting them must always be safe, and the
 test suite proves replay-from-zero equals snapshot-plus-tail.
+What only the replay builds has to be in the dump too: when each block and
+each card came, and the publish stamps of the seat's own shares.
 `chain_height` (optional, 2026-10-12) is the chain head at `at_seq`, outside
 the dump: a reopen dates the snapshot's open cards by it
 (`supersede_verdict_survives_apply.md` §3).

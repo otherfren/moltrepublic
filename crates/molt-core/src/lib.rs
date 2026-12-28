@@ -4254,6 +4254,16 @@ pub struct EngineStateDump {
     /// that returns under another card waits for a person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_restores: Vec<(MemberId, String)>,
+    /// When each held block came, by height: the replay reads it from the
+    /// `Committed` frames a snapshot covers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub block_ts: BTreeMap<u64, u64>,
+    /// The publish stamp of each own share's series, from `FileServed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_series: Vec<(MessageId, u64)>,
+    /// When each card was proposed, from `Proposed`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proposed_at: BTreeMap<u64, u64>,
 }
 
 /// One sealed restore a coordinator still finishes

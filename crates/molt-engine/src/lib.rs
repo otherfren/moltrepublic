@@ -1392,8 +1392,9 @@ pub(crate) struct FilePlane {
     pub(crate) serve_slots: std::sync::Arc<tokio::sync::Semaphore>,
     /// RELAY file plane (`file_transfer_nostr.md`): the known publish stamp
     /// per share — what a fetch names the series' h-tag window with.
-    /// Runtime-only; re-learned from `FileServed` announcements (a fetch
-    /// without a stamp asks via `FileWanted`).
+    /// Only those of own shares outlast a close; the others are re-learned
+    /// from `FileServed` announcements (a fetch without a stamp asks via
+    /// `FileWanted`).
     pub(crate) series: HashMap<molt_core::MessageId, u64>,
     /// Downloads waiting for a `FileServed` announcement: the fetch spawns
     /// the moment the stamp arrives. Runtime-only.
@@ -1510,8 +1511,8 @@ pub(crate) struct ChainProjection {
     /// first walk that judges marks the `rebase` a live seat showed.
     pub(crate) replay_held_at: HashMap<u64, u64>,
     /// DISPLAY stamps: block height → the unix seconds its `Committed`
-    /// envelope carried in this node's log (refilled by the replay, empty
-    /// for history the log no longer holds). Never consensus input - the
+    /// envelope carried in this node's log (refilled by the replay and the
+    /// snapshot, empty for history this node never saw sealed). Never consensus input - the
     /// chain itself is unstamped.
     pub(crate) block_ts: HashMap<u64, u64>,
     /// The verified head of [`ChainProjection::blocks`] (`None` = empty chain).

@@ -836,7 +836,28 @@ impl State {
             board_marks: self.board_marks.clone(),
             own_mark_n: self.own_mark_n,
             marks_live: self.marks_live,
+            block_ts: {
+                let base = self.chain.blocks.first().map_or(0, |b| b.height);
+                self.chain.block_ts.iter().filter(|(h, _)| **h >= base).map(|(h, at)| (*h, *at)).collect()
+            },
+            file_series: self.own_series(),
+            proposed_at: self.wake.proposed_at.iter().filter(|(id, _)| self.proposals.contains_key(id)).map(|(id, at)| (*id, *at)).collect(),
         }
+    }
+
+    /// The stamps of this seat's own shares, as the replay reads them: it asks
+    /// anew for any other.
+    fn own_series(&self) -> Vec<(molt_core::MessageId, u64)> {
+        if self.files.series.is_empty() {
+            return Vec::new();
+        }
+        let (me, files) = (self.member(), self.files_state());
+        let own = |id: &molt_core::MessageId| {
+            self.chat_by_id(id).is_ok_and(|(_, m)| m.from == me && m.file.is_some()) || files.get(id).is_some_and(|f| f.identity().by == me)
+        };
+        let mut out: Vec<_> = self.files.series.iter().filter(|(id, _)| own(id)).map(|(id, at)| (*id, *at)).collect();
+        out.sort_unstable();
+        out
     }
 
     /// A snapshot of the current state at the last recorded seq.
@@ -999,6 +1020,9 @@ impl State {
         self.load_sealed_runs(&dump.sealed_runs, &roster);
         self.delivery.last_own_ackable = self.delivery.last_own_ackable.max(dump.last_own_ackable);
         self.board_marks = dump.board_marks;
+        self.chain.block_ts.extend(dump.block_ts);
+        self.files.series.extend(dump.file_series);
+        self.wake.proposed_at.extend(dump.proposed_at);
         self.own_mark_n = self.own_mark_n.max(dump.own_mark_n);
         self.marks_live |= dump.marks_live;
         for (m, a, n) in &dump.anchor_repushes {

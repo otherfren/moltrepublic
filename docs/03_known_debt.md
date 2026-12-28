@@ -10,24 +10,10 @@ an item leaves in the change that closes it.
    window and the ratchet saved apart; a reopen forgets some of the
    missing messages; failed resends of a released seq are not counted.
 2. Small and visible: a fresh share's hold; signs the software renderer
-   leaves blank; replay-built state a snapshot
-   does not carry.
+   leaves blank.
 3. Useful, more work: one member's height claim can freeze every seat's
    votes; a relay a member rejoined over cannot be voted out.
 4. The rest, in no order.
-
-## Replay-built state a snapshot does not carry (2026-11-13)
-
-Found with the lost-votes fix (a snapshot covers the frames the tail
-replay would have rebuilt from; the votes now ride the dump). Two smaller
-pieces follow the same pattern and are lost at every clean close: the
-blocks' DISPLAY stamps (`chain.block_ts`, filled from `Committed`
-frames) and this seat's own file-series stamps (`files.series`, from
-`FileServed`), so a later want re-queues a whole series instead of
-re-announcing it. No longer display only: `restore_never_finished`
-(`chain/membership.rs`) and the anchor re-push (`chain/sync.rs`) read
-`block_ts` too. Fix direction: the same as the votes - carry them in
-`EngineStateDump`, additive.
 
 ## A relay a member rejoined over cannot be voted out (2026-12-23)
 
