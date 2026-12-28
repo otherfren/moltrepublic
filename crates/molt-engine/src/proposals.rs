@@ -1434,7 +1434,11 @@ impl State {
                     channel: molt_core::ChannelRef::Patch { id },
                     held_for_secs: self.seal_hold_secs(id.0),
                     head: self.chain.head.as_ref().map_or(0, |h| h.height),
-                    held: self.approval_held(id.0),
+                    held: if self.chain.unsaved && v.state == ProposalState::Applied {
+                        Some(crate::chain::DISK_WAIT.to_string())
+                    } else {
+                        self.approval_held(id.0)
+                    },
                 }
             }
             None => Reply::Ack,

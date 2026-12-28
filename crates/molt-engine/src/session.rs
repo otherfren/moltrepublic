@@ -1628,10 +1628,10 @@ impl State {
         // clean close of the workspace we are leaving: persist its running mesh
         // crypto so IT resumes if reopened later
         self.persist_net_crypto_on_close();
-        let transport_state = if self.persist {
+        let (transport_state, close_failed) = if self.persist {
             self.open_stored_workspace(&id)?
         } else {
-            molt_core::TransportState::default()
+            (molt_core::TransportState::default(), false)
         };
         // delivery guarantee §4.2: resume the receive-side accept windows
         // (open_stored_workspace already reset the workspace-scoped state, so
@@ -1780,6 +1780,9 @@ impl State {
         // B2: the chat is materialized — load (and, first time, seed) the
         // seat's read cursors
         self.adopt_read_cursors();
+        if close_failed {
+            self.session.notice = "storage-failed".to_string();
+        }
         self.emit_session(SessionScope::Full);
         // work queued up while this node was offline: nudge the wake hook
         // once (no-op without a wake command; debounced like any wake)
@@ -1828,7 +1831,7 @@ impl State {
         }
     }
 
-    pub(crate) fn open_stored_workspace(&mut self, id: &str) -> Result<molt_core::TransportState, MoltError> {
+    pub(crate) fn open_stored_workspace(&mut self, id: &str) -> Result<(molt_core::TransportState, bool), MoltError> {
         let (_, dir) = self.require_workspace_dir(id)?;
         let (mut opened, loaded) =
             molt_storage::open_workspace(&dir).map_err(molt_storage::StorageError::into_molt)?;
@@ -1907,7 +1910,7 @@ impl State {
             read => read.map_err(|e| e.to_string()),
         };
         // point of no return: swap the actor state to the new workspace
-        self.close_active_storage();
+        let close_failed = self.close_active_storage();
         self.reset_workspace_state();
         self.replay_loaded(loaded.snapshot, &loaded.tail, &chain);
         self.next_seq = opened.next_seq;
@@ -2037,8 +2040,11 @@ impl State {
         self.wallet_on_open(wallet_records);
         self.wallet_scan_on_open(wallet_scan);
         // The last chain write may have succeeded after the outbox closed.
+        if !self.chain.disk_wait.branches.is_empty() {
+            self.resume_after_chain_write();
+        }
         self.resign_standing_approvals();
-        Ok(transport_state)
+        Ok((transport_state, close_failed))
     }
 
     /// Load `prefs.shared_files` into the runtime share-path map, dropping
@@ -2279,7 +2285,8 @@ impl State {
         }
     }
 
-    pub(crate) fn close_active_storage(&mut self) {
+    /// Carry a failed close through the next workspace's own notices.
+    pub(crate) fn close_active_storage(&mut self) -> bool {
         if let Some(stop) = self.genesis_stop.take() {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -2302,13 +2309,16 @@ impl State {
             let handle = active.handle.clone();
             active.handle.close(Some(snap));
             self.set_entry_size(&active.id, &active.dir);
-            if self.chain.unsaved || self.chain.branch.unsaved || handle.failed() {
+            let failed = self.chain.unsaved || self.chain.branch.unsaved || handle.failed();
+            if failed {
                 self.session.notice = "storage-failed".to_string();
             } else if self.delivery.storage_behind && self.session.notice == "storage-failed" {
                 self.session.notice.clear();
             }
             self.reset_workspace_state();
+            return failed;
         }
+        false
     }
 
     /// Request one GUI interaction (`gui_over_mcp.md`): announced as an

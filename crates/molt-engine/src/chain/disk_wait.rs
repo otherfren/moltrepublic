@@ -11,7 +11,7 @@ pub(crate) const DISK_WAIT: &str = "waiting for disk";
 pub(crate) struct DiskWait {
     pub(super) votes: bool,
     pub(super) cuts: BTreeSet<u64>,
-    pub(super) branches: BTreeMap<u64, (String, bool)>,
+    pub(crate) branches: BTreeMap<u64, (String, bool)>,
     pub(super) claim: bool,
     pub(super) snapshot: bool,
 }
@@ -33,8 +33,7 @@ impl State {
 
     pub(crate) fn vote_waits_for_disk(&self, id: u64) -> bool {
         self.chain.unsaved && (self.chain.lock.approved_forced.contains(&id)
-            || (self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed)
-                && self.approves(id) && !self.own_signature_stands(id)))
+            || self.standing_unsigned(id))
     }
 
     pub(crate) fn resume_after_chain_write(&mut self) {

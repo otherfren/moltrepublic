@@ -261,7 +261,7 @@ impl State {
     }
 
     /// Height-free: a re-base moves the position, never the decision.
-    fn approval_digest(change: &ChainChange) -> String {
+    pub(crate) fn approval_digest(change: &ChainChange) -> String {
         super::lock_wire::change_digest("", 0, change)
     }
 
@@ -509,30 +509,23 @@ impl State {
         if !self.is_chain_governed() || self.chain_unsettled() {
             return;
         }
-        let held: Vec<u64> = self
-            .standing_unsigned()
-            .into_iter()
-            .filter(|id| self.proposal_change(*id).is_some_and(|c| is_relay_change(&c)) && self.sign_blocker(*id).is_none())
-            .collect();
-        for id in held {
-            self.chain_sign_and_gossip_approval(id);
+        for id in self.standing_ids() {
+            if self.standing_unsigned(id) && self.proposal_change(id).is_some_and(|c| is_relay_change(&c))
+                && self.sign_blocker(id).is_none()
+            {
+                self.chain_sign_and_gossip_approval(id);
+            }
         }
     }
 
-    /// WP2: open cards this seat approved whose own signature does not
-    /// stand at head+1. The stance is `own_approvals`, never `pending_sigs`:
-    /// a card displaced by a tip swap lost its signatures with its block.
-    fn standing_unsigned(&self) -> Vec<u64> {
-        self.chain
-            .own_approvals
-            .keys()
-            .copied()
-            .filter(|id| {
-                self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed)
-                    && !self.own_signature_stands(*id)
-                    && self.approves(*id)
-            })
-            .collect()
+    // Signing can seal a block and rebase the remaining cards synchronously.
+    fn standing_ids(&self) -> Vec<u64> {
+        self.chain.own_approvals.keys().copied().collect()
+    }
+
+    pub(crate) fn standing_unsigned(&self, id: u64) -> bool {
+        self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed)
+            && !self.own_signature_stands(id) && self.approves(id)
     }
 
     /// WP2: sign every standing approval at the current head+1, once per
@@ -546,13 +539,10 @@ impl State {
             self.chain.disk_wait.votes = true;
             return;
         }
-        let due: Vec<u64> = self
-            .standing_unsigned()
-            .into_iter()
-            .filter(|id| self.sign_blocker(*id).as_deref() != Some(RELAYS_WAIT))
-            .collect();
-        for id in due {
-            self.chain_sign_and_gossip_approval(id);
+        for id in self.standing_ids() {
+            if self.standing_unsigned(id) && self.sign_blocker(id).as_deref() != Some(RELAYS_WAIT) {
+                self.chain_sign_and_gossip_approval(id);
+            }
         }
     }
 
@@ -604,21 +594,17 @@ impl State {
         if self.chain.resign_hold > 0 {
             return;
         }
-        let lifted: Vec<u64> = self
-            .standing_unsigned()
-            .into_iter()
-            .filter(|id| {
-                matches!(
-                    self.chain.proposal_changes.get(id),
-                    Some(ChainChange::Membership { op: MembershipOp::Restored, .. })
-                ) && self.sign_blocker(*id).is_none()
-            })
-            .collect();
         let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else {
             return;
         };
         self.chain.lifted_noted.retain(|(_, h)| *h == target);
-        for id in lifted {
+        for id in self.standing_ids() {
+            if !matches!(self.chain.proposal_changes.get(&id), Some(ChainChange::Membership { op: MembershipOp::Restored, .. }))
+                || !self.standing_unsigned(id) || self.sign_blocker(id).is_some()
+            {
+                continue;
+            }
+            let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else { return };
             self.chain.quiet_sign = !self.chain.lifted_noted.insert((id, target));
             self.chain_sign_and_gossip_approval(id);
             self.chain.quiet_sign = false;

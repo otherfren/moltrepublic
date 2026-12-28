@@ -385,3 +385,36 @@ fn disk_wait_for_a_branch_choice_keeps_the_decision() {
         assert!(a.branch_bundle().cards[0].1.sigs.contains_key("a"));
     }
 }
+
+#[tokio::test]
+async fn review_disk_stopped_branch_vote_survives_close() {
+    super::branch::ARMED_HERE.with(|a| a.set(true));
+    let (x, _, _, _, c) = seats();
+    let (mut a, tmp, dir) = crate::tests::stored_chain_signer(&x, "a", &["a", "b", "c"]);
+    a.import_bundle(&bundle_of(&c)).expect("other branch");
+    let (id, digest) = chosen(&mut a, 1, &hash(&x, 2));
+    a.chain.unsaved = true;
+    a.cmd_approve_branch(id, &digest, false).expect("vote");
+    a.nostr = Some(crate::NostrTransport { sk: zeroize::Zeroizing::new(vec![7; 32]), relays: vec![], rotation_seed: [0; 32] });
+    a.delivery.stop_held_at = 4;
+    a.note_seat_restored_elsewhere();
+    assert!(a.seat_stopped());
+    a.close_active_storage();
+    let (ws, _) = molt_storage::open_workspace(&dir).expect("workspace");
+    let mut ts = ws.read_transport_state();
+    ts.identity_sk = Some(x.key("a").to_bytes().to_vec());
+    ts.kind = Some(molt_core::TransportKind::Nostr);
+    ts.nostr_sk = Some(vec![7; 32]);
+    ts.rotation_seed = Some(vec![0; 32]);
+    ts.stop_held_at = 4;
+    ws.write_transport_state(&ts).expect("stopped seat");
+    drop(ws);
+    let mut back = super::unsaved_tests::reopen(tmp.path(), &dir);
+    back.note_seat_restored_at_open();
+    assert!(back.seat_stopped());
+    assert!(back.chain.branch.file.cards[&id].sigs.is_empty());
+    assert_eq!(head_hash(&back), hash(&x, 3));
+    back.delivery.stop_held_at = 0;
+    back.note_seat_restored_elsewhere();
+    assert!(back.chain.branch.file.cards[&id].sigs.contains_key("a"));
+}

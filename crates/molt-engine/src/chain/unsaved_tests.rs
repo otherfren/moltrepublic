@@ -179,6 +179,13 @@ async fn a_successful_retry_keeps_an_unrelated_writer_failure() {
     st.close_active_storage();
 }
 
+pub(super) fn reopen(root: &Path, dir: &Path) -> State {
+    let mut back = crate::tests::plain_state();
+    back.session.settings.workspace_dir = root.display().to_string();
+    back.open_stored_workspace(&molt_storage::read_manifest(dir).expect("manifest").workspace.id).expect("open");
+    back
+}
+
 mod disk_wait {
     use super::*;
     use crate::chain::test_support::{propose, wire};
@@ -228,6 +235,74 @@ mod disk_wait {
         let Reply::Proposed { id, warnings, .. } = reply else { panic!("no card") };
         assert!(warnings.iter().any(|w| w.contains("disk")));
         id.0
+    }
+
+    #[tokio::test]
+    async fn review_disk_membership_survives_close() {
+        let (mut st, b, tmp, dir) = behind(false);
+        let id = st.propose_membership(molt_core::MembershipOp::Joined, "d", &"dd".repeat(32), None, vec![], None);
+        let change = st.proposal_change(id).expect("membership");
+        assert!(st.approves(id) && signed(&st, id).is_empty());
+        st.chain.lock.fail_chain_writes = false;
+        st.close_active_storage();
+        let (ws, _) = molt_storage::open_workspace(&dir).expect("workspace");
+        let mut ts = ws.read_transport_state();
+        ts.identity_sk = Some(b.key("c").to_bytes().to_vec());
+        ws.write_transport_state(&ts).expect("seat key");
+        drop(ws);
+        let back = reopen(tmp.path(), &dir);
+        assert_eq!(back.chain.head.as_ref().expect("head").height, 1);
+        assert_eq!(back.proposal_change(id), Some(change));
+        assert_eq!(signed(&back, id), [2]);
+    }
+
+    #[tokio::test]
+    async fn review_disk_nested_seal_signs_the_next_card_once() {
+        let (mut st, b, _tmp, _) = behind(false);
+        approve(&mut st, 701);
+        let id = propose(&mut st, Surface::Memory, json!({"op":"add_note","id":702}));
+        assert!(id > 701);
+        let block = b.seal(2, note(701), &["a"]);
+        st.receive_approval(701, "a", 2, &block.sigs[0].sig);
+        assert!(st.chain.pending_sigs[&701].verified.contains("a"));
+        assert!(signed(&st, id).is_empty());
+        recover(&mut st);
+        assert_eq!(st.chain.blocks[2].change, note(701));
+        assert_eq!(signed(&st, 701), [2]);
+        assert_eq!(signed(&st, id), [3]);
+    }
+
+    #[tokio::test]
+    async fn review_disk_applied_vote_names_the_wait() {
+        let (mut st, _tmp, _) = stored();
+        let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+        let block = b.seal(1, note(701), &["a"]);
+        wire(&mut st, "a", 11, WorkspaceEvent::Proposed {
+            id: ProposalId(701), surface: Surface::Memory, payload: json!({"op":"add_note","id":701}),
+        });
+        st.receive_approval(701, "a", 1, &block.sigs[0].sig);
+        assert!(st.chain.pending_sigs[&701].verified.contains("a"));
+        st.chain.lock.fail_chain_writes = true;
+        let reply = st.cmd_approve(ProposalId(701), None).expect("vote");
+        assert!(st.chain.unsaved && st.active.as_ref().expect("writer").handle.flush_blocking());
+        assert!(matches!(reply, Reply::Vote { state: molt_core::ProposalState::Applied, held: Some(ref s), .. }
+            if s.contains("disk")), "{reply:?}");
+    }
+
+    #[tokio::test]
+    async fn review_disk_switch_keeps_the_close_failure() {
+        let (mut st, _tmp, _) = stored();
+        miss_chain(&mut st);
+        let (mut other, root, dir) = stored();
+        end_writer(&mut other);
+        let id = molt_storage::read_manifest(&dir).expect("manifest").workspace.id;
+        st.persist = true;
+        st.session.settings.workspace_dir = root.path().display().to_string();
+        st.session.workspaces = molt_storage::scan_workspaces(root.path()).iter().map(molt_storage::ScanEntry::info).collect();
+        st.cmd_open_workspace(id.clone()).expect("switch");
+        assert_eq!(st.session.active_workspace, id);
+        assert!(!st.chain.unsaved);
+        assert_eq!(st.session.notice, "storage-failed");
     }
 
     #[tokio::test]
@@ -299,9 +374,7 @@ mod disk_wait {
             ts.identity_sk = Some(b.key("c").to_bytes().to_vec());
             ws.write_transport_state(&ts).expect("seat key");
             drop(ws);
-            let mut back = crate::tests::plain_state();
-            back.session.settings.workspace_dir = tmp.path().display().to_string();
-            back.open_stored_workspace(&molt_storage::read_manifest(&dir).expect("manifest").workspace.id).expect("open");
+            let back = reopen(tmp.path(), &dir);
             assert_eq!(back.chain.head.as_ref().expect("head").height, height);
             assert!(back.chain.pending_sigs.values().all(|p| p.height <= height + 1 || !p.verified.contains("c")));
             if saved {

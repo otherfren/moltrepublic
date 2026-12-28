@@ -793,6 +793,11 @@ impl State {
                 .collect(),
             own_approvals: self.chain.own_approvals.keys().copied().collect(),
             own_approval_digests: self.chain.own_approvals.iter().filter_map(|(id, d)| Some((*id, d.clone()?))).collect(),
+            held_memberships: self.chain.proposal_changes.iter()
+                .filter(|(id, c)| matches!(c, molt_core::ChainChange::Membership { .. }) && self.standing_unsigned(**id))
+                .map(|(id, c)| (*id, c.clone()))
+                .collect(),
+            held_branches: self.chain.disk_wait.branches.clone(),
             heal_loops: self.chain.heal_loops.clone(),
             retired_proposals: self.retired.iter().copied().collect(),
             anchor_first_seats: {
@@ -981,6 +986,15 @@ impl State {
         // for `reverify_all_pending` after the chain adoption
         let digests = &dump.own_approval_digests;
         self.chain.own_approvals.extend(dump.own_approvals.iter().map(|id| (*id, digests.get(id).cloned())));
+        for (id, change) in dump.held_memberships {
+            if matches!(change, molt_core::ChainChange::Membership { .. })
+                && self.proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed)
+                && digests.get(&id) == Some(&Self::approval_digest(&change))
+            {
+                self.chain.proposal_changes.insert(id, change);
+            }
+        }
+        self.chain.disk_wait.branches = dump.held_branches;
         self.restore_heal_loops(&dump.heal_loops);
         self.recovery.anchor_first_seats.extend(dump.anchor_first_seats.iter().cloned());
         self.recovery.seal_first_seats.extend(dump.seal_first_seats.iter().cloned());

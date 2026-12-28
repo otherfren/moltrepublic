@@ -2644,7 +2644,9 @@ fn the_lock_notes_the_end_of_a_request_before_it_signs() {
             st.lock_acceptor_accept(&slot, &ballot, &value, 70, Some(change.clone()), Some(Vec::new()));
             sent_kinds(&st).contains(&"accepted")
         } else {
-            !st.lock_forced_evidence(&slot, &ballot, &value, 70, Some(&change)).is_empty()
+            st.lock_step(|a| a.accept(&slot, &ballot, &value), Some((value.digest.clone(), 70, Some(change.clone()))))
+                .expect("save acceptance");
+            !st.lock_forced_evidence(&slot, &value, 70, Some(&change)).is_empty()
         };
         assert_eq!(signed, disk, "accepts {accepts}, disk {disk}");
         let noted = st.ext.open.as_ref().and_then(|o| o.shelf.meta.signed.get(&request).copied());
@@ -2687,4 +2689,39 @@ fn disk_wait_forced_approval_shows_on_the_withdrawn_card() {
     let card = st.view(id, &st.proposals[&id]);
     assert!(card.approved_by_me && card.hold.is_some_and(|s| s.contains("disk")));
     assert!(!sent_kinds(&st).contains(&"accepted"));
+}
+
+#[test]
+fn review_disk_accept_retries_after_the_lock_write_fails() {
+    let b = Builder::new(&SEATS, 2);
+    let mut st = seat("mara", &b);
+    let id = note(&mut st, "one");
+    let change = st.proposal_change(id).expect("change");
+    let v = st.lock_value(1, &change).expect("value");
+    let slot = st.lock_slot().expect("slot");
+    st.chain.unsaved = true;
+    st.lock_on_accept("dora", 1, slot.base.clone(), 5, v.digest.clone(), 2, id, None, false, Vec::new());
+    st.chain.lock.fail_writes = true;
+    assert!(st.persist_chain_now());
+    assert!(!st.chain.lock.acceptor.holds(&slot, &v));
+    assert!(!sent_kinds(&st).contains(&"accepted"));
+    st.chain.lock.fail_writes = false;
+    st.lock_tick();
+    assert!(st.chain.lock.acceptor.holds(&slot, &v));
+    assert_eq!(sent_kinds(&st).iter().filter(|k| **k == "accepted").count(), 1);
+}
+
+#[test]
+fn review_disk_forced_evidence_requires_a_saved_acceptance() {
+    let b = Builder::new(&SEATS, 2);
+    let mut st = seat("dora", &b);
+    let id = note(&mut st, "one");
+    let change = st.proposal_change(id).expect("change");
+    let slot = st.lock_slot().expect("slot");
+    let v = st.lock_value(1, &change).expect("value");
+    let ballot = Ballot { round: 5, leader: "dora".into() };
+    assert!(st.lock_forced_evidence(&slot, &v, id, None).is_empty());
+    st.lock_acceptor_accept(&slot, &ballot, &v, id, None, None);
+    assert!(st.chain.lock.acceptor.holds(&slot, &v));
+    assert!(st.lock_forced_evidence(&slot, &v, id, None).iter().any(|e| e.member == "dora"));
 }
