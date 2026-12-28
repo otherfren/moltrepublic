@@ -532,21 +532,22 @@ files; the default stays 64 KiB.
 
 ## Migration of a bot that runs with an API key
 
-The bridge's side of steps 1, 2, 4 and 5 is in MoltBridge. The whole way has not run against real nodes yet.
+The bridge's side of steps 1, 4, 5 and 6 is in MoltBridge, whose operation guide has the commands. The whole way ran against three
+real seats of v0.2.3 on 2026-12-28, also with the bridge killed at each of its steps; not the way back.
 
-1. Back up the bridge. `molt-bridge switch --check` says whether build, store and DAO are ready; nothing is voted on before.
-2. `molt-bridge export` writes context, name and state of the customers, no texts or codes. From then on it admits nobody new; open
-   invitations expire or are replaced.
-3. Members create the bot with the machine, then `consulate_customers_import` puts the list to the vote, which binds its digest. The old way goes on.
-4. `molt-bridge switch`: sends nothing new to the old key but keeps what customers write, within the present limits and shown in `status`. Open
-   requests of the old key end; an uncertain part stops the switch.
-5. It compares its customers with the DAO's. A difference stops it. Whoever was blocked since the export stays blocked at the
-   bridge until the DAO voted.
-6. It starts in the new mode with the same Telegram offset, submits what it kept, a test customer writes and is answered; then
-   members revoke the old key. An edit of a message from before names a target not known here.
+1. `molt-bridge export` writes context, name and state of the customers, no texts or codes. From then on it admits nobody new; open
+   invitations expire or are replaced. The old way goes on.
+2. Members vote the feature `consulate-bots`, an API key for this bridge alone, and the bot with the bridge's machine key and that key.
+3. `consulate_customers_import` puts the list to the vote, which binds its digest. The seats then let the customers in by themselves.
+4. `molt-bridge switch --check` with the new key says what is left: messages and answers not finished, or customers who are not
+   the same on both sides. Whoever was blocked at the bridge since the export is blocked in the DAO by a vote
+   (`consulate_customer_set`); a second list with customers the DAO knows is refused.
+5. The bridge stops, a backup, `molt-bridge switch`. It asks the same as the check and changes nothing while something is left.
+6. It starts in the new mode with the same Telegram offset: what customers wrote meanwhile comes in, nobody needs an invitation.
+   Then members revoke the old key. An edit of a message from before names a target not known here.
 
-Before step 6 going back means the old mode with the store as it is. After it, the backup only together with a comparison of offset, events
-and reports; while that is unclear neither side sends.
+Before the start in step 6 going back means the backup from step 5. After it never: that state would read the messenger again and
+send a second time.
 
 ## Limits
 

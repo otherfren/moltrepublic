@@ -6,8 +6,6 @@
 
 ## Bots
 
-- **Moving a bot that runs with an API key** has not run as a whole: the
-  bridge's `export` and `switch` against real nodes.
 - **Saving a list waits for the disk on the engine's thread**, as every write of
   the store does.
 - **A bridge whose clock runs ahead** shows a "last data" time that is up to five
