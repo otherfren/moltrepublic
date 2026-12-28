@@ -218,6 +218,9 @@ pub(crate) struct Envelope {
     pub(crate) by: Option<Admission>,
     /// The only workspace it may run in.
     pub(crate) workspace: Option<WorkspaceId>,
+    /// The only open storage it may write to. Not `workspace`: a sealed
+    /// founding or join runs its group before it is the session's workspace.
+    pub(crate) storage: Option<WorkspaceId>,
     pub(crate) beside: Option<consulate::files::Slot>,
 }
 
@@ -242,7 +245,7 @@ pub const KEY_REVOKED: &str = "unauthorized: key revoked";
 impl Envelope {
     /// One of the engine's own.
     pub(crate) fn internal(cmd: Command, reply: oneshot::Sender<Result<Reply, MoltError>>) -> Self {
-        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, beside: None }
+        Self { cmd, reply, caller: Caller::Internal, by: None, workspace: None, storage: None, beside: None }
     }
 
     /// The rest of a command that went off the actor, for the workspace it was
@@ -399,7 +402,7 @@ impl WalletHandle {
     pub(crate) async fn send(&self, cmd: Command, beside: Option<consulate::files::Slot>) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
-            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), beside })
+            .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), storage: None, beside })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
         rx.await
@@ -1052,7 +1055,7 @@ fn spawn_actor(
             state.by = env.by;
             let res = if !state.still_admits(env.caller, state.by.as_ref()) {
                 Err(MoltError::Engine(KEY_REVOKED.to_string()))
-            } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) {
+            } else if env.workspace.is_some_and(|id| id != state.session.active_workspace) || !state.may_store(env.storage.as_ref()) {
                 Err(MoltError::OtherWorkspace)
             } else {
                 state.handle(env.cmd)
@@ -1231,6 +1234,8 @@ pub(crate) struct DeliveryState {
     /// The last broadcast claim sheet published, so an unchanged one is not
     /// republished — full state means silence is the correct steady state.
     pub(crate) last_group_ack: Option<molt_net::group_ack::GroupAck>,
+    /// It did not leave: an equal one goes out all the same.
+    pub(crate) ack_lost: bool,
     /// Per SENDER: which of that sender's log seqs this engine has accepted
     /// (delivery guarantee §4.2 — the envelope-level dedup twin of the mesh
     /// ACK payload). Loaded from `transport.state` at open, mutated on every

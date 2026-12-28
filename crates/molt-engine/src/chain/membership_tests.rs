@@ -5421,3 +5421,58 @@ fn an_own_winner_is_echoed_only_from_the_disk() {
     coord.cmd_net_delivery_tick().expect("tick");
     assert_eq!(echoes(), 1);
 }
+
+/// A release the disk refused is taken back there as well: the request it
+/// would be re-keyed from again is kept.
+#[test]
+fn a_refused_release_keeps_the_request_on_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir, _card) = sealed_coordinator(&mut b, true);
+    let commit = molt_net::commit_digest(&coord.recovery.rekey_welcomes[0].commit);
+    let kept = coord.recovery.relinkable.get("dora").expect("marker").key_package.clone();
+    assert!(!kept.is_empty());
+    let handle = coord.active.as_ref().expect("stored").handle.clone();
+    assert!(handle.flush_blocking());
+    handle.__seam().state_fails.store(1000, SeqCst);
+    assert!(coord.cmd_net_welcome_release("dora", &commit).is_err());
+    assert_eq!(coord.recovery.relinkable.get("dora").expect("marker").key_package, kept);
+    handle.__seam().state_fails.store(0, SeqCst);
+    assert!(handle.flush_blocking());
+    coord.group_net = None;
+    coord.active = None;
+    handle.close(None);
+    let (_ws, loaded) = molt_storage::open_workspace(&dir).expect("opens");
+    let runs = loaded.snapshot.expect("a snapshot").state.sealed_runs;
+    assert_eq!(runs.iter().map(|r| r.key_package.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+}
+
+/// The group's frames are for its own workspace: one still queued when
+/// another opens is refused there.
+#[test]
+fn a_queued_delivery_does_not_change_the_workspace() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut petra, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let own = petra.active.as_ref().expect("stored").id.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let sink = petra.group_sink(own.clone()).on(tx.downgrade());
+    let env = molt_core::EventEnvelope { seq: 1, prev_seq: 0, ts: 1, by: "walter".to_string(), body: WorkspaceEvent::chain_request(1, Vec::new()) };
+    let sent = tokio::spawn(async move { molt_net::supervisor::EngineSink::deliver(&sink, &"walter".to_string(), env).await });
+    let queued = rt.block_on(rx.recv()).expect("queued");
+    assert_eq!(queued.storage, Some(own));
+    // sealed, not yet the session's workspace
+    petra.session.active_workspace.clear();
+    assert!(petra.may_store(queued.storage.as_ref()));
+    if let Some(a) = petra.active.as_mut() {
+        a.id = "another".to_string();
+    }
+    assert!(!petra.may_store(queued.storage.as_ref()));
+    petra.active = None;
+    assert!(!petra.may_store(queued.storage.as_ref()));
+    drop(queued);
+    let _ = rt.block_on(sent);
+}

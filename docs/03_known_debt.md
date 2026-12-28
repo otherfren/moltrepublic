@@ -473,15 +473,13 @@ file system call that hangs stops the whole engine; a disk that answers
 with an error does not. Fix direction: a queue with a backlog state, and
 results that come back as messages.
 
-## A queued ack sheet can pass a re-key by a moment (2026-12-28)
+## A cut between two beats counts as heard (2026-12-28)
 
-Between the merge of a re-key and the engine's window reset, a sheet that is
-already queued leaves under the new epoch with the old window, and the
-restored seat's first messages read as received. The gap is as long as the
-engine takes to drain the merge. Fix direction: stamp the epoch on the queued
-sheet (locally, not on the wire), drop an older one when it is framed, and
-tell the engine, which otherwise takes the dropped sheet for sent and says
-nothing until a claim changes.
+The last minute of a key run's wait has to be in one piece. `dao_tick` looks
+once a second, and the group's health follows its relays by up to one receive
+slice (5 s). Every relay gone and back within that shows no gap. Fix
+direction: the transport counts its interruptions, and a changed count starts
+the minute anew.
 
 ## A full log drops the old device's held messages at a re-key (2026-12-28)
 

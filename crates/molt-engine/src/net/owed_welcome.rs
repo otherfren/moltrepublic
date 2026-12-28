@@ -107,6 +107,9 @@ impl State {
                 let r = &mut self.recovery;
                 (r.rekey_welcomes, r.relinkable, r.relink_spent, r.rekeys_lost) = before;
                 forget_task(self);
+                // one of the two may be in place all the same
+                self.snapshot_to_disk();
+                self.persist_owed_welcomes();
                 tracing::warn!(%member, marked, "welcome_release=unconfirmed");
                 return Err(MoltError::Recover("welcome release not on disk".to_string()));
             }

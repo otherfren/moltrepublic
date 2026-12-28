@@ -379,6 +379,13 @@ pub fn commit_digest(commit_bytes: &[u8]) -> [u8; 32] {
     CommitKey::new(commit_bytes).digest
 }
 
+/// The epoch and the commit merged last ([`MlsMember::branch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupBranch {
+    epoch: u64,
+    commit: Option<[u8; 32]>,
+}
+
 /// The winning commit of a contest this seat decided, for the winner echo
 /// (`rekey_binding_plan.md` §4.1): its bytes and the exporter of the epoch
 /// it was made at, the one its laggards still open.
@@ -1358,6 +1365,12 @@ impl MlsMember {
         self.prior.as_ref().map_or(true, |slot| Some(slot.0) != wire_epoch(commit) || slot.2.digest == commit_digest(commit))
     }
 
+    /// Where the group stands: two commits of one epoch differ in it.
+    #[must_use]
+    pub fn branch(&self) -> GroupBranch {
+        GroupBranch { epoch: self.epoch(), commit: self.prior.as_ref().map(|slot| slot.2.digest) }
+    }
+
     /// Grows with every call that may move the ratchet: a persist is owed
     /// while it differs from the value the last snapshot was taken at.
     pub fn moves(&self) -> u64 {
@@ -1420,7 +1433,9 @@ impl MlsMember {
             self.echoes.drain(..over);
         }
         if let Some(d) = lost_own {
-            self.commit_stored(&d);
+            // no winner any more, stored or not
+            self.echoes.retain(|e| commit_digest(&e.commit) != d);
+            self.unstored.retain(|u| *u != d);
             self.lost_own.push(d);
             let over = self.lost_own.len().saturating_sub(CONTEST_REPORTS_MAX);
             self.lost_own.drain(..over);
@@ -3928,6 +3943,41 @@ mod tests {
         assert!(matches!(founder.decrypt(loser), Ok(MlsIncoming::CommitSuperseded)));
         assert!(founder.take_echoes().is_empty(), "a spent loser is no competitor");
         assert_eq!(founder.epoch(), alice.epoch());
+    }
+
+    /// An own commit that won one contest unstored and lost the next is no
+    /// winner to report.
+    #[test]
+    fn a_lost_own_commit_takes_its_waiting_echo_with_it() {
+        let member = |s: u8, n: &str| MlsMember::new(&key(s), n).expect("member");
+        let mut founder = member(1, "founder");
+        founder.create_group().expect("create group");
+        let mut alice = member(2, "alice");
+        let mut bob = member(3, "bob");
+        let packages = [(2, "alice"), (3, "bob"), (4, "carol")].map(|(s, n)| match n {
+            "alice" => alice.key_package().expect("kp"),
+            "bob" => bob.key_package().expect("kp"),
+            _ => member(s, n).key_package().expect("kp"),
+        });
+        let welcome = founder.add_members(&packages).expect("add").expect("welcome");
+        alice.join_from_welcome(&welcome).expect("alice joins");
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let (own, _) = alice.restore_member("carol", &member(4, "carol").key_package().expect("kp")).expect("own");
+        let at = bob.snapshot().expect("snapshot");
+        let rival = |lower: bool| {
+            std::iter::repeat_with(|| {
+                let mut b = MlsMember::restore(&at).expect("restore");
+                b.restore_member("carol", &member(4, "carol").key_package().expect("kp")).expect("rival").0
+            })
+            .find(|c| (commit_digest(c) < commit_digest(&own)) == lower)
+            .expect("endless")
+        };
+        alice.decrypt(&rival(false)).expect("judged");
+        assert!(alice.take_echoes().is_empty(), "won, but not stored");
+        let winner = rival(true);
+        assert!(matches!(alice.decrypt(&winner), Ok(MlsIncoming::CommitRewound { .. })));
+        let echoed: Vec<_> = alice.take_echoes().iter().map(|e| commit_digest(&e.commit)).collect();
+        assert!(echoed == [commit_digest(&winner)], "{} echoes", echoed.len());
     }
 
     /// **Review 4:** a contest that evicts this seat still reports its own

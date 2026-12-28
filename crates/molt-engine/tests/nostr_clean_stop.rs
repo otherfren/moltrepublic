@@ -65,6 +65,24 @@ async fn messages_sent_right_before_a_close_reach_the_peer_without_a_restart() {
     b.execute(Command::CloseWorkspace).await.expect("close walter");
 }
 
+/// The same with nothing else to store: a quiet seat's last message is on
+/// disk only a moment later, and the last pass reads the disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quiet_seats_last_message_leaves_before_the_close() {
+    let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (b, a) = common::found_pair(tmp.path(), &[&url], "Chess Club").await;
+    chat(&a, "warm").await;
+    assert!(arrives(&b, &["warm".to_string()]).await, "the live path works");
+    // windows, ratchet and cursors are written by then
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let last = vec!["last".to_string()];
+    chat(&a, "last").await;
+    a.execute(Command::CloseWorkspace).await.expect("close walter");
+    assert!(arrives(&b, &last).await, "it stayed behind");
+}
+
 /// **Joining a second republic closes the open one like `CloseWorkspace`.**
 /// The join's seal materializes the new workspace; the open one's outbox
 /// takes its last pass before the storage closes, so petra holds the

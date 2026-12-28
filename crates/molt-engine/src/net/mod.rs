@@ -224,6 +224,9 @@ impl DropSeam {
 pub struct CmdSink {
     tx: mpsc::WeakSender<Envelope>,
     generation: Option<u64>,
+    /// The storage its frames are for: one still queued when another opens
+    /// must not land there. `None` = not bound.
+    storage: Option<molt_core::WorkspaceId>,
     seam: Option<std::sync::Arc<DropSeam>>,
 }
 
@@ -235,18 +238,24 @@ impl crate::WalletHandle {
         CmdSink {
             tx: self.cmd_tx.downgrade(),
             generation: None,
+            storage: None,
             seam: None,
         }
     }
 }
 
 impl CmdSink {
+    #[cfg(test)]
+    pub(crate) fn on(self, tx: mpsc::WeakSender<Envelope>) -> Self {
+        CmdSink { tx, ..self }
+    }
+
     async fn execute(&self, cmd: Command) -> Result<(), NetError> {
         let Some(tx) = self.tx.upgrade() else {
             return Err(NetError::Closed); // engine stopped — so do we
         };
         let (reply, rx) = oneshot::channel();
-        tx.send(Envelope::internal(cmd, reply))
+        tx.send(Envelope { storage: self.storage.clone(), ..Envelope::internal(cmd, reply) })
             .await
             .map_err(|_| NetError::Closed)?;
         // the engine's answer content does not matter here: validation
@@ -901,6 +910,10 @@ impl State {
         let mls = match self.group_net.take() {
             Some(group) => {
                 let mls = group.mls.clone();
+                // the final pass reads what is on disk
+                if !self.active.as_ref().map_or(true, |a| a.handle.flush_within(CLOSE_FLUSH)) {
+                    tracing::warn!("close=log_unsynced");
+                }
                 close_group_runtime(group.handle);
                 Some(mls)
             }
@@ -929,6 +942,9 @@ impl State {
     }
 
 }
+
+/// So long a close waits for the log before the outbox's final pass.
+const CLOSE_FLUSH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A clean close of the group runtime: the outbox's final pass publishes
 /// what was recorded before the close (delivery guarantee §12), and the
@@ -1155,6 +1171,13 @@ impl State {
         }
     }
 
+    /// The group runtime's way in, for the workspace `id` alone.
+    /// `generation: None`: that gate needs `self.net`, which a Nostr
+    /// workspace does not have.
+    pub(crate) fn group_sink(&self, id: molt_core::WorkspaceId) -> CmdSink {
+        CmdSink { tx: self.cmd_tx.clone(), generation: None, storage: Some(id), seam: Some(self.drop_seam.clone()) }
+    }
+
     pub(crate) fn build_group_net_shared(
         &mut self,
         mls_arc: std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
@@ -1201,9 +1224,7 @@ impl State {
             molt_net::group_runtime::GroupNetConfig::new(owner, others).joined_at(self.group_joined_at()).muted(muted),
             feed,
             store,
-            // `generation: None`: the generation gate requires `self.net` to be
-            // Some, and a Nostr workspace builds no NetRuntime at all
-            CmdSink { tx: self.cmd_tx.clone(), generation: None, seam: Some(self.drop_seam.clone()) },
+            self.group_sink(active.id.clone()),
             wakeup_rx,
             health_tx,
         );
@@ -1219,7 +1240,10 @@ impl State {
             ),
         );
         trickle.set_paused(muted);
-        handle.publish_ack(self.first_group_ack());
+        match delivery::settled_branch(&mls_arc) {
+            Some(on) => handle.publish_ack(self.first_group_ack(), on),
+            None => self.owe_acks(self.presence_now()),
+        }
         Some(crate::GroupNet {
             handle,
             mls: mls_arc,
@@ -1279,6 +1303,7 @@ impl State {
             CmdSink {
                 tx: self.cmd_tx.clone(),
                 generation: Some(generation),
+                storage: None,
                 seam: Some(self.drop_seam.clone()),
             },
             wakeup_rx,
@@ -1325,6 +1350,11 @@ impl State {
             None => true,
             Some(g) => self.net.as_ref().is_some_and(|n| n.generation == g),
         }
+    }
+
+    /// Whether a frame for the storage `of` may land: it is the open one.
+    pub(crate) fn may_store(&self, of: Option<&molt_core::WorkspaceId>) -> bool {
+        of.map_or(true, |id| self.active.as_ref().is_some_and(|a| a.id == *id))
     }
 
     /// Whether a command's **workspace scope** is still the open workspace.

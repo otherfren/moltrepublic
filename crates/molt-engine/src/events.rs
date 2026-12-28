@@ -1219,6 +1219,7 @@ impl State {
         self.chain.member_relays.clear();
         self.chain.split_noted.clear();
         self.delivery.last_group_ack = None;
+        self.delivery.ack_lost = false;
         self.chain.pending_declines.clear();
         self.chain.early_approvals.clear();
         self.chain.pending_withdrawals.clear();

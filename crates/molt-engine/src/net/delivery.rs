@@ -18,6 +18,8 @@ const ACCEPT_SAVE_SECS: u64 = 5;
 /// ack to its sender no later than this many seconds out; a burst inside
 /// the window is answered by ONE ack frame.
 pub(super) const ACK_DEBOUNCE_SECS: u64 = 3;
+/// A sheet that did not leave is said again after this long.
+const ACK_AGAIN_SECS: u64 = 10;
 
 /// Debounce for the live MLS-ratchet persist (§4.6 / E6): with mesh traffic,
 /// the current ratchet reaches `transport.state` at least this often — the
@@ -456,6 +458,12 @@ pub(crate) struct AckMoment {
     seq: u64,
     windows: molt_storage::AcceptedWindows,
     chain_seq: u64,
+}
+
+/// Where the group stands, `None` while a merged re-key waits to be drained.
+pub(super) fn settled_branch(mls: &std::sync::Mutex<molt_net::MlsMember>) -> Option<molt_net::GroupBranch> {
+    let m = mls.lock().ok()?;
+    (!m.rekeys_pending()).then(|| m.branch())
 }
 
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
@@ -1266,7 +1274,8 @@ impl State {
     /// applied now: at or below the cap, and - if order-sensitive - with no
     /// missing seq below it. Close the episode once nothing is held.
     fn apply_ready(&mut self, from: &MemberId, via: &str) {
-        loop {
+        // a full log refuses them; the beat goes on once it has room
+        while !self.active.as_ref().is_some_and(|a| a.handle.log_full()) {
             let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
             let cap = hold.cap();
             let first_missing = hold.missing.keys().next().copied().unwrap_or(u64::MAX);
@@ -1329,7 +1338,7 @@ impl State {
 
     /// Give up every owed seq of `from` at or below `to` that never came,
     /// loudly, and raise the frontier there.
-    fn give_up_through(&mut self, from: &MemberId, to: u64, via: &str) {
+    pub(super) fn give_up_through(&mut self, from: &MemberId, to: u64, via: &str) {
         let window = self.delivery.accepted.get(from).cloned().unwrap_or_default();
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
         if to <= hold.frontier {
@@ -1958,12 +1967,23 @@ impl State {
     /// The sheet is FULL STATE, so an unchanged one is not republished: on a
     /// quiet republic the steady state is zero frames.
     fn flush_group_ack(&mut self, due: &[MemberId]) {
+        // a re-key not drained yet: the windows here are older than the group
+        let Some(on) = self.group_net.as_ref().and_then(|g| settled_branch(&g.mls)) else { return };
         let Some(moment) = self.ack_moment() else { return };
         self.settle_ack_due(due, &moment);
         let Some(ack) = self.group_ack_of(due, &moment) else { return };
         if let Some(group) = self.group_net.as_ref() {
-            group.handle.publish_ack(ack.clone());
+            group.handle.publish_ack(ack.clone(), on);
             self.delivery.last_group_ack = Some(ack);
+            self.delivery.ack_lost = false;
+        }
+    }
+
+    /// Every sender is owed an ack by `at`.
+    pub(crate) fn owe_acks(&mut self, at: u64) {
+        for m in self.delivery.accepted.keys() {
+            let due = self.delivery.ack_due.entry(m.clone()).or_insert(at);
+            *due = at.min(*due);
         }
     }
 
@@ -1973,10 +1993,7 @@ impl State {
     pub(crate) fn first_group_ack(&mut self) -> molt_net::group_ack::GroupAck {
         let Some(moment) = self.ack_moment() else {
             self.delivery.last_group_ack = None;
-            let now = self.presence_now();
-            for m in self.delivery.accepted.keys() {
-                self.delivery.ack_due.insert(m.clone(), now);
-            }
+            self.owe_acks(self.presence_now());
             return molt_net::group_ack::GroupAck::new(self.member(), std::collections::BTreeMap::new());
         };
         let sheet = moment.windows.iter().map(|(m, w)| (m.clone(), w.for_sheet())).collect();
@@ -2055,8 +2072,8 @@ impl State {
         }
         let mut ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
         ack.chain_seq = chain_seq;
-        // nothing changed - say nothing
-        (!same_sheet(self.delivery.last_group_ack.as_ref(), &ack)).then_some(ack)
+        // nothing changed - say nothing, if the last one left
+        (self.delivery.ack_lost || !same_sheet(self.delivery.last_group_ack.as_ref(), &ack)).then_some(ack)
     }
 
     /// D2 Q1-B: an own chain frame recorded since the last sheet.
@@ -2188,7 +2205,11 @@ impl State {
         // queue-mesh concept and the mesh branch would otherwise drop these
         // deadlines on the floor, which is how the guarantee was silently
         // 100% off over broadcast.
-        if self.group_net.is_some() {
+        if let Some(group) = self.group_net.as_ref() {
+            if group.handle.take_ack_lost() {
+                self.delivery.ack_lost = true;
+                self.owe_acks(now + ACK_AGAIN_SECS);
+            }
             // one try with all that is due: a second would spend the moment
             if !due.is_empty() || self.chain_seq_moved() {
                 self.flush_group_ack(&due);

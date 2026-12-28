@@ -1252,3 +1252,74 @@ fn a_reset_window_leaves_the_queued_sheet() {
     walter.rekey_reset("dora");
     assert_eq!(claims(&walter), (false, false));
 }
+
+fn queued(st: &crate::State) -> Option<molt_net::group_ack::GroupAck> {
+    st.group_net.as_ref().expect("group").handle.__queued_ack()
+}
+
+/// A sheet no relay took is said again, though nothing changed since.
+#[test]
+fn a_sheet_that_did_not_leave_is_said_again() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    super::delivery_tests::attach_dead_group(&mut walter, false);
+    let now = walter.presence_now() + 60;
+    walter.flush_due_acks(now);
+    let first = queued(&walter).expect("a sheet");
+    walter.delivery.ack_due.insert("dora".to_string(), now);
+    walter.flush_due_acks(now);
+    assert_eq!(queued(&walter).expect("a sheet").at, first.at, "it is on its way");
+    let again = (0..600).any(|_| {
+        rt.block_on(tokio::time::sleep(std::time::Duration::from_millis(100)));
+        walter.flush_due_acks(now);
+        walter.delivery.ack_lost
+    });
+    assert!(again, "never told");
+    assert_eq!(queued(&walter).expect("a sheet").at, first.at, "not at once");
+    walter.flush_due_acks(now + 10);
+    let next = queued(&walter).expect("a sheet");
+    assert!(next.at > first.at);
+    assert_eq!(next.claims, first.claims);
+}
+
+/// No sheet is made between a merged re-key and its window reset.
+#[test]
+fn no_sheet_is_made_before_a_merged_rekey_is_drained() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut petra, _tmp, _dir) = stored_bystander("petra");
+    let (mut walter_mls, mut petra_mls, dora2) = mls_group();
+    let (commit, _w) = walter_mls.restore_member("dora", &dora2).expect("the re-key");
+    petra_mls.decrypt(&commit).expect("petra merges");
+    let mls = super::delivery_tests::attach_dead_group_of(&mut petra, petra_mls);
+    let now = petra.presence_now() + 60;
+    petra.flush_due_acks(now);
+    assert!(queued(&petra).is_none());
+    assert!(petra.delivery.ack_due.contains_key("dora"), "still owed");
+    petra.drain_rekeys(&mls);
+    petra.delivery.ack_due.insert("dora".to_string(), now);
+    petra.delivery.own_chain_seq = 1;
+    petra.flush_due_acks(now);
+    let high = queued(&petra).expect("a sheet").claims.get("dora").map_or(0, |w| w.high);
+    assert_eq!(high, 0, "nothing of the old device");
+}
+
+/// Held messages stay held while the log takes nothing.
+#[test]
+fn a_full_log_leaves_held_messages_held() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _tmp, _dir) = stored_bystander("walter");
+    let handle = walter.active.as_ref().expect("stored").handle.clone();
+    dora_after(&mut walter, 41, 42, line(42));
+    assert!(handle.flush_blocking());
+    let held = |st: &crate::State| st.inbound_held_view().iter().map(|r| r.held).sum::<u32>();
+    assert_eq!(held(&walter), 1);
+    handle.__set_log_full(true);
+    walter.give_up_through(&"dora".to_string(), 41, "test");
+    assert_eq!((held(&walter), lines(&walter)), (1, Vec::new()));
+    handle.__set_log_full(false);
+    walter.cmd_net_delivery_tick().expect("beat");
+    assert_eq!((held(&walter), lines(&walter)), (0, vec![42]));
+}
