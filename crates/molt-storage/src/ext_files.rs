@@ -523,10 +523,22 @@ impl StorageHandle {
     #[doc(hidden)]
     pub fn __hold_writer(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (started, ready) = std::sync::mpsc::channel();
         let _ = self.tx.send(WriterMsg::ExtFiles(Request(Box::new(move |_| {
+            let _ = started.send(());
             let _ = rx.recv();
         }))));
+        ready.recv().expect("writer reached the hold");
         tx
+    }
+
+    /// Test seam: fill a held writer's queue without changing the workspace.
+    #[doc(hidden)]
+    pub fn __fill_writer_queue(&self) {
+        for _ in 0..crate::WRITER_QUEUE {
+            let msg = WriterMsg::ExtFiles(Request(Box::new(|_| {})));
+            assert!(self.tx.try_send(msg).is_ok());
+        }
     }
 
     /// Test seam: the next write takes its place and then fails.

@@ -2187,6 +2187,8 @@ pub(crate) struct State {
     /// When the last log-compaction round ran (WP4a F8: one per day). 0 =
     /// none yet this session, so the first eligible tick runs one.
     pub(crate) compacted_at: u64,
+    /// A due tick must not stack another snapshot behind a slow writer.
+    pub(crate) compaction_task: Option<tokio::task::JoinHandle<()>>,
     /// `(F, effects waiting, fork open)` the frontends last saw ([`State::effects_tick`]).
     pub(crate) effects_seen: (u64, usize, bool),
     /// `(F, its waits)` while one effects pass runs: set and cleared by
@@ -2633,6 +2635,7 @@ impl State {
             chat_pruned: false,
             chat_pruned_counts: std::collections::BTreeMap::new(),
             compacted_at: 0,
+            compaction_task: None,
             effects_seen: (0, 0, false),
             finality_memo: std::cell::RefCell::new(None),
             vote_unsynced: false,
@@ -3439,6 +3442,7 @@ impl State {
 
             // session.rs
             Command::ReadSession => {
+                self.note_writer_progress();
                 // the relay pool's DERIVED state is computed here, at the one
                 // place a session view leaves the actor, so it can never go
                 // stale against `settings.relays` / the session's clearnet lock

@@ -156,6 +156,7 @@ impl Town {
         for s in self.w.seats.iter_mut().filter(|s| s.up) {
             // the note a deletion waits for
             s.st.check_settle(true);
+            s.st.finish_book_writes();
             let now = now.saturating_add_signed(s.ahead);
             s.st.ext_tick(now);
             s.st.bots_tick(now);

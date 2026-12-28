@@ -57,9 +57,23 @@ struct Seat {
     _tmp: tempfile::TempDir,
     dir: PathBuf,
     up: bool,
+    slow_disk: bool,
 }
 
 impl State {
+    // The simulated clock can outrun the real writer. Finish submitted work at a known point.
+    pub(crate) fn finish_book_writes(&mut self) {
+        if let Some(o) = self.ext.open.as_mut() {
+            Self::ext_written(o, true);
+        }
+        if let Some(o) = self.ext_bots.open.as_mut() {
+            Self::ext_written(o, true);
+        }
+        if let Some(o) = self.dip.ext.open.as_mut() {
+            Self::ext_written(o, true);
+        }
+    }
+
     fn note_released(&mut self, id: &str, version: Option<&str>) {
         let now = self.presence_now();
         self.with_ext(|_, o| Self::ext_note_released(o, hash_of(id), version, now));
@@ -129,7 +143,7 @@ impl World {
     fn seat(b: &Builder, name: &str, names: &[&str]) -> Seat {
         let (mut st, tmp, dir) = crate::tests::stored_chain_signer(b, name, names);
         st.ext.sent = Some(Vec::new());
-        Seat { ahead: 0, was_set: false, name: name.to_string(), st, _tmp: tmp, dir, up: true }
+        Seat { ahead: 0, was_set: false, name: name.to_string(), st, _tmp: tmp, dir, up: true, slow_disk: false }
     }
 
     fn at(&self, name: &str) -> usize {
@@ -186,7 +200,13 @@ impl World {
             // the note a deletion waits for
             s.st.check_settle(true);
             s.st.ext_tick(self.now);
+            if !s.slow_disk {
+                s.st.finish_book_writes();
+            }
             s.st.ext_send(self.now);
+            if !s.slow_disk {
+                s.st.finish_book_writes();
+            }
             let sent = s.st.ext.sent.replace(Vec::new()).expect("a test wire");
             assert!(sent.len() <= FRAMES_PER_BEAT, "{} sent {}", s.name, sent.len());
             out.extend(sent.into_iter().map(|f| (s.name.clone(), f)));

@@ -816,6 +816,11 @@ pub(crate) fn apply_session(
         crate::wiki_bridge::reword_schema(ui, lang);
     }
     ui.set_notice(sv.notice.clone().into());
+    ui.set_storage_delay(match (sv.storage_delayed, lang) {
+        (false, _) => "",
+        (true, 1) => "Speichern verzögert sich.",
+        (true, _) => "Saving is delayed.",
+    }.into());
     // what §10.7 file gating and the §6.5 coarse-presence hint key on
     ui.set_session_transport(sv.transport.as_str().into());
     // a failed write carries its detail in the notice; split it off so the

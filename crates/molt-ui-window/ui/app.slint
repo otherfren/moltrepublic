@@ -1623,6 +1623,7 @@ export component AppWindow inherits Window {
     // a failed config write ("save-failed: …", raw detail from the engine);
     // empty = none. Split off `notice` in Rust so slint needs no string ops.
     in property <string> notice-failed;
+    in property <string> storage-delay;
     // comma-joined config keys that changed but only apply on restart
     // (session.restart_required); empty = none. Persistent, not a toast.
     in property <string> restart-keys;
@@ -6268,6 +6269,14 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 1px;
                     background: Theme.line;
+                }
+                if root.storage-delay != "": Text {
+                    text: root.storage-delay;
+                    accessible-label: self.text;
+                    color: Theme.warn;
+                    font-size: Theme.fs-cap;
+                    horizontal-alignment: center;
+                    vertical-stretch: 0;
                 }
                 // R2: catching up - one slim row; a cut detail reads in full on hover.
                 // A Rectangle's implicit stretch is 1: unpinned, it split the
@@ -11240,6 +11249,12 @@ export component AppWindow inherits Window {
                         content-h: set-fl.viewport-height;
                         scroll-y: set-fl.viewport-y;
                     }
+                }
+                if root.storage-delay != "": Text {
+                    text: root.storage-delay;
+                    accessible-label: self.text;
+                    color: Theme.warn;
+                    font-size: Theme.fs-cap;
                 }
                 // no Close here: the header × and Escape leave the screen
                 HorizontalLayout {

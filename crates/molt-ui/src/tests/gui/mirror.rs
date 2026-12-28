@@ -356,3 +356,30 @@ fn surfaces_push_frame_cost_offscreen() {
     ui.set_surfaces(ModelRc::new(VecModel::from(rebuilt)));
     frame("engine event via the wholesale rewrite (before)");
 }
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_storage_delay_line_follows_the_session_and_leaves_notices_alone() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("window");
+    let chat = Arc::new(Mutex::new(ChatUiState::default()));
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    let _shown = show_headless(&ui);
+    let mut sv = SessionView {
+        notice: "saved".into(),
+        ..Default::default()
+    };
+    for (lang, label) in [("en", "Saving is delayed."), ("de", "Speichern verzögert sich.")] {
+        for delayed in [true, false] {
+            sv.language = lang.into();
+            sv.storage_delayed = delayed;
+            for screen in [molt_core::Screen::Main, molt_core::Screen::Settings] {
+                sv.screen = screen;
+                apply_session(&ui, &sv, false, &chat);
+                assert_eq!(ui.get_notice(), "saved");
+                let lines = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label);
+                assert_eq!(lines.count(), usize::from(delayed), "{screen:?} {lang}");
+            }
+        }
+    }
+}

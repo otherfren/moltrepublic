@@ -1445,6 +1445,7 @@ impl State {
         self.chat_pruned = false;
         self.chat_pruned_counts.clear();
         self.compacted_at = 0;
+        self.compaction_task = None;
         self.parked.clear();
         self.files.share_paths.clear();
         self.files.share_stamps.clear();

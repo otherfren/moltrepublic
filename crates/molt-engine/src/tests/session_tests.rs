@@ -230,3 +230,32 @@ fn session_counts_openings_even_between_reads() {
         assert_eq!(count().await, 5);
     });
 }
+
+#[test]
+fn session_shows_a_stalled_writer_until_it_catches_up() {
+    let roster = ["a", "b", "c"];
+    let b = crate::chain::test_support::Builder::new(&roster, 2);
+    let (mut st, _tmp, _) = stored_chain_signer(&b, "a", &roster);
+    let handle = st.active.as_ref().expect("active").handle.clone();
+    let held = handle.__hold_writer();
+    let mut events = st.subscribe_events();
+    let delayed = |st: &mut State| {
+        let Reply::Session(view) = st.handle(Command::ReadSession).expect("session") else {
+            panic!("session reply");
+        };
+        serde_json::to_value(view).expect("session JSON")["storage_delayed"].clone()
+    };
+    assert_eq!(delayed(&mut st), false);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    st.note_log_state();
+    assert_eq!(delayed(&mut st), true);
+    assert!(matches!(events.try_recv(), Ok(Event::SessionChanged { scope: SessionScope::Full })));
+    assert!(st.handle(Command::SelectSurface { surface: Surface::Chat }).is_ok());
+    drop(held);
+    assert!(handle.flush_blocking());
+    let mut events = st.subscribe_events();
+    st.note_log_state();
+    assert_eq!(delayed(&mut st), false);
+    assert!(matches!(events.try_recv(), Ok(Event::SessionChanged { scope: SessionScope::Full })));
+    handle.close(None);
+}

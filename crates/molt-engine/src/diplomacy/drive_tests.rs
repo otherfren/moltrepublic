@@ -147,6 +147,7 @@ impl Desk {
             }
             // the note a deletion waits for
             st.check_settle(true);
+            st.finish_book_writes();
             st.dip.ext.fate = mute.contains(&i).then_some(|_| Fate::Refused);
             st.dip_tick(now);
             st.dao_tick();

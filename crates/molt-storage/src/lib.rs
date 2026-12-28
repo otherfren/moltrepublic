@@ -56,6 +56,7 @@ pub mod import;
 mod handoff;
 mod log_tail;
 mod pending;
+mod progress;
 mod segkeys;
 mod vault_epoch;
 pub use dao_key::{dao_step_digest, DaoKeyLoss, DaoKeys, DaoPin, DaoSecret, DaoSlot, DaoStage, PINS_MAX as DAO_PINS_MAX, SLOTS_MAX as DAO_SLOTS_MAX};
@@ -4523,7 +4524,7 @@ fn merge_cursors(ts: &mut TransportState, state: TransportState) {
 #[derive(Clone)]
 pub struct StorageHandle {
     handoff: Arc<Handoff>,
-    tx: mpsc::SyncSender<WriterMsg>,
+    tx: Arc<progress::WriterQueue<WriterMsg>>,
     failed: Arc<AtomicBool>,
     log: Arc<log_tail::LogState>,
     log_unreadable: Arc<AtomicBool>,
@@ -4586,6 +4587,11 @@ impl WriterSeam {
 }
 
 impl StorageHandle {
+    /// Outstanding requests and time without completion while busy. Idle time never counts.
+    pub fn writer_progress(&self) -> (usize, Duration) {
+        self.tx.progress.read()
+    }
+
     /// Test seam: this writer's stall and kill switches.
     #[doc(hidden)]
     pub fn __seam(&self) -> Arc<WriterSeam> {
@@ -4699,10 +4705,18 @@ impl StorageHandle {
     /// ACTOR: a cut is written within one handler, so a request enqueued
     /// from another lands wholly before or after it. The receiver is
     /// waited on off-actor; it errors when the writer is gone.
-    pub fn pin_for_export(&self) -> mpsc::Receiver<ExportPin> {
+    ///
+    /// # Errors
+    /// The writer is gone or its queue has no room for this cut.
+    pub fn pin_for_export(&self) -> Result<mpsc::Receiver<ExportPin>, StorageError> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let _ = self.tx.send(WriterMsg::PinForExport(tx));
-        rx
+        self.tx.try_send(WriterMsg::PinForExport(tx)).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock, "storage writer queue full",
+            )),
+            mpsc::TrySendError::Disconnected(_) => writer_gone(),
+        })?;
+        Ok(rx)
     }
 
     /// Enqueue a snapshot write.
@@ -5427,6 +5441,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let mark_key = Arc::new(ws.mark_key());
     let blobs = Arc::new(ws.blob_root());
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
+    let progress = Arc::new(progress::Progress::default());
+    let tx = Arc::new(progress::WriterQueue { tx, progress: progress.clone() });
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
     let log_unreadable = Arc::new(AtomicBool::new(false));
@@ -5468,12 +5484,15 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             };
             loop {
                 for save in handoff_w.take() {
+                    let _running = progress.running();
                     save.apply(&mut ws, &mut log, &state_w, &mut files, crypto_sealed);
                 }
                 if log.wait(&ws) == Some(Duration::ZERO) {
+                    let _running = progress.maintenance();
                     log.settle(&mut ws, &state_w);
                 }
                 if files.wait() == Some(Duration::ZERO) {
+                    let _running = progress.maintenance();
                     files.retry(&mut ws, &state_w);
                 }
                 let commit = (ws.dirty && !log.is_behind(&ws)).then_some(GROUP_COMMIT);
@@ -5482,6 +5501,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     Some(wait) => rx.recv_timeout(wait),
                     None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
                 };
+                let _running = msg.is_ok().then(|| progress.running());
                 if msg.is_ok() && seam_w.stop() {
                     break;
                 }
@@ -5811,6 +5831,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         // what is owed is tried at the top
                         if ws.dirty {
+                            let _running = progress.maintenance();
                             log.settle(&mut ws, &state_w);
                         }
                         last_sync = Instant::now();
@@ -5821,6 +5842,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     }
                 }
             }
+            progress.stopped();
             handoff_w.close();
             // the LOCK must be released before the closer is acked —
             // otherwise an immediate reopen races the drop and sees Busy
@@ -7542,6 +7564,33 @@ mod tests {
         (handle, seam, dir, tmp)
     }
 
+    #[test]
+    fn writer_progress_counts_dequeued_work_and_restarts_after_idle() {
+        let (handle, _, _, _tmp) = fresh_writer();
+        let held = handle.__hold_writer();
+        assert_eq!(handle.writer_progress().0, 1);
+        assert!(handle.append(at_seq(2)));
+        assert_eq!(handle.writer_progress().0, 2);
+        drop(held);
+        let next = handle.__hold_writer();
+        assert_eq!(handle.writer_progress().0, 1);
+        drop(next);
+        handle.clone().close(None);
+        assert_eq!(handle.writer_progress(), (0, Duration::ZERO));
+    }
+
+    #[test]
+    fn writer_progress_drops_abandoned_work_on_exit() {
+        let (handle, seam, _, _tmp) = fresh_writer();
+        let held = handle.__hold_writer();
+        let first = handle.pin_for_export().expect("queued");
+        let second = handle.pin_for_export().expect("queued");
+        seam.killed.store(true, Ordering::SeqCst);
+        drop(held);
+        assert!(first.recv().is_err() && second.recv().is_err());
+        assert_eq!(handle.writer_progress(), (0, Duration::ZERO));
+    }
+
     /// A close that could not store a commit's ratchet leaves no commit.
     #[test]
     fn a_close_leaves_no_commit_without_its_ratchet() {
@@ -7638,7 +7687,7 @@ mod tests {
         handle.save_accepted(window_to(2));
         assert!(!handle.flush_blocking());
         seam.disk_full.store(false, Ordering::SeqCst);
-        assert!(handle.pin_for_export().recv().expect("pin").flushed);
+        assert!(handle.pin_for_export().expect("queued").recv().expect("pin").flushed);
         assert_eq!(on_disk(&dir, &handle).2, Some(2));
 
         seam.state_fails.store(1, Ordering::SeqCst);
@@ -7752,7 +7801,7 @@ mod tests {
         let (handle, seam, _dir, _tmp) = fresh_writer();
         seam.state_fails.store(1000, Ordering::SeqCst);
         handle.save_accepted(window_to(1));
-        assert!(!handle.pin_for_export().recv().expect("pin").flushed);
+        assert!(!handle.pin_for_export().expect("queued").recv().expect("pin").flushed);
         assert!(handle.flush_blocking(), "the log itself is whole");
         assert!(!handle.log_behind());
         handle.clone().close(None);

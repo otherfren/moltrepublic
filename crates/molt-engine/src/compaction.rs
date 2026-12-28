@@ -264,7 +264,7 @@ impl State {
     /// blocking call, so it is handed to the blocking pool and never stalls
     /// the actor.
     pub(crate) fn maybe_compact(&mut self, now: u64) {
-        if !self.compaction_due(now) {
+        if !self.compaction_due(now) || self.compaction_task.as_ref().is_some_and(|job| !job.is_finished()) {
             return;
         }
         self.compacted_at = now;
@@ -320,7 +320,7 @@ impl State {
         if wait {
             run();
         } else {
-            tokio::task::spawn_blocking(run);
+            self.compaction_task = Some(tokio::task::spawn_blocking(run));
         }
         // a dropped message must leave the readers' views now, not at the
         // next open — the session push is what makes them re-read
@@ -928,6 +928,33 @@ mod tests {
         assert_eq!(waiting(&st).len(), 1);
         st.receive_block_from("petra", rival);
         assert!(waiting(&st).is_empty(), "displaced");
+    }
+
+    #[test]
+    fn only_one_background_compaction_waits_for_the_writer() {
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().expect("runtime");
+        let roster = ["a", "b", "c"];
+        let b = Builder::new(&roster, 2);
+        let (mut st, _tmp, _) = crate::tests::stored_chain_signer(&b, "a", &roster);
+        let handle = st.active.as_ref().expect("active").handle.clone();
+        st.chat_pruned = true;
+        rt.block_on(async {
+            let held = handle.__hold_writer();
+            st.maybe_compact(DAY);
+            let first = st.compaction_task.as_ref().expect("started").id();
+            st.maybe_compact(2 * DAY);
+            st.maybe_compact(3 * DAY);
+            assert_eq!(st.compaction_task.as_ref().expect("pending").id(), first);
+            let last = st.compacted_at;
+            drop(held);
+            // The one blocking worker has returned from every job ahead of this one.
+            tokio::task::spawn_blocking(|| {}).await.expect("drain");
+            assert_eq!(last, DAY, "later ticks must leave the next round due");
+            st.maybe_compact(3 * DAY);
+            assert_eq!(st.compacted_at, 3 * DAY);
+            st.compaction_task.take().expect("started again").await.expect("second round");
+        });
+        handle.close(None);
     }
 
     /// The daily gate (F8): without an open workspace nothing runs at all, and

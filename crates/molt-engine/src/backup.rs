@@ -146,7 +146,9 @@ impl State {
             match self.dialer_for() {
                 Ok(dialer) => {
                     let mark = self.backup_mark(&id, &dir, &backup_target(&config));
-                    self.spawn_backup_task(id, dir, config.clone(), dialer, mark);
+                    if let Err(e) = self.spawn_backup_task(id.clone(), dir, config.clone(), dialer, mark) {
+                        changed |= self.set_backup_error(&id, &e.to_string());
+                    }
                 }
                 Err(e) => {
                     // fail-closed: a Tor misconfiguration never falls back
@@ -305,7 +307,7 @@ impl State {
         // an explicit attempt gets its own answer, not a held silence
         self.backup_hold.remove(&id);
         // an explicit request uploads, changed or not
-        self.spawn_backup_task(id, dir, config, dialer, None);
+        self.spawn_backup_task(id, dir, config, dialer, None)?;
         self.emit_session(SessionScope::Full);
         Ok(Reply::Ack)
     }
@@ -430,9 +432,9 @@ impl State {
         config: molt_net::s3::S3Config,
         dialer: molt_net::dial::Dialer,
         mark: Option<molt_core::BackupMark>,
-    ) {
+    ) -> Result<(), MoltError> {
         let Some(cmd_tx) = self.cmd_tx.upgrade() else {
-            return; // actor shutting down — no task, no inflight mark
+            return Err(MoltError::Engine("engine is shutting down".to_string()));
         };
         // the blob is built by COPYING the directory, so everything the
         // caller already considers written has to be on disk first — the
@@ -442,11 +444,7 @@ impl State {
         // the one copy that exists for disaster recovery). Requested HERE on
         // the actor so no cut lands between the chain and its bases
         // (backup_restore_design.md §3.2a); the fsync is awaited in the task.
-        let pin = self
-            .active
-            .as_ref()
-            .filter(|a| a.id == id)
-            .map(|a| a.handle.pin_for_export());
+        let pin = self.export_pin(&id)?;
         self.backup_inflight.insert(id.clone());
         let root = self.workspace_root();
         let keep = usize::from(self.session.settings.s3_keep_copies.max(1));
@@ -490,7 +488,7 @@ impl State {
                     })
                     .collect();
                 let mut blob = Vec::new();
-                let pin = pin.and_then(await_export_pin);
+                let pin = pin.map(await_export_pin).transpose()?;
                 molt_storage::export::export_backup(&root, &build_dir, pin, unless.as_ref(), &mut blob)
                     .map(|outcome| (outcome, blob, pins))
             })
@@ -569,6 +567,14 @@ impl State {
             };
             crate::send_internal(&cmd_tx, cmd).await;
         });
+        Ok(())
+    }
+
+    /// Only a closed workspace may be copied without a pin.
+    pub(crate) fn export_pin(&self, id: &str) -> Result<Option<std::sync::mpsc::Receiver<molt_storage::ExportPin>>, MoltError> {
+        self.active.as_ref().filter(|a| a.id == id)
+            .map(|a| a.handle.pin_for_export().map_err(molt_storage::StorageError::into_molt))
+            .transpose()
     }
 
     /// A confirmed upload (engine-internal): ONLY here does the stamp move.
@@ -793,12 +799,12 @@ async fn prune_old_copies(
 /// exports - a lagging copy beats none - but says so.
 pub(crate) fn await_export_pin(
     rx: std::sync::mpsc::Receiver<molt_storage::ExportPin>,
-) -> Option<molt_storage::ExportPin> {
-    let pin = rx.recv().ok();
-    if !pin.as_ref().is_some_and(|p| p.flushed) {
+) -> Result<molt_storage::ExportPin, molt_storage::StorageError> {
+    let pin = rx.recv().map_err(|_| std::io::Error::other("storage writer gone"))?;
+    if !pin.flushed {
         tracing::error!("flush before export failed - the copy may lag the log");
     }
-    pin
+    Ok(pin)
 }
 
 /// Pure retention decision: from a workspace's backup object keys, the
@@ -980,6 +986,69 @@ fn backup_refusal_reason(dir: &std::path::Path) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    fn active_export() -> (crate::State, tempfile::TempDir, String) {
+        let roster = ["a", "b", "c"];
+        let b = crate::chain::test_support::Builder::new(&roster, 2);
+        let (mut st, tmp, dir) = crate::tests::stored_chain_signer(&b, "a", &roster);
+        st.persist = true;
+        st.persist_chain_now();
+        let id = molt_storage::read_manifest(&dir).expect("manifest").workspace.id;
+        st.active.as_mut().expect("active").id.clone_from(&id);
+        let mut ws = molt_core::WorkspaceInfo::demo_set().remove(0);
+        ws.id.clone_from(&id);
+        ws.encrypted = false;
+        ws.s3 = true;
+        st.session.workspaces = vec![ws];
+        let s = &mut st.session.settings;
+        s.workspace_dir = tmp.path().display().to_string();
+        s.s3_backup = true;
+        s.s3_endpoint = "https://127.0.0.1:1".into();
+        s.s3_access_key = "a".into();
+        s.s3_secret_key = "b".into();
+        s.s3_bucket = "local".into();
+        (st, tmp, id)
+    }
+
+    #[tokio::test]
+    async fn export_pins_report_a_full_queue_without_blocking_status() {
+        let (mut st, tmp, id) = active_export();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        st.cmd_tx = tx.downgrade();
+        let handle = st.active.as_ref().expect("active").handle.clone();
+        let dest = tmp.path().join("copy");
+        let (export, backup) = crate::tests::support::while_writer_held(&handle, || {
+            handle.__fill_writer_queue();
+            let export = st.cmd_export_workspace(id.clone(), dest.display().to_string(), "x".repeat(12));
+            let backup = st.cmd_backup_now(id);
+            st.cmd_backup_tick().expect("automatic backup");
+            st.handle(molt_core::Command::Status).expect("status");
+            (export, backup)
+        });
+        for result in [export, backup] {
+            assert!(matches!(result, Err(ref e) if e.to_string().contains("queue full")), "{result:?}");
+        }
+        assert!(st.session.workspaces[0].backup_error.contains("queue full"));
+        assert!(!st.session.export.running && st.backup_inflight.is_empty());
+        assert!(!dest.exists());
+        handle.close(None);
+    }
+
+    #[tokio::test]
+    async fn export_pins_lost_after_admission_never_fall_back_to_an_unpinned_copy() {
+        let (mut st, tmp, id) = active_export();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        st.cmd_tx = tx.downgrade();
+        let handle = st.active.as_ref().expect("active").handle.clone();
+        let dest = tmp.path().join("copy");
+        let held = handle.__hold_writer();
+        st.cmd_export_workspace(id, dest.display().to_string(), "x".repeat(12)).expect("queued");
+        handle.__seam().killed.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(held);
+        let result = rx.recv().await.expect("export result").cmd;
+        assert!(matches!(result, molt_core::Command::NetExportFailed { .. }), "{result:?}");
+        assert!(!dest.exists());
+    }
+
     /// Wallet plan §9: a damaged keys file fails every export until the loss
     /// is acknowledged, so the ticker backs off instead of retrying each
     /// minute, says so once, and tries again when the hold runs out.
