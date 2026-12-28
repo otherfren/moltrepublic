@@ -379,7 +379,7 @@ pub(crate) fn settled(ui: &AppWindow, out: &Out, cmd: &Command, res: Result<Repl
 
 fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
     let Some(out) = sending(ui) else { return };
-    let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&out.workspace), cx.reply_target());
     cx.rt.spawn(async move {
         let res = w.execute(cmd.clone()).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -583,7 +583,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_find(move |id| {
         let (workspace, id) = (with(|st| st.workspace.clone()), id.to_string());
-        let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+        let (w, weak) = (cx.wallet.at(&workspace), cx.reply_target());
         cx.rt.spawn(async move {
             let Ok(Reply::ConsulateCustomer(v)) = w.execute(Command::ConsulateCustomer { customer: id }).await else { return };
             let _ = slint::invoke_from_event_loop(move || {
@@ -595,7 +595,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     });
     let cx = ctx.clone();
     ui.global::<Customers>().on_refresh(move || {
-        let (a, w, to) = (ask(), cx.wallet.clone(), cx.weak.clone());
+        let (a, w, to) = (ask(), cx.wallet.clone(), cx.reply_target());
         let w = w.at(&a.workspace);
         cx.rt.spawn(async move {
             let v = read(&w, &a).await;

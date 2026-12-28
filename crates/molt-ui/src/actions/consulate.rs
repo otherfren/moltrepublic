@@ -18,7 +18,7 @@ use crate::consulate::versions::Comparison;
 use crate::consulate::keys::{entry_lines, key_with, KeyQuery, WayIn, KEY_PAGE, VAULT_KIND};
 use crate::consulate::{
     pick_of, Empty, Place, dao_limits, is_gone, key_name, key_row, mode_index, number, range, row, short, sort_of, thread_key, tile_of, way_of,
-    ConsulateUi, Failed, Secret, ToVault, Views,
+    AnswerDraft, ConsulateUi, Failed, Secret, ToVault, Views,
 };
 use crate::dialog::Sent;
 use crate::i18n::error_toast;
@@ -61,15 +61,37 @@ fn enter(ui: &AppWindow, workspace: &str) -> bool {
         return false;
     }
     let left = place(ui);
+    let g = ui.global::<Consulate>();
+    let pending = with(|st| st.dialogs.busy()).then(|| {
+        let fields = draft(ui);
+        with(|st| st.dialogs.snapshot(fields))
+    });
     with(|st| {
         if !st.workspace.is_empty() {
-            st.places.insert(st.workspace.clone(), left);
+            let kind = g.get_compose();
+            let answer = (matches!(kind, 1 | 2) && !st.about.is_empty()).then(|| AnswerDraft {
+                kind,
+                pending,
+                request: st.about.clone(),
+                key: st.about_key.clone(),
+                text: g.get_compose_text().to_string(),
+                json: g.get_compose_json().to_string(),
+            });
+            if answer.is_none() {
+                ext_files::drop_consulate(&st.workspace);
+            }
+            st.places.insert(st.workspace.clone(), (left, answer));
         }
         st.enter(workspace);
     });
     reset(ui);
-    if let Some(p) = with(|st| st.places.remove(&st.workspace)) {
+    if let Some((p, answer)) = with(|st| st.places.remove(&st.workspace)) {
         put(ui, p);
+        if let Some(draft) = answer {
+            open_writer(ui, draft.kind, draft.request, draft.key);
+            g.set_compose_text(draft.text.into());
+            g.set_compose_json(draft.json.into());
+        }
     }
     true
 }
@@ -125,18 +147,23 @@ fn reset(ui: &AppWindow) {
     g.set_answer_y(0.0);
     g.set_preview(false);
     g.set_channel("".into());
-    close_dialogs(ui);
+    with(|st| st.dialogs.leave());
+    clear_dialogs(ui);
 }
 
-/// Every dialog but the secret's.
+/// Only discard and success end the draft.
 fn close_dialogs(ui: &AppWindow) {
+    with(|st| ext_files::drop_consulate(&st.workspace));
+    clear_dialogs(ui);
+}
+
+fn clear_dialogs(ui: &AppWindow) {
     let g = ui.global::<Consulate>();
     with(|st| st.dialogs.close());
     close_compose(&g);
     g.set_form(0);
     g.set_release_ask("".into());
     render_dialogs(&g);
-    ext_files::drop_of(Book::Consulate);
     ext_files::refresh(ui);
 }
 
@@ -760,18 +787,23 @@ fn close_compose(g: &Consulate<'_>) {
 /// Open the writing dialog: 1 answer, 2 approach, 3 message, 4 discard.
 pub(crate) fn write(ui: &AppWindow, kind: i32) {
     let g = ui.global::<Consulate>();
-    let s = ui.global::<Strings>();
     if g.get_compose() != 0 {
         return;
     }
-    let id = with(|st| {
-        st.about = if kind == 3 { String::new() } else { st.selected.clone() };
-        st.about_key.clear();
-        st.about.clone()
-    });
+    let id = if kind == 3 { String::new() } else { with(|st| st.selected.clone()) };
     if kind != 3 && id.is_empty() {
         return;
     }
+    open_writer(ui, kind, id, String::new());
+}
+
+fn open_writer(ui: &AppWindow, kind: i32, id: String, key: String) {
+    let g = ui.global::<Consulate>();
+    let s = ui.global::<Strings>();
+    with(|st| {
+        st.about.clone_from(&id);
+        st.about_key = key;
+    });
     close_compose(&g);
     g.set_compose_title(match kind {
         1 => s.get_cs_propose_answer(),
@@ -981,11 +1013,23 @@ pub(crate) fn sending(ui: &AppWindow) -> Option<Out> {
 /// The engine's word: accepted closes the dialog that asked, if it still
 /// holds what was sent; a refusal keeps it. Whether it was accepted here.
 pub(crate) fn settled(ui: &AppWindow, out: &Out, res: Result<Reply, MoltError>, done: slint::SharedString) -> bool {
+    if res.is_ok() {
+        with(|st| {
+            if let Some((_, answer)) = st.places.get_mut(&out.workspace) {
+                if answer.as_ref().and_then(|a| a.pending.as_ref()) == Some(&out.sent) {
+                    *answer = None;
+                    ext_files::drop_consulate(&out.workspace);
+                }
+            }
+        });
+    }
+    if !with(|st| st.workspace == out.workspace && st.dialogs.pending(&out.sent)) {
+        return false;
+    }
     let draft = draft(ui);
-    let (own, here) = with(|st| (st.dialogs.answered(&out.sent, &draft), st.workspace == out.workspace));
+    let own = with(|st| st.dialogs.answered(&out.sent, &draft));
     render_dialogs(&ui.global::<Consulate>());
     match res {
-        _ if !here => false,
         Ok(_) => {
             if own {
                 close_dialogs(ui);
@@ -1060,11 +1104,11 @@ fn close_secret(ui: &AppWindow) {
 fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
     let done = ui.global::<Strings>().get_toast_proposed();
     let Some(out) = sending(ui) else { return };
-    let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&out.workspace), cx.reply_target());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = weak.unless_reopened() {
                 settled(&ui, &out, res, done);
             }
         });
@@ -1079,7 +1123,7 @@ fn undecided() -> Option<String> {
 /// `ui_action` verb leads here (`docs_archive/security/mcp-security.md`).
 fn on_check(cx: &Ctx, ui: &AppWindow, cmd: Command, done: slint::SharedString) {
     let Some(out) = sending(ui) else { return };
-    let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&out.workspace), cx.reply_target());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -1280,7 +1324,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_refresh(move || {
         let (a, cx) = (ask(), cx.clone());
-        let (w, to) = (cx.wallet.at(&a.workspace), cx.weak.clone());
+        let (w, to) = (cx.wallet.at(&a.workspace), cx.reply_target());
         cx.rt.clone().spawn(async move {
             let v = read(&w, &a).await;
             let _ = slint::invoke_from_event_loop(move || {
@@ -1328,11 +1372,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_reveal(move |key| {
         let Some((workspace, gen)) = revealing(&key) else { return };
-        let (w, weak, key) = (cx.wallet.at(&workspace), cx.weak.clone(), key.to_string());
+        let (w, weak, key) = (cx.wallet.at(&workspace), cx.reply_target(), key.to_string());
         cx.rt.spawn(async move {
             let res = w.execute(Command::ConsulateKeyReveal { key: key.clone() }).await;
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
+                if let Some(ui) = weak.unless_reopened() {
                     show_secret(&ui, &workspace, (&key, gen), res);
                     ui.global::<Consulate>().invoke_refresh();
                 }
@@ -1341,11 +1385,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     });
     let cx = ctx.clone();
     wire_deposit(ui, move |mut d| {
-        let (w, weak) = (cx.wallet.at(&d.workspace), cx.weak.clone());
+        let (w, weak) = (cx.wallet.at(&d.workspace), cx.reply_target());
         cx.rt.spawn(async move {
             let res = d.run(|cmd| w.execute(cmd)).await;
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
+                if let Some(ui) = weak.unless_reopened() {
                     d.done(&ui, res);
                     ui.global::<Consulate>().invoke_refresh();
                 }

@@ -528,7 +528,10 @@ pub(crate) async fn push_session(
     {
         let mut st = chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = st.workspace.clone();
-        st.enter_workspace(&sv.active_workspace);
+        if st.opening > sv.workspace_opening {
+            return;
+        }
+        st.enter_workspace(&sv.active_workspace, sv.workspace_opening);
         if before != st.workspace {
             tracing::debug!(from = %before, to = %st.workspace, gen = st.generation, "ui: workspace switch");
         }
@@ -540,6 +543,12 @@ pub(crate) async fn push_session(
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
+            {
+                let st = chat_ui_for_apply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.opening != sv.workspace_opening || st.workspace != sv.active_workspace {
+                    return;
+                }
+            }
             // Draft protection: a settings change arriving while the user has
             // unsaved edits open (an external config reload, an MCP save) must
             // not wipe what they typed; the draft stays until they Save or
@@ -553,6 +562,15 @@ pub(crate) async fn push_session(
     publish_ui_state(wallet, &weak2).await;
 }
 
+/// A close invalidates reads in each pane even if the next session has the same id.
+fn enter_panes(ui: &AppWindow, workspace: &str) {
+    crate::actions::consulate::enter_workspace(ui, workspace);
+    crate::actions::customers::enter_workspace(ui, workspace);
+    crate::actions::bots::enter_workspace(ui, workspace);
+    crate::actions::diplomacy::enter_workspace(ui, workspace);
+    crate::actions::ext_files::enter_workspace(ui, workspace);
+}
+
 /// Render one session snapshot into the window: screen, language (and strings),
 /// the transient notice, the last-wizard outcome, and the settings draft. The
 /// draft fields are only overwritten when the session's settings actually
@@ -564,6 +582,10 @@ pub(crate) fn apply_session(
     settings_changed: bool,
     chat_ui: &Arc<Mutex<ChatUiState>>,
 ) {
+    let previous = crate::node::Opening::of(ui);
+    if sv.workspace_opening < previous.number {
+        return;
+    }
     let lang = i32::from(sv.language == "de");
     ui.set_screen(from_screen(sv.screen));
     ui.set_selected_surface(sv.surface.as_str().into());
@@ -609,26 +631,34 @@ pub(crate) fn apply_session(
     {
         let g = ui.global::<WikiState>();
         let ws: slint::SharedString = sv.active_workspace.as_str().into();
-        if g.get_ws_id() != ws {
-            // its toast may name a file of it
-            if !g.get_ws_id().is_empty() {
+        if previous.workspace != sv.active_workspace || previous.number != sv.workspace_opening {
+            if !previous.workspace.is_empty() {
+                if let Some(draft) = crate::actions::workspace::Draft::capture(ui) {
+                    let mut state = chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.drafts.insert(previous.workspace.clone(), draft);
+                }
                 ui.invoke_clear_toast();
                 if ui.invoke_leave_republic() {
                     ui.invoke_show_toast(ui.global::<Strings>().get_toast_republic_changed());
                 }
             }
+            if previous.workspace == sv.active_workspace && !ws.is_empty() {
+                enter_panes(ui, "");
+            }
+            // No old request can release these waits after a reopen.
+            if !previous.workspace.is_empty() {
+                crate::actions::board::with(|st| *st = Default::default());
+                ui.global::<crate::Purse>().set_submitting(false);
+            }
             g.set_ws_id(ws);
+            g.set_ws_opening(sv.workspace_opening.to_string().into());
             g.invoke_workspace_changed();
             // a read text or an open vault dialog never outlives its workspace
             crate::actions::vault::reset_vault_session(ui);
         }
     }
     // before the surfaces are read: until then nothing of the republic left may show
-    crate::actions::consulate::enter_workspace(ui, &sv.active_workspace);
-    crate::actions::customers::enter_workspace(ui, &sv.active_workspace);
-    crate::actions::bots::enter_workspace(ui, &sv.active_workspace);
-    crate::actions::diplomacy::enter_workspace(ui, &sv.active_workspace);
-    crate::actions::ext_files::enter_workspace(ui, &sv.active_workspace);
+    enter_panes(ui, &sv.active_workspace);
     let (a_state, a_status) = active
         .map(|w| {
             (
@@ -1412,6 +1442,12 @@ pub(crate) async fn push_surfaces(
 /// its posts count as weighed.
 pub(crate) fn land_surfaces(ui: &AppWindow, chat_ui: &Arc<Mutex<ChatUiState>>, b: &SurfacesBundle) {
     apply_surfaces(ui, b);
+    if ui.global::<WikiState>().get_ws_id() == b.workspace.as_str() {
+        let draft = chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drafts.remove(&b.workspace);
+        if let Some(draft) = draft {
+            draft.restore(ui);
+        }
+    }
     crate::actions::chat::take_place(ui, chat_ui);
     let toast = match (&b.talk, chat_ui.lock()) {
         (Some(feed), Ok(mut st)) => feed.land(&mut st.talk_seen),

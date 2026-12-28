@@ -115,3 +115,44 @@ pub(crate) fn of_node(cmd: &Command) -> bool {
             | C::SetNodePosture { .. }
     )
 }
+
+/// The same id can be open again by the time the event loop gets the answer.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Opening {
+    pub(crate) workspace: String,
+    pub(crate) number: u64,
+}
+
+impl Opening {
+    pub(crate) fn of(ui: &AppWindow) -> Self {
+        let g = ui.global::<WikiState>();
+        Self { workspace: g.get_ws_id().into(), number: g.get_ws_opening().parse().unwrap_or_default() }
+    }
+}
+
+/// A weak window handle scoped to the session that issued a request.
+#[derive(Clone)]
+pub(crate) struct ReplyTarget {
+    weak: slint::Weak<AppWindow>,
+    opening: Option<Opening>,
+}
+
+impl ReplyTarget {
+    pub(crate) fn new(weak: &slint::Weak<AppWindow>, node: bool) -> Self {
+        let opening = (!node).then(|| weak.upgrade().map(|ui| Opening::of(&ui)).unwrap_or_default());
+        Self { weak: weak.clone(), opening }
+    }
+
+    pub(crate) fn upgrade(&self) -> Option<AppWindow> {
+        self.weak.upgrade().filter(|ui| self.opening.as_ref().map_or(true, |o| *o == Opening::of(ui)))
+    }
+
+    /// Some completions also maintain drafts or one-time results while away.
+    /// They may update the stored copy, never a later opening on screen.
+    pub(crate) fn unless_reopened(&self) -> Option<AppWindow> {
+        self.weak.upgrade().filter(|ui| {
+            let now = Opening::of(ui);
+            self.opening.as_ref().map_or(true, |o| o.workspace != now.workspace || *o == now)
+        })
+    }
+}

@@ -5065,6 +5065,9 @@ pub struct SessionView {
     /// Id of the currently opened workspace (empty = none). The display
     /// name lives in the matching [`WorkspaceInfo`] entry.
     pub active_workspace: WorkspaceId,
+    /// Successful workspace openings since this engine started, including reopens.
+    #[serde(default)]
+    pub workspace_opening: u64,
     /// The restore lifecycle (real; see [`RestoreState`]).
     pub restore: RestoreState,
     /// The rejoiner's recovery-vote checklist (see [`RecoverState`]).
@@ -5204,6 +5207,7 @@ impl Default for SessionView {
             workspaces: Vec::new(),
             backup_orphans: Vec::new(),
             active_workspace: String::new(),
+            workspace_opening: 0,
             restore: RestoreState::default(),
             recover: RecoverState::default(),
             catchup: CatchUp::default(),

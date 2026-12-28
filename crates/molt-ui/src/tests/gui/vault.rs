@@ -1232,3 +1232,11 @@ fn rotation_freeze_is_a_vote_about_one_protected_version() {
     assert!(matches!(command, Command::Propose{surface:molt_core::Surface::Vault,payload}
         if payload==serde_json::json!({"op":"freeze","secret_id":sid,"frozen":false})));
 }
+
+#[test]
+fn switch_never_exposes_seal_text_in_diagnostics() {
+    let ui = window(Some(fixture()));
+    seal_dialog(&ui, "example draft");
+    let out = crate::actions::vault::seal_issued(&ui).expect("sent");
+    assert!(!format!("{out:?}").contains("example draft"));
+}

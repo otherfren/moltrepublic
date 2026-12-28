@@ -426,7 +426,7 @@ fn applied_log_lines_carry_their_patch_id() {
 #[test]
 fn push_generation_guard_invalidates_stale_pushes() {
     let mut st = ChatUiState::default();
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     let g1 = st.begin_push("ws-1").expect("current");
     assert!(st.is_current(g1), "a push for the current selection lands");
     // a selection change invalidates every in-flight push …
@@ -443,7 +443,7 @@ fn push_generation_guard_invalidates_stale_pushes() {
     // … and the counter moves across the workspace-switch reset, so an
     // old push can never match a freshly reset state
     let g2 = st.begin_push("ws-1").expect("current");
-    st.enter_workspace("ws-2");
+    st.enter_workspace("ws-2", 0);
     let g3 = st.begin_push("ws-2").expect("current");
     assert!(g3 > g2, "monotonic across enter_workspace resets");
     assert!(st.is_current(g3));
@@ -459,14 +459,14 @@ fn push_generation_guard_invalidates_stale_pushes() {
 #[test]
 fn chat_ui_state_resets_on_workspace_switch() {
     let mut st = ChatUiState::default();
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     st.selected = ChannelRef::Topic {
         name: "budget".to_string(),
     };
     st.first_seen.insert(4, 100);
 
     // the same workspace: selection and stamps survive
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     assert_eq!(
         st.selected,
         ChannelRef::Topic {
@@ -476,11 +476,11 @@ fn chat_ui_state_resets_on_workspace_switch() {
     assert_eq!(st.first_seen.get(&4), Some(&100));
 
     // a switch: back to Group, stamps gone, and the new identity sticks
-    st.enter_workspace("ws-2");
+    st.enter_workspace("ws-2", 0);
     assert_eq!(st.selected, ChannelRef::Group);
     assert!(st.first_seen.is_empty());
     st.selected = ChannelRef::Group;
-    st.enter_workspace("ws-2");
+    st.enter_workspace("ws-2", 0);
     assert!(st.first_seen.is_empty(), "no reset without a switch");
 }
 
@@ -499,7 +499,7 @@ fn chat_ui_state_resets_on_workspace_switch() {
 #[test]
 fn an_overlapping_push_does_not_starve_the_one_it_overlaps() {
     let mut st = ChatUiState::default();
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     let a = st.begin_push("ws-1").expect("the active workspace");
     let b = st.begin_push("ws-1").expect("the MarkChannelRead echo");
     assert!(st.is_current(b), "the newer push lands");
@@ -532,7 +532,7 @@ fn an_overlapping_push_does_not_starve_the_one_it_overlaps() {
 #[test]
 fn unrelated_ui_state_cannot_stale_a_surfaces_bundle() {
     let mut st = ChatUiState::default();
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     let in_flight = st.begin_push("ws-1").expect("current");
 
     // the session mirror refreshes the create wizard's relay picker —
@@ -568,7 +568,7 @@ fn a_push_that_read_the_session_before_an_open_cannot_land_after_it() {
     // …a push that read the session while nothing was open
     let stale = st.begin_push("").expect("nothing open is a state too");
     // …then the open lands, through the SESSION mirror
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     let fresh = st.begin_push("ws-1").expect("the open workspace");
 
     assert!(st.is_current(fresh), "the push that read the open workspace lands");
@@ -588,7 +588,7 @@ fn a_push_that_read_the_session_before_an_open_cannot_land_after_it() {
 #[test]
 fn a_push_read_for_another_selection_never_lands() {
     let mut st = ChatUiState::default();
-    st.enter_workspace("ws-1");
+    st.enter_workspace("ws-1", 0);
     let in_flight = st.begin_push("ws-1").expect("current");
     st.select(ChannelRef::Topic { name: "budget".into() });
     assert!(
@@ -597,7 +597,7 @@ fn a_push_read_for_another_selection_never_lands() {
     );
     // …and a workspace switch is the same rule one level up
     let in_flight = st.begin_push("ws-1").expect("current");
-    st.enter_workspace("ws-2");
+    st.enter_workspace("ws-2", 0);
     assert!(
         !st.is_current(in_flight),
         "a bundle read against another workspace's log must not land"
@@ -833,7 +833,7 @@ fn page_slice_windows_and_clamps() {
 #[test]
 fn list_page_state_steps_clamps_and_resets() {
     let mut st = ChatUiState::default();
-    st.enter_workspace("ws-a");
+    st.enter_workspace("ws-a", 0);
     let g = st.generation;
     st.page_list_by("organization", "declined", 1);
     st.page_list_by("organization", "declined", 1);
@@ -853,7 +853,7 @@ fn list_page_state_steps_clamps_and_resets() {
     assert_eq!(st.clamp_list_page("memory", "applied", 100), 1);
     assert_eq!(st.clamp_list_page("organization", "declined", 30), 0);
     // a workspace switch resets the pages with the rest of the state
-    st.enter_workspace("ws-b");
+    st.enter_workspace("ws-b", 0);
     assert_eq!(st.clamp_list_page("memory", "applied", 100), 0);
 }
 
@@ -1154,7 +1154,7 @@ fn the_link_relay_panel_picks_among_the_links_own_relays() {
     );
     assert_eq!(st.link_pick("molt://a"), None);
     // a workspace switch keeps the restore screen's panel
-    st.enter_workspace("w");
+    st.enter_workspace("w", 0);
     assert_eq!(st.link_pick("molt://a"), None);
     // another link (the join wizard's own field) never inherits this pick
     assert_eq!(st.link_pick("molt://b"), Some(vec![]));

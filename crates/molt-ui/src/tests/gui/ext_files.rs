@@ -553,3 +553,17 @@ fn a_customers_file_is_found_again_by_its_message() {
     }
     assert!(xf::word(&ours, true).is_none());
 }
+
+#[test]
+fn switch_keeps_the_answers_files_until_discard() {
+    let (ui, _shown) = request(vec![]);
+    cpane::write(&ui, 1);
+    attach(&ui, &file(1, "a.png", 10));
+    cpane::enter_workspace(&ui, "other");
+    assert!(attached(&ui).is_empty());
+    cpane::enter_workspace(&ui, "w");
+    assert_eq!(attached(&ui), ["a.png"]);
+    ui.global::<Consulate>().invoke_close_compose();
+    cpane::write(&ui, 1);
+    assert!(attached(&ui).is_empty());
+}

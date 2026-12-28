@@ -821,6 +821,8 @@ export global WikiState {
     // the ACTIVE workspace id (drafts are per workspace): a change resets
     // the model and loads that workspace's stored draft (WP-D)
     in-out property <string> ws-id;
+    // Keep every digit of the engine's u64 across the Slint boundary.
+    in-out property <string> ws-opening: "0";
     callback workspace-changed();
     // whose cards are on screen: behind `ws-id` until its surfaces are read
     in-out property <string> shown-ws;

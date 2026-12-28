@@ -144,6 +144,11 @@ pub(crate) fn gone_out(ui: &AppWindow, draft: &Draft, files: &[ExtFile]) {
     refresh(ui);
 }
 
+/// A different republic may still have an answer with files attached.
+pub(super) fn drop_consulate(workspace: &str) {
+    with(|st| st.kept.retain(|d, _| d.store != Book::Consulate || d.workspace != workspace));
+}
+
 /// The files of `store`'s dialog do not outlive it.
 pub(crate) fn drop_of(store: Book) {
     with(|st| st.kept.retain(|d, _| d.store != store));
@@ -312,7 +317,7 @@ pub(crate) fn seen(ui: &AppWindow, v: &Viewing, seen: Seen) {
 
 fn preview(cx: &Ctx, ui: &AppWindow, row: &ExtFileRow) {
     let Some(v) = viewing(ui, row) else { return };
-    let (w, weak) = (cx.wallet.at(&v.workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&v.workspace), cx.reply_target());
     cx.rt.spawn(async move {
         let got = match w.execute(v.cmd.clone()).await {
             Ok(Reply::UploadBytes { bytes }) => {
@@ -338,7 +343,7 @@ pub(crate) fn word(row: &ExtFileRow, release: bool) -> Option<Command> {
 
 /// The toast names no file: agents read toasts.
 fn say(cx: &Ctx, workspace: String, cmd: Command, done: &'static str) {
-    let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&workspace), cx.reply_target());
     cx.rt.spawn(async move {
         let res = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -396,7 +401,7 @@ fn attach(cx: &Ctx, ui: &AppWindow) {
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = cx.weak.upgrade() else { return };
             let n = coming(&ui, &t, paths.len());
-            let (w, weak) = (cx.wallet.at(&t.draft.workspace), cx.weak.clone());
+            let (w, weak) = (cx.wallet.at(&t.draft.workspace), cx.reply_target());
             let t = std::sync::Arc::new(t);
             cx.rt.spawn(async move {
                 for path in paths.into_iter().take(n) {

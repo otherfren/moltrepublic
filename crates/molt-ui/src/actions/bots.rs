@@ -399,7 +399,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_refresh(move || {
         let asked = ask();
-        let (w, weak) = (cx.wallet.at(&asked.1), cx.weak.clone());
+        let (w, weak) = (cx.wallet.at(&asked.1), cx.reply_target());
         cx.rt.spawn(async move {
             let mut v = Views::default();
             if let Ok(Reply::ConsulateBots(b)) = w.execute(Command::ConsulateBots).await {
@@ -423,7 +423,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             return;
         };
         let Some(out) = sending(&ui) else { return };
-        let (w, weak) = (cx.wallet.at(&out.workspace), cx.weak.clone());
+        let (w, weak) = (cx.wallet.at(&out.workspace), cx.reply_target());
         cx.rt.spawn(async move {
             let res = w.execute(cmd).await;
             let _ = slint::invoke_from_event_loop(move || {
@@ -452,11 +452,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     g.on_reveal(move |invite| {
         let (Some(ui), Some(workspace)) = (cx.weak.upgrade(), revealing(&invite)) else { return };
         render(&ui);
-        let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+        let (w, weak) = (cx.wallet.at(&workspace), cx.reply_target());
         cx.rt.spawn(async move {
             let res = w.execute(Command::ConsulateInviteReveal { invite: invite.to_string() }).await;
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
+                if let Some(ui) = weak.unless_reopened() {
                     show_code(&ui, &workspace, res);
                     ui.global::<Bots>().invoke_refresh();
                 }

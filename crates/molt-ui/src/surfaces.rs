@@ -868,6 +868,8 @@ pub(crate) struct ChatUiState {
     /// The workspace id this state belongs to — a switch resets everything
     /// (see [`ChatUiState::enter_workspace`]).
     pub(crate) workspace: String,
+    pub(crate) opening: u64,
+    pub(crate) drafts: HashMap<String, crate::actions::workspace::Draft>,
     /// The channel the chat pane shows; compose files new messages here.
     pub(crate) selected: ChannelRef,
     /// Whose text the chat field holds, and the others' (kept over a switch).
@@ -927,17 +929,14 @@ pub(crate) struct ChatUiState {
 }
 
 impl ChatUiState {
-    /// Bind the state to the active workspace. On a SWITCH (different id,
-    /// including to/from "no workspace") everything resets: a stale
-    /// Patch/Topic selection from the previous workspace must not filter
-    /// the new one's log, and
-    /// the first-seen stamps + proposal cache belong to the old
-    /// proposals. Same id → no-op.
-    pub(crate) fn enter_workspace(&mut self, active: &str) {
-        if self.workspace != active {
+    /// Even a return to the same id invalidates the previous selection and reads.
+    pub(crate) fn enter_workspace(&mut self, active: &str, opening: u64) {
+        if self.workspace != active || self.opening != opening {
             // the link panel belongs to the restore screen, not the workspace
             *self = ChatUiState {
                 workspace: active.to_string(),
+                opening,
+                drafts: std::mem::take(&mut self.drafts),
                 // the epoch MOVES with the switch: a push read against the
                 // previous workspace's log must not land on this one
                 generation: self.generation + 1,
@@ -1447,9 +1446,10 @@ pub(crate) async fn gather_surfaces(
     // never narrows the read: `ReadState { view: None }` IS the General
     // pane. The engine's `view` axis survives for the agent-facing "unread"
     // slice, which is deliberately not somewhere a human navigates.
-    let (active_ws, lang, chat_on_screen, mark_read_active, groups_open) = match wallet.execute(Command::ReadSession).await {
+    let (active_ws, opening, lang, chat_on_screen, mark_read_active, groups_open) = match wallet.execute(Command::ReadSession).await {
         Ok(Reply::Session(s)) => (
             s.active_workspace.clone(),
+            s.workspace_opening,
             i32::from(s.language == "de"),
             s.surface == Surface::Chat,
             // only auto-confirm reads when the chat surface is on screen AND
@@ -1458,7 +1458,7 @@ pub(crate) async fn gather_surfaces(
             s.surface == Surface::Chat && s.settings.read_receipts,
             s.settings.discussion_groups_open.clone(),
         ),
-        _ => (String::new(), 0, false, false, Vec::new()),
+        _ => return None,
     };
     // one bundle is one republic's: a switch in between refuses the rest
     let wallet = &wallet.for_workspace(&active_ws);
@@ -1547,6 +1547,7 @@ pub(crate) async fn gather_surfaces(
     let Some((my_gen, selected, looked_at)) = chat_ui
         .lock()
         .ok()
+        .filter(|s| s.opening == opening)
         .and_then(|mut s| Some((s.begin_push(&active_ws)?, s.selected.clone(), s.on_screen(chat_on_screen))))
     else {
         // this push read the session for a workspace that is no longer the
@@ -2054,8 +2055,10 @@ pub(crate) async fn gather_surfaces(
         board_pending,
         diplomacy,
     };
-    // what a refused read left out is not empty
-    wallet.execute(Command::ReadSession).await.ok()?;
+    // A close and reopen mid-read leaves the id unchanged but mixes two openings.
+    if !matches!(wallet.execute(Command::ReadSession).await, Ok(Reply::Session(s)) if s.workspace_opening == opening) {
+        return None;
+    }
     tracing::debug!(
         ws = %active_ws,
         gen = my_gen,

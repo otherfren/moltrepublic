@@ -1962,3 +1962,69 @@ mod on_screen {
         assert_eq!(voted.get(), 5);
     }
 }
+
+#[test]
+fn switch_keeps_an_answer_with_its_request_until_discarded() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    g.invoke_select(id(1).into());
+    g.invoke_write(1);
+    g.set_compose_text("first".into());
+    g.set_compose_json("{}".into());
+    pane::enter_workspace(&ui, "next");
+    assert_eq!((g.get_compose(), g.get_compose_text().as_str(), g.get_compose_json().as_str()), (0, "", ""));
+    g.invoke_select(id(2).into());
+    g.invoke_write(1);
+    g.set_compose_text("second".into());
+    pane::enter_workspace(&ui, "w");
+    assert_eq!(g.get_compose(), 1);
+    assert!(matches!(pane::compose_command(&ui),
+        Some(Command::ConsulateAnswer { request, text: Some(text), json: Some(json), .. })
+        if request == id(1) && text == "first" && json == "{}"));
+    g.invoke_close_compose();
+    pane::enter_workspace(&ui, "next");
+    assert_eq!(g.get_compose_text(), "second");
+    pane::enter_workspace(&ui, "w");
+    assert_eq!(g.get_compose(), 0);
+}
+
+#[test]
+fn switch_drops_confirmation_from_the_previous_opening() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    g.invoke_select(id(1).into());
+    g.invoke_write(1);
+    g.set_compose_text("first".into());
+    let old = pane::sending(&ui).expect("sent");
+    pane::enter_workspace(&ui, "next");
+    pane::enter_workspace(&ui, "w");
+    ui.invoke_clear_toast();
+    assert!(!pane::settled(&ui, &old, Ok(Reply::Ack), "done".into()));
+    assert_eq!(ui.get_toast_text(), "");
+    assert_eq!(g.get_compose_text(), "first");
+    let new = pane::sending(&ui).expect("sent again");
+    assert!(pane::settled(&ui, &new, Ok(Reply::Ack), "done".into()));
+    pane::enter_workspace(&ui, "next");
+    pane::enter_workspace(&ui, "w");
+    assert_eq!(g.get_compose(), 0);
+}
+
+#[test]
+fn switch_forgets_only_the_answer_accepted_while_away() {
+    let (ui, _shown) = screen("requests", 0);
+    let g = ui.global::<Consulate>();
+    for edited in [false, true] {
+        g.invoke_select(id(1).into());
+        g.invoke_write(1);
+        g.set_compose_text("first".into());
+        let sent = pane::sending(&ui).expect("sent");
+        if edited {
+            g.set_compose_text("second".into());
+        }
+        pane::enter_workspace(&ui, "next");
+        assert!(!pane::settled(&ui, &sent, Ok(Reply::Ack), "done".into()));
+        pane::enter_workspace(&ui, "w");
+        assert_eq!(g.get_compose() == 1, edited);
+        assert_eq!(g.get_compose_text(), if edited { "second" } else { "" });
+    }
+}

@@ -36,14 +36,14 @@ pub(crate) fn asked(ui: &AppWindow) -> Asked {
 pub(crate) fn seal_command(ui: &AppWindow) -> Option<Command> {
     let name = ui.get_vt_seal_name().trim().to_string();
     let kind = ui.get_vt_seal_kind().trim().to_string();
-    let text = ui.get_vt_seal_text().to_string();
+    let text = ui.get_vt_seal_text();
     if !label_ok(&name) || !label_ok(&kind) || text.is_empty() || text.len() > VAULT_PAYLOAD_MAX {
         return None;
     }
     Some(Command::VaultSeal {
         name,
         kind,
-        text: SecretText(text),
+        text: SecretText(text.to_string()),
     })
 }
 
@@ -145,12 +145,37 @@ pub(crate) fn reread(ui: &AppWindow, secret_id: &str) -> Option<Asked> {
 #[derive(Debug)]
 pub(crate) struct SealOut {
     asked: Asked,
-    sent: Sent,
+    sent: Sent<SealDraft>,
 }
 
 /// Every field of the seal dialog.
-fn seal_draft(ui: &AppWindow) -> Vec<String> {
-    [ui.get_vt_seal_name(), ui.get_vt_seal_kind(), ui.get_vt_seal_text()].map(|s| s.to_string()).to_vec()
+#[derive(Debug, PartialEq)]
+pub(crate) struct SealDraft {
+    name: String,
+    kind: String,
+    text: SecretText,
+}
+
+pub(super) fn snapshot(ui: &AppWindow) -> Sent<SealDraft> {
+    SEALS.with_borrow(|d| d.snapshot(seal_draft(ui)))
+}
+
+fn seal_draft(ui: &AppWindow) -> SealDraft {
+    SealDraft {
+        name: ui.get_vt_seal_name().to_string(),
+        kind: ui.get_vt_seal_kind().to_string(),
+        text: SecretText(ui.get_vt_seal_text().to_string()),
+    }
+}
+
+impl SealDraft {
+    pub(crate) fn restore(self, ui: &AppWindow) {
+        ui.set_vt_seal_name(self.name.into());
+        ui.set_vt_seal_kind(self.kind.into());
+        ui.set_vt_seal_text(self.text.0.as_str().into());
+        ui.set_vt_seal_open(true);
+        seal_opened(ui);
+    }
 }
 
 pub(crate) fn seal_opened(ui: &AppWindow) {
@@ -169,14 +194,31 @@ pub(crate) fn seal_issued(ui: &AppWindow) -> Option<SealOut> {
     Some(SealOut { asked: asked(ui), sent })
 }
 
+pub(crate) fn seal_result(ui: &AppWindow, ctx: &Ctx, out: &SealOut, res: Result<Reply, MoltError>) {
+    let ws = &out.asked.workspace;
+    if ui.global::<crate::WikiState>().get_ws_id() != ws.as_str() {
+        if res.is_ok() {
+            let mut state = ctx.chat_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if matches!(state.drafts.get(ws), Some(super::workspace::Draft::Seal(s)) if s == &out.sent) {
+                state.drafts.remove(ws);
+            }
+        }
+        return;
+    }
+    seal_settled(ui, out, res);
+}
+
 /// The engine answered the seal: an accept closes the dialog that sent it,
 /// a refusal leaves it for a retry.
 pub(crate) fn seal_settled(ui: &AppWindow, out: &SealOut, res: Result<Reply, MoltError>) {
+    if asked(ui) != out.asked {
+        return;
+    }
     let own = SEALS.with_borrow_mut(|d| d.answered(&out.sent, &seal_draft(ui)));
     show_busy(ui);
     match res {
         Ok(_) if own => close_seal(ui),
-        Err(e) if asked(ui) == out.asked => ui.invoke_show_toast_error(error_toast(ui, &e)),
+        Err(e) => ui.invoke_show_toast_error(error_toast(ui, &e)),
         _ => {}
     }
 }
@@ -193,6 +235,7 @@ fn close_seal(ui: &AppWindow) {
 /// confirm into another republic.
 pub(crate) fn reset_vault_session(ui: &AppWindow) {
     SESSION.set(SESSION.get() + 1);
+    SEALS.with_borrow_mut(Dialogs::leave);
     ui.set_vault_focus("".into());
     ui.set_vault_rotation_warning("".into());
     ui.set_vault_rotation_details("".into());
@@ -202,6 +245,7 @@ pub(crate) fn reset_vault_session(ui: &AppWindow) {
     });
     close_seal(ui);
     ui.set_vt_seal_name("".into());
+    ui.set_vt_seal_kind("text".into());
     ui.set_vt_grant_open(false);
     ui.set_vt_grant_secret("".into());
 }
@@ -280,7 +324,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 let outcome = w.execute(cmd).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = cx.weak.upgrade() else { return };
-                    seal_settled(&ui, &out, outcome);
+                    seal_result(&ui, &cx, &out, outcome);
                 });
             });
         });

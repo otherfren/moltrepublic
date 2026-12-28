@@ -2046,14 +2046,14 @@ pub(crate) fn wire_wiki_export(ui: &AppWindow, cx: &Ctx) {
 }
 
 /// The republic the wiki on screen belongs to.
-pub(crate) fn wiki_of(weak: &slint::Weak<AppWindow>) -> String {
-    weak.upgrade().map(|ui| ui.global::<WikiState>().get_ws_id().to_string()).unwrap_or_default()
+pub(crate) fn wiki_of(weak: &slint::Weak<AppWindow>) -> crate::node::Opening {
+    weak.upgrade().map(|ui| crate::node::Opening::of(&ui)).unwrap_or_default()
 }
 
 /// The window, while its wiki is still `ws`'s: a late answer about another
 /// one is dropped.
-pub(crate) fn still(weak: &slint::Weak<AppWindow>, ws: &str) -> Option<AppWindow> {
-    weak.upgrade().filter(|ui| ui.global::<WikiState>().get_ws_id() == ws)
+pub(crate) fn still(weak: &slint::Weak<AppWindow>, ws: &crate::node::Opening) -> Option<AppWindow> {
+    weak.upgrade().filter(|ui| crate::node::Opening::of(ui) == *ws)
 }
 
 /// Wire the changeset panel's "start vote" — the one wiki verb that talks
@@ -2127,7 +2127,7 @@ pub(crate) fn wire_wiki_vote(
         // door the panel button uses, back on the UI thread
         let weak2 = ui.as_weak();
         let ws = wiki_of(&cx.weak);
-        let wh = cx.wallet.at(&ws);
+        let wh = cx.wallet.at(&ws.workspace);
         cx.rt.spawn(async move {
             let outcome = wh
                 .execute(Command::Propose {
@@ -2168,7 +2168,7 @@ pub(crate) fn wire_wiki_file_picker(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         g.on_file_wanted(move || {
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
             cx.rt.spawn(async move {
                 let uploads = match wh.execute(Command::ReadUploads).await {
@@ -2465,7 +2465,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
         // rides a read again (§4.10) - content follows per document.
         g.on_base_changed(move || {
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
             {
                 let (wh, weak, ws) = (wh.clone(), weak.clone(), ws.clone());
@@ -2574,7 +2574,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         g.on_schema_propose(move || {
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
             cx.rt.spawn(async move {
                 let outcome = propose_schema(&wh).await;
@@ -2592,7 +2592,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         g.on_content_wanted(move |path| {
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
             let wanted = path.to_string();
             cx.rt.spawn(async move {
@@ -2687,7 +2687,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         g.on_link_resolve_wanted(move |name| {
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
             let name = name.to_string();
             cx.rt.spawn(async move {
@@ -2708,7 +2708,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         g.on_backlinks_wanted(move |path| {
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
             let wanted = path.to_string();
             cx.rt.spawn(async move {
@@ -2761,7 +2761,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                 return;
             }
             let ws = wiki_of(&cx.weak);
-            let wh = cx.wallet.at(&ws);
+            let wh = cx.wallet.at(&ws.workspace);
             let meaning = weak.upgrade().is_some_and(|ui| ui.global::<WikiState>().get_search_meaning());
             cx.rt.spawn(async move {
                 let (rows, building) = run_search(&wh, &text, meaning).await;
@@ -2782,7 +2782,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
 fn spawn_ref_resolve(cx: &Ctx, hex: String) {
     let cx2 = cx.clone();
     let ws = wiki_of(&cx.weak);
-    let wh = cx.wallet.at(&ws);
+    let wh = cx.wallet.at(&ws.workspace);
     let weak = cx.weak.clone();
     cx.rt.spawn(async move {
         let answer = match wh
@@ -2817,7 +2817,7 @@ fn spawn_ref_resolve(cx: &Ctx, hex: String) {
 /// worker - a 12 MB photo must never touch the UI thread (§3.4).
 fn spawn_upload_read(cx: &Ctx, hex: String, checksum: String) {
     let ws = wiki_of(&cx.weak);
-    let wh = cx.wallet.at(&ws);
+    let wh = cx.wallet.at(&ws.workspace);
     let weak = cx.weak.clone();
     cx.rt.spawn(async move {
         let bytes = match wh
@@ -2860,7 +2860,7 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
         // the debounced wiki-draft persist (WP-D) — an opaque blob hop
         ui.on_wiki_draft_save(move |draft| {
             let ws = wiki_of(&cx.weak);
-            let (w, weak, draft) = (cx.wallet.at(&ws), cx.weak.clone(), draft.to_string());
+            let (w, weak, draft) = (cx.wallet.at(&ws.workspace), cx.reply_target(), draft.to_string());
             // in order: an older draft never lands last
             let before = SAVING.take();
             let saving = cx.rt.spawn(async move {
@@ -2869,9 +2869,9 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
                 }
                 let saved = w.execute(Command::WikiDraftSave { draft: draft.clone() }).await;
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(ui) = weak.unless_reopened() else { return };
                     match saved {
-                        Ok(_) => ui.global::<WikiState>().invoke_draft_stored(ws.into(), draft.into()),
+                        Ok(_) => ui.global::<WikiState>().invoke_draft_stored(ws.workspace.into(), draft.into()),
                         // kept for its republic's return
                         Err(molt_core::MoltError::OtherWorkspace) => {}
                         Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
@@ -2888,7 +2888,7 @@ pub(crate) fn wire_wiki_draft(ui: &AppWindow, ctx: &Ctx) {
         // model over the WikiState bridge (the completion is Send-bound)
         ui.on_wiki_draft_load(move || {
             let ws = wiki_of(&cx.weak);
-            let w = cx.wallet.at(&ws);
+            let w = cx.wallet.at(&ws.workspace);
             let weak2 = cx.weak.clone();
             cx.rt.spawn(async move {
                 // without an answer nothing is saved over the stored one

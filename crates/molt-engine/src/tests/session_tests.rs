@@ -209,3 +209,24 @@ fn every_dialer_carries_its_engines_consent_at_once() {
     assert!(held.check_gate(&url).is_err(), "revoked, yet still dialable");
     assert!(a.resolve_dialer().expect("dialer").ungated().check_gate(&url).is_ok());
 }
+
+#[test]
+fn session_counts_openings_even_between_reads() {
+    rt().block_on(async {
+        let session = demo_session();
+        let open = |i: usize| Command::OpenWorkspace { id: session.workspaces[i].id.clone() };
+        let w = spawn(GroupConfig::demo(), session.clone());
+        let count = || async { read_session(&w).await.workspace_opening };
+        assert_eq!(count().await, 0);
+        w.execute(open(0)).await.expect("open");
+        assert_eq!(count().await, 1);
+        w.execute(open(0)).await.expect("already open");
+        assert!(w.execute(Command::OpenWorkspace { id: "absent".into() }).await.is_err());
+        w.execute(Command::CloseWorkspace).await.expect("close");
+        assert_eq!(count().await, 1);
+        w.execute(open(0)).await.expect("reopen");
+        w.execute(open(1)).await.expect("switch");
+        w.execute(open(0)).await.expect("return");
+        assert_eq!(count().await, 4);
+    });
+}

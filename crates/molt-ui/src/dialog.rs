@@ -13,9 +13,9 @@ pub(crate) struct Dialogs {
 
 /// What was sent from one opening.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Sent {
+pub(crate) struct Sent<T = Vec<String>> {
     opening: u64,
-    draft: Vec<String>,
+    pub(crate) draft: T,
 }
 
 impl Dialogs {
@@ -29,31 +29,46 @@ impl Dialogs {
         self.open = 0;
     }
 
+    /// Keep counting across a switch so no old answer can find a new dialog.
+    pub(crate) fn leave(&mut self) {
+        self.close();
+        self.out.clear();
+    }
+
+    pub(crate) fn pending<T>(&self, sent: &Sent<T>) -> bool {
+        self.out.contains(&sent.opening)
+    }
+
     /// The dialog on screen waits for its answer.
     pub(crate) fn busy(&self) -> bool {
         self.out.contains(&self.open)
     }
 
+    /// A success while away may retire only this exact draft and opening.
+    pub(crate) fn snapshot<T>(&self, draft: T) -> Sent<T> {
+        Sent { opening: self.open, draft }
+    }
+
     /// `None` while the last one sent from here is still out. `draft`: every
     /// field of the dialog.
-    pub(crate) fn send(&mut self, draft: Vec<String>) -> Option<Sent> {
+    pub(crate) fn send<T>(&mut self, draft: T) -> Option<Sent<T>> {
         if self.busy() {
             return None;
         }
         self.out.push(self.open);
-        Some(Sent { opening: self.open, draft })
+        Some(self.snapshot(draft))
     }
 
     /// Whether what sent it is still the dialog on screen.
-    pub(crate) fn shows(&self, sent: &Sent) -> bool {
+    pub(crate) fn shows<T>(&self, sent: &Sent<T>) -> bool {
         sent.opening != 0 && sent.opening == self.open
     }
 
     /// The answer is here. Whether the dialog that asked is still open and
     /// holds what was sent: only then may a success close it.
-    pub(crate) fn answered(&mut self, sent: &Sent, draft: &[String]) -> bool {
+    pub(crate) fn answered<T: PartialEq>(&mut self, sent: &Sent<T>, draft: &T) -> bool {
         self.out.retain(|n| *n != sent.opening);
-        self.shows(sent) && sent.draft == draft
+        self.shows(sent) && &sent.draft == draft
     }
 }
 
@@ -93,8 +108,8 @@ mod tests {
     #[test]
     fn what_no_dialog_sent_closes_none() {
         let mut d = Dialogs::default();
-        let a = d.send(Vec::new()).expect("sent");
-        assert!(d.send(Vec::new()).is_none());
-        assert!(!d.answered(&a, &[]) && !d.busy());
+        let a = d.send(Vec::<String>::new()).expect("sent");
+        assert!(d.send(Vec::<String>::new()).is_none());
+        assert!(!d.answered(&a, &Vec::new()) && !d.busy());
     }
 }

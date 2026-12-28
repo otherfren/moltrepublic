@@ -2082,7 +2082,7 @@ export component AppWindow inherits Window {
     changed org-logo-modal-open => { root.pick-seq += 1; }
     changed mp-img-open => { root.pick-seq += 1; }
     // Another republic is on screen: every dialog about the one before
-    // closes. True when that dropped something typed.
+    // closes. True when a text was in progress.
     public function leave-republic() -> bool {
         root.pick-seq += 1;
         root.left-text = root.mv-draft != ""
@@ -2111,6 +2111,14 @@ export component AppWindow inherits Window {
         root.org-name-modal-open = false;
         root.org-retention-modal-open = false;
         root.org-relays-modal-open = false;
+        root.org-name-draft = "";
+        root.org-charter-draft = "";
+        root.mp-member = "";
+        root.mp-desc-draft = "";
+        root.mp-desc-was = "";
+        root.org-relays-draft = "";
+        root.org-relays-draft-rows = [];
+        root.org-relay-add-error = "";
         root.org-relay-add-draft = "";
         root.org-release-open = false;
         root.org-bv2-modal-open = false;
@@ -2773,7 +2781,7 @@ export component AppWindow inherits Window {
     // own row (member_profiles_plan.md §5)
     in-out property <bool> mp-img-open: false;
     in-out property <bool> mp-desc-open: false;
-    property <string> mp-member;
+    in-out property <string> mp-member;
     // the row's current picture, copied in when the pencil opens
     property <image> mp-img;
     property <bool> mp-img-set: false;
@@ -2783,7 +2791,7 @@ export component AppWindow inherits Window {
     in-out property <string> mp-desc-draft;
     // what the seat's description says NOW - an unchanged draft must not
     // cost the republic a vote
-    property <string> mp-desc-was;
+    in-out property <string> mp-desc-was;
     // the engine's own cap (proposals.rs DESC_MAX) — the counter and the
     // confirm button share it, so a refused description is never proposed
     property <int> mp-desc-max: 500;
@@ -2809,9 +2817,9 @@ export component AppWindow inherits Window {
     // suggested file name = the proposal's value)
     callback save-proposal-image(string /* base64 payload bytes */, string /* file name */);
     in-out property <bool> org-charter-modal-open: false;
-    property <string> org-charter-draft;
+    in-out property <string> org-charter-draft;
     in-out property <bool> org-name-modal-open: false;
-    property <string> org-name-draft;
+    in-out property <string> org-name-draft;
     // charter reader (click on the charter → full text, scrollable)
     property <bool> charter-view-open: false;
     // chat-retention setting (effective org value; a change is a proposal)

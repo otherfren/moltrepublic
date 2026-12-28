@@ -21,7 +21,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             }
             purse.set_submitting(true);
             let workspace = purse.get_workspace();
-            let weak = cx.weak.clone();
+            let weak = cx.reply_target();
             let wallet = cx.here();
             cx.rt.spawn(async move {
                 let result = wallet.execute(PurseAct::SetUp.command()).await;
@@ -82,7 +82,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
 
 fn use_node(cx: &Ctx, url: &str, outside_tor: bool) {
     let w = cx.wallet.clone();
-    let weak = cx.weak.clone();
+    let weak = cx.reply_target();
     let cmds = node_commands(url, outside_tor);
     let Some(workspace) = weak.upgrade().map(|ui| ui.global::<Purse>().get_workspace()) else { return };
     cx.rt.spawn(async move {

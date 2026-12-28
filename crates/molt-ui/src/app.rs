@@ -250,6 +250,11 @@ impl Ctx {
         self.wallet.at(&self.weak.upgrade().map(|ui| crate::node::shown(&ui)).unwrap_or_default())
     }
 
+    /// Capture on the UI thread, before spawning the request.
+    pub(crate) fn reply_target(&self) -> crate::node::ReplyTarget {
+        crate::node::ReplyTarget::new(&self.weak, false)
+    }
+
     /// [`Self::here`], or unbound for a command about the node.
     pub(crate) fn handle(&self, cmd: &Command) -> WalletHandle {
         if crate::node::of_node(cmd) { self.wallet.unbound().clone() } else { self.here() }
@@ -257,7 +262,8 @@ impl Ctx {
 
     /// Fire a command; an engine error surfaces as a toast ([`issue`]).
     pub(crate) fn issue(&self, cmd: Command) {
-        issue(&self.rt, &self.handle(&cmd), &self.weak, cmd);
+        let target = crate::node::ReplyTarget::new(&self.weak, crate::node::of_node(&cmd));
+        issue(&self.rt, &self.handle(&cmd), target, cmd);
     }
 
     /// [`issue_then_toast`]: the success toast fires only on success.
@@ -314,7 +320,7 @@ fn issue_then_toast(
     toast: String,
 ) {
     let w = wallet.clone();
-    let weak = weak.clone();
+    let weak = crate::node::ReplyTarget::new(weak, crate::node::of_node(&cmd));
     rt.spawn(async move {
         let outcome = w.execute(cmd).await;
         let _ = slint::invoke_from_event_loop(move || {
@@ -330,9 +336,8 @@ fn issue_then_toast(
 /// Fire a command on the shared handle; the resulting event drives the
 /// live-mirror, so callers do not await a reply — but an engine error is
 /// surfaced as a toast instead of vanishing silently.
-pub(crate) fn issue(rt: &Handle, wallet: &WalletHandle, weak: &slint::Weak<AppWindow>, cmd: Command) {
+pub(crate) fn issue(rt: &Handle, wallet: &WalletHandle, weak: crate::node::ReplyTarget, cmd: Command) {
     let w = wallet.clone();
-    let weak = weak.clone();
     rt.spawn(async move {
         if let Err(e) = w.execute(cmd).await {
             let _ = slint::invoke_from_event_loop(move || {

@@ -94,11 +94,11 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 .unwrap_or_default();
             let Some(ui) = cx.weak.upgrade() else { return };
             let (typed, at) = (typed(&ui), place(&ui));
-            let (w, weak, chat_ui) = (cx.here(), cx.weak.clone(), cx.chat_ui.clone());
+            let (w, weak, chat_ui) = (cx.here(), cx.reply_target(), cx.chat_ui.clone());
             cx.rt.spawn(async move {
                 if let Err(e) = w.execute(Command::Chat { body, quote, channel }).await {
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.upgrade() {
+                        if let Some(ui) = weak.unless_reopened() {
                             give_back(&ui, &chat_ui, at, typed);
                             ui.invoke_show_toast_error(error_toast(&ui, &e));
                         }
@@ -255,7 +255,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         let cx = ctx.clone();
         ui.on_share_pick(move || {
             let w = cx.here();
-            let weak = cx.weak.clone();
+            let weak = cx.reply_target();
             // a share files into the channel this window has selected —
             // captured at click time (the view the sharer was looking at),
             // same source as compose (concept Q8)
@@ -320,7 +320,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 return; // legacy row without an id — nothing to address
             };
             let w = cx.here();
-            let weak = cx.weak.clone();
+            let weak = cx.reply_target();
             // save-dialog per download (product decision): the user picks
             // the destination, then the engine fetches peer-to-peer;
             // completion/failure surfaces via Event::FileTransfer

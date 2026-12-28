@@ -45,7 +45,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_resync_seat(move |member, give_up| {
-            let (w, weak) = (cx.here(), cx.weak.clone());
+            let (w, weak) = (cx.here(), cx.reply_target());
             let member = member.to_string();
             cx.rt.spawn(async move {
                 let outcome = w.execute(Command::ResyncSeat { member, give_up }).await;
@@ -61,7 +61,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_release_effects(move || {
-            let (w, weak) = (cx.here(), cx.weak.clone());
+            let (w, weak) = (cx.here(), cx.reply_target());
             cx.rt.spawn(async move {
                 let outcome = w.execute(Command::ReleaseEffects).await;
                 let _ = slint::invoke_from_event_loop(move || {
@@ -174,7 +174,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         // engine gets the choice through its GUI-only door
         let cx = ctx.clone();
         ui.on_pick_mirror_dir(move || {
-            let (cx2, w) = (cx.clone(), cx.here());
+            let (cx2, w, target) = (cx.clone(), cx.here(), cx.reply_target());
             let start = cx
                 .weak
                 .upgrade()
@@ -189,7 +189,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                     return; // cancelled
                 };
                 let path = folder.path().display().to_string();
-                crate::app::issue(&cx2.rt, &w, &cx2.weak, Command::SetMirrorDir { path });
+                crate::app::issue(&cx2.rt, &w, target, Command::SetMirrorDir { path });
             });
         });
     }
@@ -247,7 +247,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         ui.on_org_propose(move |op, value| {
             if op.as_str() == "set_image" {
                 let w = cx.here();
-                let weak = cx.weak.clone();
+                let weak = cx.reply_target();
                 let path = value.to_string();
                 cx.rt.spawn(async move {
                     let read = tokio::task::spawn_blocking({
@@ -363,7 +363,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 .map(|ui| usize::try_from(ui.get_mp_img_budget()).unwrap_or(0))
                 .unwrap_or(0);
             let w = cx.here();
-            let weak = cx.weak.clone();
+            let weak = cx.reply_target();
             let member = member.to_string();
             let path = value.to_string();
             cx.rt.spawn(async move {
@@ -479,7 +479,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 }
             };
             let saved_prefix = ui.global::<Strings>().get_toast_dl_done();
-            let weak = cx.weak.clone();
+            let weak = cx.reply_target();
             cx.rt.spawn(async move {
                 let Some(dest) = rfd::AsyncFileDialog::new()
                     .set_file_name(name.as_str())
@@ -581,7 +581,7 @@ pub(crate) fn start_clock(ui: &AppWindow) {
 }
 
 /// Toast WHICH file did not read - no Debug dump at the user.
-fn toast_unreadable(weak: slint::Weak<AppWindow>, path: String) {
+fn toast_unreadable(weak: crate::node::ReplyTarget, path: String) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
             let msg = format!(
@@ -596,7 +596,7 @@ fn toast_unreadable(weak: slint::Weak<AppWindow>, path: String) {
 /// Propose `payload` on the organization surface and toast the OUTCOME.
 async fn propose_org(
     w: molt_engine::WalletHandle,
-    weak: slint::Weak<AppWindow>,
+    weak: crate::node::ReplyTarget,
     payload: serde_json::Value,
 ) {
     let outcome = w

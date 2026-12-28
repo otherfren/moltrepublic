@@ -1127,7 +1127,7 @@ fn read_logos(cx: &Ctx) {
     if due.is_empty() {
         return;
     }
-    let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&workspace), cx.reply_target());
     cx.rt.spawn(async move {
         for peer in due {
             let logo = match w.execute(Command::ReadPartnerLogo { peer: peer.clone() }).await {
@@ -1147,11 +1147,11 @@ fn read_logos(cx: &Ctx) {
 /// Send a dialog's command; one at a time.
 fn send(cx: &Ctx, s: Sending) {
     // the check before and the command after it in the same republic
-    let (w, weak) = (cx.wallet.at(&s.workspace), cx.weak.clone());
+    let (w, weak) = (cx.wallet.at(&s.workspace), cx.reply_target());
     cx.rt.spawn(async move {
         let res = run(&s, |cmd| w.execute(cmd)).await;
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = weak.unless_reopened() {
                 answered(&ui, &s, res);
             }
         });
@@ -1228,7 +1228,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_refresh(move || {
         let Some(a) = cx.weak.upgrade().map(|ui| ask(&ui)) else { return };
-        let (cx, cx2, w, to) = (cx.clone(), cx.clone(), cx.wallet.at(&a.workspace), cx.weak.clone());
+        let (cx, cx2, w, to) = (cx.clone(), cx.clone(), cx.wallet.at(&a.workspace), cx.reply_target());
         cx.rt.clone().spawn(async move {
             let v = read(&a, |cmd| w.execute(cmd)).await;
             let _ = slint::invoke_from_event_loop(move || {
@@ -1267,7 +1267,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let cx = ctx.clone();
     g.on_make_link(move || {
         let workspace = with(|st| st.workspace.clone());
-        let (w, weak) = (cx.wallet.at(&workspace), cx.weak.clone());
+        let (w, weak) = (cx.wallet.at(&workspace), cx.reply_target());
         cx.rt.spawn(async move {
             let res = w.execute(Command::DiplomacyLinkCreate).await;
             let _ = slint::invoke_from_event_loop(move || {

@@ -695,7 +695,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let cx = ctx.clone();
     g.on_preview_wanted(move || {
         let Some((gen, rev, payload)) = WANTED.with_borrow_mut(Option::take) else { return };
-        let (w, weak, me) = (cx.here(), cx.weak.clone(), std::thread::current().id());
+        let (w, weak, me) = (cx.here(), cx.reply_target(), std::thread::current().id());
         cx.rt.spawn(async move {
             let outcome = preview(&w, payload).await;
             post(me, move || {
@@ -731,7 +731,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     });
     let cx = ctx.clone();
     g.on_draft_load(move || {
-        let (w, weak, me) = (cx.here(), cx.weak.clone(), std::thread::current().id());
+        let (w, weak, me) = (cx.here(), cx.reply_target(), std::thread::current().id());
         cx.rt.spawn(async move {
             let (stored, workspace) = load_draft(&w).await;
             post(me, move || {
@@ -743,7 +743,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     });
     let cx = ctx.clone();
     g.on_mark_task(move |task, mark| {
-        let (w, weak, me, cx2) = (cx.here(), cx.weak.clone(), std::thread::current().id(), cx.clone());
+        let (w, weak, me, cx2) = (cx.here(), cx.reply_target(), std::thread::current().id(), cx.clone());
         let (task, mark) = (task.to_string(), mark.to_string());
         cx.rt.spawn(async move {
             let outcome = mark_task(&w, task, &mark).await;
@@ -765,7 +765,7 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
         if let Some(ui) = weak.upgrade() {
             render(&ui);
         }
-        let (w, weak, me) = (cx.here(), cx.weak.clone(), std::thread::current().id());
+        let (w, weak, me) = (cx.here(), cx.reply_target(), std::thread::current().id());
         let of = with(|st| st.workspace.clone());
         cx.rt.spawn(async move {
             let outcome = propose(&w, payload).await;
@@ -803,7 +803,7 @@ pub(crate) fn land_task_chat(ui: &AppWindow, outcome: Result<(String, String), m
 pub(crate) fn wire_task_chat(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let cx = ctx.clone();
     ui.global::<Board>().on_task_chat(move |task| {
-        let (w, weak, task) = (cx.here(), cx.weak.clone(), task.to_string());
+        let (w, weak, task) = (cx.here(), cx.reply_target(), task.to_string());
         cx.rt.spawn(async move {
             let outcome = task_chat(&w, task).await;
             let _ = slint::invoke_from_event_loop(move || {

@@ -106,7 +106,7 @@ impl Two {
     /// Only the session has reached the window.
     fn session_lands(&self, rt: &tokio::runtime::Runtime) {
         let sv = rt.block_on(session(&self.w));
-        self.cx.chat_ui.lock().expect("the chat state").enter_workspace(&sv.active_workspace);
+        self.cx.chat_ui.lock().expect("the chat state").enter_workspace(&sv.active_workspace, sv.workspace_opening);
         apply_session(&self.ui, &sv, false, &self.cx.chat_ui);
     }
 
@@ -233,7 +233,8 @@ fn a_dialog_never_outlives_its_republic() {
         assert!(t.ui.get_org_charter_modal_open() && t.ui.get_files_export_open());
         t.switch(&rt, to, by_member);
         assert_eq!(t.ui.get_toast_text(), t.ui.global::<Strings>().get_toast_republic_changed());
-        assert!(!t.ui.get_org_charter_modal_open() && !t.ui.get_mp_desc_open());
+        assert_eq!(t.ui.get_org_charter_modal_open(), to == &t.one, "only on return");
+        assert!(!t.ui.get_mp_desc_open());
         assert!(!t.ui.get_files_export_open() && !t.ui.get_mem_export_open());
         assert_eq!((t.ui.get_files_export_dir().as_str(), t.ui.get_mem_export_dir().as_str()), ("", ""));
         assert!(crate::app::picked_for(&t.ui.as_weak(), picker).is_none(), "a late folder finds no dialog");
@@ -513,5 +514,240 @@ fn a_republic_entered_reads_its_own_wiki_base() {
         t.switch(&rt, to, by_member);
         assert_eq!(asked.get(), 1);
         assert_eq!(g.get_base_docs().row_count(), 0, "no page of the one left");
+    }
+}
+
+#[test]
+fn switch_keeps_the_seal_only_until_discard_or_success() {
+    use crate::actions::vault::{seal_opened, seal_issued, seal_settled};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let ui = &t.ui;
+    ui.set_vt_seal_open(true);
+    seal_opened(ui);
+    ui.set_vt_seal_name("first".into());
+    ui.set_vt_seal_kind("note".into());
+    ui.set_vt_seal_text("draft one".into());
+    t.switch(&rt, &t.two, false);
+    assert!(!ui.get_vt_seal_open() && ui.get_vt_seal_text().is_empty());
+    assert_eq!(ui.get_vt_seal_kind(), "text");
+    ui.set_vt_seal_open(true);
+    seal_opened(ui);
+    ui.set_vt_seal_name("second".into());
+    ui.set_vt_seal_text("draft two".into());
+    t.switch(&rt, &t.one, false);
+    assert!(ui.get_vt_seal_open() && ui.get_vt_seal_text() == "draft one");
+    assert_eq!((ui.get_vt_seal_name().as_str(), ui.get_vt_seal_kind().as_str()), ("first", "note"));
+    let out = seal_issued(ui).expect("sent");
+    seal_settled(ui, &out, Ok(Reply::Ack));
+    t.switch(&rt, &t.two, true);
+    assert!(ui.get_vt_seal_open() && ui.get_vt_seal_text() == "draft two");
+    ui.set_vt_seal_text("".into());
+    ui.set_vt_seal_open(false);
+    for id in [&t.one, &t.two] {
+        t.switch(&rt, id, false);
+        assert!(!ui.get_vt_seal_open() && ui.get_vt_seal_text().is_empty());
+    }
+}
+
+#[test]
+fn switch_keeps_the_member_description_with_its_republic() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.ui.set_mp_desc_open(true);
+    t.ui.set_mp_desc_draft("first".into());
+    t.ui.set_mp_member("seat".into());
+    t.ui.set_mp_desc_was("before".into());
+    t.switch(&rt, &t.two, false);
+    assert!(!t.ui.get_mp_desc_open() && t.ui.get_mp_desc_draft().is_empty());
+    t.ui.set_mp_desc_open(true);
+    t.ui.set_mp_desc_draft("second".into());
+    t.switch(&rt, &t.one, false);
+    assert!(t.ui.get_mp_desc_open());
+    assert_eq!(t.ui.get_mp_desc_draft(), "first");
+    assert_eq!(t.ui.get_mp_member(), "seat");
+    assert_eq!(t.ui.get_mp_desc_was(), "before");
+    t.ui.set_mp_desc_open(false);
+    t.switch(&rt, &t.two, false);
+    assert_eq!(t.ui.get_mp_desc_draft(), "second");
+    t.switch(&rt, &t.one, false);
+    assert!(!t.ui.get_mp_desc_open());
+}
+
+#[test]
+fn switch_keeps_relay_rows_and_the_unfinished_address() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    crate::actions::relays::wire(&t.ui, &t.cx);
+    t.ui.invoke_relays_draft_seed();
+    t.ui.set_org_relays_modal_open(true);
+    t.ui.invoke_relays_draft_add("ws://127.0.0.1:9201".into());
+    let rows = t.ui.get_org_relays_draft();
+    assert!(rows.contains("9201"));
+    t.ui.set_org_relay_add_draft("ws://127.".into());
+    t.switch(&rt, &t.two, false);
+    assert!(!t.ui.get_org_relays_modal_open());
+    t.ui.invoke_relays_draft_seed();
+    t.switch(&rt, &t.one, false);
+    assert!(t.ui.get_org_relays_modal_open());
+    assert_eq!(t.ui.get_org_relays_draft(), rows);
+    assert!(t.ui.get_org_relays_draft_rows().iter().any(|r| r.contains("9201")));
+    assert_eq!(t.ui.get_org_relay_add_draft(), "ws://127.");
+}
+
+impl Two {
+    fn reopen_unseen(&self, rt: &tokio::runtime::Runtime) {
+        rt.block_on(self.w.execute(Command::CloseWorkspace)).expect("closed");
+        self.open(rt, &self.one);
+        self.show(rt);
+    }
+}
+
+#[test]
+fn switch_rejects_an_old_wiki_answer_after_an_unseen_close() {
+    use crate::wiki_bridge::{wiki_of, still};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let weak = t.ui.as_weak();
+    let old = wiki_of(&weak);
+    t.show(&rt);
+    assert!(still(&weak, &old).is_some());
+    t.reopen_unseen(&rt);
+    assert!(still(&weak, &old).is_none());
+    assert!(still(&weak, &wiki_of(&weak)).is_some());
+}
+
+#[test]
+fn switch_rejects_an_old_vault_answer_after_an_unseen_close() {
+    use crate::actions::vault::{asked, land_read};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let old = asked(&t.ui);
+    t.reopen_unseen(&rt);
+    let answer = || Ok(Reply::VaultPending { secret_id: "s".into(), have: 1, need: 2 });
+    land_read(&t.ui, &old, answer());
+    assert_eq!(t.ui.get_vault_unsealed().row_count(), 0);
+    land_read(&t.ui, &asked(&t.ui), answer());
+    assert_eq!(t.ui.get_vault_unsealed().row_count(), 1);
+}
+
+#[test]
+fn switch_rejects_an_old_bundle_after_an_unseen_close() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let (old, _) = rt.block_on(gather_surfaces(&t.w, &t.cx.chat_ui)).expect("a bundle");
+    t.reopen_unseen(&rt);
+    assert!(!t.cx.chat_ui.lock().expect("state").is_current(old));
+}
+
+#[test]
+fn switch_rejects_an_old_consulate_read_after_an_unseen_close() {
+    use crate::actions::consulate as pane;
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let old = pane::ask();
+    t.reopen_unseen(&rt);
+    let view = || crate::consulate::Views { list: Some(super::super::consulate::list(vec![], 0, 1)), ..Default::default() };
+    pane::land(&t.ui, &old, view());
+    assert!(pane::with(|st| st.list.is_none()));
+    pane::land(&t.ui, &pane::ask(), view());
+    assert!(pane::with(|st| st.list.is_some()));
+}
+
+#[test]
+fn switch_restores_the_name_and_charter_only_over_their_own_cards() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.ui.set_org_name_modal_open(true);
+    t.ui.set_org_name_draft("new name".into());
+    t.switch(&rt, &t.two, false);
+    assert!(!t.ui.get_org_name_modal_open());
+    t.ui.set_org_charter_modal_open(true);
+    t.ui.set_org_charter_draft("new charter".into());
+    t.open(&rt, &t.one);
+    t.session_lands(&rt);
+    assert!(!t.ui.get_org_name_modal_open() && !t.ui.get_org_charter_modal_open());
+    t.show(&rt);
+    assert!(t.ui.get_org_name_modal_open());
+    assert_eq!(t.ui.get_org_name_draft(), "new name");
+    t.switch(&rt, &t.two, false);
+    assert!(t.ui.get_org_charter_modal_open());
+    assert_eq!(t.ui.get_org_charter_draft(), "new charter");
+}
+
+#[test]
+fn switch_leaves_the_new_seal_untouched_by_the_old_success() {
+    use crate::actions::vault::{seal_opened, seal_issued, seal_settled};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    t.ui.set_vt_seal_open(true);
+    seal_opened(&t.ui);
+    t.ui.set_vt_seal_name("label".into());
+    t.ui.set_vt_seal_text("draft".into());
+    let old = seal_issued(&t.ui).expect("sent");
+    t.reopen_unseen(&rt);
+    seal_settled(&t.ui, &old, Ok(Reply::Ack));
+    assert!(t.ui.get_vt_seal_open() && !t.ui.get_vt_seal_busy());
+    assert!(t.ui.get_vt_seal_text() == "draft");
+}
+
+#[test]
+fn switch_releases_waits_when_their_answers_can_no_longer_land() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let old = t.cx.reply_target();
+    let purse = t.ui.global::<crate::Purse>();
+    purse.set_submitting(true);
+    crate::actions::board::with(|st| st.sending = Some(Vec::new()));
+    t.show(&rt);
+    assert!(old.upgrade().is_some() && purse.get_submitting());
+    t.reopen_unseen(&rt);
+    assert!(old.upgrade().is_none());
+    assert!(!purse.get_submitting());
+    assert!(crate::actions::board::with(|st| st.sending.is_none()));
+}
+
+#[test]
+fn switch_does_not_let_an_older_session_roll_back_the_opening() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    let old = rt.block_on(session(&t.w));
+    t.reopen_unseen(&rt);
+    let current = t.cx.reply_target();
+    apply_session(&t.ui, &old, false, &t.cx.chat_ui);
+    assert!(current.upgrade().is_some());
+}
+
+#[test]
+fn switch_forgets_only_the_seal_accepted_while_away() {
+    use crate::actions::vault::{seal_opened, seal_issued, seal_result};
+    let rt = rt();
+    let _guard = rt.enter();
+    let t = two(&rt);
+    for edited in [false, true] {
+        t.ui.set_vt_seal_open(true);
+        seal_opened(&t.ui);
+        t.ui.set_vt_seal_name("label".into());
+        t.ui.set_vt_seal_text("first".into());
+        let out = seal_issued(&t.ui).expect("sent");
+        if edited {
+            t.ui.set_vt_seal_text("second".into());
+        }
+        t.switch(&rt, &t.two, false);
+        seal_result(&t.ui, &t.cx, &out, Ok(Reply::Ack));
+        t.switch(&rt, &t.one, false);
+        assert_eq!(t.ui.get_vt_seal_open(), edited);
+        assert!(t.ui.get_vt_seal_text() == if edited { "second" } else { "" });
     }
 }

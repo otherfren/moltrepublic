@@ -2815,7 +2815,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_session",
             command: "read_session",
             scope: Scope::Seat,
-            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `check_status` = how the checker of texts from outside stands (ready, not_set_up, no_port, daily_cap, count_unreadable, count_unsaved, silent; \"\" = off, or neither Consulate nor Diplomacy), `check_test` the last test_check. `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
+            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. `workspace_opening` counts openings since startup, including reopens. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The five secrets (mcp_token, mcp_read_token, mcp_check_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `check_status` = how the checker of texts from outside stands (ready, not_set_up, no_port, daily_cap, count_unreadable, count_unsaved, silent; \"\" = off, or neither Consulate nor Diplomacy), `check_test` the last test_check. `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadSession),
         },
@@ -3872,6 +3872,19 @@ pub(crate) mod tests {
 
     pub(crate) fn wallet() -> WalletHandle {
         molt_engine::spawn(GroupConfig::demo(), SessionView::default())
+    }
+
+    #[tokio::test]
+    async fn read_session_reports_the_workspace_opening() {
+        let session = SessionView { workspaces: molt_core::WorkspaceInfo::demo_set(), ..SessionView::default() };
+        let id = session.workspaces[0].id.clone();
+        let h = molt_engine::spawn(GroupConfig::demo(), session);
+        for n in 1..=2 {
+            call(&h, "open_workspace", json!({ "id": id })).await.expect("opened");
+            let view = call(&h, "read_session", json!({})).await.expect("session");
+            assert_eq!(view["workspace_opening"], json!(n));
+            call(&h, "close_workspace", json!({})).await.expect("closed");
+        }
     }
 
     /// The old one-key endpoint: a seat token and no read-only key.

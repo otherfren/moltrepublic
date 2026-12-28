@@ -90,6 +90,15 @@ pub(crate) struct Place {
     pub(crate) keys_y: f32,
 }
 
+pub(crate) struct AnswerDraft {
+    pub(crate) pending: Option<crate::dialog::Sent>,
+    pub(crate) key: String,
+    pub(crate) kind: i32,
+    pub(crate) request: String,
+    pub(crate) text: String,
+    pub(crate) json: String,
+}
+
 /// The pane's UI-local state between pushes.
 #[derive(Default)]
 pub(crate) struct ConsulateUi {
@@ -141,7 +150,7 @@ pub(crate) struct ConsulateUi {
     /// The key whose requests were asked for, and where the member came from.
     pub(crate) jumped: Option<(String, Place)>,
     /// The other republics as they were left.
-    pub(crate) places: BTreeMap<String, Place>,
+    pub(crate) places: BTreeMap<String, (Place, Option<AnswerDraft>)>,
     /// What the open dialog writes about, and its key choice.
     pub(crate) about: String,
     /// The key of the request answered: the entry may leave the screen before
@@ -567,6 +576,11 @@ impl ConsulateUi {
     pub(crate) fn enter(&mut self, workspace: &str) -> bool {
         if self.workspace == workspace {
             return false;
+        }
+        for s in &mut self.secrets {
+            if s.workspace == workspace && s.vault == ToVault::Sending {
+                s.vault = ToVault::No;
+            }
         }
         *self = ConsulateUi {
             workspace: workspace.to_string(),
