@@ -1274,3 +1274,34 @@ mod caps_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod share_tests {
+    fn share(st: &mut crate::State, dir: &std::path::Path, n: u8) -> u32 {
+        let path = dir.join(format!("{n}.txt"));
+        std::fs::write(&path, b"abc").expect("a file");
+        let at = std::fs::metadata(&path).and_then(|m| m.modified()).expect("a time");
+        let at = at.duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_secs();
+        let path = path.to_string_lossy().into_owned();
+        super::STATUS_SENDS.with(|c| c.set(0));
+        let (id, ident) = (molt_core::MessageId([n; 16]), ("aa".repeat(22), 1, "cd".repeat(32)));
+        st.cmd_net_file_shared(format!("{n}.txt"), 3, "TXT".into(), at, "ab".repeat(32), path, molt_core::ChannelRef::Group, id, ident)
+            .expect("shared");
+        assert_eq!(st.own_mirror_holds().len(), usize::from(n));
+        super::STATUS_SENDS.with(std::cell::Cell::get)
+    }
+
+    /// The peers hear of a new share's hold at once, not with the next beat;
+    /// the minute between two statuses stays.
+    #[test]
+    fn a_fresh_share_says_its_hold_at_once() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _guard = rt.enter();
+        let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
+        let (mut st, tmp, _dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        assert_eq!(share(&mut st, tmp.path(), 1), 1);
+        st.files.mirror_status_sent = crate::now_secs();
+        assert_eq!(share(&mut st, tmp.path(), 2), 0);
+    }
+}

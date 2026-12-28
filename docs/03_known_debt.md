@@ -9,7 +9,7 @@ an item leaves in the change that closes it.
 1. Messages at risk: the first frame of an unheard sender; the accept
    window and the ratchet saved apart; a reopen forgets some of the
    missing messages; failed resends of a released seq are not counted.
-2. Small and visible: a fresh share's hold; signs the software renderer
+2. Small and visible: signs the software renderer
    leaves blank.
 3. Useful, more work: one member's height claim can freeze every seat's
    votes; a relay a member rejoined over cannot be voted out.
@@ -283,14 +283,6 @@ snapshot (`persist_close_crypto_blocking`); the loopback `NetRuntime`
 close (`crypto_for_close`, `net/mod.rs`) does not, so a clean loopback
 reopen skips up to one block of 256 generations. Test transport only.
 Fix direction: take `close_snapshot` there as well.
-
-## A fresh share's hold waits for the next status beat (2026-11-29)
-
-`cmd_net_file_shared` (`crates/molt-engine/src/chat.rs`) does not call
-`note_mirror_holds_changed`; only the share-failure path does. A new
-hold therefore reaches the peers with the next `MirrorStatus` beat: up
-to 30 s, or up to about 90 s when an empty status went out just before
-(`STATUS_MIN_SECS`). Fix direction: call it on success as well.
 
 ## One member's height claim can freeze every seat's votes (2026-11-30)
 

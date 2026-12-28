@@ -442,6 +442,7 @@ impl State {
         let env = self.make_env(from.clone(), WorkspaceEvent::Chat(msg));
         self.record(env);
         self.remember_share_path(id, &path, modified);
+        self.note_mirror_holds_changed(now_secs());
         self.emit(Event::Chat {
             id,
             from,
