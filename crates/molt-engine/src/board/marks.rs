@@ -74,11 +74,21 @@ impl State {
         let cache = self.board_state();
         let open = (task_open(&cache.boards, &task), task_markable(&cache.boards, &task));
         drop(cache);
-        match open {
-            (None, _) => return Err(MoltError::BadPayload(format!("unknown task {task}"))),
-            (Some(false), _) => return Err(MoltError::BadPayload(format!("task closed: {task}"))),
-            (_, Some(false)) => return Err(MoltError::BadPayload(format!("time conditional takes no mark: {task}"))),
-            _ => {}
+        if let Some((t, live)) = self.workflow_task(&task) {
+            if !live
+                || t["status"] == "done"
+                || mark == Mark::Done
+                || (mark.bits() & 1 != 0 && t["status"] != "in_progress")
+            {
+                return Err(MoltError::BadPayload("mark unavailable for task".into()));
+            }
+        } else {
+            match open {
+                (None, _) => return Err(MoltError::BadPayload(format!("unknown task {task}"))),
+                (Some(false), _) => return Err(MoltError::BadPayload(format!("task closed: {task}"))),
+                (_, Some(false)) => return Err(MoltError::BadPayload(format!("time conditional takes no mark: {task}"))),
+                _ => {}
+            }
         }
         if self.restore_in_flight() {
             return Err(MoltError::Engine(MARKS_WAIT_FOR_RESTORE.to_string()));
@@ -135,8 +145,23 @@ impl State {
         let settled = self.chain.head.as_ref().map_or(true, |h| self.is_final(h.height));
         let gone = match self.board_cache.as_ref() {
             Some(c) => {
-                let closed = if settled { prune_terminal(&mut self.board_marks, &c.boards) } else { 0 };
-                closed + expire_orphans(&mut self.board_marks, &c.boards, now.saturating_mul(1000))
+                if let Some(pool) = &c.workflows {
+                    let before = self.board_marks.len();
+                    if settled {
+                        self.board_marks
+                            .retain(|id, _| !matches!(pool.task(id, now, 0), Some((_, false, _) | (_, true, "done"))));
+                    }
+                    let closed = before - self.board_marks.len();
+                    closed
+                        + molt_core::board_marks::expire_unknown(
+                            &mut self.board_marks,
+                            now.saturating_mul(1000),
+                            |id| pool.task(id, now, 0).is_some(),
+                        )
+                } else {
+                    let closed = if settled { prune_terminal(&mut self.board_marks, &c.boards) } else { 0 };
+                    closed + expire_orphans(&mut self.board_marks, &c.boards, now.saturating_mul(1000))
+                }
             }
             None => 0,
         };

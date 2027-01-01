@@ -908,3 +908,35 @@ fn a_test_wake_line_names_the_failed_check() {
         Some("wake: check failed - not found on PATH".to_string())
     );
 }
+
+#[test]
+fn workflow_clock_refreshes_the_board_and_wakes_only_subscribed_seats_once() {
+    let mut b = republic();
+    let mut template = json!({"op":"workflow","action":"publish","design":{
+        "title":"Study","goal":"Compare","tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]
+    }});
+    seat("mara", &b, NOON).prepare_board_proposal(&mut template).expect("design");
+    commit(&mut b, 61, template);
+    let mut run = json!({"op":"workflow","action":"start","source":61,"start":NOON+1,"target":NOON+2});
+    seat("mara", &b, NOON).prepare_board_proposal(&mut run).expect("start");
+    commit(&mut b, 62, run);
+    let mut a = seat("mara", &b, NOON);
+    let mut b = seat("walter", &b, NOON);
+    a.session.settings.wake_on = vec!["workflow_active".into()];
+    b.session.settings.wake_on = vec!["workflow_expired".into()];
+    for s in [&mut a, &mut b] {
+        s.wake_tick();
+        assert!(s.wake.log.is_empty());
+        let mut events = s.subscribe_events();
+        s.presence.clock_override = Some(NOON+1);
+        s.wake_tick();
+        assert!(events.try_recv().is_ok(), "clock transition should reach the GUI");
+        settle(s);
+        s.presence.clock_override = Some(NOON+3);
+        s.wake_tick();
+        settle(s);
+        s.wake_tick();
+    }
+    assert_eq!(a.wake.log, ["workflow_active"]);
+    assert_eq!(b.wake.log, ["workflow_expired"]);
+}

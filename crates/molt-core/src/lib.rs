@@ -25,6 +25,7 @@ pub mod board_fold;
 pub mod board_marks;
 pub mod board_review;
 pub mod board_view;
+pub mod workflow;
 pub mod branch;
 pub mod chain;
 pub mod check;

@@ -211,6 +211,7 @@ pub(crate) struct SurfacesBundle {
     pub(crate) workspace: String,
     /// The Robo-Scrum boards (`None` = no such surface in this charter).
     pub(crate) board: Option<molt_core::board_view::BoardView>,
+    pub(crate) workflow: serde_json::Value,
     /// The pending `task_ops` packages, by proposal.
     pub(crate) board_pending: std::collections::BTreeMap<u64, serde_json::Value>,
     /// Diplomacy's switch, partners and decided operations.
@@ -1968,6 +1969,12 @@ pub(crate) async fn gather_surfaces(
             _ => None,
         },
     };
+    let workflow = snaps
+        .iter()
+        .find(|(sf, _)| *sf == Surface::Quests)
+        .and_then(|(_, snap)| snap.board.as_ref()?.get("workflow"))
+        .cloned()
+        .unwrap_or_default();
     let board = snaps
         .iter()
         .find(|(sf, _)| *sf == Surface::Quests)
@@ -2052,6 +2059,7 @@ pub(crate) async fn gather_surfaces(
         wallet: purse,
         workspace: active_ws.clone(),
         board,
+        workflow,
         board_pending,
         diplomacy,
     };
@@ -2691,6 +2699,11 @@ fn board_notes(lang: i32, p: &molt_core::ProposalView) -> (String, bool) {
         let l = Lexicon::of(lang);
         return (format!("{}: {reason}", l.bd_void), true);
     }
+    if p.payload["op"] == "workflow" {
+        let mut lines = crate::actions::board::workflow::review(lang, &p.payload);
+        lines.extend(p.advisories.iter().cloned());
+        return (lines.join("\n"), !p.advisories.is_empty());
+    }
     let bad = p.advisories.iter().any(|a| a.starts_with(molt_core::board_review::WOULD_VOID_PREFIX));
     (p.rendered.iter().chain(&p.advisories).map(String::as_str).collect::<Vec<_>>().join("\n"), bad)
 }
@@ -2750,6 +2763,30 @@ fn org_op_label(lang: i32, op: &str) -> Option<&'static str> {
 /// ([`summarize`]).
 pub(crate) fn display_title(lang: i32, v: &serde_json::Value) -> String {
     let op = v.get("op").and_then(serde_json::Value::as_str);
+    if op == Some("workflow") {
+        let (en, de) = match v["action"].as_str() {
+            Some("publish") if v["source"].is_number() => ("Replace template", "Vorlage ersetzen"),
+            Some("publish") => ("Publish template", "Vorlage veröffentlichen"),
+            Some("remove") => ("Remove template", "Vorlage entfernen"),
+            Some("start") => ("Start workflow", "Workflow starten"),
+            Some("schedule") => ("Change schedule", "Zeitplan ändern"),
+            Some("done") => ("Complete task", "Task abschließen"),
+            Some("rank") => ("Change priority", "Priorität ändern"),
+            Some("close") => ("Close workflow", "Workflow abschließen"),
+            _ => ("Workflow", "Workflow"),
+        };
+        let mut parts = vec![if lang == 1 { de } else { en }.to_owned()];
+        if let Some(id) = v["run"].as_u64().or_else(|| v["source"].as_u64()) {
+            parts.push(format!("#{id}"));
+        }
+        if let Some(title) = v["design"]["title"].as_str().or_else(|| v["key"].as_str()) {
+            parts.push(title.to_owned());
+        }
+        if let Some(result) = v["result"].as_str() {
+            parts.push(result.to_uppercase());
+        }
+        return parts.join(" · ");
+    }
     // a membership record decides about a SEAT (recovery approval design,
     // 2026-08-08) — the member's name is the title's whole point
     if let (Some(op @ ("restore_member" | "add_member")), Some(member)) =

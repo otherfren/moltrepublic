@@ -1527,7 +1527,7 @@ impl Work {
 
 /// A node on a `waits_for` cycle, if any (iterative DFS - no recursion
 /// depth limit on a long chain).
-fn find_cycle(links: &BTreeMap<&str, &[Id]>) -> Option<Id> {
+pub(crate) fn find_cycle(links: &BTreeMap<&str, &[Id]>) -> Option<Id> {
     // 1 = on the current path, 2 = done
     let mut color: BTreeMap<&str, u8> = BTreeMap::new();
     for root in links.keys() {

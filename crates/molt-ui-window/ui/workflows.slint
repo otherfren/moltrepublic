@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { Theme } from "theme.slint";
+import { AppButton, AppField, AppDropdown } from "components.slint";
+import { GraphEdge } from "graph.slint";
+
+export struct FlowRow {
+    title: string, meta: string, detail: string, badge: string, tone: int, progress: float,
+}
+export struct FlowNode {
+    key: string, title: string, meta: string, left: float, top: float, tone: int,
+}
+export struct FlowLine { sx: float, sy: float, tx: float, ty: float }
+export struct FlowField {
+    key: string, label: string, value: string, hint: string, options: [string], chosen: int,
+    kind: string, active: bool,
+}
+export global Flow {
+    in-out property <bool> offered;
+    in-out property <bool> de;
+    in-out property <string> tab;
+    in-out property <string> title;
+    in-out property <string> subtitle;
+    in-out property <string> primary;
+    in-out property <string> message;
+    in-out property <string> empty;
+    in-out property <string> query;
+    in-out property <string> selected;
+    in-out property <string> heading;
+    in-out property <string> pages;
+    in-out property <bool> detail;
+    in-out property <bool> grid;
+    in-out property <bool> reversed;
+    in-out property <string> since;
+    in-out property <string> until;
+    in-out property <bool> editing;
+    in-out property <bool> busy;
+    in-out property <float> canvas-w;
+    in-out property <float> canvas-h;
+    in-out property <float> offset;
+    in-out property <[string]> tabs;
+    in-out property <[string]> filters;
+    in-out property <int> filter;
+    in-out property <[FlowRow]> rows;
+    in-out property <[FlowNode]> nodes;
+    in-out property <[FlowLine]> lines;
+    in-out property <[FlowField]> fields;
+    callback act(string);
+    callback edit(string, string);
+    callback propose(string);
+    public pure function ink(t: int) -> color {
+        t == 1 ? Theme.accent : t == 2 ? Theme.good : t == 3 ? Theme.warn : t == 4 ? Theme.bad : Theme.dim
+    }
+}
+
+component Caption inherits Text {
+    font-size: Theme.fs-cap;
+    color: Theme.dim;
+    overflow: elide;
+    vertical-alignment: center;
+}
+component Entry inherits Rectangle {
+    in property <FlowRow> item;
+    in property <int> idx;
+    in property <bool> tile;
+    background: hit.has-hover ? Theme.panel-2 : Theme.panel;
+    border-color: hit.has-hover ? Theme.accent : Theme.line;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    clip: true;
+    if Flow.tab == "archive": HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 10px;
+        Text { text: root.item.title; font-size: Theme.fs-body; font-weight: 650; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+        Caption { text: root.item.badge; color: Flow.ink(root.item.tone); width: parent.width * 0.22; font-weight: 650; }
+        Caption { text: root.item.meta; width: parent.width * 0.21; }
+        Caption { text: root.item.detail; width: parent.width * 0.23; }
+    }
+    if Flow.tab != "archive": VerticalLayout {
+        padding: 14px * Theme.ui-scale;
+        spacing: 6px * Theme.ui-scale;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.item.title; color: Theme.text; font-weight: 650;
+                font-size: Theme.fs-body + 1px; overflow: elide; horizontal-stretch: 1;
+            }
+            if root.item.badge != "": Caption {
+                text: root.item.badge; color: Flow.ink(root.item.tone); font-weight: 650;
+            }
+        }
+        if root.tile: Text {
+            text: root.item.detail; color: Theme.dim; font-size: Theme.fs-body;
+            wrap: word-wrap; overflow: elide; vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Caption { text: root.item.meta; horizontal-stretch: 1; }
+            if !root.tile: Caption { text: root.item.detail; }
+            if root.tile: Rectangle { width: 88px * Theme.ui-scale; height: 24px * Theme.ui-scale; }
+        }
+        if Flow.tab == "live": Rectangle {
+            height: 4px; background: Theme.line; border-radius: 2px;
+            Rectangle {
+                x: 0px; height: 4px; width: parent.width * root.item.progress; border-radius: 2px;
+                background: root.item.progress == 1 ? Theme.good : Theme.accent;
+            }
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Flow.act("open:" + root.idx); }
+    }
+    if root.tile && root.item.badge != (Flow.de ? "Privat" : "Private"): AppButton {
+        label: Flow.de ? "Starten →" : "Start →";
+        width: 92px * Theme.ui-scale;
+        x: parent.width - self.width - 12px * Theme.ui-scale;
+        y: parent.height - self.height - 9px * Theme.ui-scale;
+        clicked => { Flow.act("launch:" + root.idx); }
+    }
+}
+
+component Catalogue inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 8px;
+        for tab[i] in Flow.tabs: Rectangle {
+            property <bool> chosen: Flow.tab == ["live","templates","archive"][i];
+            width: title.preferred-width + 24px;
+            height: 36px * Theme.ui-scale;
+            border-radius: Theme.radius;
+            background: click.has-hover ? Theme.panel : transparent;
+            title := Text {
+                text: tab; font-size: Theme.fs-body; font-weight: 650;
+                color: parent.chosen ? Theme.accent : Theme.dim;
+                vertical-alignment: center; horizontal-alignment: center;
+            }
+            if ["live","templates","archive"][i] == Flow.tab: Rectangle {
+                x: 8px; y: parent.height - 3px; width: parent.width - 16px;
+                height: 3px; border-radius: 2px; background: Theme.accent;
+            }
+            click := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Flow.act(["live","templates","archive"][i]); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        search := AppField {
+            placeholder: Flow.de ? "Suchen …" : "Search …";
+            horizontal-stretch: 1;
+            text <=> Flow.query;
+            edited => { Flow.act("search"); }
+        }
+        AppDropdown {
+            model: Flow.filters; current-index: Flow.filter;
+            width: min(185px * Theme.ui-scale, root.width * 0.32);
+            changed(index) => { Flow.act("filter:" + index); }
+        }
+        AppButton { label: (Flow.tab == "templates" ? "A–Z" : Flow.tab == "archive" ? (Flow.de ? "Datum" : "Date") : (Flow.de ? "Rang" : "Rank")) + (Flow.reversed ? " ↓" : " ↑"); clicked => { Flow.act("sort"); } }
+        if Flow.tab == "templates": AppButton {
+            label: Flow.grid ? (Flow.de ? "Liste" : "List") : (Flow.de ? "Raster" : "Grid");
+            clicked => { Flow.act("grid"); }
+        }
+    }
+    if Flow.tab == "archive": HorizontalLayout {
+        spacing: 10px;
+        Caption { text: Flow.de ? "Abschluss" : "Closed"; }
+        AppField { placeholder: Flow.de ? "Von (JJJJ-MM-TT)" : "From (YYYY-MM-DD)"; text <=> Flow.since; edited => { Flow.act("search"); } }
+        AppField { placeholder: Flow.de ? "Bis (JJJJ-MM-TT)" : "Until (YYYY-MM-DD)"; text <=> Flow.until; edited => { Flow.act("search"); } }
+    }
+    if Flow.tab == "archive" && Flow.rows.length > 0: HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 10px;
+        Caption { text: "Workflow"; horizontal-stretch: 1; }
+        Caption { text: Flow.de ? "Ergebnis" : "Result"; width: parent.width * 0.22; }
+        Caption { text: Flow.de ? "Abschluss · UTC" : "Closed · UTC"; width: parent.width * 0.21; }
+        Caption { text: Flow.de ? "Tasks · Dauer" : "Tasks · Duration"; width: parent.width * 0.23; }
+    }
+    if Flow.rows.length == 0: Rectangle {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: center; spacing: 16px;
+            Text { text: Flow.empty; font-size: Theme.fs-h2; color: Theme.dim; horizontal-alignment: center; }
+            HorizontalLayout {
+                alignment: center;
+                if Flow.tab != "archive": AppButton {
+                    label: Flow.tab == "live" ? (Flow.de ? "Vorlagen ansehen" : "Browse templates") : (Flow.de ? "+ Neue Vorlage" : "+ New template");
+                    clicked => { Flow.act(Flow.tab == "live" ? "templates" : "new"); }
+                }
+            }
+        }
+    }
+    if Flow.rows.length > 0: list := Flickable {
+        vertical-stretch: 1;
+        property <int> columns: Flow.grid ? max(1, floor((self.width + 12px) / (280px * Theme.ui-scale))) : 1;
+        property <length> pitch: (Flow.grid ? 151px : Flow.tab == "live" ? 92px : Flow.tab == "archive" ? 57px : 78px) * Theme.ui-scale;
+        viewport-height: max(self.height,ceil(Flow.rows.length / self.columns) * self.pitch);
+        viewport-width: self.width;
+        viewport-y: -Flow.offset * 1px;
+        changed viewport-y => { Flow.offset = -self.viewport-y / 1px; }
+        for item[i] in Flow.rows: Entry {
+            item: item; idx: i; tile: Flow.grid;
+            x: mod(i,list.columns) * (self.width + 12px);
+            width: (list.width + 12px) / list.columns - 12px;
+            y: floor(i / list.columns) * list.pitch;
+            height: list.pitch - 9px;
+        }
+    }
+    if Flow.pages != "": HorizontalLayout {
+        alignment: center; spacing: 10px;
+        AppButton { label: "‹"; clicked => { Flow.act("prev"); } }
+        Caption { text: Flow.pages; }
+        AppButton { label: "›"; clicked => { Flow.act("next"); } }
+    }
+}
+
+component Inspector inherits Rectangle {
+    background: Theme.panel;
+    border-radius: Theme.radius;
+    border-width: 1px; border-color: Theme.line;
+    VerticalLayout {
+        padding: 14px; spacing: 12px;
+        Text { text: Flow.heading; font-size: Theme.fs-h2; color: Theme.text; font-weight: 650; overflow: elide; }
+        Rectangle { height: 1px; background: Theme.line; }
+        area := Flickable {
+            vertical-stretch: 1;
+            viewport-width: self.width;
+            viewport-height: max(self.height,content.preferred-height);
+            content := VerticalLayout {
+                x: 0px; y: 0px; width: area.width; height: self.preferred-height; alignment: start; spacing: 13px * Theme.ui-scale;
+                for f in Flow.fields: VerticalLayout {
+                    alignment: start; spacing: 5px;
+                    if f.kind == "input" || f.kind == "options" || f.kind == "text": Caption {
+                        text: f.label; font-weight: 600;
+                    }
+                    if f.kind == "input": field := AppField {
+                        text: f.value; placeholder: f.hint;
+                        edited => { Flow.edit(f.key,self.text); }
+                    }
+                    if f.kind == "options": AppDropdown {
+                        name: f.label; model: f.options; current-index: f.chosen;
+                        changed(i) => { Flow.edit(f.key,f.options[i]); }
+                    }
+                    if f.kind == "text": Text {
+                        text: f.value; color: Theme.text; wrap: word-wrap; font-size: Theme.fs-body;
+                    }
+                    if f.kind == "action": AppButton {
+                        label: f.label; primary: f.active; enabled: !Flow.busy;
+                        clicked => { Flow.act(f.key); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Diagram inherits Flickable {
+    viewport-width: max(self.width, (Flow.canvas-w + 32) * 1px * Theme.ui-scale);
+    viewport-height: max(self.height, (Flow.canvas-h + 32) * 1px * Theme.ui-scale);
+    frame := Rectangle {
+        width: Flow.canvas-w * 1px * Theme.ui-scale; height: Flow.canvas-h * 1px * Theme.ui-scale;
+        x: (root.viewport-width - self.width)/2; y: 16px;
+        for e in Flow.lines: GraphEdge {
+            x0: e.sx * 1px * Theme.ui-scale; y0: e.sy * 1px * Theme.ui-scale;
+            x1: e.tx * 1px * Theme.ui-scale; y1: e.ty * 1px * Theme.ui-scale;
+            mid-y: self.y1 - 20px * Theme.ui-scale; ink: Theme.faint;
+        }
+        for n in Flow.nodes: Rectangle {
+            property <bool> endpoint: n.key == "start" || n.key == "end";
+            property <bool> picked: n.key == Flow.selected;
+            x: n.left * 1px * Theme.ui-scale; y: n.top * 1px * Theme.ui-scale;
+            width: 184px * Theme.ui-scale; height: 62px * Theme.ui-scale;
+            border-radius: self.endpoint ? self.height/2 : Theme.radius;
+            border-width: self.picked ? 2px : 1px;
+            border-color: self.picked || tap.has-hover ? Theme.accent : Theme.line;
+            background: self.picked ? Theme.accent-soft : tap.has-hover ? Theme.panel-2 : Theme.panel;
+            VerticalLayout {
+                padding-left: 14px; padding-right: 14px; spacing: 3px; alignment: center;
+                Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; overflow: elide; font-size: Theme.fs-body; }
+                if n.meta != "": Caption { text: n.meta; color: Flow.ink(n.tone); horizontal-alignment: center; }
+            }
+            tap := TouchArea {
+                mouse-cursor: pointer; clicked => { Flow.act("node:" + n.key); }
+            }
+        }
+    }
+}
+
+export component WorkflowPane inherits Rectangle {
+    background: Theme.bg;
+    VerticalLayout {
+        padding: Theme.pad; spacing: 14px * Theme.ui-scale;
+        HorizontalLayout {
+            spacing: 10px;
+            if Flow.detail: AppButton { label: "‹  " + (Flow.de ? "Zurück" : "Back"); clicked => { Flow.act("back"); } }
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 3px;
+                Text { text: Flow.title; font-size: Theme.fs-h1; font-weight: 700; color: Theme.text; overflow: elide; }
+                if Flow.subtitle != "": Caption { text: Flow.subtitle; }
+            }
+            if Flow.editing: AppButton { label: "+ Task"; clicked => { Flow.act("add"); } }
+            if Flow.primary != "": AppButton {
+                label: Flow.primary; primary: true; enabled: !Flow.busy;
+                clicked => { Flow.act("primary"); }
+            }
+        }
+        if Flow.message != "": Text { text: Flow.message; color: Theme.warn; wrap: word-wrap; font-size: Theme.fs-body; }
+        if !Flow.detail: Catalogue { }
+        if Flow.detail: HorizontalLayout {
+            spacing: 12px; vertical-stretch: 1;
+            Diagram { horizontal-stretch: 1; }
+            Inspector { width: min(root.width * 0.48, 340px * Theme.ui-scale); }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # Robo-Scrum - planning on the gated board
 
-**Status: SPEC of shipping behaviour as of 2026-12-06.** The model of
+**Status: SUPERSEDED by [Workflows](workflows.md) on 2027-01-01.** The model of
 the gated board: boards, tasks, time conditionals, marks, packages, the
 task graph view and the wakes. Decided with the user 2026-11-17 to
 2026-12-06; the one-level model and the graph view are the plan

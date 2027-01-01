@@ -791,6 +791,10 @@ impl State {
         if let Some(p) = self.proposals.get_mut(&proposal_id) {
             let cur = p.applied_at;
             p.applied_at = if cur == 0 { at } else { cur.min(at) };
+            // Own seals can reach the fold before their Committed timestamp.
+            if cur != p.applied_at && p.surface == Surface::Quests && p.payload["op"] == "workflow" {
+                self.board_cache = None;
+            }
         }
     }
 

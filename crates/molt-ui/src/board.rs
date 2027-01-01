@@ -12,7 +12,7 @@ use crate::BoardNavRow;
 
 mod draft;
 mod graph;
-mod layout;
+pub(crate) mod layout;
 
 pub(crate) use draft::{now_utc, Form, Frame, Preview, TakeOver};
 #[cfg(test)]

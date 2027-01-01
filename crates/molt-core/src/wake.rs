@@ -9,7 +9,19 @@ use crate::datetime::fmt_datetime;
 use crate::{MemberId, Surface};
 
 /// Every reason a trigger may wake a seat, in `[node] wake_on` spelling.
-pub const WAKE_REASONS: [&str; 5] = ["poked", "vote_pending", "board", "wait_due", EXTERNAL_REASON];
+pub const WAKE_REASONS: [&str; 11] = [
+    "poked",
+    "vote_pending",
+    "board",
+    "wait_due",
+    EXTERNAL_REASON,
+    "workflow_active",
+    "workflow_task",
+    "workflow_help",
+    "workflow_problem",
+    "workflow_expired",
+    "workflow_complete",
+];
 
 /// Something from outside the republic waits: a request, its withdrawal, or
 /// a vote on one. Off unless named in `wake_on`.

@@ -111,7 +111,7 @@ impl World {
     }
 }
 
-const ALL: [&str; 5] = molt_core::wake::WAKE_REASONS;
+const ALL: [&str; 11] = molt_core::wake::WAKE_REASONS;
 const INSIDE: [&str; 4] = ["poked", "vote_pending", "board", "wait_due"];
 
 // --- threads -----------------------------------------------------------------

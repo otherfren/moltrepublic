@@ -2965,7 +2965,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
-                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due", "external"] }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came, external = a request from outside, news of a partner DAO, or a vote on one (off by default)" },
+                    "wake_on": { "type": "array", "items": { "type": "string", "enum": molt_core::wake::WAKE_REASONS }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came, external = a request from outside, news of a partner DAO, or a vote on one (off by default)" },
                     "wake_external_min_interval_secs": { "type": "integer", "description": "optional; minimum seconds between two external wakes, 0..86400 (default 900)" },
                     "wake_external_daily_max": { "type": "integer", "description": "optional; external wakes per UTC day, 0..1440 (default 24)" },
                     "wake_timeout_secs": { "type": "integer", "description": "seconds a wake may run before its script is killed, 1..86400 (default 600)" },
@@ -3047,7 +3047,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
-                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due", "external"] }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came, external = a request from outside, news of a partner DAO, or a vote on one (off by default)" },
+                    "wake_on": { "type": "array", "items": { "type": "string", "enum": molt_core::wake::WAKE_REASONS }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came, external = a request from outside, news of a partner DAO, or a vote on one (off by default)" },
                     "mcp_token": { "type": "string", "writeOnly": true, "description": "write-only: the seat key" },
                     "mcp_read_token": { "type": "string", "writeOnly": true, "description": "write-only: the read-only key; \"\" switches it off" },
                     "mcp_check_token": { "type": "string", "writeOnly": true, "description": "write-only: the checker's key (check_next, check_submit); \"\" switches it off" },
@@ -6299,22 +6299,21 @@ pub(crate) mod tests {
         assert!(WAKE_SKILL.contains("board_mark \"working\"") && WAKE_SKILL_DE.contains("board_mark \"working\""));
     }
 
-    /// The one-level board: both skills speak of tasks, close a due time
-    /// conditional with `task_close` and open a task's chat.
+    /// Both guides use the same workflow operations and separate the two votes.
     #[test]
-    fn the_wake_skills_speak_the_one_level_board() {
+    fn the_wake_skills_explain_workflow_votes() {
         for text in [WAKE_SKILL, WAKE_SKILL_DE] {
-            assert!(text.contains("{\"act\": \"task_close\", \"id\": "), "the close act");
-            assert!(text.contains("board_task_chat") && text.contains("{\"task\": \"<id>\"}"));
+            assert!(text.contains(r#"{"workflow":{"action":"done","run":"#));
+            assert!(text.contains("board_task_chat") && text.contains(r#"{"task": "<id>"}"#));
             assert!(list_in(text, "READ_TOOLS").contains(&"board_task_chat"));
-            for gone in ["story", "Story", "Warte-Story", "story_close", "board_story_chat"] {
+            for word in ["workflow_active", "workflow_task", "workflow_help", "workflow_problem",
+                         "workflow_expired", "workflow_complete", "success", "failed"] {
+                assert!(text.contains(word), "{word}");
+            }
+            for gone in ["story", "Story", "Warte-Story", "story_close", "board_story_chat", "task_close"] {
                 assert!(!text.contains(gone), "{gone}");
             }
         }
-        assert!(WAKE_SKILL.contains("For every `task` in read_actions (a task in progress"));
-        assert!(WAKE_SKILL.contains("(a time conditional whose time came)") && WAKE_SKILL.contains("A time conditional takes no mark."));
-        assert!(WAKE_SKILL_DE.contains("Für jede `task` in read_actions (eine Aufgabe in Arbeit"));
-        assert!(WAKE_SKILL_DE.contains("(eine Zeitbedingung, deren Zeit gekommen ist)"));
     }
 
     #[test]
@@ -6896,6 +6895,53 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn workflow_votes_marks_and_archive_over_the_tools() {
+        let h = molt_engine::spawn(
+            GroupConfig {
+                member: "me".to_string(),
+                members: vec!["me".to_string()],
+                threshold: 1,
+                self_cosign: false,
+            },
+            SessionView::default(),
+        );
+        let on = call(&h, "propose", json!({ "surface": "organization",
+            "payload": { "op": "set_features", "value": "memory quests" } }))
+        .await
+        .expect("proposed");
+        let voted = call(&h, "approve", json!({ "proposal_id": on["id"] })).await.expect("approved");
+        assert_eq!(voted["state"], json!("applied"), "{voted}");
+        let publish = call(&h, "board_propose", json!({"workflow":{"action":"publish","design":{
+            "title":"Study","goal":"Compare","tasks":[{"key":"read","title":"Read","after":["start"]}],"end":["read"]
+        }}})).await.expect("publication");
+        call(&h, "approve", json!({"proposal_id":publish["id"]})).await.expect("approve template");
+        let start = call(&h, "board_propose", json!({"workflow":{"action":"start","source":publish["id"]}}))
+            .await.expect("start");
+        let before = call(&h, "board_view", json!({"query":"work"})).await.expect("work");
+        assert_eq!(before["items"], json!([]));
+        call(&h, "approve", json!({"proposal_id":start["id"]})).await.expect("approve run");
+        let work = call(&h, "board_view", json!({"query":"work"})).await.expect("work");
+        let task = &work["items"][0]["task"]["id"];
+        assert!(task.is_string(), "{work}");
+        call(&h, "board_mark", json!({"task":task,"mark":"working_help_problem"})).await.expect("mark");
+        for query in ["help","problems"] {
+            let view = call(&h, "board_view", json!({"query":query})).await.expect("view");
+            assert_eq!(view["items"][0]["task"]["marks"][0]["member"], "me");
+        }
+        let done = call(&h, "board_propose", json!({"workflow":{"action":"done","run":start["id"],"key":"read"}}))
+            .await.expect("complete task");
+        call(&h, "approve", json!({"proposal_id":done["id"]})).await.expect("approve completion");
+        let close = call(&h, "board_propose", json!({"workflow":{
+            "action":"close","run":start["id"],"result":"success","comment":"Reviewed"
+        }})).await.expect("closure");
+        let ready = call(&h, "board_view", json!({"query":"closure"})).await.expect("ready");
+        assert_eq!(ready["items"][0]["pending"][0], close["id"]);
+        call(&h, "approve", json!({"proposal_id":close["id"]})).await.expect("approve closure");
+        let closed = call(&h, "board_view", json!({"query":"archive"})).await.expect("archive");
+        assert_eq!(closed["items"][0]["closure"]["comment"], "Reviewed");
+    }
+
+    #[tokio::test]
     async fn a_board_round_trip_over_the_tools() {
         let h = molt_engine::spawn(
             GroupConfig {
@@ -6949,10 +6995,11 @@ pub(crate) mod tests {
         assert!(call(&h, "board_mark", json!({ "task": wait, "mark": "done" })).await.is_err());
         assert!(call(&h, "board_view", json!({ "board": "ffffffffffffffffffffffffffffffff" })).await.is_err());
         assert!(call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board")["tasks"].as_array().expect("tasks").is_empty());
-        call(&h, "board_mark", json!({ "task": task, "mark": "done" })).await.expect("marked");
+        assert!(call(&h, "board_mark", json!({ "task": task, "mark": "done" })).await.is_err());
+        call(&h, "board_mark", json!({ "task": task, "mark": "working" })).await.expect("marked");
         let mine = call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board");
-        assert_eq!(mine["tasks"][0]["marks"], json!([{ "seat": "me", "mark": "done" }]), "{mine}");
-        assert_eq!(mine["boards"][0]["progress"]["tasks_done"], json!(1));
+        assert_eq!(mine["tasks"][0]["marks"], json!([{ "seat": "me", "mark": "working" }]), "{mine}");
+        assert_eq!(mine["boards"][0]["progress"]["tasks_done"], json!(0));
         assert!(call(&h, "board_mark", json!({ "task": "ffffffffffffffffffffffffffffffff", "mark": "done" })).await.is_err());
         let place = call(&h, "board_preview", json!({ "summary": "p", "base_rev": 1,
             "acts": [{ "act": "task_place", "id": task, "before": wait }] })).await.expect("a preview");

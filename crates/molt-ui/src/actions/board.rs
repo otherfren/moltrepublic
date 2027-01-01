@@ -17,6 +17,8 @@ use crate::models::{models_eq, patch_nested, sync_model, sync_rows};
 use crate::surfaces::SurfacesBundle;
 use crate::{AppWindow, Board, BoardPick, GraphDrag, Strings, Theme};
 
+pub(crate) mod workflow;
+
 fn show_index(s: Show) -> i32 {
     match s {
         Show::Everything => 0,
@@ -57,6 +59,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut BoardUi) -> R) -> R {
 
 /// The mirror's entry.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
+    workflow::adopt(ui, &b.workspace, b.lang, b.workflow.clone());
     let votes = crate::surfaces::board_votes(b);
     adopt_and_render(ui, &b.workspace, b.lang, b.board.clone(), |st| {
         st.me.clone_from(&b.member);
@@ -352,6 +355,7 @@ fn card_clicked(ui: &AppWindow, id: &str) {
 
 /// Wire the `Board` global's UI-local callbacks.
 pub(crate) fn wire(ui: &AppWindow) {
+    workflow::wire(ui);
     let g = ui.global::<Board>();
     let weak = ui.as_weak();
     g.on_focus_task(move |id| {
@@ -567,7 +571,10 @@ pub(crate) fn flush() -> Option<tokio::sync::oneshot::Receiver<()>> {
     if !flush_due() {
         return None;
     }
-    let save = with(|st| Saver::Save { draft: st.draft_json(), workspace: st.workspace.clone() });
+    let save = with(|st| Saver::Save {
+        draft: workflow::stored(&st.workspace).unwrap_or_else(|| st.draft_json()),
+        workspace: st.workspace.clone(),
+    });
     let (tx, rx) = tokio::sync::oneshot::channel();
     SAVER.with_borrow(|s| {
         let s = s.as_ref()?;
@@ -612,7 +619,12 @@ pub(crate) async fn load_draft(w: &molt_engine::WalletHandle) -> (String, String
 
 /// Restore the stored draft of `workspace`.
 pub(crate) fn land_draft(ui: &AppWindow, workspace: &str, stored: &str) {
+    workflow::restore(ui, workspace, stored);
     let loaded = with(|st| {
+        if workflow::stored(workspace).is_some() && st.workspace == workspace {
+            st.draft_known = true;
+            return false;
+        }
         let loaded = st.load_draft(workspace, stored);
         // a foreign-version draft is not loaded and no switch overwrites it; the first staged change does
         if st.workspace == workspace && (loaded || stored.is_empty()) {
@@ -691,6 +703,7 @@ pub(crate) fn pump() -> usize {
 
 /// Wire the draft's engine half: dry run, store, restore, propose.
 pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
+    workflow::wire_proposal(ui, ctx);
     let g = ui.global::<Board>();
     let cx = ctx.clone();
     g.on_preview_wanted(move || {

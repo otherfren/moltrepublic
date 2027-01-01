@@ -1,0 +1,178 @@
+//! Workflow voting, projections and independent instances.
+use molt_core::workflow::*;
+use serde_json::{json, Value};
+
+fn template() -> Value {
+    json!({"title":"Study {{topic}}","goal":"Compare","tags":["research"],"parameters":[{"name":"topic","kind":"text","description":"Subject"}],
+"tasks":[{"key":"a","title":"A","after":["start"]},{"key":"b","title":"B","after":["start"]},{"key":"c","title":"{{topic}}","after":["a","b"]}],"end":["c"]})
+}
+fn vote(s: &mut Pool, id: u64, v: Value) -> Result<(), String> {
+    let p = s.prepare(v, id)?;
+    s.apply(&p, id, id)
+}
+#[test]
+fn snapshots_order_closure_and_retention() {
+    let mut s = Pool::default();
+    vote(&mut s, 1, json!({"action":"publish","design":template()})).expect("publish");
+    let run = s
+        .prepare(
+            json!({"action":"start","source":1,"values":{"topic":"Ice"},"start":5,"target":10}),
+            2,
+        )
+        .expect("run");
+    vote(&mut s, 3, json!({"action":"remove","source":1})).expect("remove");
+    s.apply(&run, 4, 4).expect("pending snapshot");
+    assert!(vote(&mut s, 4, json!({"action":"done","run":4,"key":"a"})).is_err());
+    for (i, key) in [(5, "a"), (6, "b")] {
+        assert!(vote(&mut s, i, json!({"action":"done","run":4,"key":"c"})).is_err());
+        vote(&mut s, i, json!({"action":"done","run":4,"key":key})).expect("done");
+    }
+    vote(
+        &mut s,
+        7,
+        json!({"action":"schedule","run":4,"start":9,"target":10}),
+    )
+    .expect("schedule");
+    vote(&mut s, 8, json!({"action":"done","run":4,"key":"c"})).expect("active");
+    assert!(vote(
+        &mut s,
+        9,
+        json!({"action":"close","run":4,"result":"success","comment":" "})
+    )
+    .is_err());
+    vote(
+        &mut s,
+        11,
+        json!({"action":"close","run":4,"result":"failed","comment":"late"}),
+    )
+    .expect("close");
+    assert_eq!(s.view(15, 0)["runs"][0]["expired"], true);
+    assert_eq!(s.view(15, 12)["runs"], json!([]));
+}
+#[test]
+fn invalid_graphs_and_parameters() {
+    for (field, value) in [
+        ("after", json!(["c"])),
+        ("title", json!("{{unknown}}")),
+        ("after", json!([])),
+    ] {
+        let mut d = template();
+        d["tasks"][0][field] = value;
+        assert!(Pool::default()
+            .prepare(json!({"action":"publish","design":d}), 1)
+            .is_err());
+    }
+}
+
+#[test]
+fn no_counters_survive_retention_or_overwrite() {
+    let mut s = Pool::default();
+    vote(&mut s, 1, json!({"action":"publish","design":template()})).expect("publish");
+    let start = json!({"action":"start","source":1,"values":{"topic":"Ice"}});
+    vote(&mut s, 2, start.clone()).expect("first");
+    vote(&mut s, 3, start.clone()).expect("second");
+    vote(&mut s, 4, json!({"action":"rank","run":3,"rank":1})).expect("rank");
+    assert_eq!(s.view(4, 0)["runs"][0]["id"], 3);
+    vote(
+        &mut s,
+        5,
+        json!({"action":"close","run":2,"result":"success","comment":"early"}),
+    )
+    .expect("early");
+    assert_eq!(s.view(6, 0)["templates"][0]["success"], 1);
+    assert_eq!(s.view(6, 6)["templates"][0]["success"], 0);
+    let pending = s.prepare(start, 6).expect("pending");
+    vote(
+        &mut s,
+        7,
+        json!({"action":"publish","source":1,"design":template()}),
+    )
+    .expect("overwrite");
+    s.apply(&pending, 8, 8).expect("pending");
+    assert_eq!(s.view(8, 0)["templates"][0]["total"], 0);
+}
+
+#[test]
+fn all_parameters_and_one_pass_rendering() {
+    let mut s = Pool::default();
+    let mut d = template();
+    d["parameters"] = json!(["text", "member", "wiki", "file", "choice", "number"]
+        .map(|k| json!({"kind":k,"name":k,"description":k,"choices":["en","de"]})));
+    d["title"] = json!("{{text}}");
+    d["tasks"][2]["title"] = json!("{{number}}");
+    vote(&mut s, 1, json!({"action":"publish","design":d})).expect("publish");
+    let mut v = json!({"action":"start","source":1,"values":{"text":"{{number}}","member":"a","wiki":"b","file":"c","number":42,"choice":"en"}});
+    vote(&mut s, 2, v.clone()).expect("valid");
+    assert_eq!(s.view(2, 0)["runs"][0]["title"], "{{number}}");
+    for k in ["text", "member", "wiki", "file", "number", "choice"] {
+        let mut copy = v.clone();
+        copy["values"][k] = json!("");
+        assert!(s.prepare(copy, 3).is_err());
+    }
+    v["values"]["choice"] = json!("other");
+    assert!(s.prepare(v, 3).is_err());
+}
+
+#[test]
+fn graph_rejects_repeated_edges() {
+    let mut d = template();
+    d["tasks"][2]["after"] = json!(["a", "b", "a"]);
+    assert!(Pool::default()
+        .prepare(json!({"action":"publish","design":d}), 1)
+        .is_err());
+}
+
+#[test]
+fn workflow_wakes_are_independent() {
+    for reason in [
+        "workflow_active",
+        "workflow_task",
+        "workflow_help",
+        "workflow_problem",
+        "workflow_expired",
+        "workflow_complete",
+    ] {
+        assert!(molt_core::wake::WAKE_REASONS.contains(&reason), "{reason}");
+    }
+}
+
+#[test]
+fn fixed_graph_cannot_be_edited_by_schedule_and_closed_runs_never_restart() {
+    let mut s = Pool::default();
+    vote(&mut s, 1, json!({"action":"publish","design":template()})).expect("publish");
+    vote(
+        &mut s,
+        2,
+        json!({"action":"start","source":1,"values":{"topic":"Ice"},"start":100}),
+    )
+    .expect("start");
+    assert!(s
+        .prepare(json!({"action":"schedule","run":2,"design":template()}), 3)
+        .is_err());
+    assert!(s
+        .prepare(
+            json!({"action":"schedule","run":2,"start":100,"target":99}),
+            3
+        )
+        .is_err());
+    vote(
+        &mut s,
+        4,
+        json!({"action":"close","run":2,"result":"failed","comment":"early"}),
+    )
+    .expect("closed");
+    assert_eq!(s.view(120, 0)["runs"][0]["tasks"][0]["status"], "blocked");
+    assert!(s
+        .prepare(json!({"action":"done","run":2,"key":"a"}), 150)
+        .is_err());
+}
+
+#[test]
+fn combined_flags_require_a_reader_that_understands_them() {
+    use molt_core::board_marks::{Mark, TASK_MARKS_CAP};
+    assert_ne!(TASK_MARKS_CAP, "molt-task-marks-v1");
+    for (bits, mark) in Mark::FLAGS.iter().enumerate() {
+        assert_eq!(Mark::parse(mark.as_str()), Some(*mark));
+        assert_eq!(mark.bits(), bits);
+    }
+}

@@ -41,6 +41,7 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct BoardCache {
     pub(crate) boards: BoardsState,
+    workflows: Option<molt_core::workflow::Pool>,
     /// Entries folded from the legacy / the chain log (concat order).
     legacy: usize,
     chain: usize,
@@ -58,6 +59,7 @@ impl BoardCache {
     fn empty(legacy: usize, chain: usize, epoch: u64) -> BoardCache {
         BoardCache {
             boards: BoardsState::default(),
+            workflows: None,
             legacy,
             chain,
             epoch,
@@ -69,9 +71,35 @@ impl BoardCache {
 
     /// THE fold step, for the full fold and the extension alike. It drops
     /// no task mark: the block may still be swapped out (§4.5).
-    fn step(&mut self, id: Option<u64>, payload: &Value) {
+    fn step(&mut self, id: Option<u64>, payload: &Value, state: &State) {
         #[cfg(test)]
         FOLD_STEPS.with(|c| c.set(c.get() + 1));
+        if payload["op"] == "workflow" {
+            let Some(id) = id else { return };
+            let at = state
+                .proposals
+                .get(&id)
+                .map(|p| p.applied_at)
+                .filter(|at| *at != 0)
+                .or_else(|| payload["submitted"].as_u64())
+                .unwrap_or_default();
+            if let Err(reason) = self
+                .workflows
+                .get_or_insert_with(Default::default)
+                .apply(payload, id, at)
+            {
+                self.void.insert(id, reason);
+            }
+            self.boards = BoardsState::default();
+            self.derived = None;
+            return;
+        }
+        if self.workflows.is_some() {
+            if let Some(id) = id {
+                self.void.insert(id, "legacy board retired".into());
+            }
+            return;
+        }
         let removes = payload["acts"]
             .as_array()
             .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("task_remove" | "board_remove"))));
@@ -115,7 +143,7 @@ impl State {
         let (legacy, chain) = self.board_lens();
         let mut cache = BoardCache::empty(legacy, chain, self.applied_epoch);
         for (id, payload) in self.applied_entries(Surface::Quests) {
-            cache.step(id, payload);
+            cache.step(id, payload, self);
         }
         cache
     }
@@ -160,7 +188,7 @@ impl State {
             )
             .map(|(id, v)| (*id, v));
         for (id, payload) in tail {
-            cache.step(id, payload);
+            cache.step(id, payload, self);
         }
         cache.legacy = legacy;
         cache.chain = chain;
@@ -188,17 +216,17 @@ impl State {
             .unwrap_or_else(|| {
                 let mut c = BoardCache::empty(legacy, 0, epoch);
                 for (pid, payload) in self.applied.get(&Surface::Quests).into_iter().flatten() {
-                    c.step(*pid, payload);
+                    c.step(*pid, payload, self);
                 }
                 c
             });
         let entries = self.chain.applied.get(&Surface::Quests).map_or(&[][..], Vec::as_slice);
         for (pid, payload) in &entries[cache.chain..at] {
-            cache.step(*pid, payload);
+            cache.step(*pid, payload, self);
         }
         let before = cache.boards.clone();
         let (pid, payload) = &entries[at];
-        cache.step(*pid, payload);
+        cache.step(*pid, payload, self);
         cache.chain = at + 1;
         let wakes = board_wakes(&before, &cache.boards);
         self.board_cache = Some(cache);
@@ -217,6 +245,10 @@ impl State {
     /// refuse what would void now with the first reason. Returns the minted
     /// ids.
     pub(crate) fn prepare_board_proposal(&mut self, payload: &mut Value) -> Result<Vec<String>, MoltError> {
+        if payload["op"] == "workflow" {
+            self.refresh_board_fold();
+            return self.prepare_workflow(payload);
+        }
         let canon = board_canonicalize(payload, &mut || {
             crate::chat::mint_message_id()
                 .map(|m| hex::encode(m.0))
@@ -285,6 +317,12 @@ impl State {
     /// The clock gate: a time conditional this package closes before its
     /// `at` by THIS seat's clock. Propose and sign only; the chain never checks.
     pub(crate) fn wait_not_due(&self, payload: &Value) -> Option<String> {
+        if payload["op"] == "workflow" {
+            return self.workflow_check(payload).err();
+        }
+        if self.board_state().workflows.is_some() {
+            return Some("legacy board retired".into());
+        }
         let now = i64::try_from(self.presence_now()).unwrap_or(i64::MAX);
         wait_closes(&self.board_state().boards, payload)
             .into_iter()
@@ -295,16 +333,32 @@ impl State {
     /// The wire door: the canonical shape only; anything else on Quests,
     /// a `kanban_ops` changeset of an old build included, is dropped.
     pub(crate) fn board_wire_check(&self, payload: &Value) -> Result<(), String> {
+        if payload["op"] == "workflow" {
+            return self.workflow_check(payload);
+        }
+        if self.board_state().workflows.is_some() {
+            return Err("legacy board retired".into());
+        }
         validate_board_wire(payload)
     }
 
     /// The advisory lines a pending card shows.
     pub(crate) fn board_advisories(&self, payload: &Value) -> Vec<String> {
+        if payload["op"] == "workflow" {
+            return self.workflow_check(payload).err().into_iter().collect();
+        }
         advisories(&self.board_state().boards, payload)
     }
 
     /// A pending package's acts against the current board.
     pub(crate) fn board_rendered(&self, payload: &Value) -> Vec<String> {
+        if payload["op"] == "workflow" {
+            return serde_json::to_string_pretty(payload)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        }
         render_acts(&self.board_state().boards, payload)
     }
 
@@ -329,7 +383,9 @@ impl State {
 
     /// The read as the snapshot carries it.
     pub(crate) fn board_view_json(&self) -> Value {
-        serde_json::to_value(self.board_read()).unwrap_or(Value::Null)
+        let mut view = serde_json::to_value(self.board_read()).unwrap_or(Value::Null);
+        view["workflow"] = self.workflow_view();
+        view
     }
 
     /// The time conditionals in progress whose `at` is reached at `now`.
@@ -346,6 +402,25 @@ impl State {
             .into_iter()
             .map(|w| WakeAction::WaitDue { task: w.task, board: w.board, title: w.title, at: w.at })
             .collect();
+        for r in self.workflow_view()["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["state"] == "active")
+        {
+            for t in r["tasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| t["status"] == "in_progress")
+            {
+                out.push(WakeAction::Task {
+                    task: t["id"].as_str().unwrap_or_default().into(),
+                    board: r["id"].to_string(),
+                    title: t["title"].as_str().unwrap_or_default().into(),
+                });
+            }
+        }
         out.extend(
             self.board_read_plain()
                 .tasks
@@ -358,6 +433,7 @@ impl State {
 }
 
 mod marks;
+mod workflows;
 
 #[cfg(test)]
 pub(crate) use marks::NOT_THE_SEATS_DEVICE;

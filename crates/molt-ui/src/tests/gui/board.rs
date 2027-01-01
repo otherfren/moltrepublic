@@ -1761,6 +1761,8 @@ fn taking_over_a_staged_draft_asks_first() {
     ui.set_screen(AppScreen::Main);
     ui.set_selected_surface("quests".into());
     ui.set_selected_view("board".into());
+    // Exercise the legacy card controls in isolation. Real workspaces open WorkflowPane.
+    ui.global::<crate::Flow>().set_offered(false);
     let _shown = show_headless(ui);
     rail_settled();
     node.add("task", &id(10), "mine");
@@ -1798,6 +1800,8 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     ui.set_screen(AppScreen::Main);
     ui.set_selected_surface("quests".into());
     ui.set_selected_view("board".into());
+    // Exercise the legacy card controls in isolation. Real workspaces open WorkflowPane.
+    ui.global::<crate::Flow>().set_offered(false);
     let _shown = show_headless(ui);
     rail_settled();
     show_dependencies(ui);
@@ -1911,5 +1915,171 @@ fn seat_marks_follow_the_label_and_show_overflow() {
         let more = marks.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "…")).find_all();
         assert_eq!(more.len(), 1, "{pane}: overflow");
         assert!(more[0].absolute_position().x + more[0].size().width <= at.x + 60.0, "{pane}: fits");
+    }
+}
+
+#[test]
+fn workflow_designer_keeps_new_drafts_private_and_shows_dependencies() {
+    let (ui, _shown) = board_window(&view());
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":[],"templates":[]}));
+    crate::actions::board::land_draft(&ui, "sample", "");
+    flow.invoke_act("new".into());
+    assert_eq!(flow.get_nodes().row_count(), 2);
+    flow.invoke_act("add".into());
+    assert_eq!(flow.get_nodes().row_count(), 3);
+    flow.invoke_edit("title".into(), "Example".into());
+    let saved = crate::actions::board::workflow::stored("sample").expect("draft preserved on quit");
+    assert!(saved.contains("Example"));
+    flow.invoke_act("back".into());
+    assert_eq!(flow.get_rows().row_count(), 1);
+    crate::actions::board::workflow::adopt(&ui, "another", 0, json!({"runs":[],"templates":[]}));
+    assert!(crate::actions::board::workflow::stored("sample").is_none());
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":[],"templates":[]}));
+    crate::actions::board::land_draft(&ui, "sample", &saved);
+    flow.invoke_act("templates".into());
+    flow.invoke_act("filter:1".into());
+    flow.invoke_act("open:0".into());
+    assert_eq!(flow.get_nodes().row_count(), 3);
+    assert!(flow.get_nodes().iter().any(|n| n.title == "Example"));
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_catalogue_and_live_dashboard() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    let flow = ui.global::<crate::Flow>();
+    rail_settled();
+    let catalogue: Vec<_> = (1..=100).map(|id| json!({
+        "id":id,"design":{
+            "title":format!("Research report {id}"),"goal":"Compare findings and publish the research.",
+            "tasks":[{"key":"a","title":"Research","after":["start"]}],"end":["a"],"tags":["Analysis"]
+        },"total":4,"success":3,"failed":1,"rate":75.0
+    })).collect();
+    let mut runs: Vec<_> = ["Research report","Monthly review","Editorial planning"].iter()
+        .enumerate().map(|(i,name)| json!({
+            "id":i+1,"source":1,"rank":i+1,"title":name,"state":if i==2{"waiting"}else{"active"},
+            "done":if i==2{0}else{1},"expired":i==1,"tasks":[
+                {"key":"a","title":"Collect sources","after":["start"],"status":"done"},
+                {"key":"b","title":"Write report","after":["a"],"status":"in_progress"}
+            ],"end":["b"]
+        })).collect();
+    for i in 0..28 {
+        let mut closed = runs[0].clone();
+        closed["id"] = json!(i+4);
+        closed["title"] = json!(format!("Archive report {i}"));
+        closed["state"] = json!(if i%3==0 {"failed"} else {"success"});
+        closed["created"] = json!(1800000000 + i*86400);
+        closed["closure"] = json!({"at":1800006000+i*86400,"comment":"Reviewed","proposal":i+40});
+        runs.push(closed);
+    }
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":runs,"templates":catalogue}));
+    assert_eq!(flow.get_rows().row_count(), 3);
+    for mode in ["live", "archive", "templates", "open:0"] {
+        flow.invoke_act(mode.into());
+        if let Ok(dir) = std::env::var("MOLT_WORKFLOW_SHOTS") {
+            let shot = ui.window().take_snapshot().expect("snapshot");
+            image::save_buffer(
+                format!("{dir}/{mode}.png"),
+                shot.as_bytes(),
+                shot.width(),
+                shot.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .expect("save");
+        }
+    }
+    assert_eq!(flow.get_nodes().row_count(), 3);
+    flow.invoke_act("back".into());
+    flow.invoke_act("launch:0".into());
+    assert_eq!(flow.get_primary(), "Propose start");
+    for mode in ["back","archive","next","open:0"] {
+        flow.invoke_act(mode.into());
+    }
+    assert!(flow.get_fields().iter().all(|f| f.kind == "text"));
+    assert!(flow.get_fields().iter().any(|f| f.value == "Reviewed"));
+    flow.invoke_act("back".into());
+    assert_eq!(flow.get_pages(), "2 / 2");
+    assert_eq!(flow.get_rows().row_count(), 4);
+}
+
+#[test]
+fn workflow_vote_has_a_readable_title() {
+    let v = json!({"op":"workflow","action":"close","run":2,"result":"failed","comment":"Late"});
+    let title = crate::surfaces::display_title(1, &v);
+    assert!(title.contains("abschließen") && title.contains("FAILED"), "{title}");
+}
+
+#[test]
+fn workflow_mark_from_inspector_survives_engine_refresh() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = Node::open_seats(tmp.path(), &rt, &["a"], 1, &[], &[]);
+    let propose = |payload| {
+        let before = node.head_hash(&rt);
+        let reply = rt
+            .block_on(node.w.execute(Command::Propose {
+                surface: Surface::Quests,
+                payload,
+            }))
+            .expect("propose");
+        let Reply::Proposed { id, .. } = reply else {
+            panic!("proposal expected")
+        };
+        node.await_head_past(&rt, &before);
+        id.0
+    };
+    let source = propose(
+        json!({"op":"workflow","action":"publish","design":{"title":"Study","goal":"Compare","tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}}),
+    );
+    propose(json!({"op":"workflow","action":"start","source":source}));
+    let flow = node.ui.global::<crate::Flow>();
+    assert!(flow.get_offered());
+    assert_eq!(flow.get_rows().row_count(), 1);
+    flow.invoke_act("open:0".into());
+    flow.invoke_act("node:a".into());
+    flow.invoke_act("flag:1".into());
+    node.until("working mark", |n| {
+        n.mirror(&rt);
+        flow.get_fields().iter().any(|f| f.key == "flag:1" && f.active)
+    });
+}
+
+#[test]
+fn workflow_vote_explains_the_design_without_json() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let pending = molt_core::WorkspaceEvent::Proposed {
+        id: ProposalId(7),
+        surface: Surface::Quests,
+        payload: json!({"op":"workflow","action":"publish","design":{
+            "title":"Study","goal":"Compare","tasks":[
+                {"key":"a","after":["start"],"title":"Read","criteria":"List references"}
+            ],"end":["a"]
+        }}),
+    };
+    let node = Node::open(tmp.path(), &rt, 2, &[], &[pending]);
+    let tab = surface_tab(&node.ui, "quests").expect("surface");
+    let card = tab.pending.iter().find(|p| p.id == 7).expect("pending vote");
+    assert!(card.notes.starts_with("Compare") && card.notes.contains("List references"), "{}", card.notes);
+}
+
+#[test]
+fn workflow_search_uses_content_and_source_names() {
+    let (ui, _shown) = board_window(&view());
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, json!({
+        "templates":[{"id":15,"design":{"title":"Field study","goal":"Compare","tags":["Research"]}}],
+        "runs":[{"id":17,"title":"Report","source":15,"state":"active","rank":1}]
+    }));
+    assert!(flow.get_filters().iter().any(|label| label.contains("Field study")));
+    flow.invoke_act("templates".into());
+    for (q, count) in [("research", 1), ("design", 0), ("study", 1)] {
+        flow.set_query(q.into());
+        flow.invoke_act("search".into());
+        assert_eq!(flow.get_rows().row_count(), count);
     }
 }

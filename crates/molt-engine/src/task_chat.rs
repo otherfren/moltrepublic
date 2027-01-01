@@ -37,6 +37,11 @@ impl State {
         let cache = self.board_state();
         for i in infos {
             let Some(id) = named(i) else { continue };
+            if let Some((t, _)) = self.workflow_task(&id) {
+                i.title = t["title"].as_str().unwrap_or_default().into();
+                i.task = Some(id);
+                continue;
+            }
             // any node may hold a `task:` topic (by hand): it is a task chat
             // only while its id names a task never removed before
             let task = cache.boards.tasks.get(&id).filter(|_| !cache.gone.contains(&id));
@@ -84,6 +89,13 @@ impl State {
     /// Why task `id` has no chat; `new_thread` also refuses a closed task.
     fn task_fault(&self, id: &str, new_thread: bool) -> Result<(), MoltError> {
         let cache = self.board_state();
+        if let Some((task, live)) = self.workflow_task(id) {
+            return if new_thread && (!live || task["status"] == "done") {
+                Err(MoltError::BadPayload(CLOSED.into()))
+            } else {
+                Ok(())
+            };
+        }
         let task = cache.boards.tasks.get(id).ok_or_else(|| MoltError::BadPayload(UNKNOWN.into()))?;
         if cache.gone.contains(id) {
             return Err(MoltError::BadPayload(REUSED.into()));

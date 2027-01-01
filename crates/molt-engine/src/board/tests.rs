@@ -495,3 +495,61 @@ fn an_applied_version_names_the_one_it_replaced() {
     let card = snap.accepted.iter().find(|v| v.id.0 == 1).expect("the applied card");
     assert_eq!(card.rendered, ["replaces #7"]);
 }
+
+#[test]
+fn workflow_vote_freezes_the_instance() {
+    let mut b = republic();
+    let mut s = seat("b", &b);
+    let mut publication = json!({"op":"workflow","action":"publish","design":{"title":"Study","goal":"Compare","tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}});
+    s.prepare_board_proposal(&mut publication).expect("publication");
+    commit(&mut b, 61, publication);
+    let mut s = seat("b", &b);
+    let mut start = json!({"op":"workflow","action":"start","source":61});
+    s.prepare_board_proposal(&mut start).expect("run");
+    assert_eq!(start["design"]["title"], "Study");
+    commit(&mut b, 62, start);
+    let s = seat("c", &b);
+    assert_eq!(
+        s.board_view_json()["workflow"]["runs"][0]["tasks"][0]["status"],
+        "in_progress"
+    );
+}
+
+#[test]
+fn old_board_ops_cannot_recreate_a_board_after_publication() {
+    let mut b = republic();
+    let mut s = seat("b", &b);
+    let mut p = json!({"op":"workflow","action":"publish","design":{"title":"Study","goal":"Compare","tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}});
+    s.prepare_board_proposal(&mut p).expect("publication");
+    commit(&mut b, 61, p);
+    let mut s = seat("b", &b);
+    assert!(s.prepare_board_proposal(&mut pkg(vec![board_add()])).is_err());
+}
+
+#[test]
+fn active_workflow_marks_are_not_orphans() {
+    use molt_core::board_marks::{arrived, Mark, ORPHAN_TTL_MS};
+    let mut b = republic();
+    let mut s = seat("b", &b);
+    let mut p = json!({"op":"workflow","action":"publish","design":{"title":"Study","goal":"Compare","tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}});
+    s.prepare_board_proposal(&mut p).expect("publication");
+    commit(&mut b, 61, p);
+    let mut s = seat("b", &b);
+    let mut start = json!({"op":"workflow","action":"start","source":61});
+    s.prepare_board_proposal(&mut start).expect("run");
+    commit(&mut b, 62, start);
+    let mut s = seat("c", &b);
+    let id = s.workflow_view()["runs"][0]["tasks"][0]["id"]
+        .as_str()
+        .expect("task id")
+        .to_string();
+    s.board_marks
+        .entry(id.clone())
+        .or_default()
+        .insert("b".into(), arrived(Mark::WorkingHelpProblem, 1, 1));
+    assert!(s.cmd_board_task_chat(id).is_ok());
+    let wakes = s.workflow_wakes();
+    assert_eq!(wakes.len(), 4);
+    s.compact_marks(ORPHAN_TTL_MS / 1000 + 60);
+    assert_eq!(s.workflow_wakes(), wakes);
+}

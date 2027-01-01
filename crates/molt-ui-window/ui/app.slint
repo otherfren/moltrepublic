@@ -32,6 +32,7 @@ import {
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
 import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, WalletDetails, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
+import { WorkflowPane, Flow } from "workflows.slint";
 import { GraphDrag } from "graph.slint";
 import { ConsulatePane, ConsulateDialogs } from "consulate.slint";
 import { CustomersPane, CustomerDialogs } from "customers.slint";
@@ -39,7 +40,7 @@ import { BotsPane, BotDialogs } from "bots.slint";
 import { FileDialogs } from "files.slint";
 import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Bots, Diplomacy, ExtFiles, Purse, GraphDrag }
+export { Flow, Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Customers, Bots, Diplomacy, ExtFiles, Purse, GraphDrag }
 
 // Keep the draft editable while the member checks the current version.
 component DraftModal inherits ConfirmModal {
@@ -3130,6 +3131,12 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-wake-on-board: true;
     in-out property <bool> cfg-wake-on-wait: true;
     in-out property <bool> cfg-wake-on-external;
+    in-out property <bool> cfg-wake-active;
+    in-out property <bool> cfg-wake-task;
+    in-out property <bool> cfg-wake-help;
+    in-out property <bool> cfg-wake-problem;
+    in-out property <bool> cfg-wake-expired;
+    in-out property <bool> cfg-wake-complete;
     in-out property <string> cfg-wake-external-rest: "900";
     in-out property <string> cfg-wake-external-daily: "24";
     in-out property <string> cfg-wake-rest: "300";
@@ -3872,7 +3879,7 @@ export component AppWindow inherits Window {
                                                 // same semantics as org's "declined")
                                                 && (v.key != "denied" || s.declined-count > 0)
                                                 // the boards below stand in for the Board view
-                                                && (s.key != "quests" || v.key != "board"): ViewRow {
+                                                && (Flow.offered || s.key != "quests" || v.key != "board"): ViewRow {
                                                 // chat's "today" IS the group view —
                                                 // localized like the old group channel
                                                 // row it replaces
@@ -3921,7 +3928,7 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                             // Robo-Scrum: the boards in their state groups
-                                            if s.key == "quests" && v.key == "board": VerticalLayout {
+                                            if !Flow.offered && s.key == "quests" && v.key == "board": VerticalLayout {
                                                 spacing: 1px;
                                                 for b in Board.nav: VerticalLayout {
                                                     if b.header: BoardGroupHead {
@@ -9168,7 +9175,8 @@ export component AppWindow inherits Window {
                                 root.mem-export-open = true;
                             }
                         }
-                        if s.key == "quests" && root.selected-view == "board": BoardPane { }
+                        if s.key == "quests" && root.selected-view == "board" && !Flow.offered: BoardPane { }
+                        if s.key == "quests" && root.selected-view == "board" && Flow.offered: WorkflowPane { }
                         if s.key == "vault" && root.selected-view != "proposals": VaultPane {
                             view: root.selected-view;
                             real: root.vault-real;
@@ -9849,6 +9857,20 @@ export component AppWindow inherits Window {
                                         label: Strings.wake-on-wait;
                                         checked <=> root.cfg-wake-on-wait;
                                     }
+                                }
+                                HorizontalLayout {
+                                    spacing: 14px;
+                                    alignment: start;
+                                    AppCheck { label: root.lang-index == 1 ? "Workflow gestartet" : "Workflow started"; checked <=> root.cfg-wake-active; }
+                                    AppCheck { label: root.lang-index == 1 ? "Task freigegeben" : "Task available"; checked <=> root.cfg-wake-task; }
+                                    AppCheck { label: root.lang-index == 1 ? "Hilfe gesucht" : "Help requested"; checked <=> root.cfg-wake-help; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 14px;
+                                    alignment: start;
+                                    AppCheck { label: root.lang-index == 1 ? "Problem gemeldet" : "Problem reported"; checked <=> root.cfg-wake-problem; }
+                                    AppCheck { label: root.lang-index == 1 ? "Zielzeit verstrichen" : "Target passed"; checked <=> root.cfg-wake-expired; }
+                                    AppCheck { label: root.lang-index == 1 ? "Alle Tasks erledigt" : "All tasks done"; checked <=> root.cfg-wake-complete; }
                                 }
                                 HorizontalLayout {
                                     spacing: 10px;

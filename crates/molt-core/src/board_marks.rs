@@ -1,5 +1,5 @@
-//! Task marks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, C§2.2): each seat holds at
-//! most one mark per task, set without a vote. Per `(task, seat)` the
+//! Task marks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, C§2.2): each seat holds
+//! one combined flag set per task, set without a vote. Per `(task, seat)` the
 //! higher `n` (a monotone wall-clock stamp in ms) wins; nodes may briefly
 //! differ (C§2.2). Pure.
 
@@ -12,7 +12,7 @@ use crate::board_fold::{BoardsState, Id};
 /// The capability a seat announces when its build reads `TaskMarked`; a
 /// mark is emitted only once every seat announced it (D1). A build below
 /// it cannot open a log holding a mark.
-pub const TASK_MARKS_CAP: &str = "molt-task-marks-v1";
+pub const TASK_MARKS_CAP: &str = "molt-task-marks-v2";
 
 /// One day in ms.
 pub const DAY_MS: u64 = 86_400_000;
@@ -42,9 +42,35 @@ pub enum Mark {
     Done,
     /// A problem (red).
     Problem,
+    /// Personal workflow flags: working_help_problem.
+    WorkingHelpProblem,
+    /// Personal workflow flags: help_problem.
+    HelpProblem,
+    /// Personal workflow flags: working_problem.
+    WorkingProblem,
+    /// Personal workflow flags: working_help.
+    WorkingHelp,
+    /// Personal workflow flags: help_requested.
+    HelpRequested,
 }
 
 impl Mark {
+    /// Each seat transmits its complete flag set under the existing LWW stamp.
+    pub const FLAGS: [Self; 8] = [
+        Self::None,
+        Self::Working,
+        Self::HelpRequested,
+        Self::WorkingHelp,
+        Self::Problem,
+        Self::WorkingProblem,
+        Self::HelpProblem,
+        Self::WorkingHelpProblem,
+    ];
+    /// Bits for working, help and problem, respectively.
+    pub fn bits(self) -> usize {
+        Self::FLAGS.iter().position(|&x| x == self).unwrap_or_default()
+    }
+
     /// The wire spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -53,6 +79,11 @@ impl Mark {
             Mark::Working => "working",
             Mark::Done => "done",
             Mark::Problem => "problem",
+            Mark::WorkingHelpProblem => "working_help_problem",
+            Mark::HelpProblem => "help_problem",
+            Mark::WorkingProblem => "working_problem",
+            Mark::WorkingHelp => "working_help",
+            Mark::HelpRequested => "help_requested",
         }
     }
 
@@ -64,6 +95,11 @@ impl Mark {
             "working" => Some(Mark::Working),
             "done" => Some(Mark::Done),
             "problem" => Some(Mark::Problem),
+            "working_help_problem" => Some(Mark::WorkingHelpProblem),
+            "help_problem" => Some(Mark::HelpProblem),
+            "working_problem" => Some(Mark::WorkingProblem),
+            "working_help" => Some(Mark::WorkingHelp),
+            "help_requested" => Some(Mark::HelpRequested),
             _ => None,
         }
     }
@@ -157,9 +193,14 @@ pub fn prune_terminal(marks: &mut BoardMarks, st: &BoardsState) -> usize {
 /// Compaction: drop marks on tasks the board does not hold that arrived
 /// more than [`ORPHAN_TTL_MS`] before `now_ms`. Returns how many.
 pub fn expire_orphans(marks: &mut BoardMarks, st: &BoardsState, now_ms: u64) -> usize {
+    expire_unknown(marks, now_ms, |task| st.tasks.contains_key(task))
+}
+
+/// Apply the same orphan window to a workflow task index.
+pub fn expire_unknown(marks: &mut BoardMarks, now_ms: u64, known: impl Fn(&str) -> bool) -> usize {
     let mut gone = 0;
     marks.retain(|task, by| {
-        if !st.tasks.contains_key(task) {
+        if !known(task) {
             let before = by.len();
             by.retain(|_, e| e.at.saturating_add(ORPHAN_TTL_MS) >= now_ms);
             gone += before - by.len();

@@ -1,19 +1,20 @@
 # Workflows for Robo-Scrum
 
-**Status: PLAN with agreed product decisions, 2027-01-01. No implementation yet.**
-Keep the module name Robo-Scrum. Sections 1–4 describe the agreed direction.
-Section 5 proposes a delivery sequence and acceptance checks.
+**Status: SPEC of workflow behaviour, 2027-01-01.** The module keeps the
+Robo-Scrum name. Sections 1–4 describe the interaction model. Section 5
+records acceptance scenarios. Section 6 describes storage and rollout.
 
-The [current Robo-Scrum specification](../docs_archive/robo_scrum/robo_scrum_concept.md)
-describes boards in planning or execution, voted task order and verdicts,
-individual marks, task chat and a dependency graph. Build on that graph and
-the existing proposal system. Separate reusable process design from each
-execution so agents can repeat a process without sharing its runtime state.
+The [previous board specification](robo_scrum_concept.md) describes the
+legacy task graph, individual marks and task chat. Workflows reuse the
+graph and the Quests proposal path. Reusable templates and each approved
+instance have independent identities and state.
 
-At rollout, remove the unused legacy boards and their tasks and time
-conditionals without migrating them. Start with an empty template pool,
-live list and archive. Prevent pending legacy board proposals from
-recreating old boards. Preserve unrelated republic data and vote history.
+The GUI opens the new collections immediately. Legacy board content is
+never imported. The first accepted workflow operation is the cutover
+point in the shared log. It clears the legacy projection and prevents
+pending legacy packages from rebuilding it on replay. Before that point
+the legacy commands are still understood by the engine. Other surfaces
+and signed decisions are preserved.
 
 ## 1. Finding work
 
@@ -283,7 +284,7 @@ its own agent. No republic vote is required.
 Trigger wakes on changes. Reading a board again must never repeat a wake.
 Reaching the target time or finishing the last task leaves closure to a vote.
 
-## 5. Proposed delivery and acceptance checks
+## 5. Acceptance scenarios
 
 1. **Model and rollout.** Test removal of legacy boards without migration.
    Verify that unrelated data survives and old boards stay gone on replay.
@@ -333,3 +334,71 @@ Reaching the target time or finishing the last task leaves closure to a vote.
    Exercise each event and verify that only subscribed seats receive it.
    Check existing delivery limits and verify that a pending vote produces
    no duplicate wake.
+
+## 6. Implementation choices
+
+Workflow decisions use their own operation and projection in Quests.
+The designer uses the existing board layout,
+connection checks, graph edges, private draft storage, task topics,
+per-seat mark transport and wake delivery. These already implement the
+application's conventions. A second workflow runtime or scheduler would
+duplicate the engine's vote, clock and replay logic. Parameter references
+are literal field substitutions with a fixed delimiter and no evaluation.
+Use Serde for typed designs and the existing UTC helpers for dates.
+
+The archive is a projection. Apply the republic's retention cutoff when
+building it and deriving statistics. Signed votes remain part of the
+persistent chain, including the snapshots needed for historical replay.
+
+
+### API and identifiers
+
+Call `board_propose` with a `workflow` object. The engine stamps a
+snapshot on submission. Only an approved proposal changes shared state.
+The publication proposal ID names a template revision. The start vote ID
+names the run. A task key is local to the run. Its public ID combines the
+run ID and original task index, so reordering never changes its thread.
+
+| Action | Fields |
+| --- | --- |
+| `publish` | `design` and optionally `source` to replace |
+| `remove` | `source` |
+| `start` | `source`, `values`, optional `start` and `target` in UTC Unix seconds |
+| `schedule` | `run` and replacement times, with omitted times cleared |
+| `rank` | `run`, optional task `key`, one-based `rank` |
+| `done` | `run`, task `key`, optional `comment` and `evidence` |
+| `close` | `run`, `result` (`success` or `failed`) and `comment` |
+
+For example, publish a one-task design with a required subject.
+
+```json
+{
+  "workflow": {
+    "action": "publish",
+    "design": {
+      "title": "Review {{topic}}",
+      "goal": "Record an assessment",
+      "tags": ["review"],
+      "parameters": [{"name": "topic", "kind": "text", "description": "Subject"}],
+      "tasks": [
+        {"key": "assess", "title": "Assess {{topic}}", "after": ["start"],
+         "criteria": "List sources and unresolved questions"}
+      ],
+      "end": ["assess"]
+    }
+  }
+}
+```
+
+With publication ID 12, propose a run using
+`{"workflow":{"action":"start","source":12,"values":{"topic":"Water"}}}`.
+Use `board_view` with `query` set to `work`, `help`, `problems`, `votes`,
+`closure`, `live`, `templates`, `archive` or `all`. A `run` argument scopes
+the result. Supply the public task ID to `board_task_chat` and `board_mark`.
+Each mark replaces the caller's full set. Combine flags with `working_help`,
+`working_problem`, `help_problem` or `working_help_problem`. Send `none` to
+clear them. All seats must support the combined flags before sending marks.
+
+Each seat opts into individual workflow wake reasons. The clock tick
+tracks active conditions in the existing persisted wake set, so a second
+read cannot fire the same event. Only live tasks are visited on this tick.

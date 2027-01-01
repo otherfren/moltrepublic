@@ -62,7 +62,8 @@ fn mark_glyph(m: Mark) -> &'static str {
         Mark::Working => "▶️",
         Mark::Done => "✅",
         Mark::Problem => "⚠️",
-        Mark::None => "",
+        _ if m.bits() > 0 => "⚑",
+        _ => "",
     }
 }
 
@@ -72,7 +73,7 @@ fn mark_index(m: Mark) -> i32 {
         Mark::None => 0,
         Mark::Working => 1,
         Mark::Done => 2,
-        Mark::Problem => 3,
+        _ => 3,
     }
 }
 

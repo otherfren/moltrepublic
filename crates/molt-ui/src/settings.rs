@@ -133,6 +133,12 @@ fn wake_on_draft(ui: &AppWindow) -> Vec<String> {
         ui.get_cfg_wake_on_board(),
         ui.get_cfg_wake_on_wait(),
         ui.get_cfg_wake_on_external(),
+        ui.get_cfg_wake_active(),
+        ui.get_cfg_wake_task(),
+        ui.get_cfg_wake_help(),
+        ui.get_cfg_wake_problem(),
+        ui.get_cfg_wake_expired(),
+        ui.get_cfg_wake_complete(),
     ];
     molt_core::wake::WAKE_REASONS
         .iter()
@@ -485,6 +491,12 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_wake_on_vote(on("vote_pending"));
     ui.set_cfg_wake_on_board(on("board"));
     ui.set_cfg_wake_on_wait(on("wait_due"));
+    ui.set_cfg_wake_active(on("workflow_active"));
+    ui.set_cfg_wake_task(on("workflow_task"));
+    ui.set_cfg_wake_help(on("workflow_help"));
+    ui.set_cfg_wake_problem(on("workflow_problem"));
+    ui.set_cfg_wake_expired(on("workflow_expired"));
+    ui.set_cfg_wake_complete(on("workflow_complete"));
     ui.set_cfg_wake_on_external(on(molt_core::wake::EXTERNAL_REASON));
     ui.set_cfg_wake_external_rest(s.wake_external_min_interval_secs.to_string().into());
     ui.set_cfg_external_files(crate::labels::gb_label(s.external_files_bytes).into());

@@ -352,10 +352,27 @@ impl State {
         // a refused or not yet adopted chain projects no task: pruning
         // then would re-fire every due one after the catch-up
         if self.chain.head.is_some() {
-            let live = live_wait_keys(&self.board_state().boards);
+            let mut live = live_wait_keys(&self.board_state().boards);
+            let mut reasons = BTreeSet::new();
+            for (reason, id) in self.workflow_wakes() {
+                let key = format!("{reason}/{id}");
+                live.insert(key.clone());
+                if self.wake.fired.insert(key) {
+                    changed = true;
+                    reasons.insert(reason);
+                }
+            }
             let before = self.wake.fired.len();
             self.wake.fired.retain(|k| live.contains(k));
-            changed = self.wake.fired.len() != before;
+            changed |= self.wake.fired.len() != before;
+            // A clock edge has no incoming proposal to refresh the open board.
+            // Refresh even for seats that have disabled agent wake-ups.
+            if reasons.contains("workflow_active") || reasons.contains("workflow_expired") {
+                self.emit_session(SessionScope::Full);
+            }
+            for reason in reasons {
+                self.wake_trigger(reason, "");
+            }
         }
         let mut fire = false;
         let due = if self.wake_armed("wait_due") { self.waits_due(self.presence_now()) } else { Vec::new() };

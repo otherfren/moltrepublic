@@ -1,0 +1,419 @@
+//! Task graph and context-sensitive inspector.
+use super::*;
+
+fn field(key: &str, label: &str, value: &str, hint: &str) -> FlowField {
+    FlowField {
+        key: key.into(),
+        label: label.into(),
+        value: value.into(),
+        hint: hint.into(),
+        kind: "input".into(),
+        ..Default::default()
+    }
+}
+fn options(key: &str, label: &str, value: &str, items: Vec<String>) -> FlowField {
+    let chosen = items.iter().position(|k| k == value).unwrap_or_default() as i32;
+    FlowField {
+        kind: "options".into(),
+        options: strings(&items),
+        chosen,
+        ..field(key, label, value, "")
+    }
+}
+fn note(label: &str, value: &str) -> FlowField {
+    FlowField {
+        kind: "text".into(),
+        ..field("", label, value, "")
+    }
+}
+fn action(key: &str, label: &str, active: bool) -> FlowField {
+    FlowField {
+        kind: "action".into(),
+        active,
+        ..field(key, label, "", "")
+    }
+}
+fn task(id: &str, preds: &Value) -> TaskIn {
+    TaskIn {
+        id: id.into(),
+        waits_for: arr(preds).iter().map(|k| text(k).to_string()).collect(),
+        conditional: false,
+        closed: false,
+    }
+}
+impl State {
+    pub(super) fn tasks(&self) -> Vec<TaskIn> {
+        let d = self.design();
+        let mut list = vec![task("start", &Value::Null)];
+        list.extend(
+            arr(&d["tasks"])
+                .iter()
+                .map(|v| task(text(&v["key"]), &v["after"])),
+        );
+        list.push(task("end", &d["end"]));
+        list
+    }
+    pub(super) fn graph(&self, g: &Flow<'_>) {
+        let tasks = self.tasks();
+        let d = self.design();
+        let grid = layout::layout(&tasks, 5);
+        let geo = layout::geometry(
+            &grid,
+            &layout::Metrics {
+                card_w: 184.,
+                card_h: 62.,
+                gap_x: 24.,
+                gap_y: 44.,
+                join_line: 16.,
+                line: 2.,
+            },
+        );
+        g.set_canvas_w(geo.width);
+        g.set_canvas_h(geo.height);
+        g.set_selected(self.node.clone().into());
+        let mut nodes = Vec::new();
+        for n in &geo.nodes {
+            let mut item = FlowNode {
+                left: n.rect.x,
+                top: n.rect.y,
+                ..Default::default()
+            };
+            match &n.id {
+                NodeId::Task(k) => {
+                    item.key = k.into();
+                    if k == "start" {
+                        item.title = "Start".into();
+                        item.meta = date(&d["start"]).into();
+                        item.tone = 1;
+                    } else if k == "end" {
+                        item.title = self.l("End", "Ende").into();
+                        item.meta = if d["closure"].is_object() {
+                            text(&d["state"]).to_uppercase()
+                        } else {
+                            date(&d["target"])
+                        }
+                        .into();
+                        item.tone = tone(&d["state"]);
+                    } else if let Some((i, t)) = arr(&d["tasks"])
+                        .iter()
+                        .enumerate()
+                        .find(|(_, t)| t["key"] == *k)
+                    {
+                        item.title = text(&t["title"]).into();
+                        item.meta = format!(
+                            "#{}  {}",
+                            i + 1,
+                            text(&t["status"]).replace('_', " ").to_uppercase()
+                        )
+                        .into();
+                        item.tone = tone(&t["status"]);
+                    }
+                }
+                NodeId::Join(_) => {
+                    item.title = self.l("All predecessors", "Alle Vorgänger").into();
+                }
+            }
+            nodes.push(item);
+        }
+        g.set_nodes(rows(nodes));
+        g.set_lines(rows(
+            geo.edges
+                .iter()
+                .filter_map(|edge| {
+                    let s = geo.nodes.iter().find(|n| n.id == edge.from)?.rect;
+                    Some(FlowLine {
+                        sx: s.x + s.w / 2.,
+                        sy: s.y + s.h,
+                        tx: edge.head.0,
+                        ty: edge.head.1,
+                    })
+                })
+                .collect(),
+        ));
+    }
+    pub(super) fn inspector(&self, g: &Flow<'_>) {
+        let d = self.design();
+        let task = arr(&d["tasks"]).iter().find(|t| t["key"] == self.node);
+        let mut f = Vec::new();
+        let l = |en, de| self.l(en, de);
+        let title = l("Title", "Titel");
+        let goal = l("Goal", "Ziel");
+        let description = l("Description", "Beschreibung");
+        let criteria = l("Success criteria", "Erfolgskriterien");
+        let mut heading = if task.is_some() { "Task" } else { "Workflow" };
+        let schedule = |fields: &mut Vec<FlowField>| {
+            fields.push(field(
+                "start",
+                l("Start · UTC", "Start · UTC"),
+                text(&self.inputs["start"]),
+                "YYYY-MM-DD HH:MM",
+            ));
+            fields.push(field(
+                "target",
+                l("Target · UTC", "Zielzeit · UTC"),
+                text(&self.inputs["target"]),
+                "YYYY-MM-DD HH:MM",
+            ));
+        };
+        if self.mode == "start" {
+            heading = l("Run details", "Start vorbereiten");
+            for p in arr(&d["parameters"]) {
+                let name = text(&p["name"]);
+                let key = format!("value:{name}");
+                let label = format!("{} · {} *", name, text(&p["kind"]));
+                let value = text(&self.inputs["values"][name]);
+                if p["kind"] == "choice" {
+                    let opts = std::iter::once(String::new())
+                        .chain(arr(&p["choices"]).iter().map(|c| text(c).into()))
+                        .collect();
+                    f.push(options(&key, &label, value, opts));
+                } else {
+                    f.push(field(&key, &label, value, text(&p["description"])));
+                }
+            }
+            schedule(&mut f);
+        } else if self.mode == "draft" {
+            if let Some(t) = task {
+                f.push(field("title", title, text(&t["title"]), ""));
+                f.push(field(
+                    "description",
+                    description,
+                    text(&t["description"]),
+                    "",
+                ));
+                f.push(field("criteria", criteria, text(&t["criteria"]), ""));
+                f.push(action(
+                    "human",
+                    l("Needs a human", "Mensch benötigt"),
+                    t["human"] == true,
+                ));
+                f.push(note(
+                    l("Dependencies", "Abhängigkeiten"),
+                    l("Select predecessors", "Vorgänger auswählen"),
+                ));
+                let possible = layout::connect_targets(&self.tasks(), &self.node);
+                for x in arr(&d["tasks"]) {
+                    let k = text(&x["key"]);
+                    let linked = possible.lift.contains(k);
+                    if linked || possible.add.contains(k) {
+                        f.push(action(&format!("link:{k}"), text(&x["title"]), linked));
+                    }
+                }
+                f.push(action(
+                    "delete-task",
+                    l("Remove task", "Task entfernen"),
+                    false,
+                ));
+                f.push(action(
+                    "node:start",
+                    l("Template settings", "Vorlage bearbeiten"),
+                    false,
+                ));
+            } else {
+                heading = l("Template", "Vorlage");
+                f.push(field("title", title, text(&d["title"]), ""));
+                f.push(field("goal", goal, text(&d["goal"]), ""));
+                f.push(field(
+                    "tags",
+                    "Tags",
+                    &join(&d["tags"]),
+                    l("Comma-separated", "Kommagetrennt"),
+                ));
+                for (i, p) in arr(&d["parameters"]).iter().enumerate() {
+                    let key = |s: &str| format!("param:{i}:{s}");
+                    f.push(field(
+                        &key("name"),
+                        l("Placeholder", "Platzhalter"),
+                        text(&p["name"]),
+                        "topic",
+                    ));
+                    f.push(options(
+                        &key("kind"),
+                        l("Type", "Typ"),
+                        text(&p["kind"]),
+                        ["text", "number", "choice", "member", "wiki", "file"]
+                            .map(String::from)
+                            .to_vec(),
+                    ));
+                    f.push(field(
+                        &key("description"),
+                        description,
+                        text(&p["description"]),
+                        "",
+                    ));
+                    if p["kind"] == "choice" {
+                        f.push(field(
+                            &key("choices"),
+                            l("Choices", "Auswahlwerte"),
+                            &join(&p["choices"]),
+                            "A, B",
+                        ));
+                    }
+                    f.push(action(
+                        &format!("delparam:{i}"),
+                        l("Remove input", "Eingabe entfernen"),
+                        false,
+                    ));
+                }
+                f.push(action(
+                    "param",
+                    l("+ Required input", "+ Pflichteingabe"),
+                    false,
+                ));
+                f.push(note(l("Use in text", "Im Text verwenden"), "{{topic}}"));
+            }
+        } else {
+            let live = self.mode == "run" && d["closure"].is_null();
+            if let Some(t) = task {
+                f.push(note(title, text(&t["title"])));
+                for (k, name) in [("description", description), ("criteria", criteria)] {
+                    if !text(&t[k]).is_empty() {
+                        f.push(note(name, text(&t[k])));
+                    }
+                }
+                if t["human"] == true {
+                    f.push(note("Task", l("Needs a human", "Mensch benötigt")))
+                }
+                if self.mode == "run" {
+                    for m in arr(&t["marks"]) {
+                        let labels = ["working", "problem", "help_requested"]
+                            .into_iter()
+                            .filter(|k| m[k] == true)
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        f.push(note(text(&m["member"]), &labels));
+                    }
+                    if live && t["status"] != "done" {
+                        let mine = arr(&t["marks"]).iter().find(|m| m["mine"] == true);
+                        for (bit, k, name) in [
+                            (1, "working", l("Working on it", "Ich arbeite daran")),
+                            (2, "help_requested", l("Request help", "Hilfe anfordern")),
+                            (4, "problem", l("Problem", "Problem")),
+                        ] {
+                            if bit != 1 || t["status"] == "in_progress" {
+                                f.push(action(
+                                    &format!("flag:{bit}"),
+                                    name,
+                                    mine.is_some_and(|m| m[k] == true),
+                                ));
+                            }
+                        }
+                        f.push(action("chat", l("Task discussion", "Task-Chat"), false));
+                        if t["status"] == "in_progress" {
+                            f.push(field(
+                                "comment",
+                                l("Comment (optional)", "Kommentar (optional)"),
+                                text(&self.inputs["comment"]),
+                                "",
+                            ));
+                            f.push(field(
+                                "evidence",
+                                l("Evidence (optional)", "Nachweis (optional)"),
+                                text(&self.inputs["evidence"]),
+                                "",
+                            ));
+                            f.push(action(
+                                "done",
+                                l("Propose completion", "Erledigung vorschlagen"),
+                                true,
+                            ));
+                        }
+                    }
+                    for k in ["comment", "evidence"] {
+                        if !text(&t["completion"][k]).is_empty() {
+                            f.push(note(k, text(&t["completion"][k])))
+                        }
+                    }
+                }
+            } else {
+                f.push(note(goal, text(&d["goal"])));
+                if self.mode == "template" {
+                    f.push(action("copy", l("Duplicate", "Duplizieren"), false));
+                    f.push(action(
+                        "overwrite",
+                        l("Edit template", "Vorlage bearbeiten"),
+                        false,
+                    ));
+                    f.push(action(
+                        "remove",
+                        l("Propose removal", "Löschung vorschlagen"),
+                        false,
+                    ));
+                    let stats = [
+                        ("total", l("Runs", "Ausführungen")),
+                        ("live", "Live"),
+                        ("success", l("Successful", "Erfolgreich")),
+                        ("failed", l("Failed", "Fehlgeschlagen")),
+                        ("expired", l("Overdue", "Überfällig")),
+                    ]
+                    .iter()
+                    .map(|(k, label)| {
+                        format!("{} {}", self.object[*k].as_u64().unwrap_or_default(), label)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                    f.push(note(l("Statistics", "Statistik"), &stats));
+                } else if live {
+                    if self.node == "end" {
+                        f.push(field(
+                            "comment",
+                            l("Closing comment *", "Abschlusskommentar *"),
+                            text(&self.inputs["comment"]),
+                            "",
+                        ));
+                        f.push(action(
+                            "success",
+                            l("Propose success", "Erfolg vorschlagen"),
+                            true,
+                        ));
+                        f.push(action(
+                            "failed",
+                            l("Propose failure", "Fehlschlag vorschlagen"),
+                            false,
+                        ));
+                    } else {
+                        schedule(&mut f);
+                        f.push(action(
+                            "schedule",
+                            l("Propose schedule", "Zeiten vorschlagen"),
+                            false,
+                        ));
+                        f.push(action(
+                            "node:end",
+                            l("Close workflow…", "Workflow abschließen …"),
+                            false,
+                        ));
+                    }
+                } else {
+                    f.push(note(
+                        &format!(
+                            "{} · #{}",
+                            text(&d["state"]).to_uppercase(),
+                            d["closure"]["proposal"]
+                        ),
+                        text(&d["closure"]["comment"]),
+                    ));
+                }
+            }
+            if live {
+                let r = task.unwrap_or(d)["rank"].to_string();
+                f.push(field(
+                    "rank",
+                    l("Priority", "Priorität"),
+                    text(&self.inputs["rank"]),
+                    &r,
+                ));
+                f.push(action(
+                    "rank",
+                    l("Propose priority", "Priorität vorschlagen"),
+                    false,
+                ));
+            }
+        }
+        g.set_heading(heading.into());
+        g.set_fields(rows(f));
+    }
+}
+pub(super) fn join(v: &Value) -> String {
+    arr(v).iter().map(text).collect::<Vec<_>>().join(", ")
+}
