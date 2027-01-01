@@ -27,19 +27,21 @@ fn snapshots_order_closure_and_retention() {
         assert!(vote(&mut s, i, json!({"action":"done","run":4,"key":"c"})).is_err());
         vote(&mut s, i, json!({"action":"done","run":4,"key":key})).expect("done");
     }
-    vote(
-        &mut s,
-        7,
-        json!({"action":"schedule","run":4,"start":9,"target":10}),
-    )
-    .expect("schedule");
+    for at in [4, 7] {
+        assert!(s.prepare(json!({"action":"schedule","run":4,"start":9,"target":10}), at).is_err());
+    }
+    assert_eq!(s.view(7, 0)["runs"][0]["start"], 5);
+    // Historical decisions must still replay deterministically.
+    let mut historical = s.clone();
+    historical.apply(&json!({"action":"schedule","run":4,"start":9,"target":10}), 7, 7).expect("replay");
+    assert_eq!(historical.view(7, 0)["runs"][0]["start"], 9);
     vote(&mut s, 8, json!({"action":"done","run":4,"key":"c"})).expect("active");
-    assert!(vote(
-        &mut s,
-        9,
-        json!({"action":"close","run":4,"result":"success","comment":" "})
-    )
-    .is_err());
+    for result in ["success", "failed"] {
+        let missing = json!({"action":"close","run":4,"result":result,"comment":" "});
+        assert_eq!(s.prepare(missing, 9).expect_err("missing comment"), "closing comment required");
+    }
+    let missing = json!({"action":"close","run":4,"comment":"report"});
+    assert_eq!(s.prepare(missing, 9).expect_err("missing result"), "result must be success or failed");
     vote(
         &mut s,
         11,

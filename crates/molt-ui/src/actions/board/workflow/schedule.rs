@@ -30,8 +30,6 @@ impl State {
             .into(),
             hint: if !start {
                 self.l("No target time", "Keine Zielzeit")
-            } else if self.mode == "run" {
-                self.l("No scheduled start", "Keine Startzeit")
             } else {
                 self.l("Immediately after approval", "Sofort nach Freigabe")
             }
@@ -151,7 +149,7 @@ mod tests {
             .expect("valid UTC instant")
             .timestamp();
         let mut state = State {
-            mode: "run".into(),
+            mode: "start".into(),
             object: json!({"id":8}),
             inputs: json!({"start":start}),
             ..Default::default()
@@ -162,12 +160,12 @@ mod tests {
         let feb = state.schedule_field("start");
         assert_eq!(feb.clock.month, "February 2028");
         assert_eq!((feb.clock.days, feb.clock.offset), (29, 1));
-        assert_eq!(state.propose("schedule").expect("schedule")["start"], start);
+        assert_eq!(state.propose("start").expect("schedule")["start"], start);
         state.edit_time("start:day:29");
         assert_eq!(state.schedule_field("start").value, "29 Feb 2028");
         state.edit_time("start:hour:0");
         state.edit_time("start:minute:8");
-        let changed = state.propose("schedule").expect("schedule");
+        let changed = state.propose("start").expect("schedule");
         assert_eq!(
             changed["start"],
             Utc.with_ymd_and_hms(2028, 2, 29, 0, 8, 0)
@@ -175,6 +173,6 @@ mod tests {
                 .expect("valid UTC instant")
                 .timestamp()
         );
-        assert_eq!(changed["run"], 8);
+        assert_eq!(changed["source"], 8);
     }
 }

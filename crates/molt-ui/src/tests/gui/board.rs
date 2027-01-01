@@ -2010,7 +2010,7 @@ fn workflow_catalogue_and_live_dashboard() {
     for mode in ["back", "archive", "next", "open:0"] {
         flow.invoke_act(mode.into());
     }
-    assert!(flow.get_fields().iter().all(|f| f.kind == "text"));
+    assert!(flow.get_fields().iter().all(|f| f.kind == "text" || f.kind == "markdown"));
     assert!(flow.get_fields().iter().any(|f| f.value == "Reviewed"));
     flow.invoke_act("back".into());
     assert_eq!(flow.get_pages(), "2 / 2");
@@ -2066,7 +2066,7 @@ fn workflow_mark_from_inspector_survives_engine_refresh() {
     flow.invoke_act("flag:1".into());
     node.until("working mark", |n| {
         n.mirror(&rt);
-        flow.get_fields().iter().any(|f| f.key == "flag:1" && f.active)
+        flow.get_fields().iter().any(|f| f.kind == "marks" && f.chosen == 1)
     });
 }
 
@@ -2558,7 +2558,7 @@ fn workflow_burndown_counts_voted_tasks_across_live_runs() {
     assert!(of(&ui, "Burndown", "Burndown").is_empty(), "Live starts with the list");
     assert_eq!(flow.get_rows().row_data(0).expect("live row").title, "Release checklist");
     assert!(shown_text(&ui, "75%") > 0);
-    let show_chart = || click(&ui, &of(&ui, "Text", "Burndown")[0]);
+    let show_chart = || click(&ui, &of(&ui, "ViewRow", "Burndown")[0]);
     show_chart();
     assert_eq!(flow.get_tab(), "burndown");
     assert_eq!(flow.get_rows().row_count(), 0);
@@ -2640,11 +2640,7 @@ fn workflow_task_discussion_returns_to_the_same_task_and_one_seat_can_toggle_all
     let flow = ui.global::<crate::Flow>();
     flow.invoke_act("open:0".into());
     flow.invoke_act("node:b".into());
-    let channel = rt.block_on(crate::actions::board::task_chat(
-        &node.w,
-        format!("{:016x}{:016x}", 2, 1),
-    ));
-    crate::actions::board::land_task_chat(ui, channel);
+    crate::actions::board::wire_task_chat(ui, &ctx);
     // The headless backend has no event loop to deliver push_session.
     let sync_session = |n: &Node| {
         let Reply::Session(session) = rt.block_on(n.w.execute(Command::ReadSession)).expect("session") else {
@@ -2653,6 +2649,13 @@ fn workflow_task_discussion_returns_to_the_same_task_and_one_seat_can_toggle_all
         crate::mirror::apply_session(ui, &session, false, &n.chat_ui);
         n.mirror(&rt);
     };
+    ui.invoke_select_view("quests".into(), "board".into());
+    node.until("open board", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "quests" && ui.get_selected_view() == "board"
+    });
+    rail_settled();
+    click(ui, &buttons(ui, "Task discussion")[0]);
     node.until("task chat", |n| {
         sync_session(n);
         ui.get_selected_surface() == "chat"
@@ -2662,7 +2665,7 @@ fn workflow_task_discussion_returns_to_the_same_task_and_one_seat_can_toggle_all
     assert_eq!(back().len(), 1);
     let key = ui.get_selected_channel();
     ui.invoke_select_channel("group".into());
-    assert!(back().is_empty());
+    assert_eq!(back().len(), 1);
     ui.invoke_select_channel(key);
     node.mirror(&rt);
     rail_settled();
@@ -2675,18 +2678,30 @@ fn workflow_task_discussion_returns_to_the_same_task_and_one_seat_can_toggle_all
     });
     assert_eq!(flow.get_selected(), "b");
     assert_eq!(flow.get_title(), "Study");
+    rail_settled();
+    click(ui, &buttons(ui, "Task discussion")[0]);
+    node.until("second jump", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "chat"
+    });
+    press(ui, slint::platform::Key::Escape);
+    node.until("escape back to board", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "quests" && ui.get_selected_view() == "board"
+    });
+    assert_eq!(flow.get_selected(), "b");
     let notice = ui.get_toast_text();
     for (flag, want) in [(1, 1), (2, 3), (4, 7), (1, 6), (4, 2), (2, 0)] {
-        flow.invoke_act(format!("flag:{flag}").into());
+        let label = match flag {
+            1 => "Working on it",
+            2 => "Request help",
+            _ => "Problem",
+        };
+        click(ui, &of(ui, "MarkToggle", label)[0]);
         node.until("independent personal flags", |n| {
             n.mirror(&rt);
             assert_eq!(ui.get_toast_text(), notice);
-            flow.get_fields()
-                .iter()
-                .filter(|f| f.active)
-                .filter_map(|f| f.key.strip_prefix("flag:")?.parse::<u8>().ok())
-                .sum::<u8>()
-                == want
+            flow.get_fields().iter().any(|f| f.kind == "marks" && f.chosen == want)
         });
     }
 }
@@ -2713,4 +2728,203 @@ fn workflow_sidebar_tracks_tabs_and_counts() {
         click(&ui, &rows[0]);
         assert_eq!(flow.get_tab(), tab);
     }
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_graph_marks_follow_each_seat_without_moving_the_cards() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let update = |marks| {
+        crate::actions::board::workflow::adopt(
+            &ui,
+            "sample",
+            0,
+            json!({
+                "templates":[], "runs":[{"id":1,"rank":1,"state":"active","title":"Review","end":["a","b"],
+                    "tasks":[{"key":"a","after":["start"],"title":"Read","status":"in_progress","human":true,"marks":marks},
+                             {"key":"b","after":["start"],"title":"Compare","status":"in_progress"}]}]
+            }),
+        );
+    };
+    update(json!([]));
+    flow.invoke_act("open:0".into());
+    assert!(flow
+        .get_fields()
+        .iter()
+        .all(|f| f.kind != "schedule" && f.key != "schedule"));
+    flow.invoke_act("node:a".into());
+    let height = flow.get_canvas_h();
+    let badge = |name| of(&ui, "TaskMarkBadge", name).len();
+    let mine = json!({"member":"a","working":true,"help_requested":true,"problem":true,"mine":true,"bits":7});
+    let other = json!({"member":"b","working":true});
+    update(json!([mine, other]));
+    assert_eq!(badge("Working on it · 2"), 1);
+    assert_eq!(badge("Help requested · 1"), 1);
+    assert_eq!(badge("Problem · 1"), 1);
+    assert_eq!(of(&ui, "HumanBadge", "Needs a human").len(), 1);
+    assert_eq!(flow.get_canvas_h(), height);
+    workflow_snapshot(&ui, "task-marks");
+    flow.invoke_act("node:b".into());
+    update(json!([other]));
+    assert_eq!(badge("Working on it · 1"), 1);
+    assert_eq!(badge("Help requested · 1"), 0);
+    assert_eq!(badge("Problem · 1"), 0);
+    workflow_snapshot(&ui, "task-mark");
+    update(json!([]));
+    assert_eq!(badge("Working on it · 1"), 0);
+    assert_eq!(flow.get_canvas_h(), height);
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_priority_arrows_propose_one_place_without_guessing_a_rank() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let run = |id, rank, title: &str| {
+        json!({"id":id, "rank":rank, "title":title,"state":"active",
+        "tasks":[{"key":"a","after":["start"],"title":"Read","status":"in_progress","rank":1},
+                 {"key":"b","after":["start"],"title":"Compare","status":"in_progress","rank":2}],
+        "end":["a","b"]})
+    };
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({
+            "runs":[run(12,1,"Review"),run(23,2,"Study")],"templates":[]
+        }),
+    );
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
+    let out = sent.clone();
+    flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
+    let arrow = |label| click(&ui, &of(&ui, "PriorityArrow", label)[0]);
+    arrow("Move up · Review");
+    assert!(sent.borrow().is_null());
+    arrow("Move up · Study");
+    assert_eq!(
+        *sent.borrow(),
+        json!({"op":"workflow","action":"rank","run":23,"rank":1})
+    );
+    assert!(!flow.get_detail());
+    flow.invoke_act("open:0".into());
+    click(&ui, &buttons(&ui, "Task list")[0]);
+    workflow_snapshot(&ui, "priority-tasks");
+    arrow("Move down · Read");
+    assert_eq!(
+        *sent.borrow(),
+        json!({"op":"workflow","action":"rank","run":12,"key":"a","rank":2})
+    );
+    arrow("Move down · Compare");
+    assert_eq!(sent.borrow()["key"], "a");
+    arrow("Move up · Compare");
+    assert_eq!(
+        *sent.borrow(),
+        json!({"op":"workflow","action":"rank","run":12,"key":"b","rank":1})
+    );
+    flow.invoke_act("node:a".into());
+    assert!(flow.get_fields().iter().all(|f| f.key != "rank"));
+    click(&ui, &buttons(&ui, "Graph")[0]);
+    assert_eq!(flow.get_selected(), "a");
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_closing_comment_preserves_ten_kib_through_vote_and_archive() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let mut pool = molt_core::workflow::Pool::default();
+    let publish = pool
+        .prepare(
+            json!({"action":"publish","design":{"title":"Study","goal":"Compare",
+        "tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}}),
+            1,
+        )
+        .expect("design");
+    pool.apply(&publish, 1, 1).expect("published");
+    let start = pool.prepare(json!({"action":"start","source":1}), 2).expect("start");
+    pool.apply(&start, 2, 2).expect("started");
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, pool.view(2, 0));
+    flow.invoke_act("open:0".into());
+    flow.invoke_act("node:end".into());
+    for action in ["failed", "success"] {
+        flow.invoke_act(action.into());
+        assert_eq!(flow.get_message(), "Please enter a closing comment.");
+        assert!(flow.get_flash() > 0);
+    }
+    workflow_snapshot(&ui, "closing-required");
+    let label = "Closing comment *";
+    let area = || of(&ui, "AppArea", label).remove(0);
+    assert!(area().size().height > 90.);
+    click(&ui, &buttons(&ui, "Expand")[0]);
+    assert!(area().size().height > 420.);
+    click(&ui, &area());
+    let body = "## Findings\n\n- **Überprüfung** completed.\n".repeat(256);
+    assert!(body.len() >= 10240);
+    type_char(&ui, &body);
+    assert!(flow.get_message().is_empty());
+    press(&ui, slint::platform::Key::Escape);
+    assert_eq!(flow.get_selected(), "end");
+    workflow_snapshot(&ui, "closing-comment");
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
+    let out = sent.clone();
+    flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
+    flow.invoke_act("failed".into());
+    assert_eq!(sent.borrow()["comment"].as_str().map(str::len), Some(body.len()));
+    let vote = pool.prepare(sent.borrow().clone(), 3).expect("close proposal");
+    pool.apply(&vote, 3, 3).expect("closed");
+    let view = pool.view(3, 0);
+    assert_eq!(view["runs"][0]["closure"]["comment"], body);
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, view);
+    for cmd in ["back", "archive", "open:0"] {
+        flow.invoke_act(cmd.into());
+    }
+    click(&ui, &buttons(&ui, "Expand")[0]);
+    assert!(of(&ui, "AppArea", "Closing comment")[0].size().height > 420.);
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn discussion_jump_returns_to_the_originating_view_after_switching_channels() {
+    let (ui, _shown) = board_window(&view());
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![
+        SurfaceTab {
+            key: "quests".into(),
+            gated: true,
+            ..Default::default()
+        },
+        SurfaceTab {
+            key: "chat".into(),
+            ..Default::default()
+        },
+    ])));
+    ui.set_selected_view("proposals".into());
+    let weak = ui.as_weak();
+    ui.on_select_view(move |surface, view| {
+        let ui = weak.upgrade().expect("window");
+        ui.set_selected_surface(surface);
+        ui.set_selected_view(view);
+    });
+    rail_settled();
+    ui.invoke_enter_chat("".into());
+    ui.set_selected_channel("patch:7".into());
+    ui.set_selected_channel_votable(true);
+    rail_settled();
+    let back = || buttons(&ui, "‹ Back to list");
+    assert_eq!(back().len(), 1);
+    ui.set_selected_channel("group".into());
+    ui.set_selected_channel_votable(false);
+    click(&ui, &back()[0]);
+    assert_eq!(ui.get_selected_surface(), "quests");
+    assert_eq!(ui.get_selected_view(), "proposals");
+    rail_settled();
+    ui.invoke_select_view("chat".into(), "today".into());
+    rail_settled();
+    assert!(back().is_empty());
 }

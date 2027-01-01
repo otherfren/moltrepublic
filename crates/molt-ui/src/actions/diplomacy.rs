@@ -688,7 +688,7 @@ pub(crate) fn open_card(ui: &AppWindow, id: &str) {
 fn discuss(ui: &AppWindow, id: i32) {
     let channel = format!("patch:{id}");
     ui.global::<Diplomacy>().set_channel(channel.as_str().into());
-    ui.invoke_select_view("chat".into(), "today".into());
+    ui.invoke_enter_chat("diplomacy".into());
     ui.invoke_select_channel(channel.into());
 }
 

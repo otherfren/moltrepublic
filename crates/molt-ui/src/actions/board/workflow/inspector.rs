@@ -26,6 +26,16 @@ fn note(label: &str, value: &str) -> FlowField {
         ..field("", label, value, "")
     }
 }
+fn markdown(key: &str, label: &str, value: &str) -> FlowField {
+    let mut preview: String = value.chars().take(240).collect();
+    if preview.len() < value.len() {
+        preview.push('…');
+    }
+    FlowField {
+        kind: "markdown".into(),
+        ..field(key, label, value, &preview)
+    }
+}
 fn action(key: &str, label: &str, active: bool) -> FlowField {
     FlowField {
         kind: "action".into(),
@@ -64,6 +74,8 @@ impl State {
         } else {
             62.
         };
+        // Keep the edge geometry stable as marks arrive and disappear.
+        let height = height + if g.get_live_run() { 27. } else { 0. };
         g.set_node_h(height);
         let geo = layout::geometry(
             &grid,
@@ -109,6 +121,12 @@ impl State {
                     {
                         item.title = text(&t["title"]).into();
                         item.human = t["human"] == true;
+                        item.rank = (i + 1) as i32;
+                        for mark in arr(&t["marks"]) {
+                            item.working += i32::from(mark["working"] == true);
+                            item.help += i32::from(mark["help_requested"] == true);
+                            item.problem += i32::from(mark["problem"] == true);
+                        }
                         item.meta = format!(
                             "#{}  {}",
                             i + 1,
@@ -124,6 +142,9 @@ impl State {
             }
             nodes.push(item);
         }
+        let mut tasks: Vec<_> = nodes.iter().filter(|n| n.rank > 0).cloned().collect();
+        tasks.sort_by_key(|n| n.rank);
+        g.set_task_rows(rows(tasks));
         g.set_nodes(rows(nodes));
         g.set_lines(rows(
             geo.edges
@@ -379,64 +400,54 @@ impl State {
                 f.push(note(title, text(&t["title"])));
                 for (k, name) in [("description", description), ("criteria", criteria)] {
                     if !text(&t[k]).is_empty() {
-                        let body = text(&t[k]);
-                        let mut preview: String = body.chars().take(240).collect();
-                        if preview.len() < body.len() {
-                            preview.push('…');
-                        }
-                        f.push(FlowField {
-                            kind: "markdown".into(),
-                            ..field(k, name, body, &preview)
-                        });
+                        f.push(markdown(k, name, text(&t[k])));
                     }
                 }
                 if t["human"] == true {
                     f.push(note("Task", l("Needs a human", "Mensch benötigt")))
                 }
                 if self.mode == "run" {
-                    for m in arr(&t["marks"]) {
-                        let labels = ["working", "problem", "help_requested"]
-                            .into_iter()
-                            .filter(|k| m[k] == true)
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                        f.push(note(text(&m["member"]), &labels));
-                    }
                     if live && t["status"] != "done" {
                         let mine = arr(&t["marks"]).iter().find(|m| m["mine"] == true);
-                        for (bit, k, name) in [
-                            (1, "working", l("Working on it", "Ich arbeite daran")),
-                            (2, "help_requested", l("Request help", "Hilfe anfordern")),
-                            (4, "problem", l("Problem", "Problem")),
-                        ] {
-                            if bit != 1 || t["status"] == "in_progress" {
-                                f.push(action(
-                                    &format!("flag:{bit}"),
-                                    name,
-                                    mine.is_some_and(|m| m[k] == true),
-                                ));
-                            }
-                        }
+                        f.push(FlowField {
+                            kind: "marks".into(),
+                            chosen: mine.and_then(|m| m["bits"].as_i64()).unwrap_or_default()
+                                as i32,
+                            active: t["status"] == "in_progress",
+                            ..Default::default()
+                        });
                         f.push(action("chat", l("Task discussion", "Task-Chat"), false));
-                        if t["status"] == "in_progress" {
-                            f.push(field(
-                                "comment",
-                                l("Comment (optional)", "Kommentar (optional)"),
-                                text(&self.inputs["comment"]),
-                                "",
-                            ));
-                            f.push(field(
-                                "evidence",
-                                l("Evidence (optional)", "Nachweis (optional)"),
-                                text(&self.inputs["evidence"]),
-                                "",
-                            ));
-                            f.push(action(
-                                "done",
-                                l("Propose completion", "Erledigung vorschlagen"),
-                                true,
-                            ));
-                        }
+                    }
+                    for m in arr(&t["marks"]).iter().filter(|m| m["mine"] != true) {
+                        let labels = [
+                            ("working", l("Working on it", "In Arbeit")),
+                            ("help_requested", l("Help requested", "Hilfe angefordert")),
+                            ("problem", "Problem"),
+                        ]
+                        .into_iter()
+                        .filter_map(|(k, label)| (m[k] == true).then_some(label))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        f.push(note(text(&m["member"]), &labels));
+                    }
+                    if live && t["status"] == "in_progress" {
+                        f.push(field(
+                            "comment",
+                            l("Comment (optional)", "Kommentar (optional)"),
+                            text(&self.inputs["comment"]),
+                            "",
+                        ));
+                        f.push(field(
+                            "evidence",
+                            l("Evidence (optional)", "Nachweis (optional)"),
+                            text(&self.inputs["evidence"]),
+                            "",
+                        ));
+                        f.push(action(
+                            "done",
+                            l("Propose completion", "Erledigung vorschlagen"),
+                            true,
+                        ));
                     }
                     for k in ["comment", "evidence"] {
                         if !text(&t["completion"][k]).is_empty() {
@@ -474,12 +485,15 @@ impl State {
                     f.push(note(l("Statistics", "Statistik"), &stats));
                 } else if live {
                     if self.node == "end" {
-                        f.push(field(
-                            "comment",
-                            l("Closing comment *", "Abschlusskommentar *"),
-                            text(&self.inputs["comment"]),
-                            "",
-                        ));
+                        f.push(FlowField {
+                            kind: "markdown".into(),
+                            ..field(
+                                "comment",
+                                l("Closing comment *", "Abschlusskommentar *"),
+                                text(&self.inputs["comment"]),
+                                l("Explain the outcome…", "Ergebnis erläutern …"),
+                            )
+                        });
                         f.push(action(
                             "success",
                             l("Propose success", "Erfolg vorschlagen"),
@@ -491,12 +505,14 @@ impl State {
                             false,
                         ));
                     } else {
-                        schedule(&mut f);
-                        f.push(action(
-                            "schedule",
-                            l("Propose schedule", "Zeiten vorschlagen"),
-                            false,
-                        ));
+                        for (key, label) in [
+                            ("start", "Start · UTC"),
+                            ("target", l("Target · UTC", "Zielzeit · UTC")),
+                        ] {
+                            if d[key].is_number() {
+                                f.push(note(label, &date(&d[key])));
+                            }
+                        }
                         f.push(action(
                             "node:end",
                             l("Close workflow…", "Workflow abschließen …"),
@@ -510,29 +526,25 @@ impl State {
                             text(&d["state"]).to_uppercase(),
                             d["closure"]["proposal"]
                         ),
+                        &date(&d["closure"]["at"]),
+                    ));
+                    f.push(markdown(
+                        "comment",
+                        l("Closing comment", "Abschlusskommentar"),
                         text(&d["closure"]["comment"]),
                     ));
                 }
             }
-            if live {
-                let r = task.unwrap_or(d)["rank"].to_string();
-                f.push(field(
-                    "rank",
-                    l("Priority", "Priorität"),
-                    text(&self.inputs["rank"]),
-                    &r,
-                ));
-                f.push(action(
-                    "rank",
-                    l("Propose priority", "Priorität vorschlagen"),
-                    false,
-                ));
-            }
         }
-        g.set_task_title(task.map_or("", |t| text(&t["title"])).into());
+        g.set_task_title(
+            task.map_or_else(|| self.heading(), |t| text(&t["title"]))
+                .into(),
+        );
         let document = g.get_document();
         if !document.is_empty() {
-            if f.iter().any(|field| field.kind == "markdown" && field.key == document) {
+            if f.iter()
+                .any(|field| field.kind == "markdown" && field.key == document)
+            {
                 f.retain(|field| field.kind == "markdown");
             } else {
                 g.set_document("".into());

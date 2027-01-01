@@ -117,11 +117,13 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
         g.set_de(s.de);
         let runs = arr(&s.view["runs"]);
         let live = runs.iter().filter(|r| r["closure"].is_null()).count();
+        g.set_live_count(live as i32);
         let pool = arr(&s.view["templates"]);
         g.set_tabs(strings(&[
             format!("Live  {live}"),
             format!("{}  {}", s.l("Templates", "Vorlagen"), pool.len()),
             format!("{}  {}", s.l("Archive", "Archiv"), runs.len() - live),
+            "Burndown".into(),
         ]));
         if s.mode == "run" || s.mode == "template" {
             let group = if s.mode == "run" { "runs" } else { "templates" };
@@ -170,6 +172,7 @@ fn clear_required(g: &Flow<'_>) {
     g.set_missing_title(false);
     g.set_missing_goal(false);
     g.set_missing_tasks(false);
+    g.set_missing_comment(false);
     g.set_flash(0);
 }
 
@@ -222,6 +225,7 @@ impl State {
         g.set_tab(TABS[self.tab].into());
         g.set_detail(!self.mode.is_empty());
         g.set_editing(self.mode == "draft");
+        g.set_live_run(self.mode == "run" && self.object["closure"].is_null());
         // Navigation keeps the selected workflow and task. Only its own
         // discussion can offer a return to that inspector.
         let discussion = arr(&self.object["tasks"])
@@ -499,7 +503,8 @@ impl State {
                 .into();
             row.detail = format!("{done} / {n} Tasks").into();
             if self.tab == 0 {
-                row.rank = v["rank"].as_u64().unwrap_or_default().to_string().into();
+                row.key = v["id"].to_string().into();
+                row.rank = v["rank"].as_u64().unwrap_or_default() as i32;
             } else {
                 row.meta = date(when).into();
                 let elapsed = when
@@ -562,6 +567,13 @@ impl State {
                 .collect::<Vec<_>>())
         };
         if self.mode != "draft" {
+            if key == "comment" && !v.trim().is_empty() {
+                let g = ui.global::<Flow>();
+                if g.get_missing_comment() {
+                    clear_required(&g);
+                    g.set_message("".into());
+                }
+            }
             if let Some(k) = key.strip_prefix("value:") {
                 self.inputs["values"][k] = json!(v)
             } else {
@@ -708,8 +720,6 @@ impl State {
                 }
             }
             p["values"] = self.inputs["values"].clone();
-        }
-        if matches!(action, "start" | "schedule") {
             for k in ["start", "target"] {
                 if let Some(t) = self.inputs[k].as_u64() {
                     p[k] = json!(t);
@@ -738,20 +748,66 @@ impl State {
             p["comment"] = self.inputs["comment"].clone();
             p["evidence"] = self.inputs["evidence"].clone();
         }
-        if action == "rank" {
-            if !matches!(self.node.as_str(), "start" | "end") {
-                p["key"] = json!(self.node);
-            }
-            p["rank"] = json!(text(&self.inputs["rank"])
-                .parse::<usize>()
-                .map_err(|_| self.l("Enter a rank", "Rang eingeben"))?);
-        }
         Ok(p)
     }
+
+    // Work with the full priority order, even when search or pagination hides a neighbour.
+    fn move_proposal(&self, key: &str, up: bool) -> Option<Value> {
+        let mut p = json!({"op":"workflow", "action":"rank"});
+        let (position, count) = if self.mode == "run" && self.object["closure"].is_null() {
+            let tasks = arr(&self.object["tasks"]);
+            p["run"] = self.object["id"].clone();
+            p["key"] = json!(key);
+            (tasks.iter().position(|t| t["key"] == key)?, tasks.len())
+        } else if self.mode.is_empty() && self.tab == 0 {
+            let id = key.parse::<u64>().ok()?;
+            p["run"] = json!(id);
+            let mut live = arr(&self.view["runs"])
+                .iter()
+                .filter(|r| r["closure"].is_null());
+            let position = live.position(|r| r["id"] == id)?;
+            (position, position + 1 + live.count())
+        } else {
+            return None;
+        };
+        let next = if up {
+            position.checked_sub(1)?
+        } else {
+            position + 1
+        };
+        if next >= count {
+            return None;
+        }
+        p["rank"] = json!(next + 1);
+        Some(p)
+    }
+
     fn act(&mut self, ui: &AppWindow, cmd: &str) {
         let g = ui.global::<Flow>();
-        g.set_message("".into());
         let (op, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
+        if op != "document" {
+            g.set_message("".into());
+        }
+        if matches!(op, "success" | "failed") && text(&self.inputs["comment"]).trim().is_empty() {
+            g.set_missing_comment(true);
+            g.set_message(
+                self.l(
+                    "Please enter a closing comment.",
+                    "Bitte gib einen Abschlusskommentar ein.",
+                )
+                .into(),
+            );
+            g.set_flash(3);
+            return;
+        }
+        if matches!(op, "up" | "down") {
+            if !g.get_busy() {
+                if let Some(p) = self.move_proposal(arg, op == "up") {
+                    g.invoke_propose(p.to_string().into());
+                }
+            }
+            return;
+        }
         if op == "document" {
             g.set_document(arg.into());
             self.inspector(&g);
@@ -763,7 +819,7 @@ impl State {
             self.burndown(&g);
             return;
         }
-        if op == "time" && matches!(self.mode.as_str(), "start" | "run") {
+        if op == "time" && self.mode == "start" {
             self.edit_time(arg);
             self.inspector(&g);
             return;
@@ -838,6 +894,7 @@ impl State {
                     }
                     g.set_confirm_discard(true);
                 }
+                g.set_listing(false);
                 self.object = o.clone();
                 self.mode = if self.tab != 1 {
                     "run"
@@ -848,7 +905,7 @@ impl State {
                 }
                 .into();
                 self.node = "start".into();
-                self.inputs = json!({"start":o["start"],"target":o["target"]});
+                self.inputs = json!({});
                 if op == "launch" && self.mode == "template" {
                     self.mode = "start".into();
                     self.inputs = json!({"values":{}});
@@ -888,7 +945,6 @@ impl State {
                 }
                 self.node = arg.into();
                 self.inputs["comment"] = Value::Null;
-                self.inputs["rank"] = Value::Null;
                 self.inputs["evidence"] = Value::Null;
             }
             "flag" | "chat" => {
@@ -914,7 +970,7 @@ impl State {
                 }
                 return;
             }
-            "success" | "failed" | "schedule" | "rank" | "done" | "remove" => submit = Some(op),
+            "success" | "failed" | "done" | "remove" => submit = Some(op),
             _ if self.mode == "draft" => {
                 self.change(op, arg, idx);
                 self.save(ui);
@@ -1042,7 +1098,7 @@ pub(super) fn wire_proposal(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let cx = ctx.clone();
     let weak_window = ui.as_weak();
     ui.global::<Flow>().on_propose(move |payload| {
-        let Ok(p) = serde_json::from_str(&payload) else {
+        let Ok(p) = serde_json::from_str::<Value>(&payload) else {
             return;
         };
         let (w, weak, me, cx2) = (
@@ -1056,6 +1112,7 @@ pub(super) fn wire_proposal(ui: &AppWindow, ctx: &crate::app::Ctx) {
             window.global::<Flow>().set_busy(true);
         }
         cx.rt.spawn(async move {
+            let priority = p["action"] == "rank";
             let result = super::propose(&w, p).await;
             super::post(me, move || {
                 if let Some(ui) = weak
@@ -1066,7 +1123,9 @@ pub(super) fn wire_proposal(ui: &AppWindow, ctx: &crate::app::Ctx) {
                     g.set_busy(false);
                     match result {
                         Ok(_) => {
-                            g.invoke_act("back".into());
+                            if !priority {
+                                g.invoke_act("back".into());
+                            }
                             ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed());
                         }
                         Err(e) => g.set_message(crate::i18n::error_toast(&ui, &e)),

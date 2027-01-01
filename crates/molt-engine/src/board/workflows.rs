@@ -7,9 +7,9 @@ impl State {
     pub(super) fn workflow_check(&self, v: &Value) -> Result<(), String> {
         self.board_state()
             .workflows
-            .clone()
-            .unwrap_or_default()
-            .apply(v, 0, self.presence_now())
+            .as_ref()
+            .unwrap_or(&Pool::default())
+            .check_proposal(v, self.presence_now())
     }
     pub(super) fn prepare_workflow(&self, v: &mut Value) -> Result<Vec<String>, MoltError> {
         let mut p = self

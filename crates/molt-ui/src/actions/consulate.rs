@@ -798,7 +798,7 @@ pub(crate) fn select(ui: &AppWindow, id: &str) {
 pub(crate) fn go_chat(ui: &AppWindow, channel: &str, label: Option<String>) {
     super::customers::with(|st| st.talking = false);
     ui.global::<Consulate>().set_channel(channel.into());
-    ui.invoke_select_view("chat".into(), "today".into());
+    ui.invoke_enter_chat("consulate".into());
     ui.invoke_select_channel(channel.into());
     if let Some(label) = label {
         ui.set_selected_channel_label(label.into());

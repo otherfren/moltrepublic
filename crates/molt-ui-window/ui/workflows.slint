@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { Theme } from "theme.slint";
-import { AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint, FixedWarning } from "components.slint";
+import { Theme, HintTip } from "theme.slint";
+import { Press, AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint, FixedWarning } from "components.slint";
 import { GraphEdge } from "graph.slint";
 
 export struct FlowRow {
-    title: string, rank: string, meta: string, detail: string, badge: string, draft: bool, tone: int, progress: float,
+    title: string, key: string, rank: int, meta: string, detail: string, badge: string, draft: bool, tone: int, progress: float,
 }
 export struct FlowNode {
+    rank: int, working: int, help: int, problem: int,
     key: string, title: string, meta: string, left: float, top: float, tone: int, human: bool,
 }
 export struct FlowLine { sx: float, sy: float, exit-y: float, channel-x: float, mid-y: float, tx: float, ty: float }
@@ -23,6 +24,19 @@ export struct FlowField {
     kind: string, active: bool,
 }
 export global Flow {
+    in-out property <bool> live-run;
+    in-out property <int> live-count;
+    in-out property <bool> listing;
+    in-out property <bool> missing-comment;
+    in-out property <[FlowNode]> task-rows;
+    out property <bool> writing: editing || (live-run && selected == "end");
+    out property <[string]> tab-keys: ["live","templates","archive","burndown"];
+    public pure function mark-icon(bit: int) -> image {
+        bit == 1 ? @image-url("assets/task-play.svg") : bit == 2 ? @image-url("assets/task-help.svg") : @image-url("assets/task-problem.svg")
+    }
+    public pure function mark-color(bit: int) -> color {
+        bit == 1 ? Theme.good : bit == 2 ? Theme.warn : Theme.bad
+    }
     in-out property <BurndownData> burn;
     in-out property <bool> offered;
     in-out property <bool> confirm-discard;
@@ -79,6 +93,183 @@ component Caption inherits Text {
     overflow: elide;
     vertical-alignment: center;
 }
+component PriorityArrow inherits Rectangle {
+    in property <bool> up;
+    in property <bool> available;
+    in property <string> title;
+    in property <string> key;
+    accessible-role: button;
+    accessible-enabled: available && !Flow.busy;
+    accessible-label: (up ? (Flow.de ? "Nach oben" : "Move up") : (Flow.de ? "Nach unten" : "Move down")) + " · " + title;
+    accessible-action-default => { root.move-item(); }
+    function move-item() {
+        if root.available && !Flow.busy { Flow.act((root.up ? "up:" : "down:") + root.key); }
+    }
+    property <bool> hovering: touch.has-hover && root.available;
+    property <int> tip;
+    changed hovering => {
+        if self.hovering {
+            self.tip = HintTip.show(root.up
+                ? (Flow.de ? "Höhere Priorität vorschlagen" : "Propose higher priority")
+                : (Flow.de ? "Niedrigere Priorität vorschlagen" : "Propose lower priority"),
+                root.absolute-position.x + root.width + 6px, root.absolute-position.y);
+        } else {
+            HintTip.hide(self.tip);
+        }
+    }
+    height: 28px * Theme.ui-scale;
+    border-radius: Theme.radius;
+    background: touch.has-hover && root.available ? Theme.accent-soft : transparent;
+    Text {
+        text: root.up ? "↑" : "↓"; font-size: 20px * Theme.ui-scale; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center;
+        color: !root.available || Flow.busy ? Theme.line : touch.has-hover ? Theme.accent : Theme.text;
+    }
+    touch := Press {
+        target: root.key;
+        enabled: root.available && !Flow.busy;
+        mouse-cursor: pointer;
+        hit => { root.move-item(); }
+    }
+}
+
+component PriorityArrows inherits VerticalLayout {
+    in property <string> key;
+    in property <string> title;
+    in property <int> position;
+    in property <int> count;
+    width: 34px * Theme.ui-scale; alignment: center;
+    PriorityArrow { key: root.key; title: root.title; up: true; available: root.position > 1; }
+    PriorityArrow { key: root.key; title: root.title; available: root.position < root.count; }
+}
+
+component TaskMarkBadge inherits Rectangle {
+    in property <int> bit;
+    in property <int> count;
+    in property <bool> compact;
+    property <string> label: bit == 1 ? (Flow.de ? "In Arbeit" : "Working on it")
+        : bit == 2 ? (Flow.de ? "Hilfe benötigt" : "Help requested") : "Problem";
+    accessible-role: text;
+    accessible-label: label + " · " + count;
+    height: 22px * Theme.ui-scale;
+    horizontal-stretch: 1;
+    border-radius: self.height / 2;
+    background: Flow.mark-color(bit).transparentize(0.82);
+    HorizontalLayout {
+        spacing: 4px * Theme.ui-scale; alignment: center;
+        Image {
+            source: Flow.mark-icon(root.bit); colorize: Flow.mark-color(root.bit);
+            width: 15px * Theme.ui-scale; height: self.width; y: (parent.height - self.height)/2;
+        }
+        Caption {
+            text: root.compact ? "" + root.count : root.accessible-label;
+            color: Theme.text; font-weight: 650;
+        }
+    }
+}
+
+component TaskMarks inherits HorizontalLayout {
+    in property <FlowNode> node;
+    property <bool> compact: (node.working > 0 && node.help + node.problem > 0) || (node.help > 0 && node.problem > 0);
+    spacing: 4px * Theme.ui-scale;
+    if root.node.working > 0: TaskMarkBadge { bit: 1; count: root.node.working; compact: root.compact; }
+    if root.node.help > 0: TaskMarkBadge { bit: 2; count: root.node.help; compact: root.compact; }
+    if root.node.problem > 0: TaskMarkBadge { bit: 4; count: root.node.problem; compact: root.compact; }
+}
+
+component PriorityTasks inherits VerticalLayout {
+    spacing: 10px;
+    Caption { text: Flow.de ? "Pfeile schlagen eine Änderung der Priorität vor." : "Use the arrows to propose a priority change."; }
+    Rectangle {
+      vertical-stretch: 1;
+      list := Flickable {
+        viewport-width: self.width;
+        property <length> pitch: 86px * Theme.ui-scale;
+        viewport-height: max(self.height, Flow.task-rows.length * self.pitch);
+        for n[i] in Flow.task-rows: Rectangle {
+            y: i * list.pitch; width: list.width; height: list.pitch - 8px;
+            border-radius: Theme.radius; border-width: Theme.border-w;
+            border-color: Flow.selected == n.key ? Theme.accent : Theme.line;
+            background: Flow.selected == n.key ? Theme.accent-soft : select.has-hover ? Theme.panel-2 : Theme.panel;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 12px; spacing: 10px;
+                PriorityArrows { key: n.key; title: n.title; position: n.rank; count: Flow.task-rows.length; }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 5px;
+                    Text { text: n.title; font-size: Theme.fs-body; font-weight: 650; color: Theme.text; overflow: elide; }
+                    Caption { text: n.meta; color: Flow.ink(n.tone); }
+                }
+                if n.working + n.help + n.problem > 0: VerticalLayout {
+                    alignment: center; width: 154px * Theme.ui-scale;
+                    TaskMarks { node: n; }
+                }
+            }
+            select := TouchArea {
+                x: 46px * Theme.ui-scale; width: parent.width - self.x;
+                mouse-cursor: pointer; clicked => { Flow.act("node:" + n.key); }
+            }
+        }
+      }
+      ScrollHint { x: parent.width - self.width; view-h: list.height; content-h: list.viewport-height; scroll-y: list.viewport-y; }
+    }
+}
+
+component MarkToggle inherits Rectangle {
+    in property <string> label;
+    in property <int> bit;
+    in property <bool> checked;
+    property <color> ink: Flow.mark-color(bit);
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { Flow.act("flag:" + root.bit); }
+    height: 34px * Theme.ui-scale;
+    border-radius: Theme.radius;
+    background: checked ? ink.transparentize(0.85) : touch.has-hover ? Theme.panel-2 : transparent;
+    HorizontalLayout {
+        padding-left: 9px; padding-right: 9px; spacing: 10px;
+        Image { source: Flow.mark-icon(root.bit); colorize: root.ink; width: 17px * Theme.ui-scale; height: self.width; y: (parent.height - self.height)/2; }
+        Text {
+            text: root.label; font-weight: root.checked ? 650 : 500; font-size: Theme.fs-body;
+            color: Theme.text; horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+        }
+        Rectangle {
+            width: 32px * Theme.ui-scale; height: 18px * Theme.ui-scale; y: (parent.height - self.height)/2;
+            border-radius: self.height/2; background: root.checked ? root.ink : Theme.faint;
+            Rectangle {
+                height: parent.height - 4px; width: self.height; border-radius: self.height/2;
+                x: root.checked ? parent.width - self.width - 2px : 2px;
+                background: white;
+                animate x { duration: 110ms; }
+            }
+        }
+    }
+    touch := Press {
+        target: Flow.selected + "/" + root.bit;
+        mouse-cursor: pointer; hit => { Flow.act("flag:" + root.bit); }
+    }
+}
+
+component MarkGroup inherits Rectangle {
+    in property <FlowField> field;
+    border-width: Theme.border-w; border-color: Theme.line; border-radius: Theme.radius;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 8px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
+        Caption { text: Flow.de ? "Meine Markierungen" : "My marks"; font-weight: 650; }
+        if root.field.active: MarkToggle {
+            bit: 1; label: Flow.de ? "Ich arbeite daran" : "Working on it";
+            checked: mod(root.field.chosen, 2) == 1;
+        }
+        MarkToggle {
+            bit: 2; label: Flow.de ? "Hilfe anfordern" : "Request help";
+            checked: mod(root.field.chosen, 4) >= 2;
+        }
+        MarkToggle { bit: 4; label: "Problem"; checked: root.field.chosen >= 4; }
+    }
+}
+
 component Entry inherits Rectangle {
     in property <FlowRow> item;
     in property <int> idx;
@@ -99,16 +290,8 @@ component Entry inherits Rectangle {
         padding-left: 16px * Theme.ui-scale;
         padding-right: 14px * Theme.ui-scale;
         spacing: 15px * Theme.ui-scale;
-        Rectangle {
-            width: 42px * Theme.ui-scale; height: self.width;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius;
-            background: Theme.accent.transparentize(0.90);
-            Text {
-                text: "#" + root.item.rank; color: Theme.accent; font-weight: 700;
-                font-size: Theme.fs-body; horizontal-alignment: center; vertical-alignment: center;
-                overflow: elide;
-            }
+        PriorityArrows {
+            key: root.item.key; title: root.item.title; position: root.item.rank; count: Flow.live-count;
         }
         VerticalLayout {
             horizontal-stretch: 1; alignment: center; spacing: 6px * Theme.ui-scale;
@@ -178,6 +361,7 @@ component Entry inherits Rectangle {
         }
     }
     hit := TouchArea {
+        x: Flow.tab == "live" ? 54px * Theme.ui-scale : 0px; width: parent.width - self.x;
         mouse-cursor: pointer;
         clicked => { Flow.act("open:" + root.idx); }
     }
@@ -348,8 +532,8 @@ component Catalogue inherits VerticalLayout {
     spacing: 12px;
     HorizontalLayout {
         spacing: 8px;
-        for tab[i] in [Flow.tabs[0], Flow.tabs[1], Flow.tabs[2], "Burndown"]: Rectangle {
-            property <bool> chosen: Flow.tab == ["live","templates","archive","burndown"][i];
+        for tab[i] in Flow.tabs: Rectangle {
+            property <bool> chosen: Flow.tab == Flow.tab-keys[i];
             width: title.preferred-width + 24px;
             height: 36px * Theme.ui-scale;
             border-radius: Theme.radius;
@@ -359,13 +543,13 @@ component Catalogue inherits VerticalLayout {
                 color: parent.chosen ? Theme.accent : Theme.dim;
                 vertical-alignment: center; horizontal-alignment: center;
             }
-            if ["live","templates","archive","burndown"][i] == Flow.tab: Rectangle {
+            if Flow.tab-keys[i] == Flow.tab: Rectangle {
                 x: 8px; y: parent.height - 3px; width: parent.width - 16px;
                 height: 3px; border-radius: 2px; background: Theme.accent;
             }
             click := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { Flow.act(["live","templates","archive","burndown"][i]); }
+                clicked => { Flow.act(Flow.tab-keys[i]); }
             }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -390,7 +574,7 @@ component Catalogue inherits VerticalLayout {
             width: min(185px * Theme.ui-scale, root.width * 0.32);
             changed(index) => { Flow.act("filter:" + index); }
         }
-        AppButton { label: (Flow.tab == "templates" ? "A–Z" : Flow.tab == "archive" ? (Flow.de ? "Datum" : "Date") : (Flow.de ? "Rang" : "Rank")) + (Flow.reversed ? " ↓" : " ↑"); clicked => { Flow.act("sort"); } }
+        if Flow.tab != "live": AppButton { label: (Flow.tab == "templates" ? "A–Z" : Flow.tab == "archive" ? (Flow.de ? "Datum" : "Date") : (Flow.de ? "Rang" : "Rank")) + (Flow.reversed ? " ↓" : " ↑"); clicked => { Flow.act("sort"); } }
         if Flow.tab == "templates": AppButton {
             label: Flow.grid ? (Flow.de ? "Liste" : "List") : (Flow.de ? "Raster" : "Grid");
             clicked => { Flow.act("grid"); }
@@ -633,6 +817,7 @@ component Inspector inherits Rectangle {
     property <bool> reveal-new-input;
     property <int> pulse: Flow.flash;
     changed pulse => {
+        if self.pulse == 3 && Flow.missing-comment { area.viewport-y = min(0px, area.height - area.viewport-height); }
         if self.pulse == 3 && (Flow.missing-title || Flow.missing-goal) {
             area.viewport-y = 0px;
         }
@@ -681,12 +866,13 @@ component Inspector inherits Rectangle {
                     if f.kind == "schedule": ScheduleCard { field: f; }
                     if f.kind == "parameter": ParameterCard { field: f; }
                     if f.kind == "dependencies": DependencyGroup { field: f; }
+                    if f.kind == "marks": MarkGroup { field: f; }
                     if f.kind == "human": AppCheck {
                         label: f.label; checked: f.active; controlled: true;
                         toggled(_) => { Flow.act(f.key); }
                     }
                     if f.kind == "markdown": HorizontalLayout {
-                        Caption { text: f.label; font-weight: 600; horizontal-stretch: 1; }
+                        Caption { text: f.label; font-weight: 600; horizontal-stretch: 1; color: Flow.missing-comment && f.key == "comment" ? Theme.bad : Theme.dim; }
                         AppButton {
                             label: Flow.de ? "Vergrößern" : "Expand";
                             height: 26px * Theme.ui-scale;
@@ -695,7 +881,7 @@ component Inspector inherits Rectangle {
                             clicked => { Flow.act("document:" + f.key); }
                         }
                     }
-                    if f.kind == "markdown" && !Flow.editing: Rectangle {
+                    if f.kind == "markdown" && !Flow.writing: Rectangle {
                         clip: true;
                         height: min(preview.preferred-height, 5 * Theme.fs-body);
                         preview := Text {
@@ -704,12 +890,16 @@ component Inspector inherits Rectangle {
                             wrap: word-wrap; overflow: elide; vertical-alignment: top;
                         }
                     }
-                    if f.kind == "markdown" && Flow.editing: AppArea {
+                    if f.kind == "markdown" && Flow.writing: AppArea {
                         accessible-role: text-input;
                         accessible-label: f.label;
                         draft: Flow.selected + "/" + f.key;
                         text: f.value; placeholder: f.hint;
                         font-size: Theme.fs-editor;
+                        property <bool> invalid: Flow.missing-comment && f.key == "comment";
+                        border-color: self.invalid ? Theme.bad : Theme.line;
+                        border-width: self.invalid ? 2px : Theme.border-w;
+                        background: self.invalid ? Theme.bad.transparentize(mod(Flow.flash, 2) == 1 ? 0.62 : 0.91) : Theme.panel;
                         resizable: true;
                         base-height: (root.wide ? 240px : 124px) * Theme.ui-scale;
                         edited => { Flow.edit(f.key, self.text); }
@@ -733,6 +923,12 @@ component Inspector inherits Rectangle {
                     }
                     if f.kind == "action": AppButton {
                         label: f.label; primary: f.active; enabled: !Flow.busy;
+                        icon-set: f.key == "chat";
+                        icon: @image-url("assets/chat.svg");
+                        if f.key == "chat": Text {
+                            text: "›"; font-size: Theme.fs-h2; color: Theme.dim;
+                            x: parent.width - self.width - 12px; vertical-alignment: center;
+                        }
                         clicked => {
                             if f.key == "param" { root.add-parameter(); }
                             else { Flow.act(f.key); }
@@ -787,6 +983,7 @@ component Diagram inherits Flickable {
                 Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; overflow: elide; font-size: Theme.fs-body; }
                 if n.human: HumanBadge { }
                 if n.meta != "": Caption { text: n.meta; color: Flow.ink(n.tone); horizontal-alignment: center; }
+                if n.working + n.help + n.problem > 0: TaskMarks { node: n; }
             }
             tap := TouchArea {
                 mouse-cursor: pointer; clicked => { Flow.act("node:" + n.key); }
@@ -800,14 +997,14 @@ component TaskDocument inherits VerticalLayout {
     HorizontalLayout {
         spacing: 12px;
         AppButton {
-            label: "‹  " + (Flow.de ? "Zurück zum Task" : "Back to task");
+            label: "‹  " + (Flow.document == "comment" ? (Flow.de ? "Zurück zum Workflow" : "Back to workflow") : (Flow.de ? "Zurück zum Task" : "Back to task"));
             clicked => { Flow.act("document"); }
         }
         Text {
             text: Flow.task-title; font-size: Theme.fs-h2; font-weight: 650;
             color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
         }
-        Caption { text: Flow.editing ? "Markdown" : (Flow.de ? "Markdown · Schreibgeschützt" : "Markdown · Read-only"); }
+        Caption { text: Flow.writing ? "Markdown" : (Flow.de ? "Markdown · Schreibgeschützt" : "Markdown · Read-only"); }
     }
     HorizontalLayout {
         alignment: start; spacing: 8px;
@@ -822,10 +1019,10 @@ component TaskDocument inherits VerticalLayout {
             if Flow.document == f.key: AppArea {
                 accessible-role: text-input; accessible-label: f.label;
                 draft: Flow.selected + "/" + f.key;
-                text: f.value; read-only: !Flow.editing;
-                placeholder: Flow.editing ? f.hint : "";
+                text: f.value; read-only: !Flow.writing;
+                placeholder: Flow.writing ? f.hint : "";
                 font-size: Theme.fs-editor; height: body.height;
-                edited => { if Flow.editing { Flow.edit(f.key, self.text); } }
+                edited => { if Flow.writing { Flow.edit(f.key, self.text); } }
             }
         }
     }
@@ -848,6 +1045,12 @@ export component WorkflowPane inherits Rectangle {
                 horizontal-stretch: 1; spacing: 3px;
                 Text { text: Flow.title; font-size: Theme.fs-h1; font-weight: 700; color: Theme.text; overflow: elide; }
                 if Flow.subtitle != "": Caption { text: Flow.subtitle; }
+            }
+            if Flow.live-run: AppButton {
+                label: Flow.listing ? (Flow.de ? "Grafik" : "Graph") : (Flow.de ? "Taskliste" : "Task list");
+                icon-set: true;
+                icon: Flow.listing ? @image-url("assets/task-dependency.svg") : @image-url("assets/task-priority.svg");
+                clicked => { Flow.listing = !Flow.listing; }
             }
             if Flow.editing && !Flow.confirm-discard: AppButton {
                 label: Flow.de ? "Entwurf löschen" : "Delete draft";
@@ -891,7 +1094,7 @@ export component WorkflowPane inherits Rectangle {
                 VerticalLayout {
                     spacing: 3px; horizontal-stretch: 1;
                     FixedWarning {
-                        text: Flow.incomplete ? (Flow.de ? "Vorlage unvollständig" : "Incomplete template")
+                        text: Flow.missing-comment ? (Flow.de ? "Abschlusskommentar fehlt" : "Closing comment required") : Flow.incomplete ? (Flow.de ? "Vorlage unvollständig" : "Incomplete template")
                             : (Flow.de ? "Bitte prüfen" : "Please check");
                     }
                     Text { text: Flow.message; color: Theme.text; wrap: word-wrap; font-size: Theme.fs-body; }
@@ -901,7 +1104,8 @@ export component WorkflowPane inherits Rectangle {
         if !Flow.detail: Catalogue { }
         if Flow.detail: HorizontalLayout {
             spacing: 12px; vertical-stretch: 1;
-            if !panel.wide: Diagram { horizontal-stretch: 1; }
+            if Flow.live-run && Flow.listing: PriorityTasks { horizontal-stretch: 1; }
+            if !panel.wide && !(Flow.live-run && Flow.listing): Diagram { horizontal-stretch: 1; }
             panel := Inspector { width: self.wide ? parent.width : min(root.width * 0.48, 360px * Theme.ui-scale); }
         }
     }

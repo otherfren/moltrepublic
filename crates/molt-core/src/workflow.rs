@@ -265,9 +265,17 @@ impl Pool {
                 v["values"] = json!({})
             }
         }
-        self.clone().apply(&v, 0, now)?;
+        self.check_proposal(&v, now)?;
         Ok(v)
     }
+    /// Validate new local and incoming proposals. Replay still accepts legacy schedule votes.
+    pub fn check_proposal(&self, v: &Value, now: u64) -> Result<()> {
+        if v["action"] == "schedule" {
+            return Err("workflow times are fixed at launch".into());
+        }
+        self.clone().apply(v, 0, now)
+    }
+
     /// Apply one approved operation in chain order. Failures leave state intact.
     pub fn apply(&mut self, v: &Value, id: u64, now: u64) -> Result<()> {
         let action = v["action"].as_str().ok_or("missing action")?;
@@ -367,10 +375,11 @@ impl Pool {
                         r.done.insert(key.into(),json!({"proposal":id,"at":now,"comment":v["comment"],"evidence":v["evidence"]}));
                     }
                     "close" => {
-                        if !matches!(v["result"].as_str(), Some("success" | "failed"))
-                            || v["comment"].as_str().map_or(true, |s| s.trim().is_empty())
-                        {
-                            return Err("result and comment required".into());
+                        if !matches!(v["result"].as_str(), Some("success" | "failed")) {
+                            return Err("result must be success or failed".into());
+                        }
+                        if v["comment"].as_str().map_or(true, |s| s.trim().is_empty()) {
+                            return Err("closing comment required".into());
                         }
                         let mut closed = self.runs.remove(pos);
                         closed.closure = Some(

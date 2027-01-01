@@ -1981,6 +1981,7 @@ export component AppWindow inherits Window {
     // rows (the surface switch expands another sub-view list, the rail
     // toggle rebuilds every row) drop the hint themselves
     changed selected-surface => {
+        if root.selected-surface != "chat" { root.chat-origin = ""; }
         HintTip.label = "";
     }
     changed nav-collapsed => {
@@ -3377,11 +3378,31 @@ export component AppWindow inherits Window {
     // Escape presses the active screen's × — but only when that × is
     // clickable (never during a running engine run). An open modal is
     // closed first, like a click on its scrim.
-    // the chat on screen was opened from the Consulate
-    property <bool> from-consulate: root.screen == AppScreen.main && root.selected-surface == "chat"
-        && Consulate.channel != "" && root.selected-channel == Consulate.channel;
-    property <bool> from-diplomacy: root.screen == AppScreen.main && root.selected-surface == "chat"
-        && Diplomacy.channel != "" && root.selected-channel == Diplomacy.channel;
+    // Keep the origin across channel switches, scoped to this workspace.
+    property <string> chat-origin;
+    property <string> chat-origin-view;
+    property <string> chat-origin-workspace;
+    property <bool> chat-return: root.screen == AppScreen.main && root.selected-surface == "chat"
+        && root.chat-origin != "" && root.chat-origin-workspace == WikiState.shown-ws;
+    public function enter-chat(origin: string) {
+        if (root.selected-surface != "chat" || origin != "") {
+            root.chat-origin = origin == "" ? root.selected-surface : origin;
+            root.chat-origin-view = root.selected-view;
+            root.chat-origin-workspace = WikiState.shown-ws;
+        }
+        root.select-view("chat", "today");
+    }
+    function return-from-chat() {
+        if (root.chat-origin == "consulate") {
+            Consulate.back();
+        } else if (root.chat-origin == "diplomacy") {
+            Diplomacy.back();
+        } else if (root.chat-origin == "task") {
+            root.select-view("quests", "board");
+        } else {
+            root.select-view(root.chat-origin, root.chat-origin-view);
+        }
+    }
     function handle-escape() {
         if (root.closing) {
             // nothing to cancel
@@ -3546,10 +3567,8 @@ export component AppWindow inherits Window {
             && root.selected-surface == "quests" && root.selected-view == "board"
             && Flow.offered && Flow.document != "") {
             Flow.act("document");
-        } else if (root.from-consulate) {
-            Consulate.back();
-        } else if (root.from-diplomacy) {
-            Diplomacy.back();
+        } else if (root.chat-return && !root.any-modal-open) {
+            root.return-from-chat();
         } else if (root.screen == AppScreen.open) {
             root.navigate(AppScreen.choice);
         } else if (root.screen == AppScreen.restore && !root.restore-running) {
@@ -3907,7 +3926,7 @@ export component AppWindow inherits Window {
                                                 // listed channel is how a topic could be
                                                 // on screen while the nav said "Gruppe".
                                                 selected: v.key == root.nav-view
-                                                    && !(Flow.offered && s.key == "quests" && v.key == "board" && Flow.tab != "burndown")
+                                                    && !(Flow.offered && s.key == "quests" && v.key == "board")
                                                     && (s.key != "chat" || v.key != "today"
                                                         || root.selected-channel == "group"
                                                         || !root.selected-channel-listed);
@@ -3935,12 +3954,13 @@ export component AppWindow inherits Window {
                                             if Flow.offered && s.key == "quests" && v.key == "board": VerticalLayout {
                                                 spacing: 1px;
                                                 for tab[i] in Flow.tabs: ViewRow {
-                                                    property <string> key: ["live", "templates", "archive"][i];
+                                                    property <string> key: Flow.tab-keys[i];
                                                     target: "quests/board/" + self.key;
                                                     accessible-role: button;
                                                     accessible-label: tab;
                                                     label: tab;
-                                                    indent: 18px * Theme.ui-scale;
+                                                    icon: ["▶", "📄", "📁", "📊"][i];
+                                                    indent: 6px * Theme.ui-scale;
                                                     selected: root.nav-view == "board" && Flow.tab == self.key;
                                                     chosen => {
                                                         Flow.act(self.key);
@@ -6529,18 +6549,13 @@ export component AppWindow inherits Window {
                         // compose row collapses in the read-only Archive.
                         if s.key == "chat": VerticalLayout {
                             spacing: Theme.pane-gap;
-                            if root.from-consulate: HorizontalLayout {
+                            if root.chat-return: HorizontalLayout {
                                 alignment: start;
                                 AppButton {
-                                    label: "‹ " + Strings.cs-back;
-                                    clicked => { Consulate.back(); }
-                                }
-                            }
-                            if root.from-diplomacy: HorizontalLayout {
-                                alignment: start;
-                                AppButton {
-                                    label: "‹ " + Strings.cs-back;
-                                    clicked => { Diplomacy.back(); }
+                                    label: root.chat-origin == "task" ? "‹  " + (Flow.de ? "Zurück zum Task" : "Back to task")
+                                        : "‹ " + Strings.cs-back;
+                                    target: root.chat-origin + "/" + root.chat-origin-view;
+                                    clicked => { root.return-from-chat(); }
                                 }
                             }
 
@@ -6681,14 +6696,6 @@ export component AppWindow inherits Window {
                                     spacing: 7px;
                                     property <bool> task-thread: Flow.offered && Flow.task-channel != ""
                                         && root.selected-channel == Flow.task-channel;
-                                    if topic-head.task-thread: AppButton {
-                                        y: (parent.height - self.height) / 2;
-                                        height: 28px * Theme.ui-scale;
-                                        pad: 10px * Theme.ui-scale;
-                                        label: "‹  " + (Flow.de ? "Zurück zum Task" : "Back to task");
-                                        target: Flow.task-channel;
-                                        clicked => { root.select-view("quests", "board"); }
-                                    }
                                     Text {
                                         text: "#";
                                         color: Theme.accent;
@@ -8812,7 +8819,7 @@ export component AppWindow inherits Window {
                                                 // its patch channel on the chat
                                                 // bus — engine-side filter, like
                                                 // the sidebar channel rows
-                                                root.select-view("chat", "today");
+                                                root.enter-chat("");
                                                 root.select-channel("patch:\{p.id}");
                                             }
                                             inline-open: root.img-inline-id == p.id;
@@ -9080,7 +9087,7 @@ export component AppWindow inherits Window {
                                             rows: s.declined;
                                             with-rescue: true;
                                             discuss(id) => {
-                                                root.select-view("chat", "today");
+                                                root.enter-chat("");
                                                 root.select-channel("patch:\{id}");
                                             }
                                         }
@@ -9149,7 +9156,7 @@ export component AppWindow inherits Window {
                                         if s.applied-count > 0: DecisionTable {
                                             rows: s.accepted;
                                             discuss(id) => {
-                                                root.select-view("chat", "today");
+                                                root.enter-chat("");
                                                 root.select-channel("patch:\{id}");
                                             }
                                         }
@@ -9354,7 +9361,7 @@ export component AppWindow inherits Window {
                                                 // its patch channel on the chat
                                                 // bus — engine-side filter, like
                                                 // the sidebar channel rows
-                                                root.select-view("chat", "today");
+                                                root.enter-chat("");
                                                 root.select-channel("patch:\{p.id}");
                                             }
                                             inline-open: root.img-inline-id == p.id;
@@ -9432,7 +9439,7 @@ export component AppWindow inherits Window {
                                         if s.applied-count > 0: DecisionTable {
                                             rows: s.accepted;
                                             discuss(id) => {
-                                                root.select-view("chat", "today");
+                                                root.enter-chat("");
                                                 root.select-channel("patch:\{id}");
                                             }
                                         }
@@ -9484,7 +9491,7 @@ export component AppWindow inherits Window {
                                             rows: s.declined;
                                             with-rescue: true;
                                             discuss(id) => {
-                                                root.select-view("chat", "today");
+                                                root.enter-chat("");
                                                 root.select-channel("patch:\{id}");
                                             }
                                             rescue(patch) => {

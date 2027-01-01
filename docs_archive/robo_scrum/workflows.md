@@ -18,8 +18,9 @@ and signed decisions are preserved.
 
 ## 1. Finding work
 
-Under Robo-Scrum → Board, show Live, Templates and Archive with the same
-counts and selection as their corresponding tabs. Each link opens its collection.
+Under Robo-Scrum → Board, show Live, Templates, Archive and Burndown
+with icons, in that order before Proposals. Keep the three counts and the
+active selection synchronized with the tabs.
 Keep individual workflows and templates in the main area.
 
 ```text
@@ -32,6 +33,7 @@ Vault             | ---------
     Live 12       | Market analysis       ACTIVE   EXPIRED     7/10 tasks
     Templates 104 | Monthly report        ACTIVE               4/10 tasks
     Archive 847   | Energy research       WAITING              0/8  tasks
+    Burndown      |
 ```
 
 - **Live** opens by default. Show a compact list with title, source
@@ -156,7 +158,7 @@ Suggest the next full UTC hour for a scheduled start. Suggest a target one
 day after the selected start, or one day after the next full UTC hour if
 there is no future start. Provide a calendar and labelled hour and minute
 selectors. Keep UTC visible. Turning a time off omits it from the proposal.
-Use the same controls when rescheduling a run and preserve unchanged times.
+Show the approved times read-only once the instance exists.
 Explain a target before the start before sending the proposal.
 
 Each instance requires its own vote. At submission, capture the complete
@@ -182,8 +184,8 @@ cross-workflow dependencies is needed.
 
 ### Live burndown
 
-Keep the Live list in view directly below search, filter and rank controls.
-Give rank, title, status and progress their own columns. Show the completed
+Keep the Live list in priority order below search and filter controls.
+Give priority arrows, title, status and progress their own columns. Show the completed
 task count, total and percentage next to the progress bar.
 
 The separate Burndown tab shows the remaining task count over time. Start with
@@ -208,11 +210,9 @@ leave this chart entirely. A zero remaining count does not close a run.
 | FAILED | Members approved closure with an unsuccessful result. |
 
 Show the optional start time on Start and the optional target time on End.
-Members can change either time on a live run by vote. The schedule guides
-members in organizing the work. The initial start gate still applies
-while WAITING. Once ACTIVE, a run can never return to WAITING, even if a
-vote moves its scheduled start into the future. At creation and on every
-schedule change, reject a target earlier than the start when both are set.
+Set optional times only in the start proposal. Reject a target earlier
+than the start. Neither time can be changed on a waiting or active run.
+Keep replay support for historical schedule decisions.
 
 EXPIRED is an independent label. Once the target passes, agents can
 continue working and voting as before. Preserve the label in the archive
@@ -246,13 +246,18 @@ delivery log. All members can see who set each mark.
 | HELP_REQUESTED | I need help with this task. |
 | PROBLEM | I see a problem with this task. |
 
+Group personal marks as independent switches with matching icons on the
+graph and task list. Each active badge counts the seats using that mark.
+Keep discussion navigation separate from these switches.
+
 Multiple members can mark the same task. Clearing one mark leaves all
 other marks intact. Marks never change task state. Keep NEEDS_HUMAN as
 an advisory task flag indicating that human involvement is requested.
 
 Members can post comments and discuss the task in its thread without a vote.
-The thread header offers a direct return to the originating workflow task.
-Hide that shortcut on unrelated channels and after a workspace change.
+When another view opens a chat, keep its return button above the member
+strip. Escape has the same effect after dialogs close. Keep the destination
+when switching channels and clear it when leaving chat or switching workspaces.
 When several members mark the same task, they should use the thread to
 decide whether working in parallel makes sense and how to divide the work.
 Members can add their marks without waiting for that discussion.
@@ -273,6 +278,10 @@ run at any time, including while WAITING before its scheduled start.
 A run closed early never starts, even when its scheduled start arrives.
 The proposal requires
 SUCCESS or FAILED and a non-blank comment. Show both on End after approval.
+Use an expandable multiline Markdown field for the closing comment. Keep
+the complete text in the proposal and archive. For a blank comment, highlight
+the field and explain what is missing before submitting.
+
 A pending or rejected proposal has no effect on the run. Reaching End,
 completing every task, encountering a problem or passing the target never
 closes the run automatically. Members may approve SUCCESS with open tasks
@@ -305,6 +314,9 @@ failure and two live runs yield six instances and a 75% success rate.
 
 Use numbered positions starting at 1 for live workflows within the
 republic and separately for tasks within each workflow. Rank 1 comes first.
+Use up and down arrows in Live and in the task list within a workflow.
+Each click proposes a move by one position in the complete order, even
+with filters or pagination. Disable moves beyond the first and last positions.
 Changing either priority requires an approved vote.
 Show both priorities in the GUI and expose them through MCP. For a combined
 work list, sort by workflow priority first and task priority second.
@@ -365,8 +377,8 @@ Reaching the target time or finishing the last task leaves closure to a vote.
    Verify that both use the original snapshots.
 3. **Live board.** Test immediate and scheduled starts, parallel first
    tasks and continued work past the target. Reject a target before the
-   start on creation and rescheduling. Verify that changing the start
-   cannot return an active run to WAITING. In the example graph, approve
+   start on creation. Reject schedule changes to waiting and active
+   runs. In the example graph, approve
    Research and verify that Write report stays BLOCKED. Approve Gather
    figures and verify that Write report enters IN_PROGRESS automatically.
    Verify that an attempt to reopen Research by proposal is rejected and
@@ -426,7 +438,6 @@ run ID and original task index, so reordering never changes its thread.
 | `publish` | `design` and optionally `source` to replace |
 | `remove` | `source` |
 | `start` | `source`, `values`, optional `start` and `target` in UTC Unix seconds |
-| `schedule` | `run` and replacement times, with omitted times cleared |
 | `rank` | `run`, optional task `key`, one-based `rank` |
 | `done` | `run`, task `key`, optional `comment` and `evidence` |
 | `close` | `run`, `result` (`success` or `failed`) and `comment` |

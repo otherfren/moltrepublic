@@ -283,11 +283,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "board_propose",
             command: "propose",
             scope: Scope::Seat,
-            description: "Propose workflow {action, ...}. publish takes design and optional source to overwrite. remove takes source. start takes source and values. schedule replaces start and target (optional Unix seconds like start action). done takes key and optional comment/evidence. rank takes rank and optional task key. close takes result and comment. Supply run for schedule, done, rank and close. Vote with approve or decline.",
+            description: "Propose workflow {action, ...}. publish takes design and optional source to overwrite. remove takes source. start takes source, values and optional start and target in Unix seconds. Times are fixed at launch. done takes key and optional comment/evidence. rank takes rank and optional task key. close takes result and comment. Supply run for done, rank and close. Vote with approve or decline.",
             schema: || {
                 let mut schema = propose_schema();
                 schema["properties"]["workflow"] = json!({"type":"object","properties":{
-                    "action":{"enum":["publish","remove","start","done","rank","schedule","close"]},
+                    "action":{"enum":["publish","remove","start","done","rank","close"]},
                     "source":{"type":"integer"},"run":{"type":"integer"},"key":{"type":"string"},
                     "rank":{"type":"integer"},"start":{"type":"integer"},"target":{"type":"integer"},
                     "result":{"enum":["success","failed"]},"comment":{"type":"string"},"evidence":{"type":"string"},
