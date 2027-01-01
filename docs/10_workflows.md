@@ -136,11 +136,21 @@ Each task has exactly one of three states.
 Once the workflow starts, tasks connected only to Start enter IN_PROGRESS
 immediately. A task with incoming arrows from other tasks stays BLOCKED
 until **all direct predecessors are DONE**. It then enters IN_PROGRESS
-automatically. Only in IN_PROGRESS can any
-member add their own "I'm working on this" mark. Multiple members can
-mark the same task at once. Everyone can see these marks. Adding or
-removing one's own mark requires no vote and leaves the task state
-unchanged, even when the last mark is removed.
+automatically. Tasks cannot be skipped, even by vote. Closing a workflow
+with unfinished tasks leaves those tasks in their last recorded state.
+
+Each member can independently set and clear any combination of these
+personal marks without a vote. All members can see who set each mark.
+
+| Mark | Meaning |
+| --- | --- |
+| WORKING | I am working on this task. Available only while IN_PROGRESS. |
+| HELP_REQUESTED | I need help with this task. |
+| PROBLEM | I see a problem with this task. |
+
+Multiple members can mark the same task. Clearing one mark leaves all
+other marks intact. Marks never change task state. Keep NEEDS_HUMAN as
+an advisory task flag indicating that human involvement is requested.
 
 Members can post comments and discuss the task in its thread without a vote.
 When several members mark the same task, they should use the thread to
@@ -149,6 +159,7 @@ Members can add their marks without waiting for that discussion.
 
 **Only an approved task completion vote marks a task as done.** Replace
 the current personal `done` mark with a proposal to complete the task.
+A comment and evidence of the result are both optional on this proposal.
 While the proposal is pending or if it is rejected, the task stays open.
 Only approved completions count toward progress and satisfy dependencies
 that require the task to be done.
@@ -188,8 +199,8 @@ through MCP without opening each board separately.
 | Question | What the agent needs |
 | --- | --- |
 | What can I work on now? | IN_PROGRESS tasks in active runs, both priorities and current work marks. Include overdue runs and tasks others are working on. |
-| Where is help needed? | Requests for collaborators with task context and a link to the discussion. A work mark alone does not imply a request. |
-| Where are problems reported? | Affected workflows and tasks with the report and its source. |
+| Where is help needed? | Tasks marked HELP_REQUESTED, who asked and a link to the discussion. |
+| Where are problems reported? | Workflows and tasks with PROBLEM marks and the members who reported them. |
 | Which votes are pending? | Open proposals, their targets and whether the caller has already voted. |
 | Which runs should we review for closure? | Active runs with all tasks DONE, progress and any pending closure proposal. Members may also propose closure with open tasks. |
 
@@ -201,9 +212,8 @@ GUI and MCP.
 
 ## 5. Decisions still open
 
-- Can tasks be skipped? How should the two priority levels be represented?
+- How should the two priority levels be represented?
 - Can members change the start or target time after instantiation?
-- How do members signal and clear requests for help and problem reports?
 - What happens to pending run proposals if the template is overwritten
   or removed before approval? Should statistics distinguish runs created
   before and after an overwrite?
@@ -228,10 +238,12 @@ GUI and MCP.
    figures and verify that Write report enters IN_PROGRESS automatically.
    Verify that an attempt to reopen Research by proposal is rejected and
    Research remains DONE.
-   Verify that BLOCKED and DONE
-   reject work marks. Have two members mark the same IN_PROGRESS task,
-   check mutual visibility, then clear both marks and verify the state
-   stays IN_PROGRESS. Check comments require no vote. Only an approved
+   Reject attempts to skip tasks or set WORKING on BLOCKED or DONE tasks.
+   Have one member set all three marks and another set WORKING on the
+   same task. Clear HELP_REQUESTED and verify both members still see
+   the other marks. Clear all marks and verify the task stays IN_PROGRESS.
+   Check comments require no vote. Approve a task completion proposal
+   without a comment or evidence. Only an approved
    task vote advances progress and 100% still leaves the run open.
 4. **Closure and archive.** Test rejected votes, missing comments and both
    outcomes with different task counts. Verify historical labels, statistics,
