@@ -49,7 +49,14 @@ workflow moves its entry to Archive.
 
 ## 2. From design to execution
 
-### Template
+### Private drafts
+
+Any member can start a blank draft or duplicate a template from the pool.
+Drafts are always private to their author. Autosave them locally, including
+incomplete designs, and restore them under My drafts. Authors can freely
+define tags for their templates.
+
+### Template design
 
 The designer starts with one Start node at the top and one End node at
 the bottom. Arrows connect Start to the first tasks and the final tasks
@@ -72,16 +79,33 @@ Give the workflow a title and a brief goal. Each task carries its own
 description and detailed success criteria. Agents use those criteria to
 assess the work and judge the overall outcome themselves.
 
-Define each required placeholder once with a name, type, description and
-allowed values where applicable. For example, a report could use
+Every placeholder is required. Define it once with a name, type,
+description and allowed values for a choice. The initial types are
+**text, number, choice, member, wiki page and file**. For example, a report could use
 `{{topic}}` as text, `{{length}}` as a number and `{{language}}` as a
-choice. Multiple tasks can reference the same input.
+choice. Multiple tasks can reference the same input. In the first release,
+placeholders can appear only in text fields such as titles, goals, task
+descriptions and success criteria. Substitution cannot change the graph.
 
-Submit the design as a proposal. Approval adds the reusable template to
-the pool. Publication alone starts no work. Overwriting or removing a
-template from the pool also requires an approved vote. An overwrite
-replaces the existing entry in place. Future proposals use the updated
-design. Removal prevents new proposals from using the template.
+### Validation and publication
+
+Before submitting a new template or an overwrite, validate the design.
+
+- Require exactly one Start with no incoming arrows and one End with no
+  outgoing arrows. End must be reachable from Start.
+- Reject cycles and isolated tasks. Every task must be reachable from
+  Start and have a path to End.
+- Check that every placeholder reference resolves to a valid definition
+  of a supported type and occurs only in a text field.
+
+Submit a snapshot of the design for a vote, either as a new template or
+as an overwrite of a specified pool entry. The draft stays private.
+Later local edits leave the submitted proposal unchanged.
+
+Approval adds the new template to the pool or replaces the selected
+entry in place. Future proposals use the updated design. Publication alone
+starts no work. Removing a template from the pool also requires an approved
+vote. Removal prevents new proposals from using the template.
 
 ### Independent instance
 
@@ -217,8 +241,7 @@ GUI and MCP.
 - What happens to pending run proposals if the template is overwritten
   or removed before approval? Should statistics distinguish runs created
   before and after an overwrite?
-- Which input types ship first? Can parameters change graph structure?
-  Define graph validation and how to handle a target before the start.
+- How should the form handle a target time before the start?
 - How should existing boards, time conditionals and pending proposals
   carry over? Confirm the module name before changing navigation.
 
@@ -227,7 +250,11 @@ GUI and MCP.
 1. **Model and compatibility.** Resolve governance and migration questions.
    Specify shared commands and read models for GUI and MCP. Write failing
    tests for proposal approval, invalid inputs and independent copies.
-2. **Designer and pool.** Publish a template, find it among 100 entries,
+2. **Designer and pool.** Duplicate a template, restart the app and verify
+   that only the author sees the restored draft. Test all six input types.
+   Reject cycles, disconnected tasks and invalid placeholder references.
+   Verify that editing the draft after submission leaves the proposal intact.
+   Publish a template, find it among 100 entries using a custom tag,
    and approve two runs with different inputs. Verify that pending and
    rejected proposals create no runs. Vote to overwrite the template,
    then remove it by vote. Check both runs remain intact and the sidebar
