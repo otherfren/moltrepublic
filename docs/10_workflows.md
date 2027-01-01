@@ -112,6 +112,20 @@ continue working and voting as before. Preserve the label in the archive
 only if closure occurred after the target. An on-time completion must
 remain on time as the clock advances.
 
+### Task coordination and completion
+
+Members can set or clear their own "I'm working on this" mark without
+a vote. All members can see who is working on the task. They can post
+comments and discuss the task in its thread without a vote.
+
+**Only an approved task completion vote marks a task as done.** Replace
+the current personal `done` mark with a proposal to complete the task.
+While the proposal is pending or if it is rejected, the task stays open.
+Only approved completions count toward progress and satisfy dependencies
+that require the task to be done.
+
+### Workflow closure and reporting
+
 **Only an approved closing vote ends an active run.** The proposal requires
 SUCCESS or FAILED and a non-blank comment. Show both on End after approval.
 A pending or rejected proposal leaves the run active. Reaching End,
@@ -129,8 +143,8 @@ failure and two live runs yield six instances and a 75% success rate.
 
 - Who may instantiate an approved template? Does each run require a vote?
   Can members withdraw a waiting run before its start?
-- May members amend a live graph by proposal? Which task actions retain
-  the current voting requirements, and how should task priority work?
+- May members amend a live graph by proposal? Can tasks be skipped or
+  reopened, and how should task priority work?
 - How are template revisions and retirement approved? Consider storing
   the source ID and revision as historical metadata for statistics.
   Decide whether to aggregate across revisions.
@@ -148,8 +162,9 @@ failure and two live runs yield six instances and a 75% success rate.
    and instantiate it twice with different inputs. Verify that changing
    the source leaves both runs intact and that the sidebar stays fixed.
 3. **Live board.** Test immediate and scheduled starts, parallel first
-   tasks and continued work past the target. Verify that 100% task
-   progress still leaves the run open.
+   tasks and continued work past the target. Check that other members see
+   work marks and comments without a vote. Verify that only an approved
+   task vote advances progress and that 100% still leaves the run open.
 4. **Closure and archive.** Test rejected votes, missing comments and both
    outcomes with different task counts. Verify historical labels, statistics,
    read-only details and navigation back to a filtered archive page.
