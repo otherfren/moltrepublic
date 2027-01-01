@@ -1803,6 +1803,10 @@ pub(crate) async fn gather_surfaces(
             org_stats.branch_rows = crate::branches::branch_rows(lang, &b);
         }
     }
+    // Run inputs use the whole shared file list, independent of the Files tab's filter.
+    let workflow_files: Vec<_> = uploads.iter().map(|u| {
+        serde_json::json!({"id":u.id,"label":format!("{} · {} · {}", u.name, u.user, u.date)})
+    }).collect();
     let uploads_total = uploads.len();
     let (unread, first_seen, known, org_view, list_pages, mut uploads, mut persistent) = {
         // …and here for the same reason: this is the chat pane's own
@@ -1969,12 +1973,16 @@ pub(crate) async fn gather_surfaces(
             _ => None,
         },
     };
-    let workflow = snaps
+    let mut workflow = snaps
         .iter()
         .find(|(sf, _)| *sf == Surface::Quests)
         .and_then(|(_, snap)| snap.board.as_ref()?.get("workflow"))
         .cloned()
         .unwrap_or_default();
+    if workflow.is_object() {
+        workflow["files"] = serde_json::Value::Array(workflow_files);
+        workflow["members"] = serde_json::json!(members.iter().map(|m| &m.name).collect::<Vec<_>>());
+    }
     let board = snaps
         .iter()
         .find(|(sf, _)| *sf == Surface::Quests)

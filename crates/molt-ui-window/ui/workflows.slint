@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Theme } from "theme.slint";
-import { AppButton, AppField, AppDropdown } from "components.slint";
+import { AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint } from "components.slint";
 import { GraphEdge } from "graph.slint";
 
 export struct FlowRow {
     title: string, meta: string, detail: string, badge: string, tone: int, progress: float,
 }
 export struct FlowNode {
-    key: string, title: string, meta: string, left: float, top: float, tone: int,
+    key: string, title: string, meta: string, left: float, top: float, tone: int, human: bool,
 }
 export struct FlowLine { sx: float, sy: float, tx: float, ty: float }
+export struct FlowDependency { key: string, title: string, linked: bool }
 export struct FlowField {
+    predecessors: [FlowDependency], ids: [string], choices: string,
     key: string, label: string, value: string, hint: string, options: [string], chosen: int,
     kind: string, active: bool,
 }
@@ -34,6 +36,7 @@ export global Flow {
     in-out property <string> until;
     in-out property <bool> editing;
     in-out property <bool> busy;
+    in-out property <float> node-h;
     in-out property <float> canvas-w;
     in-out property <float> canvas-h;
     in-out property <float> offset;
@@ -214,43 +217,182 @@ component Catalogue inherits VerticalLayout {
     }
 }
 
+component DependencyGroup inherits Rectangle {
+    accessible-role: groupbox; accessible-label: root.field.label;
+    in property <FlowField> field;
+    background: Theme.panel-2;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    border-radius: Theme.radius;
+    height: choices.preferred-height;
+    choices := VerticalLayout {
+        padding: 10px * Theme.ui-scale;
+        spacing: 4px * Theme.ui-scale;
+        HorizontalLayout {
+            Text { text: root.field.label; color: Theme.text; font-size: Theme.fs-body; font-weight: 650; }
+            Caption { text: root.field.chosen + " / " + root.field.predecessors.length; horizontal-alignment: right; }
+        }
+        Text { text: root.field.value; wrap: word-wrap; color: Theme.dim; font-size: Theme.fs-cap; }
+        for task in root.field.predecessors: AppCheck {
+            label: task.title; checked: task.linked; controlled: true; clip: true;
+            toggled(_) => { Flow.act("link:" + task.key); }
+        }
+    }
+}
+
+component ParameterCard inherits Rectangle {
+    in property <FlowField> field;
+    property <string> prefix: "param:" + field.key + ":";
+    property <string> type-id: field.ids[field.chosen];
+    accessible-role: groupbox;
+    accessible-label: Flow.de ? "Pflichtfeld" : "Required input";
+    background: Theme.panel-2;
+    border-color: Theme.line; border-width: Theme.border-w; border-radius: Theme.radius;
+    height: form.preferred-height;
+    form := VerticalLayout {
+        padding: 12px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "{{" + (name.text == "" ? "name" : name.text) + "}}";
+                color: Theme.accent; font-weight: 650; font-size: Theme.fs-body;
+                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+            }
+            AppButton {
+                label: Flow.de ? "Entfernen" : "Remove"; pad: 9px * Theme.ui-scale;
+                clicked => { Flow.act("delparam:" + root.field.key); }
+            }
+        }
+        Caption { text: Flow.de ? "Eindeutiger Name ohne Klammern" : "Unique name without braces"; }
+        name := AppField {
+            text: root.field.label; placeholder: Flow.de ? "z. B. bericht" : "e.g. report";
+            edited => { Flow.edit(root.prefix + "name", self.text); }
+        }
+        Caption { text: Flow.de ? "Was wird beim Start angegeben?" : "What will be supplied at launch?"; }
+        AppDropdown {
+            name: Flow.de ? "Eingabetyp" : "Input type"; model: root.field.options;
+            ids: root.field.ids; current-index: root.field.chosen;
+            changed(i) => { Flow.edit(root.prefix + "kind",root.field.ids[i]); }
+        }
+        if root.type-id == "choice": AppField {
+            text: root.field.choices; placeholder: Flow.de ? "Werte, durch Kommas getrennt" : "Comma-separated choices";
+            edited => { Flow.edit(root.prefix + "choices", self.text); }
+        }
+        Text {
+            text: root.type-id == "file" ? (Flow.de ? "Wähle die Datei beim Start. Die Datei-ID ersetzt den Platzhalter." : "Choose a file at launch. Its ID replaces the placeholder.")
+                : (Flow.de ? "Beim Start ersetzt der angegebene Wert den Platzhalter." : "The value supplied at launch replaces the placeholder.");
+            font-size: Theme.fs-cap; color: Theme.dim; wrap: word-wrap;
+        }
+        Caption { text: Flow.de ? "Hinweis für das Startformular" : "Instructions for the launch form"; }
+        AppField {
+            text: root.field.value;
+            placeholder: root.type-id == "file" ? (Flow.de ? "z. B. Aktueller Monatsbericht" : "e.g. Latest monthly report")
+                : (Flow.de ? "Welche Angabe wird benötigt?" : "What should the user provide?");
+            edited => { Flow.edit(root.prefix + "description", self.text); }
+        }
+    }
+}
+
 component Inspector inherits Rectangle {
+    in-out property <bool> wide;
+    property <bool> task-edit: Flow.editing && Flow.selected != "start" && Flow.selected != "end";
+    property <bool> reveal-new-input;
+    property <string> current-node: Flow.selected;
+    changed current-node => { if !self.reveal-new-input { area.viewport-y = 0px; } }
+    changed task-edit => { if !self.task-edit { self.wide = false; } }
+    function add-parameter() {
+        root.reveal-new-input = true;
+        Flow.act("param");
+    }
     background: Theme.panel;
     border-radius: Theme.radius;
     border-width: 1px; border-color: Theme.line;
     VerticalLayout {
         padding: 14px; spacing: 12px;
-        Text { text: Flow.heading; font-size: Theme.fs-h2; color: Theme.text; font-weight: 650; overflow: elide; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: Flow.heading; font-size: Theme.fs-h2; color: Theme.text; font-weight: 650; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.task-edit: AppButton {
+                label: root.wide ? (Flow.de ? "Graph anzeigen" : "Show graph") : (Flow.de ? "Breiter schreiben" : "Expand editor");
+                clicked => { root.wide = !root.wide; }
+            }
+        }
         Rectangle { height: 1px; background: Theme.line; }
         area := Flickable {
             vertical-stretch: 1;
             viewport-width: self.width;
-            viewport-height: max(self.height,content.preferred-height);
+            property <length> form-height: content.preferred-height;
+            viewport-height: max(self.height, self.form-height);
+            changed form-height => {
+                if root.reveal-new-input {
+                    self.viewport-y = min(0px, self.height - self.viewport-height);
+                    root.reveal-new-input = false;
+                }
+            }
             content := VerticalLayout {
                 x: 0px; y: 0px; width: area.width; height: self.preferred-height; alignment: start; spacing: 13px * Theme.ui-scale;
                 for f in Flow.fields: VerticalLayout {
                     alignment: start; spacing: 5px;
-                    if f.kind == "input" || f.kind == "options" || f.kind == "text": Caption {
+                    if f.label != "" && (f.kind == "input" || f.kind == "options" || f.kind == "text"): Caption {
                         text: f.label; font-weight: 600;
+                    }
+                    if f.kind == "parameter": ParameterCard { field: f; }
+                    if f.kind == "dependencies": DependencyGroup { field: f; }
+                    if f.kind == "human": AppCheck {
+                        label: f.label; checked: f.active; controlled: true;
+                        toggled(_) => { Flow.act(f.key); }
+                    }
+                    if f.kind == "markdown": HorizontalLayout {
+                        Caption { text: f.label; font-weight: 600; }
+                        Caption { text: "Markdown"; horizontal-alignment: right; }
+                    }
+                    if f.kind == "markdown": AppArea {
+                        accessible-role: text-input;
+                        accessible-label: f.label;
+                        draft: Flow.selected + "/" + f.key;
+                        text: f.value; placeholder: f.hint;
+                        font-size: Theme.fs-editor;
+                        resizable: true;
+                        base-height: (root.wide ? 240px : 124px) * Theme.ui-scale;
+                        edited => { Flow.edit(f.key, self.text); }
                     }
                     if f.kind == "input": field := AppField {
                         text: f.value; placeholder: f.hint;
                         edited => { Flow.edit(f.key,self.text); }
                     }
                     if f.kind == "options": AppDropdown {
-                        name: f.label; model: f.options; current-index: f.chosen;
-                        changed(i) => { Flow.edit(f.key,f.options[i]); }
+                        name: f.label == "" ? f.hint : f.label; model: f.options; ids: f.ids; current-index: f.chosen;
+                        changed(i) => { Flow.edit(f.key, f.ids.length > 0 ? f.ids[i] : f.options[i]); }
                     }
                     if f.kind == "text": Text {
                         text: f.value; color: Theme.text; wrap: word-wrap; font-size: Theme.fs-body;
                     }
                     if f.kind == "action": AppButton {
                         label: f.label; primary: f.active; enabled: !Flow.busy;
-                        clicked => { Flow.act(f.key); }
+                        clicked => {
+                            if f.key == "param" { root.add-parameter(); }
+                            else { Flow.act(f.key); }
+                        }
                     }
                 }
             }
         }
+    }
+    Rectangle {
+        x: parent.width - 7px; y: area.y; width: 4px; height: area.height;
+        ScrollHint { view-h: area.height; content-h: area.viewport-height; scroll-y: area.viewport-y; }
+    }
+}
+
+component HumanBadge inherits Rectangle {
+    accessible-role: text;
+    accessible-label: Flow.de ? "Mensch benötigt" : "Needs a human";
+    height: 20px * Theme.ui-scale;
+    border-radius: self.height / 2;
+    background: Theme.warn.transparentize(0.78);
+    Caption {
+        text: parent.accessible-label; color: Theme.text; font-weight: 650;
+        horizontal-alignment: center;
     }
 }
 
@@ -269,7 +411,7 @@ component Diagram inherits Flickable {
             property <bool> endpoint: n.key == "start" || n.key == "end";
             property <bool> picked: n.key == Flow.selected;
             x: n.left * 1px * Theme.ui-scale; y: n.top * 1px * Theme.ui-scale;
-            width: 184px * Theme.ui-scale; height: 62px * Theme.ui-scale;
+            width: 184px * Theme.ui-scale; height: Flow.node-h * 1px * Theme.ui-scale;
             border-radius: self.endpoint ? self.height/2 : Theme.radius;
             border-width: self.picked ? 2px : 1px;
             border-color: self.picked || tap.has-hover ? Theme.accent : Theme.line;
@@ -277,6 +419,7 @@ component Diagram inherits Flickable {
             VerticalLayout {
                 padding-left: 14px; padding-right: 14px; spacing: 3px; alignment: center;
                 Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; overflow: elide; font-size: Theme.fs-body; }
+                if n.human: HumanBadge { }
                 if n.meta != "": Caption { text: n.meta; color: Flow.ink(n.tone); horizontal-alignment: center; }
             }
             tap := TouchArea {
@@ -308,8 +451,8 @@ export component WorkflowPane inherits Rectangle {
         if !Flow.detail: Catalogue { }
         if Flow.detail: HorizontalLayout {
             spacing: 12px; vertical-stretch: 1;
-            Diagram { horizontal-stretch: 1; }
-            Inspector { width: min(root.width * 0.48, 340px * Theme.ui-scale); }
+            if !panel.wide: Diagram { horizontal-stretch: 1; }
+            panel := Inspector { width: self.wide ? parent.width : min(root.width * 0.48, 360px * Theme.ui-scale); }
         }
     }
 }

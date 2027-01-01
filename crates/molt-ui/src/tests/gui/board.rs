@@ -1944,6 +1944,21 @@ fn workflow_designer_keeps_new_drafts_private_and_shows_dependencies() {
     assert!(flow.get_nodes().iter().any(|n| n.title == "Example"));
 }
 
+#[cfg(feature = "live-preview")]
+fn workflow_snapshot(ui: &AppWindow, mode: &str) {
+    if let Ok(dir) = std::env::var("MOLT_WORKFLOW_SHOTS") {
+        let shot = ui.window().take_snapshot().expect("snapshot");
+        image::save_buffer(
+            format!("{dir}/{mode}.png"),
+            shot.as_bytes(),
+            shot.width(),
+            shot.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("save");
+    }
+}
+
 #[test]
 #[cfg(feature = "live-preview")]
 fn workflow_catalogue_and_live_dashboard() {
@@ -1951,26 +1966,35 @@ fn workflow_catalogue_and_live_dashboard() {
     let (ui, _shown) = board_on_backend(&view());
     let flow = ui.global::<crate::Flow>();
     rail_settled();
-    let catalogue: Vec<_> = (1..=100).map(|id| json!({
-        "id":id,"design":{
-            "title":format!("Research report {id}"),"goal":"Compare findings and publish the research.",
-            "tasks":[{"key":"a","title":"Research","after":["start"]}],"end":["a"],"tags":["Analysis"]
-        },"total":4,"success":3,"failed":1,"rate":75.0
-    })).collect();
-    let mut runs: Vec<_> = ["Research report","Monthly review","Editorial planning"].iter()
-        .enumerate().map(|(i,name)| json!({
-            "id":i+1,"source":1,"rank":i+1,"title":name,"state":if i==2{"waiting"}else{"active"},
-            "done":if i==2{0}else{1},"expired":i==1,"tasks":[
-                {"key":"a","title":"Collect sources","after":["start"],"status":"done"},
-                {"key":"b","title":"Write report","after":["a"],"status":"in_progress"}
-            ],"end":["b"]
-        })).collect();
+    let catalogue: Vec<_> = (1..=100)
+        .map(|id| {
+            json!({
+                "id":id,"design":{
+                    "title":format!("Research report {id}"),"goal":"Compare findings and publish the research.",
+                    "tasks":[{"key":"a","title":"Research","after":["start"]}],"end":["a"],"tags":["Analysis"]
+                },"total":4,"success":3,"failed":1,"rate":75.0
+            })
+        })
+        .collect();
+    let mut runs: Vec<_> = ["Research report", "Monthly review", "Editorial planning"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            json!({
+                "id":i+1,"source":1,"rank":i+1,"title":name,"state":if i==2{"waiting"}else{"active"},
+                "done":if i==2{0}else{1},"expired":i==1,"tasks":[
+                    {"key":"a","title":"Collect sources","after":["start"],"status":"done"},
+                    {"key":"b","title":"Write report","after":["a"],"status":"in_progress"}
+                ],"end":["b"]
+            })
+        })
+        .collect();
     for i in 0..28 {
         let mut closed = runs[0].clone();
-        closed["id"] = json!(i+4);
+        closed["id"] = json!(i + 4);
         closed["title"] = json!(format!("Archive report {i}"));
-        closed["state"] = json!(if i%3==0 {"failed"} else {"success"});
-        closed["created"] = json!(1800000000 + i*86400);
+        closed["state"] = json!(if i % 3 == 0 { "failed" } else { "success" });
+        closed["created"] = json!(1800000000 + i * 86400);
         closed["closure"] = json!({"at":1800006000+i*86400,"comment":"Reviewed","proposal":i+40});
         runs.push(closed);
     }
@@ -1978,23 +2002,13 @@ fn workflow_catalogue_and_live_dashboard() {
     assert_eq!(flow.get_rows().row_count(), 3);
     for mode in ["live", "archive", "templates", "open:0"] {
         flow.invoke_act(mode.into());
-        if let Ok(dir) = std::env::var("MOLT_WORKFLOW_SHOTS") {
-            let shot = ui.window().take_snapshot().expect("snapshot");
-            image::save_buffer(
-                format!("{dir}/{mode}.png"),
-                shot.as_bytes(),
-                shot.width(),
-                shot.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-            .expect("save");
-        }
+        workflow_snapshot(&ui, mode);
     }
     assert_eq!(flow.get_nodes().row_count(), 3);
     flow.invoke_act("back".into());
     flow.invoke_act("launch:0".into());
     assert_eq!(flow.get_primary(), "Propose start");
-    for mode in ["back","archive","next","open:0"] {
+    for mode in ["back", "archive", "next", "open:0"] {
         flow.invoke_act(mode.into());
     }
     assert!(flow.get_fields().iter().all(|f| f.kind == "text"));
@@ -2031,15 +2045,25 @@ fn workflow_mark_from_inspector_survives_engine_refresh() {
         node.await_head_past(&rt, &before);
         id.0
     };
-    let source = propose(
-        json!({"op":"workflow","action":"publish","design":{"title":"Study","goal":"Compare","tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}}),
-    );
+    let markdown = "## Sources\n\n- Read **both** reports.\n".repeat(150);
+    let source = propose(json!({"op":"workflow","action":"publish","design":{
+        "title":"Study","goal":"Compare",
+        "tasks":[{"key":"a","after":["start"],"title":"Read","description":markdown,"criteria":markdown}],
+        "end":["a"]
+    }}));
     propose(json!({"op":"workflow","action":"start","source":source}));
     let flow = node.ui.global::<crate::Flow>();
     assert!(flow.get_offered());
     assert_eq!(flow.get_rows().row_count(), 1);
     flow.invoke_act("open:0".into());
     flow.invoke_act("node:a".into());
+    assert_eq!(
+        flow.get_fields()
+            .iter()
+            .filter(|f| f.value == markdown.as_str())
+            .count(),
+        2
+    );
     flow.invoke_act("flag:1".into());
     node.until("working mark", |n| {
         n.mirror(&rt);
@@ -2064,17 +2088,26 @@ fn workflow_vote_explains_the_design_without_json() {
     let node = Node::open(tmp.path(), &rt, 2, &[], &[pending]);
     let tab = surface_tab(&node.ui, "quests").expect("surface");
     let card = tab.pending.iter().find(|p| p.id == 7).expect("pending vote");
-    assert!(card.notes.starts_with("Compare") && card.notes.contains("List references"), "{}", card.notes);
+    assert!(
+        card.notes.starts_with("Compare") && card.notes.contains("List references"),
+        "{}",
+        card.notes
+    );
 }
 
 #[test]
 fn workflow_search_uses_content_and_source_names() {
     let (ui, _shown) = board_window(&view());
     let flow = ui.global::<crate::Flow>();
-    crate::actions::board::workflow::adopt(&ui, "sample", 1, json!({
-        "templates":[{"id":15,"design":{"title":"Field study","goal":"Compare","tags":["Research"]}}],
-        "runs":[{"id":17,"title":"Report","source":15,"state":"active","rank":1}]
-    }));
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        1,
+        json!({
+            "templates":[{"id":15,"design":{"title":"Field study","goal":"Compare","tags":["Research"]}}],
+            "runs":[{"id":17,"title":"Report","source":15,"state":"active","rank":1}]
+        }),
+    );
     assert!(flow.get_filters().iter().any(|label| label.contains("Field study")));
     flow.invoke_act("templates".into());
     for (q, count) in [("research", 1), ("design", 0), ("study", 1)] {
@@ -2082,4 +2115,200 @@ fn workflow_search_uses_content_and_source_names() {
         flow.invoke_act("search".into());
         assert_eq!(flow.get_rows().row_count(), count);
     }
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let adopt = |ws| crate::actions::board::workflow::adopt(&ui, ws, 0, json!({"runs":[],"templates":[]}));
+    adopt("sample");
+    crate::actions::board::land_draft(&ui, "sample", "");
+    flow.invoke_act("new".into());
+    flow.invoke_edit("title".into(), "Review".into());
+    flow.invoke_edit("goal".into(), "Compare".into());
+    flow.invoke_act("add".into());
+    let mut expected = json!({});
+    for (key, label) in [("description", "Description"), ("criteria", "Success criteria")] {
+        let areas = of(&ui, "AppArea", label);
+        assert_eq!(areas.len(), 1, "{label} needs a multiline editor");
+        assert!(areas[0].size().height > 90.);
+        click(&ui, &areas[0]);
+        type_char(&ui, &format!("## {label}"));
+        press(&ui, slint::platform::Key::Return);
+        let body = "\n- **Überprüfen**\n- [ ] Compare `x`\n\n".repeat(150);
+        type_char(&ui, &body);
+        expected[key] = json!(format!("## {label}\n{body}"));
+    }
+    let saved = crate::actions::board::workflow::stored("sample").expect("draft");
+    adopt("other");
+    adopt("sample");
+    crate::actions::board::land_draft(&ui, "sample", &saved);
+    for cmd in ["templates", "filter:1", "open:0", "node:t1"] {
+        flow.invoke_act(cmd.into());
+    }
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
+    let out = sent.clone();
+    flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
+    flow.invoke_act("primary".into());
+    let mut pool = molt_core::workflow::Pool::default();
+    let vote = pool.prepare(sent.borrow().clone(), 1).expect("valid design");
+    pool.apply(&vote, 1, 1).expect("publish");
+    let run = pool.prepare(json!({"action":"start","source":1}), 2).expect("start");
+    pool.apply(&run, 2, 2).expect("approve");
+    let view = pool.view(2, 0);
+    for key in ["description", "criteria"] {
+        assert_eq!(view["runs"][0]["tasks"][0][key], expected[key], "{key}");
+    }
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_dependencies_group_marks_the_actual_predecessors() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":[],"templates":[]}));
+    crate::actions::board::land_draft(&ui, "sample", "");
+    for cmd in ["new", "add", "add"] {
+        flow.invoke_act(cmd.into());
+    }
+    let dependency = || {
+        of(&ui, "AppCheck", "New task 1")
+            .into_iter()
+            .next()
+            .expect("predecessor checkbox")
+    };
+    let group = || {
+        flow.get_fields()
+            .iter()
+            .find(|f| f.kind == "dependencies")
+            .expect("dependencies group")
+    };
+    assert_eq!(group().label, "Dependencies");
+    assert_eq!(group().chosen, 1);
+    let human = || {
+        of(&ui, "AppCheck", "Needs a human")
+            .into_iter()
+            .next()
+            .expect("human checkbox")
+    };
+    human().invoke_accessible_default_action();
+    workflow_snapshot(&ui, "designer");
+    let width = || of(&ui, "AppArea", "Description")[0].size().width;
+    let narrow = width();
+    click(&ui, &buttons(&ui, "Expand editor")[0]);
+    assert!(width() > narrow * 1.5);
+    click(&ui, &buttons(&ui, "Show graph")[0]);
+    dependency().invoke_accessible_default_action();
+    assert_eq!(group().chosen, 0);
+    assert!(group().value.contains("Start"));
+    dependency().invoke_accessible_default_action();
+    assert_eq!(group().chosen, 1);
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_human_flag_stays_visible_on_the_task_card() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":[],"templates":[]}));
+    crate::actions::board::land_draft(&ui, "sample", "");
+    for cmd in ["new", "add"] {
+        flow.invoke_act(cmd.into());
+    }
+    let count = || of(&ui, "HumanBadge", "Needs a human").len();
+    assert_eq!(count(), 0);
+    flow.invoke_act("human".into());
+    assert_eq!(count(), 1);
+    flow.invoke_act("node:start".into());
+    assert_eq!(count(), 1);
+    flow.invoke_act("node:t1".into());
+    flow.invoke_act("human".into());
+    assert_eq!(count(), 0);
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "live",
+        0,
+        json!({
+            "templates":[], "runs":[{"id":1,"rank":1,"state":"active","title":"Review","end":["a"],
+                "tasks":[{"key":"a","after":["start"],"title":"Read","status":"in_progress","human":true}]}]
+        }),
+    );
+    flow.invoke_act("open:0".into());
+    assert_eq!(count(), 1);
+    assert!(flow
+        .get_nodes()
+        .iter()
+        .any(|n| n.key == "a" && n.meta.contains("IN PROGRESS")));
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_parameter_cards_explain_file_references_and_reject_duplicate_names() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let view = json!({"runs":[],"templates":[],"files":[{"id":"abc","label":"Report.md"}]});
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, view.clone());
+    crate::actions::board::land_draft(&ui, "sample", "");
+    flow.invoke_act("new".into());
+    flow.invoke_edit("title".into(), "Review".into());
+    flow.invoke_edit("goal".into(), "Compare".into());
+    for cmd in ["add", "node:start"] {
+        flow.invoke_act(cmd.into());
+    }
+    let add = || {
+        buttons(&ui, "+ Pflichtfeld hinzufügen")
+            .into_iter()
+            .next()
+            .expect("add input")
+    };
+    click(&ui, &add());
+    flow.invoke_edit("param:0:name".into(), "file".into());
+    flow.invoke_edit("param:0:description".into(), "Bericht".into());
+    flow.invoke_edit("param:0:kind".into(), "file".into());
+    assert!(flow.get_fields().iter().any(|f| f.kind == "parameter"));
+    workflow_snapshot(&ui, "parameters");
+    assert!(
+        add().absolute_position().y + add().size().height <= 800.,
+        "show the full new input"
+    );
+    click(&ui, &add());
+    assert!(
+        add().absolute_position().y + add().size().height <= 800.,
+        "show the next input"
+    );
+    flow.invoke_edit("param:1:name".into(), "file".into());
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
+    let out = sent.clone();
+    flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
+    flow.invoke_act("primary".into());
+    assert!(sent.borrow().is_null());
+    assert!(flow.get_message().contains("file") && flow.get_message().contains("bereits"));
+    flow.invoke_act("delparam:1".into());
+    flow.invoke_act("primary".into());
+    let mut pool = molt_core::workflow::Pool::default();
+    let vote = pool.prepare(sent.borrow().clone(), 1).expect("file is valid");
+    pool.apply(&vote, 1, 1).expect("publish");
+    let mut data = pool.view(1, 0);
+    data["files"] = view["files"].clone();
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, data);
+    for cmd in ["back", "templates", "filter:0", "launch:0"] {
+        flow.invoke_act(cmd.into());
+    }
+    let file = flow
+        .get_fields()
+        .iter()
+        .find(|f| f.key == "value:file")
+        .expect("file selector");
+    assert_eq!(file.options.row_data(1).expect("file name"), "Report.md");
+    flow.invoke_edit("value:file".into(), "abc".into());
+    flow.invoke_act("primary".into());
+    assert_eq!(sent.borrow()["values"]["file"], "abc");
 }

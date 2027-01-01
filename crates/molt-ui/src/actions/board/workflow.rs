@@ -102,6 +102,8 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
             return;
         }
         let language_changed = s.de != (lang == 1);
+        let references_changed = s.mode == "start"
+            && (s.view["files"] != view["files"] || s.view["members"] != view["members"]);
         s.view = view;
         s.de = lang == 1;
         g.set_de(s.de);
@@ -119,7 +121,12 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 s.mode.clear();
             }
         }
-        if language_changed || s.mode.is_empty() || s.mode == "run" || s.mode == "template" {
+        if references_changed
+            || language_changed
+            || s.mode.is_empty()
+            || s.mode == "run"
+            || s.mode == "template"
+        {
             s.render(&g);
         }
     });
@@ -549,6 +556,45 @@ impl State {
     fn propose(&self, action: &str) -> Result<Value, String> {
         let mut p = json!({"op":"workflow","action":action});
         if action == "publish" {
+            let mut names = std::collections::BTreeSet::new();
+            for (i, param) in arr(&self.object["design"]["parameters"]).iter().enumerate() {
+                let name = text(&param["name"]);
+                let field = format!("{} {}", self.l("Required input", "Pflichtfeld"), i + 1);
+                if name.is_empty() {
+                    return Err(format!(
+                        "{field} · {}",
+                        self.l("Enter a name.", "Gib einen Namen ein.")
+                    ));
+                }
+                if name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+                {
+                    return Err(format!(
+                        "{field} · {}",
+                        self.l(
+                            "Use up to 64 characters (A–Z, a–z, 0–9, _ or -) without braces.",
+                            "Verwende bis zu 64 Zeichen (A–Z, a–z, 0–9, _ oder -) ohne Klammern."
+                        )
+                    ));
+                }
+                if !names.insert(name) {
+                    return Err(format!(
+                        "{field} · {name} {}",
+                        self.l("is already in use.", "ist bereits vergeben.")
+                    ));
+                }
+                if param["kind"] == "choice" && arr(&param["choices"]).is_empty() {
+                    return Err(format!(
+                        "{name} · {}",
+                        self.l(
+                            "Add at least one choice.",
+                            "Gib mindestens einen Auswahlwert ein."
+                        )
+                    ));
+                }
+            }
             p["design"] = self.object["design"].clone();
             p["source"] = self.object["source"].clone();
         } else if matches!(action, "start" | "remove") {
@@ -557,6 +603,29 @@ impl State {
             p["run"] = self.object["id"].clone();
         }
         if action == "start" {
+            for param in arr(&self.design()["parameters"]) {
+                let name = text(&param["name"]);
+                let value = text(&self.inputs["values"][name]);
+                if value.trim().is_empty() {
+                    return Err(format!(
+                        "{name} · {}",
+                        self.l(
+                            "Please fill in this required input.",
+                            "Bitte fülle dieses Pflichtfeld aus."
+                        )
+                    ));
+                }
+                if param["kind"] == "file"
+                    && !arr(&self.view["files"])
+                        .iter()
+                        .any(|file| file["id"] == value)
+                {
+                    return Err(format!(
+                        "{name} · {}",
+                        self.l("Choose an available file.", "Wähle eine verfügbare Datei.")
+                    ));
+                }
+            }
             p["values"] = self.inputs["values"].clone();
         }
         if matches!(action, "start" | "schedule") {

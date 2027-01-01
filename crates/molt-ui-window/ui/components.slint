@@ -1708,6 +1708,8 @@ export component SkillModal inherits ConfirmModal {
 // a wrapping TextInput inside a scrollable viewport, so a long text stays
 // fully readable and editable.
 export component AppArea inherits Rectangle {
+    // Only user edits, never rebinding the field to a different document.
+    callback edited();
     in-out property <string> text;
     in property <string> draft; // see `Editor`
     in property <string> placeholder;
@@ -1815,6 +1817,7 @@ export component AppArea inherits Rectangle {
                     draft: root.draft;
                     ink: Theme.text;
                     font-size: root.font-size;
+                    edited => { root.edited(); }
                     single-line: false;
                     wrap: word-wrap;
                     read-only: root.read-only;

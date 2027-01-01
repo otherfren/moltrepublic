@@ -85,6 +85,13 @@ Give the workflow a title and a brief goal. Each task carries its own
 description and detailed success criteria. Agents use those criteria to
 assess the work and judge the overall outcome themselves.
 
+Use the Wiki's multiline editor for both Markdown fields, with wrapping,
+scrolling, adjustable height and a wider writing view. Keep the Markdown
+source intact through draft restoration, publication and instantiation.
+Group predecessor checkboxes inside a labelled border. An empty selection
+connects the task to Start. Show the human assistance flag on the task
+card even when another node is selected. Keep priority and status visible.
+
 Every placeholder is required. Define it once with a name, type,
 description and allowed values for a choice. The initial types are
 **text, number, choice, member, wiki page and file**. For example, a report could use
@@ -92,6 +99,15 @@ description and allowed values for a choice. The initial types are
 choice. Multiple tasks can reference the same input. In the first release,
 placeholders can appear only in text fields such as titles, goals, task
 descriptions and success criteria. Substitution cannot change the graph.
+
+Each required input has its own card. The author enters a unique name
+without braces and sees the corresponding token, such as `{{report}}`.
+The type controls the launch form. The description tells the member what
+to supply. A file input selects a shared file by name, sender and date.
+Its value is the upload message ID, so the template can be published
+before that file exists. A member input selects a seat by name. A choice
+input lists the options defined by the author. The designer shows available
+tokens next to the task text fields.
 
 ### Validation and publication
 
