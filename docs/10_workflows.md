@@ -111,7 +111,7 @@ vote. Removal prevents new proposals from using the template.
 
 Generate a form from the template parameters. Require one valid value per
 parameter before submitting the proposal. Offer an optional start time and
-an optional target end time only on this form.
+an optional target end time for the instance.
 
 Each instance requires its own vote. Only approval creates a live run.
 The run enters WAITING if its start is still in the future at approval.
@@ -142,6 +142,9 @@ cross-workflow dependencies is needed.
 | FAILED | Members approved closure with an unsuccessful result. |
 
 Show the optional start time on Start and the optional target time on End.
+Members can change either time on a live run by vote. The schedule guides
+members in organizing the work. The initial start gate still applies
+while WAITING. Members decide how to carry out the work once it begins.
 EXPIRED is an independent label. Once the target passes, agents can
 continue working and voting as before. Preserve the label in the archive
 only if closure occurred after the target. An on-time completion must
@@ -194,13 +197,28 @@ DONE is final. A completed task cannot be reopened, even by vote.
 
 **Only an approved closing vote ends a live run.** Members can close a
 run at any time, including while WAITING before its scheduled start.
-A run closed early stays archived when its start time arrives.
+A run closed early never starts, even when its scheduled start arrives.
 The proposal requires
 SUCCESS or FAILED and a non-blank comment. Show both on End after approval.
 A pending or rejected proposal has no effect on the run. Reaching End,
 completing every task, encountering a problem or passing the target never
 closes the run automatically. Members may approve SUCCESS with open tasks
 or FAILED after every task is complete.
+
+### Archive retention and template statistics
+
+Automatically delete closed runs under the republic's existing retention
+policy for chat and temporary files (`chat_retention_days`). Measure age
+from the approved closure. Apply the configured window to both SUCCESS and
+FAILED runs. No separate deletion vote is needed. Follow the existing
+[retention lifecycle](../docs_archive/chat/chat_threads_lifecycle.md)
+for visibility and cleanup. Live runs, including those marked EXPIRED,
+are outside this policy.
+
+Statistics belong to the current template. Reset all counters when an
+overwrite is approved. Runs created from the previous design remain
+independent and never contribute to the replacement's statistics, even
+if they close after the overwrite.
 
 For each template, show total instances, live instances including waiting
 ones, successes, failures and runs past target. Count EXPIRED independently
@@ -210,7 +228,8 @@ failure and two live runs yield six instances and a 75% success rate.
 
 ## 4. Priorities and agent access through MCP
 
-Rank live workflows within the republic and tasks within each workflow.
+Use numbered positions starting at 1 for live workflows within the
+republic and separately for tasks within each workflow. Rank 1 comes first.
 Changing either priority requires an approved vote.
 Show both priorities in the GUI and expose them through MCP. For a combined
 work list, sort by workflow priority first and task priority second.
@@ -236,11 +255,11 @@ GUI and MCP.
 
 ## 5. Decisions still open
 
-- How should the two priority levels be represented?
-- Can members change the start or target time after instantiation?
 - What happens to pending run proposals if the template is overwritten
-  or removed before approval? Should statistics distinguish runs created
-  before and after an overwrite?
+  or removed before approval?
+- Should aggregate statistics survive automatic deletion of archived runs?
+- What happens if a vote moves the start of an already active run into
+  the future?
 - How should the form handle a target time before the start?
 - How should existing boards, time conditionals and pending proposals
   carry over? Confirm the module name before changing navigation.
@@ -276,6 +295,9 @@ GUI and MCP.
    outcomes with different task counts. Verify historical labels, statistics,
    read-only details and navigation back to a filtered archive page.
    Close a waiting run by vote and verify it never starts.
+   Test two different retention windows from closure and verify that
+   overdue live runs survive cleanup. Overwrite a template, then close an
+   older run and verify the replacement's counters stay at zero.
 5. **Agent access.** Exercise all five queries through MCP across multiple
    workflows. Change both priority orders by vote. Check that the GUI
    and MCP reflect only approved changes. Verify that a
