@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Task marks in the engine (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, D1): the
-//! capability gate, the local command, the wire arm and the drop points.
+//! local command, the wire arm and the drop points.
 //! Marks are indicators stored like chat; nodes may briefly differ (C§2.2).
 
 use molt_core::board_marks::{
@@ -11,9 +11,6 @@ use molt_core::board_marks::{
 use molt_core::{Event, MemberId, MoltError, Reply, SessionScope, WorkspaceEvent};
 
 use crate::State;
-
-/// Why `MarkTask` emits nothing: a seat may not decode the event.
-pub(crate) const MARKS_NOT_EVERYWHERE: &str = "marks need every seat on this build";
 
 /// Why `MarkTask` emits nothing while a seat moves to a new device.
 pub(crate) const MARKS_WAIT_FOR_RESTORE: &str = "marks wait for the restore";
@@ -26,18 +23,6 @@ impl State {
     /// device behind it has not declared what it reads.
     fn restore_in_flight(&self) -> bool {
         self.restore_open() || !self.recovery.rekey_ahead.is_empty() || !self.recovery.rekey_ahead_for.is_empty()
-    }
-
-    /// D1: no restore in flight, and every other roster seat announced
-    /// [`TASK_MARKS_CAP`].
-    pub(crate) fn marks_capable(&self) -> bool {
-        let me = self.member();
-        !self.restore_in_flight()
-            && self
-                .roster()
-                .into_iter()
-                .filter(|m| *m != me)
-                .all(|m| self.seat_announced(&m, TASK_MARKS_CAP) == Some(true))
     }
 
     /// A restore of `member` must bring a device that reads marks: they are
@@ -93,9 +78,8 @@ impl State {
         if self.restore_in_flight() {
             return Err(MoltError::Engine(MARKS_WAIT_FOR_RESTORE.to_string()));
         }
-        if !self.marks_capable() {
-            return Err(MoltError::Engine(MARKS_NOT_EVERYWHERE.to_string()));
-        }
+        // A personal mark is authored by this seat alone. Offline members
+        // receive the event through normal delivery when they return.
         let now = self.marks_now_ms();
         // a stamp from a clock that ran ahead and was corrected restarts here
         let last = if self.own_mark_n > now.saturating_add(AHEAD_MS) { 0 } else { self.own_mark_n };

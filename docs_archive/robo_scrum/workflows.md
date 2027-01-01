@@ -18,19 +18,20 @@ and signed decisions are preserved.
 
 ## 1. Finding work
 
-Give the module one entry in the left navigation. Keep all collections in
-the main area, even for a republic with hundreds of templates.
+Under Robo-Scrum → Board, show Live, Templates and Archive with the same
+counts and selection as their corresponding tabs. Each link opens its collection.
+Keep individual workflows and templates in the main area.
 
 ```text
-Republic     | Robo-Scrum
-             |
-Wiki         | Live (12)     Templates (104)     Archive (847)
-Vault        | ---------
-> Robo-Scrum | Search...          Status v    Template v    Sort v
-Members      |
-             | Market analysis       ACTIVE   EXPIRED     7/10 tasks
-             | Monthly report        ACTIVE               4/10 tasks
-             | Energy research       WAITING              0/8  tasks
+Republic          | Robo-Scrum
+                  |
+Wiki              | Live (12)     Templates (104)     Archive (847)     Burndown
+Vault             | ---------
+> Robo-Scrum      | Search...          Status v    Template v    Sort v
+  Board           |
+    Live 12       | Market analysis       ACTIVE   EXPIRED     7/10 tasks
+    Templates 104 | Monthly report        ACTIVE               4/10 tasks
+    Archive 847   | Energy research       WAITING              0/8  tasks
 ```
 
 - **Live** opens by default. Show a compact list with title, source
@@ -90,6 +91,10 @@ assess the work and judge the overall outcome themselves.
 Use the Wiki's multiline editor for both Markdown fields, with wrapping,
 scrolling, adjustable height and a wider writing view. Keep the Markdown
 source intact through draft restoration, publication and instantiation.
+Offer a full-page view for either field with tabs for switching between
+them. Drafts remain editable with autosave. Published templates, live
+runs and archived runs open read-only. Keep long task text from pushing
+the controls out of reach in the compact inspector.
 Check for a title, a goal and at least one task before proposing a template.
 Show missing requirements in a prominent banner. Reveal and briefly flash
 empty required fields in red, clearing each indication as it is corrected.
@@ -176,7 +181,11 @@ cross-workflow dependencies is needed.
 
 ### Live burndown
 
-Show the remaining task count over time above the Live list. Start with
+Keep the Live list in view directly below search, filter and rank controls.
+Give rank, title, status and progress their own columns. Show the completed
+task count, total and percentage next to the progress bar.
+
+The separate Burndown tab shows the remaining task count over time. Start with
 all currently open runs, including waiting runs. Allow selection of one
 run by identity and keep that selection across priority changes. Fall back
 to the combined view if the run closes. List search and pagination do not
@@ -226,7 +235,9 @@ automatically. Tasks cannot be skipped, even by vote. Closing a workflow
 with unfinished tasks leaves those tasks in their last recorded state.
 
 Each member can independently set and clear any combination of these
-personal marks without a vote. All members can see who set each mark.
+personal marks without a vote. One seat suffices even before other members
+announce their client capabilities. Mark changes travel through the regular
+delivery log. All members can see who set each mark.
 
 | Mark | Meaning |
 | --- | --- |
@@ -239,6 +250,8 @@ other marks intact. Marks never change task state. Keep NEEDS_HUMAN as
 an advisory task flag indicating that human involvement is requested.
 
 Members can post comments and discuss the task in its thread without a vote.
+The thread header offers a direct return to the originating workflow task.
+Hide that shortcut on unrelated channels and after a workspace change.
 When several members mark the same task, they should use the thread to
 decide whether working in parallel makes sense and how to divide the work.
 Members can add their marks without waiting for that discussion.

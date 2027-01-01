@@ -379,7 +379,15 @@ impl State {
                 f.push(note(title, text(&t["title"])));
                 for (k, name) in [("description", description), ("criteria", criteria)] {
                     if !text(&t[k]).is_empty() {
-                        f.push(note(name, text(&t[k])));
+                        let body = text(&t[k]);
+                        let mut preview: String = body.chars().take(240).collect();
+                        if preview.len() < body.len() {
+                            preview.push('…');
+                        }
+                        f.push(FlowField {
+                            kind: "markdown".into(),
+                            ..field(k, name, body, &preview)
+                        });
                     }
                 }
                 if t["human"] == true {
@@ -519,6 +527,15 @@ impl State {
                     l("Propose priority", "Priorität vorschlagen"),
                     false,
                 ));
+            }
+        }
+        g.set_task_title(task.map_or("", |t| text(&t["title"])).into());
+        let document = g.get_document();
+        if !document.is_empty() {
+            if f.iter().any(|field| field.kind == "markdown" && field.key == document) {
+                f.retain(|field| field.kind == "markdown");
+            } else {
+                g.set_document("".into());
             }
         }
         g.set_heading(heading.into());

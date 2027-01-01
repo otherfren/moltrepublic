@@ -3903,6 +3903,7 @@ export component AppWindow inherits Window {
                                                 // listed channel is how a topic could be
                                                 // on screen while the nav said "Gruppe".
                                                 selected: v.key == root.nav-view
+                                                    && !(Flow.offered && s.key == "quests" && v.key == "board" && Flow.tab != "burndown")
                                                     && (s.key != "chat" || v.key != "today"
                                                         || root.selected-channel == "group"
                                                         || !root.selected-channel-listed);
@@ -3924,6 +3925,22 @@ export component AppWindow inherits Window {
                                                     // scoped to a stale discussion)
                                                     if (s.key == "chat") {
                                                         root.select-channel("group");
+                                                    }
+                                                }
+                                            }
+                                            if Flow.offered && s.key == "quests" && v.key == "board": VerticalLayout {
+                                                spacing: 1px;
+                                                for tab[i] in Flow.tabs: ViewRow {
+                                                    property <string> key: ["live", "templates", "archive"][i];
+                                                    target: "quests/board/" + self.key;
+                                                    accessible-role: button;
+                                                    accessible-label: tab;
+                                                    label: tab;
+                                                    indent: 18px * Theme.ui-scale;
+                                                    selected: root.nav-view == "board" && Flow.tab == self.key;
+                                                    chosen => {
+                                                        Flow.act(self.key);
+                                                        root.select-view("quests", "board");
                                                     }
                                                 }
                                             }
@@ -6654,10 +6671,20 @@ export component AppWindow inherits Window {
                                 border-radius: Theme.win95 ? 0px : 8px;
                                 border-width: Theme.border-w;
                                 border-color: Theme.line;
-                                HorizontalLayout {
+                                topic-head := HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
                                     spacing: 7px;
+                                    property <bool> task-thread: Flow.offered && Flow.task-channel != ""
+                                        && root.selected-channel == Flow.task-channel;
+                                    if topic-head.task-thread: AppButton {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px * Theme.ui-scale;
+                                        pad: 10px * Theme.ui-scale;
+                                        label: "‹  " + (Flow.de ? "Zurück zum Task" : "Back to task");
+                                        target: Flow.task-channel;
+                                        clicked => { root.select-view("quests", "board"); }
+                                    }
                                     Text {
                                         text: "#";
                                         color: Theme.accent;
@@ -6666,7 +6693,7 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: root.selected-channel-label;
+                                        text: topic-head.task-thread ? Flow.task-title : root.selected-channel-label;
                                         color: Theme.text;
                                         font-size: Theme.fs-h2;
                                         font-weight: 700;

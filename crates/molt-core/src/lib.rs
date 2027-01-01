@@ -3911,8 +3911,8 @@ pub enum WorkspaceEvent {
     },
     /// A seat set its mark on a board task (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5).
     /// The seat is the envelope's authenticated author, never a body
-    /// field. Emitted only once every seat announced
-    /// [`board_marks::TASK_MARKS_CAP`]: an older build cannot decode it.
+    /// field. No peer announcements are needed to set or clear a mark.
+    /// Readers need [`board_marks::TASK_MARKS_CAP`] support.
     TaskMarked {
         /// The task id.
         task: String,

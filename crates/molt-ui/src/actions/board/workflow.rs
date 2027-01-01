@@ -24,7 +24,7 @@ struct State {
     drafts: Vec<Value>,
     loaded: bool,
     tab: usize,
-    lists: [List; 3],
+    lists: [List; TABS.len()],
     compact: bool,
     items: Vec<Value>,
     filters: Vec<String>,
@@ -85,7 +85,8 @@ fn searchable(v: &Value, query: &str) -> bool {
     }
 }
 
-const TABS: [&str; 3] = ["live", "templates", "archive"];
+const TABS: [&str; 4] = ["live", "templates", "archive", "burndown"];
+const BURNDOWN: usize = 3;
 const PAGE: usize = 24;
 
 pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
@@ -97,6 +98,7 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 ..State::default()
             };
             g.set_busy(false);
+            g.set_document("".into());
             g.set_confirm_discard(false);
             clear_required(&g);
             g.set_since("".into());
@@ -113,6 +115,14 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
         s.view = view;
         s.de = lang == 1;
         g.set_de(s.de);
+        let runs = arr(&s.view["runs"]);
+        let live = runs.iter().filter(|r| r["closure"].is_null()).count();
+        let pool = arr(&s.view["templates"]);
+        g.set_tabs(strings(&[
+            format!("Live  {live}"),
+            format!("{}  {}", s.l("Templates", "Vorlagen"), pool.len()),
+            format!("{}  {}", s.l("Archive", "Archiv"), runs.len() - live),
+        ]));
         if s.mode == "run" || s.mode == "template" {
             let group = if s.mode == "run" { "runs" } else { "templates" };
             if let Some(new) = arr(&s.view[group])
@@ -212,7 +222,17 @@ impl State {
         g.set_tab(TABS[self.tab].into());
         g.set_detail(!self.mode.is_empty());
         g.set_editing(self.mode == "draft");
+        // Navigation keeps the selected workflow and task. Only its own
+        // discussion can offer a return to that inspector.
+        let discussion = arr(&self.object["tasks"])
+            .iter()
+            .find(|t| self.mode == "run" && t["key"] == self.node)
+            .and_then(|t| t["chat"].as_str())
+            .map(|name| format!("topic:{name}"))
+            .unwrap_or_default();
+        g.set_task_channel(discussion.into());
         if self.mode.is_empty() {
+            g.set_document("".into());
             self.catalogue(g);
             return;
         }
@@ -242,9 +262,6 @@ impl State {
         self.inspector(g);
     }
     fn catalogue(&mut self, g: &Flow<'_>) {
-        if self.tab == 0 {
-            self.burndown(g);
-        }
         g.set_title("Robo-Scrum".into());
         g.set_subtitle("".into());
         g.set_primary(
@@ -255,14 +272,15 @@ impl State {
             }
             .into(),
         );
+        if self.tab == BURNDOWN {
+            self.items.clear();
+            g.set_pages("".into());
+            g.set_rows(rows(Vec::new()));
+            self.burndown(g);
+            return;
+        }
         let runs = arr(&self.view["runs"]);
-        let live = runs.iter().filter(|r| r["closure"].is_null()).count();
         let pool = arr(&self.view["templates"]);
-        g.set_tabs(strings(&[
-            format!("Live  {live}"),
-            format!("{}  {}", self.l("Templates", "Vorlagen"), pool.len()),
-            format!("{}  {}", self.l("Archive", "Archiv"), runs.len() - live),
-        ]));
         let drafts = "drafts";
         let mut filters = vec![self.l("All", "Alle").into()];
         match self.tab {
@@ -481,7 +499,7 @@ impl State {
                 .into();
             row.detail = format!("{done} / {n} Tasks").into();
             if self.tab == 0 {
-                row.title = format!("{}   {}", v["rank"], title(v)).into()
+                row.rank = v["rank"].as_u64().unwrap_or_default().to_string().into();
             } else {
                 row.meta = date(when).into();
                 let elapsed = when
@@ -734,7 +752,13 @@ impl State {
         let g = ui.global::<Flow>();
         g.set_message("".into());
         let (op, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
-        if op == "chart" && self.tab == 0 {
+        if op == "document" {
+            g.set_document(arg.into());
+            self.inspector(&g);
+            return;
+        }
+        g.set_document("".into());
+        if op == "chart" && self.tab == BURNDOWN {
             self.chart_run = arg.to_owned();
             self.burndown(&g);
             return;
@@ -754,7 +778,7 @@ impl State {
         g.set_confirm_discard(false);
         let mut submit = None;
         match op {
-            "live" | "templates" | "archive" => {
+            "live" | "templates" | "archive" | "burndown" => {
                 self.tab = TABS.iter().position(|&x| x == op).unwrap_or_default();
                 self.mode.clear();
             }

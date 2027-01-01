@@ -685,7 +685,6 @@ pub(crate) fn crosses_wire(event: &WorkspaceEvent) -> bool {
             | WorkspaceEvent::ChatDeleted { .. }
             | WorkspaceEvent::ChatRead { .. }
             | WorkspaceEvent::FileRemoved { .. }
-            // D1: emitted only once every seat announced the capability
             | WorkspaceEvent::TaskMarked { .. }
             | WorkspaceEvent::Proposed { .. }
             | WorkspaceEvent::Approved { .. }

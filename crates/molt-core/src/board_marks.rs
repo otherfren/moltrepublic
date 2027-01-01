@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::board_fold::{BoardsState, Id};
 
-/// The capability a seat announces when its build reads `TaskMarked`; a
-/// mark is emitted only once every seat announced it (D1). A build below
-/// it cannot open a log holding a mark.
+/// A replacement device must understand stored marks once they are in use.
+/// Sending a personal mark does not depend on other seats announcing this.
 pub const TASK_MARKS_CAP: &str = "molt-task-marks-v2";
 
 /// One day in ms.

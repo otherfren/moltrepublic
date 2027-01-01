@@ -1671,9 +1671,9 @@ fn a_mark_click_reaches_the_engine_and_its_refusal_is_told() {
     let g = node.ui.global::<Board>();
     g.invoke_open_menu(id(1).into());
     assert!(g.get_menu_markable());
-    g.invoke_mark_task(id(1).into(), "working".into());
+    g.invoke_mark_task(id(99).into(), "working".into());
     node.until("the refusal is told", |n| !n.ui.get_toast_text().is_empty());
-    assert_eq!(node.ui.get_toast_text().as_str(), "marks need every seat on this build");
+    assert_eq!(node.ui.get_toast_text().as_str(), format!("unknown task {}", id(99)));
 }
 
 /// A workspace switch stores the draft before it goes, even when no
@@ -1793,8 +1793,7 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     let tmp = tempfile::tempdir().expect("tmp");
     let rt = rt();
     let _guard = rt.enter();
-    // one seat: every other seat announced marks, so the engine takes one
-    let node = Node::open_seats(tmp.path(), &rt, &["a"], 1, &[(Surface::Quests, one_task())], &[]);
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, one_task())], &[]);
     let ui = &node.ui;
     ui.window().set_size(slint::PhysicalSize::new(1200, 800));
     ui.set_screen(AppScreen::Main);
@@ -2120,7 +2119,8 @@ fn workflow_search_uses_content_and_source_names() {
 #[test]
 #[cfg(feature = "live-preview")]
 fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication() {
-    let (ui, _shown) = board_window(&view());
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
     rail_settled();
     let flow = ui.global::<crate::Flow>();
     let adopt = |ws| crate::actions::board::workflow::adopt(&ui, ws, 0, json!({"runs":[],"templates":[]}));
@@ -2142,6 +2142,24 @@ fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication
         type_char(&ui, &body);
         expected[key] = json!(format!("## {label}\n{body}"));
     }
+    let open = || click(&ui, &buttons(&ui, "Expand")[0]);
+    let full = |label| {
+        let area = of(&ui, "AppArea", label).into_iter().next().expect("full page field");
+        assert!(area.size().height > 420. && area.size().width > 650., "full page editor");
+        area
+    };
+    workflow_snapshot(&ui, "long-draft");
+    open();
+    workflow_snapshot(&ui, "long-editor");
+    click(&ui, &full("Description"));
+    type_char(&ui, "Appendix");
+    click(&ui, &buttons(&ui, "Success criteria")[0]);
+    full("Success criteria");
+    click(&ui, &buttons(&ui, "‹  Back to task")[0]);
+    let edited = flow.get_fields().iter().find(|f| f.key == "description").expect("description");
+    assert!(edited.value.contains("Appendix"));
+    assert_eq!(edited.value.len(), expected["description"].as_str().expect("description").len() + 8);
+    expected["description"] = json!(edited.value.as_str());
     let saved = crate::actions::board::workflow::stored("sample").expect("draft");
     adopt("other");
     adopt("sample");
@@ -2162,6 +2180,19 @@ fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication
     for key in ["description", "criteria"] {
         assert_eq!(view["runs"][0]["tasks"][0][key], expected[key], "{key}");
     }
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, view);
+    for cmd in ["back", "live", "open:0", "node:t1"] {
+        flow.invoke_act(cmd.into());
+    }
+    workflow_snapshot(&ui, "long-run");
+    open();
+    click(&ui, &full("Description"));
+    type_char(&ui, "no edits on a live run");
+    click(&ui, &buttons(&ui, "Success criteria")[0]);
+    full("Success criteria");
+    click(&ui, &buttons(&ui, "‹  Back to task")[0]);
+    assert_eq!(flow.get_selected(), "t1");
+    assert!(flow.get_fields().iter().any(|f| f.value.as_str() == expected["description"]));
 }
 
 #[test]
@@ -2517,6 +2548,13 @@ fn workflow_burndown_counts_voted_tasks_across_live_runs() {
     closed["closure"] = json!({"at":now-86400});
     let adopt = |runs| crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":runs,"templates":[]}));
     adopt(json!([a, b, closed]));
+    assert!(of(&ui, "Burndown", "Burndown").is_empty(), "Live starts with the list");
+    assert_eq!(flow.get_rows().row_data(0).expect("live row").title, "Release checklist");
+    assert!(shown_text(&ui, "75%") > 0);
+    let show_chart = || click(&ui, &of(&ui, "Text", "Burndown")[0]);
+    show_chart();
+    assert_eq!(flow.get_tab(), "burndown");
+    assert_eq!(flow.get_rows().row_count(), 0);
     assert_eq!(of(&ui, "Burndown", "Burndown").len(), 1);
     let stats = || (flow.get_burn().total, flow.get_burn().done, flow.get_burn().index);
     assert_eq!(stats(), (18, 12, 0));
@@ -2532,9 +2570,9 @@ fn workflow_burndown_counts_voted_tasks_across_live_runs() {
     workflow_snapshot(&ui, "burndown-hover");
     let readout = format!("{} UTC   ·   6 left", last.stamp);
     assert!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &readout).next().is_some());
-    click(&ui, &buttons(&ui, "Hide chart")[0]);
+    click(&ui, &of(&ui, "ViewRow", "Live  2")[0]);
     assert!(of(&ui, "Burndown", "Burndown").is_empty());
-    click(&ui, &buttons(&ui, "Burndown  ▾")[0]);
+    show_chart();
     let choose = || of(&ui, "AppDropdown", "Burndown scope")[0].invoke_accessible_default_action();
     choose();
     press(&ui, slint::platform::Key::DownArrow);
@@ -2557,4 +2595,115 @@ fn workflow_burndown_counts_voted_tasks_across_live_runs() {
     workflow_snapshot(&ui, "burndown-complete");
     adopt(json!([]));
     assert!(of(&ui, "Burndown", "Burndown").is_empty());
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_task_discussion_returns_to_the_same_task_and_one_seat_can_toggle_all_marks() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let mut pool = molt_core::workflow::Pool::default();
+    let publish = pool
+        .prepare(
+            json!({"action":"publish","design":{
+                "title":"Study","goal":"Compare","tasks":[
+                    {"key":"a","after":["start"],"title":"Read"},
+                    {"key":"b","after":["start"],"title":"Review"}],"end":["a","b"]
+            }}),
+            1,
+        )
+        .expect("publication");
+    pool.apply(&publish, 1, 1).expect("publish");
+    let start = pool.prepare(json!({"action":"start","source":1}), 2).expect("start");
+    let applied = [(Surface::Quests, publish), (Surface::Quests, start)];
+    super::signs::software();
+    let (mut ws, _) = chain_workspace_applied(tmp.path(), 3, &["a", "b", "c", "d", "e"], false, &["quests"], &applied);
+    ws.sync().expect("sync");
+    drop(ws);
+    let node = Node::start(tmp.path(), &rt);
+    let ui = &node.ui;
+    let ctx = node.ctx(&rt);
+    crate::actions::chat::wire(ui, &ctx);
+    crate::actions::workspace::wire(ui, &ctx);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    ui.set_screen(AppScreen::Main);
+    let _shown = show_headless(ui);
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    flow.invoke_act("open:0".into());
+    flow.invoke_act("node:b".into());
+    let channel = rt.block_on(crate::actions::board::task_chat(
+        &node.w,
+        format!("{:016x}{:016x}", 2, 1),
+    ));
+    crate::actions::board::land_task_chat(ui, channel);
+    // The headless backend has no event loop to deliver push_session.
+    let sync_session = |n: &Node| {
+        let Reply::Session(session) = rt.block_on(n.w.execute(Command::ReadSession)).expect("session") else {
+            panic!("session expected");
+        };
+        crate::mirror::apply_session(ui, &session, false, &n.chat_ui);
+        n.mirror(&rt);
+    };
+    node.until("task chat", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "chat"
+    });
+    let back = || buttons(ui, "‹  Back to task");
+    assert!(ui.get_selected_channel().starts_with("topic:task:"));
+    assert_eq!(back().len(), 1);
+    let key = ui.get_selected_channel();
+    ui.invoke_select_channel("group".into());
+    assert!(back().is_empty());
+    ui.invoke_select_channel(key);
+    node.mirror(&rt);
+    rail_settled();
+    workflow_snapshot(ui, "task-chat");
+    assert!(shown_text(ui, "Review") > 0, "show the task name in the thread");
+    click(ui, &back()[0]);
+    node.until("back to board", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "quests" && ui.get_selected_view() == "board"
+    });
+    assert_eq!(flow.get_selected(), "b");
+    assert_eq!(flow.get_title(), "Study");
+    let notice = ui.get_toast_text();
+    for (flag, want) in [(1, 1), (2, 3), (4, 7), (1, 6), (4, 2), (2, 0)] {
+        flow.invoke_act(format!("flag:{flag}").into());
+        node.until("independent personal flags", |n| {
+            n.mirror(&rt);
+            assert_eq!(ui.get_toast_text(), notice);
+            flow.get_fields()
+                .iter()
+                .filter(|f| f.active)
+                .filter_map(|f| f.key.strip_prefix("flag:")?.parse::<u8>().ok())
+                .sum::<u8>()
+                == want
+        });
+    }
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_sidebar_tracks_tabs_and_counts() {
+    let (ui, _shown) = board_window(&view());
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({"runs":[{"id":2},{"id":3,"closure":"success"}],"templates":[]}),
+    );
+    rail_settled();
+    for (label, tab) in [
+        ("Templates  0", "templates"),
+        ("Archive  1", "archive"),
+        ("Live  1", "live"),
+    ] {
+        let rows = of(&ui, "ViewRow", label);
+        assert_eq!(rows.len(), 1, "{label}");
+        click(&ui, &rows[0]);
+        assert_eq!(flow.get_tab(), tab);
+    }
 }

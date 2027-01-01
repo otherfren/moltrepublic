@@ -109,8 +109,9 @@ is settled in the task chat. A time conditional takes no mark.
 Marks are keyed by task id and seat; `none` removes a seat's mark. Per
 seat and task the later stamp wins (a stamp more than ten minutes ahead
 of the receiving node's clock counts as ten minutes ahead), so nodes may
-briefly differ. A mark is emitted only once every seat announced the
-capability `molt-task-marks-v1`.
+briefly differ. A seat can emit its own mark without waiting for
+other seats to announce support. Readers need `molt-task-marks-v2`
+for all combinations of workflow flags.
 
 A mark lives until its task is closed or removed, not by the chat
 retention clock: the marks of a closed task go once the closing block is

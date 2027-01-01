@@ -413,8 +413,7 @@ fn a_new_device_marks_nothing_before_its_restore_is_known() {
     let e = mark_task(&mut st).expect_err("not the seat's key yet");
     assert!(e.to_string().contains(crate::board::NOT_THE_SEATS_DEVICE), "{e}");
     wire(&mut st, "petra", 10, WorkspaceEvent::Committed(restored.blocks[2].clone()));
-    let e = mark_task(&mut st).expect_err("no seat announced the capability here");
-    assert!(!e.to_string().contains(crate::board::NOT_THE_SEATS_DEVICE), "the key check passed: {e}");
+    mark_task(&mut st).expect("the restored device can mark before any peer announces");
 }
 
 #[tokio::test]

@@ -83,7 +83,7 @@ Findings that shape the plan (4 and 5 from the inventory of
 
 | # | question | decided |
 |---|---|---|
-| D1 | How do task marks travel? | A new log event, emitted only once every roster seat has announced the capability (`seat_caps`, the mechanism of `recovery_auto_approval.md` §7e). It rides the delivery guarantee and the dump. The alternative, a control frame, is safe for old builds but has no resend and no persistence. |
+| D1 | How do task marks travel? | One seat emits its own log event immediately, without waiting for capability announcements. It rides the delivery guarantee and the dump. Replacement devices must be able to read stored marks. |
 | D2 | What is the story chat on the wire? | A `Topic` channel with the reserved name `story:<id>`. No wire change; an old build shows an ordinary topic. A fourth `ChannelRef` variant would hit finding 1 and touch ~40 match sites. Cost: the topic thread rules (expiry, close line) apply to it. |
 | D3 | Is a package void when the board moved since it was drafted? | No. The Kanban voids on a stale `base_rev`; with versions handed on over days that would void almost every package. A package is void only if it no longer applies to the state it meets. `base_rev` stays as a display hint. |
 | D4 | What may a package remove? | A task of an open story, a story that is not done, and any board in any state with all its stories (C§2). A done story leaves only with its board. The blocker rule holds for what is still waited for. |
@@ -253,8 +253,8 @@ to help close a wait story early; the chain never checks.
   announced the capability, it does not welcome a restore onto a
   device without it, like the lock and block-v2. A build below the
   capability cannot open a log that holds a mark.
-- Emitted only when every roster seat announced the capability (D1);
-  until then the command answers with one short fault.
+- One seat can set, combine and clear its marks while peers are offline.
+  Retain the device and in-flight restore checks (D1).
 - Progress (C§7) is computed on read from the fold state and the marks.
 
 ### 4.6 Reads and tools
@@ -392,8 +392,8 @@ across a restart; the old `wake_on` names still work.
 **S5 - Marks.** Tests: last writer wins per `(task, seat)` under
 reordered and duplicated delivery; a mark from seat A cannot set seat
 B's mark; marks drop when the story closes; marks survive a restart
-and a compaction while the story is open; the command refuses while a
-seat lacks the capability; progress follows the table in C§7.
+and a compaction while the story is open. One seat can mark a task before
+any other seat announces. Progress follows the table in C§7.
 
 **S6 - Story chat.** The reserved topic name, its title from the
 board, its entry point on the story row. Tests: the chat opens from a
@@ -435,13 +435,13 @@ and, for the marks, S5.
   nobody later "fixes" it into `verify_chain`.
 - **Mixed builds.** An old build ignores `board_ops` safely (dropped at
   ingest, skipped in the fold). It does not survive a `TaskMarked`
-  event, hence D1. S5 must prove the capability gate with a seat that
-  never announced.
+  event. Sending no longer waits for announcements. Older readers must
+  upgrade to decode marks and avoid delaying subsequent delivery.
 - **Extending `board_ops` is a fold-rule change.** An unknown act or
   field is void at fold, so a build that adds one applies a package an
   older build voids, and the two boards differ from there on. The same
   class as C§10 ("its board just stays old"), but silent. A later act
-  or field therefore waits for the capability of every seat, like D1,
+  or field therefore waits for the capability of every seat,
   or rides a new op name.
 - **An id can be reused by a later package.** Nothing remembers removed
   ids; the engine mints random ones, so reuse takes a hand-built

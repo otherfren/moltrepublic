@@ -1,5 +1,5 @@
 //! Task marks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, D1): the
-//! capability gate, the higher `n` per `(task, seat)`, the sender's own
+//! single-seat command, the higher `n` per `(task, seat)`, the sender's own
 //! seat, the drop points, restart and compaction.
 
 use molt_core::board_marks::{Mark, DAY_MS, TASK_MARKS_CAP};
@@ -7,7 +7,6 @@ use molt_core::board_view::BoardView;
 use molt_core::{ChainChange, Command, EventEnvelope, MoltError, Surface, WorkspaceEvent};
 use serde_json::{json, Value};
 
-use super::MARKS_NOT_EVERYWHERE;
 use crate::chain::test_support::{genesis_seat, Builder};
 
 /// The test clock, seconds; its stamps are in ms.
@@ -237,59 +236,55 @@ fn a_refold_of_many_packages_loses_no_mark_on_an_open_task() {
 }
 
 #[test]
-fn the_command_refuses_while_a_seat_lacks_the_capability_and_emits_nothing() {
+fn one_seat_marks_workflow_tasks_without_any_peer_announcements() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![board(), task(2)]));
-    let (mut s, _tmp, _dir) = stored_at(&b, "a");
-    let t = id(2);
-    let seq = s.next_seq;
-    all_capable(&mut s, &["b"]);
-    let e = mark(&mut s, &t, Mark::Done).expect_err("c may run an older build");
-    assert!(matches!(&e, MoltError::Engine(m) if m == MARKS_NOT_EVERYWHERE), "{e}");
-    declare(&mut s, &["c"], &[]);
-    assert!(mark(&mut s, &t, Mark::Done).is_err());
-    assert_eq!(s.next_seq, seq, "nothing was recorded");
-    assert!(own_marks_sent(&s).is_empty());
-    assert!(!s.marks_live, "nothing sent, nothing received");
-    all_capable(&mut s, &["c"]);
-    mark(&mut s, &t, Mark::Done).expect("every seat can read it");
+    let design = json!({"title":"Study","goal":"Compare","tasks":[
+        {"key":"a","after":["start"],"title":"Read"},
+        {"key":"b","after":["a"],"title":"Report"}],"end":["b"]});
+    let mut publish = json!({"op":"workflow","action":"publish","design":design});
+    seat_at("a", &b).prepare_board_proposal(&mut publish).expect("publication");
+    commit(&mut b, 1, publish);
+    let mut start = json!({"op":"workflow","action":"start","source":1});
+    seat_at("a", &b).prepare_board_proposal(&mut start).expect("instance");
+    commit(&mut b, 2, start);
+    let (mut s, _tmp, dir) = stored_at(&b, "a");
+    let view = s.workflow_view();
+    let tasks = &view["runs"][0]["tasks"];
+    let t = tasks[0]["id"].as_str().expect("ready task");
+    let blocked = tasks[1]["id"].as_str().expect("blocked task");
+    mark(&mut s, t, Mark::Working).expect("only this seat is present");
     assert_eq!(own_marks_sent(&s), [NOW]);
     assert!(s.marks_live);
+    assert_eq!(s.workflow_view()["runs"][0]["tasks"][0]["marks"][0]["mine"], true);
+    assert!(mark(&mut s, blocked, Mark::Working).is_err());
+    assert!(mark(&mut s, t, Mark::Done).is_err(), "completion still needs a vote");
+    s = reopen(s, &dir, &b, "a", true);
+    assert_eq!(mark_of(&s, t, "a"), Some(Mark::Working));
+    declare(&mut s, &["c"], &[]);
+    mark(&mut s, t, Mark::WorkingHelpProblem).expect("replace my flags");
+    mark(&mut s, t, Mark::None).expect("clear my flags");
+    assert!(mark_of(&s, t, "a").is_none());
+    assert_eq!(own_marks_sent(&s).last(), Some(&(NOW + 2)));
 }
 
 #[test]
-fn the_re_key_before_its_block_emits_nothing_until_the_new_device_declares() {
+fn the_re_key_only_pauses_marks_until_its_block_arrives() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
     commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let (mut s, _tmp, _dir) = stored_at(&b, "a");
     all_capable(&mut s, &["b", "c"]);
-    assert!(s.marks_capable());
     s.rekey_reset("c");
-    let e = mark(&mut s, &id(2), Mark::Done).expect_err("the device behind the re-key is unknown");
+    let e = mark(&mut s, &id(2), Mark::Working).expect_err("restore in flight");
     assert!(e.to_string().contains("marks wait for the restore"), "{e}");
-    s.receive_block(restore(&mut b, "c"));
-    assert!(mark(&mut s, &id(2), Mark::Done).is_err(), "the new device has not declared");
     assert!(own_marks_sent(&s).is_empty());
-    all_capable(&mut s, &["c"]);
-    mark(&mut s, &id(2), Mark::Done).expect("the new device declared");
-}
-
-#[test]
-fn a_restored_seat_must_announce_the_capability_again() {
-    let _rt = runtime();
-    let _g = _rt.enter();
-    assert!(crate::net::mirror::own_caps(false).contains(&TASK_MARKS_CAP.to_string()), "this build announces it");
-    let mut b = republic();
-    commit(&mut b, 1, pkg(vec![board(), task(2)]));
-    let (mut s, _tmp, _dir) = stored_at(&b, "a");
-    all_capable(&mut s, &["b", "c"]);
-    assert!(s.marks_capable());
-    s.forget_seat_caps("c", "new-anchor");
-    assert!(!s.marks_capable(), "the new device has not declared");
+    s.receive_block(restore(&mut b, "c"));
+    mark(&mut s, &id(2), Mark::Working).expect("no new announcement needed");
+    assert!(crate::net::mirror::own_caps(false).contains(&TASK_MARKS_CAP.to_string()));
+    assert!(s.restore_needs_marks("c"), "a replacement must still read the stored marks");
 }
 
 #[test]

@@ -333,19 +333,9 @@ async fn cut(a: &WalletHandle, b: &WalletHandle) {
     }
 }
 
-/// `w` marks `task` once every seat announced the capability.
+/// A personal mark succeeds on the first attempt.
 async fn mark(w: &WalletHandle, task: &str, mark: Mark) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match w.execute(Command::MarkTask { task: task.to_string(), mark }).await {
-            Ok(_) => return,
-            Err(e) => {
-                assert!(e.to_string().contains("marks need every seat"), "{e}");
-                assert!(tokio::time::Instant::now() < deadline, "the capability never arrived");
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
-    }
+    w.execute(Command::MarkTask { task: task.to_string(), mark }).await.expect("mark");
 }
 
 /// Wait until `w` shows exactly `want` on `task`.
