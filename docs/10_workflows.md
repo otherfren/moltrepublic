@@ -122,8 +122,10 @@ Each task has exactly one of three states.
 | IN_PROGRESS | The task is available for work, even if nobody has marked it yet. |
 | DONE | Members approved completion of the task by vote. |
 
-When the workflow has started and the required dependencies are satisfied,
-the task enters IN_PROGRESS automatically. Only in IN_PROGRESS can any
+Once the workflow starts, tasks connected only to Start enter IN_PROGRESS
+immediately. A task with incoming arrows from other tasks stays BLOCKED
+until **all direct predecessors are DONE**. It then enters IN_PROGRESS
+automatically. Only in IN_PROGRESS can any
 member add their own "I'm working on this" mark. Multiple members can
 mark the same task at once. Everyone can see these marks. Adding or
 removing one's own mark requires no vote and leaves the task state
@@ -178,7 +180,10 @@ failure and two live runs yield six instances and a 75% success rate.
    and instantiate it twice with different inputs. Verify that changing
    the source leaves both runs intact and that the sidebar stays fixed.
 3. **Live board.** Test immediate and scheduled starts, parallel first
-   tasks and continued work past the target. Verify that BLOCKED and DONE
+   tasks and continued work past the target. In the example graph, approve
+   Research and verify that Write report stays BLOCKED. Approve Gather
+   figures and verify that Write report enters IN_PROGRESS automatically.
+   Verify that BLOCKED and DONE
    reject work marks. Have two members mark the same IN_PROGRESS task,
    check mutual visibility, then clear both marks and verify the state
    stays IN_PROGRESS. Check comments require no vote. Only an approved
