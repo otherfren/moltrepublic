@@ -114,9 +114,22 @@ remain on time as the clock advances.
 
 ### Task coordination and completion
 
-Members can set or clear their own "I'm working on this" mark without
-a vote. All members can see who is working on the task. They can post
-comments and discuss the task in its thread without a vote.
+Each task has exactly one of three states.
+
+| State | Meaning |
+| --- | --- |
+| BLOCKED | The workflow has yet to start or a required dependency is unmet. |
+| IN_PROGRESS | The task is available for work, even if nobody has marked it yet. |
+| DONE | Members approved completion of the task by vote. |
+
+When the workflow has started and the required dependencies are satisfied,
+the task enters IN_PROGRESS automatically. Only in IN_PROGRESS can any
+member add their own "I'm working on this" mark. Multiple members can
+mark the same task at once. Everyone can see these marks. Adding or
+removing one's own mark requires no vote and leaves the task state
+unchanged, even when the last mark is removed.
+
+Members can post comments and discuss the task in its thread without a vote.
 
 **Only an approved task completion vote marks a task as done.** Replace
 the current personal `done` mark with a proposal to complete the task.
@@ -162,9 +175,11 @@ failure and two live runs yield six instances and a 75% success rate.
    and instantiate it twice with different inputs. Verify that changing
    the source leaves both runs intact and that the sidebar stays fixed.
 3. **Live board.** Test immediate and scheduled starts, parallel first
-   tasks and continued work past the target. Check that other members see
-   work marks and comments without a vote. Verify that only an approved
-   task vote advances progress and that 100% still leaves the run open.
+   tasks and continued work past the target. Verify that BLOCKED and DONE
+   reject work marks. Have two members mark the same IN_PROGRESS task,
+   check mutual visibility, then clear both marks and verify the state
+   stays IN_PROGRESS. Check comments require no vote. Only an approved
+   task vote advances progress and 100% still leaves the run open.
 4. **Closure and archive.** Test rejected votes, missing comments and both
    outcomes with different task counts. Verify historical labels, statistics,
    read-only details and navigation back to a filtered archive page.
