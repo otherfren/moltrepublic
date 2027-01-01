@@ -38,8 +38,7 @@ export component ArrowHead inherits Path {
     stroke-width: 0px;
 }
 
-// An edge drawn down, across, down: from (x0, y0) to mid-y, over to x1,
-// down to the head's tip at (x1, y1).
+// Descend to mid-y, optionally via a free channel between columns.
 export component GraphEdge {
     x: 0px;
     y: 0px;
@@ -50,6 +49,8 @@ export component GraphEdge {
     in property <length> x1;
     in property <length> y1;
     in property <length> mid-y;
+    in property <length> exit-y: root.mid-y;
+    in property <length> channel-x: root.x0;
     in property <length> thickness: 2px;
     in property <length> head-size: 10px;
     in property <color> ink: Theme.faint;
@@ -57,12 +58,24 @@ export component GraphEdge {
         x0: root.x0;
         y0: root.y0;
         x1: root.x0;
-        y1: root.mid-y;
+        y1: root.exit-y;
+        thickness: root.thickness;
+        ink: root.ink;
+    }
+    if root.channel-x != root.x0: EdgeSegment {
+        x0: root.x0; y0: root.exit-y;
+        x1: root.channel-x; y1: root.exit-y;
+        thickness: root.thickness;
+        ink: root.ink;
+    }
+    if root.channel-x != root.x0: EdgeSegment {
+        x0: root.channel-x; y0: root.exit-y;
+        x1: root.channel-x; y1: root.mid-y;
         thickness: root.thickness;
         ink: root.ink;
     }
     EdgeSegment {
-        x0: root.x0;
+        x0: root.channel-x;
         y0: root.mid-y;
         x1: root.x1;
         y1: root.mid-y;

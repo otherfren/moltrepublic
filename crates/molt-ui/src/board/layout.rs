@@ -114,10 +114,24 @@ pub(crate) struct EdgeGeom {
     pub from: NodeId,
     pub to: NodeId,
     pub colour: Option<Colour>,
-    /// Down, across, down; one segment when straight.
+    /// One straight segment, three for a bend or five around an obstacle.
     pub segments: Vec<Rect>,
     /// The target's top centre.
     pub head: (f32, f32),
+}
+
+impl EdgeGeom {
+    /// Start, first horizontal lane, vertical channel and final horizontal lane.
+    pub fn path(&self) -> (f32, f32, f32, f32, f32) {
+        let start = self.segments[0];
+        let x = start.x + start.w / 2.0;
+        let lane = self.segments.get(1).map_or(start.y, |s| s.y + s.h / 2.0);
+        if let [_, _, channel, last, _] = self.segments.as_slice() {
+            (x, start.y, lane, channel.x + channel.w / 2.0, last.y + last.h / 2.0)
+        } else {
+            (x, start.y, lane, x, lane)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -677,12 +691,14 @@ pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
     }
     let height = if rows == 0 { 0.0 } else { y - m.gap_y };
     let mut nodes = Vec::with_capacity(layout.nodes.len());
-    let mut at: HashMap<&NodeId, (Rect, usize)> = HashMap::with_capacity(layout.nodes.len());
+    let mut occupied = BTreeSet::new();
+    let mut at: HashMap<&NodeId, (Rect, usize, usize)> = HashMap::with_capacity(layout.nodes.len());
     let mut width = 0.0f32;
     for n in &layout.nodes {
         let rect = Rect { x: n.col as f32 * (m.card_w + m.gap_x), y: row_y[n.row], w: m.card_w, h: tall(&n.id) };
         width = width.max(rect.x + rect.w);
-        at.insert(&n.id, (rect, n.row));
+        occupied.insert((n.col, n.row));
+        at.insert(&n.id, (rect, n.row, n.col));
         nodes.push(Placed { id: n.id.clone(), rect });
     }
 
@@ -690,13 +706,42 @@ pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
         .edges
         .iter()
         .filter_map(|e| {
-            let (s, _) = at.get(&e.from)?;
-            let (t, t_row) = at.get(&e.to)?;
-            let (segments, head) = route(*s, *t, row_y[*t_row] - m.gap_y / 2.0, m.line);
+            let &(s, sr, sc) = at.get(&e.from)?;
+            let &(t, tr, tc) = at.get(&e.to)?;
+            let lane = row_y[tr] - m.gap_y / 2.0;
+            // A skipped row can contain a card or a join in the descent column.
+            // Only bend around occupied slots. Both turns stay in row gaps.
+            let (segments, head) = if tr > sr + 1 && occupied.range((sc, sr + 1)..(sc, tr)).next().is_some() {
+                let left = tc < sc || (tc == sc && sc > 0 && s.x + s.w >= width);
+                let channel = if left { s.x - m.gap_x / 2.0 } else { s.x + s.w + m.gap_x / 2.0 };
+                let exit = row_y[sr + 1] - m.gap_y * 0.65;
+                let entry = row_y[tr] - m.gap_y * 0.35;
+                detour(s, t, exit, channel, entry, m.line)
+            } else {
+                route(s, t, lane, m.line)
+            };
+            for segment in &segments {
+                width = width.max(segment.x + segment.w);
+            }
             Some(EdgeGeom { from: e.from.clone(), to: e.to.clone(), colour: e.colour, segments, head })
         })
         .collect();
     Geometry { nodes, edges, width, height, order: layout.order.clone() }
+}
+
+fn detour(s: Rect, t: Rect, exit: f32, x: f32, entry: f32, line: f32) -> (Vec<Rect>, (f32, f32)) {
+    let half = line / 2.0;
+    let (sx, sy) = (s.x + s.w / 2.0, s.y + s.h);
+    let (tx, ty) = (t.x + t.w / 2.0, t.y);
+    let across = |a: f32, b: f32, y: f32| Rect { x: a.min(b) - half, y: y - half, w: (a - b).abs() + line, h: line };
+    let segments = vec![
+        Rect { x: sx - half, y: sy, w: line, h: exit - sy + half },
+        across(sx, x, exit),
+        Rect { x: x - half, y: exit - half, w: line, h: entry - exit + line },
+        across(x, tx, entry),
+        Rect { x: tx - half, y: entry - half, w: line, h: ty - entry + half },
+    ];
+    (segments, (tx, ty))
 }
 
 /// Down from `s`'s bottom centre to `lane`, across, down to `t`'s top centre.

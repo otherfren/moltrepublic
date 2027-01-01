@@ -128,18 +128,77 @@ impl State {
         g.set_lines(rows(
             geo.edges
                 .iter()
-                .filter_map(|edge| {
-                    let s = geo.nodes.iter().find(|n| n.id == edge.from)?.rect;
-                    Some(FlowLine {
-                        sx: s.x + s.w / 2.,
-                        sy: s.y + s.h,
+                .map(|edge| {
+                    let (sx, sy, exit_y, channel_x, mid_y) = edge.path();
+                    FlowLine {
+                        sx,
+                        sy,
+                        exit_y,
+                        channel_x,
+                        mid_y,
                         tx: edge.head.0,
                         ty: edge.head.1,
-                    })
+                    }
                 })
                 .collect(),
         ));
     }
+    pub(super) fn dependencies(&self) -> FlowField {
+        let d = self.design();
+        let l = |en, de| self.l(en, de);
+        let possible = layout::connect_targets(&self.tasks(), &self.node);
+        let mut ids = Vec::new();
+        let mut labels = Vec::new();
+        let mut selections = Vec::new();
+        let mut chosen = Vec::new();
+        for x in arr(&d["tasks"]) {
+            let k = text(&x["key"]);
+            let linked = possible.lift.contains(k);
+            if linked || possible.add.contains(k) {
+                let title = text(&x["title"]);
+                ids.push(k.to_owned());
+                labels.push(title.to_owned());
+                selections.push(linked);
+                if linked {
+                    chosen.push(title);
+                }
+            }
+        }
+        let count = chosen.len();
+        let summary = if chosen.is_empty() {
+            l("Select predecessors…", "Vorgänger auswählen …").to_owned()
+        } else {
+            chosen.join(", ")
+        };
+        let explanation = if ids.is_empty() {
+            l(
+                "Begins at Start. No predecessors available.",
+                "Beginnt direkt nach Start. Keine Vorgänger verfügbar.",
+            )
+        } else if count == 0 {
+            l(
+                "Begins at Start. Select tasks to wait for.",
+                "Beginnt direkt nach Start. Wähle hier die erforderlichen Vorgänger.",
+            )
+        } else {
+            l(
+                "Begins once all selected tasks are done.",
+                "Beginnt, sobald alle ausgewählten Tasks erledigt sind.",
+            )
+        };
+        FlowField {
+            kind: "dependencies".into(),
+            label: l("Dependencies", "Abhängigkeiten").into(),
+            value: explanation.into(),
+            chosen: count as i32,
+            options: strings(&labels),
+            ids: strings(&ids),
+            hint: summary.into(),
+            selections: rows(selections),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn inspector(&self, g: &Flow<'_>) {
         let d = self.design();
         let task = arr(&d["tasks"]).iter().find(|t| t["key"] == self.node);
@@ -237,44 +296,6 @@ impl State {
         } else if self.mode == "draft" {
             if let Some(t) = task {
                 f.push(field("title", title, text(&t["title"]), ""));
-                let possible = layout::connect_targets(&self.tasks(), &self.node);
-                let mut predecessors = Vec::new();
-                for x in arr(&d["tasks"]) {
-                    let k = text(&x["key"]);
-                    let linked = possible.lift.contains(k);
-                    if linked || possible.add.contains(k) {
-                        predecessors.push(crate::FlowDependency {
-                            key: k.into(),
-                            title: text(&x["title"]).into(),
-                            linked,
-                        });
-                    }
-                }
-                let count = predecessors.iter().filter(|p| p.linked).count();
-                let explanation = if predecessors.is_empty() {
-                    l(
-                        "Begins at Start. No predecessors available.",
-                        "Beginnt direkt nach Start. Keine Vorgänger verfügbar.",
-                    )
-                } else if count == 0 {
-                    l(
-                        "Begins at Start. Select tasks to wait for.",
-                        "Beginnt direkt nach Start. Wähle hier die erforderlichen Vorgänger.",
-                    )
-                } else {
-                    l(
-                        "Begins once all checked tasks are done.",
-                        "Beginnt, sobald alle angehakten Tasks erledigt sind.",
-                    )
-                };
-                f.push(FlowField {
-                    kind: "dependencies".into(),
-                    label: l("Dependencies", "Abhängigkeiten").into(),
-                    value: explanation.into(),
-                    chosen: count as i32,
-                    predecessors: rows(predecessors),
-                    ..Default::default()
-                });
                 f.push(FlowField {
                     kind: "human".into(),
                     ..action(
@@ -315,6 +336,7 @@ impl State {
                         ..field(key, name, text(&t[key]), hint)
                     });
                 }
+                f.push(self.dependencies());
                 f.push(action(
                     "delete-task",
                     l("Remove task", "Task entfernen"),
@@ -327,8 +349,8 @@ impl State {
                 ));
             } else {
                 heading = l("Template", "Vorlage");
-                f.push(field("title", title, text(&d["title"]), ""));
-                f.push(field("goal", goal, text(&d["goal"]), ""));
+                f.push(field("title", &format!("{title} *"), text(&d["title"]), ""));
+                f.push(field("goal", &format!("{goal} *"), text(&d["goal"]), ""));
                 f.push(field(
                     "tags",
                     "Tags",

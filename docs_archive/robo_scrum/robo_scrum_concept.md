@@ -412,9 +412,11 @@ drops such a payload before it can be proposed.
     opens the full list read-only, each title with its status.
     A card held down lights itself, the edges into it and the cards it
     waits for directly (through its join too); the release ends it.
-  - **Edges** run down, across, down, with an arrow head: predecessor to
-    dependent, or predecessors to the join and the join to its
-    dependents. Edges at a join take its colour, muted at rest.
+  - **Edges** point from predecessor to dependent, or from predecessors to
+    the join and from the join to its dependents. They turn in the gaps
+    between rows. If a card or join blocks a vertical segment, the edge
+    skirts it through the gap beside its column and turns back above the
+    destination. Edges at a join take its colour, muted at rest.
 - **The draft drives every change.** "Edit" switches the board to the
   draft; on an empty board the button reads "Plan tasks". In the draft:
   - **Drag to place**: drag a card and drop it between two cards; this

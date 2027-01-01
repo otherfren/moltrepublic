@@ -250,15 +250,13 @@ impl BoardUi {
         // (waited-for card, waiting card, ink) of every drawn dependency
         let mut waits: Vec<(String, String, i32)> = Vec::new();
         for e in &geo.edges {
-            let Some(first) = e.segments.first() else { continue };
-            let (x0, y0) = (first.x + m.line / 2.0, first.y);
-            let mid = e.segments.get(1).map_or(y0, |s| s.y + m.line / 2.0);
+            let (x0, y0, exit, channel, mid) = e.path();
             let join = join_index(&e.from).or_else(|| join_index(&e.to)).unwrap_or(-1);
             let to = match &e.to {
                 NodeId::Task(t) => t.as_str().into(),
                 NodeId::Join(_) => SharedString::new(),
             };
-            g.edges.push(BoardEdge { x0: x0 + PAD, y0: y0 + PAD, mid_y: mid + PAD, x1: e.head.0 + PAD, y1: e.head.1 + PAD, ink: ink(e.colour), join, to });
+            g.edges.push(BoardEdge { x0: x0 + PAD, y0: y0 + PAD, exit_y: exit + PAD, channel_x: channel + PAD, mid_y: mid + PAD, x1: e.head.0 + PAD, y1: e.head.1 + PAD, ink: ink(e.colour), join, to });
             if let (NodeId::Task(a), NodeId::Task(b)) = (&e.from, &e.to) {
                 waits.push((a.clone(), b.clone(), -1));
             }

@@ -771,6 +771,13 @@ export component AppDropdown inherits Rectangle {
     // (e.g. a "not implemented yet" option). Empty = every row enabled.
     in property <[bool]> enabled;
     in-out property <int> current-index: 0;
+    // A nonempty selection model enables controlled multi-selection.
+    in property <[bool]> selections;
+    in property <string> summary;
+    property <bool> multiple: root.selections.length > 0;
+    pure function picked(i: int) -> bool {
+        root.multiple ? root.selections[i] : i == root.current-index
+    }
     callback changed(int);
 
     // what a screen reader calls it: the caption beside it
@@ -802,14 +809,14 @@ export component AppDropdown inherits Rectangle {
     }
     function pick(i: int) {
         if (i >= 0 && i < root.model.length && root.row-enabled(i)) {
-            root.current-index = i;
+            if root.multiple { root.mark(i); } else { root.current-index = i; }
             root.changed(i);
-            pop.close();
+            if !root.multiple { pop.close(); }
         }
     }
     accessible-role: combobox;
     accessible-label: root.name;
-    accessible-value: root.model[root.current-index];
+    accessible-value: root.multiple ? root.summary : root.model[root.current-index];
     accessible-expandable: true;
     accessible-expanded: pop.is-open;
     accessible-action-default => { root.open-list(); }
@@ -826,7 +833,8 @@ export component AppDropdown inherits Rectangle {
         padding-right: 10px;
         spacing: 6px;
         Text {
-            text: root.model[root.current-index];
+            text: root.accessible-value;
+            overflow: elide;
             color: Theme.text;
             font-size: Theme.fs-body;
             vertical-alignment: center;
@@ -850,11 +858,18 @@ export component AppDropdown inherits Rectangle {
     }
     property <length> row-h: 31px * Theme.ui-scale;
     property <length> list-h: root.model.length * root.row-h + 8px;
+    property <length> above: max(0px, root.absolute-position.y - 10px);
+    property <length> below: max(0px, KeyFocus.window-h - root.absolute-position.y - root.height - 10px);
+    property <length> menu-h: min(root.list-h, 8 * root.row-h + 8px);
+    property <bool> upwards: root.multiple && root.below < root.menu-h && root.above > root.below;
     pop := PopupWindow {
         x: 0;
-        y: parent.height + 2px;
+        // A single pick closes explicitly. Multi-picks keep the list open.
+        close-policy: close-on-click-outside;
+        y: root.upwards ? -self.height - 2px : parent.height + 2px;
         width: root.width;
-        height: KeyFocus.window-h > 0px ? min(root.list-h, KeyFocus.window-h - 16px) : root.list-h;
+        height: root.multiple ? min(root.menu-h, max(root.above, root.below))
+            : KeyFocus.window-h > 0px ? min(root.list-h, KeyFocus.window-h - 16px) : root.list-h;
         forward-focus: list-keys;
         list-keys := KeyScope {
             key-pressed(ev) => {
@@ -865,6 +880,7 @@ export component AppDropdown inherits Rectangle {
                 } else if (ev.text == Key.Return || ev.text == " ") {
                     if (!ev.repeat && root.place == WikiState.shown-ws && root.id-of(root.marked) == root.marked-id) {
                         root.pick(root.marked);
+                        if root.multiple && ev.text == Key.Return { pop.close(); }
                     } else if (!ev.repeat) {
                         // seen by now: the next press takes it
                         root.mark(root.marked);
@@ -899,22 +915,30 @@ export component AppDropdown inherits Rectangle {
                         height: root.row-h;
                         accessible-role: list-item;
                         accessible-label: opt;
-                        accessible-item-selected: i == root.current-index;
+                        accessible-item-selected: root.picked(i);
                         accessible-action-default => { root.pick(i); }
                         border-radius: Theme.win95 ? 0px : 4px;
                         border-width: i == root.marked ? 2px : 0px;
                         border-color: Theme.accent;
-                        background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
+                        background: !root.row-enabled(i) ? transparent : (root.picked(i) ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
                         HorizontalLayout {
                             padding-left: 10px;
                             spacing: 6px;
+                            if root.multiple: Text {
+                                width: 18px * Theme.ui-scale;
+                                text: root.picked(i) ? "✓" : "";
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
                             Text {
                                 text: opt;
+                                overflow: elide;
+                                horizontal-stretch: root.multiple ? 1 : 0;
                                 color: root.row-enabled(i) ? Theme.text : Theme.dim;
                                 font-size: Theme.fs-body;
                                 vertical-alignment: center;
                             }
-                            Text {
+                            if !root.multiple || !root.row-enabled(i): Text {
                                 text: root.row-enabled(i) ? "" : Strings.not-implemented-yet;
                                 color: Theme.dim;
                                 font-size: Theme.fs-cap;

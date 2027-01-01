@@ -1,29 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Theme } from "theme.slint";
-import { AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint } from "components.slint";
+import { AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint, FixedWarning } from "components.slint";
 import { GraphEdge } from "graph.slint";
 
 export struct FlowRow {
-    title: string, meta: string, detail: string, badge: string, tone: int, progress: float,
+    title: string, meta: string, detail: string, badge: string, draft: bool, tone: int, progress: float,
 }
 export struct FlowNode {
     key: string, title: string, meta: string, left: float, top: float, tone: int, human: bool,
 }
-export struct FlowLine { sx: float, sy: float, tx: float, ty: float }
-export struct FlowDependency { key: string, title: string, linked: bool }
+export struct FlowLine { sx: float, sy: float, exit-y: float, channel-x: float, mid-y: float, tx: float, ty: float }
 export struct FlowField {
-    predecessors: [FlowDependency], ids: [string], choices: string,
+    selections: [bool], ids: [string], choices: string,
     key: string, label: string, value: string, hint: string, options: [string], chosen: int,
     kind: string, active: bool,
 }
 export global Flow {
     in-out property <bool> offered;
+    in-out property <bool> confirm-discard;
     in-out property <bool> de;
     in-out property <string> tab;
     in-out property <string> title;
     in-out property <string> subtitle;
     in-out property <string> primary;
     in-out property <string> message;
+    in-out property <bool> missing-title;
+    in-out property <bool> missing-goal;
+    in-out property <bool> missing-tasks;
+    out property <bool> incomplete: missing-title || missing-goal || missing-tasks;
+    in-out property <int> flash;
     in-out property <string> empty;
     in-out property <string> query;
     in-out property <string> selected;
@@ -112,12 +117,12 @@ component Entry inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { Flow.act("open:" + root.idx); }
     }
-    if root.tile && root.item.badge != (Flow.de ? "Privat" : "Private"): AppButton {
-        label: Flow.de ? "Starten →" : "Start →";
+    if root.tile: AppButton {
+        label: root.item.draft ? (Flow.de ? "Löschen" : "Delete") : (Flow.de ? "Starten →" : "Start →");
         width: 92px * Theme.ui-scale;
         x: parent.width - self.width - 12px * Theme.ui-scale;
         y: parent.height - self.height - 9px * Theme.ui-scale;
-        clicked => { Flow.act("launch:" + root.idx); }
+        clicked => { Flow.act((root.item.draft ? "discard-tile:" : "launch:") + root.idx); }
     }
 }
 
@@ -156,6 +161,7 @@ component Catalogue inherits VerticalLayout {
             edited => { Flow.act("search"); }
         }
         AppDropdown {
+            name: Flow.de ? "Workflows filtern" : "Filter workflows";
             model: Flow.filters; current-index: Flow.filter;
             width: min(185px * Theme.ui-scale, root.width * 0.32);
             changed(index) => { Flow.act("filter:" + index); }
@@ -230,12 +236,16 @@ component DependencyGroup inherits Rectangle {
         spacing: 4px * Theme.ui-scale;
         HorizontalLayout {
             Text { text: root.field.label; color: Theme.text; font-size: Theme.fs-body; font-weight: 650; }
-            Caption { text: root.field.chosen + " / " + root.field.predecessors.length; horizontal-alignment: right; }
+            Caption { text: root.field.chosen + " / " + root.field.options.length; horizontal-alignment: right; }
         }
         Text { text: root.field.value; wrap: word-wrap; color: Theme.dim; font-size: Theme.fs-cap; }
-        for task in root.field.predecessors: AppCheck {
-            label: task.title; checked: task.linked; controlled: true; clip: true;
-            toggled(_) => { Flow.act("link:" + task.key); }
+        if root.field.options.length > 0: AppDropdown {
+            name: root.field.label;
+            model: root.field.options;
+            ids: root.field.ids;
+            selections: root.field.selections;
+            summary: root.field.hint;
+            changed(i) => { Flow.act("link:" + root.field.ids[i]); }
         }
     }
 }
@@ -297,6 +307,12 @@ component Inspector inherits Rectangle {
     in-out property <bool> wide;
     property <bool> task-edit: Flow.editing && Flow.selected != "start" && Flow.selected != "end";
     property <bool> reveal-new-input;
+    property <int> pulse: Flow.flash;
+    changed pulse => {
+        if self.pulse == 3 && (Flow.missing-title || Flow.missing-goal) {
+            area.viewport-y = 0px;
+        }
+    }
     property <string> current-node: Flow.selected;
     changed current-node => { if !self.reveal-new-input { area.viewport-y = 0px; } }
     changed task-edit => { if !self.task-edit { self.wide = false; } }
@@ -332,9 +348,11 @@ component Inspector inherits Rectangle {
             content := VerticalLayout {
                 x: 0px; y: 0px; width: area.width; height: self.preferred-height; alignment: start; spacing: 13px * Theme.ui-scale;
                 for f in Flow.fields: VerticalLayout {
+                    property <bool> missing: !root.task-edit && ((f.key == "title" && Flow.missing-title)
+                        || (f.key == "goal" && Flow.missing-goal));
                     alignment: start; spacing: 5px;
                     if f.label != "" && (f.kind == "input" || f.kind == "options" || f.kind == "text"): Caption {
-                        text: f.label; font-weight: 600;
+                        text: f.label; font-weight: 600; color: parent.missing ? Theme.bad : Theme.dim;
                     }
                     if f.kind == "parameter": ParameterCard { field: f; }
                     if f.kind == "dependencies": DependencyGroup { field: f; }
@@ -357,6 +375,12 @@ component Inspector inherits Rectangle {
                         edited => { Flow.edit(f.key, self.text); }
                     }
                     if f.kind == "input": field := AppField {
+                        accessible-role: text-input;
+                        accessible-label: f.label;
+                        invalid: parent.missing;
+                        border-width: self.invalid ? max(2px, Theme.border-w) : Theme.border-w;
+                        background: !self.invalid ? Theme.panel
+                            : Theme.bad.transparentize(mod(Flow.flash, 2) == 1 ? 0.62 : 0.91);
                         text: f.value; placeholder: f.hint;
                         edited => { Flow.edit(f.key,self.text); }
                     }
@@ -405,7 +429,9 @@ component Diagram inherits Flickable {
         for e in Flow.lines: GraphEdge {
             x0: e.sx * 1px * Theme.ui-scale; y0: e.sy * 1px * Theme.ui-scale;
             x1: e.tx * 1px * Theme.ui-scale; y1: e.ty * 1px * Theme.ui-scale;
-            mid-y: self.y1 - 20px * Theme.ui-scale; ink: Theme.faint;
+            exit-y: e.exit-y * 1px * Theme.ui-scale;
+            channel-x: e.channel-x * 1px * Theme.ui-scale;
+            mid-y: e.mid-y * 1px * Theme.ui-scale; ink: Theme.faint;
         }
         for n in Flow.nodes: Rectangle {
             property <bool> endpoint: n.key == "start" || n.key == "end";
@@ -431,6 +457,11 @@ component Diagram inherits Flickable {
 
 export component WorkflowPane inherits Rectangle {
     background: Theme.bg;
+    Timer {
+        interval: 210ms;
+        running: Flow.flash > 0;
+        triggered => { Flow.flash -= 1; }
+    }
     VerticalLayout {
         padding: Theme.pad; spacing: 14px * Theme.ui-scale;
         HorizontalLayout {
@@ -441,13 +472,55 @@ export component WorkflowPane inherits Rectangle {
                 Text { text: Flow.title; font-size: Theme.fs-h1; font-weight: 700; color: Theme.text; overflow: elide; }
                 if Flow.subtitle != "": Caption { text: Flow.subtitle; }
             }
-            if Flow.editing: AppButton { label: "+ Task"; clicked => { Flow.act("add"); } }
+            if Flow.editing && !Flow.confirm-discard: AppButton {
+                label: Flow.de ? "Entwurf löschen" : "Delete draft";
+                clicked => { Flow.act("discard"); }
+            }
+            if Flow.editing: AppButton { label: "+ Task"; primary: Flow.missing-tasks; clicked => { Flow.act("add"); } }
             if Flow.primary != "": AppButton {
                 label: Flow.primary; primary: true; enabled: !Flow.busy;
                 clicked => { Flow.act("primary"); }
             }
         }
-        if Flow.message != "": Text { text: Flow.message; color: Theme.warn; wrap: word-wrap; font-size: Theme.fs-body; }
+        if Flow.confirm-discard && Flow.editing: Rectangle {
+            background: Theme.bad.transparentize(0.91);
+            border-width: Theme.border-w; border-color: Theme.bad; border-radius: Theme.radius;
+            height: confirmation.preferred-height;
+            confirmation := HorizontalLayout {
+                padding: 12px * Theme.ui-scale; spacing: 10px * Theme.ui-scale;
+                Text {
+                    text: Flow.de ? "Lokalen Entwurf löschen? Veröffentlichte Vorlagen bleiben erhalten."
+                                  : "Delete this local draft? Published templates will be kept.";
+                    wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    color: Theme.text; font-size: Theme.fs-body;
+                }
+                AppButton { label: Flow.de ? "Abbrechen" : "Cancel"; clicked => { Flow.act("discard-cancel"); } }
+                AppButton { label: Flow.de ? "Endgültig löschen" : "Delete permanently"; clicked => { Flow.act("discard-confirm"); } }
+            }
+        }
+        if Flow.message != "": Rectangle {
+            background: Theme.bad.transparentize(0.90);
+            border-width: Theme.border-w;
+            border-color: Theme.bad;
+            border-radius: Theme.radius;
+            height: alert.preferred-height;
+            alert := HorizontalLayout {
+                padding: 12px * Theme.ui-scale; spacing: 12px * Theme.ui-scale;
+                Rectangle {
+                    width: 28px * Theme.ui-scale; height: self.width; border-radius: self.width / 2;
+                    background: Theme.bad;
+                    Text { text: "!"; color: white; font-size: Theme.fs-h2; font-weight: 800; vertical-alignment: center; horizontal-alignment: center; }
+                }
+                VerticalLayout {
+                    spacing: 3px; horizontal-stretch: 1;
+                    FixedWarning {
+                        text: Flow.incomplete ? (Flow.de ? "Vorlage unvollständig" : "Incomplete template")
+                            : (Flow.de ? "Bitte prüfen" : "Please check");
+                    }
+                    Text { text: Flow.message; color: Theme.text; wrap: word-wrap; font-size: Theme.fs-body; }
+                }
+            }
+        }
         if !Flow.detail: Catalogue { }
         if Flow.detail: HorizontalLayout {
             spacing: 12px; vertical-stretch: 1;

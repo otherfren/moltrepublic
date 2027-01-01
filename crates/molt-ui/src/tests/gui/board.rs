@@ -2176,18 +2176,16 @@ fn workflow_dependencies_group_marks_the_actual_predecessors() {
     for cmd in ["new", "add", "add"] {
         flow.invoke_act(cmd.into());
     }
-    let dependency = || {
-        of(&ui, "AppCheck", "New task 1")
-            .into_iter()
-            .next()
-            .expect("predecessor checkbox")
-    };
+    let dependency = || of(&ui, "AppDropdown", "Dependencies").into_iter().next().expect("predecessor select");
     let group = || {
         flow.get_fields()
             .iter()
             .find(|f| f.kind == "dependencies")
             .expect("dependencies group")
     };
+    let fields = flow.get_fields().iter().collect::<Vec<_>>();
+    let criteria = fields.iter().position(|f| f.key == "criteria").expect("success criteria");
+    assert_eq!(fields[criteria + 1].kind, "dependencies", "dependencies follow success criteria");
     assert_eq!(group().label, "Dependencies");
     assert_eq!(group().chosen, 1);
     let human = || {
@@ -2204,10 +2202,38 @@ fn workflow_dependencies_group_marks_the_actual_predecessors() {
     assert!(width() > narrow * 1.5);
     click(&ui, &buttons(&ui, "Show graph")[0]);
     dependency().invoke_accessible_default_action();
+    press(&ui, slint::platform::Key::Return);
     assert_eq!(group().chosen, 0);
     assert!(group().value.contains("Start"));
     dependency().invoke_accessible_default_action();
+    press(&ui, slint::platform::Key::Return);
     assert_eq!(group().chosen, 1);
+    flow.invoke_act("add".into());
+    dependency().invoke_accessible_default_action();
+    type_char(&ui, " ");
+    assert_eq!(group().chosen, 2);
+    assert!(flow.get_lines().iter().any(|e| (e.channel_x - e.sx).abs() > 90.));
+    workflow_snapshot(&ui, "multiselect");
+    press(&ui, slint::platform::Key::DownArrow);
+    type_char(&ui, " ");
+    assert_eq!(group().selections.iter().collect::<Vec<_>>(), [true, false]);
+    press(&ui, slint::platform::Key::Escape);
+
+    // The menu opens upwards near the window edge. A click must leave
+    // it open for the next pick, just like toggling with the space bar.
+    use slint::platform::{PointerEventButton, WindowEvent};
+    click(&ui, &dependency());
+    let mut position = dependency().absolute_position();
+    position.x += 60.;
+    position.y -= 20.;
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(group().chosen, 2);
+    type_char(&ui, " ");
+    assert_eq!(group().chosen, 1, "mouse selection keeps the list open");
+    press(&ui, slint::platform::Key::Escape);
 }
 
 #[test]
@@ -2311,4 +2337,97 @@ fn workflow_parameter_cards_explain_file_references_and_reject_duplicate_names()
     flow.invoke_edit("value:file".into(), "abc".into());
     flow.invoke_act("primary".into());
     assert_eq!(sent.borrow()["values"]["file"], "abc");
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_required_fields_flash_and_clear_individually_before_publication() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, json!({"runs":[],"templates":[]}));
+    crate::actions::board::land_draft(&ui, "sample", "");
+    let proposals = std::rc::Rc::new(std::cell::Cell::new(0));
+    let calls = proposals.clone();
+    flow.on_propose(move |_| calls.set(calls.get() + 1));
+    flow.invoke_act("new".into());
+    assert!(flow.get_message().is_empty());
+    flow.invoke_edit("title".into(), "   ".into());
+    flow.invoke_act("primary".into());
+    assert_eq!(proposals.get(), 0, "missing fields must block publication locally");
+    for word in ["Titel", "Ziel", "Task"] {
+        assert!(flow.get_message().contains(word), "{}", flow.get_message());
+    }
+    flow.invoke_act("add".into());
+    flow.invoke_act("primary".into());
+    assert_eq!(flow.get_selected(), "start");
+    assert!(!flow.get_message().contains("Task"));
+    let tick = || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(240));
+    let fill = |label| {
+        let field = of(&ui, "AppField", label).into_iter().next().expect("required field");
+        let p = field.absolute_position();
+        let image = ui.window().take_snapshot().expect("validation");
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = |f: f32| f.round() as usize;
+        image.as_slice()[px(p.y + 7.) * image.width() as usize + px(p.x + 7.)]
+    };
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    let first = fill("Titel *");
+    assert!(first.r > first.g, "red flash");
+    assert_eq!(first, fill("Ziel *"));
+    workflow_snapshot(&ui, "validation");
+    tick();
+    assert_ne!(first, fill("Titel *"));
+    tick();
+    assert_eq!(first, fill("Ziel *"));
+    tick();
+    flow.invoke_edit("title".into(), "Bericht".into());
+    assert!(!flow.get_message().contains("Titel") && flow.get_message().contains("Ziel"));
+    assert_ne!(fill("Titel *"), fill("Ziel *"));
+    flow.invoke_edit("goal".into(), "Ergebnisse vergleichen".into());
+    assert!(flow.get_message().is_empty());
+    assert_eq!(fill("Titel *"), fill("Ziel *"));
+    flow.invoke_act("primary".into());
+    assert_eq!(proposals.get(), 1);
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_local_draft_can_be_discarded_without_a_vote() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":[],"templates":[]}));
+    crate::actions::board::land_draft(&ui, "sample", "");
+    flow.on_propose(|_| panic!("discard is local"));
+    let persisted = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let disk = persisted.clone();
+    ui.global::<crate::Board>().on_draft_save(move |value| *disk.borrow_mut() = value.to_string());
+    for name in ["Keep", "Discard"] {
+        flow.invoke_act("new".into());
+        flow.invoke_edit("title".into(), name.into());
+        flow.invoke_act("back".into());
+    }
+    assert!(flow.get_rows().iter().all(|r| r.badge == "Local draft"));
+    let idx = flow
+        .get_rows()
+        .iter()
+        .position(|r| r.title == "Discard")
+        .expect("draft");
+    flow.invoke_act(format!("open:{idx}").into());
+    click(&ui, &buttons(&ui, "Delete draft")[0]);
+    click(&ui, &buttons(&ui, "Cancel")[0]);
+    assert!(flow.get_editing());
+    click(&ui, &buttons(&ui, "Delete draft")[0]);
+    click(&ui, &buttons(&ui, "Delete permanently")[0]);
+    assert!(!flow.get_detail());
+    let saved = crate::actions::board::workflow::stored("sample").expect("other draft");
+    assert!(saved.contains("Keep") && !saved.contains("Discard"));
+    assert_eq!(*persisted.borrow(), saved);
+    click(&ui, &buttons(&ui, "Delete")[0]);
+    click(&ui, &buttons(&ui, "Delete permanently")[0]);
+    assert!(crate::actions::board::workflow::stored("sample").is_none());
+    assert!(persisted.borrow().is_empty(), "clear the stored draft on the last deletion");
+    assert_eq!(flow.get_rows().row_count(), 0);
 }

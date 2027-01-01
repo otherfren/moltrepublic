@@ -41,7 +41,7 @@ Members      |
   a compact list option. Filter by free-form tags. Each card shows the
   title, short goal, task and parameter counts, usage and success rate.
   Open the graph or propose a run. Create and edit templates
-  in the designer within this tab. Offer a My drafts filter and keep
+  in the designer within this tab. Offer a Local drafts filter and keep
   unpublished drafts out of the shared pool.
 - **Archive** shows a searchable, sortable, paginated table. Filter by
   completion period, result and source template. Show title, result,
@@ -55,12 +55,14 @@ workflow moves its entry to Archive.
 
 ## 2. From design to execution
 
-### Private drafts
+### Local drafts
 
 Any member can start a blank draft or duplicate a template from the pool.
 Drafts are always private to their author. Autosave them locally, including
-incomplete designs, and restore them under My drafts. Authors can freely
-define tags for their templates.
+incomplete designs, and restore them under Local drafts. Authors can freely
+define tags for their templates. Label each local draft explicitly. Let
+the author delete it after confirmation without a vote. This only removes
+the local copy, leaving any submitted proposal and published template intact.
 
 ### Template design
 
@@ -88,9 +90,17 @@ assess the work and judge the overall outcome themselves.
 Use the Wiki's multiline editor for both Markdown fields, with wrapping,
 scrolling, adjustable height and a wider writing view. Keep the Markdown
 source intact through draft restoration, publication and instantiation.
-Group predecessor checkboxes inside a labelled border. An empty selection
+Check for a title, a goal and at least one task before proposing a template.
+Show missing requirements in a prominent banner. Reveal and briefly flash
+empty required fields in red, clearing each indication as it is corrected.
+
+Place a bordered, multi-select predecessor dropdown directly below success
+criteria. Keep the closed control one line high. An empty selection
 connects the task to Start. Show the human assistance flag on the task
 card even when another node is selected. Keep priority and status visible.
+
+Route dependencies through the gaps between rows and columns when another
+card blocks the path. Keep arrowheads on the top edge of the destination.
 
 Every placeholder is required. Define it once with a name, type,
 description and allowed values for a choice. The initial types are

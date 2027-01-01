@@ -2,7 +2,7 @@
 use crate::board::layout::{self, NodeId, TaskIn};
 use crate::{AppWindow, Board, Flow, FlowField, FlowLine, FlowNode, FlowRow, Strings};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 mod inspector;
 
@@ -93,6 +93,8 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 ..State::default()
             };
             g.set_busy(false);
+            g.set_confirm_discard(false);
+            clear_required(&g);
             g.set_since("".into());
             g.set_until("".into());
             g.set_message("".into());
@@ -150,6 +152,13 @@ pub(super) fn restore(ui: &AppWindow, workspace: &str, stored: &str) {
         }
     });
 }
+fn clear_required(g: &Flow<'_>) {
+    g.set_missing_title(false);
+    g.set_missing_goal(false);
+    g.set_missing_tasks(false);
+    g.set_flash(0);
+}
+
 impl State {
     fn l<'a>(&self, en: &'a str, de: &'a str) -> &'a str {
         if self.de {
@@ -176,9 +185,25 @@ impl State {
         {
             *d = self.object.clone();
         }
-        ui.global::<Board>()
-            .invoke_draft_save(json!({"workflow_drafts":self.drafts}).to_string().into());
+        self.persist_drafts(ui);
     }
+    fn persist_drafts(&self, ui: &AppWindow) {
+        let stored = if self.drafts.is_empty() {
+            String::new()
+        } else {
+            json!({"workflow_drafts": self.drafts}).to_string()
+        };
+        ui.global::<Board>().invoke_draft_save(stored.into());
+    }
+    fn heading(&self) -> &str {
+        let t = title(&self.object).trim();
+        if t.is_empty() {
+            self.l("Untitled template", "Neue Vorlage")
+        } else {
+            t
+        }
+    }
+
     fn render(&mut self, g: &Flow<'_>) {
         g.set_tab(TABS[self.tab].into());
         g.set_detail(!self.mode.is_empty());
@@ -187,20 +212,12 @@ impl State {
             self.catalogue(g);
             return;
         }
-        let t = title(&self.object);
-        g.set_title(
-            if t.is_empty() {
-                self.l("Untitled template", "Neue Vorlage")
-            } else {
-                t
-            }
-            .into(),
-        );
+        g.set_title(self.heading().into());
         g.set_subtitle(
             match self.mode.as_str() {
                 "draft" => self.l(
-                    "Private draft · Autosaved locally",
-                    "Privater Entwurf · Lokal gespeichert",
+                    "Local draft · Changes saved on this device",
+                    "Lokaler Entwurf · Änderungen nur auf diesem Gerät",
                 ),
                 "start" => self.l("Start a workflow", "Workflow starten"),
                 "template" => self.l("Template", "Vorlage"),
@@ -270,7 +287,7 @@ impl State {
             .iter()
             .map(|key| {
                 if key == drafts {
-                    return self.l("My drafts", "Meine Entwürfe").to_owned();
+                    return self.l("Local drafts", "Lokale Entwürfe").to_owned();
                 }
                 if self.tab != 1 {
                     if let Some(id) = key.strip_prefix('#').and_then(|s| s.parse::<u64>().ok()) {
@@ -415,8 +432,9 @@ impl State {
                 .collect::<Vec<_>>()
                 .join("   ")
                 .into();
-            row.badge = if !v["draft"].is_null() {
-                self.l("Private", "Privat").into()
+            row.draft = v["draft"].is_number();
+            row.badge = if row.draft {
+                self.l("Local draft", "Lokaler Entwurf").into()
             } else {
                 v["rate"]
                     .as_f64()
@@ -547,12 +565,50 @@ impl State {
             d[key] = json!(v)
         }
         self.save(ui);
+        let g = ui.global::<Flow>();
+        if g.get_incomplete() && matches!(key, "title" | "goal") {
+            self.check_required(&g);
+        }
         if key == "title" {
-            let g = ui.global::<Flow>();
             self.graph(&g);
-            g.set_title(title(&self.object).into());
+            g.set_title(self.heading().into());
         }
     }
+
+    /// Keep a failed publication attempt up to date without rebuilding the
+    /// field model while the user is typing (the editor owns the caret).
+    fn check_required(&self, g: &Flow<'_>) -> bool {
+        let d = self.design();
+        let title = text(&d["title"]).trim().is_empty();
+        let goal = text(&d["goal"]).trim().is_empty();
+        let tasks = arr(&d["tasks"]).is_empty();
+        g.set_missing_title(title);
+        g.set_missing_goal(goal);
+        g.set_missing_tasks(tasks);
+        let mut message = match (title, goal) {
+            (true, true) => self.l("Enter a title and a goal.", "Gib Titel und Ziel ein."),
+            (true, false) => self.l("Enter a title.", "Gib einen Titel ein."),
+            (false, true) => self.l("Enter a goal.", "Gib ein Ziel ein."),
+            _ => "",
+        }
+        .to_owned();
+        if tasks {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(self.l(
+                "Add at least one task with “+ Task”.",
+                "Füge mit „+ Task“ mindestens eine Aufgabe hinzu.",
+            ));
+        }
+        let complete = message.is_empty();
+        g.set_message(message.into());
+        if complete {
+            g.set_flash(0);
+        }
+        complete
+    }
+
     fn propose(&self, action: &str) -> Result<Value, String> {
         let mut p = json!({"op":"workflow","action":action});
         if action == "publish" {
@@ -667,6 +723,8 @@ impl State {
         if !g.get_detail() {
             l.offset = g.get_offset();
         }
+        let confirmed = g.get_confirm_discard();
+        g.set_confirm_discard(false);
         let mut submit = None;
         match op {
             "live" | "templates" | "archive" => {
@@ -710,8 +768,25 @@ impl State {
                 }
                 l.offset = 0.;
             }
-            "open" | "launch" => {
+            "discard" if self.mode == "draft" => {
+                g.set_confirm_discard(true);
+                return;
+            }
+            "discard-confirm" if confirmed && self.mode == "draft" => {
+                self.drafts.retain(|d| d["draft"] != self.object["draft"]);
+                self.persist_drafts(ui);
+                self.object = Value::Null;
+                self.mode.clear();
+            }
+            "discard-cancel" | "discard-confirm" | "discard" => {}
+            "open" | "launch" | "discard-tile" => {
                 let Some(o) = self.items.get(idx) else { return };
+                if op == "discard-tile" {
+                    if self.tab != 1 || !o["draft"].is_number() {
+                        return;
+                    }
+                    g.set_confirm_discard(true);
+                }
                 self.object = o.clone();
                 self.mode = if self.tab != 1 {
                     "run"
@@ -795,12 +870,35 @@ impl State {
             }
             _ => return,
         }
+        if self.mode != "draft" {
+            clear_required(&g);
+        } else if submit == Some("publish") {
+            if !self.check_required(&g) {
+                if g.get_missing_title() || g.get_missing_goal() {
+                    self.node = "start".into();
+                }
+                self.render(&g);
+                g.set_flash(3);
+                return;
+            }
+        } else if g.get_incomplete() {
+            self.check_required(&g);
+        }
         if let Some(a) = submit {
             match self.propose(a) {
                 Ok(p) => g.invoke_propose(p.to_string().into()),
                 Err(e) => g.set_message(e.into()),
             }
             return;
+        }
+        // Preserve the open list and its keyboard focus across toggles.
+        if op == "link" && self.mode == "draft" {
+            let fields = g.get_fields();
+            if let Some(i) = fields.iter().position(|f| f.kind == "dependencies") {
+                fields.set_row_data(i, self.dependencies());
+                self.graph(&g);
+                return;
+            }
         }
         self.render(&g);
     }

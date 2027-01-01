@@ -1304,10 +1304,12 @@ export struct BoardChip {
     n: string,
 }
 
-// One edge: down from (x0, y0) to mid-y, across, down to (x1, y1).
+// One edge with an optional detour via channel-x.
 export struct BoardEdge {
     x0: length,
     y0: length,
+    exit-y: length,
+    channel-x: length,
     mid-y: length,
     x1: length,
     y1: length,

@@ -528,7 +528,7 @@ fn board_layout_edges_never_have_negative_size_and_keep_colour() {
     assert_eq!(g.edges.len(), l.edges.len());
     for (e, le) in g.edges.iter().zip(&l.edges) {
         assert_eq!(e.colour, le.colour);
-        assert!(!e.segments.is_empty() && e.segments.len() <= 3);
+        assert!(!e.segments.is_empty() && e.segments.len() <= 5);
         assert!(e.segments.iter().all(|s| s.w >= 0.0 && s.h >= 0.0));
     }
 }
@@ -708,4 +708,25 @@ fn board_layout_a_very_dense_board_stops_looking_for_joins() {
     assert!((1..=JOIN_WORK).contains(&compared), "{compared} pairs");
     assert_eq!(l.nodes.iter().filter(|n| matches!(n.id, NodeId::Task(_))).count(), 240, "every task is drawn");
     assert_eq!(layout(&blocks(40), 8).joins.len(), 40, "160 tasks, ordinary links: all joined");
+}
+
+#[test]
+fn board_layout_workflow_edges_clear_every_intermediate_card() {
+    for tasks in [
+        vec![t("a", &[]), t("b", &["a"]), t("c", &["a", "b"])],
+        vec![t("a", &[]), t("b", &["a"]), t("c", &["a"]), t("d", &["b"]), t("e", &["c", "d", "a"])],
+    ].into_iter().chain((0..500).map(generated)) {
+        let g = geometry(&layout(&tasks, 5), &M);
+        for edge in &g.edges {
+            for s in &edge.segments {
+                for n in &g.nodes {
+                    let r = n.rect;
+                    assert!(
+                        s.x + s.w <= r.x || r.x + r.w <= s.x || s.y + s.h <= r.y || r.y + r.h <= s.y,
+                        "{edge:?} crosses {n:?}"
+                    );
+                }
+            }
+        }
+    }
 }
