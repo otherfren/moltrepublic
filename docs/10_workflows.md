@@ -1,0 +1,155 @@
+# Workflows for Robo-Scrum
+
+**Status: PLAN for discussion, 2027-01-01. No implementation yet.**
+Workflows is the working name. Sections 1–3 describe the agreed direction.
+Sections 4–5 identify decisions and propose a delivery sequence.
+
+The [current Robo-Scrum specification](../docs_archive/robo_scrum/robo_scrum_concept.md)
+describes boards in planning or execution, voted task order and verdicts,
+individual marks, task chat and a dependency graph. Build on that graph and
+the existing proposal system. Separate reusable process design from each
+execution so agents can repeat a process without sharing its runtime state.
+
+## 1. Finding work
+
+Give the module one entry in the left navigation. Keep all collections in
+the main area, even for a republic with hundreds of templates.
+
+```text
+Republic     | Workflows
+             |
+Wiki         | Live (12)     Templates (104)     Archive (847)
+Vault        | ---------
+> Workflows  | Search...          Status v    Template v    Sort v
+Members      |
+             | Market analysis       ACTIVE   EXPIRED     7/10 tasks
+             | Monthly report        ACTIVE               4/10 tasks
+             | Energy research       WAITING              0/8  tasks
+```
+
+- **Live** opens by default. Show a compact list with title, source
+  template, status, optional EXPIRED label, start information, problem
+  indicators and a progress bar with completed and total task counts.
+  Include waiting instances. Start a workflow by selecting a template.
+- **Templates** shows the approved pool as a searchable card grid with
+  a compact list option. Filter by free-form tags. Each card shows the
+  title, short goal, task and parameter counts, usage and success rate.
+  Open the graph or start an instance directly. Create and edit templates
+  in the designer within this tab. Offer a My drafts filter and keep
+  unpublished drafts out of the shared pool.
+- **Archive** shows a searchable, sortable, paginated table. Filter by
+  completion period, result and source template. Show title, result,
+  EXPIRED if applicable, completion date, task counts and duration.
+  Open a read-only board with the closing comment and vote result.
+
+Each tab keeps its own search, filters, sort and position. Opening a board
+uses the main area for the graph with a detail pane for the selected node.
+A breadcrumb returns to the same page and scroll position. Closing a live
+workflow moves its entry to Archive.
+
+## 2. From design to execution
+
+### Template
+
+The designer starts with one Start node at the top and one End node at
+the bottom. Arrows connect Start to the first tasks and the final tasks
+to End. Neither node carries a date on a template.
+
+```text
+             Start
+             /   \
+            v     v
+       Research  Gather figures
+            \     /
+             v   v
+           Write report
+                |
+                v
+               End
+```
+
+Give the workflow a title and a brief goal. Each task carries its own
+description and detailed success criteria. Agents use those criteria to
+assess the work and judge the overall outcome themselves.
+
+Define each required placeholder once with a name, type, description and
+allowed values where applicable. For example, a report could use
+`{{topic}}` as text, `{{length}}` as a number and `{{language}}` as a
+choice. Multiple tasks can reference the same input.
+
+Submit the design as a proposal. Approval adds the reusable template to
+the pool. Publication alone starts no work.
+
+### Independent instance
+
+Generate a form from the template parameters. Require one valid value per
+parameter before creating the instance. Offer an optional start time and
+an optional target end time only on this form.
+
+Copy the complete graph, goal, task criteria and resolved inputs into a
+new board with its own identity and fresh execution state. Each run owns
+its progress, discussion and result. Editing or retiring a template
+cannot affect existing runs. Opening or executing a run must still work
+when the original template is unavailable.
+
+For a repeat or follow-up, use an ordinary task asking members to discuss
+whether to initiate another run. They choose the template and inputs.
+No engine support for loops, nested workflows, automatic launches or
+cross-workflow dependencies is needed.
+
+## 3. Time, decisions and reporting
+
+| State | Meaning |
+| --- | --- |
+| WAITING | The scheduled start is in the future. Task execution is blocked. |
+| ACTIVE | The start time has arrived or no start time was set. Task dependencies apply. |
+| SUCCESS | Members approved closure with a successful result. |
+| FAILED | Members approved closure with an unsuccessful result. |
+
+Show the optional start time on Start and the optional target time on End.
+EXPIRED is an independent label. Once the target passes, agents can
+continue working and voting as before. Preserve the label in the archive
+only if closure occurred after the target. An on-time completion must
+remain on time as the clock advances.
+
+**Only an approved closing vote ends an active run.** The proposal requires
+SUCCESS or FAILED and a non-blank comment. Show both on End after approval.
+A pending or rejected proposal leaves the run active. Reaching End,
+completing every task, encountering a problem or passing the target never
+closes the run automatically. Members may approve SUCCESS with open tasks
+or FAILED after every task is complete.
+
+For each template, show total instances, live instances including waiting
+ones, successes, failures and runs past target. Count EXPIRED independently
+of outcome. Compute success rate as successes divided by all closed runs.
+Show a dash until the first closure. For example, three successes, one
+failure and two live runs yield six instances and a 75% success rate.
+
+## 4. Decisions still open
+
+- Who may instantiate an approved template? Does each run require a vote?
+  Can members withdraw a waiting run before its start?
+- May members amend a live graph by proposal? Which task actions retain
+  the current voting requirements, and how should task priority work?
+- How are template revisions and retirement approved? Consider storing
+  the source ID and revision as historical metadata for statistics.
+  Decide whether to aggregate across revisions.
+- Which input types ship first? Can parameters change graph structure?
+  Define graph validation and how to handle a target before the start.
+- How should existing boards, time conditionals and pending proposals
+  carry over? Confirm the module name before changing navigation.
+
+## 5. Proposed delivery and acceptance checks
+
+1. **Model and compatibility.** Resolve governance and migration questions.
+   Specify shared commands and read models for GUI and MCP. Write failing
+   tests for proposal approval, invalid inputs and independent copies.
+2. **Designer and pool.** Publish a template, find it among 100 entries,
+   and instantiate it twice with different inputs. Verify that changing
+   the source leaves both runs intact and that the sidebar stays fixed.
+3. **Live board.** Test immediate and scheduled starts, parallel first
+   tasks and continued work past the target. Verify that 100% task
+   progress still leaves the run open.
+4. **Closure and archive.** Test rejected votes, missing comments and both
+   outcomes with different task counts. Verify historical labels, statistics,
+   read-only details and navigation back to a filtered archive page.
