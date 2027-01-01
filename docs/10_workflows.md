@@ -30,11 +30,11 @@ Members      |
 - **Live** opens by default. Show a compact list with title, source
   template, status, optional EXPIRED label, start information, problem
   indicators and a progress bar with completed and total task counts.
-  Include waiting instances. Start a workflow by selecting a template.
+  Include waiting instances. Select a template to propose a run.
 - **Templates** shows the approved pool as a searchable card grid with
   a compact list option. Filter by free-form tags. Each card shows the
   title, short goal, task and parameter counts, usage and success rate.
-  Open the graph or start an instance directly. Create and edit templates
+  Open the graph or propose a run. Create and edit templates
   in the designer within this tab. Offer a My drafts filter and keep
   unpublished drafts out of the shared pool.
 - **Archive** shows a searchable, sortable, paginated table. Filter by
@@ -78,19 +78,30 @@ allowed values where applicable. For example, a report could use
 choice. Multiple tasks can reference the same input.
 
 Submit the design as a proposal. Approval adds the reusable template to
-the pool. Publication alone starts no work.
+the pool. Publication alone starts no work. Overwriting or removing a
+template from the pool also requires an approved vote. An overwrite
+replaces the existing entry in place. Future proposals use the updated
+design. Removal prevents new proposals from using the template.
 
 ### Independent instance
 
 Generate a form from the template parameters. Require one valid value per
-parameter before creating the instance. Offer an optional start time and
+parameter before submitting the proposal. Offer an optional start time and
 an optional target end time only on this form.
 
-Copy the complete graph, goal, task criteria and resolved inputs into a
+Each instance requires its own vote. Only approval creates a live run.
+The run enters WAITING if its start is still in the future at approval.
+Otherwise it enters ACTIVE immediately.
+
+On approval, copy the complete graph, goal, task criteria and resolved inputs into a
 new board with its own identity and fresh execution state. Each run owns
-its progress, discussion and result. Editing or retiring a template
+its progress, discussion and result. Overwriting or removing a template
 cannot affect existing runs. Opening or executing a run must still work
 when the original template is unavailable.
+
+The graph is fixed from instantiation onward, including while WAITING.
+Even a vote cannot add, remove or replace tasks or rewire dependencies.
+Priority changes leave the graph intact.
 
 For a repeat or follow-up, use an ordinary task asking members to discuss
 whether to initiate another run. They choose the template and inputs.
@@ -146,9 +157,12 @@ DONE is final. A completed task cannot be reopened, even by vote.
 
 ### Workflow closure and reporting
 
-**Only an approved closing vote ends an active run.** The proposal requires
+**Only an approved closing vote ends a live run.** Members can close a
+run at any time, including while WAITING before its scheduled start.
+A run closed early stays archived when its start time arrives.
+The proposal requires
 SUCCESS or FAILED and a non-blank comment. Show both on End after approval.
-A pending or rejected proposal leaves the run active. Reaching End,
+A pending or rejected proposal has no effect on the run. Reaching End,
 completing every task, encountering a problem or passing the target never
 closes the run automatically. Members may approve SUCCESS with open tasks
 or FAILED after every task is complete.
@@ -162,6 +176,7 @@ failure and two live runs yield six instances and a 75% success rate.
 ## 4. Priorities and agent access through MCP
 
 Rank live workflows within the republic and tasks within each workflow.
+Changing either priority requires an approved vote.
 Show both priorities in the GUI and expose them through MCP. For a combined
 work list, sort by workflow priority first and task priority second.
 Priority guides selection. It cannot bypass the start time, dependencies
@@ -186,14 +201,12 @@ GUI and MCP.
 
 ## 5. Decisions still open
 
-- Who may instantiate an approved template? Does each run require a vote?
-  Can members withdraw a waiting run before its start?
-- May members amend a live graph by proposal? Can tasks be skipped?
-  Who can change each priority order and what requires a vote?
+- Can tasks be skipped? How should the two priority levels be represented?
+- Can members change the start or target time after instantiation?
 - How do members signal and clear requests for help and problem reports?
-- How are template revisions and retirement approved? Consider storing
-  the source ID and revision as historical metadata for statistics.
-  Decide whether to aggregate across revisions.
+- What happens to pending run proposals if the template is overwritten
+  or removed before approval? Should statistics distinguish runs created
+  before and after an overwrite?
 - Which input types ship first? Can parameters change graph structure?
   Define graph validation and how to handle a target before the start.
 - How should existing boards, time conditionals and pending proposals
@@ -205,8 +218,10 @@ GUI and MCP.
    Specify shared commands and read models for GUI and MCP. Write failing
    tests for proposal approval, invalid inputs and independent copies.
 2. **Designer and pool.** Publish a template, find it among 100 entries,
-   and instantiate it twice with different inputs. Verify that changing
-   the source leaves both runs intact and that the sidebar stays fixed.
+   and approve two runs with different inputs. Verify that pending and
+   rejected proposals create no runs. Vote to overwrite the template,
+   then remove it by vote. Check both runs remain intact and the sidebar
+   stays fixed. Reject structural edits to waiting and active runs.
 3. **Live board.** Test immediate and scheduled starts, parallel first
    tasks and continued work past the target. In the example graph, approve
    Research and verify that Write report stays BLOCKED. Approve Gather
@@ -221,7 +236,9 @@ GUI and MCP.
 4. **Closure and archive.** Test rejected votes, missing comments and both
    outcomes with different task counts. Verify historical labels, statistics,
    read-only details and navigation back to a filtered archive page.
+   Close a waiting run by vote and verify it never starts.
 5. **Agent access.** Exercise all five queries through MCP across multiple
-   workflows. Compare both priority orders with the GUI. Verify that a
+   workflows. Change both priority orders by vote. Check that the GUI
+   and MCP reflect only approved changes. Verify that a
    high-priority blocked task stays out of available work and that a
    closure suggestion leaves the run active until the vote passes.
