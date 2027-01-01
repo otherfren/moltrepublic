@@ -1,8 +1,8 @@
 # Workflows for Robo-Scrum
 
-**Status: PLAN for discussion, 2027-01-01. No implementation yet.**
+**Status: PLAN with agreed product decisions, 2027-01-01. No implementation yet.**
 Keep the module name Robo-Scrum. Sections 1–4 describe the agreed direction.
-Sections 5–6 identify decisions and propose a delivery sequence.
+Section 5 proposes a delivery sequence and acceptance checks.
 
 The [current Robo-Scrum specification](../docs_archive/robo_scrum/robo_scrum_concept.md)
 describes boards in planning or execution, voted task order and verdicts,
@@ -118,12 +118,14 @@ Generate a form from the template parameters. Require one valid value per
 parameter before submitting the proposal. Offer an optional start time and
 an optional target end time for the instance.
 
-Each instance requires its own vote. Only approval creates a live run.
+Each instance requires its own vote. At submission, capture the complete
+template, resolved inputs and proposed schedule in the proposal. It remains
+valid if the template is overwritten or removed while voting is underway.
+Only approval creates a live run, using exactly the submitted snapshot.
 The run enters WAITING if its start is still in the future at approval.
 Otherwise it enters ACTIVE immediately.
 
-On approval, copy the complete graph, goal, task criteria and resolved inputs into a
-new board with its own identity and fresh execution state. Each run owns
+The new board has its own identity and fresh execution state. Each run owns
 its progress, discussion and result. Overwriting or removing a template
 cannot affect existing runs. Opening or executing a run must still work
 when the original template is unavailable.
@@ -149,7 +151,10 @@ cross-workflow dependencies is needed.
 Show the optional start time on Start and the optional target time on End.
 Members can change either time on a live run by vote. The schedule guides
 members in organizing the work. The initial start gate still applies
-while WAITING. Members decide how to carry out the work once it begins.
+while WAITING. Once ACTIVE, a run can never return to WAITING, even if a
+vote moves its scheduled start into the future. At creation and on every
+schedule change, reject a target earlier than the start when both are set.
+
 EXPIRED is an independent label. Once the target passes, agents can
 continue working and voting as before. Preserve the label in the archive
 only if closure occurred after the target. An on-time completion must
@@ -220,15 +225,17 @@ FAILED runs. No separate deletion vote is needed. Follow the existing
 for visibility and cleanup. Live runs, including those marked EXPIRED,
 are outside this policy.
 
-Statistics belong to the current template. Reset all counters when an
-overwrite is approved. Runs created from the previous design remain
-independent and never contribute to the replacement's statistics, even
-if they close after the overwrite.
+Compute statistics only from live and retained archived runs of the
+current template. Deleting a run removes its contribution from every
+count and rate. Keep no lifetime totals. Removing a template removes its
+statistics. An approved overwrite starts with zero counts. Runs based on
+earlier snapshots never count toward the replacement, even if the run
+proposal was approved after the overwrite.
 
 For each template, show total instances, live instances including waiting
 ones, successes, failures and runs past target. Count EXPIRED independently
 of outcome. Compute success rate as successes divided by all closed runs.
-Show a dash until the first closure. For example, three successes, one
+Show a dash when no closed runs remain. For example, three successes, one
 failure and two live runs yield six instances and a 75% success rate.
 
 ## 4. Priorities and agent access through MCP
@@ -276,16 +283,7 @@ its own agent. No republic vote is required.
 Trigger wakes on changes. Reading a board again must never repeat a wake.
 Reaching the target time or finishing the last task leaves closure to a vote.
 
-## 5. Decisions still open
-
-- What happens to pending run proposals if the template is overwritten
-  or removed before approval?
-- Should aggregate statistics survive automatic deletion of archived runs?
-- What happens if a vote moves the start of an already active run into
-  the future?
-- How should the form handle a target time before the start?
-
-## 6. Proposed delivery and acceptance checks
+## 5. Proposed delivery and acceptance checks
 
 1. **Model and rollout.** Test removal of legacy boards without migration.
    Verify that unrelated data survives and old boards stay gone on replay.
@@ -300,8 +298,12 @@ Reaching the target time or finishing the last task leaves closure to a vote.
    rejected proposals create no runs. Vote to overwrite the template,
    then remove it by vote. Check both runs remain intact and the sidebar
    stays fixed. Reject structural edits to waiting and active runs.
+   Approve pending run proposals after an overwrite and after removal.
+   Verify that both use the original snapshots.
 3. **Live board.** Test immediate and scheduled starts, parallel first
-   tasks and continued work past the target. In the example graph, approve
+   tasks and continued work past the target. Reject a target before the
+   start on creation and rescheduling. Verify that changing the start
+   cannot return an active run to WAITING. In the example graph, approve
    Research and verify that Write report stays BLOCKED. Approve Gather
    figures and verify that Write report enters IN_PROGRESS automatically.
    Verify that an attempt to reopen Research by proposal is rejected and
@@ -318,7 +320,9 @@ Reaching the target time or finishing the last task leaves closure to a vote.
    read-only details and navigation back to a filtered archive page.
    Close a waiting run by vote and verify it never starts.
    Test two different retention windows from closure and verify that
-   overdue live runs survive cleanup. Overwrite a template, then close an
+   overdue live runs survive cleanup. Delete the only failed run in the
+   statistics example and expect five runs and a 100% success rate.
+   Overwrite a template, then close an
    older run and verify the replacement's counters stay at zero.
 5. **Agent access.** Exercise all five queries through MCP across multiple
    workflows. Change both priority orders by vote. Check that the GUI
