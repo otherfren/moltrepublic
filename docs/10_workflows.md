@@ -130,6 +130,9 @@ removing one's own mark requires no vote and leaves the task state
 unchanged, even when the last mark is removed.
 
 Members can post comments and discuss the task in its thread without a vote.
+When several members mark the same task, they should use the thread to
+decide whether working in parallel makes sense and how to divide the work.
+Members can add their marks without waiting for that discussion.
 
 **Only an approved task completion vote marks a task as done.** Replace
 the current personal `done` mark with a proposal to complete the task.
