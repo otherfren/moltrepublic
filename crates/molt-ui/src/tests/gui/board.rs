@@ -2153,6 +2153,11 @@ fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication
     workflow_snapshot(&ui, "long-editor");
     click(&ui, &full("Description"));
     type_char(&ui, "Appendix");
+    press(&ui, slint::platform::Key::Escape);
+    assert!(flow.get_document().is_empty());
+    assert_eq!(flow.get_selected(), "t1");
+    assert_eq!(buttons(&ui, "Expand").len(), 2);
+    open();
     click(&ui, &buttons(&ui, "Success criteria")[0]);
     full("Success criteria");
     click(&ui, &buttons(&ui, "‹  Back to task")[0]);
@@ -2189,8 +2194,10 @@ fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication
     click(&ui, &full("Description"));
     type_char(&ui, "no edits on a live run");
     click(&ui, &buttons(&ui, "Success criteria")[0]);
-    full("Success criteria");
-    click(&ui, &buttons(&ui, "‹  Back to task")[0]);
+    click(&ui, &full("Success criteria"));
+    press(&ui, slint::platform::Key::Escape);
+    assert!(flow.get_document().is_empty());
+    assert_eq!(buttons(&ui, "Expand").len(), 2);
     assert_eq!(flow.get_selected(), "t1");
     assert!(flow.get_fields().iter().any(|f| f.value.as_str() == expected["description"]));
 }

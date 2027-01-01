@@ -93,7 +93,8 @@ scrolling, adjustable height and a wider writing view. Keep the Markdown
 source intact through draft restoration, publication and instantiation.
 Offer a full-page view for either field with tabs for switching between
 them. Drafts remain editable with autosave. Published templates, live
-runs and archived runs open read-only. Keep long task text from pushing
+runs and archived runs open read-only. Escape returns to the same task
+from either field and preserves draft edits. Keep long task text from pushing
 the controls out of reach in the compact inspector.
 Check for a title, a goal and at least one task before proposing a template.
 Show missing requirements in a prominent banner. Reveal and briefly flash

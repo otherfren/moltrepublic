@@ -3542,6 +3542,10 @@ export component AppWindow inherits Window {
             Purse.panel-dismissed = true;
         } else if (Board.connecting) {
             Board.connect-end();
+        } else if (!root.any-modal-open && root.screen == AppScreen.main
+            && root.selected-surface == "quests" && root.selected-view == "board"
+            && Flow.offered && Flow.document != "") {
+            Flow.act("document");
         } else if (root.from-consulate) {
             Consulate.back();
         } else if (root.from-diplomacy) {
