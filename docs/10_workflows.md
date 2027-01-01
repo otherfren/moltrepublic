@@ -142,6 +142,8 @@ While the proposal is pending or if it is rejected, the task stays open.
 Only approved completions count toward progress and satisfy dependencies
 that require the task to be done.
 
+DONE is final. A completed task cannot be reopened, even by vote.
+
 ### Workflow closure and reporting
 
 **Only an approved closing vote ends an active run.** The proposal requires
@@ -186,8 +188,8 @@ GUI and MCP.
 
 - Who may instantiate an approved template? Does each run require a vote?
   Can members withdraw a waiting run before its start?
-- May members amend a live graph by proposal? Can tasks be skipped or
-  reopened? Who can change each priority order and what requires a vote?
+- May members amend a live graph by proposal? Can tasks be skipped?
+  Who can change each priority order and what requires a vote?
 - How do members signal and clear requests for help and problem reports?
 - How are template revisions and retirement approved? Consider storing
   the source ID and revision as historical metadata for statistics.
@@ -209,6 +211,8 @@ GUI and MCP.
    tasks and continued work past the target. In the example graph, approve
    Research and verify that Write report stays BLOCKED. Approve Gather
    figures and verify that Write report enters IN_PROGRESS automatically.
+   Verify that an attempt to reopen Research by proposal is rejected and
+   Research remains DONE.
    Verify that BLOCKED and DONE
    reject work marks. Have two members mark the same IN_PROGRESS task,
    check mutual visibility, then clear both marks and verify the state
