@@ -145,6 +145,14 @@ Generate a form from the template parameters. Require one valid value per
 parameter before submitting the proposal. Offer an optional start time and
 an optional target end time for the instance.
 
+Default to starting on approval with no target. Enable each time separately.
+Suggest the next full UTC hour for a scheduled start. Suggest a target one
+day after the selected start, or one day after the next full UTC hour if
+there is no future start. Provide a calendar and labelled hour and minute
+selectors. Keep UTC visible. Turning a time off omits it from the proposal.
+Use the same controls when rescheduling a run and preserve unchanged times.
+Explain a target before the start before sending the proposal.
+
 Each instance requires its own vote. At submission, capture the complete
 template, resolved inputs and proposed schedule in the proposal. It remains
 valid if the template is overwritten or removed while voting is underway.
@@ -165,6 +173,20 @@ For a repeat or follow-up, use an ordinary task asking members to discuss
 whether to initiate another run. They choose the template and inputs.
 No engine support for loops, nested workflows, automatic launches or
 cross-workflow dependencies is needed.
+
+### Live burndown
+
+Show the remaining task count over time above the Live list. Start with
+all currently open runs, including waiting runs. Allow selection of one
+run by identity and keep that selection across priority changes. Fall back
+to the combined view if the run closes. List search and pagination do not
+restrict the combined view.
+
+Count tasks equally. Add each run's scope at creation. Subtract tasks at
+their approved completion timestamps, combining simultaneous changes.
+Use a stepped line with UTC time labels and a hover readout. Report the
+completed count, total and percentage for the selected scope. Closed runs
+leave this chart entirely. A zero remaining count does not close a run.
 
 ## 3. Time, decisions and reporting
 

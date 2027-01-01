@@ -2431,3 +2431,130 @@ fn workflow_local_draft_can_be_discarded_without_a_vote() {
     assert!(persisted.borrow().is_empty(), "clear the stored draft on the last deletion");
     assert_eq!(flow.get_rows().row_count(), 0);
 }
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_schedule_uses_optional_calendar_and_utc_time() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let data = json!({"runs":[],"templates":[{"id":7,"design":{"title":"Study","goal":"Compare",
+        "tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}}]});
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, data);
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
+    let out = sent.clone();
+    flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
+    for cmd in ["templates", "launch:0", "primary"] {
+        flow.invoke_act(cmd.into());
+    }
+    assert!(sent.borrow().get("start").is_none() && sent.borrow().get("target").is_none());
+    assert_eq!(flow.get_fields().iter().filter(|f| f.kind == "schedule").count(), 2);
+    workflow_snapshot(&ui, "time-default");
+    let toggle = |label| click(&ui, &of(&ui, "AppCheck", label)[0]);
+    let start = || flow.get_fields().iter().find(|f| f.key == "start").expect("start");
+    let now = chrono::Utc::now().timestamp();
+    toggle("Start planen");
+    toggle("Zielzeit festlegen");
+    flow.invoke_act("primary".into());
+    let first = sent.borrow()["start"].as_i64().expect("start");
+    assert!(first > now && first <= now + 3601 && first % 3600 == 0);
+    assert_eq!(sent.borrow()["target"], first + 86400);
+    workflow_snapshot(&ui, "time-values");
+    let date = start().value.to_string();
+    click(&ui, &buttons(&ui, &date)[0]);
+    click(&ui, &buttons(&ui, "›")[0]);
+    workflow_snapshot(&ui, "time-calendar");
+    click(&ui, &buttons(&ui, "15")[0]);
+    assert_ne!(start().value, date);
+    flow.invoke_act("primary".into());
+    assert!(flow.get_message().contains("Zielzeit"));
+    assert_eq!(sent.borrow()["start"], first);
+    toggle("Zielzeit festlegen");
+    let minutes = of(&ui, "AppDropdown", "Start · Minute");
+    minutes[0].invoke_accessible_default_action();
+    workflow_snapshot(&ui, "time-minutes");
+    press(&ui, slint::platform::Key::DownArrow);
+    press(&ui, slint::platform::Key::Return);
+    flow.invoke_act("primary".into());
+    assert!(sent.borrow().get("target").is_none());
+    let chosen = sent.borrow()["start"].as_i64().expect("date");
+    assert_eq!(chosen % 3600, 60);
+    assert_eq!(
+        chrono::DateTime::from_timestamp(chosen, 0)
+            .expect("UTC")
+            .format("%d")
+            .to_string(),
+        "15"
+    );
+    toggle("Start planen");
+    flow.invoke_act("primary".into());
+    assert!(sent.borrow().get("start").is_none());
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_burndown_counts_voted_tasks_across_live_runs() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let now = chrono::Utc::now().timestamp();
+    let run = |id, title: &str, days: i64, total: usize, dates: &[i64]| {
+        let tasks: Vec<_> = (0..total)
+            .map(|i: usize| {
+                let when = dates.get(i);
+                json!({"key":format!("t{i}"),"status":if when.is_some() {"done"} else {"in_progress"},
+                "completion":when.map(|d|json!({"at": now-d*86400}))})
+            })
+            .collect();
+        json!({"id":id,"rank":id,"title":title,"created":now-days*86400,"tasks":tasks,
+              "done":dates.len(),"state":"active"})
+    };
+    let a = run(1, "Release checklist", 14, 12, &[13, 12, 10, 9, 9, 7, 5, 4, 2]);
+    let b = run(2, "Design review", 11, 6, &[8, 6, 3]);
+    let mut closed = run(3, "Archived", 20, 10, &[15]);
+    closed["closure"] = json!({"at":now-86400});
+    let adopt = |runs| crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":runs,"templates":[]}));
+    adopt(json!([a, b, closed]));
+    assert_eq!(of(&ui, "Burndown", "Burndown").len(), 1);
+    let stats = || (flow.get_burn().total, flow.get_burn().done, flow.get_burn().index);
+    assert_eq!(stats(), (18, 12, 0));
+    let series = || flow.get_burn().steps.iter().map(|s| s.left).collect::<Vec<_>>();
+    assert_eq!(series(), [12, 11, 10, 16, 15, 13, 12, 11, 10, 9, 8, 7, 6]);
+    workflow_snapshot(&ui, "burndown");
+    let chart = of(&ui, "Burndown", "Burndown").remove(0);
+    let mut position = middle(&chart);
+    position.x = chart.absolute_position().x + chart.size().width - 30.;
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    let last = flow.get_burn().steps.iter().last().expect("last event");
+    targets_settled();
+    workflow_snapshot(&ui, "burndown-hover");
+    let readout = format!("{} UTC   ·   6 left", last.stamp);
+    assert!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &readout).next().is_some());
+    click(&ui, &buttons(&ui, "Hide chart")[0]);
+    assert!(of(&ui, "Burndown", "Burndown").is_empty());
+    click(&ui, &buttons(&ui, "Burndown  ▾")[0]);
+    let choose = || of(&ui, "AppDropdown", "Burndown scope")[0].invoke_accessible_default_action();
+    choose();
+    press(&ui, slint::platform::Key::DownArrow);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(stats(), (12, 9, 1));
+    assert_eq!(series(), [12, 11, 10, 9, 7, 6, 5, 4, 3]);
+    workflow_snapshot(&ui, "burndown-single");
+    adopt(json!([b, a]));
+    assert_eq!(stats(), (12, 9, 2));
+    let scope = || of(&ui, "AppDropdown", "Burndown scope")[0].accessible_value().expect("scope");
+    assert!(scope().contains("Release checklist"));
+    adopt(json!([b]));
+    assert_eq!(stats(), (6, 3, 0));
+    assert_eq!(scope(), "All live workflows");
+    let finished = run(2, "Design review", 11, 6, &[8, 6, 3, 2, 1, 0]);
+    adopt(json!([finished]));
+    assert_eq!(stats(), (6, 6, 0));
+    assert_eq!(series().last(), Some(&0));
+    assert_eq!(of(&ui, "Burndown", "Burndown").len(), 1);
+    workflow_snapshot(&ui, "burndown-complete");
+    adopt(json!([]));
+    assert!(of(&ui, "Burndown", "Burndown").is_empty());
+}

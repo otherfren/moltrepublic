@@ -4,7 +4,9 @@ use crate::{AppWindow, Board, Flow, FlowField, FlowLine, FlowNode, FlowRow, Stri
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
+mod burndown;
 mod inspector;
+mod schedule;
 
 #[derive(Default)]
 struct List {
@@ -30,6 +32,8 @@ struct State {
     object: Value,
     node: String,
     inputs: Value,
+    chart_run: String,
+    calendar: Option<(String, chrono::NaiveDate)>,
 }
 thread_local! {static STATE:RefCell<State>=RefCell::default();}
 fn rows<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
@@ -238,6 +242,9 @@ impl State {
         self.inspector(g);
     }
     fn catalogue(&mut self, g: &Flow<'_>) {
+        if self.tab == 0 {
+            self.burndown(g);
+        }
         g.set_title("Robo-Scrum".into());
         g.set_subtitle("".into());
         g.set_primary(
@@ -686,12 +693,21 @@ impl State {
         }
         if matches!(action, "start" | "schedule") {
             for k in ["start", "target"] {
-                let v = text(&self.inputs[k]).trim();
-                if !v.is_empty() {
-                    let dt = molt_core::datetime::parse_datetime(&v.replace(' ', "T"))
-                        .ok_or("UTC · YYYY-MM-DD HH:MM")?;
-                    p[k] = json!(dt.and_utc().timestamp());
+                if let Some(t) = self.inputs[k].as_u64() {
+                    p[k] = json!(t);
                 }
+            }
+            if p["start"]
+                .as_u64()
+                .zip(p["target"].as_u64())
+                .is_some_and(|(s, t)| t < s)
+            {
+                return Err(self
+                    .l(
+                        "Choose a target time at or after the scheduled start.",
+                        "Die Zielzeit darf nicht vor der Startzeit liegen.",
+                    )
+                    .to_owned());
             }
         }
         if matches!(action, "success" | "failed") {
@@ -718,6 +734,17 @@ impl State {
         let g = ui.global::<Flow>();
         g.set_message("".into());
         let (op, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
+        if op == "chart" && self.tab == 0 {
+            self.chart_run = arg.to_owned();
+            self.burndown(&g);
+            return;
+        }
+        if op == "time" && matches!(self.mode.as_str(), "start" | "run") {
+            self.edit_time(arg);
+            self.inspector(&g);
+            return;
+        }
+        self.calendar = None;
         let idx = arg.parse::<usize>().unwrap_or_default();
         let l = &mut self.lists[self.tab];
         if !g.get_detail() {
@@ -797,7 +824,7 @@ impl State {
                 }
                 .into();
                 self.node = "start".into();
-                self.inputs = json!({"start":date(&o["start"]),"target":date(&o["target"])});
+                self.inputs = json!({"start":o["start"],"target":o["target"]});
                 if op == "launch" && self.mode == "template" {
                     self.mode = "start".into();
                     self.inputs = json!({"values":{}});
@@ -971,6 +998,9 @@ impl State {
     }
 }
 pub(super) fn wire(ui: &AppWindow) {
+    let digits = |n| rows((0..n).map(|i| format!("{i:02}").into()).collect());
+    ui.global::<Flow>().set_hours(digits(24));
+    ui.global::<Flow>().set_minutes(digits(60));
     let weak = ui.as_weak();
     ui.global::<Flow>().on_act(move |cmd| {
         if let Some(ui) = weak.upgrade() {

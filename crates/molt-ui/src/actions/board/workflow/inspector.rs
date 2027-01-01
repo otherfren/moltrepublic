@@ -218,18 +218,8 @@ impl State {
         let criteria = l("Success criteria", "Erfolgskriterien");
         let mut heading = if task.is_some() { "Task" } else { "Workflow" };
         let schedule = |fields: &mut Vec<FlowField>| {
-            fields.push(field(
-                "start",
-                l("Start · UTC", "Start · UTC"),
-                text(&self.inputs["start"]),
-                "YYYY-MM-DD HH:MM",
-            ));
-            fields.push(field(
-                "target",
-                l("Target · UTC", "Zielzeit · UTC"),
-                text(&self.inputs["target"]),
-                "YYYY-MM-DD HH:MM",
-            ));
+            fields.push(self.schedule_field("start"));
+            fields.push(self.schedule_field("target"));
         };
         if self.mode == "start" {
             heading = l("Run details", "Start vorbereiten");

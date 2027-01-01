@@ -775,6 +775,9 @@ export component AppDropdown inherits Rectangle {
     in property <[bool]> selections;
     in property <string> summary;
     property <bool> multiple: root.selections.length > 0;
+    in property <bool> compact-menu: root.multiple;
+    // Leave the index binding intact when the caller tracks selection by ID.
+    in property <bool> controlled;
     pure function picked(i: int) -> bool {
         root.multiple ? root.selections[i] : i == root.current-index
     }
@@ -809,7 +812,7 @@ export component AppDropdown inherits Rectangle {
     }
     function pick(i: int) {
         if (i >= 0 && i < root.model.length && root.row-enabled(i)) {
-            if root.multiple { root.mark(i); } else { root.current-index = i; }
+            if root.multiple { root.mark(i); } else if !root.controlled { root.current-index = i; }
             root.changed(i);
             if !root.multiple { pop.close(); }
         }
@@ -861,14 +864,14 @@ export component AppDropdown inherits Rectangle {
     property <length> above: max(0px, root.absolute-position.y - 10px);
     property <length> below: max(0px, KeyFocus.window-h - root.absolute-position.y - root.height - 10px);
     property <length> menu-h: min(root.list-h, 8 * root.row-h + 8px);
-    property <bool> upwards: root.multiple && root.below < root.menu-h && root.above > root.below;
+    property <bool> upwards: root.compact-menu && root.below < root.menu-h && root.above > root.below;
     pop := PopupWindow {
         x: 0;
         // A single pick closes explicitly. Multi-picks keep the list open.
         close-policy: close-on-click-outside;
         y: root.upwards ? -self.height - 2px : parent.height + 2px;
         width: root.width;
-        height: root.multiple ? min(root.menu-h, max(root.above, root.below))
+        height: root.compact-menu ? min(root.menu-h, max(root.above, root.below))
             : KeyFocus.window-h > 0px ? min(root.list-h, KeyFocus.window-h - 16px) : root.list-h;
         forward-focus: list-keys;
         list-keys := KeyScope {

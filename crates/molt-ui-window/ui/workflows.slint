@@ -10,12 +10,20 @@ export struct FlowNode {
     key: string, title: string, meta: string, left: float, top: float, tone: int, human: bool,
 }
 export struct FlowLine { sx: float, sy: float, exit-y: float, channel-x: float, mid-y: float, tx: float, ty: float }
+export struct BurnStep { begin: float, end: float, left: int, previous: int, stamp: string }
+export struct BurndownData {
+    total: int, done: int, index: int, labels: [string], ids: [string],
+    first: string, middle: string, last: string, steps: [BurnStep],
+}
+export struct FlowClock { hour: int, minute: int, month: string, offset: int, days: int, selected: int }
 export struct FlowField {
+    clock: FlowClock,
     selections: [bool], ids: [string], choices: string,
     key: string, label: string, value: string, hint: string, options: [string], chosen: int,
     kind: string, active: bool,
 }
 export global Flow {
+    in-out property <BurndownData> burn;
     in-out property <bool> offered;
     in-out property <bool> confirm-discard;
     in-out property <bool> de;
@@ -45,6 +53,8 @@ export global Flow {
     in-out property <float> canvas-w;
     in-out property <float> canvas-h;
     in-out property <float> offset;
+    in-out property <[string]> hours;
+    in-out property <[string]> minutes;
     in-out property <[string]> tabs;
     in-out property <[string]> filters;
     in-out property <int> filter;
@@ -126,7 +136,160 @@ component Entry inherits Rectangle {
     }
 }
 
+component Burndown inherits Rectangle {
+    accessible-role: groupbox;
+    accessible-label: "Burndown";
+    property <BurndownData> data: Flow.burn;
+    property <int> left: data.total - data.done;
+    property <int> percent: round(100 * data.done / max(1, data.total));
+    property <int> hover: -1;
+    property <bool> inspecting: hover >= 0 && hover < data.steps.length;
+    property <color> ink: left == 0 ? Theme.good : Theme.accent;
+    accessible-value: root.percent + "% · " + root.data.done + " / " + root.data.total;
+    height: 212px * Theme.ui-scale;
+    border-radius: Theme.radius;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    background: Theme.panel;
+    HorizontalLayout {
+        padding: 18px * Theme.ui-scale;
+        spacing: 20px * Theme.ui-scale;
+        VerticalLayout {
+            width: min(parent.width * 0.30, 230px * Theme.ui-scale);
+            spacing: 6px * Theme.ui-scale;
+            AppDropdown {
+                name: Flow.de ? "Burndown-Auswahl" : "Burndown scope";
+                model: root.data.labels; ids: root.data.ids;
+                current-index: root.data.index;
+                compact-menu: true; controlled: true;
+                changed(i) => { Flow.act("chart:" + root.data.ids[i]); }
+            }
+            HorizontalLayout {
+                spacing: 9px;
+                Text {
+                    text: root.percent + "%"; font-size: 40px * Theme.ui-scale;
+                    color: Theme.text; font-weight: 750; vertical-alignment: center;
+                }
+                Caption {
+                    text: Flow.de ? "erledigt" : "complete";
+                    horizontal-stretch: 1;
+                }
+            }
+            Rectangle {
+                height: 7px * Theme.ui-scale;
+                border-radius: self.height / 2;
+                background: Theme.line;
+                Rectangle {
+                    x: 0px; width: parent.width * root.data.done / max(1,root.data.total);
+                    border-radius: parent.border-radius; background: root.ink;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Caption {
+                    text: root.data.done + (Flow.de ? " von " : " of ") + root.data.total + " Tasks";
+                    color: Theme.text; font-weight: 600;
+                }
+                Caption {
+                    text: root.left + (Flow.de ? " offen" : " left");
+                    horizontal-alignment: right;
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 12px * Theme.ui-scale;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Burndown"; font-size: Theme.fs-body + 2px; font-weight: 700;
+                    color: Theme.text; vertical-alignment: center;
+                }
+                Caption {
+                    horizontal-stretch: 1; horizontal-alignment: right;
+                    text: root.inspecting ? root.data.steps[root.hover].stamp + " UTC   ·   " +
+                        root.data.steps[root.hover].left + (Flow.de ? " offen" : " left")
+                        : (Flow.de ? "Offene Tasks  ·  UTC" : "Remaining tasks  ·  UTC");
+                    color: root.inspecting ? Theme.text : Theme.dim;
+                }
+            }
+            graph := Rectangle {
+                vertical-stretch: 1;
+                property <length> gutter: 34px * Theme.ui-scale;
+                property <int> interval: max(1,ceil(root.data.total / 4));
+                property <int> divisions: max(1,ceil(root.data.total / self.interval));
+                property <int> ceiling: self.divisions * self.interval;
+                for mark in graph.divisions + 1: Rectangle {
+                    property <int> count: graph.interval * mark;
+                    y: parent.height * (1 - mark / graph.divisions);
+                    height: 1px;
+                    Caption {
+                        x: 0px; y: -self.height / 2; width: graph.gutter - 9px;
+                        height: Theme.fs-body + 3px; horizontal-alignment: right;
+                        text: "" + parent.count;
+                    }
+                    Rectangle { x: graph.gutter; width: graph.width - graph.gutter; background: Theme.line; }
+                }
+                plot := Rectangle {
+                    x: graph.gutter; width: parent.width - self.x;
+                    for step[i] in root.data.steps: Rectangle {
+                        x: step.begin * plot.width;
+                        width: (step.end - step.begin) * plot.width;
+                        property <length> level: self.height * (1 - step.left / graph.ceiling);
+                        property <length> previous: self.height * (1 - step.previous / graph.ceiling);
+                        Rectangle {
+                            y: parent.level; height: parent.height - self.y;
+                            clip: true;
+                            Rectangle {
+                                y: -parent.y; height: plot.height;
+                                background: @linear-gradient(180deg, root.ink.transparentize(0.74), root.ink.transparentize(0.96));
+                            }
+                        }
+                        Rectangle {
+                            x: -1px; width: parent.width + 2px; y: parent.level - 1.5px;
+                            height: 3px; background: root.ink;
+                        }
+                        Rectangle {
+                            x: -1.5px; width: 3px; y: min(parent.level, parent.previous) - 1.5px;
+                            height: abs(parent.level - parent.previous) + 3px; background: root.ink;
+                        }
+                        if root.hover == i: Rectangle {
+                            x: -1px; width: 2px; background: root.ink.transparentize(0.45);
+                        }
+                        if root.hover == i || (root.data.steps.length < 24 && i > 0): Rectangle {
+                            x: -4px; y: parent.level - 4px; width: 8px; height: 8px;
+                            border-radius: 4px; background: Theme.panel;
+                            border-color: root.ink; border-width: 2px;
+                        }
+                        TouchArea {
+                            changed has-hover => {
+                                if self.has-hover { root.hover = i; }
+                                else if root.hover == i { root.hover = -1; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        x: parent.width - 6px; y: parent.height * (1 - root.left / graph.ceiling) - 6px;
+                        width: 12px; height: 12px; border-radius: 6px;
+                        background: root.ink; border-color: Theme.panel; border-width: 2px;
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: graph.gutter;
+                Caption { text: root.data.first; }
+                Caption { visible: graph.width > 350px && root.data.middle != root.data.first;
+                    text: root.data.middle; horizontal-alignment: center;
+                }
+                Caption { text: root.data.first == root.data.last ? (Flow.de ? "Jetzt" : "Now") : root.data.last; horizontal-alignment: right; }
+            }
+        }
+    }
+}
+
 component Catalogue inherits VerticalLayout {
+    property <bool> collapsed;
     spacing: 12px;
     HorizontalLayout {
         spacing: 8px;
@@ -151,7 +314,12 @@ component Catalogue inherits VerticalLayout {
             }
         }
         Rectangle { horizontal-stretch: 1; }
+        if Flow.tab == "live" && Flow.burn.total > 0: AppButton {
+            label: root.collapsed ? "Burndown  ▾" : (Flow.de ? "Diagramm ausblenden" : "Hide chart");
+            clicked => { root.collapsed = !root.collapsed; }
+        }
     }
+    if Flow.tab == "live" && Flow.burn.total > 0 && !root.collapsed: Burndown { }
     HorizontalLayout {
         spacing: 8px;
         search := AppField {
@@ -220,6 +388,106 @@ component Catalogue inherits VerticalLayout {
         AppButton { label: "‹"; clicked => { Flow.act("prev"); } }
         Caption { text: Flow.pages; }
         AppButton { label: "›"; clicked => { Flow.act("next"); } }
+    }
+}
+
+component ScheduleCard inherits Rectangle {
+    in property <FlowField> field;
+    property <string> prefix: "time:" + field.key + ":";
+    property <string> name: field.key == "start" ? "Start" : (Flow.de ? "Zielzeit" : "Target");
+    property <FlowClock> clock: field.clock;
+    accessible-role: groupbox;
+    accessible-label: root.name;
+    background: Theme.panel-2;
+    border-radius: Theme.radius;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 10px * Theme.ui-scale;
+        spacing: 6px * Theme.ui-scale;
+        HorizontalLayout {
+            AppCheck {
+                label: root.field.label;
+                controlled: true; checked: root.field.active;
+                toggled(_) => { Flow.act(root.prefix + "toggle"); }
+            }
+            if root.field.active: Caption { text: "UTC"; font-weight: 650; horizontal-alignment: right; }
+        }
+        if !root.field.active: Caption { text: root.field.hint; }
+        if root.field.active: HorizontalLayout {
+            spacing: 6px * Theme.ui-scale;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Caption { text: Flow.de ? "Datum" : "Date"; }
+                AppButton {
+                    label: root.field.value;
+                    icon-set: true; icon: @image-url("assets/calendar.svg");
+                    pad: 5px * Theme.ui-scale;
+                    height: 38px * Theme.ui-scale;
+                    clicked => { Flow.act(root.prefix + "calendar"); }
+                }
+            }
+            VerticalLayout {
+                width: 70px * Theme.ui-scale;
+                spacing: 4px;
+                Caption { text: Flow.de ? "Stunde" : "Hour"; }
+                AppDropdown {
+                    name: root.name + (Flow.de ? " · Stunde" : " · Hour");
+                    model: Flow.hours; current-index: root.clock.hour;
+                    compact-menu: true; controlled: true;
+                    changed(i) => { Flow.act(root.prefix + "hour:" + i); }
+                }
+            }
+            VerticalLayout {
+                width: 70px * Theme.ui-scale;
+                spacing: 4px;
+                Caption { text: "Minute"; }
+                AppDropdown {
+                    name: root.name + " · Minute";
+                    model: Flow.minutes; current-index: root.clock.minute;
+                    compact-menu: true; controlled: true;
+                    changed(i) => { Flow.act(root.prefix + "minute:" + i); }
+                }
+            }
+        }
+        if root.clock.month != "": VerticalLayout {
+            spacing: 4px * Theme.ui-scale;
+            HorizontalLayout {
+                AppButton {
+                    label: "‹"; tooltip-overlay: true; tooltip: Flow.de ? "Voriger Monat" : "Previous month";
+                    clicked => { Flow.act(root.prefix + "prev"); }
+                }
+                Text {
+                    text: root.clock.month; color: Theme.text; font-size: Theme.fs-body; font-weight: 650;
+                    horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center;
+                }
+                AppButton {
+                    label: "›"; tooltip-overlay: true; tooltip: Flow.de ? "Nächster Monat" : "Next month";
+                    clicked => { Flow.act(root.prefix + "next"); }
+                }
+            }
+            Rectangle {
+                property <length> cell: self.width / 7;
+                property <length> pitch: 32px * Theme.ui-scale;
+                height: (1 + ceil((root.clock.offset + root.clock.days) / 7)) * self.pitch;
+                for weekday[i] in (Flow.de ? ["Mo","Di","Mi","Do","Fr","Sa","So"] : ["Mo","Tu","We","Th","Fr","Sa","Su"]): Caption {
+                    text: weekday; x: i * parent.cell; width: parent.cell; y: 0px;
+                    height: parent.pitch; horizontal-alignment: center; vertical-alignment: center;
+                }
+                for day in root.clock.days: AppButton {
+                    property <int> pos: root.clock.offset + day;
+                    x: mod(self.pos, 7) * parent.cell + 1px;
+                    y: (1 + floor(self.pos / 7)) * parent.pitch;
+                    width: parent.cell - 2px; height: parent.pitch - 2px;
+                    label: "" + (day + 1); pad: 0px;
+                    primary: day + 1 == root.clock.selected;
+                    target: root.clock.month + "/" + day;
+                    clicked => { Flow.act(root.prefix + "day:" + (day + 1)); }
+                }
+            }
+        }
     }
 }
 
@@ -354,6 +622,7 @@ component Inspector inherits Rectangle {
                     if f.label != "" && (f.kind == "input" || f.kind == "options" || f.kind == "text"): Caption {
                         text: f.label; font-weight: 600; color: parent.missing ? Theme.bad : Theme.dim;
                     }
+                    if f.kind == "schedule": ScheduleCard { field: f; }
                     if f.kind == "parameter": ParameterCard { field: f; }
                     if f.kind == "dependencies": DependencyGroup { field: f; }
                     if f.kind == "human": AppCheck {
