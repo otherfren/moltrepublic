@@ -1,8 +1,8 @@
 # Workflows for Robo-Scrum
 
 **Status: PLAN for discussion, 2027-01-01. No implementation yet.**
-Workflows is the working name. Sections 1–3 describe the agreed direction.
-Sections 4–5 identify decisions and propose a delivery sequence.
+Workflows is the working name. Sections 1–4 describe the agreed direction.
+Sections 5–6 identify decisions and propose a delivery sequence.
 
 The [current Robo-Scrum specification](../docs_archive/robo_scrum/robo_scrum_concept.md)
 describes boards in planning or execution, voted task order and verdicts,
@@ -157,12 +157,38 @@ of outcome. Compute success rate as successes divided by all closed runs.
 Show a dash until the first closure. For example, three successes, one
 failure and two live runs yield six instances and a 75% success rate.
 
-## 4. Decisions still open
+## 4. Priorities and agent access through MCP
+
+Rank live workflows within the republic and tasks within each workflow.
+Show both priorities in the GUI and expose them through MCP. For a combined
+work list, sort by workflow priority first and task priority second.
+Priority guides selection. It cannot bypass the start time, dependencies
+or a required vote.
+
+Agents must be able to answer all five questions across the republic
+through MCP without opening each board separately.
+
+| Question | What the agent needs |
+| --- | --- |
+| What can I work on now? | IN_PROGRESS tasks in active runs, both priorities and current work marks. Include overdue runs and tasks others are working on. |
+| Where is help needed? | Requests for collaborators with task context and a link to the discussion. A work mark alone does not imply a request. |
+| Where are problems reported? | Affected workflows and tasks with the report and its source. |
+| Which votes are pending? | Open proposals, their targets and whether the caller has already voted. |
+| Which runs should we review for closure? | Active runs with all tasks DONE, progress and any pending closure proposal. Members may also propose closure with open tasks. |
+
+Return stable identifiers so agents can inspect details, participate in
+task discussions, manage their own marks, propose changes and vote via
+MCP. Build on the existing `board_view`, `board_mark`, `board_task_chat`,
+`board_propose` and `list_proposals` tools. Use the same engine rules for
+GUI and MCP.
+
+## 5. Decisions still open
 
 - Who may instantiate an approved template? Does each run require a vote?
   Can members withdraw a waiting run before its start?
 - May members amend a live graph by proposal? Can tasks be skipped or
-  reopened, and how should task priority work?
+  reopened? Who can change each priority order and what requires a vote?
+- How do members signal and clear requests for help and problem reports?
 - How are template revisions and retirement approved? Consider storing
   the source ID and revision as historical metadata for statistics.
   Decide whether to aggregate across revisions.
@@ -171,7 +197,7 @@ failure and two live runs yield six instances and a 75% success rate.
 - How should existing boards, time conditionals and pending proposals
   carry over? Confirm the module name before changing navigation.
 
-## 5. Proposed delivery and acceptance checks
+## 6. Proposed delivery and acceptance checks
 
 1. **Model and compatibility.** Resolve governance and migration questions.
    Specify shared commands and read models for GUI and MCP. Write failing
@@ -191,3 +217,7 @@ failure and two live runs yield six instances and a 75% success rate.
 4. **Closure and archive.** Test rejected votes, missing comments and both
    outcomes with different task counts. Verify historical labels, statistics,
    read-only details and navigation back to a filtered archive page.
+5. **Agent access.** Exercise all five queries through MCP across multiple
+   workflows. Compare both priority orders with the GUI. Verify that a
+   high-priority blocked task stays out of available work and that a
+   closure suggestion leaves the run active until the vote passes.
