@@ -1243,6 +1243,20 @@ impl Wiki {
         true
     }
 
+    /// A discussion on a new or removed page must never jump to a namesake.
+    pub fn open_existing(&mut self, path: &str) -> bool {
+        let Some(id) = self
+            .docs
+            .iter()
+            .find(|d| !d.deleted && d.path == path)
+            .map(|d| d.id)
+        else {
+            return false;
+        };
+        self.open(id);
+        true
+    }
+
     /// Open the doc a preview link names: exact path first, then the
     /// unique basename (hand-written links often skip the folder).
     /// Deleted docs and unknown or ambiguous targets stay put; `false`

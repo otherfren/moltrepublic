@@ -4,7 +4,7 @@ use crate::{AppWindow, Board, Flow, FlowField, FlowLine, FlowNode, FlowRow, Stri
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
-mod burndown;
+mod burnup;
 mod inspector;
 mod schedule;
 
@@ -24,6 +24,7 @@ struct State {
     drafts: Vec<Value>,
     loaded: bool,
     tab: usize,
+    interacted: bool,
     lists: [List; TABS.len()],
     compact: bool,
     items: Vec<Value>,
@@ -47,6 +48,15 @@ fn text(v: &Value) -> &str {
 }
 fn arr(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
+}
+fn clean_design(d: &mut Value) {
+    if let Some(obj) = d.as_object_mut() {
+        obj.remove("parameters");
+        obj.entry("tags").or_insert_with(|| json!([]));
+    }
+}
+fn tags(d: &Value) -> ModelRc<SharedString> {
+    rows(arr(&d["tags"]).iter().map(|t| text(t).into()).collect())
 }
 fn date(v: &Value) -> String {
     v.as_i64()
@@ -85,8 +95,8 @@ fn searchable(v: &Value, query: &str) -> bool {
     }
 }
 
-const TABS: [&str; 4] = ["live", "templates", "archive", "burndown"];
-const BURNDOWN: usize = 3;
+const TABS: [&str; 4] = ["live", "templates", "archive", "burnup"];
+const BURNUP: usize = 3;
 const PAGE: usize = 24;
 
 pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
@@ -98,6 +108,7 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 ..State::default()
             };
             g.set_busy(false);
+            g.set_detail(false);
             g.set_document("".into());
             g.set_confirm_discard(false);
             clear_required(&g);
@@ -110,20 +121,41 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
             return;
         }
         let language_changed = s.de != (lang == 1);
-        let references_changed = s.mode == "start"
-            && (s.view["files"] != view["files"] || s.view["members"] != view["members"]);
         s.view = view;
         s.de = lang == 1;
         g.set_de(s.de);
         let runs = arr(&s.view["runs"]);
         let live = runs.iter().filter(|r| r["closure"].is_null()).count();
         g.set_live_count(live as i32);
+        let mut total = 0;
+        let mut done = 0;
+        let mut ready = false;
+        for run in runs.iter().filter(|r| r["closure"].is_null()) {
+            let tasks = arr(&run["tasks"]);
+            total += tasks.len();
+            done += run["done"].as_u64().unwrap_or_default() as usize;
+            ready |= tasks.iter().any(|t| t["status"] == "in_progress");
+        }
+        g.set_progress(
+            (done * 100 + total / 2)
+                .checked_div(total)
+                .map_or(-1, |n| n as i32),
+        );
+        if !s.interacted {
+            s.tab = if ready {
+                0
+            } else if total > 0 {
+                BURNUP
+            } else {
+                1
+            };
+        }
         let pool = arr(&s.view["templates"]);
         g.set_tabs(strings(&[
             format!("Live  {live}"),
             format!("{}  {}", s.l("Templates", "Vorlagen"), pool.len()),
             format!("{}  {}", s.l("Archive", "Archiv"), runs.len() - live),
-            "Burndown".into(),
+            "Burnup".into(),
         ]));
         if s.mode == "run" || s.mode == "template" {
             let group = if s.mode == "run" { "runs" } else { "templates" };
@@ -139,12 +171,7 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 s.mode.clear();
             }
         }
-        if references_changed
-            || language_changed
-            || s.mode.is_empty()
-            || s.mode == "run"
-            || s.mode == "template"
-        {
+        if language_changed || s.mode.is_empty() || s.mode == "run" || s.mode == "template" {
             s.render(&g);
         }
     });
@@ -162,6 +189,9 @@ pub(super) fn restore(ui: &AppWindow, workspace: &str, stored: &str) {
         }
         let data: Value = serde_json::from_str(stored).unwrap_or_default();
         s.drafts = arr(&data["workflow_drafts"]).to_vec();
+        for draft in &mut s.drafts {
+            clean_design(&mut draft["design"]);
+        }
         s.loaded = true;
         if s.mode.is_empty() {
             s.render(&ui.global::<Flow>());
@@ -170,7 +200,6 @@ pub(super) fn restore(ui: &AppWindow, workspace: &str, stored: &str) {
 }
 fn clear_required(g: &Flow<'_>) {
     g.set_missing_title(false);
-    g.set_missing_goal(false);
     g.set_missing_tasks(false);
     g.set_missing_comment(false);
     g.set_flash(0);
@@ -226,8 +255,7 @@ impl State {
         g.set_detail(!self.mode.is_empty());
         g.set_editing(self.mode == "draft");
         g.set_live_run(self.mode == "run" && self.object["closure"].is_null());
-        // Navigation keeps the selected workflow and task. Only its own
-        // discussion can offer a return to that inspector.
+        // Keep the task heading visible during the first chat refresh.
         let discussion = arr(&self.object["tasks"])
             .iter()
             .find(|t| self.mode == "run" && t["key"] == self.node)
@@ -249,7 +277,7 @@ impl State {
                 ),
                 "start" => self.l("Start a workflow", "Workflow starten"),
                 "template" => self.l("Template", "Vorlage"),
-                _ => text(&self.object["goal"]),
+                _ => "",
             }
             .into(),
         );
@@ -276,11 +304,11 @@ impl State {
             }
             .into(),
         );
-        if self.tab == BURNDOWN {
+        if self.tab == BURNUP {
             self.items.clear();
             g.set_pages("".into());
             g.set_rows(rows(Vec::new()));
-            self.burndown(g);
+            self.burnup(g);
             return;
         }
         let runs = arr(&self.view["runs"]);
@@ -295,8 +323,8 @@ impl State {
                     .flat_map(|t| arr(&t["design"]["tags"]))
                     .map(|t| format!("#{}", text(t)))
                     .collect();
-                tags.sort();
-                tags.dedup();
+                tags.sort_by_cached_key(|tag| tag.to_lowercase());
+                tags.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
                 filters.extend(tags);
             }
             0 => filters.extend(["ACTIVE", "WAITING", "EXPIRED", "PROBLEM"].map(String::from)),
@@ -367,9 +395,9 @@ impl State {
                 let matches = if self.tab == 1 {
                     l.filter.is_empty()
                         || l.filter == drafts
-                        || arr(&v["design"]["tags"])
-                            .iter()
-                            .any(|t| format!("#{}", text(t)) == l.filter)
+                        || arr(&v["design"]["tags"]).iter().any(|t| {
+                            format!("#{}", text(t)).to_lowercase() == l.filter.to_lowercase()
+                        })
                 } else {
                     v["closure"].is_null() == (self.tab == 0)
                         && (l.filter.is_empty()
@@ -425,6 +453,7 @@ impl State {
     }
     fn row(&self, v: &Value) -> FlowRow {
         let mut row = FlowRow {
+            tags: tags(if self.tab == 1 { &v["design"] } else { v }),
             title: if title(v).trim().is_empty() {
                 self.l("Untitled template", "Neue Vorlage")
             } else {
@@ -436,31 +465,13 @@ impl State {
         if self.tab == 1 {
             let d = &v["design"];
             let tasks = arr(&d["tasks"]).len();
-            let params = arr(&d["parameters"]).len();
             row.meta = format!(
-                "{} {} · {} {} · {}×",
-                tasks,
+                "{tasks} {} · {}×",
                 if tasks == 1 { "Task" } else { "Tasks" },
-                params,
-                if params == 1 {
-                    self.l("input", "Eingabe")
-                } else {
-                    self.l("inputs", "Eingaben")
-                },
                 v["total"].as_u64().unwrap_or_default()
             )
             .into();
-            let tags = arr(&d["tags"])
-                .iter()
-                .map(|t| format!("#{}", text(t)))
-                .collect::<Vec<_>>()
-                .join(" ");
-            row.detail = [text(&d["goal"]), &tags]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("   ")
-                .into();
+            row.detail = text(&d["goal"]).into();
             row.draft = v["draft"].is_number();
             row.badge = if row.draft {
                 self.l("Local draft", "Lokaler Entwurf").into()
@@ -478,6 +489,10 @@ impl State {
             row.progress = done as f32 / n.max(1) as f32;
             let mut status = text(&v["state"]).to_uppercase();
             row.tone = tone(&v["state"]);
+            if self.tab == 0 && n > 0 && done == n as u64 {
+                status = self.l("Awaiting closure", "Abschluss ausstehend").into();
+                row.tone = 2;
+            }
             if v["expired"] == true {
                 status.push_str(" · EXPIRED");
                 row.tone = 3;
@@ -538,11 +553,12 @@ impl State {
             .max()
             .unwrap_or_default()
             + 1;
-        let design = if copy {
+        let mut design = if copy {
             self.object["design"].clone()
         } else {
-            json!({"title":"","goal":"","tasks":[],"end":[],"parameters":[],"tags":[]})
+            json!({"title":"","goal":"","tasks":[],"end":[],"tags":[]})
         };
+        clean_design(&mut design);
         let source = if overwrite {
             self.object["id"].clone()
         } else {
@@ -559,13 +575,6 @@ impl State {
         };
     }
     fn edit(&mut self, ui: &AppWindow, key: &str, v: &str) {
-        let split = || {
-            json!(v
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>())
-        };
         if self.mode != "draft" {
             if key == "comment" && !v.trim().is_empty() {
                 let g = ui.global::<Flow>();
@@ -574,26 +583,11 @@ impl State {
                     g.set_message("".into());
                 }
             }
-            if let Some(k) = key.strip_prefix("value:") {
-                self.inputs["values"][k] = json!(v)
-            } else {
-                self.inputs[key] = json!(v)
-            }
+            self.inputs[key] = json!(v);
             return;
         }
         let d = &mut self.object["design"];
-        if let Some(k) = key.strip_prefix("param:") {
-            if let Some((i, prop)) = k.split_once(':') {
-                if let Ok(i) = i.parse::<usize>() {
-                    d["parameters"][i][prop] = if prop == "choices" { split() } else { json!(v) };
-                    if prop == "kind" {
-                        self.inspector(&ui.global::<Flow>());
-                    }
-                }
-            }
-        } else if key == "tags" {
-            d[key] = split()
-        } else if let Some(t) = d["tasks"]
+        if let Some(t) = d["tasks"]
             .as_array_mut()
             .and_then(|ts| ts.iter_mut().find(|t| t["key"] == self.node))
         {
@@ -603,7 +597,7 @@ impl State {
         }
         self.save(ui);
         let g = ui.global::<Flow>();
-        if g.get_incomplete() && matches!(key, "title" | "goal") {
+        if g.get_incomplete() && key == "title" {
             self.check_required(&g);
         }
         if key == "title" {
@@ -617,16 +611,13 @@ impl State {
     fn check_required(&self, g: &Flow<'_>) -> bool {
         let d = self.design();
         let title = text(&d["title"]).trim().is_empty();
-        let goal = text(&d["goal"]).trim().is_empty();
         let tasks = arr(&d["tasks"]).is_empty();
         g.set_missing_title(title);
-        g.set_missing_goal(goal);
         g.set_missing_tasks(tasks);
-        let mut message = match (title, goal) {
-            (true, true) => self.l("Enter a title and a goal.", "Gib Titel und Ziel ein."),
-            (true, false) => self.l("Enter a title.", "Gib einen Titel ein."),
-            (false, true) => self.l("Enter a goal.", "Gib ein Ziel ein."),
-            _ => "",
+        let mut message = if title {
+            self.l("Enter a title.", "Gib einen Titel ein.")
+        } else {
+            ""
         }
         .to_owned();
         if tasks {
@@ -649,45 +640,6 @@ impl State {
     fn propose(&self, action: &str) -> Result<Value, String> {
         let mut p = json!({"op":"workflow","action":action});
         if action == "publish" {
-            let mut names = std::collections::BTreeSet::new();
-            for (i, param) in arr(&self.object["design"]["parameters"]).iter().enumerate() {
-                let name = text(&param["name"]);
-                let field = format!("{} {}", self.l("Required input", "Pflichtfeld"), i + 1);
-                if name.is_empty() {
-                    return Err(format!(
-                        "{field} · {}",
-                        self.l("Enter a name.", "Gib einen Namen ein.")
-                    ));
-                }
-                if name.len() > 64
-                    || !name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-                {
-                    return Err(format!(
-                        "{field} · {}",
-                        self.l(
-                            "Use up to 64 characters (A–Z, a–z, 0–9, _ or -) without braces.",
-                            "Verwende bis zu 64 Zeichen (A–Z, a–z, 0–9, _ oder -) ohne Klammern."
-                        )
-                    ));
-                }
-                if !names.insert(name) {
-                    return Err(format!(
-                        "{field} · {name} {}",
-                        self.l("is already in use.", "ist bereits vergeben.")
-                    ));
-                }
-                if param["kind"] == "choice" && arr(&param["choices"]).is_empty() {
-                    return Err(format!(
-                        "{name} · {}",
-                        self.l(
-                            "Add at least one choice.",
-                            "Gib mindestens einen Auswahlwert ein."
-                        )
-                    ));
-                }
-            }
             p["design"] = self.object["design"].clone();
             p["source"] = self.object["source"].clone();
         } else if matches!(action, "start" | "remove") {
@@ -696,30 +648,6 @@ impl State {
             p["run"] = self.object["id"].clone();
         }
         if action == "start" {
-            for param in arr(&self.design()["parameters"]) {
-                let name = text(&param["name"]);
-                let value = text(&self.inputs["values"][name]);
-                if value.trim().is_empty() {
-                    return Err(format!(
-                        "{name} · {}",
-                        self.l(
-                            "Please fill in this required input.",
-                            "Bitte fülle dieses Pflichtfeld aus."
-                        )
-                    ));
-                }
-                if param["kind"] == "file"
-                    && !arr(&self.view["files"])
-                        .iter()
-                        .any(|file| file["id"] == value)
-                {
-                    return Err(format!(
-                        "{name} · {}",
-                        self.l("Choose an available file.", "Wähle eine verfügbare Datei.")
-                    ));
-                }
-            }
-            p["values"] = self.inputs["values"].clone();
             for k in ["start", "target"] {
                 if let Some(t) = self.inputs[k].as_u64() {
                     p[k] = json!(t);
@@ -784,6 +712,8 @@ impl State {
 
     fn act(&mut self, ui: &AppWindow, cmd: &str) {
         let g = ui.global::<Flow>();
+        g.set_link_token(g.get_link_token().wrapping_add(1));
+        self.interacted = true;
         let (op, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
         if op != "document" {
             g.set_message("".into());
@@ -814,9 +744,9 @@ impl State {
             return;
         }
         g.set_document("".into());
-        if op == "chart" && self.tab == BURNDOWN {
+        if op == "chart" && self.tab == BURNUP {
             self.chart_run = arg.to_owned();
-            self.burndown(&g);
+            self.burnup(&g);
             return;
         }
         if op == "time" && self.mode == "start" {
@@ -834,7 +764,7 @@ impl State {
         g.set_confirm_discard(false);
         let mut submit = None;
         match op {
-            "live" | "templates" | "archive" | "burndown" => {
+            "live" | "templates" | "archive" | "burnup" => {
                 self.tab = TABS.iter().position(|&x| x == op).unwrap_or_default();
                 self.mode.clear();
             }
@@ -908,7 +838,7 @@ impl State {
                 self.inputs = json!({});
                 if op == "launch" && self.mode == "template" {
                     self.mode = "start".into();
-                    self.inputs = json!({"values":{}});
+                    self.inputs = json!({});
                 }
             }
             "new" | "copy" | "overwrite" => {
@@ -926,7 +856,7 @@ impl State {
                 "draft" => submit = Some("publish"),
                 "template" => {
                     self.mode = "start".into();
-                    self.inputs = json!({"values":{}});
+                    self.inputs = json!({});
                 }
                 "start" => submit = Some("start"),
                 _ => {
@@ -981,7 +911,7 @@ impl State {
             clear_required(&g);
         } else if submit == Some("publish") {
             if !self.check_required(&g) {
-                if g.get_missing_title() || g.get_missing_goal() {
+                if g.get_missing_title() {
                     self.node = "start".into();
                 }
                 self.render(&g);
@@ -1012,12 +942,18 @@ impl State {
     fn change(&mut self, op: &str, arg: &str, index: usize) {
         let label = self.l("New task", "Neue Aufgabe");
         let d = &mut self.object["design"];
-        if op == "param" || op == "delparam" {
-            if let Some(ps) = d["parameters"].as_array_mut() {
-                if op == "param" {
-                    ps.push(json!({"name":"","description":"","kind":"text","choices":[]}));
-                } else if index < ps.len() {
-                    ps.remove(index);
+        if matches!(op, "tag" | "untag") {
+            if let Some(tags) = d["tags"].as_array_mut() {
+                let name = arg.trim();
+                if op == "tag"
+                    && !name.is_empty()
+                    && !tags
+                        .iter()
+                        .any(|t| text(t).to_lowercase() == name.to_lowercase())
+                {
+                    tags.push(json!(name));
+                } else if op == "untag" && index < tags.len() {
+                    tags.remove(index);
                 }
             }
             return;
@@ -1077,8 +1013,63 @@ impl State {
         d["end"] = json!(end);
     }
 }
+/// Resolve from the shared run snapshot even when the inspector has never opened.
+pub(crate) fn discussion(ui: &AppWindow, name: &str, open: bool) -> Option<String> {
+    STATE.with_borrow_mut(|s| {
+        let (run, task) = arr(&s.view["runs"]).iter().find_map(|r| {
+            arr(&r["tasks"])
+                .iter()
+                .find(|t| t["chat"] == name)
+                .map(|t| (r, t))
+        })?;
+        let title = text(&task["title"]).to_owned();
+        if open {
+            let g = ui.global::<Flow>();
+            if s.mode != "run" || s.object["id"] != run["id"] || s.node != task["key"] {
+                s.inputs = json!({});
+            }
+            s.interacted = true;
+            s.tab = if run["closure"].is_null() { 0 } else { 2 };
+            s.node = text(&task["key"]).into();
+            s.object = run.clone();
+            s.mode = "run".into();
+            clear_required(&g);
+            g.set_confirm_discard(false);
+            g.set_document("".into());
+            g.set_message("".into());
+            s.render(&g);
+        }
+        Some(title)
+    })
+}
+
 pub(super) fn wire(ui: &AppWindow) {
     let digits = |n| rows((0..n).map(|i| format!("{i:02}").into()).collect());
+    ui.global::<Flow>()
+        .on_hue(|name| i32::from(crate::wiki::tag_hue(&name)));
+    ui.global::<Flow>().on_suggestions(|query| {
+        STATE.with_borrow(|s| {
+            let q = query.trim().to_lowercase();
+            let mut known = std::collections::BTreeMap::new();
+            if !q.is_empty() {
+                for template in arr(&s.view["templates"]).iter().chain(&s.drafts) {
+                    for tag in arr(&template["design"]["tags"]) {
+                        let key = text(tag).to_lowercase();
+                        if key.contains(&q)
+                            && !arr(&s.design()["tags"])
+                                .iter()
+                                .any(|t| text(t).to_lowercase() == key)
+                        {
+                            known
+                                .entry(key)
+                                .or_insert_with(|| SharedString::from(text(tag)));
+                        }
+                    }
+                }
+            }
+            rows(known.into_values().take(4).collect())
+        })
+    });
     ui.global::<Flow>().set_hours(digits(24));
     ui.global::<Flow>().set_minutes(digits(60));
     let weak = ui.as_weak();
@@ -1146,22 +1137,6 @@ pub(crate) fn review(lang: i32, p: &Value) -> Vec<String> {
         lines.push(text(&d["goal"]).into());
         if !arr(&d["tags"]).is_empty() {
             lines.push(format!("Tags · {}", inspector::join(&d["tags"])));
-        }
-        for param in arr(&d["parameters"]) {
-            let name = text(&param["name"]);
-            let mut line = format!(
-                "{} · {} · {}",
-                name,
-                text(&param["kind"]),
-                text(&param["description"])
-            );
-            if param["kind"] == "choice" {
-                line.push_str(&format!(" ({})", inspector::join(&param["choices"])));
-            }
-            if let Some(value) = p["values"].get(name) {
-                line.push_str(&format!(" → {value}"));
-            }
-            lines.push(line);
         }
         for t in arr(&d["tasks"]) {
             lines.push(format!(

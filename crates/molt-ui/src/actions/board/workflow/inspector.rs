@@ -11,15 +11,6 @@ fn field(key: &str, label: &str, value: &str, hint: &str) -> FlowField {
         ..Default::default()
     }
 }
-fn options(key: &str, label: &str, value: &str, items: Vec<String>) -> FlowField {
-    let chosen = items.iter().position(|k| k == value).unwrap_or_default() as i32;
-    FlowField {
-        kind: "options".into(),
-        options: strings(&items),
-        chosen,
-        ..field(key, label, value, "")
-    }
-}
 fn note(label: &str, value: &str) -> FlowField {
     FlowField {
         kind: "text".into(),
@@ -33,6 +24,7 @@ fn markdown(key: &str, label: &str, value: &str) -> FlowField {
     }
     FlowField {
         kind: "markdown".into(),
+        blocks: crate::wiki_bridge::linked_blocks(value),
         ..field(key, label, value, &preview)
     }
 }
@@ -51,8 +43,6 @@ fn task(id: &str, preds: &Value) -> TaskIn {
         closed: false,
     }
 }
-const TYPES: [&str; 6] = ["text", "number", "choice", "member", "wiki", "file"];
-
 impl State {
     pub(super) fn tasks(&self) -> Vec<TaskIn> {
         let d = self.design();
@@ -225,14 +215,6 @@ impl State {
         let task = arr(&d["tasks"]).iter().find(|t| t["key"] == self.node);
         let mut f = Vec::new();
         let l = |en, de| self.l(en, de);
-        let type_label = |kind: &str| match kind {
-            "file" => l("Shared file", "Geteilte Datei"),
-            "member" => l("Member", "Mitglied"),
-            "wiki" => l("Wiki page", "Wiki-Seite"),
-            "choice" => l("Choice", "Auswahl"),
-            "number" => l("Number", "Zahl"),
-            _ => "Text",
-        };
         let title = l("Title", "Titel");
         let goal = l("Goal", "Ziel");
         let description = l("Description", "Beschreibung");
@@ -244,65 +226,6 @@ impl State {
         };
         if self.mode == "start" {
             heading = l("Run details", "Start vorbereiten");
-            for p in arr(&d["parameters"]) {
-                let name = text(&p["name"]);
-                let key = format!("value:{name}");
-                let kind = text(&p["kind"]);
-                let label = format!("{} · {} *", name, type_label(kind));
-                let value = text(&self.inputs["values"][name]);
-                if !text(&p["description"]).is_empty() {
-                    f.push(note(&label, text(&p["description"])));
-                }
-                let caption = if text(&p["description"]).is_empty() {
-                    label.as_str()
-                } else {
-                    ""
-                };
-                if matches!(kind, "file" | "member" | "choice") {
-                    let choices = match kind {
-                        "file" => arr(&self.view["files"]),
-                        "member" => arr(&self.view["members"]),
-                        _ => arr(&p["choices"]),
-                    };
-                    let mut labels = vec![l("Choose…", "Auswählen …").to_owned()];
-                    let mut ids = vec![String::new()];
-                    for item in choices {
-                        if kind == "file" {
-                            labels.push(text(&item["label"]).into());
-                            ids.push(text(&item["id"]).into());
-                        } else {
-                            labels.push(text(item).into());
-                            ids.push(text(item).into());
-                        }
-                    }
-                    if kind == "file" && choices.is_empty() {
-                        f.push(note(
-                            caption,
-                            l(
-                                "Share a file in chat first.",
-                                "Teile zuerst eine Datei im Chat.",
-                            ),
-                        ));
-                    } else {
-                        let mut pick = options(&key, caption, value, ids);
-                        pick.hint = label.as_str().into();
-                        pick.ids = pick.options;
-                        pick.options = strings(&labels);
-                        f.push(pick);
-                    }
-                } else {
-                    f.push(field(
-                        &key,
-                        caption,
-                        value,
-                        if kind == "wiki" {
-                            l("Wiki path", "Wiki-Pfad")
-                        } else {
-                            ""
-                        },
-                    ));
-                }
-            }
             schedule(&mut f);
         } else if self.mode == "draft" {
             if let Some(t) = task {
@@ -315,18 +238,6 @@ impl State {
                         t["human"] == true,
                     )
                 });
-                let tokens = arr(&d["parameters"])
-                    .iter()
-                    .map(|p| text(&p["name"]))
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!("{{{{{s}}}}}"))
-                    .collect::<Vec<_>>();
-                if !tokens.is_empty() {
-                    f.push(note(
-                        l("Placeholders for task text", "Platzhalter für Task-Texte"),
-                        &tokens.join("  "),
-                    ));
-                }
                 for (key, name, hint) in [
                     (
                         "description",
@@ -344,6 +255,7 @@ impl State {
                 ] {
                     f.push(FlowField {
                         kind: "markdown".into(),
+                        active: true,
                         ..field(key, name, text(&t[key]), hint)
                     });
                 }
@@ -361,38 +273,16 @@ impl State {
             } else {
                 heading = l("Template", "Vorlage");
                 f.push(field("title", &format!("{title} *"), text(&d["title"]), ""));
-                f.push(field("goal", &format!("{goal} *"), text(&d["goal"]), ""));
-                f.push(field(
-                    "tags",
-                    "Tags",
-                    &join(&d["tags"]),
-                    l("Comma-separated", "Kommagetrennt"),
-                ));
-                f.push(note(l("Required inputs", "Pflichtfelder"), l(
-                    "Define what each run needs. Use {{topic}} in task text or titles. The person starting the workflow supplies the value.",
-                    "Lege fest, was bei jedem Start angegeben werden muss. Setze z. B. {{thema}} in Titel oder Task-Text ein. Der Wert wird erst beim Start abgefragt."
-                )));
-                for (i, p) in arr(&d["parameters"]).iter().enumerate() {
-                    f.push(FlowField {
-                        kind: "parameter".into(),
-                        key: i.to_string().into(),
-                        label: text(&p["name"]).into(),
-                        value: text(&p["description"]).into(),
-                        choices: join(&p["choices"]).into(),
-                        options: strings(&TYPES.map(|k| type_label(k).to_owned())),
-                        ids: strings(&TYPES.map(String::from)),
-                        chosen: TYPES
-                            .iter()
-                            .position(|k| *k == p["kind"])
-                            .unwrap_or_default() as i32,
-                        ..Default::default()
-                    });
-                }
-                f.push(action(
-                    "param",
-                    l("+ Add required input", "+ Pflichtfeld hinzufügen"),
-                    false,
-                ));
+                f.push(FlowField {
+                    kind: "markdown".into(),
+                    active: true,
+                    ..field("goal", &format!("{goal} (optional)"), text(&d["goal"]), "")
+                });
+                f.push(FlowField {
+                    kind: "tags".into(),
+                    options: tags(d),
+                    ..Default::default()
+                });
             }
         } else {
             let live = self.mode == "run" && d["closure"].is_null();
@@ -431,18 +321,16 @@ impl State {
                         f.push(note(text(&m["member"]), &labels));
                     }
                     if live && t["status"] == "in_progress" {
-                        f.push(field(
-                            "comment",
-                            l("Comment (optional)", "Kommentar (optional)"),
-                            text(&self.inputs["comment"]),
-                            "",
-                        ));
-                        f.push(field(
-                            "evidence",
-                            l("Evidence (optional)", "Nachweis (optional)"),
-                            text(&self.inputs["evidence"]),
-                            "",
-                        ));
+                        for (key, label) in [
+                            ("comment", l("Comment (optional)", "Kommentar (optional)")),
+                            ("evidence", l("Evidence (optional)", "Nachweis (optional)")),
+                        ] {
+                            f.push(FlowField {
+                                kind: "markdown".into(),
+                                active: true,
+                                ..field(key, label, text(&self.inputs[key]), "")
+                            });
+                        }
                         f.push(action(
                             "done",
                             l("Propose completion", "Erledigung vorschlagen"),
@@ -451,12 +339,29 @@ impl State {
                     }
                     for k in ["comment", "evidence"] {
                         if !text(&t["completion"][k]).is_empty() {
-                            f.push(note(k, text(&t["completion"][k])))
+                            f.push(markdown(
+                                k,
+                                if k == "comment" {
+                                    l("Comment", "Kommentar")
+                                } else {
+                                    l("Evidence", "Nachweis")
+                                },
+                                text(&t["completion"][k]),
+                            ))
                         }
                     }
                 }
             } else {
-                f.push(note(goal, text(&d["goal"])));
+                if !text(&d["goal"]).is_empty() {
+                    f.push(markdown("goal", goal, text(&d["goal"])));
+                }
+                if !arr(&d["tags"]).is_empty() {
+                    f.push(FlowField {
+                        kind: "tags".into(),
+                        options: tags(d),
+                        ..Default::default()
+                    });
+                }
                 if self.mode == "template" {
                     f.push(action("copy", l("Duplicate", "Duplizieren"), false));
                     f.push(action(
@@ -487,6 +392,7 @@ impl State {
                     if self.node == "end" {
                         f.push(FlowField {
                             kind: "markdown".into(),
+                            active: true,
                             ..field(
                                 "comment",
                                 l("Closing comment *", "Abschlusskommentar *"),
@@ -541,6 +447,10 @@ impl State {
                 .into(),
         );
         let document = g.get_document();
+        g.set_writing(
+            f.iter()
+                .any(|field| field.kind == "markdown" && field.key == document && field.active),
+        );
         if !document.is_empty() {
             if f.iter()
                 .any(|field| field.kind == "markdown" && field.key == document)

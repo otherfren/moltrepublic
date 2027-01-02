@@ -18,31 +18,34 @@ and signed decisions are preserved.
 
 ## 1. Finding work
 
-Under Robo-Scrum → Board, show Live, Templates, Archive and Burndown
+Under Robo-Scrum → Board, show Live, Templates, Archive and Burnup
 with icons, in that order before Proposals. Keep the three counts and the
-active selection synchronized with the tabs.
+active selection synchronized with the tabs. On first open, prefer Live
+when any task is in progress, then Burnup if it has data, otherwise
+Templates. Show aggregate completion on the Burnup navigation row
+independently of the chart selection.
 Keep individual workflows and templates in the main area.
 
 ```text
 Republic          | Robo-Scrum
                   |
-Wiki              | Live (12)     Templates (104)     Archive (847)     Burndown
+Wiki              | Live (12)     Templates (104)     Archive (847)     Burnup
 Vault             | ---------
 > Robo-Scrum      | Search...          Status v    Template v    Sort v
   Board           |
     Live 12       | Market analysis       ACTIVE   EXPIRED     7/10 tasks
     Templates 104 | Monthly report        ACTIVE               4/10 tasks
     Archive 847   | Energy research       WAITING              0/8  tasks
-    Burndown      |
+    Burnup        |
 ```
 
-- **Live** opens by default. Show a compact list with title, source
+- **Live** shows a compact list with title, source
   template, status, optional EXPIRED label, start information, problem
   indicators and a progress bar with completed and total task counts.
   Include waiting instances. Select a template to propose a run.
 - **Templates** shows the approved pool as a searchable card grid with
   a compact list option. Filter by free-form tags. Each card shows the
-  title, short goal, task and parameter counts, usage and success rate.
+  title, optional goal, tag pills, task count, usage and success rate.
   Open the graph or propose a run. Create and edit templates
   in the designer within this tab. Offer a Local drafts filter and keep
   unpublished drafts out of the shared pool.
@@ -86,11 +89,18 @@ to End. Neither node carries a date on a template.
                End
 ```
 
-Give the workflow a title and a brief goal. Each task carries its own
+Give the workflow a title and an optional goal. Each task carries its own
 description and detailed success criteria. Agents use those criteria to
 assess the work and judge the overall outcome themselves.
 
-Use the Wiki's multiline editor for both Markdown fields, with wrapping,
+Render Wiki links in the goal, task description, success criteria, completion
+comment, evidence and closing comment. Enter links directly in Markdown
+as `[label](path.md)` or `[[page|label]]`. Preserve source text in votes.
+Resolve against the current Wiki on click, including from the archive.
+Report missing and ambiguous pages in place. Back or Escape returns from
+the Wiki to the originating workflow, task and expanded field.
+
+Use the Wiki's multiline editor for Markdown fields, with wrapping,
 scrolling, adjustable height and a wider writing view. Keep the Markdown
 source intact through draft restoration, publication and instantiation.
 Offer a full-page view for either field with tabs for switching between
@@ -98,7 +108,7 @@ them. Drafts remain editable with autosave. Published templates, live
 runs and archived runs open read-only. Escape returns to the same task
 from either field and preserves draft edits. Keep long task text from pushing
 the controls out of reach in the compact inspector.
-Check for a title, a goal and at least one task before proposing a template.
+Check for a title and at least one task before proposing a template.
 Show missing requirements in a prominent banner. Reveal and briefly flash
 empty required fields in red, clearing each indication as it is corrected.
 
@@ -110,22 +120,11 @@ card even when another node is selected. Keep priority and status visible.
 Route dependencies through the gaps between rows and columns when another
 card blocks the path. Keep arrowheads on the top edge of the destination.
 
-Every placeholder is required. Define it once with a name, type,
-description and allowed values for a choice. The initial types are
-**text, number, choice, member, wiki page and file**. For example, a report could use
-`{{topic}}` as text, `{{length}}` as a number and `{{language}}` as a
-choice. Multiple tasks can reference the same input. In the first release,
-placeholders can appear only in text fields such as titles, goals, task
-descriptions and success criteria. Substitution cannot change the graph.
-
-Each required input has its own card. The author enters a unique name
-without braces and sees the corresponding token, such as `{{report}}`.
-The type controls the launch form. The description tells the member what
-to supply. A file input selects a shared file by name, sender and date.
-Its value is the upload message ID, so the template can be published
-before that file exists. A member input selects a seat by name. A choice
-input lists the options defined by the author. The designer shows available
-tokens next to the task text fields.
+Add individual tags using Enter, the add button or suggestions. Ignore
+blank names and duplicates regardless of case. A tag has the same hue
+in the Wiki, template cards and live rows. Capture tags in the run snapshot.
+Treat template text literally. Historical decisions retain their original
+input substitutions on replay.
 
 ### Validation and publication
 
@@ -135,8 +134,6 @@ Before submitting a new template or an overwrite, validate the design.
   outgoing arrows. End must be reachable from Start.
 - Reject cycles and isolated tasks. Every task must be reachable from
   Start and have a path to End.
-- Check that every placeholder reference resolves to a valid definition
-  of a supported type and occurs only in a text field.
 
 Submit a snapshot of the design for a vote, either as a new template or
 as an overwrite of a specified pool entry. The draft stays private.
@@ -149,8 +146,7 @@ vote. Removal prevents new proposals from using the template.
 
 ### Independent instance
 
-Generate a form from the template parameters. Require one valid value per
-parameter before submitting the proposal. Offer an optional start time and
+Offer an optional start time and
 an optional target end time for the instance.
 
 Default to starting on approval with no target. Enable each time separately.
@@ -162,7 +158,7 @@ Show the approved times read-only once the instance exists.
 Explain a target before the start before sending the proposal.
 
 Each instance requires its own vote. At submission, capture the complete
-template, resolved inputs and proposed schedule in the proposal. It remains
+template and proposed schedule in the proposal. It remains
 valid if the template is overwritten or removed while voting is underway.
 Only approval creates a live run, using exactly the submitted snapshot.
 The run enters WAITING if its start is still in the future at approval.
@@ -178,27 +174,27 @@ Even a vote cannot add, remove or replace tasks or rewire dependencies.
 Priority changes leave the graph intact.
 
 For a repeat or follow-up, use an ordinary task asking members to discuss
-whether to initiate another run. They choose the template and inputs.
+whether to initiate another run. They choose the template and schedule.
 No engine support for loops, nested workflows, automatic launches or
 cross-workflow dependencies is needed.
 
-### Live burndown
+### Live burnup
 
 Keep the Live list in priority order below search and filter controls.
 Give priority arrows, title, status and progress their own columns. Show the completed
 task count, total and percentage next to the progress bar.
 
-The separate Burndown tab shows the remaining task count over time. Start with
+The separate Burnup tab shows completed and total tasks over time. Start with
 all currently open runs, including waiting runs. Allow selection of one
 run by identity and keep that selection across priority changes. Fall back
 to the combined view if the run closes. List search and pagination do not
 restrict the combined view.
 
-Count tasks equally. Add each run's scope at creation. Subtract tasks at
+Count tasks equally. Add each run's scope at creation. Count completions at
 their approved completion timestamps, combining simultaneous changes.
-Use a stepped line with UTC time labels and a hover readout. Report the
+Use two stepped lines with UTC time labels and a hover readout. Report the
 completed count, total and percentage for the selected scope. Closed runs
-leave this chart entirely. A zero remaining count does not close a run.
+leave this chart entirely. With all tasks complete the live row shows that closure is pending.
 
 ## 3. Time, decisions and reporting
 
@@ -257,7 +253,10 @@ an advisory task flag indicating that human involvement is requested.
 Members can post comments and discuss the task in its thread without a vote.
 When another view opens a chat, keep its return button above the member
 strip. Escape has the same effect after dialogs close. Keep the destination
-when switching channels and clear it when leaving chat or switching workspaces.
+for ordinary chat channels. A discussion with a source takes precedence
+even if opened directly. Return to the exact workflow task, the request,
+the single existing Wiki page touched by a patch, or the relevant proposal
+view. Clear the fallback when leaving chat or switching workspaces.
 When several members mark the same task, they should use the thread to
 decide whether working in parallel makes sense and how to divide the work.
 Members can add their marks without waiting for that discussion.
@@ -265,6 +264,8 @@ Members can add their marks without waiting for that discussion.
 **Only an approved task completion vote marks a task as done.** Replace
 the current personal `done` mark with a proposal to complete the task.
 A comment and evidence of the result are both optional on this proposal.
+Use expandable multiline Markdown editors for both. Escape returns to
+the selected task and preserves each field separately.
 While the proposal is pending or if it is rejected, the task stays open.
 Only approved completions count toward progress and satisfy dependencies
 that require the task to be done.
@@ -365,11 +366,11 @@ Reaching the target time or finishing the last task leaves closure to a vote.
    Specify shared commands and read models for GUI and MCP. Write failing
    tests for proposal approval, invalid inputs and independent copies.
 2. **Designer and pool.** Duplicate a template, restart the app and verify
-   that only the author sees the restored draft. Test all six input types.
-   Reject cycles, disconnected tasks and invalid placeholder references.
+   that only the author sees the restored draft. Test tag reuse and optional goals.
+   Reject cycles and disconnected tasks.
    Verify that editing the draft after submission leaves the proposal intact.
    Publish a template, find it among 100 entries using a custom tag,
-   and approve two runs with different inputs. Verify that pending and
+   and approve two runs with different schedules. Verify that pending and
    rejected proposals create no runs. Vote to overwrite the template,
    then remove it by vote. Check both runs remain intact and the sidebar
    stays fixed. Reject structural edits to waiting and active runs.
@@ -416,8 +417,7 @@ The designer uses the existing board layout,
 connection checks, graph edges, private draft storage, task topics,
 per-seat mark transport and wake delivery. These already implement the
 application's conventions. A second workflow runtime or scheduler would
-duplicate the engine's vote, clock and replay logic. Parameter references
-are literal field substitutions with a fixed delimiter and no evaluation.
+duplicate the engine's vote, clock and replay logic.
 Use Serde for typed designs and the existing UTC helpers for dates.
 
 The archive is a projection. Apply the republic's retention cutoff when
@@ -437,7 +437,7 @@ run ID and original task index, so reordering never changes its thread.
 | --- | --- |
 | `publish` | `design` and optionally `source` to replace |
 | `remove` | `source` |
-| `start` | `source`, `values`, optional `start` and `target` in UTC Unix seconds |
+| `start` | `source`, optional `start` and `target` in UTC Unix seconds |
 | `rank` | `run`, optional task `key`, one-based `rank` |
 | `done` | `run`, task `key`, optional `comment` and `evidence` |
 | `close` | `run`, `result` (`success` or `failed`) and `comment` |
@@ -449,12 +449,11 @@ For example, publish a one-task design with a required subject.
   "workflow": {
     "action": "publish",
     "design": {
-      "title": "Review {{topic}}",
+      "title": "Review water",
       "goal": "Record an assessment",
       "tags": ["review"],
-      "parameters": [{"name": "topic", "kind": "text", "description": "Subject"}],
       "tasks": [
-        {"key": "assess", "title": "Assess {{topic}}", "after": ["start"],
+        {"key": "assess", "title": "Assess water", "after": ["start"],
          "criteria": "List sources and unresolved questions"}
       ],
       "end": ["assess"]
@@ -464,13 +463,13 @@ For example, publish a one-task design with a required subject.
 ```
 
 With publication ID 12, propose a run using
-`{"workflow":{"action":"start","source":12,"values":{"topic":"Water"}}}`.
+`{"workflow":{"action":"start","source":12}}`.
 Use `board_view` with `query` set to `work`, `help`, `problems`, `votes`,
 `closure`, `live`, `templates`, `archive` or `all`. A `run` argument scopes
 the result. Supply the public task ID to `board_task_chat` and `board_mark`.
 Each mark replaces the caller's full set. Combine flags with `working_help`,
 `working_problem`, `help_problem` or `working_help_problem`. Send `none` to
-clear them. All seats must support the combined flags before sending marks.
+clear them. One seat can mark a task independently.
 
 Each seat opts into individual workflow wake reasons. The clock tick
 tracks active conditions in the existing persisted wake set, so a second

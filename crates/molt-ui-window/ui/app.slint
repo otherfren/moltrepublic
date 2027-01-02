@@ -1982,6 +1982,8 @@ export component AppWindow inherits Window {
     // toggle rebuilds every row) drop the hint themselves
     changed selected-surface => {
         if root.selected-surface != "chat" { root.chat-origin = ""; }
+        if root.selected-surface != "memory" { root.workflow-wiki = false; }
+        Flow.link-token += 1;
         HintTip.label = "";
     }
     changed nav-collapsed => {
@@ -3379,11 +3381,24 @@ export component AppWindow inherits Window {
     // clickable (never during a running engine run). An open modal is
     // closed first, like a click on its scrim.
     // Keep the origin across channel switches, scoped to this workspace.
+    in property <string> discussion-task;
+    in property <string> discussion-request;
+    callback open-discussion-source();
+    property <bool> workflow-wiki;
+    property <string> workflow-workspace;
+    property <bool> workflow-return: root.workflow-wiki && root.selected-surface == "memory"
+        && root.selected-view == "brain" && root.workflow-workspace == WikiState.shown-ws && Flow.detail;
+    public function open-workflow-wiki() {
+        root.workflow-workspace = WikiState.shown-ws;
+        root.workflow-wiki = true;
+        root.select-view("memory", "brain");
+    }
     property <string> chat-origin;
     property <string> chat-origin-view;
     property <string> chat-origin-workspace;
     property <bool> chat-return: root.screen == AppScreen.main && root.selected-surface == "chat"
-        && root.chat-origin != "" && root.chat-origin-workspace == WikiState.shown-ws;
+        && (root.discussion-task != "" || root.discussion-request != "" || root.selected-channel-votable
+            || (root.chat-origin != "" && root.chat-origin-workspace == WikiState.shown-ws));
     public function enter-chat(origin: string) {
         if (root.selected-surface != "chat" || origin != "") {
             root.chat-origin = origin == "" ? root.selected-surface : origin;
@@ -3393,7 +3408,12 @@ export component AppWindow inherits Window {
         root.select-view("chat", "today");
     }
     function return-from-chat() {
-        if (root.chat-origin == "consulate") {
+        if (root.discussion-task != ""
+            || (root.discussion-request != "" && Consulate.channel != root.selected-channel)
+            || (root.selected-channel-votable && root.selected-channel != Consulate.channel && root.selected-channel != Diplomacy.channel)
+            || root.chat-origin == "" || root.chat-origin-workspace != WikiState.shown-ws) {
+            root.open-discussion-source();
+        } else if (root.chat-origin == "consulate") {
             Consulate.back();
         } else if (root.chat-origin == "diplomacy") {
             Diplomacy.back();
@@ -3567,6 +3587,8 @@ export component AppWindow inherits Window {
             && root.selected-surface == "quests" && root.selected-view == "board"
             && Flow.offered && Flow.document != "") {
             Flow.act("document");
+        } else if (root.workflow-return && !root.any-modal-open && !WikiState.editing) {
+            root.select-view("quests", "board");
         } else if (root.chat-return && !root.any-modal-open) {
             root.return-from-chat();
         } else if (root.screen == AppScreen.open) {
@@ -3958,6 +3980,8 @@ export component AppWindow inherits Window {
                                                     target: "quests/board/" + self.key;
                                                     accessible-role: button;
                                                     accessible-label: tab;
+                                                    percent: self.key == "burnup" ? Flow.progress : -1;
+                                                    accessible-value: self.percent < 0 ? "" : self.percent + "%";
                                                     label: tab;
                                                     icon: ["▶", "📄", "📁", "📊"][i];
                                                     indent: 6px * Theme.ui-scale;
@@ -6268,6 +6292,12 @@ export component AppWindow inherits Window {
                         // its full height for navigator + document
                         if root.selected-surface == "memory" && root.selected-view == "brain": HorizontalLayout {
                             spacing: 10px;
+                            if root.workflow-return: AppButton {
+                                label: "‹  " + (Flow.selected == "start" || Flow.selected == "end"
+                                    ? (Flow.de ? "Zurück zum Workflow" : "Back to workflow")
+                                    : (Flow.de ? "Zurück zum Task" : "Back to task"));
+                                clicked => { root.select-view("quests", "board"); }
+                            }
                             Rectangle {
                                 width: 22px;
                                 clip: true;
@@ -6552,7 +6582,7 @@ export component AppWindow inherits Window {
                             if root.chat-return: HorizontalLayout {
                                 alignment: start;
                                 AppButton {
-                                    label: root.chat-origin == "task" ? "‹  " + (Flow.de ? "Zurück zum Task" : "Back to task")
+                                    label: root.discussion-task != "" || (root.chat-origin == "task" && !root.selected-channel-votable && root.discussion-request == "") ? "‹  " + (Flow.de ? "Zurück zum Task" : "Back to task")
                                         : "‹ " + Strings.cs-back;
                                     target: root.chat-origin + "/" + root.chat-origin-view;
                                     clicked => { root.return-from-chat(); }
@@ -6704,7 +6734,7 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: topic-head.task-thread ? Flow.task-title : root.selected-channel-label;
+                                        text: root.discussion-task != "" ? root.discussion-task : topic-head.task-thread ? Flow.task-title : root.selected-channel-label;
                                         color: Theme.text;
                                         font-size: Theme.fs-h2;
                                         font-weight: 700;

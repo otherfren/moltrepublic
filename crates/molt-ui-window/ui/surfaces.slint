@@ -904,7 +904,7 @@ component SpanFlow inherits Rectangle {
     }
 }
 
-component BrainBlockView inherits HorizontalLayout {
+export component BrainBlockView inherits HorizontalLayout {
     in property <WikiBlock> b;
     // an h2 gets extra air above — the one spacing exception a doc needs
     padding-top: root.b.kind == 1 ? 6px : 0px;

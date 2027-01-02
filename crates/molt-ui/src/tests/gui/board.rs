@@ -2104,7 +2104,7 @@ fn workflow_search_uses_content_and_source_names() {
         1,
         json!({
             "templates":[{"id":15,"design":{"title":"Field study","goal":"Compare","tags":["Research"]}}],
-            "runs":[{"id":17,"title":"Report","source":15,"state":"active","rank":1}]
+            "runs":[{"id":17,"title":"Report","source":15,"state":"active","rank":1,"tasks":[{"status":"in_progress"}]}]
         }),
     );
     assert!(flow.get_filters().iter().any(|label| label.contains("Field study")));
@@ -2197,7 +2197,13 @@ fn workflow_markdown_editors_keep_long_task_text_through_restore_and_publication
     click(&ui, &full("Success criteria"));
     press(&ui, slint::platform::Key::Escape);
     assert!(flow.get_document().is_empty());
-    assert_eq!(buttons(&ui, "Expand").len(), 2);
+    assert_eq!(
+        flow.get_fields()
+            .iter()
+            .filter(|f| f.kind == "markdown")
+            .count(),
+        4
+    );
     assert_eq!(flow.get_selected(), "t1");
     assert!(flow.get_fields().iter().any(|f| f.value.as_str() == expected["description"]));
 }
@@ -2313,68 +2319,61 @@ fn workflow_human_flag_stays_visible_on_the_task_card() {
 
 #[test]
 #[cfg(feature = "live-preview")]
-fn workflow_parameter_cards_explain_file_references_and_reject_duplicate_names() {
+fn workflow_optional_goal_and_tag_pills() {
     super::signs::software();
     let (ui, _shown) = board_on_backend(&view());
     rail_settled();
     let flow = ui.global::<crate::Flow>();
-    let view = json!({"runs":[],"templates":[],"files":[{"id":"abc","label":"Report.md"}]});
-    crate::actions::board::workflow::adopt(&ui, "sample", 1, view.clone());
+    let adopt = |ws, runs| {
+        crate::actions::board::workflow::adopt(&ui, ws, 0, json!({"runs":runs,"templates":[]}))
+    };
+    adopt(
+        "finished",
+        json!([{"id":2,"tasks":[{"status":"done"}],"done":1}]),
+    );
+    assert_eq!(flow.get_tab(), "burnup");
+    adopt("sample", json!([]));
+    assert_eq!(flow.get_tab(), "templates");
     crate::actions::board::land_draft(&ui, "sample", "");
     flow.invoke_act("new".into());
     flow.invoke_edit("title".into(), "Review".into());
-    flow.invoke_edit("goal".into(), "Compare".into());
+    for name in ["Design", "design", "Site plans", "Other"] {
+        let input = of(&ui, "AppField", "Add tag").remove(0);
+        click(&ui, &input);
+        type_char(&ui, name);
+        press(&ui, slint::platform::Key::Return);
+    }
+    flow.invoke_act("untag:2".into());
     for cmd in ["add", "node:start"] {
         flow.invoke_act(cmd.into());
     }
-    let add = || {
-        buttons(&ui, "+ Pflichtfeld hinzufügen")
-            .into_iter()
-            .next()
-            .expect("add input")
-    };
-    click(&ui, &add());
-    flow.invoke_edit("param:0:name".into(), "file".into());
-    flow.invoke_edit("param:0:description".into(), "Bericht".into());
-    flow.invoke_edit("param:0:kind".into(), "file".into());
-    assert!(flow.get_fields().iter().any(|f| f.kind == "parameter"));
-    workflow_snapshot(&ui, "parameters");
-    assert!(
-        add().absolute_position().y + add().size().height <= 800.,
-        "show the full new input"
-    );
-    click(&ui, &add());
-    assert!(
-        add().absolute_position().y + add().size().height <= 800.,
-        "show the next input"
-    );
-    flow.invoke_edit("param:1:name".into(), "file".into());
     let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
     let out = sent.clone();
     flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
     flow.invoke_act("primary".into());
-    assert!(sent.borrow().is_null());
-    assert!(flow.get_message().contains("file") && flow.get_message().contains("bereits"));
-    flow.invoke_act("delparam:1".into());
-    flow.invoke_act("primary".into());
-    let mut pool = molt_core::workflow::Pool::default();
-    let vote = pool.prepare(sent.borrow().clone(), 1).expect("file is valid");
-    pool.apply(&vote, 1, 1).expect("publish");
-    let mut data = pool.view(1, 0);
-    data["files"] = view["files"].clone();
-    crate::actions::board::workflow::adopt(&ui, "sample", 1, data);
-    for cmd in ["back", "templates", "filter:0", "launch:0"] {
-        flow.invoke_act(cmd.into());
-    }
-    let file = flow
-        .get_fields()
-        .iter()
-        .find(|f| f.key == "value:file")
-        .expect("file selector");
-    assert_eq!(file.options.row_data(1).expect("file name"), "Report.md");
-    flow.invoke_edit("value:file".into(), "abc".into());
-    flow.invoke_act("primary".into());
-    assert_eq!(sent.borrow()["values"]["file"], "abc");
+    let design = sent.borrow()["design"].clone();
+    assert_eq!(design["tags"], json!(["Design", "Site plans"]));
+    assert!(design.get("parameters").is_none());
+    flow.invoke_act("back".into());
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({"runs":[],"templates":[{"id":5,"design":design}]}),
+    );
+    workflow_snapshot(&ui, "tags");
+    assert!(
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Design")
+            .any(|e| e.size().width > 0.)
+    );
+    assert_eq!(
+        flow.get_rows()
+            .row_data(0)
+            .expect("tagged template")
+            .tags
+            .row_count(),
+        2
+    );
 }
 
 #[test]
@@ -2394,7 +2393,7 @@ fn workflow_required_fields_flash_and_clear_individually_before_publication() {
     flow.invoke_edit("title".into(), "   ".into());
     flow.invoke_act("primary".into());
     assert_eq!(proposals.get(), 0, "missing fields must block publication locally");
-    for word in ["Titel", "Ziel", "Task"] {
+    for word in ["Titel", "Task"] {
         assert!(flow.get_message().contains(word), "{}", flow.get_message());
     }
     flow.invoke_act("add".into());
@@ -2413,19 +2412,16 @@ fn workflow_required_fields_flash_and_clear_individually_before_publication() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
     let first = fill("Titel *");
     assert!(first.r > first.g, "red flash");
-    assert_eq!(first, fill("Ziel *"));
+    assert_eq!(of(&ui, "AppArea", "Ziel (optional)").len(), 1);
     workflow_snapshot(&ui, "validation");
     tick();
     assert_ne!(first, fill("Titel *"));
     tick();
-    assert_eq!(first, fill("Ziel *"));
+    assert_eq!(of(&ui, "AppArea", "Ziel (optional)").len(), 1);
     tick();
     flow.invoke_edit("title".into(), "Bericht".into());
-    assert!(!flow.get_message().contains("Titel") && flow.get_message().contains("Ziel"));
-    assert_ne!(fill("Titel *"), fill("Ziel *"));
-    flow.invoke_edit("goal".into(), "Ergebnisse vergleichen".into());
     assert!(flow.get_message().is_empty());
-    assert_eq!(fill("Titel *"), fill("Ziel *"));
+    assert_ne!(first, fill("Titel *"));
     flow.invoke_act("primary".into());
     assert_eq!(proposals.get(), 1);
 }
@@ -2532,7 +2528,7 @@ fn workflow_schedule_uses_optional_calendar_and_utc_time() {
 
 #[test]
 #[cfg(feature = "live-preview")]
-fn workflow_burndown_counts_voted_tasks_across_live_runs() {
+fn workflow_burnup_counts_voted_tasks_across_live_runs() {
     super::signs::software();
     let (ui, _shown) = board_on_backend(&view());
     rail_settled();
@@ -2555,41 +2551,72 @@ fn workflow_burndown_counts_voted_tasks_across_live_runs() {
     closed["closure"] = json!({"at":now-86400});
     let adopt = |runs| crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":runs,"templates":[]}));
     adopt(json!([a, b, closed]));
-    assert!(of(&ui, "Burndown", "Burndown").is_empty(), "Live starts with the list");
-    assert_eq!(flow.get_rows().row_data(0).expect("live row").title, "Release checklist");
+    assert!(
+        of(&ui, "Burnup", "Burnup").is_empty(),
+        "Live starts with the list"
+    );
+    assert_eq!(
+        flow.get_rows().row_data(0).expect("live row").title,
+        "Release checklist"
+    );
     assert!(shown_text(&ui, "75%") > 0);
-    let show_chart = || click(&ui, &of(&ui, "ViewRow", "Burndown")[0]);
+    let nav_progress = || {
+        of(&ui, "ViewRow", "Burnup")[0]
+            .accessible_value()
+            .unwrap_or_default()
+    };
+    assert_eq!(nav_progress(), "67%");
+    let show_chart = || click(&ui, &of(&ui, "ViewRow", "Burnup")[0]);
     show_chart();
-    assert_eq!(flow.get_tab(), "burndown");
+    assert_eq!(flow.get_tab(), "burnup");
     assert_eq!(flow.get_rows().row_count(), 0);
-    assert_eq!(of(&ui, "Burndown", "Burndown").len(), 1);
+    assert_eq!(of(&ui, "Burnup", "Burnup").len(), 1);
     let stats = || (flow.get_burn().total, flow.get_burn().done, flow.get_burn().index);
     assert_eq!(stats(), (18, 12, 0));
-    let series = || flow.get_burn().steps.iter().map(|s| s.left).collect::<Vec<_>>();
-    assert_eq!(series(), [12, 11, 10, 16, 15, 13, 12, 11, 10, 9, 8, 7, 6]);
-    workflow_snapshot(&ui, "burndown");
-    let chart = of(&ui, "Burndown", "Burndown").remove(0);
+    let series = || {
+        flow.get_burn()
+            .steps
+            .iter()
+            .map(|s| s.done)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(series(), [0, 1, 2, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(
+        flow.get_burn()
+            .steps
+            .iter()
+            .map(|s| s.total)
+            .collect::<Vec<_>>(),
+        [12, 12, 12, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]
+    );
+    workflow_snapshot(&ui, "burnup");
+    let chart = of(&ui, "Burnup", "Burnup").remove(0);
     let mut position = middle(&chart);
     position.x = chart.absolute_position().x + chart.size().width - 30.;
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
     let last = flow.get_burn().steps.iter().last().expect("last event");
     targets_settled();
-    workflow_snapshot(&ui, "burndown-hover");
-    let readout = format!("{} UTC   ·   6 left", last.stamp);
+    workflow_snapshot(&ui, "burnup-hover");
+    let readout = format!("{} UTC   ·   12 / 18", last.stamp);
     assert!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &readout).next().is_some());
     click(&ui, &of(&ui, "ViewRow", "Live  2")[0]);
-    assert!(of(&ui, "Burndown", "Burndown").is_empty());
+    assert!(of(&ui, "Burnup", "Burnup").is_empty());
     show_chart();
-    let choose = || of(&ui, "AppDropdown", "Burndown scope")[0].invoke_accessible_default_action();
+    let choose = || of(&ui, "AppDropdown", "Burnup scope")[0].invoke_accessible_default_action();
     choose();
     press(&ui, slint::platform::Key::DownArrow);
     press(&ui, slint::platform::Key::Return);
     assert_eq!(stats(), (12, 9, 1));
-    assert_eq!(series(), [12, 11, 10, 9, 7, 6, 5, 4, 3]);
-    workflow_snapshot(&ui, "burndown-single");
+    assert_eq!(series(), [0, 1, 2, 3, 5, 6, 7, 8, 9]);
+    assert_eq!(nav_progress(), "67%");
+    workflow_snapshot(&ui, "burnup-single");
     adopt(json!([b, a]));
     assert_eq!(stats(), (12, 9, 2));
-    let scope = || of(&ui, "AppDropdown", "Burndown scope")[0].accessible_value().expect("scope");
+    let scope = || {
+        of(&ui, "AppDropdown", "Burnup scope")[0]
+            .accessible_value()
+            .expect("scope")
+    };
     assert!(scope().contains("Release checklist"));
     adopt(json!([b]));
     assert_eq!(stats(), (6, 3, 0));
@@ -2597,11 +2624,13 @@ fn workflow_burndown_counts_voted_tasks_across_live_runs() {
     let finished = run(2, "Design review", 11, 6, &[8, 6, 3, 2, 1, 0]);
     adopt(json!([finished]));
     assert_eq!(stats(), (6, 6, 0));
-    assert_eq!(series().last(), Some(&0));
-    assert_eq!(of(&ui, "Burndown", "Burndown").len(), 1);
-    workflow_snapshot(&ui, "burndown-complete");
+    assert_eq!(nav_progress(), "100%");
+    assert_eq!(series().last(), Some(&6));
+    assert_eq!(of(&ui, "Burnup", "Burnup").len(), 1);
+    workflow_snapshot(&ui, "burnup-complete");
     adopt(json!([]));
-    assert!(of(&ui, "Burndown", "Burndown").is_empty());
+    assert!(nav_progress().is_empty());
+    assert!(of(&ui, "Burnup", "Burnup").is_empty());
 }
 
 #[test]
@@ -2690,6 +2719,22 @@ fn workflow_task_discussion_returns_to_the_same_task_and_one_seat_can_toggle_all
         ui.get_selected_surface() == "quests" && ui.get_selected_view() == "board"
     });
     assert_eq!(flow.get_selected(), "b");
+    // A channel opened from the chat rail has no remembered origin.
+    let channel = ui.get_selected_channel();
+    flow.invoke_act("node:a".into());
+    ui.invoke_select_view("chat".into(), "today".into());
+    node.until("direct chat", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "chat"
+    });
+    ui.invoke_select_channel(channel);
+    rail_settled();
+    assert_eq!(back().len(), 1);
+    press(ui, slint::platform::Key::Escape);
+    node.until("direct discussion source", |n| {
+        sync_session(n);
+        ui.get_selected_surface() == "quests" && flow.get_selected() == "b"
+    });
     let notice = ui.get_toast_text();
     for (flag, want) in [(1, 1), (2, 3), (4, 7), (1, 6), (4, 2), (2, 0)] {
         let label = match flag {
@@ -2834,6 +2879,54 @@ fn workflow_priority_arrows_propose_one_place_without_guessing_a_rank() {
 
 #[test]
 #[cfg(feature = "live-preview")]
+fn workflow_long_completion_notes() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    rail_settled();
+    let flow = ui.global::<crate::Flow>();
+    let mut pool = molt_core::workflow::Pool::default();
+    let publish = pool
+        .prepare(
+            json!({"action":"publish","design":{"title":"Study","goal":"Compare",
+        "tasks":[{"key":"a","after":["start"],"title":"Read"}],"end":["a"]}}),
+            1,
+        )
+        .expect("design");
+    pool.apply(&publish, 1, 1).expect("published");
+    let start = pool
+        .prepare(json!({"action":"start","source":1}), 2)
+        .expect("start");
+    pool.apply(&start, 2, 2).expect("started");
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, pool.view(2, 0));
+    flow.invoke_act("open:0".into());
+    flow.invoke_act("node:a".into());
+    for (key, label) in [
+        ("comment", "Comment (optional)"),
+        ("evidence", "Evidence (optional)"),
+    ] {
+        assert_eq!(of(&ui, "AppArea", label).len(), 1);
+        flow.invoke_act(format!("document:{key}").into());
+        let area = of(&ui, "AppArea", label).remove(0);
+        assert!(area.size().height > 420.);
+        click(&ui, &area);
+        type_char(&ui, &format!("{key}\n").repeat(2048));
+        press(&ui, slint::platform::Key::Escape);
+        assert!(flow.get_document().is_empty());
+    }
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
+    let out = sent.clone();
+    flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
+    flow.invoke_act("done".into());
+    for key in ["comment", "evidence"] {
+        assert_eq!(
+            sent.borrow()[key].as_str().map(str::len),
+            Some((key.len() + 1) * 2048)
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
 fn workflow_closing_comment_preserves_ten_kib_through_vote_and_archive() {
     super::signs::software();
     let (ui, _shown) = board_on_backend(&view());
@@ -2862,7 +2955,12 @@ fn workflow_closing_comment_preserves_ten_kib_through_vote_and_archive() {
     let label = "Closing comment *";
     let area = || of(&ui, "AppArea", label).remove(0);
     assert!(area().size().height > 90.);
-    click(&ui, &buttons(&ui, "Expand")[0]);
+    click(
+        &ui,
+        buttons(&ui, "Expand")
+            .last()
+            .expect("expand closing comment"),
+    );
     assert!(area().size().height > 420.);
     click(&ui, &area());
     let body = "## Findings\n\n- **Überprüfung** completed.\n".repeat(256);
@@ -2885,7 +2983,12 @@ fn workflow_closing_comment_preserves_ten_kib_through_vote_and_archive() {
     for cmd in ["back", "archive", "open:0"] {
         flow.invoke_act(cmd.into());
     }
-    click(&ui, &buttons(&ui, "Expand")[0]);
+    click(
+        &ui,
+        buttons(&ui, "Expand")
+            .last()
+            .expect("expand closing comment"),
+    );
     assert!(of(&ui, "AppArea", "Closing comment")[0].size().height > 420.);
 }
 
@@ -2927,4 +3030,169 @@ fn discussion_jump_returns_to_the_originating_view_after_switching_channels() {
     ui.invoke_select_view("chat".into(), "today".into());
     rail_settled();
     assert!(back().is_empty());
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn workflow_wiki_links_open_current_page_and_return_to_task() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    let _wiki = crate::wiki_bridge::wire_wiki(&ui);
+    let wiki = ui.global::<crate::WikiState>();
+    wiki.set_base_docs(ModelRc::new(VecModel::from(vec![crate::WikiBase {
+        path: "notes/b.md".into(),
+        content: "# B".into(),
+        loaded: true,
+    }])));
+    wiki.set_base_rev(1);
+    wiki.invoke_base_arrived();
+    let weak = ui.as_weak();
+    ui.on_select_view(move |surface, view| {
+        let ui = weak.upgrade().expect("window");
+        ui.set_selected_surface(surface);
+        ui.set_selected_view(view);
+    });
+    let flow = ui.global::<crate::Flow>();
+    rail_settled();
+    let body = "See [Guide](notes/b.md) and [[b|Checklist]]. Keep `[[Code]]` literal.";
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({"runs":[{"id":1,"rank":1,"title":"Review","tasks":[
+        {"key":"a","after":["start"],"title":"Read","status":"in_progress","description":body}],"end":["a"]}],"templates":[]}),
+    );
+    flow.invoke_act("open:0".into());
+    flow.invoke_act("node:a".into());
+    assert_eq!(
+        flow.get_fields()
+            .iter()
+            .find(|f| f.key == "description")
+            .expect("description")
+            .blocks
+            .row_count(),
+        1
+    );
+    let resolve = |count: usize| molt_core::Reply::WikiResolve {
+        name: "unresolved".into(),
+        exact: None,
+        index_rev: 1,
+        wiki_rev: 1,
+        candidates: (0..count)
+            .map(|i| molt_core::WikiCandidate {
+                path: format!("{i}/b.md"),
+                via: "basename".into(),
+            })
+            .collect(),
+    };
+    for (count, message) in [(0, "Wiki page not found."), (2, "Ambiguous wiki link.")] {
+        crate::wiki_bridge::workflow_link_result(&ui, Some(&resolve(count)));
+        assert_eq!(ui.get_toast_text(), message);
+        assert_eq!(ui.get_selected_surface(), "quests");
+    }
+    workflow_snapshot(&ui, "wiki-task");
+    for name in ["Guide", "Checklist"] {
+        if name == "Checklist" {
+            flow.invoke_act("document:description".into());
+        }
+        rail_settled();
+        let link = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, name)
+            .find(|e| e.size().width > 0.)
+            .expect("wiki link");
+        click(&ui, &link);
+        assert_eq!(wiki.get_doc_path(), "notes/b.md");
+        assert_eq!(ui.get_selected_surface(), "memory");
+        rail_settled();
+        press(&ui, slint::platform::Key::Escape);
+        assert_eq!(ui.get_selected_surface(), "quests");
+        assert_eq!(flow.get_selected(), "a");
+        assert!(flow.get_fields().iter().any(|f| f.value == body));
+    }
+
+    assert_eq!(flow.get_document(), "description");
+    flow.invoke_act("document".into());
+    let closed = json!({"id":1,"rank":1,"title":"Review","goal":body,"closure":{"comment":body},
+        "tasks":[{"key":"a","after":["start"],"title":"Read","status":"done","description":body,"criteria":body,
+        "completion":{"comment":body,"evidence":body}}],"end":["a"]});
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({"runs":[closed],"templates":[]}),
+    );
+    for (node, count) in [("a", 4), ("start", 2)] {
+        flow.invoke_act(format!("node:{node}").into());
+        assert_eq!(
+            flow.get_fields()
+                .iter()
+                .filter(|f| f.blocks.row_count() > 0 && !f.active)
+                .count(),
+            count
+        );
+    }
+}
+
+#[test]
+fn workflow_drafts_reload_on_reopening_the_same_workspace() {
+    let (ui, _shown) = board_window(&view());
+    let flow = ui.global::<crate::Flow>();
+    let sv = molt_core::SessionView {
+        active_workspace: "sample".into(),
+        ..Default::default()
+    };
+    let chat = Default::default();
+    let open = |name| {
+        crate::mirror::apply_session(&ui, &sv, false, &chat);
+        crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":[],"templates":[]}));
+        crate::actions::board::land_draft(
+            &ui,
+            "sample",
+            &json!({"workflow_drafts":[{"draft":1,"design":{"title":name}}]}).to_string(),
+        );
+        flow.invoke_act("templates".into());
+        flow.invoke_act("filter:1".into());
+        assert_eq!(
+            flow.get_rows().row_data(0).expect("draft").title.as_str(),
+            name
+        );
+    };
+    open("First");
+    crate::mirror::apply_session(&ui, &Default::default(), false, &chat);
+    open("Second");
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
+fn discussion_escape_opens_the_single_existing_wiki_page_from_chat() {
+    let (ui, _shown) = board_window(&view());
+    let _wiki = crate::wiki_bridge::wire_wiki(&ui);
+    let wiki = ui.global::<crate::WikiState>();
+    wiki.set_base_docs(ModelRc::new(VecModel::from(vec![crate::WikiBase {
+        path: "notes/b.md".into(),
+        content: "# B".into(),
+        loaded: true,
+    }])));
+    wiki.set_base_rev(1);
+    wiki.invoke_base_arrived();
+    crate::actions::chat::wire_discussion_source(&ui);
+    let weak = ui.as_weak();
+    ui.on_select_view(move |surface, view| {
+        let ui = weak.upgrade().expect("window");
+        ui.set_selected_surface(surface);
+        ui.set_selected_view(view);
+    });
+    ui.set_selected_surface("chat".into());
+    ui.set_selected_view("today".into());
+    ui.set_selected_channel("patch:7".into());
+    ui.set_selected_channel_votable(true);
+    ui.set_selected_decision(crate::ProposalRow {
+        id:7,patch_op:true,
+        proposed:"diff --git a/notes/b.md b/notes/b.md\n--- a/notes/b.md\n+++ b/notes/b.md\n@@ -1 +1 @@\n-# B\n+# C\n".into(),
+        ..Default::default()
+    });
+    rail_settled();
+    press(&ui, slint::platform::Key::Escape);
+    assert_eq!(wiki.get_doc_path(), "notes/b.md");
+    assert_eq!(ui.get_selected_surface(), "memory");
+    assert_eq!(ui.get_selected_view(), "brain");
 }

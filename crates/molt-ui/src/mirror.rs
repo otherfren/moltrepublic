@@ -648,6 +648,9 @@ pub(crate) fn apply_session(
             // No old request can release these waits after a reopen.
             if !previous.workspace.is_empty() {
                 crate::actions::board::with(|st| *st = Default::default());
+                // Reload local drafts even if the same workspace is reopened.
+                crate::actions::board::workflow::adopt(ui, "", lang, serde_json::Value::Null);
+                crate::actions::chat::discussion_source(ui, "group");
                 ui.global::<crate::Purse>().set_submitting(false);
             }
             g.set_ws_id(ws);
@@ -2038,6 +2041,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::wallet::apply_vote(ui, b);
     crate::actions::wake::adopt(&b.workspace, b.lang);
     crate::actions::board::apply(ui, b);
+    crate::actions::chat::discussion_source(ui, &b.selected_key);
     crate::actions::consulate::apply(ui, b);
     crate::actions::customers::apply(ui, b);
     crate::actions::bots::apply(ui, b);

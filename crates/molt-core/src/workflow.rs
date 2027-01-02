@@ -30,12 +30,14 @@ struct Task {
 #[serde(deny_unknown_fields)]
 struct Design {
     title: String,
+    #[serde(default)]
     goal: String,
     tasks: Vec<Task>,
     end: Vec<String>,
     #[serde(default)]
     tags: Vec<String>,
-    #[serde(default)]
+    // Only v0.2.7 decisions in the signed log can carry inputs.
+    #[serde(default, skip_serializing)]
     parameters: Vec<Parameter>,
 }
 fn identifier(s: &str) -> bool {
@@ -45,6 +47,9 @@ fn identifier(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
 fn render(text: &str, values: &Map<String, String>) -> Result<String> {
+    if values.is_empty() {
+        return Ok(text.to_owned());
+    }
     let mut out = String::new();
     let mut pieces = text.split("{{");
     out.push_str(pieces.next().unwrap_or_default());
@@ -106,12 +111,8 @@ impl Design {
         if input.is_some_and(|v| v.as_object().map(|m| m.len()) != Some(values.len())) {
             return Err("unexpected parameters".into());
         }
-        if d.title.trim().is_empty()
-            || d.goal.trim().is_empty()
-            || d.tasks.is_empty()
-            || d.end.is_empty()
-        {
-            return Err("title, goal, tasks and end required".into());
+        if d.title.trim().is_empty() || d.tasks.is_empty() || d.end.is_empty() {
+            return Err("title, tasks and end required".into());
         }
         d.title = render(&d.title, &values)?;
         d.goal = render(&d.goal, &values)?;
@@ -158,7 +159,6 @@ struct Run {
     id: u64,
     source: u64,
     design: Design,
-    values: Value,
     created: u64,
     start: Option<u64>,
     target: Option<u64>,
@@ -215,7 +215,7 @@ impl Run {
         }
         json!({
             "id":self.id, "source":self.source, "rank":rank, "title":self.design.title,
-            "goal":self.design.goal, "end":self.design.end, "values":self.values,
+            "goal":self.design.goal, "end":self.design.end, "tags":self.design.tags,
             "tasks":tasks, "done":self.done.len(), "state":state, "closure":self.closure,
             "start":self.start, "target":self.target, "created":self.created,
             "expired":self.target.is_some_and(|x|at>x)
@@ -261,9 +261,6 @@ impl Pool {
                 return Err("template unavailable".into());
             }
             v["design"] = json!(self.designs.get(&id));
-            if v.get("values").is_none() {
-                v["values"] = json!({})
-            }
         }
         self.check_proposal(&v, now)?;
         Ok(v)
@@ -272,6 +269,9 @@ impl Pool {
     pub fn check_proposal(&self, v: &Value, now: u64) -> Result<()> {
         if v["action"] == "schedule" {
             return Err("workflow times are fixed at launch".into());
+        }
+        if v.get("values").is_some() || v["design"].get("parameters").is_some() {
+            return Err("workflow inputs are no longer supported".into());
         }
         self.clone().apply(v, 0, now)
     }
@@ -307,9 +307,17 @@ impl Pool {
                     return Err("unknown template".into());
                 }
                 if action == "publish" {
-                    let d: Design =
+                    let mut d: Design =
                         serde_json::from_value(v["design"].clone()).map_err(|e| e.to_string())?;
                     d.resolve(None)?;
+                    if v["design"].get("parameters").is_none() {
+                        let mut seen = Set::new();
+                        for tag in &mut d.tags {
+                            *tag = tag.trim().to_owned();
+                        }
+                        d.tags
+                            .retain(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase()));
+                    }
                     self.designs.insert(id, d);
                     self.current.insert(id);
                 }
@@ -320,10 +328,21 @@ impl Pool {
             "start" => {
                 let source = number(v, "source")?;
                 let d = self.designs.get(&source).ok_or("unknown source")?;
-                if json!(d) != v["design"] {
+                let mut snapshot = json!(d);
+                // v0.2.7 always signed a parameter list, even when empty.
+                if v["values"].is_object() {
+                    snapshot["parameters"] = json!(d.parameters);
+                }
+                if snapshot != v["design"] {
                     return Err("snapshot mismatch".into());
                 }
-                let design = d.resolve(Some(&v["values"]))?;
+                let design = if let Some(values) = v.get("values") {
+                    d.resolve(Some(values))?
+                } else {
+                    let mut literal = d.clone();
+                    literal.parameters.clear();
+                    literal
+                };
                 let (start, target) = schedule(v)?;
                 let order = design.tasks.iter().map(|t| t.key.clone()).collect();
                 let pos = self.runs.iter().take_while(|r| r.closure.is_none()).count();
@@ -335,7 +354,6 @@ impl Pool {
                         order,
                         design,
                         created: now,
-                        values: v["values"].clone(),
                         gate: start.unwrap_or(0),
                         start,
                         target,

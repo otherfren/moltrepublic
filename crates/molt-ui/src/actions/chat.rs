@@ -89,6 +89,51 @@ pub(crate) fn refused(
     }
 }
 
+pub(crate) fn discussion_source(ui: &AppWindow, key: &str) {
+    let mut task = String::new();
+    let mut request = "";
+    if let Some(name) = key.strip_prefix("topic:") {
+        if molt_core::board_view::task_of_topic(name).is_some() {
+            task = super::board::workflow::discussion(ui, name, false).unwrap_or_default();
+        } else if let Some(id) = molt_core::board_view::request_of_topic(name) {
+            request = id;
+        }
+    }
+    ui.set_discussion_task(task.into());
+    ui.set_discussion_request(request.into());
+}
+
+pub(crate) fn wire_discussion_source(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    ui.on_open_discussion_source(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let key = ui.get_selected_channel();
+        if let Some(name) = key.strip_prefix("topic:") {
+            if let Some(id) = molt_core::board_view::request_of_topic(name) {
+                ui.invoke_select_view("consulate".into(), "requests".into());
+                super::consulate::select(&ui, id);
+            } else if super::board::workflow::discussion(&ui, name, true).is_some() {
+                ui.invoke_select_view("quests".into(), "board".into());
+            }
+        } else if let Some(ChannelRef::Patch { id }) = parse_channel_key(&key) {
+            let row = ui.get_selected_decision();
+            if row.id as u64 == id.0 && row.patch_op {
+                let files = molt_core::wiki_fold::parse_patch(&row.proposed);
+                if let [file] = files.as_slice() {
+                    if ui
+                        .global::<WikiState>()
+                        .invoke_open_existing(file.new_path.as_str().into())
+                    {
+                        ui.invoke_select_view("memory".into(), "brain".into());
+                        return;
+                    }
+                }
+            }
+            ui.invoke_jump_to_vote();
+        }
+    });
+}
+
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
@@ -161,6 +206,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             };
             if let Some(ui) = cx.weak.upgrade() {
                 ui.set_selected_channel(channel_key(&ch).as_str().into());
+                discussion_source(&ui, &channel_key(&ch));
                 ui.set_selected_channel_votable(matches!(ch, ChannelRef::Patch { .. }));
                 // instant banner feedback — for a fresh (still empty) topic
                 // this is the only visible signal until its first message
@@ -208,6 +254,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         // surface — the jump reuses the sidebar's own SelectView /
         // SelectSurface commands (no new engine verb).
         let cx = ctx.clone();
+        wire_discussion_source(ui);
         ui.on_jump_to_vote(move || {
             let Some(cmd) = cx.chat_ui
                 .lock()

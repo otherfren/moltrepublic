@@ -3,8 +3,8 @@ use molt_core::workflow::*;
 use serde_json::{json, Value};
 
 fn template() -> Value {
-    json!({"title":"Study {{topic}}","goal":"Compare","tags":["research"],"parameters":[{"name":"topic","kind":"text","description":"Subject"}],
-"tasks":[{"key":"a","title":"A","after":["start"]},{"key":"b","title":"B","after":["start"]},{"key":"c","title":"{{topic}}","after":["a","b"]}],"end":["c"]})
+    json!({"title":"Study","goal":"Compare","tags":["research"],
+"tasks":[{"key":"a","title":"A","after":["start"]},{"key":"b","title":"B","after":["start"]},{"key":"c","title":"Ice","after":["a","b"]}],"end":["c"]})
 }
 fn vote(s: &mut Pool, id: u64, v: Value) -> Result<(), String> {
     let p = s.prepare(v, id)?;
@@ -16,7 +16,7 @@ fn snapshots_order_closure_and_retention() {
     vote(&mut s, 1, json!({"action":"publish","design":template()})).expect("publish");
     let run = s
         .prepare(
-            json!({"action":"start","source":1,"values":{"topic":"Ice"},"start":5,"target":10}),
+            json!({"action":"start","source":1,"start":5,"target":10}),
             2,
         )
         .expect("run");
@@ -52,10 +52,10 @@ fn snapshots_order_closure_and_retention() {
     assert_eq!(s.view(15, 12)["runs"], json!([]));
 }
 #[test]
-fn invalid_graphs_and_parameters() {
+fn invalid_graphs_and_titles() {
     for (field, value) in [
         ("after", json!(["c"])),
-        ("title", json!("{{unknown}}")),
+        ("title", json!(" ")),
         ("after", json!([])),
     ] {
         let mut d = template();
@@ -70,7 +70,7 @@ fn invalid_graphs_and_parameters() {
 fn no_counters_survive_retention_or_overwrite() {
     let mut s = Pool::default();
     vote(&mut s, 1, json!({"action":"publish","design":template()})).expect("publish");
-    let start = json!({"action":"start","source":1,"values":{"topic":"Ice"}});
+    let start = json!({"action":"start","source":1});
     vote(&mut s, 2, start.clone()).expect("first");
     vote(&mut s, 3, start.clone()).expect("second");
     vote(&mut s, 4, json!({"action":"rank","run":3,"rank":1})).expect("rank");
@@ -95,24 +95,27 @@ fn no_counters_survive_retention_or_overwrite() {
 }
 
 #[test]
-fn all_parameters_and_one_pass_rendering() {
+fn optional_goal_literal_text_and_tag_snapshot() {
     let mut s = Pool::default();
     let mut d = template();
-    d["parameters"] = json!(["text", "member", "wiki", "file", "choice", "number"]
-        .map(|k| json!({"kind":k,"name":k,"description":k,"choices":["en","de"]})));
-    d["title"] = json!("{{text}}");
-    d["tasks"][2]["title"] = json!("{{number}}");
+    d.as_object_mut().expect("design").remove("goal");
+    d["tags"] = json!([" research ", "Research", "", "Second tag"]);
+    d["tasks"][0]["description"] = json!("{{literal}}");
     vote(&mut s, 1, json!({"action":"publish","design":d})).expect("publish");
-    let mut v = json!({"action":"start","source":1,"values":{"text":"{{number}}","member":"a","wiki":"b","file":"c","number":42,"choice":"en"}});
-    vote(&mut s, 2, v.clone()).expect("valid");
-    assert_eq!(s.view(2, 0)["runs"][0]["title"], "{{number}}");
-    for k in ["text", "member", "wiki", "file", "number", "choice"] {
-        let mut copy = v.clone();
-        copy["values"][k] = json!("");
-        assert!(s.prepare(copy, 3).is_err());
-    }
-    v["values"]["choice"] = json!("other");
-    assert!(s.prepare(v, 3).is_err());
+    vote(&mut s, 2, json!({"action":"start","source":1})).expect("start");
+    let run = &s.view(2, 0)["runs"][0];
+    assert_eq!(run["tags"], json!(["research", "Second tag"]));
+    assert_eq!(run["tasks"][0]["description"], "{{literal}}");
+    assert!(s
+        .prepare(
+            json!({"action":"start","source":1,"values":{"name":"x"}}),
+            3
+        )
+        .is_err());
+    d["parameters"] = json!([{"name":"name","kind":"text","description":"x"}]);
+    assert!(s
+        .prepare(json!({"action":"publish","design":d}), 3)
+        .is_err());
 }
 
 #[test]
@@ -142,12 +145,7 @@ fn workflow_wakes_are_independent() {
 fn fixed_graph_cannot_be_edited_by_schedule_and_closed_runs_never_restart() {
     let mut s = Pool::default();
     vote(&mut s, 1, json!({"action":"publish","design":template()})).expect("publish");
-    vote(
-        &mut s,
-        2,
-        json!({"action":"start","source":1,"values":{"topic":"Ice"},"start":100}),
-    )
-    .expect("start");
+    vote(&mut s, 2, json!({"action":"start","source":1,"start":100})).expect("start");
     assert!(s
         .prepare(json!({"action":"schedule","run":2,"design":template()}), 3)
         .is_err());
@@ -177,4 +175,31 @@ fn combined_flags_require_a_reader_that_understands_them() {
         assert_eq!(Mark::parse(mark.as_str()), Some(*mark));
         assert_eq!(mark.bits(), bits);
     }
+}
+
+#[test]
+fn old_starts_replay_but_new_runs_need_no_parameters() {
+    let mut pool = Pool::default();
+    let mut d = template();
+    d["title"] = json!("Study {{topic}}");
+    d["parameters"] = json!([{"name":"topic","kind":"text","description":"Subject"}]);
+    pool.apply(&json!({"action":"publish","design":d}), 1, 1)
+        .expect("old design");
+    let mut snapshot = pool.view(1, 0)["templates"][0]["design"].clone();
+    assert!(snapshot.get("parameters").is_none());
+    snapshot["parameters"] = d["parameters"].clone();
+    snapshot["parameters"][0]["choices"] = json!([]);
+    pool.apply(
+        &json!({"action":"start","source":1,"values":{"topic":"Water"},"design":snapshot}),
+        2,
+        2,
+    )
+    .expect("old start");
+    assert_eq!(pool.view(2, 0)["runs"][0]["title"], "Study Water");
+    let new = pool
+        .prepare(json!({"action":"start","source":1}), 3)
+        .expect("start without input");
+    assert!(new["design"].get("parameters").is_none());
+    pool.apply(&new, 3, 3).expect("literal start");
+    assert_eq!(pool.view(3, 0)["runs"][1]["title"], "Study {{topic}}");
 }

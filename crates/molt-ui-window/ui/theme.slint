@@ -955,6 +955,7 @@ export global WikiState {
     callback nav-revert(int); // context menu: discard one file's changes
     callback copy-link(int); // context menu: link markup to the clipboard
     callback revert-active(); // editor header: discard the open file's changes
+    callback open-existing(string) -> bool;
     callback open-link(string); // a preview link's .md target
     // a [[Name]] the pane could not bind itself (a title or alias binds in
     // the engine's index): ask, and open the answered path

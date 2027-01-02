@@ -1050,6 +1050,66 @@ fn span_model(spans: Vec<wiki::Span>) -> ModelRc<WikiSpan> {
     ))
 }
 
+/// Use the Wiki's own rendering for workflow text. Keep ordinary notes
+/// in their lightweight text controls when they contain no page links.
+pub(crate) fn linked_blocks(raw: &str) -> ModelRc<WikiBlock> {
+    if !raw.contains('[') {
+        return ModelRc::default();
+    }
+    let blocks = wiki::parse_blocks(raw);
+    let linked = |s: &wiki::Span| !s.link.is_empty() && !s.link.starts_with("upload:");
+    if !blocks.iter().any(|b| {
+        b.spans.iter().any(linked)
+            || b.rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .flat_map(|c| &c.spans)
+                .any(linked)
+    }) {
+        return ModelRc::default();
+    }
+    ModelRc::new(VecModel::from(
+        blocks
+            .into_iter()
+            .map(|b| block_model(b, wiki::BlockStatus::Same))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn block_model(b: wiki::Block, st: wiki::BlockStatus) -> WikiBlock {
+    WikiBlock {
+        kind: i32::from(b.kind),
+        text: b.text.into(),
+        status: match st {
+            wiki::BlockStatus::Same => 0,
+            wiki::BlockStatus::Added => 1,
+            wiki::BlockStatus::Changed => 2,
+            wiki::BlockStatus::Removed => 3,
+        },
+        spans: span_model(b.spans),
+        rows: ModelRc::new(VecModel::from(
+            b.rows
+                .into_iter()
+                .map(|r| WikiRow {
+                    head: r.head,
+                    cells: ModelRc::new(VecModel::from(
+                        r.cells
+                            .into_iter()
+                            .map(|c| WikiCell {
+                                text: c.text.into(),
+                                spans: span_model(c.spans),
+                                frac: f32::from(c.frac) / 1000.0,
+                                align: i32::from(c.align),
+                            })
+                            .collect::<Vec<_>>(),
+                    )),
+                })
+                .collect::<Vec<_>>(),
+        )),
+        ..WikiBlock::default()
+    }
+}
+
 /// The open document's rendered face: the diffed blocks, its links and
 /// its header as infobox rows. Split out of [`sync_wiki`] because it is
 /// the expensive half and runs only when the document's bytes moved.
@@ -1057,37 +1117,7 @@ fn sync_doc_face(s: &WikiState<'_>, w: &wiki::Wiki, id: wiki::DocId) {
     let blocks: Vec<WikiBlock> = w
         .preview(id)
         .into_iter()
-        .map(|(b, st)| WikiBlock {
-            kind: i32::from(b.kind),
-            text: b.text.into(),
-            status: match st {
-                wiki::BlockStatus::Same => 0,
-                wiki::BlockStatus::Added => 1,
-                wiki::BlockStatus::Changed => 2,
-                wiki::BlockStatus::Removed => 3,
-            },
-            spans: span_model(b.spans),
-            rows: ModelRc::new(VecModel::from(
-                b.rows
-                    .into_iter()
-                    .map(|r| WikiRow {
-                        head: r.head,
-                        cells: ModelRc::new(VecModel::from(
-                            r.cells
-                                .into_iter()
-                                .map(|c| WikiCell {
-                                    text: c.text.into(),
-                                    spans: span_model(c.spans),
-                                    frac: f32::from(c.frac) / 1000.0,
-                                    align: i32::from(c.align),
-                                })
-                                .collect::<Vec<_>>(),
-                        )),
-                    })
-                    .collect::<Vec<_>>(),
-            )),
-            ..WikiBlock::default()
-        })
+        .map(|(b, st)| block_model(b, st))
         .collect();
     sync_model(&s.get_blocks(), blocks, wiki_block_eq, |m| s.set_blocks(m));
     // the page's `upload:` references, once per bytes change - the face
@@ -1163,6 +1193,47 @@ fn arm_draft_flush(ui: &AppWindow, m: &Rc<RefCell<wiki::Wiki>>, face: &Rc<RefCel
         f.flush_armed = false;
         f.draft_pending = sync_draft(&ui, &w, &mut f, true);
     });
+}
+
+pub(crate) fn workflow_link_result(ui: &AppWindow, reply: Option<&molt_core::Reply>) {
+    let wiki = ui.global::<WikiState>();
+    let de = ui.get_lang_index() == 1;
+    let error = match reply {
+        Some(molt_core::Reply::WikiResolve {
+            exact: Some(path), ..
+        }) if wiki.invoke_open_existing(path.as_str().into()) => {
+            ui.invoke_open_workflow_wiki();
+            return;
+        }
+        Some(molt_core::Reply::WikiResolve { candidates, .. }) if candidates.len() > 1 => {
+            if de {
+                "Wiki-Link ist mehrdeutig."
+            } else {
+                "Ambiguous wiki link."
+            }
+        }
+        Some(molt_core::Reply::WikiResolve { .. }) => {
+            if de {
+                "Wiki-Seite nicht gefunden."
+            } else {
+                "Wiki page not found."
+            }
+        }
+        _ => {
+            if de {
+                "Wiki nicht verfügbar."
+            } else {
+                "Wiki unavailable."
+            }
+        }
+    };
+    ui.invoke_show_toast_error(error.into());
+}
+
+fn on_workflow(ui: &AppWindow) -> bool {
+    ui.get_selected_surface() == "quests"
+        && ui.get_selected_view() == "board"
+        && ui.global::<crate::Flow>().get_detail()
 }
 
 /// Wire the Multisig-Wiki's Rust state machine ([`wiki`]) to the
@@ -1380,10 +1451,25 @@ pub(crate) fn wire_wiki(ui: &AppWindow) -> (Rc<RefCell<wiki::Wiki>>, Rc<RefCell<
         let m = model.clone();
         let la = last.clone();
         let weak = ui.as_weak();
+        {
+            let (m, la, weak) = (m.clone(), la.clone(), weak.clone());
+            g.on_open_existing(move |target| {
+                let Some(ui) = weak.upgrade() else {
+                    return false;
+                };
+                let hit = m.borrow_mut().open_existing(&target);
+                sync_after(&ui, &m, &la);
+                hit
+            });
+        }
         g.on_open_link(move |target| {
             let Some(ui) = weak.upgrade() else { return };
+            let workflow = on_workflow(&ui);
             let hit = m.borrow_mut().open_link(&target);
             sync_after(&ui, &m, &la);
+            if hit && workflow {
+                ui.invoke_open_workflow_wiki();
+            }
             if !hit {
                 // a title or alias binds in the engine's index, and an
                 // unfetched page's title is not even here: ask, the answer
@@ -2689,17 +2775,30 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
             let ws = wiki_of(&cx.weak);
             let wh = cx.wallet.at(&ws.workspace);
             let weak = cx.weak.clone();
+            let from_workflow = weak.upgrade().filter(on_workflow).map(|ui| {
+                let flow = ui.global::<crate::Flow>();
+                let token = flow.get_link_token().wrapping_add(1);
+                flow.set_link_token(token);
+                token
+            });
             let name = name.to_string();
             cx.rt.spawn(async move {
-                let Ok(Reply::WikiResolve {
-                    exact: Some(path), ..
-                }) = wh.execute(Command::WikiResolve { name }).await
-                else {
-                    return;
-                };
+                let reply = wh.execute(Command::WikiResolve { name }).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = still(&weak, &ws) else { return };
-                    ui.global::<WikiState>().invoke_link_resolved(path.into());
+                    let wiki = ui.global::<WikiState>();
+                    if let Some(token) = from_workflow {
+                        if !on_workflow(&ui) || ui.global::<crate::Flow>().get_link_token() != token
+                        {
+                            return;
+                        }
+                        workflow_link_result(&ui, reply.ok().as_ref());
+                    } else if let Ok(Reply::WikiResolve {
+                        exact: Some(path), ..
+                    }) = reply
+                    {
+                        wiki.invoke_link_resolved(path.into());
+                    }
                 });
             });
         });

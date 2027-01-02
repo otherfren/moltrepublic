@@ -1803,10 +1803,6 @@ pub(crate) async fn gather_surfaces(
             org_stats.branch_rows = crate::branches::branch_rows(lang, &b);
         }
     }
-    // Run inputs use the whole shared file list, independent of the Files tab's filter.
-    let workflow_files: Vec<_> = uploads.iter().map(|u| {
-        serde_json::json!({"id":u.id,"label":format!("{} · {} · {}", u.name, u.user, u.date)})
-    }).collect();
     let uploads_total = uploads.len();
     let (unread, first_seen, known, org_view, list_pages, mut uploads, mut persistent) = {
         // …and here for the same reason: this is the chat pane's own
@@ -1939,7 +1935,28 @@ pub(crate) async fn gather_surfaces(
                 None => match wallet.execute(Command::ReadProposal { id: id.0 }).await {
                     Ok(Reply::Proposals { proposals, .. }) => proposals
                         .first()
-                        .map(|p| proposal_row(lang, p))
+                        .map(|p| {
+                            // A decided discussion opened after restart has no cached host yet.
+                            if let Ok(mut st) = chat_ui.lock() {
+                                if st.is_current(my_gen) {
+                                    use crate::channels::KnownFate;
+                                    st.proposals.entry(p.id.0).or_insert_with(|| KnownProposal {
+                                        surface: p.surface,
+                                        payload: p.payload.clone(),
+                                        approvals: p.approvals,
+                                        threshold: p.threshold,
+                                        fate: match p.state {
+                                            molt_core::ProposalState::Applied => KnownFate::Applied,
+                                            molt_core::ProposalState::Rejected => KnownFate::Closed,
+                                            molt_core::ProposalState::Proposed => {
+                                                KnownFate::Pending
+                                            }
+                                        },
+                                    });
+                                }
+                            }
+                            proposal_row(lang, p)
+                        })
                         .unwrap_or_default(),
                     _ => ProposalRowData::default(),
                 },
@@ -1973,16 +1990,12 @@ pub(crate) async fn gather_surfaces(
             _ => None,
         },
     };
-    let mut workflow = snaps
+    let workflow = snaps
         .iter()
         .find(|(sf, _)| *sf == Surface::Quests)
         .and_then(|(_, snap)| snap.board.as_ref()?.get("workflow"))
         .cloned()
         .unwrap_or_default();
-    if workflow.is_object() {
-        workflow["files"] = serde_json::Value::Array(workflow_files);
-        workflow["members"] = serde_json::json!(members.iter().map(|m| &m.name).collect::<Vec<_>>());
-    }
     let board = snaps
         .iter()
         .find(|(sf, _)| *sf == Surface::Quests)

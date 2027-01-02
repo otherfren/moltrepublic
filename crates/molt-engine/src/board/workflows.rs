@@ -19,24 +19,6 @@ impl State {
             .unwrap_or(&Pool::default())
             .prepare(v.clone(), self.presence_now())
             .map_err(MoltError::BadPayload)?;
-        if p["action"] == "start" {
-            for param in p["design"]["parameters"].as_array().into_iter().flatten() {
-                let name = param["name"].as_str().unwrap_or_default();
-                let value = p["values"][name].as_str().unwrap_or_default();
-                let valid = match param["kind"].as_str() {
-                    Some("member") => self.roster().iter().any(|m| m == value),
-                    Some("wiki") => self.wiki_tree()?.contains_key(value),
-                    Some("file") => self
-                        .uploads_shown()
-                        .iter()
-                        .any(|u| hex::encode(u.id.0) == value),
-                    _ => true,
-                };
-                if !valid {
-                    return Err(MoltError::BadPayload(format!("unknown reference: {name}")));
-                }
-            }
-        }
         let label = p["design"]["title"]
             .as_str()
             .map(str::to_owned)
