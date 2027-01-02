@@ -59,24 +59,30 @@ impl State {
         let tasks = self.tasks();
         let d = self.design();
         let grid = layout::layout(&tasks, 5);
-        let height = if arr(&d["tasks"]).iter().any(|t| t["human"] == true) {
-            84.
-        } else {
-            62.
-        };
-        // Keep the edge geometry stable as marks arrive and disappear.
-        let height = height + if g.get_live_run() { 27. } else { 0. };
-        g.set_node_h(height);
-        let geo = layout::geometry(
+        // Reserve room for live marks so toggling a mark never moves an edge.
+        let base = if g.get_live_run() { 89. } else { 62. };
+        let heights: std::collections::HashMap<_, _> = arr(&d["tasks"])
+            .iter()
+            .map(|task| {
+                let title = g.invoke_title_height(text(&task["title"]).into());
+                let human = if task["human"] == true { 22. } else { 0. };
+                (
+                    text(&task["key"]),
+                    base + human + (title.ceil() - 17.).max(0.),
+                )
+            })
+            .collect();
+        let geo = layout::geometry_with_heights(
             &grid,
             &layout::Metrics {
                 card_w: 184.,
-                card_h: height,
+                card_h: 62.,
                 gap_x: 24.,
                 gap_y: 44.,
                 join_line: 16.,
                 line: 2.,
             },
+            |key| heights.get(key).copied().unwrap_or(62.),
         );
         g.set_canvas_w(geo.width);
         g.set_canvas_h(geo.height);
@@ -84,6 +90,7 @@ impl State {
         let mut nodes = Vec::new();
         for n in &geo.nodes {
             let mut item = FlowNode {
+                card_h: n.rect.h,
                 left: n.rect.x,
                 top: n.rect.y,
                 ..Default::default()
@@ -117,12 +124,13 @@ impl State {
                             item.help += i32::from(mark["help_requested"] == true);
                             item.problem += i32::from(mark["problem"] == true);
                         }
-                        item.meta = format!(
-                            "#{}  {}",
-                            i + 1,
-                            text(&t["status"]).replace('_', " ").to_uppercase()
-                        )
-                        .into();
+                        let status = match text(&t["status"]) {
+                            "done" => self.l("DONE", "Erledigt"),
+                            "in_progress" => self.l("IN PROGRESS", "In Bearbeitung"),
+                            "blocked" => self.l("BLOCKED", "Blockiert"),
+                            other => other,
+                        };
+                        item.meta = format!("#{}  {status}", i + 1).into();
                         item.tone = tone(&t["status"]);
                     }
                 }

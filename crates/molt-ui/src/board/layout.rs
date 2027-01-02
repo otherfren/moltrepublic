@@ -674,8 +674,13 @@ fn acyclic(preds: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>, bool) {
 
 /// Pixel geometry: each row as tall as its tallest node, one slot per column.
 pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
+    geometry_with_heights(layout, m, |_| m.card_h)
+}
+
+/// Place the edges against the same card bounds the diagram draws.
+pub(crate) fn geometry_with_heights(layout: &Layout, m: &Metrics, task_height: impl Fn(&str) -> f32) -> Geometry {
     let tall = |id: &NodeId| match id {
-        NodeId::Task(_) => m.card_h,
+        NodeId::Task(key) => task_height(key),
         NodeId::Join(k) => join_height(m, layout.joins.get(*k).map_or(0, |j| j.preds.len())),
     };
     let rows = layout.nodes.iter().map(|n| n.row + 1).max().unwrap_or(0);

@@ -47,8 +47,9 @@ Vault             | ---------
   a compact list option. Filter by free-form tags. Each card shows the
   title, optional goal, tag pills, task count, usage and success rate.
   Open the graph or propose a run. Create and edit templates
-  in the designer within this tab. Offer a Local drafts filter and keep
-  unpublished drafts out of the shared pool.
+  in the designer within this tab. Include local drafts in All, the template count,
+  search and tag filters on their author's device. Offer a Local drafts
+  filter and keep unpublished drafts out of the shared pool.
 - **Archive** shows a searchable, sortable, paginated table. Filter by
   completion period, result and source template. Show title, result,
   EXPIRED if applicable, completion date, task counts and duration.
@@ -59,6 +60,11 @@ uses the main area for the graph with a detail pane for the selected node.
 A breadcrumb returns to the same page and scroll position. Closing a live
 workflow moves its entry to Archive.
 
+Wrap task titles and size each card to its content. Route arrows to the
+resulting card boundaries. Both the diagram and priority list use localized
+task states, with a light green tint for completed tasks and light yellow
+for work in progress. Blocked tasks keep the default background.
+
 ## 2. From design to execution
 
 ### Local drafts
@@ -66,7 +72,8 @@ workflow moves its entry to Archive.
 Any member can start a blank draft or duplicate a template from the pool.
 Drafts are always private to their author. Autosave them locally, including
 incomplete designs, and restore them under Local drafts. Authors can freely
-define tags for their templates. Label each local draft explicitly. Let
+define tags for their templates. Size each pill to its label and remove
+button, wrapping onto another row when needed. Label each local draft explicitly. Let
 the author delete it after confirmation without a vote. This only removes
 the local copy, leaving any submitted proposal and published template intact.
 

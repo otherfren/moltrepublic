@@ -1584,6 +1584,25 @@ component OptionalKey inherits HorizontalLayout {
 }
 
 export component AppWindow inherits Window {
+    // Use the window's font and renderer for both the layout and the visible labels.
+    private property <string> workflow-sample;
+    tag-measure := Text {
+        visible: false; text: root.workflow-sample;
+        font-size: Theme.fs-cap; font-weight: 600;
+    }
+    title-measure := Text {
+        visible: false; text: root.workflow-sample;
+        font-size: Theme.fs-body; font-weight: 650;
+        width: 156px * Theme.ui-scale; wrap: word-wrap;
+    }
+    public function tag-width(name: string, editing: bool) -> length {
+        root.workflow-sample = name;
+        return tag-measure.preferred-width + (editing ? 37px : 20px) * Theme.ui-scale;
+    }
+    public function card-title-height(title: string) -> float {
+        root.workflow-sample = title;
+        return title-measure.preferred-height / (1px * Theme.ui-scale);
+    }
     title: "MoltRepublic - node";
     // Raised 940 → 1060 so the Open screen's table fits WITHOUT a manual
     // resize. Measured against that table's own columns (app.slint, the

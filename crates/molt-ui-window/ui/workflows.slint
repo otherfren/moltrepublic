@@ -8,7 +8,9 @@ export struct FlowRow {
     tags: [string],
     title: string, key: string, rank: int, meta: string, detail: string, badge: string, draft: bool, tone: int, progress: float,
 }
+export struct TagSpot { name: string, left: length, top: length, span: length }
 export struct FlowNode {
+    card-h: float,
     rank: int, working: int, help: int, problem: int,
     key: string, title: string, meta: string, left: float, top: float, tone: int, human: bool,
 }
@@ -69,7 +71,8 @@ export global Flow {
     in-out property <string> until;
     in-out property <bool> editing;
     in-out property <bool> busy;
-    in-out property <float> node-h;
+    callback title-height(string) -> float;
+    callback pack-tags([string], length, bool) -> [TagSpot];
     in-out property <float> canvas-w;
     in-out property <float> canvas-h;
     in-out property <float> offset;
@@ -88,6 +91,12 @@ export global Flow {
     callback act(string);
     callback edit(string, string);
     callback propose(string);
+    public pure function task-background(n: FlowNode, selected: bool, hover: bool) -> color {
+        let base = hover ? Theme.panel-2 : Theme.panel;
+        if n.rank > 0 && n.tone == 2 { return base.mix(#32b567, selected ? 0.76 : 0.86); }
+        if n.rank > 0 && n.tone == 1 { return base.mix(#ffce36, selected ? 0.71 : 0.81); }
+        return selected ? Theme.accent-soft : base;
+    }
     public pure function ink(t: int) -> color {
         t == 1 ? Theme.accent : t == 2 ? Theme.good : t == 3 ? Theme.warn : t == 4 ? Theme.bad : Theme.dim
     }
@@ -196,7 +205,7 @@ component PriorityTasks inherits VerticalLayout {
             y: i * list.pitch; width: list.width; height: list.pitch - 8px;
             border-radius: Theme.radius; border-width: Theme.border-w;
             border-color: Flow.selected == n.key ? Theme.accent : Theme.line;
-            background: Flow.selected == n.key ? Theme.accent-soft : select.has-hover ? Theme.panel-2 : Theme.panel;
+            background: Flow.task-background(n, Flow.selected == n.key, select.has-hover);
             HorizontalLayout {
                 padding-left: 8px; padding-right: 12px; spacing: 10px;
                 PriorityArrows { key: n.key; title: n.title; position: n.rank; count: Flow.task-rows.length; }
@@ -281,13 +290,20 @@ component TagPill inherits Rectangle {
     in property <bool> removable;
     property <color> tone: Colors.hsv(Flow.hue(name), 0.72, 0.78);
     height: 23px * Theme.ui-scale;
-    preferred-width: tag.preferred-width + 20px * Theme.ui-scale;
+    property <length> remove-width: removable ? 17px * Theme.ui-scale : 0px;
+    preferred-width: tag.preferred-width + 20px * Theme.ui-scale + remove-width;
     border-radius: self.height / 2;
     border-width: 1px; border-color: tone.transparentize(0.55);
     background: tone.transparentize(0.82);
     tag := Caption {
-        x: 10px * Theme.ui-scale; width: parent.width - 2 * self.x;
-        text: root.name + (root.removable ? "  ×" : "");
+        x: 10px * Theme.ui-scale; width: max(0px, parent.width - 2 * self.x - root.remove-width);
+        text: root.name;
+        font-weight: 600; color: Theme.text;
+    }
+    if root.removable: Caption {
+        x: parent.width - 21px * Theme.ui-scale;
+        width: 14px * Theme.ui-scale;
+        text: "×"; horizontal-alignment: center;
         font-weight: 600; color: Theme.text;
     }
 }
@@ -837,15 +853,27 @@ component TagEditor inherits VerticalLayout {
         label: "+  " + suggestion;
         clicked => { root.add(suggestion); }
     }
-    for item[i] in root.names: HorizontalLayout {
-        TagPill {
-            name: item; removable: Flow.editing;
+    property <[TagSpot]> spots;
+    property <length> font: Theme.fs-cap;
+    property <bool> editing: Flow.editing;
+    function arrange() {
+        root.spots = Flow.pack-tags(root.names, root.width, root.editing);
+    }
+    init => { root.arrange(); }
+    changed names => { root.arrange(); }
+    changed width => { root.arrange(); }
+    changed font => { root.arrange(); }
+    changed editing => { root.arrange(); }
+    if root.spots.length > 0: Rectangle {
+        height: root.spots[root.spots.length - 1].top + 23px * Theme.ui-scale;
+        for spot[i] in root.spots: TagPill {
+            name: spot.name; removable: root.editing;
+            x: spot.left; y: spot.top; width: spot.span;
             if Flow.editing: TouchArea {
-                accessible-role: button; accessible-label: (Flow.de ? "Entfernen " : "Remove ") + item;
+                accessible-role: button; accessible-label: (Flow.de ? "Entfernen " : "Remove ") + spot.name;
                 mouse-cursor: pointer; clicked => { Flow.act("untag:" + i); }
             }
         }
-        Rectangle { horizontal-stretch: 1; }
     }
 }
 
@@ -1007,14 +1035,14 @@ component Diagram inherits Flickable {
             property <bool> endpoint: n.key == "start" || n.key == "end";
             property <bool> picked: n.key == Flow.selected;
             x: n.left * 1px * Theme.ui-scale; y: n.top * 1px * Theme.ui-scale;
-            width: 184px * Theme.ui-scale; height: Flow.node-h * 1px * Theme.ui-scale;
+            width: 184px * Theme.ui-scale; height: n.card-h * 1px * Theme.ui-scale;
             border-radius: self.endpoint ? self.height/2 : Theme.radius;
             border-width: self.picked ? 2px : 1px;
             border-color: self.picked || tap.has-hover ? Theme.accent : Theme.line;
-            background: self.picked ? Theme.accent-soft : tap.has-hover ? Theme.panel-2 : Theme.panel;
+            background: Flow.task-background(n, self.picked, tap.has-hover);
             VerticalLayout {
-                padding-left: 14px; padding-right: 14px; spacing: 3px; alignment: center;
-                Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; overflow: elide; font-size: Theme.fs-body; }
+                padding-left: 14px * Theme.ui-scale; padding-right: 14px * Theme.ui-scale; spacing: 3px; alignment: center;
+                Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.fs-body; }
                 if n.human: HumanBadge { }
                 if n.meta != "": Caption { text: n.meta; color: Flow.ink(n.tone); horizontal-alignment: center; }
                 if n.working + n.help + n.problem > 0: TaskMarks { node: n; }

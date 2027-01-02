@@ -2343,10 +2343,34 @@ fn workflow_optional_goal_and_tag_pills() {
         type_char(&ui, name);
         press(&ui, slint::platform::Key::Return);
     }
-    flow.invoke_act("untag:2".into());
-    for cmd in ["add", "node:start"] {
-        flow.invoke_act(cmd.into());
-    }
+    flow.invoke_act("tag:Transkription und Qualitätskontrolle der Buchkapitel".into());
+    rail_settled();
+    workflow_snapshot(&ui, "tag-editor");
+    let pill = |label| {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .expect("removable tag")
+    };
+    let first = pill("Remove Design");
+    let second = pill("Remove Site plans");
+    let long = pill("Remove Transkription und Qualitätskontrolle der Buchkapitel");
+    assert!(first.size().width > 30. && first.size().width < 110., "{:?}", first.size());
+    assert_eq!(first.absolute_position().y, second.absolute_position().y);
+    assert!(second.absolute_position().x > first.absolute_position().x + first.size().width);
+    assert!(long.absolute_position().y > first.absolute_position().y);
+    click(&ui, &long);
+    click(&ui, &pill("Remove Other"));
+    flow.invoke_act("add".into());
+    let card = || flow.get_nodes().iter().find(|n| n.key == "t1").unwrap();
+    let small = card().card_h;
+    flow.invoke_edit("title".into(), "Transkription und Qualitätskontrolle der Buchkapitel mit Querverweisen".into());
+    rail_settled();
+    workflow_snapshot(&ui, "long-card");
+    let tall = card();
+    assert!(tall.card_h > small + 20., "{} vs {small}", tall.card_h);
+    let end = flow.get_nodes().iter().find(|n| n.key == "end").unwrap();
+    assert!(end.top > tall.top + tall.card_h);
+    flow.invoke_act("node:start".into());
     let sent = std::rc::Rc::new(std::cell::RefCell::new(serde_json::Value::Null));
     let out = sent.clone();
     flow.on_propose(move |v| *out.borrow_mut() = serde_json::from_str(&v).expect("proposal"));
@@ -2777,6 +2801,30 @@ fn workflow_sidebar_tracks_tabs_and_counts() {
 
 #[test]
 #[cfg(feature = "live-preview")]
+fn workflow_live_tasks_follow_language_changes() {
+    super::signs::software();
+    let (ui, _shown) = board_on_backend(&view());
+    let flow = ui.global::<crate::Flow>();
+    let run = json!({"templates":[], "runs":[{"id":1,"rank":1,"state":"active",
+        "title":"Buchprojekt","end":["c"],"tasks":[
+            {"key":"a","after":["start"],"title":"Quelle prüfen","status":"done"},
+            {"key":"b","after":["a"],"title":"Transkription der einzelnen Kapitel überprüfen","status":"in_progress"},
+            {"key":"c","after":["b"],"title":"Wiki exportieren","status":"blocked"}
+        ]}]});
+    crate::actions::board::workflow::adopt(&ui, "sample", 0, run.clone());
+    flow.invoke_act("open:0".into());
+    assert!(flow.get_task_rows().iter().any(|r| r.meta.contains("DONE")));
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, run);
+    for (state, tone) in [("Erledigt", 2), ("In Bearbeitung", 1), ("Blockiert", 0)] {
+        assert!(flow.get_task_rows().iter().any(|r| r.meta.contains(state) && r.tone == tone));
+        assert!(flow.get_nodes().iter().any(|n| n.meta.contains(state) && n.tone == tone));
+    }
+    rail_settled();
+    workflow_snapshot(&ui, "task-colors");
+}
+
+#[test]
+#[cfg(feature = "live-preview")]
 fn workflow_graph_marks_follow_each_seat_without_moving_the_cards() {
     super::signs::software();
     let (ui, _shown) = board_on_backend(&view());
@@ -3150,6 +3198,9 @@ fn workflow_drafts_reload_on_reopening_the_same_workspace() {
             &json!({"workflow_drafts":[{"draft":1,"design":{"title":name}}]}).to_string(),
         );
         flow.invoke_act("templates".into());
+        assert_eq!(flow.get_rows().row_count(), 1, "All includes local drafts");
+        assert_eq!(flow.get_tabs().row_data(1).unwrap(), "Templates  1");
+        assert!(flow.get_rows().row_data(0).unwrap().draft);
         flow.invoke_act("filter:1".into());
         assert_eq!(
             flow.get_rows().row_data(0).expect("draft").title.as_str(),
@@ -3159,6 +3210,20 @@ fn workflow_drafts_reload_on_reopening_the_same_workspace() {
     open("First");
     crate::mirror::apply_session(&ui, &Default::default(), false, &chat);
     open("Second");
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({"runs":[],"templates":[{"id":1,"design":{"title":"Published"}}]}),
+    );
+    assert_eq!(flow.get_rows().row_count(), 1, "Local drafts excludes the pool");
+    flow.invoke_act("filter:0".into());
+    assert_eq!(flow.get_rows().row_count(), 2);
+    assert_eq!(flow.get_tabs().row_data(1).unwrap(), "Templates  2");
+    flow.set_query("second".into());
+    flow.invoke_act("search".into());
+    assert_eq!(flow.get_rows().row_count(), 1);
+    assert!(flow.get_rows().row_data(0).unwrap().draft);
 }
 
 #[test]

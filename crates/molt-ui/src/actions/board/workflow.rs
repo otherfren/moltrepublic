@@ -150,13 +150,7 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 1
             };
         }
-        let pool = arr(&s.view["templates"]);
-        g.set_tabs(strings(&[
-            format!("Live  {live}"),
-            format!("{}  {}", s.l("Templates", "Vorlagen"), pool.len()),
-            format!("{}  {}", s.l("Archive", "Archiv"), runs.len() - live),
-            "Burnup".into(),
-        ]));
+        s.update_tabs(&g);
         if s.mode == "run" || s.mode == "template" {
             let group = if s.mode == "run" { "runs" } else { "templates" };
             if let Some(new) = arr(&s.view[group])
@@ -193,6 +187,7 @@ pub(super) fn restore(ui: &AppWindow, workspace: &str, stored: &str) {
             clean_design(&mut draft["design"]);
         }
         s.loaded = true;
+        s.update_tabs(&ui.global::<Flow>());
         if s.mode.is_empty() {
             s.render(&ui.global::<Flow>());
         }
@@ -232,6 +227,17 @@ impl State {
             *d = self.object.clone();
         }
         self.persist_drafts(ui);
+    }
+    fn update_tabs(&self, g: &Flow<'_>) {
+        let live = g.get_live_count();
+        let templates = arr(&self.view["templates"]).len() + self.drafts.len();
+        let archived = arr(&self.view["runs"]).len() as i32 - live;
+        g.set_tabs(strings(&[
+            format!("Live  {live}"),
+            format!("{}  {templates}", self.l("Templates", "Vorlagen")),
+            format!("{}  {archived}", self.l("Archive", "Archiv")),
+            "Burnup".into(),
+        ]));
     }
     fn persist_drafts(&self, ui: &AppWindow) {
         let stored = if self.drafts.is_empty() {
@@ -320,6 +326,7 @@ impl State {
                 filters.push(drafts.into());
                 let mut tags: Vec<_> = pool
                     .iter()
+                    .chain(&self.drafts)
                     .flat_map(|t| arr(&t["design"]["tags"]))
                     .map(|t| format!("#{}", text(t)))
                     .collect();
@@ -376,13 +383,15 @@ impl State {
         let since = g.get_since();
         let until = g.get_until();
         let q = l.query.to_lowercase();
-        let data = match self.tab {
-            1 if l.filter == drafts => &self.drafts[..],
-            1 => pool,
-            _ => runs,
+        let data = if self.tab == 1 { pool } else { runs };
+        let local = if self.tab == 1 {
+            self.drafts.as_slice()
+        } else {
+            &[]
         };
         let mut items: Vec<_> = data
             .iter()
+            .chain(local)
             .filter(|v| {
                 if self.tab == 2 {
                     let closed = date(&v["closure"]["at"]);
@@ -394,7 +403,7 @@ impl State {
                 let problem = has_problem(v);
                 let matches = if self.tab == 1 {
                     l.filter.is_empty()
-                        || l.filter == drafts
+                        || (l.filter == drafts && v["draft"].is_number())
                         || arr(&v["design"]["tags"]).iter().any(|t| {
                             format!("#{}", text(t)).to_lowercase() == l.filter.to_lowercase()
                         })
@@ -811,6 +820,7 @@ impl State {
             }
             "discard-confirm" if confirmed && self.mode == "draft" => {
                 self.drafts.retain(|d| d["draft"] != self.object["draft"]);
+                self.update_tabs(&g);
                 self.persist_drafts(ui);
                 self.object = Value::Null;
                 self.mode.clear();
@@ -850,6 +860,7 @@ impl State {
                     return;
                 }
                 self.draft(op != "new", op == "overwrite");
+                self.update_tabs(&g);
                 self.save(ui);
             }
             "primary" => match self.mode.as_str() {
@@ -1043,7 +1054,45 @@ pub(crate) fn discussion(ui: &AppWindow, name: &str, open: bool) -> Option<Strin
     })
 }
 
+pub(crate) fn resize_graph(ui: &AppWindow) {
+    STATE.with_borrow(|s| {
+        if !s.mode.is_empty() {
+            s.graph(&ui.global::<Flow>());
+        }
+    });
+}
+
 pub(super) fn wire(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    ui.global::<Flow>().on_title_height(move |title| {
+        weak.upgrade()
+            .map_or(0., |ui| ui.invoke_card_title_height(title))
+    });
+    let weak = ui.as_weak();
+    ui.global::<Flow>()
+        .on_pack_tags(move |names, width, editing| {
+            let Some(ui) = weak.upgrade().filter(|_| width > 0.) else {
+                return ModelRc::default();
+            };
+            let scale = ui.global::<crate::Theme>().get_ui_scale();
+            let (mut left, mut top) = (0., 0.);
+            let mut spots = Vec::new();
+            for name in names.iter() {
+                let span = ui.invoke_tag_width(name.clone(), editing).ceil().min(width);
+                if left > 0. && left + span > width {
+                    top += 28. * scale;
+                    left = 0.;
+                }
+                spots.push(crate::TagSpot {
+                    name,
+                    left,
+                    top,
+                    span,
+                });
+                left += span + 5. * scale;
+            }
+            rows(spots)
+        });
     let digits = |n| rows((0..n).map(|i| format!("{i:02}").into()).collect());
     ui.global::<Flow>()
         .on_hue(|name| i32::from(crate::wiki::tag_hue(&name)));
