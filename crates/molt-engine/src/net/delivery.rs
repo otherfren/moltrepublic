@@ -682,6 +682,7 @@ impl State {
     /// Preserve real waits separately from the synthetic links of a zero predecessor.
     pub(crate) fn storable_windows(&self) -> molt_storage::AcceptedWindows {
         let mut windows = self.completed_windows();
+        self.parked.save(&mut windows);
         for (m, h) in &self.delivery.inbound {
             let Some(w) = windows.get_mut(m) else { continue };
             if self.delivery.landing.iter().flatten().any(|(from, _)| from == m) {
@@ -888,6 +889,7 @@ impl State {
     /// `member` delivered after this is the new device's and none before it
     /// was. The `Restored` block resets nothing.
     pub(crate) fn reset_after_rekey(&mut self, member: &str) {
+        self.delivery.marks_served.remove(member);
         self.apply_old_incarnation_hold(member);
         self.forget_incarnation(member, molt_core::RestoreProof::Merge);
     }
@@ -2006,7 +2008,11 @@ impl State {
     /// Take over the stored windows at open, and with them every debt they
     /// name; a window that names none, or belongs to no seat, is not asked
     /// about.
-    pub(crate) fn resume_windows(&mut self, windows: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow>) {
+    pub(crate) fn resume_windows(
+        &mut self,
+        mut windows: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow>,
+    ) {
+        self.parked.resume(&mut windows);
         // Replay can include the old device's last reaction before a re-key.
         self.reaction_seqs.retain(|_, marks| {
             marks.retain(|m, (local, _)| windows.get(m).map_or(true, |w| *local >= w.reaction_start));
@@ -2021,6 +2027,16 @@ impl State {
                 continue;
             }
             self.open_hold(&m, now);
+        }
+        // The log can already contain the target when the saved window
+        // predates the last drain. Replay through the normal authority checks.
+        let ready: Vec<_> = self
+            .parked
+            .targets_in_order()
+            .filter(|id| self.chat_pos.contains_key(id))
+            .collect();
+        for id in ready {
+            self.drain_chat_refs(id);
         }
     }
 

@@ -2793,11 +2793,11 @@ impl State {
             // a registered voice recomputes its anchor from the own record;
             // a parked voice re-serves the hash it ARRIVED with (D1)
             .map(|(id, p)| (*id, crate::State::decline_payload_hash(&p.payload)))
-            .chain(self.chain.pending_declines.iter().filter_map(|(id, parked)| {
+            .chain(self.chain.pending_declines.iter().flat_map(|(id, parked)| {
                 parked
                     .iter()
-                    .find(|d| d.member == me)
-                    .map(|d| (*id, d.hash.clone()))
+                    .filter(|d| d.member == me)
+                    .map(move |d| (*id, d.hash.clone()))
             }))
             .collect();
         declined.sort_unstable();
@@ -2886,12 +2886,17 @@ impl State {
             return false;
         }
         self.chain.tombstones_served.entry(peer.to_string()).or_default().extend(ids);
+        // A recent governance broadcast need not have contained our marks.
+        let mut marks = Vec::new();
+        self.serve_restored_marks(peer, &mut marks);
+        self.send_governance_events(marks);
         true
     }
 
     pub(crate) fn serve_open_governance(&mut self, peer: &str) {
         let mut events = self.open_governance_events();
         events.extend(self.branch_open_events());
+        self.serve_restored_marks(peer, &mut events);
         // Gap 26: a tombstone already re-served to `peer` stays out; one its
         // full withdraw park dropped is sent again after the peer's return
         let served = self.chain.tombstones_served.entry(peer.to_string()).or_default();
@@ -2904,6 +2909,10 @@ impl State {
             _ => None,
         });
         self.chain.governance_broadcast = Some((self.presence_now(), ids.collect()));
+        self.send_governance_events(events);
+    }
+
+    fn send_governance_events(&mut self, events: Vec<WorkspaceEvent>) {
         let me = self.member();
         self.drop_seam
             .governance_served

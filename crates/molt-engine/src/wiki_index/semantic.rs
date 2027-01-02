@@ -73,11 +73,11 @@ pub(crate) const MODELS: &[PinnedModel] = &[PinnedModel {
     config: r#"{"max_length": 8192, "normalize": true, "embedding_dtype": "float32"}"#,
 }];
 
-#[cfg(test)]
+#[cfg(any(test, feature = "wiki-test-model"))]
 static TEST_PINS: std::sync::Mutex<Vec<&'static PinnedModel>> = std::sync::Mutex::new(Vec::new());
 
 /// Admit a fixture model; exists only in this crate's unit-test build.
-#[cfg(test)]
+#[cfg(any(test, feature = "wiki-test-model"))]
 pub(crate) fn allow_for_test(pin: &'static PinnedModel) {
     if let Ok(mut pins) = TEST_PINS.lock() {
         if !pins.iter().any(|p| std::ptr::eq(*p, pin)) {
@@ -90,7 +90,7 @@ pub(crate) fn allow_for_test(pin: &'static PinnedModel) {
 pub(crate) fn pins() -> Vec<&'static PinnedModel> {
     #[allow(unused_mut)]
     let mut out: Vec<&'static PinnedModel> = MODELS.iter().collect();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "wiki-test-model"))]
     if let Ok(extra) = TEST_PINS.lock() {
         out.extend(extra.iter().copied());
     }
@@ -395,7 +395,7 @@ pub(crate) fn fuse(mode: Mode, lexical: &[String], semantic: &[SemHit]) -> Vec<F
 /// A tiny model written by code, invented words only: `glim` and `vosh`
 /// mean the same, `tarn` and `quell` are close, `brix` and `zond` stand
 /// alone.
-#[cfg(test)]
+#[cfg(any(test, feature = "wiki-test-model"))]
 pub(crate) mod fixture {
     use super::*;
 

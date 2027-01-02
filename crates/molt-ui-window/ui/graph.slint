@@ -101,6 +101,7 @@ export component GraphEdge {
 // The one card drag in flight (a pointer drags one card at a time); the
 // canvas draws its ghost above every card.
 export global GraphDrag {
+    in-out property <int> slot: -1;
     in-out property <bool> live: false;
     // the dragged card's key; cleared, it cancels the drag
     in-out property <string> key;
@@ -194,6 +195,7 @@ export component GraphCanvas inherits Rectangle {
 // its own TouchArea (a handle) keeps its presses. A context menu opens
 // from `right-pressed`: this area would starve a ContextMenuArea.
 export component DragCard inherits Rectangle {
+    in property <int> slot: -1;
     in property <string> key;
     in property <bool> drag-enabled: true;
     in property <color> ghost-color: Theme.accent;
@@ -228,6 +230,7 @@ export component DragCard inherits Rectangle {
             if (self.pressed && root.drag-enabled && !root.dragging && !root.drag-was && (Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6 || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6)) {
                 root.dragging = true;
                 root.drag-key = root.key;
+                GraphDrag.slot = root.slot;
                 GraphDrag.key = root.key;
             }
             // cancelled (Escape, or the card left the board)

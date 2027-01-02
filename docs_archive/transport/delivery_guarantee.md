@@ -1745,9 +1745,11 @@ mark, and an older one is dropped (`newer_stance`, `proposals.rs:1569`,
 called by the approval arm `net/ingest.rs:519` and `register_decline`
 `proposals.rs:1594`); arrival order does not decide.
 The mark also holds while the card is not known here (v0.2.3): a decline
-waits in the park and an approval in `early_approvals`, one stance per
-member and card, the newer replacing the older, and both move onto the
-card when it lands. Waiting approvals and declines share 64 card ids
+waits in the park and an approval in `early_approvals`. Each member can
+retain declines for up to four payload variants per card id. The latest
+decline for each payload survives arrival reordering and snapshot restore.
+Only matching declines and legacy id-only declines can affect the card
+when it lands. Waiting approvals and declines share 64 card ids
 per member and 1024 overall. At capacity a direct stance stays unacked
 unless later frames of that sender are held above the window. Then a
 retry can pass even without room, so the blocks that free space can land.
@@ -2624,8 +2626,9 @@ deduplicate it. See [the chat bus](../chat/chat_bus.md) for read order.
    The sealed restore can retry without a stored Welcome.
 2. A full log stops admission and ordinary drains. At a re-key the bounded
    hold of the old device drains into the writer before reset. That device
-   cannot resend later. A reference whose target is missing stays in
-   the memory-only park and loses its old delivery position on reset.
+   cannot resend later. A queued chat operation survives in the local
+   window without its old delivery position. The reset resolves legacy
+   toggles in queue order so a replay cannot toggle them twice.
 3. The local window keeps the highest outstanding held or listed position
    and bounded gap records. Reopen asks for a listing again. The original
    wait, an order release and failed attempts survive. An empty gap list
@@ -2643,8 +2646,12 @@ deduplicate it. See [the chat bus](../chat/chat_bus.md) for read order.
    60 seconds from local arrival, including time held behind a gap or
    the window cap. If the minute has passed when the frame is released,
    it is accepted on release. The local window saves the position,
-   predecessor and start time of a pending wait. A resend can refill
-   the park after eviction or a kill. Draining the target accepts and
+   predecessor and start time of a pending wait. It also saves the
+   bounded queue of operations in FIFO order across senders, even after
+   timeout. These records stay local and never enter an acknowledgement
+   sheet. Reopen drains operations whose targets already reached the log.
+   A resend can refill an evicted entry until acceptance.
+   Draining the target accepts and
    links the position immediately. The timeout does the same and leaves
    the operation parked. A decision line drains its references whether
    posted here or received from a peer. A first pending reference after

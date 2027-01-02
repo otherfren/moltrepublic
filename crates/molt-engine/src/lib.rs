@@ -86,6 +86,13 @@ mod wallet_scan;
 mod wallet_seat;
 mod wiki_export;
 mod wiki_index;
+
+/// Build the synthetic four-dimensional model used by the headless GUI tests.
+#[cfg(feature = "wiki-test-model")]
+#[doc(hidden)]
+pub fn write_wiki_test_model(dir: &std::path::Path) {
+    wiki_index::semantic::fixture::write(dir);
+}
 mod wiki_meaning;
 
 /// The wiki's body links — markdown destinations ending in `.md` plus the
@@ -273,6 +280,9 @@ pub(crate) fn try_send_internal(cmd_tx: &mpsc::Sender<Envelope>, cmd: Command) {
 /// MCP) is exactly how the two operators stay co-equal.
 #[derive(Clone)]
 pub struct WalletHandle {
+    /// FIFO admission through the actual enqueue, even if a bounded
+    /// channel permit wakes a sender on a different worker.
+    enqueue: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Who gives the commands; [`WalletHandle::for_caller`].
     caller: Caller,
     by: Option<Admission>,
@@ -401,10 +411,12 @@ impl WalletHandle {
 
     pub(crate) async fn send(&self, cmd: Command, beside: Option<consulate::files::Slot>) -> Result<Reply, MoltError> {
         let (reply, rx) = oneshot::channel();
+        let turn = self.enqueue.lock().await;
         self.cmd_tx
             .send(Envelope { cmd, reply, caller: self.caller, by: self.by.clone(), workspace: self.workspace.clone(), storage: None, beside })
             .await
             .map_err(|_| MoltError::Engine("engine stopped".into()))?;
+        drop(turn);
         rx.await
             .map_err(|_| MoltError::Engine("no reply from engine".into()))?
     }
@@ -1084,6 +1096,7 @@ fn spawn_actor(
     });
 
     WalletHandle {
+        enqueue: Default::default(),
         caller: Caller::Internal,
         by: None,
         workspace: None,
@@ -1249,6 +1262,8 @@ pub(crate) struct DeliveryState {
     /// authenticated wire delivery, persisted debounced + at close. Active-
     /// workspace scope — [`State::reset_workspace_state`] clears it.
     pub(crate) accepted: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow>,
+    /// Recovered peers served this seat's current task marks in this session.
+    pub(crate) marks_served: std::collections::HashSet<MemberId>,
     /// Whether [`DeliveryState::accepted`] changed since it was last persisted (the
     /// debounced save on the presence tick checks this).
     pub(crate) accepted_dirty: bool,
@@ -1657,7 +1672,7 @@ pub(crate) struct ChainProjection {
     /// A6: when each voter was last told its vote was dropped.
     pub(crate) refused_at: HashMap<MemberId, u64>,
     /// Declines waiting for their proposal (keyed by proposal id, one entry
-    /// per member): a decline travels on a different
+    /// per member and payload): a decline travels on a different
     /// sender's G7 chain than its proposal, and an own-log decline replays
     /// before a re-served foreign proposal returns — parked votes register
     /// the moment the proposal is known ([`State::register_decline`]).

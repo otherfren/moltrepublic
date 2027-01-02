@@ -41,15 +41,50 @@ thread_local! {
     static STATE: RefCell<BoardUi> = RefCell::new(BoardUi::default());
     /// The dry run a render asked for: gen, rev, package.
     static WANTED: RefCell<Option<(u64, u64, Value)>> = const { RefCell::new(None) };
-    /// The draft saver's queue: saves and drain markers, in order.
-    static SAVER: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Saver>>> = const { RefCell::new(None) };
+    static SAVER: RefCell<Option<Saver>> = const { RefCell::new(None) };
 }
 
-/// One entry of the saver's queue.
-enum Saver {
-    Save { draft: String, workspace: String },
-    /// Answered once every save before it is stored.
-    Drain(tokio::sync::oneshot::Sender<()>),
+#[derive(Clone)]
+struct Saver {
+    wallet: crate::node::Node,
+    rt: tokio::runtime::Handle,
+}
+
+impl Saver {
+    /// Enter the same FIFO as MCP before returning to the UI. The first
+    /// poll either enqueues the edit or reserves its place in Tokio's
+    /// FIFO admission lock. The runtime handles backpressure and the reply.
+    fn save(&self, workspace: String, draft: String) -> tokio::sync::oneshot::Receiver<()> {
+        use std::future::Future;
+        struct Initial;
+        impl std::task::Wake for Initial {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+        let wallet = self.wallet.at(&workspace);
+        let mut job = Box::pin(async move {
+            if let Err(e) = wallet
+                .execute(Command::BoardDraftSave { draft, workspace })
+                .await
+            {
+                tracing::warn!(board_draft = "unsaved", error = %e);
+            }
+        });
+        let (done, reply) = tokio::sync::oneshot::channel();
+        let wake = std::task::Waker::from(std::sync::Arc::new(Initial));
+        if job
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&wake))
+            .is_pending()
+        {
+            self.rt.spawn(async move {
+                job.await;
+                let _ = done.send(());
+            });
+        } else {
+            let _ = done.send(());
+        }
+        reply
+    }
 }
 
 /// Run `f` on the pane's state.
@@ -571,17 +606,13 @@ pub(crate) fn flush() -> Option<tokio::sync::oneshot::Receiver<()>> {
     if !flush_due() {
         return None;
     }
-    let save = with(|st| Saver::Save {
-        draft: workflow::stored(&st.workspace).unwrap_or_else(|| st.draft_json()),
-        workspace: st.workspace.clone(),
+    let (workspace, draft) = with(|st| {
+        (
+            st.workspace.clone(),
+            workflow::stored(&st.workspace).unwrap_or_else(|| st.draft_json()),
+        )
     });
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    SAVER.with_borrow(|s| {
-        let s = s.as_ref()?;
-        s.send(save).ok()?;
-        s.send(Saver::Drain(tx)).ok()
-    })?;
-    Some(rx)
+    SAVER.with_borrow(|s| Some(s.as_ref()?.save(workspace, draft)))
 }
 
 /// The engine's dry run of `payload`.
@@ -719,28 +750,15 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
         });
     });
     let cx = ctx.clone();
-    // ONE ordered path for every draft save, a switch's flush included:
-    // a save can never land after a newer one
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Saver>();
-    let wallet = cx.wallet.clone();
-    cx.rt.spawn(async move {
-        while let Some(job) = rx.recv().await {
-            match job {
-                Saver::Save { draft, workspace } => {
-                    if let Err(e) = wallet.at(&workspace).execute(Command::BoardDraftSave { draft, workspace }).await {
-                        tracing::warn!(board_draft = "unsaved", error = %e);
-                    }
-                }
-                Saver::Drain(done) => {
-                    let _ = done.send(());
-                }
-            }
-        }
-    });
-    SAVER.with_borrow_mut(|s| *s = Some(tx.clone()));
+    // Hand the edit to the actor before returning to the UI event loop.
+    let saver = Saver {
+        wallet: cx.wallet.clone(),
+        rt: cx.rt.clone(),
+    };
+    SAVER.with_borrow_mut(|s| *s = Some(saver.clone()));
     g.on_draft_save(move |draft| {
         let workspace = with(|st| st.workspace.clone());
-        let _ = tx.send(Saver::Save { draft: draft.to_string(), workspace });
+        drop(saver.save(workspace, draft.to_string()));
     });
     let cx = ctx.clone();
     g.on_draft_load(move || {

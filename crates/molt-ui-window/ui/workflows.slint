@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { BrainBlockView } from "surfaces.slint";
 import { Theme, HintTip, WikiBlock } from "theme.slint";
-import { Press, AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint, FixedWarning } from "components.slint";
+import { KeyFocus, Press, AppButton, AppField, AppDropdown, AppArea, AppCheck, ScrollHint, FixedWarning } from "components.slint";
 import { GraphEdge } from "graph.slint";
 
 export struct FlowRow {
@@ -819,6 +819,7 @@ component DependencyGroup inherits Rectangle {
 }
 
 component TagEditor inherits VerticalLayout {
+    callback focused(length, length);
     in property <[string]> names;
     property <[string]> matches;
     spacing: 6px;
@@ -832,6 +833,7 @@ component TagEditor inherits VerticalLayout {
     if Flow.editing: HorizontalLayout {
         spacing: 6px;
         field := AppField {
+            focused(y, h) => { root.focused(y, h); }
             text <=> root.entry;
             accessible-role: text-input; accessible-label: Flow.de ? "Tag hinzufügen" : "Add tag";
             horizontal-stretch: 1;
@@ -886,6 +888,10 @@ component LinkedText inherits Flickable {
 
 component Inspector inherits Rectangle {
     in-out property <bool> wide;
+    function reveal(y: length, h: length) {
+        area.viewport-y = KeyFocus.reveal(area.viewport-y, area.absolute-position.y,
+            area.height, area.viewport-height, y, h);
+    }
     property <bool> task-edit: Flow.editing && Flow.selected != "start" && Flow.selected != "end";
     property <int> pulse: Flow.flash;
     changed pulse => {
@@ -925,7 +931,7 @@ component Inspector inherits Rectangle {
                         text: f.label; font-weight: 600; color: parent.missing ? Theme.bad : Theme.dim;
                     }
                     if f.kind == "schedule": ScheduleCard { field: f; }
-                    if f.kind == "tags": TagEditor { names: f.options; }
+                    if f.kind == "tags": TagEditor { names: f.options; focused(y, h) => { root.reveal(y, h); } }
                     if f.kind == "dependencies": DependencyGroup { field: f; }
                     if f.kind == "marks": MarkGroup { field: f; }
                     if f.kind == "human": AppCheck {
@@ -953,6 +959,7 @@ component Inspector inherits Rectangle {
                         }
                     }
                     if f.kind == "markdown" && f.active: AppArea {
+                        focused(y, h) => { root.reveal(y, h); }
                         accessible-role: text-input;
                         accessible-label: f.label;
                         draft: Flow.selected + "/" + f.key;
@@ -967,6 +974,7 @@ component Inspector inherits Rectangle {
                         edited => { Flow.edit(f.key, self.text); }
                     }
                     if f.kind == "input": field := AppField {
+                        focused(y, h) => { root.reveal(y, h); }
                         accessible-role: text-input;
                         accessible-label: f.label;
                         invalid: parent.missing;
@@ -1014,36 +1022,49 @@ component HumanBadge inherits Rectangle {
 }
 
 component Diagram inherits Flickable {
+    // Keep the full canvas and its scroll range. Only materialize the
+    // expensive controls close to the visible area, plus one card of slack.
+    property <float> unit: Theme.ui-scale;
+    property <float> left: -(root.viewport-x + frame.x) / (1px * unit) - 200;
+    property <float> top: -(root.viewport-y + frame.y) / (1px * unit) - 120;
+    property <float> right: left + root.width / (1px * unit) + 400;
+    property <float> bottom: top + root.height / (1px * unit) + 240;
     viewport-width: max(self.width, (Flow.canvas-w + 32) * 1px * Theme.ui-scale);
     viewport-height: max(self.height, (Flow.canvas-h + 32) * 1px * Theme.ui-scale);
     frame := Rectangle {
         width: Flow.canvas-w * 1px * Theme.ui-scale; height: Flow.canvas-h * 1px * Theme.ui-scale;
         x: (root.viewport-width - self.width)/2; y: 16px;
-        for e in Flow.lines: GraphEdge {
-            x0: e.sx * 1px * Theme.ui-scale; y0: e.sy * 1px * Theme.ui-scale;
-            x1: e.tx * 1px * Theme.ui-scale; y1: e.ty * 1px * Theme.ui-scale;
-            exit-y: e.exit-y * 1px * Theme.ui-scale;
-            channel-x: e.channel-x * 1px * Theme.ui-scale;
-            mid-y: e.mid-y * 1px * Theme.ui-scale; ink: Theme.faint;
+        for e in Flow.lines: Rectangle {
+            if e.sy <= root.bottom && e.ty >= root.top
+                && min(e.sx, e.tx, e.channel-x) <= root.right && max(e.sx, e.tx, e.channel-x) >= root.left: GraphEdge {
+                x0: e.sx * 1px * Theme.ui-scale; y0: e.sy * 1px * Theme.ui-scale;
+                x1: e.tx * 1px * Theme.ui-scale; y1: e.ty * 1px * Theme.ui-scale;
+                exit-y: e.exit-y * 1px * Theme.ui-scale;
+                channel-x: e.channel-x * 1px * Theme.ui-scale;
+                mid-y: e.mid-y * 1px * Theme.ui-scale; ink: Theme.faint;
+            }
         }
         for n in Flow.nodes: Rectangle {
-            property <bool> endpoint: n.key == "start" || n.key == "end";
-            property <bool> picked: n.key == Flow.selected;
-            x: n.left * 1px * Theme.ui-scale; y: n.top * 1px * Theme.ui-scale;
-            width: 184px * Theme.ui-scale; height: n.card-h * 1px * Theme.ui-scale;
-            border-radius: self.endpoint ? self.height/2 : Theme.radius;
-            border-width: self.picked ? 2px : 1px;
-            border-color: self.picked || tap.has-hover ? Theme.accent : Theme.line;
-            background: Flow.task-background(n, self.picked, tap.has-hover);
-            VerticalLayout {
-                padding-left: 14px * Theme.ui-scale; padding-right: 14px * Theme.ui-scale; spacing: 3px; alignment: center;
-                Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.fs-body; }
-                if n.human: HumanBadge { }
-                if n.meta != "": Caption { text: n.meta; color: Flow.ink(n.tone); horizontal-alignment: center; }
-                if n.working + n.help + n.problem > 0: TaskMarks { node: n; }
-            }
-            tap := TouchArea {
-                mouse-cursor: pointer; clicked => { Flow.act("node:" + n.key); }
+            if n.left <= root.right && n.left + 184 >= root.left
+                && n.top <= root.bottom && n.top + n.card-h >= root.top: Rectangle {
+                property <bool> endpoint: n.key == "start" || n.key == "end";
+                property <bool> picked: n.key == Flow.selected;
+                x: n.left * 1px * Theme.ui-scale; y: n.top * 1px * Theme.ui-scale;
+                width: 184px * Theme.ui-scale; height: n.card-h * 1px * Theme.ui-scale;
+                border-radius: self.endpoint ? self.height/2 : Theme.radius;
+                border-width: self.picked ? 2px : 1px;
+                border-color: self.picked || tap.has-hover ? Theme.accent : Theme.line;
+                background: Flow.task-background(n, self.picked, tap.has-hover);
+                VerticalLayout {
+                    padding-left: 14px * Theme.ui-scale; padding-right: 14px * Theme.ui-scale; spacing: 3px; alignment: center;
+                    Text { text: n.title; color: Theme.text; font-weight: 650; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.fs-body; }
+                    if n.human: HumanBadge { }
+                    if n.meta != "": Caption { text: n.meta; color: Flow.ink(n.tone); horizontal-alignment: center; }
+                    if n.working + n.help + n.problem > 0: TaskMarks { node: n; }
+                }
+                tap := TouchArea {
+                    mouse-cursor: pointer; clicked => { Flow.act("node:" + n.key); }
+                }
             }
         }
     }

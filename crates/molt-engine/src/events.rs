@@ -1163,6 +1163,7 @@ impl State {
         // the accept windows belong to the OLD workspace's senders — leaking
         // them would dedup-drop the NEXT workspace's fresh envelopes
         self.delivery.accepted.clear();
+        self.delivery.marks_served.clear();
         self.delivery.accepted_dirty = false;
         self.delivery.reset_unsaved = false;
         self.delivery.accepted_saved_at = 0;

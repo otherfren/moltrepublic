@@ -139,6 +139,39 @@ fn reopen(s: crate::State, dir: &std::path::Path, b: &Builder, member: &str, sna
 }
 
 #[test]
+fn rejoining_seat_gets_only_the_senders_open_marks_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![board(), task(2), task(3)]));
+    let (mut s, _tmp, _dir) = stored_at(&b, "a");
+    all_capable(&mut s, &["b", "c"]);
+    mark(&mut s, &id(2), Mark::Working).expect("working");
+    wire(&mut s, "c", 1, 0, tm(&id(3), Mark::Working, NOW));
+    let n = s.board_marks[&id(2)]["a"].n;
+    let before = own_marks_sent(&s).len();
+    s.reset_after_rekey("b");
+    s.chain.heard_since.insert("b".into(), 98);
+    s.chain.governance_broadcast = Some((99, Default::default()));
+    assert!(s.governance_reached("b", 100));
+    s.serve_open_governance("b");
+    s.serve_open_governance("b");
+    assert_eq!(&own_marks_sent(&s)[before..], &[n]);
+    let mut back = seat_at("b", &b);
+    let frame = s
+        .chain
+        .lock
+        .outbox
+        .iter()
+        .rev()
+        .find(|e| matches!(e.body, WorkspaceEvent::TaskMarked { .. }))
+        .expect("mark");
+    wire(&mut back, "a", 1, 0, frame.body.clone());
+    assert_eq!(mark_of(&back, &id(2), "a"), Some(Mark::Working));
+    assert_eq!(mark_of(&back, &id(3), "c"), None);
+}
+
+#[test]
 fn the_higher_n_wins_through_the_in_order_hold() {
     let mut b = republic();
     commit(&mut b, 1, pkg(vec![board(), task(2)]));

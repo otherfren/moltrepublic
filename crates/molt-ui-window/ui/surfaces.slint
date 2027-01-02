@@ -24,7 +24,7 @@
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import { EmojiIcon } from "icons.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning, KeyFocus, KeyScope, Press, GripKeys, KeyInput, Sight } from "components.slint";
-import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
+import { GraphCanvas, DragCard, GraphEdge, GraphDrag } from "graph.slint";
 
 // ---------------------------------------------------------------------------
 // shared chrome
@@ -3728,6 +3728,10 @@ export component BoardPane inherits VerticalLayout {
             height: parent.height;
         }
         canvas := GraphCanvas {
+            pure function near(x: length, y: length, w: length, h: length) -> bool {
+                return x + self.scroll-x < self.width + 200px && x + w + self.scroll-x > -200px
+                    && y + self.scroll-y < self.height + 120px && y + h + self.scroll-y > -120px;
+            }
             visible: !parent.list-mode;
             width: 100%;
             height: 100%;
@@ -3738,45 +3742,54 @@ export component BoardPane inherits VerticalLayout {
                     Board.connect-end();
                 }
             }
-            for e in Board.edges: GraphEdge {
-                x0: e.x0;
-                y0: e.y0;
-                exit-y: e.exit-y;
-                channel-x: e.channel-x;
-                mid-y: e.mid-y;
-                x1: e.x1;
-                y1: e.y1;
-                property <bool> hot: (e.join >= 0 && e.join == Board.hot-join)
-                    || (e.to != "" && e.to == Board.hot-card)
-                    || (e.to == "" && e.join >= 0 && e.join == Board.hot-via);
-                thickness: self.hot ? 3px : 1.5px;
-                head-size: 9px * Theme.ui-scale;
-                ink: e.ink < 0 ? (self.hot ? Theme.accent : Theme.faint)
-                    : (self.hot ? Board.join-ink(e.ink) : Board.join-ink(e.ink).with-alpha(0.5));
+            for e in Board.edges: Rectangle {
+                if canvas.near(min(e.x0, e.x1, e.channel-x), e.y0,
+                    max(e.x0, e.x1, e.channel-x) - min(e.x0, e.x1, e.channel-x), e.y1 - e.y0): GraphEdge {
+                    x0: e.x0;
+                    y0: e.y0;
+                    exit-y: e.exit-y;
+                    channel-x: e.channel-x;
+                    mid-y: e.mid-y;
+                    x1: e.x1;
+                    y1: e.y1;
+                    property <bool> hot: (e.join >= 0 && e.join == Board.hot-join)
+                        || (e.to != "" && e.to == Board.hot-card)
+                        || (e.to == "" && e.join >= 0 && e.join == Board.hot-via);
+                    thickness: self.hot ? 3px : 1.5px;
+                    head-size: 9px * Theme.ui-scale;
+                    ink: e.ink < 0 ? (self.hot ? Theme.accent : Theme.faint)
+                        : (self.hot ? Board.join-ink(e.ink) : Board.join-ink(e.ink).with-alpha(0.5));
+                }
             }
-            for j in Board.joins: JoinNode {
-                j: j;
+            for j in Board.joins: Rectangle {
+                if canvas.near(j.x, j.y, j.w, j.h): JoinNode {
+                    j: j;
+                }
             }
-            for c in Board.cards: TaskCard {
-                c: c;
-                clicked(k) => {
-                    if (Board.connecting) {
-                        Board.card-clicked(k);
-                    } else {
-                        Board.guard-on = true;
-                        Board.card-opened(k);
+            for c[i] in Board.cards: Rectangle {
+                // A reordered model can give the pressed slot a different card.
+                if (GraphDrag.key != "" && GraphDrag.slot == i) || canvas.near(c.x, c.y, c.w, c.h): TaskCard {
+                    slot: i;
+                    c: c;
+                    clicked(k) => {
+                        if (Board.connecting) {
+                            Board.card-clicked(k);
+                        } else {
+                            Board.guard-on = true;
+                            Board.card-opened(k);
+                        }
                     }
-                }
-                menu(k) => {
-                    root.show-menu(k, c.x + 12px, c.y + c.h);
-                }
-                right-pressed(k, px, py) => {
-                    if (!Board.connecting) {
-                        root.show-menu(k, px, py);
+                    menu(k) => {
+                        root.show-menu(k, c.x + 12px, c.y + c.h);
                     }
-                }
-                dropped(k, px, py) => {
-                    Board.dropped(k, px, py);
+                    right-pressed(k, px, py) => {
+                        if (!Board.connecting) {
+                            root.show-menu(k, px, py);
+                        }
+                    }
+                    dropped(k, px, py) => {
+                        Board.dropped(k, px, py);
+                    }
                 }
             }
             for h in Board.halos: JoinHalo {

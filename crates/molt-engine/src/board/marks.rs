@@ -88,6 +88,49 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    pub(crate) fn marks_due_after_restore(&self, peer: &str) -> bool {
+        !self.board_marks.is_empty()
+            && !self.delivery.marks_served.contains(peer)
+            && self
+                .delivery
+                .accepted
+                .get(peer)
+                .is_some_and(|w| w.proof == molt_core::RestoreProof::Merge)
+    }
+
+    /// Re-send only this seat's active marks on catch-up. Preserve the
+    /// original stamp so other peers discard the repeat without a wake.
+    pub(crate) fn serve_restored_marks(&mut self, peer: &str, events: &mut Vec<WorkspaceEvent>) {
+        if !self.marks_due_after_restore(peer) {
+            return;
+        }
+        self.delivery.marks_served.insert(peer.to_owned());
+        self.refresh_board_fold();
+        let me = self.member();
+        let now = self.presence_now();
+        let Some(cache) = &self.board_cache else {
+            return;
+        };
+        for (task, seats) in &self.board_marks {
+            let Some(entry) = seats.get(&me).filter(|e| e.mark != Mark::None) else {
+                continue;
+            };
+            let open = match &cache.workflows {
+                Some(pool) => pool
+                    .task(task, now, 0)
+                    .is_some_and(|(_, live, state)| live && state != "done"),
+                None => task_open(&cache.boards, task) == Some(true),
+            };
+            if open {
+                events.push(WorkspaceEvent::TaskMarked {
+                    task: task.clone(),
+                    mark: entry.mark,
+                    n: entry.n,
+                });
+            }
+        }
+    }
+
     /// A peer's mark: `from` is the authenticated sender, the only seat
     /// whose mark it can set. No fold is read here.
     pub(crate) fn wire_task_marked(&mut self, from: MemberId, task: String, mark: Mark, n: u64) {

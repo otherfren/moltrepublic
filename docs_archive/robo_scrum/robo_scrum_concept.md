@@ -116,9 +116,10 @@ for all combinations of workflow flags.
 A mark lives until its task is closed or removed, not by the chat
 retention clock: the marks of a closed task go once the closing block is
 final, a mark on a task the board does not hold goes 14 days after it
-arrived. It is never a chain block: it travels and is stored like chat,
-so a seat that recovers after a total loss starts without the others'
-marks.
+arrived. Marks travel and are stored like chat. During catch-up with a
+recovered seat, each peer re-announces its own active marks on open
+tasks once per session, preserving the original stamps. Peers that
+already know them ignore the repeats without waking the seat.
 
 Marks make the state of work visible. They gate nothing: a task's
 state and its review follow from votes and dependencies only.

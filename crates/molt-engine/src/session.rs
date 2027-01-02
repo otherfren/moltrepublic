@@ -1637,11 +1637,11 @@ impl State {
         // (open_stored_workspace already reset the workspace-scoped state, so
         // this load survives). An old transport.state reads as empty — every
         // arriving envelope is fresh, exactly the pre-guarantee behavior.
-        self.resume_windows(transport_state.accepted.clone());
         self.delivery.own_marks = transport_state.own_marks.clone();
         self.delivery.accepted_dirty = false;
         self.delivery.reset_unsaved = false;
         self.delivery.accepted_saved_at = 0;
+        self.resume_windows(transport_state.accepted.clone());
         // the transport context changes with the workspace: tear the old mesh
         // down and abandon any still-running founder bootstrap for the workspace
         // we are leaving (its ready would be ws-id-rejected anyway; this reaps

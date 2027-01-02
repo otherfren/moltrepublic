@@ -35,6 +35,16 @@ export component HoverTip inherits Rectangle {
 // goes on claiming it. So the window pings; only the owner answers, and
 // where nobody does the window takes the focus back.
 export global KeyFocus {
+    // A click must leave the field under the pointer. Keep a little of
+    // the next field visible so the focus walk can reach it in either direction.
+    in-out property <bool> tabbing;
+    public pure function reveal(offset: length, top: length, height: length, content: length, y: length, h: length) -> length {
+        let margin = min(90px, max(0px, (height - h) / 2));
+        let start = y - top - margin;
+        let end = start + min(h + 2 * margin, height);
+        let delta = start < 0px ? -start : min(0px, height - end);
+        return min(0px, max(height - content, offset + delta));
+    }
     // the owner, 0 = the window itself
     out property <int> owner;
     property <int> last;
@@ -694,6 +704,11 @@ export component AppButton inherits Rectangle {
 
 // Single-line text field (raw TextInput in a themed surface).
 export component AppField inherits Rectangle {
+    callback focused(length, length);
+    property <bool> input-focus: input.has-focus;
+    changed input-focus => {
+        if self.input-focus && KeyFocus.tabbing { self.focused(self.absolute-position.y, self.height); }
+    }
     in property <string> placeholder;
     in-out property <string> text;
     // When true the field is outlined in the "bad" colour (failed validation).
@@ -1463,6 +1478,10 @@ component WidthGrip inherits Rectangle {
 // dismisses), a centred dialog with title + body, an optional extra-content
 // slot (`@children`) and the Cancel/Confirm row.
 export component ConfirmModal inherits Rectangle {
+    public function reveal(y: length, h: length) {
+        cm-body.viewport-y = KeyFocus.reveal(cm-body.viewport-y, cm-body.absolute-position.y,
+            cm-body.height, cm-body.viewport-height, y, h);
+    }
     in property <string> fixed-warning;
     in property <string> title;
     in property <string> body;
@@ -1735,6 +1754,11 @@ export component SkillModal inherits ConfirmModal {
 // a wrapping TextInput inside a scrollable viewport, so a long text stays
 // fully readable and editable.
 export component AppArea inherits Rectangle {
+    callback focused(length, length);
+    property <bool> input-focus: input.has-focus;
+    changed input-focus => {
+        if self.input-focus && KeyFocus.tabbing { self.focused(self.absolute-position.y, self.height); }
+    }
     // Only user edits, never rebinding the field to a different document.
     callback edited();
     in-out property <string> text;

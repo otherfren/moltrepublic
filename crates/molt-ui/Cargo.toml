@@ -49,6 +49,7 @@ qrcode.workspace = true
 slint-interpreter = { workspace = true, optional = true }
 
 [dev-dependencies]
+molt-engine = { workspace = true, features = ["wiki-test-model"] }
 tempfile.workspace = true
 # The HEADLESS Slint backend. The GUI's own logic - the live-mirror pushes
 # and what they put into the window's models - was untestable without a

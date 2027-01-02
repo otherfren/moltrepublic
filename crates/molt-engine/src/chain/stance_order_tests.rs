@@ -594,6 +594,86 @@ fn waiting_approval_over_the_bound_does_not_count_without_a_mark() {
 }
 
 #[test]
+fn waiting_declines_bound_variants_before_acceptance_and_on_restore() {
+    let mut st = early();
+    let mut marks = Vec::new();
+    for seq in 1..=5 {
+        let hash = crate::State::decline_payload_hash(&json!(seq));
+        marks.push(molt_core::ParkedStance {
+            id: 7,
+            member: "dora".into(),
+            ts: T + seq,
+            seq,
+            since: T,
+            declined: Some(hash.clone()),
+        });
+        from(
+            &mut st,
+            "dora",
+            seq,
+            T + seq,
+            WorkspaceEvent::Declined {
+                id: ProposalId(7),
+                by: "dora".into(),
+                hash,
+            },
+        );
+    }
+    assert_eq!(st.chain.pending_declines[&7].len(), 4);
+    assert!(!st.delivery.accepted["dora"].is_accepted(5));
+    let mut back = early();
+    back.restore_parked_stances(marks);
+    assert_eq!(back.chain.pending_declines[&7].len(), 4);
+    st.retired.insert(7);
+    from(
+        &mut st,
+        "dora",
+        5,
+        T + 5,
+        WorkspaceEvent::Declined {
+            id: ProposalId(7),
+            by: "dora".into(),
+            hash: crate::State::decline_payload_hash(&json!(5)),
+        },
+    );
+    assert!(st.delivery.accepted["dora"].is_accepted(5));
+}
+
+#[test]
+fn waiting_declines_do_not_replace_another_payload() {
+    for reverse in [false, true] {
+        let act = |st: &mut crate::State| {
+            from(st, "dora", 10, T + 10, signed(1));
+            let mut votes = [(11, json!({"op":"add_note","id":7})), (12, json!("other"))];
+            if reverse {
+                votes.reverse();
+            }
+            for (seq, payload) in votes {
+                from(
+                    st,
+                    "dora",
+                    seq,
+                    T + seq,
+                    WorkspaceEvent::Declined {
+                        id: ProposalId(7),
+                        by: "dora".into(),
+                        hash: crate::State::decline_payload_hash(&payload),
+                    },
+                );
+            }
+        };
+        let mut live = early();
+        act(&mut live);
+        for mut st in [reopened(&live), live, killed_after(act)] {
+            the_card_lands(&mut st);
+            assert_eq!(card(&st).stances.get("dora"), Some(&(T + 11, 11)));
+            assert_eq!(card(&st).decliners, ["dora"]);
+            assert_eq!(st.chain_approval_count(7), 0);
+        }
+    }
+}
+
+#[test]
 fn waiting_approval_survives_a_decline_of_another_payload_in_either_order() {
     let wrong = WorkspaceEvent::Declined {
         id: ProposalId(7), by: "dora".into(), hash: crate::State::decline_payload_hash(&json!("other")),

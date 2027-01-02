@@ -1645,7 +1645,74 @@ async fn loss_ref_mixed_receipts_are_accepted_before_a_kill() {
     assert_eq!(window(&back).frontier, 42);
 }
 
+#[test]
+fn a_rekeyed_legacy_reaction_survives_replaying_the_same_saved_park() {
+    let (mut st, _) = bystander();
+    dora_after(&mut st, 40, 41, reaction(TARGET, "👍", None));
+    st.reset_after_rekey("dora");
+    let windows = st.storable_windows();
+    st.post_chat_message(
+        "dora".into(),
+        molt_core::ChatMessage::text(TARGET, "dora", "target", T),
+    );
+    st.drain_chat_refs(TARGET);
+    assert!(st.chat[st.chat_pos[&TARGET]].reactions.contains_key("👍"));
+    st.delivery = Default::default();
+    st.resume_windows(windows);
+    assert!(st.chat[st.chat_pos[&TARGET]].reactions.contains_key("👍"));
+}
+
+#[test]
+fn parked_operations_finish_if_target_already_landed_in_log() {
+    let (mut st, _) = bystander();
+    dora_after(
+        &mut st,
+        40,
+        41,
+        WorkspaceEvent::ChatDeleted {
+            index: 0,
+            id: Some(TARGET),
+            by: "dora".into(),
+        },
+    );
+    let windows = st.storable_windows();
+    assert!(windows["dora"].for_sheet().parked_chat.is_empty());
+    st.parked.clear();
+    let msg = molt_core::ChatMessage::text(TARGET, "dora", "target", T);
+    st.post_chat_message("dora".into(), msg);
+    st.delivery = Default::default();
+    st.resume_windows(windows);
+    assert_eq!(
+        st.chat[st.chat_pos[&TARGET]].deleted_by.as_deref(),
+        Some("dora")
+    );
+    assert!(!st.parked.holds(&TARGET));
+}
+
+#[tokio::test]
+async fn parked_operations_survive_without_a_resend() {
+    for body in [
+        reaction(TARGET, "👍", Some(molt_core::ReactOp::Add)),
+        WorkspaceEvent::ChatDeleted {
+            index: 0,
+            id: Some(TARGET),
+            by: "dora".into(),
+        },
+        WorkspaceEvent::FileRemoved {
+            index: 0,
+            id: Some(TARGET),
+            by: "dora".into(),
+        },
+    ] {
+        parked_restart(body, false);
+    }
+}
+
 fn parked_resend(body: WorkspaceEvent) {
+    parked_restart(body, true);
+}
+
+fn parked_restart(body: WorkspaceEvent, resend: bool) {
     use WorkspaceEvent::*;
     let target = TARGET;
     let (mut st, _tmp, dir) = stored_bystander("walter");
@@ -1669,7 +1736,9 @@ fn parked_resend(body: WorkspaceEvent) {
         msg.file = Some(test_share());
     }
     dora_after(&mut back, 40, 41, Chat(msg));
-    dora_after(&mut back, 41, 42, body.clone());
+    if resend {
+        dora_after(&mut back, 41, 42, body.clone());
+    }
     assert!(window(&back).is_accepted(42));
     let m = &back.chat[back.chat_pos[&target]];
     match body {

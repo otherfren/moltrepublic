@@ -3680,7 +3680,12 @@ export component AppWindow inherits Window {
             }
         }
         // One press, one action: a held Enter or Space goes on only as text.
+        capture-key-released(event) => {
+            KeyFocus.tabbing = false;
+            reject
+        }
         capture-key-pressed(event) => {
+            KeyFocus.tabbing = event.text == Key.Tab || event.text == Key.Backtab;
             if ((event.text == Key.Return || event.text == " ")
                 && KeyFocus.spent(event.text == Key.Return, event.modifiers.control, event.repeat)) {
                 return accept;
@@ -11600,6 +11605,7 @@ export component AppWindow inherits Window {
             label: Strings.bd-f-title;
             missing: Board.ed-title-missing;
             AppField {
+                focused(y, h) => { bd-ed.reveal(y, h); }
                 text <=> Board.ed-title;
                 read-only: Board.ed-readonly;
                 init => {
@@ -11621,6 +11627,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 AppField {
+                    focused(y, h) => { bd-ed.reveal(y, h); }
                     horizontal-stretch: 1;
                     text <=> Board.ed-a;
                     read-only: Board.ed-readonly;
@@ -11643,6 +11650,7 @@ export component AppWindow inherits Window {
         if Board.ed-kind != "time": FieldLabel {
             label: Strings.bd-f-details;
             AppArea {
+                focused(y, h) => { bd-ed.reveal(y, h); }
                 resizable: true;
                 read-only: Board.ed-readonly;
                 base-height: 5 * 1.2 * Theme.fs-body + 16px;
@@ -11673,6 +11681,7 @@ export component AppWindow inherits Window {
         if Board.ed-kind == "task" && Board.ed-more: FieldLabel {
             label: Strings.bd-f-acceptance;
             AppArea {
+                focused(y, h) => { bd-ed.reveal(y, h); }
                 resizable: true;
                 read-only: Board.ed-readonly;
                 base-height: 3 * 1.2 * Theme.fs-body + 16px;
@@ -11686,6 +11695,7 @@ export component AppWindow inherits Window {
         if Board.ed-kind == "task" && Board.ed-more: FieldLabel {
             label: Strings.bd-f-out-of-scope;
             AppArea {
+                focused(y, h) => { bd-ed.reveal(y, h); }
                 resizable: true;
                 read-only: Board.ed-readonly;
                 base-height: 2 * 1.2 * Theme.fs-body + 16px;
@@ -11699,6 +11709,7 @@ export component AppWindow inherits Window {
         if Board.ed-kind == "task" && Board.ed-more: FieldLabel {
             label: Strings.bd-f-preconditions;
             AppArea {
+                focused(y, h) => { bd-ed.reveal(y, h); }
                 resizable: true;
                 read-only: Board.ed-readonly;
                 base-height: 2 * 1.2 * Theme.fs-body + 16px;

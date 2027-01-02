@@ -1277,7 +1277,7 @@ pub(crate) enum PendingRef {
 /// reaction/delete/file-removal can arrive BEFORE the message it targets.
 /// Such refs are parked here, keyed by the unknown target id, and drained
 /// when the `Chat` lands. Bounded (FIFO eviction of the oldest target) and
-/// runtime-only. A delivery timeout leaves the parked operation here.
+/// stored with local delivery windows except for disposable read receipts.
 pub(crate) struct ParkedRefs {
     /// Parked refs per unknown target id, in arrival order.
     refs: BTreeMap<MessageId, Vec<PendingRef>>,
@@ -1299,7 +1299,9 @@ impl ParkedRefs {
     /// oldest ref is shed once the per-target cap is hit.
     pub(crate) fn park(&mut self, target: MessageId, r: PendingRef) {
         if let Some(list) = self.refs.get_mut(&target) {
-            if list.contains(&r) {
+            // After a re-key distinct choices lose their sequence numbers.
+            // In Add, Remove, Add the last Add is no longer a duplicate.
+            if !matches!(r, PendingRef::React { seq: 0, .. }) && list.contains(&r) {
                 return;
             }
             if list.len() >= PARKED_REFS_PER_TARGET {
@@ -1318,6 +1320,27 @@ impl ParkedRefs {
         self.order.push_back(target);
     }
 
+    /// A snapshot while one operation is being recorded must still
+    /// contain every later operation on the same target.
+    pub(crate) fn next(&self, id: &MessageId) -> Option<PendingRef> {
+        self.refs.get(id)?.first().cloned()
+    }
+
+    pub(crate) fn finish(&mut self, id: &MessageId) {
+        if let Some(list) = self.refs.get_mut(id) {
+            list.remove(0);
+            if list.is_empty() {
+                self.refs.remove(id);
+                self.order.retain(|t| t != id);
+            }
+        }
+    }
+
+    pub(crate) fn targets_in_order(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.order.iter().copied()
+    }
+
+    #[cfg(test)]
     /// Remove and return everything parked for `target` (its message just
     /// arrived), freeing the target's slot in the eviction ledger.
     pub(crate) fn drain(&mut self, target: &MessageId) -> Vec<PendingRef> {
@@ -1328,16 +1351,74 @@ impl ParkedRefs {
         parked
     }
 
+    /// Keep target and operation order across senders without persisting
+    /// receipt traffic. Store the operation even after the delivery timeout.
+    pub(crate) fn save(&self, windows: &mut molt_storage::AcceptedWindows) {
+        use molt_core::ParkedChatOp as Op;
+        let mut order = 0;
+        for id in &self.order {
+            for r in self.refs.get(id).into_iter().flatten() {
+                let (by, seq, op) = match r {
+                    PendingRef::React { by, seq, emoji, op } => {
+                        (by, *seq, Op::React(emoji.clone(), *op))
+                    }
+                    PendingRef::Delete { by, seq } => (by, *seq, Op::Delete),
+                    PendingRef::FileRemove { by, seq } => (by, *seq, Op::FileRemove),
+                    PendingRef::Read { .. } => continue,
+                };
+                if let Some(window) = windows.get_mut(by) {
+                    window.parked_chat.push((order, *id, seq, op));
+                    order += 1;
+                }
+            }
+        }
+    }
+
+    /// Take the local-only records out of the hot windows. Reuse normal
+    /// admission so even oversized saved input respects both FIFO bounds.
+    pub(crate) fn resume(&mut self, windows: &mut molt_storage::AcceptedWindows) {
+        use molt_core::ParkedChatOp as Op;
+        let mut all = Vec::new();
+        for (sender, window) in windows {
+            for (order, id, seq, op) in std::mem::take(&mut window.parked_chat) {
+                let by = sender.clone();
+                let r = match op {
+                    Op::React(emoji, op) => PendingRef::React { by, seq, emoji, op },
+                    Op::Delete => PendingRef::Delete { by, seq },
+                    Op::FileRemove => PendingRef::FileRemove { by, seq },
+                };
+                all.push((order, id, r));
+            }
+        }
+        all.sort_by_key(|r| r.0);
+        for (_, id, r) in all {
+            self.park(id, r);
+        }
+    }
+
     /// Old operations can still apply but cannot complete a new device's frame.
     pub(crate) fn reset_ref_sequences(&mut self, member: &str) {
-        for r in self.refs.values_mut().flatten() {
-            let (by, seq) = match r {
-                PendingRef::React { by, seq, .. } | PendingRef::Delete { by, seq }
-                | PendingRef::FileRemove { by, seq } => (by, seq),
-                PendingRef::Read { .. } => continue,
-            };
-            if by == member {
-                *seq = 0;
+        use molt_core::ReactOp;
+        for refs in self.refs.values_mut() {
+            // A missing target starts with no reactions. Resolve legacy
+            // toggles in FIFO order before discarding their replay guard.
+            let mut active = None;
+            for r in refs {
+                match r {
+                    PendingRef::React { by, seq, emoji, op } if by == member => {
+                        let same = active.as_ref() == Some(&*emoji);
+                        let action =
+                            *op.get_or_insert(if same { ReactOp::Remove } else { ReactOp::Add });
+                        active = (action == ReactOp::Add).then(|| emoji.clone());
+                        *seq = 0;
+                    }
+                    PendingRef::Delete { by, seq } | PendingRef::FileRemove { by, seq }
+                        if by == member =>
+                    {
+                        *seq = 0;
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -1362,6 +1443,37 @@ impl ParkedRefs {
     }
 }
 
+#[test]
+fn restored_reactions_keep_repeated_choices_after_device_reset() {
+    let target = MessageId([42; 16]);
+    let mut park = ParkedRefs::new();
+    for seq in 1..=3 {
+        park.park(
+            target,
+            PendingRef::React {
+                by: "a".into(),
+                seq,
+                emoji: "👍".into(),
+                op: None,
+            },
+        );
+    }
+    park.reset_ref_sequences("a");
+    let mut windows = molt_storage::AcceptedWindows::default();
+    windows.insert("a".into(), Default::default());
+    park.save(&mut windows);
+    park.clear();
+    park.resume(&mut windows);
+    let restored = park.drain(&target);
+    assert_eq!(restored.len(), 3);
+    assert!(matches!(
+        restored[2],
+        PendingRef::React {
+            op: Some(molt_core::ReactOp::Add),
+            ..
+        }
+    ));
+}
 
     // ---- the P5 appliers (live wire arrivals AND P6 drains) --------------
     //

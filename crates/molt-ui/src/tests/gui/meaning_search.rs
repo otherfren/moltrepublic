@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Wiki meaning search in the GUI: the Settings meaning row and explainer,
 //! the bar's hybrid mode (`docs_archive/wiki/wiki_search.md` §5, §6).
-//! The engine's test model is a `cfg(test)` pin of molt-engine, out of
-//! reach here: the failure states run through the real engine, the
-//! checking / loading / ready states through the session view.
+//! Exercise the real loader with the engine's tiny, test-only model.
 
 use super::*;
 use crate::settings::{apply_wiki_models, meaning_on, wiki_meaning_line, wiki_model_cost, wiki_model_lines};
@@ -185,6 +183,70 @@ fn the_bar_over_a_real_engine_finds_the_same_page_without_a_model() {
     assert!(g.get_search_ran());
     land_search(&ui, "gart", Vec::new(), false);
     assert_eq!(g.get_search_hits().row_count(), 1, "a stale reply is dropped");
+}
+
+#[test]
+fn the_window_loads_a_local_model_and_finds_a_semantic_only_hit() {
+    i_slint_backend_testing::init_no_event_loop();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let model = tempfile::tempdir().expect("model");
+    let rt = rt();
+    let _guard = rt.enter();
+    let mut page = page_patch();
+    page["value"] = page["value"]
+        .as_str()
+        .expect("diff")
+        .replace("Garten", "vosh")
+        .into();
+    drop(
+        chain_workspace_applied(
+            tmp.path(),
+            2,
+            &["a", "b"],
+            false,
+            &["memory"],
+            &[(Surface::Memory, page)],
+        )
+        .0,
+    );
+    let (w, _) = node_with_chat(tmp.path());
+    let id = molt_storage::scan_workspaces(tmp.path())
+        .first()
+        .expect("workspace")
+        .info()
+        .id;
+    rt.block_on(w.execute(Command::OpenWorkspace { id }))
+        .expect("opens");
+    rt.block_on(w.execute(Command::PatchSettings {
+        patch: serde_json::json!({"wiki_agent_search":true,"wiki_semantic":true}),
+    }))
+    .expect("enable search");
+    let ui = AppWindow::new().expect("window");
+    let cx = ctx(&rt, &w, &ui);
+    crate::actions::settings::wire(&ui, &cx);
+    molt_engine::write_wiki_test_model(model.path());
+    ui.invoke_wiki_model_chosen(model.path().display().to_string().into());
+    let sv = session_ok(&w, &rt, |s| {
+        matches!(s.wiki_search.model.state.as_str(), "ready" | "failed")
+    });
+    assert_eq!(
+        sv.wiki_search.model.state, "ready",
+        "{:?}",
+        sv.wiki_search.model
+    );
+    crate::mirror::apply_session(&ui, &sv, false, &cx.chat_ui);
+    let wiki = ui.global::<WikiState>();
+    assert!(wiki.get_search_meaning());
+    assert!(ui.get_wiki_meaning_line().contains("fixture-4d"));
+    wiki.set_search_query("glim".into());
+    let (hits, building) = rt.block_on(run_search(&w, "glim", wiki.get_search_meaning()));
+    land_search(&ui, "glim", hits, building);
+    let row = wiki
+        .get_search_hits()
+        .row_data(0)
+        .expect("meaning hit without shared words");
+    assert_eq!(row.path, "alpha.md");
+    assert!(row.meaning);
 }
 
 /// A chosen folder reaches the engine; every failure the engine reports

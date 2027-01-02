@@ -28,14 +28,6 @@ neither dropping the check nor letting others speak for the member will do.
 A process with one live-preview window peaks at 1.3 GB; `gui::overlays`
 reached 4.8, `diplomacy` and `wallet` 3.7, the vault groups 2.5. Cause unknown.
 
-## Emoji within a text stay blank in the software renderer (2026-12-26)
-
-It draws no colour font (`[ui] renderer = "software"`, or the fallback
-without OpenGL). Every sign that stands alone is an image (`EmojiIcon`);
-an emoji a member writes in the chat, and one inside a line of text (the
-seats' marks of a task), still show as a gap. The text elements of Slint
-hold no images.
-
 ## Story 14 remainder - the Wallet's Stage 2
 
 From `docs_archive/ui/mock_todo.md` §14. Memory, Vault, Kanban and the
@@ -49,17 +41,11 @@ fork heights.
 
 From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 
-- **A recovered seat does not learn the others' marks** until they are
-  set again. By design of D1 (marks travel like chat); a re-announce on
-  a recovery would close it.
 - **The desktop notice "Board changed" fires on every board package.**
   Coalesce or narrow to the three voted events.
 - **`read_actions`' board entries (`task`, `wait_due`) have no row in
   the GUI.**
-- **A workspace switch from MCP drops a queued GUI draft save** (warn
-  logged).
-- **The draft flush on quit and the single render per mirror push have
-  no test of their own.**
+- **The single render per mirror push has no test of its own.**
 - **Vote load is unmeasured**: recurring work costs two votes a round.
 
 ## Upgrade edges found by the v0.1.9 release review (2026-12-08)
@@ -76,11 +62,7 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 
 From `docs_archive/robo_scrum/board_graph.md`.
 
-- **A Tab-focused field in a scrolled modal does not scroll into
-  view.**
 - **The drag ghost is an outline only**, not the card.
-- **No culling for large boards.** Every card is drawn; a board of
-  several hundred cards is unmeasured (no 300-card test yet).
 - **The fold's differential generator never produces a cycle in an
   otherwise accepted package**; only a hand-written test covers
   `waits_for forms a cycle`.
@@ -245,7 +227,6 @@ INTERPRETED window, never the shipped one. Fix direction:
 gates; unmeasured cost on a window build that has no RSS headroom left
 (CLAUDE.md, build section) - measure once, alone, before adopting.
 
-
 ## The loopback runtime skips the ratchet-queue rule (2026-11-29)
 
 C.10's proof of a re-key may reach the disk only behind the ratchet that
@@ -310,10 +291,6 @@ are `docs_archive/transport/delivery_guarantee.md`.
 From `docs_archive/wiki/wiki_search.md`, executed.
 - No German number on a public benchmark was looked up; §13.2 has only
   the eval corpus's 20 invented de queries.
-- The GUI's checking / loading / ready rows are tested from the session
-  view only: the engine's test model is a `cfg(test)` pin out of reach of
-  molt-ui, and no GUI test loads a real model. Fix direction: a
-  test-only pin behind a feature molt-ui's tests can enable.
 
 ## The first frame of an unheard sender after a mid-stream join (2026-12-28)
 
@@ -339,16 +316,10 @@ Receipts beyond the parking limit or lost on eviction or restart are
 intentionally expendable.
 
 Reactions, deletions and file removals wait up to 60 seconds from local
-arrival, including time in the delivery hold. Once parked, the timer
-survives a restart. The operation lives only in the bounded park. A
-resend can replace it until acceptance. After the timeout a late target
-gets only what the park still holds.
-
-A re-key drains the old device's held frames before resetting its window.
-References to missing messages go into the same memory-only park. The
-old device cannot resend them, and a restart or eviction loses them.
-If these losses matter, persist the bounded park with the local window
-and keep old operations separate from the new device's sequence space.
+arrival, including time in the delivery hold. The bounded queue and
+its timeout survive a restart. An operation evicted after acceptance
+can still be lost if its target arrives late. A re-key prevents an
+old queued operation from acknowledging the new device's sequence.
 
 Older logs lack the peer sequence of a legacy toggle. An already
 acknowledged operation lost from an older cache cannot be requested by id.
@@ -379,16 +350,6 @@ session read or refresh the slow writer warning. Converting these waits
 to ordered, bounded submissions and asynchronous results would take months
 and put durability and signing order at risk, so proceed only if measured
 stalls justify it.
-
-## Two payloads compete for one waiting decline (2026-12-28)
-
-Before a card arrives, one seat approves payload A, declines A and then
-declines B under the same id. The second decline replaces the first in
-`pending_declines`. When A arrives the hash check drops B and the old
-approval of A stands. The same happens on replay. Keep the latest decline
-per payload hash until registration. Bound the number of hashes before
-acceptance, count them on restore too and preserve the order of the
-matching declines. The current limit counts a member's card ids only.
 
 ## A large record index is announced before it is saved (2026-12-28)
 

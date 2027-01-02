@@ -103,3 +103,35 @@ fn drawn() {
         assert!(hues(x + 6..x + 28, 110..136) >= 5, "sign {n} of the grid");
     }
 }
+
+#[test]
+fn the_software_renderer_draws_inline_emoji_without_changing_text() {
+    software();
+    let (inst, _shown) = lab(
+        r#"import "assets/fonts/Twemoji.Mozilla.ttf";
+        export component Lab inherits Window {
+            background: white;
+            in-out property <string> message: "😀👍";
+            TextInput {
+                text <=> root.message; read-only: true; color: black; font-size: 32px;
+                font-family: "Twemoji Mozilla";
+            }
+        }"#,
+        125,
+        48,
+    );
+    let shot = inst.window().take_snapshot().expect("software renderer");
+    for x in [0, 32] {
+        let ink = shot
+            .as_slice()
+            .chunks_exact(125)
+            .flat_map(|row| &row[x..x + 32])
+            .filter(|p| p.r < 200)
+            .count();
+        assert!(ink > 80, "no emoji ink at {x}: {ink}");
+    }
+    assert_eq!(
+        inst.get_property("message").expect("text"),
+        slint_interpreter::Value::String("😀👍".into())
+    );
+}

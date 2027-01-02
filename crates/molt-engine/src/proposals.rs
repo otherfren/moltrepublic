@@ -34,6 +34,9 @@ pub(crate) const PARKED_DECLINE_IDS_MAX: usize = 1024;
 /// so a shed voice would be gone for good — review 2026-08-09).
 pub(crate) const PARKED_DECLINES_PER_MEMBER_MAX: usize = 64;
 
+/// Distinct waiting payloads for one member on one card, including a legacy id-only vote.
+const DECLINE_VARIANTS: usize = 4;
+
 /// A full park gives up what waited here longer than this, by this seat's
 /// clock and never the voter's stamp. The voter serves its decline of an
 /// open card again.
@@ -1710,6 +1713,56 @@ impl State {
         !self.gets_no_card(id) && self.stance_park_full(id, by, true)
     }
 
+    fn stale_decline(&self, id: u64, by: &str, hash: &str, mark: (u64, u64)) -> bool {
+        self.chain
+            .early_approvals
+            .get(&id)
+            .and_then(|m| m.get(by))
+            .is_some_and(|a| a.mark >= mark)
+            || self
+                .chain
+                .pending_declines
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .any(|d| {
+                    d.member == by && (d.hash == hash || d.hash.is_empty()) && (d.ts, d.seq) >= mark
+                })
+    }
+
+    pub(crate) fn variant_would_shed(
+        &self,
+        id: u64,
+        by: &str,
+        hash: &str,
+        mark: (u64, u64),
+    ) -> bool {
+        self.is_chain_governed()
+            && self.plausible_wire_id(id)
+            && !self.gets_no_card(id)
+            && !self.proposals.contains_key(&id)
+            && !self.stale_decline(id, by, hash, mark)
+            && self.decline_variants_full(id, by, hash, self.presence_now())
+    }
+
+    /// Reserve a slot before acknowledging a new variant. Re-serving an
+    /// existing vote does not consume another slot.
+    fn decline_variants_full(&self, id: u64, by: &str, hash: &str, now: u64) -> bool {
+        let Some(list) = self.chain.pending_declines.get(&id) else {
+            return false;
+        };
+        let mut count = 0;
+        for d in list.iter().filter(|d| d.member == by) {
+            if d.hash == hash {
+                return false;
+            }
+            if now.saturating_sub(d.since) <= PARKED_DECLINE_MAX_SECS {
+                count += 1;
+            }
+        }
+        count >= DECLINE_VARIANTS
+    }
+
     /// Count a card once, even when both marks wait for its payload.
     fn stance_park_full(&self, id: u64, by: &str, live_only: bool) -> bool {
         let now = self.presence_now();
@@ -1834,9 +1887,22 @@ impl State {
 
     /// The newest stance of `by` on a card not known yet.
     fn early_stance(&self, id: u64, by: &str) -> Option<(u64, u64)> {
-        let parked = self.chain.pending_declines.get(&id).and_then(|p| p.iter().find(|d| d.member == by));
-        let declined = parked.map(|d| (d.ts, d.seq));
-        declined.max(self.chain.early_approvals.get(&id).and_then(|m| m.get(by)).map(|a| a.mark))
+        let declined = self
+            .chain
+            .pending_declines
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter(|d| d.member == by)
+            .map(|d| (d.ts, d.seq))
+            .max();
+        declined.max(
+            self.chain
+                .early_approvals
+                .get(&id)
+                .and_then(|m| m.get(by))
+                .map(|a| a.mark),
+        )
     }
 
     /// Until the card lands, a newer hashed decline may name a different payload.
@@ -1881,8 +1947,13 @@ impl State {
     pub(crate) fn local_vote(&self, env: &molt_core::EventEnvelope) -> Option<molt_storage::LocalVote> {
         use molt_storage::LocalVote;
         match &env.body {
-            WorkspaceEvent::Declined { id, by, .. } => self.chain.pending_declines.get(&id.0)?
-                .iter().find(|d| d.member == *by).map(|d| LocalVote::ParkedAt(d.since)),
+            WorkspaceEvent::Declined { id, by, hash } => self
+                .chain
+                .pending_declines
+                .get(&id.0)?
+                .iter()
+                .find(|d| d.member == *by && d.hash == *hash)
+                .map(|d| LocalVote::ParkedAt(d.since)),
             WorkspaceEvent::Approved { id, by, .. } => {
                 let since = self.chain.early_approvals.get(&id.0).and_then(|m| m.get(by)).map(|a| a.since);
                 self.waiting_context(env, since).or_else(|| since.map(LocalVote::ParkedAt))
@@ -1960,7 +2031,13 @@ impl State {
             tracing::warn!(%id, %by, "dropping a decline whose payload hash does not match this record");
             return DeclineOutcome::Known;
         }
-        if !self.newer_stance(id, by, ts, seq) {
+        // An unrelated hash is not a stance on this eventual proposal.
+        let newer = if self.proposals.contains_key(&id) {
+            self.newer_stance(id, by, ts, seq)
+        } else {
+            !self.stale_decline(id, by, hash, (ts, seq))
+        };
+        if !newer {
             tracing::debug!(%id, %by, ts, "dropping an older decline than the stance applied");
             return DeclineOutcome::Known;
         }
@@ -1994,6 +2071,9 @@ impl State {
                 tracing::warn!(%id, %by, "decline park full - dropping");
                 return DeclineOutcome::Known;
             }
+            if self.decline_variants_full(id, by, hash, since) {
+                return DeclineOutcome::Known;
+            }
             let parked = self.chain.pending_declines.entry(id).or_default();
             // the same stance served again only moves its stamp
             if let Some(d) = parked.iter_mut().find(|d| d.member == by && d.hash == hash) {
@@ -2001,8 +2081,18 @@ impl State {
                 (d.ts, d.seq) = (ts, seq);
                 return if moved && !is_own { DeclineOutcome::Restated } else { DeclineOutcome::Known };
             }
-            parked.retain(|d| d.member != by);
-            parked.push(ParkedDecline { member: by.to_string(), ts, seq, hash: hash.to_string(), since });
+            parked.retain(|d| {
+                d.member != by
+                    || (since.saturating_sub(d.since) <= PARKED_DECLINE_MAX_SECS
+                        && (!hash.is_empty() || (d.ts, d.seq) > (ts, seq)))
+            });
+            parked.push(ParkedDecline {
+                member: by.to_string(),
+                ts,
+                seq,
+                hash: hash.to_string(),
+                since,
+            });
             return DeclineOutcome::Parked;
         };
         if p.state != ProposalState::Proposed {

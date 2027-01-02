@@ -2299,6 +2299,10 @@ pub struct AcceptedWindow {
     /// Local chat reference waits as (seq, predecessor, first known arrival).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_refs: Vec<(u64, u64, u64)>,
+    /// Receiver-local operations in FIFO order. The window owner is the
+    /// authenticated sender. Never included in an acknowledgement sheet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked_chat: Vec<(usize, MessageId, u64, ParkedChatOp)>,
     /// First local log position of this sender's current device.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub reaction_start: u64,
@@ -2312,6 +2316,17 @@ pub struct AcceptedWindow {
     /// absent on every window an older build wrote.
     #[serde(default, skip_serializing_if = "RestoreProof::is_unknown")]
     pub proof: RestoreProof,
+}
+
+/// A queued chat operation whose target has not arrived yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParkedChatOp {
+    /// Emoji and explicit direction, or an older toggle.
+    React(String, Option<ReactOp>),
+    /// Remove the author's own message.
+    Delete,
+    /// Withdraw the author's shared file.
+    FileRemove,
 }
 
 /// Where an [`AcceptedWindow`] came from. Decoding is tolerant: a value

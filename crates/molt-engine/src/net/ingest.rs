@@ -68,7 +68,7 @@ impl State {
 
     /// Recheck authority against the landed message, including a locally posted decision.
     pub(crate) fn drain_chat_refs(&mut self, id: MessageId) {
-        for r in self.parked.drain(&id) {
+        while let Some(r) = self.parked.next(&id) {
             let (by, seq) = match r {
                 PendingRef::React { by, emoji, op, seq } => {
                     self.wire_react(id, by.clone(), emoji, op, seq);
@@ -84,9 +84,12 @@ impl State {
                 }
                 PendingRef::Read { by } => {
                     self.wire_read(id, by);
+                    self.parked.finish(&id);
                     continue;
                 }
             };
+            self.parked.finish(&id);
+            self.delivery.accepted_dirty = true;
             self.finish_ref(&by, seq);
         }
     }
@@ -146,7 +149,10 @@ impl State {
         // A relay can serve the vote again. Even a direct retry must let catch-up through.
         if let WorkspaceEvent::Declined { id, by, .. } | WorkspaceEvent::Approved { id, by, .. } = &envelope.body {
             if by == &from && !self.held_above_cap(&from) {
-                if self.decline_would_shed(id.0, by) {
+                if self.decline_would_shed(id.0, by)
+                    || matches!(&envelope.body, WorkspaceEvent::Declined { hash, .. }
+                        if self.variant_would_shed(id.0, by, hash, (envelope.ts, envelope.seq)))
+                {
                     return Ok(Reply::Ack);
                 }
                 if let WorkspaceEvent::Approved { height, sig, .. } = &envelope.body {
@@ -553,11 +559,19 @@ impl State {
                             WorkspaceEvent::Proposed { id, surface, payload },
                         );
                     }
-                    for crate::proposals::ParkedDecline { member, ts, seq, hash, .. } in parked {
-                        let registered = self
-                            .proposals
-                            .get(&id.0)
-                            .is_some_and(|p| p.decliners.contains(&member));
+                    for crate::proposals::ParkedDecline {
+                        member,
+                        ts,
+                        seq,
+                        hash,
+                        ..
+                    } in parked
+                    {
+                        let registered = self.proposals.get(&id.0).is_some_and(|p| {
+                            p.decliners.contains(&member)
+                                && (hash.is_empty()
+                                    || Self::decline_payload_hash(&p.payload) == hash)
+                        });
                         if registered {
                             self.keep_peer_event(
                                 member.clone(),

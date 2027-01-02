@@ -592,6 +592,84 @@ fn a_new_conditional_is_a_title_and_a_time() {
     assert_eq!(of(&ui, "TaskCard", "pause").len(), 1);
 }
 
+#[cfg(feature = "live-preview")]
+#[test]
+fn tab_scrolls_the_last_task_field_into_view() {
+    use i_slint_backend_testing::ElementHandle;
+    let (ui, _shown) = editing_window();
+    ui.window().set_size(slint::PhysicalSize::new(1000, 550));
+    rail_settled();
+    let g = ui.global::<Board>();
+    g.invoke_open_edit(id(2).into());
+    g.set_ed_more(true);
+    rail_settled();
+    let body = ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-body")
+        .next()
+        .expect("scroll body");
+    for _ in 0..14 {
+        press(&ui, slint::platform::Key::Tab);
+        rail_settled();
+        type_char(&ui, "X");
+        if g.get_ed_d().contains('X') {
+            let field = ElementHandle::find_by_element_type_name(&ui, "AppArea")
+                .last()
+                .expect("last field");
+            let y = field.absolute_position().y - body.absolute_position().y;
+            assert!(
+                y >= -1. && y + field.size().height <= body.size().height + 1.,
+                "field at {y}"
+            );
+            return;
+        }
+    }
+    panic!("last input never received focus");
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_large_workflow_materializes_only_nearby_task_cards() {
+    let (ui, _shown) = board_window(&view());
+    let tasks: Vec<_> = (1..=300)
+        .map(|i| {
+            let after = if i == 1 {
+                "start".to_string()
+            } else {
+                format!("t{}", i - 1)
+            };
+            json!({"key":format!("t{i}"),"title":format!("Item {i}"),"after":[after]})
+        })
+        .collect();
+    let flow = ui.global::<crate::Flow>();
+    crate::actions::board::workflow::adopt(
+        &ui,
+        "sample",
+        0,
+        json!({"runs":[],"templates":[{"id":1,"design":{"title":"Trial","tasks":tasks,"end":["t300"]}}]}),
+    );
+    flow.invoke_act("open:0".into());
+    rail_settled();
+    assert_eq!(flow.get_nodes().row_count(), 302);
+    assert!(shown_text(&ui, "Item 1") > 0);
+    assert_eq!(shown_text(&ui, "Item 300"), 0);
+    // Visibility alone is insufficient. Offscreen controls must be released.
+    let first = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Item 1")
+        .next()
+        .expect("first task");
+    let position = first.absolute_position();
+    let position = slint::LogicalPosition::new(position.x + 5., position.y + 5.);
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.,
+            delta_y: -100000.,
+        });
+    super::keyboard::wait(600);
+    assert!(shown_text(&ui, "Item 300") > 0);
+    assert!(!first.is_valid(), "first card should have been released");
+}
+
 /// The task modal: 860 px, details resizable, the optional fields behind
 /// one unfold button, unfolded from the start when one is filled.
 #[cfg(feature = "live-preview")]
@@ -1674,6 +1752,49 @@ fn a_mark_click_reaches_the_engine_and_its_refusal_is_told() {
     g.invoke_mark_task(id(99).into(), "working".into());
     node.until("the refusal is told", |n| !n.ui.get_toast_text().is_empty());
     assert_eq!(node.ui.get_toast_text().as_str(), format!("unknown task {}", id(99)));
+}
+
+/// No background task runs between the local edit and an external close.
+#[test]
+fn an_external_workspace_switch_keeps_the_last_queued_edit() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let _guard = rt.enter();
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, one_task())], &[]);
+    let ws = match rt
+        .block_on(node.w.execute(Command::ReadSession))
+        .expect("session")
+    {
+        Reply::Session(s) => s.active_workspace,
+        _ => panic!("missing session"),
+    };
+    let board = node.ui.global::<Board>();
+    // Fill the wallet mailbox before the switch gets a chance to run.
+    for i in 0..160 {
+        board.invoke_draft_save(format!("prior-{i}").into());
+    }
+    board.invoke_draft_save("last".into());
+    rt.block_on(node.w.execute(Command::CloseWorkspace))
+        .expect("close from outside the GUI");
+    rt.block_on(node.w.execute(Command::OpenWorkspace { id: ws }))
+        .expect("reopen");
+    assert_eq!(node.stored_draft(&rt), "last");
+}
+
+#[test]
+fn the_quit_flush_waits_for_the_latest_board_draft() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, one_task())], &[]);
+    node.ui.global::<Board>().on_draft_save(|_| {});
+    node.add("task", &id(10), "final edit");
+    let stored = crate::actions::workspace::drafts_stored(&node.ui.as_weak()).expect("quit flush");
+    rt.block_on(stored);
+    assert!(node.stored_draft(&rt).contains("final edit"));
 }
 
 /// A workspace switch stores the draft before it goes, even when no
