@@ -18,25 +18,28 @@ and signed decisions are preserved.
 
 ## 1. Finding work
 
-Under Robo-Scrum → Board, show Live, Templates, Archive and Burnup
+Under Robo-Scrum → Board, show Live, Templates, Archive and Progress
 with icons, in that order before Proposals. Keep the three counts and the
 active selection synchronized with the tabs. On first open, prefer Live
-when any task is in progress, then Burnup if it has data, otherwise
-Templates. Show aggregate completion on the Burnup navigation row
-independently of the chart selection.
+when any task is in progress, then Progress if it has data, otherwise
+Templates. Show aggregate completion on the Progress navigation row
+independently of the chart selection. Both the sidebar and the tab strip
+hide Archive when there are no closed runs and Progress when there are no
+tasks in open runs. A new run at zero percent still has a measurable scope.
+If the selected tab disappears, apply the same selection rule as on first open.
 Keep individual workflows and templates in the main area.
 
 ```text
 Republic          | Robo-Scrum
                   |
-Wiki              | Live (12)     Templates (104)     Archive (847)     Burnup
+Wiki              | Live (12)     Templates (104)     Archive (847)     Progress
 Vault             | ---------
 > Robo-Scrum      | Search...          Status v    Template v    Sort v
   Board           |
     Live 12       | Market analysis       ACTIVE   EXPIRED     7/10 tasks
     Templates 104 | Monthly report        ACTIVE               4/10 tasks
     Archive 847   | Energy research       WAITING              0/8  tasks
-    Burnup        |
+    Progress        |
 ```
 
 - **Live** shows a compact list with title, source
@@ -185,13 +188,13 @@ whether to initiate another run. They choose the template and schedule.
 No engine support for loops, nested workflows, automatic launches or
 cross-workflow dependencies is needed.
 
-### Live burnup
+### Live progress
 
 Keep the Live list in priority order below search and filter controls.
 Give priority arrows, title, status and progress their own columns. Show the completed
 task count, total and percentage next to the progress bar.
 
-The separate Burnup tab shows completed and total tasks over time. Start with
+The separate Progress tab shows completed and total tasks over time. Start with
 all currently open runs, including waiting runs. Allow selection of one
 run by identity and keep that selection across priority changes. Fall back
 to the combined view if the run closes. List search and pagination do not

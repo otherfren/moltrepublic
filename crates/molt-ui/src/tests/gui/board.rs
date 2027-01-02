@@ -2576,7 +2576,7 @@ fn workflow_burnup_counts_voted_tasks_across_live_runs() {
     let adopt = |runs| crate::actions::board::workflow::adopt(&ui, "sample", 0, json!({"runs":runs,"templates":[]}));
     adopt(json!([a, b, closed]));
     assert!(
-        of(&ui, "Burnup", "Burnup").is_empty(),
+        of(&ui, "Burnup", "Progress").is_empty(),
         "Live starts with the list"
     );
     assert_eq!(
@@ -2585,16 +2585,16 @@ fn workflow_burnup_counts_voted_tasks_across_live_runs() {
     );
     assert!(shown_text(&ui, "75%") > 0);
     let nav_progress = || {
-        of(&ui, "ViewRow", "Burnup")[0]
+        of(&ui, "ViewRow", "Progress")[0]
             .accessible_value()
             .unwrap_or_default()
     };
     assert_eq!(nav_progress(), "67%");
-    let show_chart = || click(&ui, &of(&ui, "ViewRow", "Burnup")[0]);
+    let show_chart = || click(&ui, &of(&ui, "ViewRow", "Progress")[0]);
     show_chart();
     assert_eq!(flow.get_tab(), "burnup");
     assert_eq!(flow.get_rows().row_count(), 0);
-    assert_eq!(of(&ui, "Burnup", "Burnup").len(), 1);
+    assert_eq!(of(&ui, "Burnup", "Progress").len(), 1);
     let stats = || (flow.get_burn().total, flow.get_burn().done, flow.get_burn().index);
     assert_eq!(stats(), (18, 12, 0));
     let series = || {
@@ -2614,7 +2614,7 @@ fn workflow_burnup_counts_voted_tasks_across_live_runs() {
         [12, 12, 12, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]
     );
     workflow_snapshot(&ui, "burnup");
-    let chart = of(&ui, "Burnup", "Burnup").remove(0);
+    let chart = of(&ui, "Burnup", "Progress").remove(0);
     let mut position = middle(&chart);
     position.x = chart.absolute_position().x + chart.size().width - 30.;
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
@@ -2624,9 +2624,9 @@ fn workflow_burnup_counts_voted_tasks_across_live_runs() {
     let readout = format!("{} UTC   ·   12 / 18", last.stamp);
     assert!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &readout).next().is_some());
     click(&ui, &of(&ui, "ViewRow", "Live  2")[0]);
-    assert!(of(&ui, "Burnup", "Burnup").is_empty());
+    assert!(of(&ui, "Burnup", "Progress").is_empty());
     show_chart();
-    let choose = || of(&ui, "AppDropdown", "Burnup scope")[0].invoke_accessible_default_action();
+    let choose = || of(&ui, "AppDropdown", "Progress scope")[0].invoke_accessible_default_action();
     choose();
     press(&ui, slint::platform::Key::DownArrow);
     press(&ui, slint::platform::Key::Return);
@@ -2637,12 +2637,16 @@ fn workflow_burnup_counts_voted_tasks_across_live_runs() {
     adopt(json!([b, a]));
     assert_eq!(stats(), (12, 9, 2));
     let scope = || {
-        of(&ui, "AppDropdown", "Burnup scope")[0]
+        of(&ui, "AppDropdown", "Progress scope")[0]
             .accessible_value()
             .expect("scope")
     };
     assert!(scope().contains("Release checklist"));
     adopt(json!([b]));
+    assert_eq!(flow.get_tabs().row_count(), 3);
+    assert_eq!(flow.get_tabs().row_data(2).unwrap().key, "burnup");
+    assert!(of(&ui, "ViewRow", "Archive  0").is_empty());
+    assert_eq!(nav_progress(), "50%");
     assert_eq!(stats(), (6, 3, 0));
     assert_eq!(scope(), "All live workflows");
     let finished = run(2, "Design review", 11, 6, &[8, 6, 3, 2, 1, 0]);
@@ -2650,11 +2654,28 @@ fn workflow_burnup_counts_voted_tasks_across_live_runs() {
     assert_eq!(stats(), (6, 6, 0));
     assert_eq!(nav_progress(), "100%");
     assert_eq!(series().last(), Some(&6));
-    assert_eq!(of(&ui, "Burnup", "Burnup").len(), 1);
+    assert_eq!(of(&ui, "Burnup", "Progress").len(), 1);
     workflow_snapshot(&ui, "burnup-complete");
+    crate::actions::board::workflow::adopt(&ui, "sample", 1, json!({"runs":[finished],"templates":[]}));
+    assert_eq!(of(&ui, "ViewRow", "Fortschritt").len(), 1);
+    assert_eq!(of(&ui, "Burnup", "Fortschritt").len(), 1);
+    adopt(json!([closed]));
+    assert_eq!(flow.get_tabs().row_count(), 3);
+    assert!(of(&ui, "ViewRow", "Progress").is_empty());
+    assert_eq!(flow.get_tab(), "templates");
+    flow.invoke_act("burnup".into());
+    assert_eq!(flow.get_tab(), "templates");
+    assert!(of(&ui, "Burnup", "Progress").is_empty());
+    flow.invoke_act("archive".into());
+    assert_eq!(flow.get_tab(), "archive");
     adopt(json!([]));
-    assert!(nav_progress().is_empty());
-    assert!(of(&ui, "Burnup", "Burnup").is_empty());
+    assert_eq!(flow.get_tabs().row_count(), 2);
+    assert_eq!(flow.get_tab(), "templates");
+    assert!(of(&ui, "ViewRow", "Archive  0").is_empty());
+    adopt(json!([run(4, "New", 0, 3, &[])]));
+    assert_eq!(nav_progress(), "0%");
+    show_chart();
+    assert_eq!(flow.get_tab(), "burnup");
 }
 
 #[test]
@@ -3199,7 +3220,7 @@ fn workflow_drafts_reload_on_reopening_the_same_workspace() {
         );
         flow.invoke_act("templates".into());
         assert_eq!(flow.get_rows().row_count(), 1, "All includes local drafts");
-        assert_eq!(flow.get_tabs().row_data(1).unwrap(), "Templates  1");
+        assert_eq!(flow.get_tabs().row_data(1).unwrap().label, "Templates  1");
         assert!(flow.get_rows().row_data(0).unwrap().draft);
         flow.invoke_act("filter:1".into());
         assert_eq!(
@@ -3219,7 +3240,7 @@ fn workflow_drafts_reload_on_reopening_the_same_workspace() {
     assert_eq!(flow.get_rows().row_count(), 1, "Local drafts excludes the pool");
     flow.invoke_act("filter:0".into());
     assert_eq!(flow.get_rows().row_count(), 2);
-    assert_eq!(flow.get_tabs().row_data(1).unwrap(), "Templates  2");
+    assert_eq!(flow.get_tabs().row_data(1).unwrap().label, "Templates  2");
     flow.set_query("second".into());
     flow.invoke_act("search".into());
     assert_eq!(flow.get_rows().row_count(), 1);

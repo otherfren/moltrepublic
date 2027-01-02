@@ -8,7 +8,7 @@ impl State {
     pub(super) fn burnup(&mut self, g: &Flow<'_>) {
         let runs: Vec<_> = arr(&self.view["runs"])
             .iter()
-            .filter(|r| r["closure"].is_null())
+            .filter(|r| r["closure"].is_null() && !arr(&r["tasks"]).is_empty())
             .collect();
         let mut labels = vec![self
             .l("All live workflows", "Alle Live-Workflows")

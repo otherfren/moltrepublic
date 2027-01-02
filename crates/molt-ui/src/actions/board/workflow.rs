@@ -141,7 +141,8 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 .checked_div(total)
                 .map_or(-1, |n| n as i32),
         );
-        if !s.interacted {
+        s.update_tabs(&g);
+        if !s.interacted || !g.get_tabs().iter().any(|tab| tab.key == TABS[s.tab]) {
             s.tab = if ready {
                 0
             } else if total > 0 {
@@ -150,7 +151,6 @@ pub(crate) fn adopt(ui: &AppWindow, workspace: &str, lang: i32, view: Value) {
                 1
             };
         }
-        s.update_tabs(&g);
         if s.mode == "run" || s.mode == "template" {
             let group = if s.mode == "run" { "runs" } else { "templates" };
             if let Some(new) = arr(&s.view[group])
@@ -232,12 +232,34 @@ impl State {
         let live = g.get_live_count();
         let templates = arr(&self.view["templates"]).len() + self.drafts.len();
         let archived = arr(&self.view["runs"]).len() as i32 - live;
-        g.set_tabs(strings(&[
-            format!("Live  {live}"),
-            format!("{}  {templates}", self.l("Templates", "Vorlagen")),
-            format!("{}  {archived}", self.l("Archive", "Archiv")),
-            "Burnup".into(),
-        ]));
+        let tab = |key: &str, label: String, icon: &str| crate::FlowTab {
+            key: key.into(),
+            label: label.into(),
+            icon: icon.into(),
+        };
+        let mut tabs = vec![
+            tab("live", format!("Live  {live}"), "▶"),
+            tab(
+                "templates",
+                format!("{}  {templates}", self.l("Templates", "Vorlagen")),
+                "📄",
+            ),
+        ];
+        if archived > 0 {
+            tabs.push(tab(
+                "archive",
+                format!("{}  {archived}", self.l("Archive", "Archiv")),
+                "📁",
+            ));
+        }
+        if g.get_progress() >= 0 {
+            tabs.push(tab(
+                "burnup",
+                self.l("Progress", "Fortschritt").into(),
+                "📊",
+            ));
+        }
+        g.set_tabs(rows(tabs));
     }
     fn persist_drafts(&self, ui: &AppWindow) {
         let stored = if self.drafts.is_empty() {
@@ -721,6 +743,9 @@ impl State {
 
     fn act(&mut self, ui: &AppWindow, cmd: &str) {
         let g = ui.global::<Flow>();
+        if TABS.contains(&cmd) && !g.get_tabs().iter().any(|tab| tab.key == cmd) {
+            return;
+        }
         g.set_link_token(g.get_link_token().wrapping_add(1));
         self.interacted = true;
         let (op, arg) = cmd.split_once(':').unwrap_or((cmd, ""));

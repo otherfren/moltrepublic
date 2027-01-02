@@ -3994,15 +3994,15 @@ export component AppWindow inherits Window {
                                             }
                                             if Flow.offered && s.key == "quests" && v.key == "board": VerticalLayout {
                                                 spacing: 1px;
-                                                for tab[i] in Flow.tabs: ViewRow {
-                                                    property <string> key: Flow.tab-keys[i];
+                                                for tab in Flow.tabs: ViewRow {
+                                                    property <string> key: tab.key;
                                                     target: "quests/board/" + self.key;
                                                     accessible-role: button;
-                                                    accessible-label: tab;
+                                                    accessible-label: tab.label;
                                                     percent: self.key == "burnup" ? Flow.progress : -1;
                                                     accessible-value: self.percent < 0 ? "" : self.percent + "%";
-                                                    label: tab;
-                                                    icon: ["▶", "📄", "📁", "📊"][i];
+                                                    label: tab.label;
+                                                    icon: tab.icon;
                                                     indent: 6px * Theme.ui-scale;
                                                     selected: root.nav-view == "board" && Flow.tab == self.key;
                                                     chosen => {

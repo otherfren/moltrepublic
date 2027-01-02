@@ -28,6 +28,7 @@ export struct FlowField {
     key: string, label: string, value: string, hint: string, options: [string], chosen: int,
     kind: string, active: bool,
 }
+export struct FlowTab { key: string, label: string, icon: string }
 export global Flow {
     in-out property <bool> live-run;
     in-out property <int> live-count;
@@ -36,7 +37,6 @@ export global Flow {
     in-out property <[FlowNode]> task-rows;
     in-out property <bool> writing;
     in-out property <int> link-token;
-    out property <[string]> tab-keys: ["live","templates","archive","burnup"];
     public pure function mark-icon(bit: int) -> image {
         bit == 1 ? @image-url("assets/task-play.svg") : bit == 2 ? @image-url("assets/task-help.svg") : @image-url("assets/task-problem.svg")
     }
@@ -78,7 +78,7 @@ export global Flow {
     in-out property <float> offset;
     in-out property <[string]> hours;
     in-out property <[string]> minutes;
-    in-out property <[string]> tabs;
+    in-out property <[FlowTab]> tabs;
     in-out property <[string]> filters;
     in-out property <int> filter;
     in-out property <[FlowRow]> rows;
@@ -426,7 +426,7 @@ component Entry inherits Rectangle {
 
 component Burnup inherits Rectangle {
     accessible-role: groupbox;
-    accessible-label: "Burnup";
+    accessible-label: Flow.de ? "Fortschritt" : "Progress";
     property <BurnupData> data: Flow.burn;
     property <int> left: data.total - data.done;
     property <int> percent: round(100 * data.done / max(1, data.total));
@@ -447,7 +447,7 @@ component Burnup inherits Rectangle {
             alignment: center;
             spacing: 6px * Theme.ui-scale;
             AppDropdown {
-                name: Flow.de ? "Burnup-Auswahl" : "Burnup scope";
+                name: Flow.de ? "Fortschritt anzeigen für" : "Progress scope";
                 model: root.data.labels; ids: root.data.ids;
                 current-index: root.data.index;
                 compact-menu: true; controlled: true;
@@ -492,7 +492,7 @@ component Burnup inherits Rectangle {
             HorizontalLayout {
                 spacing: 10px;
                 Text {
-                    text: "Burnup"; font-size: Theme.fs-body + 2px; font-weight: 700;
+                    text: root.accessible-label; font-size: Theme.fs-body + 2px; font-weight: 700;
                     color: Theme.text; vertical-alignment: center;
                 }
                 Caption {
@@ -597,34 +597,29 @@ component Catalogue inherits VerticalLayout {
     spacing: 12px;
     HorizontalLayout {
         spacing: 8px;
-        for tab[i] in Flow.tabs: Rectangle {
-            property <bool> chosen: Flow.tab == Flow.tab-keys[i];
+        for tab in Flow.tabs: Rectangle {
+            property <bool> chosen: Flow.tab == tab.key;
             width: title.preferred-width + 24px;
             height: 36px * Theme.ui-scale;
             border-radius: Theme.radius;
             background: click.has-hover ? Theme.panel : transparent;
             title := Text {
-                text: tab; font-size: Theme.fs-body; font-weight: 650;
+                text: tab.label; font-size: Theme.fs-body; font-weight: 650;
                 color: parent.chosen ? Theme.accent : Theme.dim;
                 vertical-alignment: center; horizontal-alignment: center;
             }
-            if Flow.tab-keys[i] == Flow.tab: Rectangle {
+            if tab.key == Flow.tab: Rectangle {
                 x: 8px; y: parent.height - 3px; width: parent.width - 16px;
                 height: 3px; border-radius: 2px; background: Theme.accent;
             }
             click := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { Flow.act(Flow.tab-keys[i]); }
+                clicked => { Flow.act(tab.key); }
             }
         }
         Rectangle { horizontal-stretch: 1; }
     }
     if Flow.tab == "burnup" && Flow.burn.total > 0: Burnup { }
-    if Flow.tab == "burnup" && Flow.burn.total == 0: Text {
-        text: Flow.de ? "Keine offenen Workflows" : "No live workflows";
-        horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
-        font-size: Theme.fs-h2; color: Theme.dim;
-    }
     if Flow.tab != "burnup": HorizontalLayout {
         spacing: 8px;
         search := AppField {
